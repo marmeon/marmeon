@@ -226,7 +226,7 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
         condition === 'development|production' ? modeCondition : condition,
       );
       const serverEntries =
-        command === 'build' && isSsrBuild && entryPackages(packages).length > 0
+        command === 'build' && entryPackages(packages).length > 0
           ? packageServerEntries({ root, conditions: [...serverConditions, 'import'] })
           : new Map<string, string>();
 
@@ -317,6 +317,9 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
           if (several) {
             const { input, names } = clientInputs(root, packages);
 
+            // The client pass runs first and empties `dist/client`: a package's server entry that is missing is refused here, before
+            // anything is written, so this failure leaves no new client assets next to an old `dist/server`.
+            serverInputs(root, ssrInput, packages, serverEntries);
             rolldownOptions = { input, output: { codeSplitting: entryChunks(names) } };
           }
 
