@@ -1561,6 +1561,268 @@ describe('withoutOverlapping', () => {
     await app.shutdown();
   });
 
+  const unfreedInTime = (entries: readonly { level: string; message: string }[]) =>
+    entries.filter((entry) => entry.level === 'warn' && entry.message.includes('could not be freed within'));
+
+  it('keeps the result of a run whose overlap lock does not free, and warns once', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      reported.length = 0;
+      const shared = new MemoryStore();
+      const { store } = locksOf(shared, { unlock: () => new Promise<boolean>(() => {}) });
+      const { scheduler, clock, events, app, log, runs } = await withEvents(
+        defineSchedule((s) => void s.call(CountRun).everyMinute().name('count').withoutOverlapping()),
+        { cache: new StoreCache({ store: shared, locks: store }), providers: [ReportingProvider] },
+      );
+      const [run] = (await scheduler.tick(clock.now())).runs;
+      let ended = false;
+      const done = run!.done.then((result) => ((ended = true), result));
+
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(ended, 'the run ended before the 2 seconds for the release were over').toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await done).toMatchObject({ outcome: 'ran' });
+      await app.container.make(ErrorReports).flush();
+      expect(runs.count('count')).toBe(1);
+      expect(names(events)).toEqual(['ScheduledTaskStarting count', 'ScheduledTaskFinished count']);
+      expect(reported).toEqual([]);
+      expect(unfreedInTime(log.entries)).toEqual([
+        expect.objectContaining({
+          message: 'The lock schedule:overlap:count could not be freed within 2000 ms: it may stay until it expires',
+        }),
+      ]);
+      expect(log.entries.filter((entry) => entry.message === unfreed.message.replace('%s', 'count'))).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // The lock stays, so the next run skips: the bound does not open the lock.
+      expect(await shared.lockOwner('schedule:overlap:count')).toBeDefined();
+      clock.travel({ milliseconds: MINUTE });
+      const [next] = (await scheduler.tick(clock.now())).runs;
+
+      expect(await next!.done).toMatchObject({ outcome: 'skipped', skipped: 'overlapping' });
+      expect(runs.count('count')).toBe(1);
+      await app.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('warns once for a release() that rejects after the bound (regression guard: no unhandled rejection)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const unhandled: unknown[] = [];
+    // A plain function, not vi.fn: a spy that gets a rejecting promise would handle it.
+    const sink = (reason: unknown): void => void unhandled.push(reason);
+
+    process.on('unhandledRejection', sink);
+    try {
+      const shared = new MemoryStore();
+      const late = Promise.withResolvers<boolean>();
+      const { store } = locksOf(shared, { unlock: () => late.promise });
+      const { scheduler, clock, app, log } = await withEvents(
+        defineSchedule((s) => void s.call(CountRun).everyMinute().name('count').withoutOverlapping()),
+        { cache: new StoreCache({ store: shared, locks: store }) },
+      );
+      const [run] = (await scheduler.tick(clock.now())).runs;
+
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await run!.done).toMatchObject({ outcome: 'ran' });
+      late.reject(new Error('connection lost'));
+      await vi.advanceTimersByTimeAsync(0);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(
+        log.entries.filter((entry) => entry.level === 'warn' && entry.message.includes('schedule:overlap:count')),
+      ).toHaveLength(1);
+      expect(unfreedInTime(log.entries)).toHaveLength(1);
+      await app.shutdown();
+    } finally {
+      process.off('unhandledRejection', sink);
+      vi.useRealTimers();
+    }
+  });
+
+  it('a run whose overlap lock frees in time logs no warning and leaves no timer behind', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const shared = new MemoryStore();
+      const { scheduler, clock, app, log } = await withEvents(
+        defineSchedule((s) => void s.call(CountRun).everyMinute().name('count').withoutOverlapping()),
+        { cache: new StoreCache({ store: shared, locks: shared }) },
+      );
+      const [run] = (await scheduler.tick(clock.now())).runs;
+
+      expect(await run!.done).toMatchObject({ outcome: 'ran' });
+      expect(log.entries.filter((entry) => entry.level === 'warn')).toEqual([]);
+      expect(vi.getTimerCount(), 'the timer of the release bound outlives the release').toBe(0);
+      expect(await shared.lockOwner('schedule:overlap:count')).toBeUndefined();
+      await app.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** One task with an overlap lock whose `unlock` is `unlock`; the run is awaited while the fake timers pass the 2 seconds. */
+  async function runWithHangingUnlock(
+    task: typeof CountRun | typeof FailingTask,
+    name: string,
+    unlock: (name: string, free: () => Promise<boolean>) => Promise<boolean>,
+    options: Parameters<typeof withEvents>[1] = {},
+  ) {
+    const shared = new MemoryStore();
+    const { store } = locksOf(shared, { unlock });
+    const booted = await withEvents(
+      defineSchedule((s) => void s.call(task).everyMinute().name(name).withoutOverlapping()),
+      {
+        cache: new StoreCache({ store: shared, locks: store }),
+        ...options,
+      },
+    );
+    const [run] = (await booted.scheduler.tick(booted.clock.now())).runs;
+    const done = run!.done;
+
+    await vi.advanceTimersByTimeAsync(2000);
+
+    return { ...booted, done: await done };
+  }
+
+  it('a release() that throws at once still ends the run as ran, with a warning', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { done, log, app } = await runWithHangingUnlock(CountRun, 'count', () => {
+        throw new Error('connection lost');
+      });
+
+      expect(done).toMatchObject({ outcome: 'ran' });
+      expect(log.entries).toContainEqual(
+        expect.objectContaining({ ...unfreed, message: unfreed.message.replace('%s', 'count') }),
+      );
+      await app.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a logger that throws while warning of the bound does not keep the run from ending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const warn = Recorder.prototype.warn;
+
+    try {
+      Recorder.prototype.warn = () => {
+        throw new Error('the log is gone');
+      };
+
+      const { done, app } = await runWithHangingUnlock(CountRun, 'count', () => new Promise<boolean>(() => {}));
+
+      expect(done).toMatchObject({ outcome: 'ran' });
+
+      Recorder.prototype.warn = warn;
+      await app.shutdown();
+    } finally {
+      Recorder.prototype.warn = warn;
+      vi.useRealTimers();
+    }
+  });
+
+  it('a logger that throws while warning of a failed release does not keep the run from ending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const warn = Recorder.prototype.warn;
+
+    try {
+      Recorder.prototype.warn = () => {
+        throw new Error('the log is gone');
+      };
+
+      const { done, app } = await runWithHangingUnlock(CountRun, 'count', () => Promise.reject(new Error('x')));
+
+      expect(done).toMatchObject({ outcome: 'ran' });
+      Recorder.prototype.warn = warn;
+      await app.shutdown();
+    } finally {
+      Recorder.prototype.warn = warn;
+      vi.useRealTimers();
+    }
+  });
+
+  it('a task name with a secret is masked in the warning of the bound', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const shared = new MemoryStore();
+      const { store } = locksOf(shared, { unlock: () => new Promise<boolean>(() => {}) });
+      const { scheduler, clock, app, log } = await withEvents(
+        defineSchedule((s) => void s.call(CountRun).everyMinute().name('sync marmeon_session=s3ss10nvalue').withoutOverlapping()),
+        { cache: new StoreCache({ store: shared, locks: store }) },
+      );
+
+      app.container.make(Redactor).addKeys('marmeon_session');
+      const [run] = (await scheduler.tick(clock.now())).runs;
+
+      await vi.advanceTimersByTimeAsync(2000);
+      await run!.done;
+      expect(JSON.stringify(unfreedInTime(log.entries))).not.toContain('s3ss10nvalue');
+      expect(unfreedInTime(log.entries)).toEqual([
+        expect.objectContaining({
+          message:
+            'The lock schedule:overlap:sync marmeon_session=[redacted] could not be freed within 2000 ms: it may stay until it expires',
+        }),
+      ]);
+      await app.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a failing task whose overlap lock does not free: failed after 2 seconds, one Failed event with its own error', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { done, events, app, log } = await runWithHangingUnlock(FailingTask, 'failing', () => new Promise<boolean>(() => {}));
+
+      expect(done).toMatchObject({ outcome: 'failed' });
+      expect((done.error as Error).message).toBe('the report service is down');
+      expect(events.filter((event) => event instanceof ScheduledTaskFailed)).toHaveLength(1);
+      expect(unfreedInTime(log.entries)).toHaveLength(1);
+      await app.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a lock request that fails while the release does not answer: failed with the request error, one Failed, one warning', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const unhandled: unknown[] = [];
+    const sink = (reason: unknown): void => void unhandled.push(reason);
+
+    process.on('unhandledRejection', sink);
+    try {
+      const shared = new MemoryStore();
+      const { store } = locksOf(shared, {
+        lock: async (_name, take) => {
+          await take();
+          throw new Error('lock request lost');
+        },
+        unlock: () => new Promise<boolean>(() => {}),
+      });
+      const { scheduler, clock, events, app, log } = await withEvents(
+        defineSchedule((s) => void s.call(CountRun).everyMinute().name('count').withoutOverlapping()),
+        { cache: new StoreCache({ store: shared, locks: store }) },
+      );
+      const [run] = (await scheduler.tick(clock.now())).runs;
+
+      await vi.advanceTimersByTimeAsync(2000);
+      const done = await run!.done;
+
+      expect(done).toMatchObject({ outcome: 'failed' });
+      expect((done.error as Error).message).toBe('lock request lost');
+      expect(events.filter((event) => event instanceof ScheduledTaskFailed)).toHaveLength(1);
+      expect(unfreedInTime(log.entries)).toHaveLength(1);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      await app.shutdown();
+    } finally {
+      process.off('unhandledRejection', sink);
+      vi.useRealTimers();
+    }
+  });
+
   const unanswered = (entries: readonly { level: string; message: string }[]) =>
     entries.filter((entry) => entry.level === 'warn' && entry.message.includes('did not answer'));
 

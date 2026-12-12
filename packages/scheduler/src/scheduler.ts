@@ -38,7 +38,10 @@ export const ONE_SERVER_SECONDS = 3600;
  */
 export const JOB_UNIQUE_FOR = 3600;
 
-/** How long `releaseHeld()` waits for lock requests that do not answer; the same grace `schedule:work` gives the exit. */
+/**
+ * How long `releaseHeld()` waits for lock requests that do not answer, and how long a run waits for the release of its lock
+ * after it ended or after a failed lock request; the same grace `schedule:work` gives the exit.
+ */
 const RELEASE_WAIT_MS = 2000;
 
 const runs = channels.tracing('schedule.task');
@@ -563,7 +566,7 @@ export class Scheduler {
   }
 
   /**
-   * Gives `lock` back after a stop, a failed request or a run. A store that fails here leaves it until it expires: the log says so,
+   * Gives `lock` back after a stop, or when a request for it was answered after the stop. A store that fails here leaves it until it expires: the log says so,
    * and a logger that throws changes nothing.
    */
   async #free(lock: Lock): Promise<void> {
@@ -573,6 +576,39 @@ export class Scheduler {
       try {
         this.#logger.warn(`The lock ${this.#redactor.text(lock.name)} could not be freed: it may stay until it expires`);
       } catch {}
+    }
+  }
+
+  /**
+   * Gives `lock` back when a run ends or its lock request failed, waiting `waitMs` for the store at most: a store that does not answer cannot hold the
+   * end of the run, whose result stays as it is. The lock then may stay until it expires, and the warning says so. A release
+   * that fails later is handled by the race and logs nothing more; one that answers later still gives the lock back, and only
+   * this run's own (the store frees by owner).
+   */
+  async #freeWithin(lock: Lock, waitMs: number): Promise<void> {
+    // The wrapper turns a `release()` that throws at once into a rejection, so that it takes the same path.
+    const release = (async () => lock.release())();
+    let timer: NodeJS.Timeout | undefined;
+    // Not unref'd: a hanging release holds no handle, and this timer keeps the process alive until the warning is written.
+    // Cleared below, so it lives `waitMs` at most.
+    const expired = new Promise<'expired'>((resolve) => {
+      timer = setTimeout(() => resolve('expired'), waitMs);
+    });
+
+    try {
+      if ((await Promise.race([release.then(() => 'freed' as const), expired])) === 'expired') {
+        try {
+          this.#logger.warn(
+            `The lock ${this.#redactor.text(lock.name)} could not be freed within ${waitMs} ms: it may stay until it expires`,
+          );
+        } catch {}
+      }
+    } catch {
+      try {
+        this.#logger.warn(`The lock ${this.#redactor.text(lock.name)} could not be freed: it may stay until it expires`);
+      } catch {}
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -666,7 +702,7 @@ export class Scheduler {
       try {
         if (!(await lock.get())) return 'held' as const;
       } catch (error) {
-        await this.#free(lock);
+        await this.#freeWithin(lock, RELEASE_WAIT_MS);
 
         throw error;
       }
@@ -792,7 +828,7 @@ export class Scheduler {
           } finally {
             if (overlap) {
               this.#held.delete(overlap);
-              await this.#free(overlap);
+              await this.#freeWithin(overlap, RELEASE_WAIT_MS);
             }
           }
         } catch (error) {
