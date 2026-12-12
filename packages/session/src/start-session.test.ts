@@ -224,6 +224,7 @@ const routes = openRoutes((Route) => {
   Route.post('/slow', SlowCountController);
   Route.post('/slow/blocked', SlowCountController).block({ lock: 2, wait: 2 });
   Route.post('/abort/blocked', () => abort(422, 'Nope.')).block({ lock: 2, wait: 2 });
+  Route.post('/count/held', CountVisitsController).block({ lock: 30, wait: 0.01 });
   Route.post('/slow/impatient', SlowCountController).block({ lock: 2, wait: 0.01 });
   Route.post('/save', SaveController);
   Route.post('/fail', FailingController);
@@ -761,6 +762,140 @@ describe('StartSession and shared caches', () => {
       expect(warned).toHaveLength(1);
       expect(warned[0]).toMatch(/^The session lock could not be freed/);
     });
+
+    // A plain function in place of `unlock`: a spy that returns a rejecting promise would handle the rejection itself.
+    const hangRelease = () => {
+      const original = MemoryStore.prototype.unlock;
+      let fail: (error: Error) => void = () => {};
+      let calls = 0;
+
+      MemoryStore.prototype.unlock = function () {
+        calls++;
+
+        return new Promise<boolean>((_, reject) => {
+          fail = reject;
+        });
+      };
+
+      onTestFinished(() => {
+        MemoryStore.prototype.unlock = original;
+      });
+
+      return { calls: () => calls, fail: (error: Error) => fail(error) };
+    };
+    const contextLogger = (warned: { message: string; context: unknown }[]): Logger => {
+      const log: Logger = {
+        debug() {},
+        info() {},
+        warn: (message, context) => void warned.push({ message, context }),
+        error() {},
+        child: () => log,
+      };
+
+      return log;
+    };
+    const bootHeld = () => {
+      const warned: { message: string; context: unknown }[] = [];
+      const booted = boot(
+        {},
+        {},
+        {
+          providers: [
+            CacheServiceProvider,
+            class {
+              register = (container: Container) => container.instance(Logger, contextLogger(warned));
+            },
+          ],
+        },
+      );
+
+      return { warned, booted };
+    };
+    const cookieJar = (response: Response) =>
+      response.headers
+        .getSetCookie()
+        .map((header) => header.split(';')[0])
+        .join('; ');
+
+    it('answers a blocked request whose session lock does not free, and warns', { timeout: 10_000 }, async () => {
+      const { warned, booted } = bootHeld();
+      const { send, application } = await booted;
+      const first = await send('/count');
+      const id = await application.container
+        .make(Encrypter)
+        .decrypt(sealedSession(first), `cookie:${sessionCookieName(application.container.make(SessionConfig))}`);
+      const hung = hangRelease();
+      const response = await send('/count/held', { method: 'POST', headers: { cookie: cookieJar(first) } });
+
+      expect(hung.calls()).toBe(1);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ visits: 2 });
+      expect(warned).toHaveLength(1);
+      expect(warned[0]!.message).toMatch(/^The session lock could not be freed/);
+      expect(JSON.stringify(warned[0]!.context)).toContain('did not answer within 2000 ms');
+      expect(JSON.stringify(warned[0])).not.toContain(sessionKey(id));
+    });
+
+    it(
+      'keeps the lock of a request whose release did not answer: the next blocked request of the session answers 423',
+      { timeout: 10_000 },
+      async () => {
+        const { booted } = bootHeld();
+        const { send } = await booted;
+        const first = await send('/count');
+        const headers = { cookie: cookieJar(first) };
+
+        hangRelease();
+        expect((await send('/count/held', { method: 'POST', headers })).status).toBe(200);
+
+        const refused = await send('/count/held', { method: 'POST', headers });
+
+        expect(refused.status).toBe(423);
+        expect(refused.headers.get('retry-after')).toBe('30');
+      },
+    );
+
+    it('leaves no timer behind after a release that answered in time', async () => {
+      const { booted } = bootHeld();
+      const { send } = await booted;
+      const first = await send('/count');
+      const headers = { cookie: cookieJar(first) };
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      onTestFinished(() => void vi.useRealTimers());
+
+      const before = vi.getTimerCount();
+      const response = await send('/count/held', { method: 'POST', headers });
+
+      expect(response.status).toBe(200);
+      expect(vi.getTimerCount(), 'the 2 seconds wait of the release is still pending').toBe(before);
+    });
+
+    it(
+      'drops a release that fails after the bound, without an unhandled rejection or a second warning',
+      { timeout: 10_000 },
+      async () => {
+        const unhandled: unknown[] = [];
+        const collect = (reason: unknown) => void unhandled.push(reason);
+
+        process.on('unhandledRejection', collect);
+
+        try {
+          const { warned, booted } = bootHeld();
+          const { send } = await booted;
+          const first = await send('/count');
+          const hung = hangRelease();
+
+          expect((await send('/count/held', { method: 'POST', headers: { cookie: cookieJar(first) } })).status).toBe(200);
+          hung.fail(new Error('EMFILE: too many open files'));
+          await sleep(20);
+          expect(unhandled).toEqual([]);
+          expect(warned).toHaveLength(1);
+        } finally {
+          process.off('unhandledRejection', collect);
+        }
+      },
+    );
   });
 
   it('without block(): concurrent read-modify-writes of one key — the last write wins (the compare-and-set merges, it cannot add)', async () => {

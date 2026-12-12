@@ -328,7 +328,11 @@ blocks the password change and "sign out other devices".
 
 A running request keeps its lock and renews it every third of `lock`. `lock`, 10 seconds by default, only sets how long the lock of a request that crashed, or whose process stopped, stays.
 
-When freeing the lock after the request fails with an error, the answer stays as it is (not a 500), and the log gets a warning. The lock may stay for at most `lock` seconds. A blocked request of this session that comes meanwhile gets it once it has expired, or answers 423 when `wait` ends first. A store that does not answer holds back the answer for as long as it does not answer; the lock still ends after `lock` seconds, because the request stopped renewing it.
+When freeing the lock after the request fails with an error, the answer stays as it is (not a 500), and the log gets a warning. The same happens when the cache does not answer within 2 seconds: the answer goes out then, and the log gets the same warning. The lock may stay until it expires. A blocked request of this session that comes meanwhile gets it once it has expired, or answers 423 when `wait` ends first.
+
+The request no longer renews the lock, so it expires on its own at most `lock` seconds after the answer. With Redis, that time counts from when Redis carried out the request's last renewal, which a Redis that answers slowly may do after the answer. A release that arrives late frees the lock only while it still belongs to this request.
+
+The 2 seconds apply only to freeing the lock. A cache that does not answer while the request takes the lock (`wait` counts only between attempts) or checks it before saving the session holds the answer back for as long as it does not answer.
 
 A request that hangs holds its session's lock as long as the process lives. The other blocked requests of that session answer 423 after `wait`. No other session and no other route is affected.
 
