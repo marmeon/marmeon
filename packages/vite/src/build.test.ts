@@ -923,7 +923,7 @@ describe('a package of the workspace without its build', () => {
     expect(refused.out).not.toContain('realpath');
     expect(refused.out).not.toMatch(/^\s+at /m);
 
-    // The client build passes with its entry; the server build then names the server entry.
+    // With its client entry built, the build names the missing server entry before anything is written.
     write(root, { 'packages/status-admin/dist/client.js': 'export {};\n' });
     const server = build(root, '--no-typecheck');
 
@@ -941,6 +941,34 @@ describe('a package of the workspace without its build', () => {
     expect(built.out).toContain('Built dist/client and dist/server');
     expect(built.code).toBe(0);
   }, 90_000);
+
+  it('refuses a missing server entry before the client build writes anything: dist/client and dist/server stay as the last build left them', () => {
+    const root = adminApp();
+
+    write(root, {
+      'packages/status-admin/dist/client.js': 'export {};\n',
+      'packages/status-admin/dist/ssr.js': "export const render = () => 'admin';\n",
+      'packages/status-admin/dist/views/Index.js': "export default 'admin page';\n",
+    });
+    expect(build(root, '--no-typecheck').code).toBe(0);
+
+    // `emptyOutDir` would delete the marker, and a rewritten manifest would differ from the first build's.
+    const marker = join(root, 'dist/client/kept-from-last-build.txt');
+    const manifest = join(root, 'dist/client/.vite/manifest.json');
+
+    writeFileSync(marker, 'last build');
+    writeFileSync(manifest, '{"kept":"from last build"}');
+    const serverBefore = readFileSync(join(root, 'dist/server/ssr-admin.js'), 'utf8');
+
+    rmSync(join(root, 'packages/status-admin/dist/ssr.js'));
+    const refused = build(root, '--no-typecheck');
+
+    expect(refused.code).toBe(1);
+    expect(refused.out).toContain(`✗ ${refusal('ssr.js', 'server')}\n`);
+    expect(readFileSync(marker, 'utf8')).toBe('last build');
+    expect(readFileSync(manifest, 'utf8')).toBe('{"kept":"from last build"}');
+    expect(readFileSync(join(root, 'dist/server/ssr-admin.js'), 'utf8')).toBe(serverBefore);
+  }, 120_000);
 
   it('prints another K7 of the Vite step as its own message, without a stack', () => {
     const root = adminApp({ namespace: 'Bad Name', entry: { client: './client', ssr: './ssr' }, views: './views' });
