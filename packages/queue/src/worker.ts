@@ -2604,7 +2604,7 @@ export class Worker {
       );
   }
 
-  /** Frees a unique job's lock; a cache that fails is logged — the lock then expires after `uniqueFor`. */
+  /** Frees a unique job's lock; a cache that fails or does not answer within 2 seconds is logged — the lock then expires after `uniqueFor`. */
   async #releaseUnique(record: JobRecord, moment: 'processing' | 'done'): Promise<void> {
     try {
       await releaseUnique(this.#deps.runner.cache, record, moment);

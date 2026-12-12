@@ -20,6 +20,30 @@ export class SessionLottery {
   }
 }
 
+/** How long freeing a block() route's session lock waits for the cache: the 2 seconds `schedule:work` gives its locks when it stops. */
+const LEASE_RELEASE_WAIT_MS = 2000;
+
+/**
+ * Waits at most `ms` for `lease.release()` and throws when the cache does not answer by then. The call itself cannot be
+ * cancelled and goes on: a late answer is dropped (it frees only the lock of its own owner), a late rejection is handled by the race.
+ * The timer is not unref'd, so the process stays until the warning is out, and it is cleared once the wait ends.
+ */
+async function releaseWithin(lease: LockLease, ms = LEASE_RELEASE_WAIT_MS): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const release = (async () => lease.release())();
+
+  try {
+    await Promise.race([
+      release,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`the cache did not answer within ${ms} ms`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Marks the middleware that starts a session — internal: the kernel reads it from a route's middleware to tell an island that
  * needs the visitor's session (`Symbol.for`: the same symbol in @marmeon/server, without an export).
@@ -189,12 +213,13 @@ export class StartSession {
     } finally {
       if (lease) {
         try {
-          await lease.release();
+          await releaseWithin(lease);
         } catch (error) {
-          // A release error replaces neither the answer nor the error of the request. The lease renews nothing any more, so the
-          // lock runs out on its own and no other owner holds it before. The message names no lock or store key.
+          // A release error, or one that does not answer within 2 seconds, replaces neither the answer nor the error of the
+          // request. The lease renews nothing any more, so the lock runs out on its own and no other owner holds it before.
+          // The message names no lock or store key.
           this.#report(
-            `The session lock could not be freed after the request: it may stay until it expires (${ctx.route?.blocking?.lockSeconds} s at most), and the next blocked request of this session may wait for it`,
+            `The session lock could not be freed after the request: it may stay until it expires (${ctx.route?.blocking?.lockSeconds} s after its last renewal at most), and the next blocked request of this session may wait for it`,
             error,
           );
         }
