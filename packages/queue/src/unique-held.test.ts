@@ -727,6 +727,24 @@ describe('a cache that does not answer when a lock is freed after the job ran', 
     expect(performance.now() - before).toBeLessThanOrEqual(2000);
   });
 
+  it('frees the key of a dispatch whose lock reply is lost once, within the bound', async () => {
+    const { application, queue } = await booted({});
+
+    await using _ = application;
+    const take = vi.spyOn(MemoryStore.prototype, 'lock').mockRejectedValue(new Error('reply lost'));
+
+    onTestFinished(() => take.mockRestore());
+    const hung = hangReleases();
+    const before = performance.now();
+
+    expect(await finish(queue.dispatch(SyncDoneJob, {}, done))).toMatchObject({
+      status: 'rejected',
+      reason: new Error('reply lost'),
+    });
+    expect(hung.calls()).toBe(1);
+    expect(performance.now() - before).toBeLessThanOrEqual(2000);
+  });
+
   it('processes a unique job on a worker and keeps its key held', async () => {
     const { application, lines, queue } = await booted({});
 

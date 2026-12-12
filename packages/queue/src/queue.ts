@@ -1088,7 +1088,7 @@ export class QueueManager implements Queue {
       taken = await lock.get();
     } catch (error) {
       // The lock may be set although its reply was lost: free it (owner-checked, so only this dispatch's).
-      await lock.release().catch(() => {});
+      await freeWithin(() => lock.release()).catch(() => {});
       throw error;
     }
 
