@@ -19,7 +19,7 @@ import {
   type HttpContext,
   type Next,
 } from '@marmeon/http';
-import { LOCATION_HEADER, PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
+import { LOCATION_HEADER, PAGE_HEADER, PROTOCOL_VERSION, RELOAD_HEADER } from '@marmeon/http/protocol';
 import { UPLOAD_HEADER } from '@marmeon/http/protocol';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { describe, expect, it } from 'vitest';
@@ -464,6 +464,8 @@ describe('createHttpKernel — requests & responses', async () => {
 
         expect(response.status).toBe(409);
         expect(response.headers.get(LOCATION_HEADER)).toBe(new URL(to, 'http://localhost/').href);
+        // Leaving the app, not signing in or out: a visit that kept the page asks its navigation guard first.
+        expect(response.headers.get(RELOAD_HEADER)).toBe('foreign');
         expect(response.headers.get('location')).toBeNull();
       },
     );

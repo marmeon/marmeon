@@ -10,6 +10,7 @@ import {
   MAX_LAYER_DEPTH,
   PAGE_HEADER,
   REGION_HEADER,
+  RELOAD_HEADER,
   type PageObject,
   PROTOCOL_VERSION,
 } from '../protocol.ts';
@@ -1102,6 +1103,143 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
         await navigator.visit('/people', { ignoreGuards: true });
         answer(true);
         expect(await old).toBeUndefined();
+        expect(visible().url).toBe('/people');
+      });
+    });
+
+    describe('an answer that leaves the app or is no page', () => {
+      const edit = () => page('/users/1/edit', { title: 'Draft' }, 'user-profile/Edit');
+      /** The server's answer to a redirect to another site: a full load of it — leaving the app, not signing in or out. */
+      const foreign = () =>
+        new Response(null, {
+          status: 409,
+          headers: { [LOCATION_HEADER]: 'https://other.example/x', [RELOAD_HEADER]: 'foreign' },
+        });
+      /** A redirect to another site that `fetch` followed (a proxy's, not the server's). */
+      const followed = () => {
+        const response = pageResponse(page('/x', {}, 'Elsewhere'));
+
+        Object.defineProperty(response, 'url', { value: 'https://other.example/x' });
+
+        return response;
+      };
+      const unauthorized = () =>
+        new Response(JSON.stringify({ message: 'Unauthenticated.' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        });
+      const upload = { method: 'post', data: {}, only: [], preserveState: true } as const;
+
+      it('a partial reload answered with a redirect to another site asks first: Stay keeps the page and loads nothing, Leave goes', async () => {
+        const { asked, confirm } = asking([false, true]);
+        const { win, navigator, visible } = tab(edit(), undefined, { confirm });
+
+        win.handler = foreign;
+        navigator.use(guard).add({ message: 'Unsaved changes.' });
+        expect(await navigator.visit('/media', upload)).toBeUndefined();
+        expect(asked).toEqual([{ kind: 'leave', message: 'Unsaved changes.' }]);
+        expect(win.loads).toEqual([]);
+        expect(visible().url).toBe('/users/1/edit');
+        expect(visible().props).toEqual({ title: 'Draft' });
+        expect(win.current.url).toBe(`${ORIGIN}/users/1/edit`);
+        await navigator.visit('/media', upload);
+        expect(asked).toHaveLength(2);
+        expect(win.loads).toEqual(['assign https://other.example/x']);
+      });
+
+      it('a redirect to another site that fetch followed asks the same way', async () => {
+        const { asked, confirm } = asking([false]);
+        const { win, navigator, visible } = tab(edit(), undefined, { confirm });
+
+        win.handler = followed;
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        expect(await navigator.reload({ only: ['title'] })).toBeUndefined();
+        expect(asked).toHaveLength(1);
+        expect(win.loads).toEqual([]);
+        expect(visible().component).toBe('user-profile/Edit');
+      });
+
+      it('a partial reload answered with no page — a JSON 401 — asks: Stay loads nothing', async () => {
+        const { asked, confirm } = asking([false, true]);
+        const { win, navigator, visible } = tab(edit(), undefined, { confirm });
+
+        win.handler = unauthorized;
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        expect(await navigator.reload({ only: ['title'] })).toBeUndefined();
+        expect(asked).toHaveLength(1);
+        expect(win.loads).toEqual([]);
+        expect(visible().url).toBe('/users/1/edit');
+        await navigator.reload({ only: ['title'] });
+        expect(asked).toHaveLength(2);
+        expect(win.loads).toHaveLength(1);
+      });
+
+      it('a dialog’s request answered with a redirect to another site asks about the page beneath', async () => {
+        const { asked, confirm } = asking([false]);
+        const { win, navigator, visible } = tab(page('/users/1'), undefined, { confirm });
+
+        win.handler = (url) =>
+          pageResponse({ ...page(new URL(url).pathname, {}, 'user-profile/Edit'), layer: { key: 'edit', base: '/users/1' } });
+        await navigator.visit('/users/1/edit', { layer: true });
+        navigator.use(guard).add({ message: 'Page.' });
+        win.handler = foreign;
+        expect(await navigator.layers[0]!.visit('/users/1/links', { method: 'post', data: {} })).toBeUndefined();
+        expect(asked).toEqual([{ kind: 'leave', message: 'Page.' }]);
+        expect(win.loads).toEqual([]);
+        expect(navigator.layers).toHaveLength(1);
+        expect(visible().url).toBe('/users/1');
+      });
+
+      it('a request in the background is dropped while a guard holds — nothing asked, nothing loaded', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator, visible } = tab(edit(), undefined, { confirm });
+        let dirty = true;
+
+        win.handler = foreign;
+        navigator.use(guard).add({ message: 'Unsaved.', active: () => dirty });
+        await navigator.visit('/users/1/edit', { async: true, only: ['x'] });
+        expect(asked).toEqual([]);
+        expect(win.loads).toEqual([]);
+        expect(visible().url).toBe('/users/1/edit');
+        dirty = false;
+        await navigator.visit('/users/1/edit', { async: true, only: ['x'] });
+        expect(win.loads).toEqual(['assign https://other.example/x']);
+      });
+
+      it('a plain page visit asked before it went — its answer elsewhere asks no second time; ignoreGuards: true never asks', async () => {
+        const { asked, confirm } = asking([true]);
+        const { win, navigator } = tab(edit(), undefined, { confirm });
+
+        win.handler = foreign;
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        await navigator.visit('/elsewhere');
+        expect(asked).toHaveLength(1);
+        expect(win.loads).toEqual(['assign https://other.example/x']);
+
+        const second = tab(edit(), undefined, { confirm });
+
+        second.win.handler = unauthorized;
+        second.navigator.use(guard).add({ message: 'Unsaved.' });
+        await second.navigator.reload({ only: ['title'], ignoreGuards: true });
+        expect(asked).toHaveLength(1);
+        expect(second.win.loads).toHaveLength(1);
+      });
+
+      it('a newer visit while the question is open wins — answering Leave afterwards loads nothing', async () => {
+        let answer: (leave: boolean) => void = () => undefined;
+        const { win, navigator, visible } = tab(edit(), undefined, {
+          confirm: () => new Promise<boolean>((resolve) => (answer = resolve)),
+        });
+
+        win.handler = (url) => (new URL(url).pathname === '/media' ? foreign() : pageResponse(page('/people', {}, 'Home')));
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        const old = navigator.visit('/media', upload);
+
+        await settle();
+        await navigator.visit('/people', { ignoreGuards: true });
+        answer(true);
+        expect(await old).toBeUndefined();
+        expect(win.loads).toEqual([]);
         expect(visible().url).toBe('/people');
       });
     });
