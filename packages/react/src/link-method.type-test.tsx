@@ -13,7 +13,7 @@ export function packageLinks() {
       <Link route="cms.entries.destroy" onClick={(event) => event.currentTarget.form}>
         a button's event without a method
       </Link>
-      <Link route="cms.entries.destroy" disabled name="n" value="v" formAction="/x">
+      <Link route="cms.entries.destroy" disabled name="n" value="v" formNoValidate>
         button attributes without a method
       </Link>
       <Link route="cms.entries.destroy" method="post">
@@ -89,6 +89,22 @@ export function packageLinkErrors() {
       {/* @ts-expect-error */}
       <Link route="cms.entries.index" type="text/html">
         a button's type stays the link's
+      </Link>
+      {/* @ts-expect-error */}
+      <Link route="cms.entries.destroy" formAction="https://elsewhere.example/collect">
+        a button never sends its form elsewhere
+      </Link>
+      {/* @ts-expect-error */}
+      <Link route="cms.entries.destroy" method="post" formMethod="get">
+        a written POST never sends by another method
+      </Link>
+      {/* @ts-expect-error */}
+      <Link route="cms.entries.destroy" method="delete" formTarget="_blank">
+        a written button has no formTarget
+      </Link>
+      {/* @ts-expect-error */}
+      <Link route="cms.entries.destroy" formEncType="text/plain">
+        a button has no formEncType
       </Link>
       {/* @ts-expect-error */}
       <Link route="cms.entries.index" bogus>

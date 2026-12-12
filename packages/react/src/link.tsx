@@ -108,7 +108,13 @@ interface NoPrefetch {
 }
 
 type AnchorAttributes = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'>;
-type ButtonAttributes = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type'>;
+/**
+ * A button's attributes — not its `type` (the link decides it), and not the ones that would send its form elsewhere: `formAction`,
+ * `formMethod`, `formTarget` and `formEncType` override the form's own target and method without JavaScript, past the check that
+ * keeps the page's CSRF token on this site.
+ */
+type ButtonAttributes = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type' | FormOverride>;
+type FormOverride = 'formAction' | 'formMethod' | 'formTarget' | 'formEncType';
 
 /** `<Link href="/somewhere">` — any URL, external ones included. Partial reloads (`only`) are not checked. */
 type HrefLinkProps =
@@ -393,7 +399,7 @@ export function Link<const N extends BrowserRouteNameInput = never>(props: LinkP
           onClick={handleClick}
           {...pending}
           {...handlers}
-          {...(rest as ButtonAttributes)}
+          {...(withoutFormOverrides(rest) as ButtonAttributes)}
         />
       </form>
     );
@@ -474,6 +480,17 @@ function sameOrigin(href: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** The attributes of a button that override its form's target, method, window or encoding — lower case, as HTML reads names. */
+const FORM_OVERRIDES = new Set(['formaction', 'formmethod', 'formtarget', 'formenctype']);
+
+/**
+ * The props of a sending link's button without {@link FORM_OVERRIDES}, in any case (`FORMACTION` too): the type refuses them, a
+ * cast or a spread object must not carry them past it — the form's `action` and `method` are what the token check judged.
+ */
+function withoutFormOverrides(props: object): object {
+  return Object.fromEntries(Object.entries(props).filter(([name]) => !FORM_OVERRIDES.has(name.toLowerCase())));
 }
 
 /** Whether `href` is an http(s) address as the URL parser reads it (`javascript:`, `data:` … are not) — the check of a visit, quiet. */
