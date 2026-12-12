@@ -181,9 +181,11 @@ export const ONCE_HEADER = 'x-marmeon-once';
 export const ONCE_SCOPE_HEADER = 'x-marmeon-once-scope';
 
 /**
- * Why a `409` with {@link LOCATION_HEADER} reloads the page: `version` — a new build, which the client may postpone; anything
- * else (`entry`: the page belongs to another package entry's document; `history`: signing in or out, or no header at all) is a
- * document change nothing can stop. Only the exact value `version` is cancelable; `ClearClientHistory` overwrites it on every 409 it makes.
+ * Why a `409` with {@link LOCATION_HEADER} reloads the page: `version` — a new build, which the client may postpone; `foreign` — a
+ * redirect to another site, which a visit that kept the page (a partial reload, a dialog's request) asks its navigation guard about
+ * first; anything else (`entry`: the page belongs to another package entry's document; `history`: signing in or out, or no header at
+ * all) is a document change nothing can stop. Only the exact value `version` is cancelable; `ClearClientHistory` overwrites it on
+ * every 409 it makes.
  */
 export const RELOAD_HEADER = 'x-marmeon-reload';
 

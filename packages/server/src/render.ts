@@ -1205,7 +1205,8 @@ export async function toActionResponse(response: Response): Promise<Response> {
 }
 
 /**
- * A page request (or an upload's target request) answered with a redirect to another origin becomes `409` with `x-marmeon-location`, the client's full load.
+ * A page request (or an upload's target request) answered with a redirect to another origin becomes `409` with `x-marmeon-location`
+ * and `x-marmeon-reload: foreign`, the client's full load.
  * The client's `fetch` would follow the redirect and send its `x-xsrf-token` header on to that origin. "Another" is measured
  * against the origin the request came to (after `SERVER_TRUSTED_PROXIES`); a protocol-relative `//host` is another origin. Same-origin
  * redirects, and anything but http(s), pass as they are.
@@ -1229,6 +1230,8 @@ export async function leaveForeignRedirect(response: Response, request: Request)
 
   for (const name of ['location', 'content-type', 'content-length', PAGE_HEADER]) headers.delete(name);
   headers.set(LOCATION_HEADER, target.href);
+  // Leaving the app, not signing in or out: a visit that kept the page asks its navigation guard before it goes.
+  headers.set(RELOAD_HEADER, 'foreign');
   // The answer depends on the request kind: a shared cache must not hand this 409 to a plain load.
   headers.set('cache-control', 'no-store');
   const vary = new Set(

@@ -14,6 +14,7 @@ import {
   MAX_LAYER_DEPTH,
   protocolHeaders,
   REGION_HEADER,
+  RELOAD_HEADER,
   speaksProtocol,
   VERSION_HEADER,
   type PageObject,
@@ -134,7 +135,7 @@ export interface VisitOptions extends VisitCallbacks {
   /**
    * A partial reload: the server sends (and computes) only these props of the current page, merged into the props the page
    * has. Applies when the response is the same page component; `always()` props come anyway. An answer that is another page of
-   * the app (a redirect elsewhere) asks the navigation guard first, as any visit does, unless `ignoreGuards` passes it; in the
+   * the app (a redirect elsewhere), leaves the app or is no page asks the navigation guard first, as any visit does, unless `ignoreGuards` passes it; in the
    * background it is dropped instead (see `async`). See docs/navigation.md#leaving-with-unsaved-changes.
    */
   only?: readonly string[];
@@ -145,7 +146,7 @@ export interface VisitOptions extends VisitCallbacks {
   /**
    * In the background (a poll, "load more" as you scroll): no progress bar, it does not cancel the visit under way
    * and a newer visit does not cancel it. It lands only on the page it started from — moved on meanwhile, the
-   * answer is dropped, and so is any answer that would close a dialog with a guard or replace a guarded page (a page, a dialog in place, a dialog over a dialog).
+   * answer is dropped, and so is any answer that would close a dialog with a guard or replace a guarded page (a page, a dialog in place, a dialog over a dialog, another document).
    */
   async?: boolean;
   /**
@@ -859,6 +860,8 @@ export class Navigator {
     // What a full load the server asks for (a new build) would lose that this visit was allowed to leave already.
     const consented =
       options.ignoreGuards === true || (!keeps && level === 0 && options.layer !== true) ? true : options.ignoreGuards;
+    // The levels its guards were asked about before it went: none for a visit that keeps the page, a dialog's own for a dialog's.
+    const asked = keeps ? () => false : pending.leaving;
 
     // A write changes what pages fetched ahead show: none of them is used after it.
     if (method !== 'get') this.#all('write');
@@ -926,7 +929,12 @@ export class Navigator {
           const answered = this.#first('response', response, pending, visit, signal);
 
           if (answered) return answered;
-          page = await this.#read(response, { replace, failed: true, consented }, visit, options);
+          // An answer that makes the browser load another document (another site, no page) takes every level: the ones the
+          // visit did not ask about ask now — a plain page visit asked about all of them before it went.
+          const leave = async () =>
+            (await this.#mayTake((at) => !asked(at), options, background)) && !signal.aborted && !core.left;
+
+          page = await this.#read(response, { replace, failed: true, consented, leave }, visit, options);
         }
 
         if (!page || signal.aborted) return undefined;
@@ -955,11 +963,11 @@ export class Navigator {
           },
           core.window.location.href,
         );
-        const asked = keeps ? () => false : pending.leaving;
-        const unasked = (at: number) => takes(at) && !asked(at);
+        let may = this.#mayTake((at) => takes(at) && !asked(at), options, background);
 
-        if (options.ignoreGuards !== true && core.blocking(unasked, options.ignoreGuards).length > 0) {
-          if (background || !(await core.mayLeave(unasked, options.ignoreGuards)) || signal.aborted) return undefined;
+        if (may !== true) {
+          if (may instanceof Promise) may = await may;
+          if (!may || signal.aborted) return undefined;
           // The visit's layer may have closed meanwhile.
           if (gone()) return undefined;
         }
@@ -1428,25 +1436,45 @@ export class Navigator {
   }
 
   /**
+   * Whether a visit's answer may take the levels `unasked` off the screen: at once (no promise) when no guard on them holds or the
+   * visit passes them all. Otherwise a request in the background is dropped, never asked; a visit asks the guard.
+   */
+  #mayTake(unasked: (level: number) => boolean, options: VisitOptions, background: boolean): boolean | Promise<boolean> {
+    const core = this.#core;
+
+    if (options.ignoreGuards === true || core.blocking(unasked, options.ignoreGuards).length === 0) return true;
+
+    return background ? false : core.mayLeave(unasked, options.ignoreGuards);
+  }
+
+  /**
    * The page object of a response — or undefined when there is none to show: a full page load took over
-   * (409, a response to a read that is not a page), or the visit failed: a 5xx (when `failed`) or a write's answer that is
+   * (409, a response to a read that is not a page) — or would, and `leave` kept the page — or the visit failed: a 5xx (when `failed`) or a write's answer that is
    * no page, reported as an `exception`.
    */
   async #read(
     response: Response,
-    { replace, failed, consented }: ReadOptions,
+    { replace, failed, consented, leave }: ReadOptions,
     visit: Visit,
     callbacks: VisitCallbacks,
   ): Promise<PageObject | undefined> {
     if (isForeign(response, this.#core.window)) {
       // A redirect led to another site: nothing of it is read as a page — the browser follows it with a full load.
       await response.body?.cancel();
+      if (leave && !(await leave())) return undefined;
       this.#away(response.url);
 
       return undefined;
     }
 
     if (response.status === 409 && response.headers.has(LOCATION_HEADER)) {
+      // A redirect to another site, which the server turned into a full load: leaving the app, unlike signing in or out.
+      if (response.headers.get(RELOAD_HEADER) === 'foreign' && leave && !(await leave())) {
+        await response.body?.cancel();
+
+        return undefined;
+      }
+
       // A new build, or signing in or out: load the page fully. The pages in memory go with this document.
       await this.#core.documentChange.change(response, replace ? 'replace' : 'assign', consented);
 
@@ -1498,6 +1526,12 @@ export class Navigator {
 
     if (!isPage) {
       // Not a page (e.g. a 401 JSON or a file download): let the browser handle it.
+      if (leave && !(await leave())) {
+        await response.body?.cancel();
+
+        return undefined;
+      }
+
       this.#away(response.url || visit.url);
 
       return undefined;
