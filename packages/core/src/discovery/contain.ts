@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 /** Whether `real` lies inside `root` (both real paths) and is not `root` itself. */
 export function isInside(root: string, real: string): boolean {
@@ -66,4 +66,37 @@ export function entryInside(dir: string, entry: string): boolean {
     if (parent === ancestor) return false;
     ancestor = parent;
   }
+}
+
+/**
+ * Whether `file` is no proof of a file of the app at `root`. It judges the real paths; a path that cannot be resolved is not the
+ * app. It is not when the file lies outside `root` (a symlink out of the app), or when a folder between it and `root` (the root
+ * excluded) has its own `package.json`: any entry of that name counts, a dangling link too, and so does a folder that cannot be
+ * inspected.
+ */
+export function leavesApp(root: string, file: string): boolean {
+  let realRoot: string;
+  let realFile: string;
+
+  try {
+    realRoot = realpathSync.native(root);
+    realFile = realpathSync.native(file);
+  } catch {
+    return true;
+  }
+
+  if (!isInside(realRoot, realFile)) return true;
+  for (let dir = dirname(realFile); dir !== realRoot && isInside(realRoot, dir);) {
+    try {
+      lstatSync(join(dir, 'package.json'));
+
+      return true;
+    } catch (error) {
+      if (!absent(error)) return true;
+    }
+
+    dir = dirname(dir);
+  }
+
+  return false;
 }

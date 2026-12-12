@@ -2,13 +2,22 @@ import { fileURLToPath } from 'node:url';
 
 const KEY = Symbol.for('marmeon.function-source');
 
+/** Where V8 says a function was defined: the absolute path of the file and the 1-based line. */
+export interface FunctionLocation {
+  readonly file: string;
+  readonly line: number;
+}
+
 /**
- * The absolute path of the file each function was defined in, read from V8's own record through an in-process
- * inspector session; `undefined` where V8 names no `file:` script. The session runs synchronously, so no app code runs
- * while the debugger is on: a `debugger;` statement there would pause the main thread with nobody to resume it.
+ * The file and line each function was defined at, read from V8's own record through an in-process inspector session;
+ * `undefined` where V8 names no `file:` script (Vite's module runner, `vm` with a relative filename and `new Function` give
+ * none). The file is the name V8 keeps for the script, not a proof of origin: code that names itself a `file:` URL
+ * (`//# sourceURL=`, `vm` with such a filename) is placed there. The line is V8's: for a class with a constructor, the
+ * constructor's line. The session runs synchronously, so no
+ * app code runs while the debugger is on: a `debugger;` statement there would pause the main thread with nobody to resume it.
  */
-export async function definingFiles(fns: readonly Function[]): Promise<Map<Function, string | undefined>> {
-  const result = new Map<Function, string | undefined>(fns.map((fn) => [fn, undefined]));
+export async function definingLocations(fns: readonly Function[]): Promise<Map<Function, FunctionLocation | undefined>> {
+  const result = new Map<Function, FunctionLocation | undefined>(fns.map((fn) => [fn, undefined]));
   let inspector: typeof import('node:inspector');
 
   try {
@@ -54,8 +63,11 @@ export async function definingFiles(fns: readonly Function[]): Promise<Map<Funct
           (property: { name: string }) => property.name === '[[FunctionLocation]]',
         );
         const url = scripts.get(location?.value?.value?.scriptId);
+        const lineNumber = location?.value?.value?.lineNumber;
 
-        if (url?.startsWith('file:')) result.set(fn, fileURLToPath(url));
+        if (url?.startsWith('file:') && Number.isInteger(lineNumber) && lineNumber >= 0) {
+          result.set(fn, { file: fileURLToPath(url), line: lineNumber + 1 });
+        }
       } catch {
         // no location for this function
       }

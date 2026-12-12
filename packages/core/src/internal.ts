@@ -21,7 +21,8 @@ export { missingEntryError } from './discovery/unbuilt.ts';
 export { importPackage } from './discovery/import-package.ts';
 export { isNamespace, isViewName } from './discovery/surface.ts';
 export type { PackageSurface } from './discovery/surface.ts';
-export { belongsTo, isInside } from './discovery/contain.ts';
+export { belongsTo, isInside, leavesApp } from './discovery/contain.ts';
+export { definingLocations } from './function-source.ts';
 export { findLockfile } from './discovery/trusted-folders.ts';
 export {
   findPackage,

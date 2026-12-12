@@ -1,11 +1,13 @@
 import { existsSync, globSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, matchesGlob, relative, sep } from 'node:path';
+import { join, matchesGlob, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Application } from '@marmeon/core';
 import {
+  definingLocations,
   escapesRoot,
   isNamespace,
   isViewName,
+  leavesApp,
   packageSurfaces,
   PAGE_TESTS_GLOB,
   PAGES_GLOB,
@@ -26,7 +28,6 @@ import {
 } from '@marmeon/http/internal';
 import { Router, type RouteDefinition } from '@marmeon/router';
 import { isControllerClass } from '@marmeon/router/internal';
-import { definingFiles } from './function-source.ts';
 
 /** Where the generated routes and views live, relative to the app root. Committed, like `bootstrap/database.d.ts`. */
 export const ROUTES_FILE = 'bootstrap/routes.ts';
@@ -274,9 +275,9 @@ export class RouteTypes {
    * Which file exports each controller class, and which classes the app defines without exporting them. The router
    * only holds the class objects, so: find the app's files that declare a class of that name (a cheap prefilter),
    * import them (already loaded — the routes imported them) and compare identities. Two modules with a
-   * `ShowController` each are told apart. A class no file exports is `unexported` only when V8 says an app file
-   * defines it, outside any folder with its own `package.json` and inside the app root after symlinks; a same-named
-   * class of a package does not qualify.
+   * `ShowController` each are told apart. A class no file exports is `unexported` only when V8 records an app file
+   * for its script, outside any folder with its own `package.json` and inside the app root after symlinks; a same-named
+   * class of a package does not qualify (unless its code names its own script after an app file).
    */
   async #locateControllers(
     routes: readonly RouteDefinition[],
@@ -339,10 +340,10 @@ export class RouteTypes {
       }
     }
 
-    for (const [fn, path] of await definingFiles(candidates)) {
-      if (path === undefined) continue;
+    for (const [fn, location] of await definingLocations(candidates)) {
+      if (location === undefined) continue;
       try {
-        const real = realpathSync.native(path);
+        const real = realpathSync.native(location.file);
 
         if (appFiles.has(real) && !leavesApp(realRoot, real)) unexported.add(fn);
       } catch {
@@ -352,25 +353,6 @@ export class RouteTypes {
 
     return { located, unexported };
   }
-}
-
-/**
- * Whether `file` is no proof of a class of the app: it lies outside `root` (a symlink out of the app), or a folder
- * between it and `root` (the root excluded) has its own `package.json`.
- */
-function leavesApp(root: string, file: string): boolean {
-  const outside = (path: string) => {
-    const below = relative(root, path);
-
-    return below.startsWith('..') || isAbsolute(below);
-  };
-
-  if (outside(file)) return true;
-  for (let dir = dirname(file); dir !== root && !outside(dir); dir = dirname(dir)) {
-    if (existsSync(join(dir, 'package.json'))) return true;
-  }
-
-  return false;
 }
 
 /** The names `<namespace>::<view>` of a package's views. */
