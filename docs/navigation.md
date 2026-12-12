@@ -438,10 +438,13 @@ another address, or an answer that closes a dialog over the one it kept. Then th
 has already run on the server, so an uploaded file is stored, and its flash messages show. A dialog's request that the server
 answers with a page asks about the page and the dialogs beneath it.
 
+The server's answer that closes dialogs (`closeLayer()`) asks the same way. It asks about every dialog it closes that the request
+did not ask about before it went: the dialogs beneath with `closeLayer({ layers: 2 })`, and the dialog itself when a partial
+reload kept it. Stay keeps them open, and the close's flash messages show.
+
 Background requests never ask. An answer that would close a dialog with a guard or replace a guarded page is dropped instead:
-a page, a dialog in place and a dialog over a dialog. Two answers are not asked about: one that leaves the app or is no page (a
-redirect to another site, a download), and the answer that closes a dialog (`closeLayer()`). A sign-in or sign-out never asks
-either, because it always loads the page anew.
+a page, a dialog in place, a dialog over a dialog and a close. One answer is not asked about: one that leaves the app or is no
+page (a redirect to another site, a download). A sign-in or sign-out never asks either, because it always loads the page anew.
 
 What a page may stop is limited on purpose, so that no page can trap its user:
 
