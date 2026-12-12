@@ -9,7 +9,7 @@ import {
   type Reauthenticator,
 } from '@marmeon/auth/internal';
 import { err, EventDispatcher, inTransaction, ok, type Clock, type Logger, type Result } from '@marmeon/core';
-import { withCode } from '@marmeon/core/internal';
+import { guardedLog, withCode } from '@marmeon/core/internal';
 import { Connections } from '@marmeon/database';
 import { OAuthSetupError } from '../config.ts';
 import type { SocialUser } from '../definition.ts';
@@ -349,9 +349,12 @@ export class SocialAccounts {
     try {
       removed = await removeLinkById(this.#connections, userId, id, provider);
     } catch (error) {
-      this.#logger.error(
-        'A provider account was linked for a session that had ended or could not be checked, and taking it out again failed: the link may be on without its owner having added it',
-        { user: userId, provider, error },
+      // Guarded: a sink that fails must not replace the error that is thrown, nor leave a rejection nobody handles.
+      guardedLog(() =>
+        this.#logger.error(
+          'A provider account was linked for a session that had ended or could not be checked, and taking it out again failed: the link may be on without its owner having added it',
+          { user: userId, provider, error },
+        ),
       );
       throw error;
     }
@@ -359,9 +362,12 @@ export class SocialAccounts {
     if (!removed) {
       const error = new Error('The link that was just written was already gone when it was to be taken out again.');
 
-      this.#logger.error(
-        'A provider account was linked for a session that had ended or could not be checked, and the link was already gone when it was to be taken out again (removed by another request): nothing says that this request is what removed it',
-        { user: userId, provider, error },
+      // Guarded, as above.
+      guardedLog(() =>
+        this.#logger.error(
+          'A provider account was linked for a session that had ended or could not be checked, and the link was already gone when it was to be taken out again (removed by another request): nothing says that this request is what removed it',
+          { user: userId, provider, error },
+        ),
       );
       throw error;
     }
@@ -449,10 +455,13 @@ export class SocialAccounts {
         await this.#store.touch(held.id, social);
       } catch {
         // The window is open and stays so; a failed refresh of what the provider reports is no reason to refuse. Nothing of the error is logged: it may quote data.
-        this.#logger.warn('Refreshing a linked provider account after a confirmation failed.', {
-          provider: subject.provider,
-          reason: 'touch',
-        });
+        // Guarded: a sink that fails must not turn the open window into a failure, nor leave a rejection nobody handles.
+        guardedLog(() =>
+          this.#logger.warn('Refreshing a linked provider account after a confirmation failed.', {
+            provider: subject.provider,
+            reason: 'touch',
+          }),
+        );
       }
     }
 

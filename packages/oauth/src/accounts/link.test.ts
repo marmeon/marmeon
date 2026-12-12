@@ -402,6 +402,92 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
       expect(w.state.events).toEqual([]);
     });
 
+    it('throws the error of the failed take-out, not the one of the logger, when the logger throws on its line', async () => {
+      w.signInAs(await w.add({ id: 1 }));
+      w.state.stillClaimed = [false];
+      const failure = new Error('database gone');
+      let calls = 0;
+
+      w.state.afterLog = () => {
+        calls++;
+        throw new Error('sink is down');
+      };
+
+      vi.mocked(removeLinkById).mockRejectedValueOnce(failure);
+      await expect(w.accounts.link(link('gh-1'))).rejects.toBe(failure);
+      expect(calls).toBe(1);
+      expect(w.state.events).toEqual([]);
+    });
+
+    it('throws the already-gone error, not the one of the logger, when the logger throws on its line', async () => {
+      w.signInAs(await w.add({ id: 1 }));
+      w.state.stillClaimed = [false];
+      let calls = 0;
+
+      w.state.afterLog = () => {
+        calls++;
+        throw new Error('sink is down');
+      };
+
+      vi.mocked(removeLinkById).mockResolvedValueOnce(false);
+      await expect(w.accounts.link(link('gh-1'))).rejects.toThrow(/already gone/);
+      expect(calls).toBe(1);
+      expect(w.state.events).toEqual([]);
+    });
+
+    it('throws the error of the failed take-out and leaves no unhandled rejection when the logger rejects on its line', async () => {
+      w.signInAs(await w.add({ id: 1 }));
+      w.state.stillClaimed = [false];
+      const failure = new Error('database gone');
+      let calls = 0;
+      const unhandled: unknown[] = [];
+      const listener = (reason: unknown) => void unhandled.push(reason);
+
+      w.state.afterLog = () => {
+        calls++;
+
+        return Promise.reject(new Error('sink rejected'));
+      };
+
+      vi.mocked(removeLinkById).mockRejectedValueOnce(failure);
+      process.on('unhandledRejection', listener);
+      try {
+        await expect(w.accounts.link(link('gh-1'))).rejects.toBe(failure);
+        for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        process.off('unhandledRejection', listener);
+      }
+
+      expect(calls).toBe(1);
+      expect(unhandled).toEqual([]);
+    });
+
+    it('throws the already-gone error and leaves no unhandled rejection when the logger rejects on its line', async () => {
+      w.signInAs(await w.add({ id: 1 }));
+      w.state.stillClaimed = [false];
+      let calls = 0;
+      const unhandled: unknown[] = [];
+      const listener = (reason: unknown) => void unhandled.push(reason);
+
+      w.state.afterLog = () => {
+        calls++;
+
+        return Promise.reject(new Error('sink rejected'));
+      };
+
+      vi.mocked(removeLinkById).mockResolvedValueOnce(false);
+      process.on('unhandledRejection', listener);
+      try {
+        await expect(w.accounts.link(link('gh-1'))).rejects.toThrow(/already gone/);
+        for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        process.off('unhandledRejection', listener);
+      }
+
+      expect(calls).toBe(1);
+      expect(unhandled).toEqual([]);
+    });
+
     it('takes the written link out when the check after the commit throws, and rethrows that error', async () => {
       w.signInAs(await w.add({ id: 1 }));
       const failure = new Error('read failed');
