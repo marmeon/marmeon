@@ -130,6 +130,8 @@ const claimUpdate = /^update jobs set reserved_at = \?, attempts = attempts \+ 1
 const claimSelect = /^select (\?|id) from jobs/;
 /** The locking read of a picked job by its id. */
 const lockPicked = /^select id, queue, payload, attempts, reserved_at from jobs\s+where id = /;
+/** The locking read of a claim that found no job by its picks: it reads a queue through an index. */
+const lockedQueueRead = /^select \? from jobs\s+\?\s+where queue = \? and reserved_at/;
 
 /** The record locks on the primary key of `jobs` that any transaction holds now. */
 async function primaryLocks(db: Connection<any>): Promise<number> {
@@ -190,14 +192,18 @@ async function behindBulk(queue: MysqlQueue, expired = false): Promise<void> {
   await sql`analyze table jobs`.execute(queue.connections!.get());
 }
 
-/** A driver on `db` whose claim stops after its write, still inside its transaction, until `release` resolves: it holds what it locked meanwhile. */
-function heldAtWrite(db: Connection<any>, clock: QueueUnderTest['clock']) {
+/**
+ * A driver on `db` whose claim stops after its write, still inside its transaction, until `release` resolves: it holds what it locked meanwhile. `seen`, if given,
+ * collects the text of every statement the claim ran, in order.
+ */
+function heldAtWrite(db: Connection<any>, clock: QueueUnderTest['clock'], seen?: string[]) {
   const holding = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const driver = new DatabaseQueueDriver(
     {
       db: watched(db, {
         after: async (text) => {
+          seen?.push(text);
           if (!claimUpdate.test(text)) return;
           holding.resolve();
           await release.promise;
@@ -809,46 +815,136 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
     }, 30_000);
   });
 
+  // Each claim starts after the claims before it have written their rows and still hold them. They do not race, because InnoDB keeps the lock of a skip-locked
+  // index read on the index entry of a job it skipped: a claim that has locked its row but not written it yet would wait for the fallback read of a claim that
+  // the test holds open, and neither could go on.
   it('holds a different row in each of several claims that are open at once: they do not wait for each other (skip locked)', async () => {
-    await withQueue(async ({ target, driver, clock }) => {
+    await withQueue(async ({ target, driver, clock, connections: queue }) => {
       const workers = 5;
 
       await driver.pushMany!(
         Array.from({ length: workers }, (_, n) => ({ queue: 'default', payload: `job ${n}`, delaySeconds: 0 })),
       );
-      // A barrier that opens only when every claim transaction has written its row and is still open: a claim that waited for another's row never gets here.
-      const writing = new Set<number>();
-      const everyone = Promise.withResolvers<void>();
       const own = Array.from({ length: workers }, () => databaseConnections(connectionOptions(target, 2)));
+      const seen = own.map((): string[] => []);
+      const releases: Array<PromiseWithResolvers<void>> = [];
+      const claims: Array<Promise<unknown>> = [];
 
+      expect(PICK_ATTEMPTS, 'the last claim loses every pick and falls back').toBe(workers - 1);
       try {
-        const claims = own.map((connections, worker) =>
-          new DatabaseQueueDriver(
-            {
-              db: watched(connections.get(), {
-                after: async (text) => {
-                  if (!claimUpdate.test(text)) return;
-                  if (writing.add(worker).size === workers) everyone.resolve();
-                  await Promise.race([
-                    everyone.promise,
-                    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the claims did not overlap')), 15_000)),
-                  ]);
-                },
-              }),
-              driver: 'mysql',
-            },
-            { retryAfterSeconds: 90, clock },
-          ).reserve(['default']),
-        );
-        const jobs = await Promise.all(claims);
+        for (let worker = 0; worker < workers; worker += 1) {
+          const claimer = heldAtWrite(own[worker]!.get(), clock, seen[worker]);
+          const claim = claimer.driver.reserve(['default']);
+          let timer: ReturnType<typeof setTimeout> | undefined;
+
+          releases.push(claimer.release);
+          claims.push(claim);
+          // Not a measurement: a claim that waits for a lock of an earlier one would otherwise stay silent until the lock wait of the server ends the test.
+          await Promise.race([
+            claimer.held(claim),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error(`claim ${worker} did not hold a row: it waits for a lock of an earlier claim`)),
+                15_000,
+              );
+            }),
+          ]).finally(() => clearTimeout(timer));
+        }
+
+        expect(await primaryLocks(queue!.get()), 'each open claim holds exactly one row of the primary key').toBe(workers);
+        for (let worker = 0; worker < workers; worker += 1) {
+          const locksById = seen[worker]!.filter((text) => lockPicked.test(text)).length;
+
+          // A claim that lost k picks locked k rows by id that others held, then its own; the last one lost every pick and read the queue instead.
+          if (worker < PICK_ATTEMPTS) expect(locksById, `claim ${worker}: ${worker} lost picks, then the win`).toBe(worker + 1);
+          else {
+            expect(locksById, 'the last claim: every pick lost').toBe(PICK_ATTEMPTS);
+            expect(
+              seen[worker]!.some((text) => lockedQueueRead.test(text)),
+              'the last claim falls back to a locking read of the queue',
+            ).toBe(true);
+          }
+        }
+
+        for (const release of releases) release.resolve();
+        const jobs = (await Promise.all(claims)) as Array<{ id: unknown; attempts: number } | undefined>;
 
         expect(new Set(jobs.map((job) => job?.id)).size, 'a different job in each claim').toBe(workers);
         expect(jobs.every((job) => job?.attempts === 1)).toBe(true);
       } finally {
+        for (const release of releases) release.resolve();
+        await Promise.allSettled(claims);
         for (const connections of own) await connections.destroy();
       }
     });
   }, 60_000);
+
+  it('fails the write of a claim with 1205 while the transaction of the app that skipped its job in a locking read is open, and loses no job', async () => {
+    await withQueue(async ({ target, driver, clock, connections }) => {
+      await driver.push('default', 'only job', 0);
+      const own = databaseConnections(connectionOptions(target, 2));
+      const locked = Promise.withResolvers<void>();
+      const write = Promise.withResolvers<void>();
+      let paused = false;
+
+      try {
+        // A claim on a transaction this test opens (the default isolation level), which waits two seconds for a lock at most on its connection.
+        const claim = own
+          .get<any>()
+          .transaction()
+          .execute(async (trx: Connection<any>) => {
+            await sql`set session innodb_lock_wait_timeout = 2`.execute(trx);
+
+            return new DatabaseQueueDriver(
+              {
+                db: watched(trx, {
+                  // The claim has locked its job by id and has not written it yet: the app's claim runs now.
+                  after: async (text) => {
+                    if (paused || !lockPicked.test(text)) return;
+                    paused = true;
+                    locked.resolve();
+                    await write.promise;
+                  },
+                }),
+                driver: 'mysql',
+                inTransaction: () => true,
+              },
+              { retryAfterSeconds: 90, clock },
+            ).reserve(['default']);
+          });
+        const failure = claim.then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+
+        await Promise.race([locked.promise, claim]);
+        await connections!
+          .get<any>()
+          .transaction()
+          .setIsolationLevel('read committed')
+          .execute(async (trx: Connection<any>) => {
+            // Longer than the wait of the claim above, and short enough that a read that waited for the held job fails with 1205 instead of the test timing out.
+            await sql`set session innodb_lock_wait_timeout = 5`.execute(trx);
+            // The job is held by the other claim: the picks and the locking read skip it, and the locking read keeps the index entry of the job it skipped locked.
+            expect(
+              await (driver as DatabaseQueueDriver).using(trx).reserve(['default']),
+              'the held job is skipped',
+            ).toBeUndefined();
+            write.resolve();
+            expect(await failure, 'the write waits for the transaction of the app, which is still open').toMatchObject({
+              errno: 1205,
+            });
+          });
+        // The transaction of the app has ended: the job is free again, and the next claim writes without waiting.
+        const next = new DatabaseQueueDriver({ db: own.get(), driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+
+        expect((await next.reserve(['default']))?.payload).toBe('only job');
+      } finally {
+        write.resolve();
+        await own.destroy();
+      }
+    });
+  }, 30_000);
 
   describe('inside a transaction of the app', () => {
     it('claims through it and without a transaction of its own: a rollback gives the job back, a commit keeps the claim', async () => {

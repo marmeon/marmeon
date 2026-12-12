@@ -569,6 +569,9 @@ async function claimPicked(
  * index, would make `for update skip locked` lock rows the claim does not take, and other workers would skip free jobs.
  * Both reads of `reserveAny` name {@link FAIR_CLAIM_INDEX}: on a small table whose rows are all due MySQL would plan a scan and a sort, and the sort makes `for update skip locked`
  * lock every row it matched until the claim ends, so every other claim in that time finds nothing.
+ * A locking read through an index also keeps locked the index entry of each row it skipped because another transaction holds it, until the claim ends. A write of such a row
+ * waits for it, for example the claim of another worker that locked the row by id and has not written it yet. In a transaction of our own that takes milliseconds; inside a
+ * transaction of the app it lasts until that transaction ends, at any isolation level.
  * With `except` these reads of `reserveAny` run only as the fallback after the picks: their `queue not in` filter lies outside the index, so they lock rows of the excluded queues they meet.
  */
 export function claimSelectStatements(sql: Sql, { now, expired, queue, except = [] }: MysqlClaim) {
@@ -1045,7 +1048,7 @@ async function claimByPriority(
 /**
  * A claim on MySQL without the column `priority`: of a named queue by {@link queuePickStatement}, of `reserveAny` with `except` by {@link expiredAnyStatement} and then
  * {@link duePickAnyStatement} (the expired claims first, then the due job by `available_at` and id). `reserveAny` without `except` reads through {@link FAIR_CLAIM_INDEX}
- * with locking reads alone: they filter only on that index's columns and lock just the row they take. The locking reads that follow lost picks ({@link claimLocking}) still
+ * with locking reads alone: they filter only on that index's columns and lock the row they take, and keep locked the index entries of the rows they skipped until the claim ends. The locking reads that follow lost picks ({@link claimLocking}) still
  * lock the rows of an excluded queue they meet. In a transaction of our own (READ COMMITTED) only until the read drops the row; inside a transaction of the app at REPEATABLE READ or
  * SERIALIZABLE they keep those locks until the app's transaction ends, and the worst case is an `except` that covers every queue.
  */
