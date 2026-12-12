@@ -1213,13 +1213,15 @@ export class QueueManager implements Queue {
         this.#warnedDelays.add(key);
         const what = label === undefined ? record.job : `${record.job} (${label})`;
 
-        this.#deps.logger
-          .child({ dispatched: record.job })
-          .warn(
-            `The sync queue connection "${connection}" runs ${what} at its dispatch, or at the commit inside a transaction, and ignores its delay of ${delay}s. Queue it on a worker's connection (database or redis) to delay it.`,
-          );
+        guardedLog(() =>
+          this.#deps.logger
+            .child({ dispatched: record.job })
+            .warn(
+              `The sync queue connection "${connection}" runs ${what} at its dispatch, or at the commit inside a transaction, and ignores its delay of ${delay}s. Queue it on a worker's connection (database or redis) to delay it.`,
+            ),
+        );
       } catch {
-        // A logger that throws must not fail a dispatch that works.
+        // Reading the label must not fail a dispatch that works; a logger that throws or rejects is skipped by guardedLog.
       }
     }
   }

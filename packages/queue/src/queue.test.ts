@@ -1326,7 +1326,7 @@ describe('a job that fails for good', () => {
     const broken: Logger = {
       ...silent,
       [level]: (message: string) => {
-        // Only the lines under test fail: the lines around them (`Processing …`) would end the job before the step.
+        // Only the lines under test fail, so that each test shows which line it guards.
         if (!message.startsWith(only)) return;
         told.push(message);
         if (how === 'throws') throw new Error('log sink down');
@@ -1460,6 +1460,55 @@ describe('a job that fails for good', () => {
       expect(await run()).toMatchObject({ released: 1 });
       expect(told.some((line) => line.startsWith('Released test.one-try (by the job)'))).toBe(true);
       expect(events.some((event) => event instanceof JobReleased)).toBe(true);
+      expect(await rejections.done()).toEqual([]);
+    });
+
+    it('still runs the job and emits JobProcessing and JobProcessed when the logger info() fails on "Processing"', async () => {
+      const rejections = unhandledRejections();
+      const told: string[] = [];
+
+      await using application = await app();
+      const { driver, events, run } = memoryWorker(application, failingAt('info', how, told, 'Processing'));
+
+      await push(application, driver, 'test.welcome', { userId: 1 });
+      await push(application, driver, 'test.welcome', { userId: 2 });
+      expect(await run()).toMatchObject({ processed: 2, failed: 0 });
+      expect(told).toEqual(['Processing test.welcome', 'Processing test.welcome']);
+      expect(application.seen.entries).toMatchObject([{ payload: { userId: 1 } }, { payload: { userId: 2 } }]);
+      expect(events.filter((event) => event instanceof JobProcessing)).toHaveLength(2);
+      expect(events.filter((event) => event instanceof JobProcessed)).toHaveLength(2);
+      expect(driver.entries()).toEqual([]);
+      expect(await rejections.done()).toEqual([]);
+    });
+
+    it('still emits JobProcessed and takes the next job when the logger info() fails on "Processed"', async () => {
+      const rejections = unhandledRejections();
+      const told: string[] = [];
+
+      await using application = await app();
+      const { driver, events, run } = memoryWorker(application, failingAt('info', how, told, 'Processed'));
+
+      await push(application, driver, 'test.welcome', { userId: 1 });
+      await push(application, driver, 'test.welcome', { userId: 2 });
+      expect(await run()).toMatchObject({ processed: 2, failed: 0 });
+      expect(told).toEqual(['Processed test.welcome', 'Processed test.welcome']);
+      expect(events.filter((event) => event instanceof JobProcessed)).toHaveLength(2);
+      expect(driver.entries()).toEqual([]);
+      expect(await rejections.done()).toEqual([]);
+    });
+
+    it('still runs a job the sync connection dispatches with a delay when the logger warn() fails on the delay warning', async () => {
+      const rejections = unhandledRejections();
+      const told: string[] = [];
+
+      await using application = await app({
+        env: { QUEUE_DRIVER: 'sync' },
+        logger: failingAt('warn', how, told, 'The sync queue connection'),
+      });
+
+      await application.container.make(Queue).dispatch(WelcomeJob, { userId: 1 }, { delay: 30 });
+      expect(told).toHaveLength(1);
+      expect(application.seen.entries).toMatchObject([{ payload: { userId: 1 } }]);
       expect(await rejections.done()).toEqual([]);
     });
   });
