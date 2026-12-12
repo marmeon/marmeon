@@ -3,6 +3,7 @@ import { durationToSeconds, type Duration, type StandardSchemaV1 } from '@marmeo
 import type { JobRecord, UniqueRecord } from './driver.ts';
 import type { JobMiddleware, JobStatics, SchemaOutput, UniqueDispatchOptions } from './job.ts';
 import { JobKeyLockError, MAX_DELAY_SECONDS, QueueError, type JobRegistry } from './registry.ts';
+import { longTimeout } from './timers.ts';
 
 // Unique jobs, `withoutOverlapping` and `job.once`: locks and markers in the app's cache (@marmeon/cache, an
 // optional peer — loaded where it is used). Every lock expires, so a crashed worker never blocks a key for good.
@@ -214,7 +215,32 @@ export function uniqueLock(cache: Cache, unique: Pick<UniqueRecord, 'lock' | 'fo
   return cache.lock(unique.lock, unique.for, owner);
 }
 
-/** Frees the unique lock of a job (if it has one and still holds it) — when it starts (`processing`) or ends (`done`). */
+/** How long freeing a lock after its work waits for the cache: the 2 seconds `schedule:work` gives its locks when it stops. */
+export const FREE_WAIT_MS = 2000;
+
+/**
+ * @internal Runs `free` and waits at most `ms` for it. Rejects with its error, or with one saying the cache did not answer.
+ * A late answer is dropped, a late rejection is handled (the race holds a reaction on it), and a late success can only
+ * free this owner's lock. The timer is not unref'ed, so a process that waits only for this call lives until the bound.
+ */
+export async function freeWithin<T>(free: () => Promise<T>, ms: number = FREE_WAIT_MS): Promise<T> {
+  const work = (async () => free())();
+  let timer: { clear(): void } | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = longTimeout(() => reject(new Error(`the cache did not answer within ${ms} ms`)), ms);
+  });
+
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    timer?.clear();
+  }
+}
+
+/**
+ * Frees the unique lock of a job (if it has one and still holds it) — when it starts (`processing`) or ends (`done`). A cache that
+ * does not answer within 2 seconds counts as a failure; the lock then expires on its own.
+ */
 export async function releaseUnique(
   cache: CacheSource,
   record: JobRecord | undefined,
@@ -223,7 +249,9 @@ export async function releaseUnique(
   if (!record?.unique) return;
   // A job unique until it is done keeps its lock while it starts (and while it retries).
   if (moment === 'processing' && record.unique.until !== 'processing') return;
-  await uniqueLock(await cache(), record.unique, record.uuid).release();
+  const unique = record.unique;
+
+  await freeWithin(async () => uniqueLock(await cache(), unique, record.uuid).release());
 }
 
 /** Seconds until an attempt that found its `job.once` key busy runs again. */
@@ -240,11 +268,11 @@ export class JobOnceBusyError extends Error {
 /**
  * Frees a lock after the work it guarded. A cache that fails then must not replace the outcome: with a `warn` hook the failure is
  * reported (the lock expires after `lock.seconds`) and the work keeps its result; without one it is thrown after a success (nothing
- * is swallowed) and dropped after a failure (the error of the work is the one to see). No lock name in the message: it holds payload-dependent keys.
+ * is swallowed) and dropped after a failure (the error of the work is the one to see). A cache that does not answer within 2 seconds counts as a failure. No lock name in the message: it holds payload-dependent keys.
  */
 async function freeAfter(lock: Lock, what: string, warn: ((error: unknown) => void) | undefined, failed: boolean): Promise<void> {
   try {
-    await lock.release();
+    await freeWithin(() => lock.release());
   } catch (error) {
     if (warn) {
       try {

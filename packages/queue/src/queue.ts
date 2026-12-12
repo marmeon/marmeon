@@ -69,6 +69,7 @@ import {
   type FlowTree,
 } from './batches.ts';
 import {
+  freeWithin,
   refuseDelayedExpiry,
   releaseUnique,
   storedUnique,
@@ -313,6 +314,24 @@ export async function assertPriority(priority: number, kind: string, name: strin
       ? `The jobs table of the "${name}" queue connection ${PRIORITY_COLUMN_MISSING}`
       : `The ${kind} queue connection "${name}" does not order jobs by priority.`,
   );
+}
+
+/** What a sync run did with the unique lock of its dispatch, which decides whether the dispatch frees it when the run fails. */
+interface SyncUnique {
+  /** An `'expiry'` lock holds whatever the job does. */
+  readonly keeps: boolean;
+  /** The job was read: an `'expiry'` lock is kept from then on. */
+  ran: boolean;
+  /**
+   * The lock was freed once, by the run or by the dispatch after a failed run (set before the cache is asked, so a cache
+   * that fails or does not answer counts too).
+   */
+  freed: boolean;
+}
+
+/** True when a failed dispatch must leave the lock alone: it is kept, or it was freed already. */
+function keptByRun(run: SyncUnique): boolean {
+  return (run.keeps && run.ran) || run.freed;
 }
 
 /** What a job class names for its dispatches (`static queue`, `static connection`); nothing for a value that is no class. */
@@ -1082,13 +1101,13 @@ export class QueueManager implements Queue {
     }
 
     // 'expiry' holds the key whatever the job does: a sync job that ran (and failed) keeps it.
-    const kept = unique.until === 'expiry' ? { ran: false } : undefined;
+    const kept: SyncUnique = { keeps: unique.until === 'expiry', ran: false, freed: false };
 
     try {
       await afterRollback(() => lock.release());
-      await this.#push([prepared], options, () => lock.release(), kept);
+      await this.#push([prepared], options, () => freeWithin(() => lock.release()), kept);
     } catch (error) {
-      if (!kept?.ran) await lock.release().catch(() => {});
+      if (!keptByRun(kept)) await freeWithin(() => lock.release()).catch(() => {});
       throw error;
     }
 
@@ -1097,13 +1116,13 @@ export class QueueManager implements Queue {
 
   /**
    * `failed`: frees what the dispatch took (a unique lock) when the work held until the commit fails — the push, or the run of a sync job.
-   * `kept`: set for an `'expiry'` lock once a sync job was read — from then on a failure keeps the lock, which holds whatever the job does.
+   * `kept`: what a sync run did with the lock — an `'expiry'` lock is kept once the job was read, and a lock the run freed itself (bounded; a failure is logged) is not freed again.
    */
   async #push(
     prepared: readonly Prepared[],
     options: DispatchOptions | UniqueDispatchOptions,
     failed?: () => Promise<unknown>,
-    kept?: { ran: boolean },
+    kept?: SyncUnique,
   ): Promise<string[]> {
     const name = options.connection ?? this.#deps.default;
     const connection = this.#connection(name);
@@ -1144,7 +1163,12 @@ export class QueueManager implements Queue {
           await this.#runNow(prepared, name, queueOf, kept);
         } catch (error) {
           // The job never ran (or failed before its own release): free what the dispatch took, by its owner.
-          if (!kept?.ran) await failed?.().catch(() => {});
+          if (!(kept && keptByRun(kept))) {
+            // Freed here, once: the catch of #pushUnique would free it a second time (and wait for the cache a second time).
+            if (kept) kept.freed = true;
+            await failed?.().catch(() => {});
+          }
+
           throw error;
         }
       });
@@ -1229,7 +1253,7 @@ export class QueueManager implements Queue {
     prepared: readonly Prepared[],
     connection: string,
     queueOf: (entry: Prepared) => string,
-    kept?: { ran: boolean },
+    kept?: SyncUnique,
   ): Promise<void> {
     const runner = this.#deps.runner();
 
@@ -1241,7 +1265,7 @@ export class QueueManager implements Queue {
         const ready = await runner.prepare(next);
 
         if (ready.kind !== 'ready') throw new QueueError(ready.reason);
-        if (kept) kept.ran = true;
+        if (kept?.keeps) kept.ran = true;
         const { record } = ready;
         const run = await this.#runOnce(runner, ready, { connection, queue });
 
@@ -1249,6 +1273,7 @@ export class QueueManager implements Queue {
           try {
             await this.#reportFailed(runner, ready, { connection, queue }, run.error);
           } finally {
+            if (kept) kept.freed = true;
             await this.#releaseUnique(record, 'done');
           }
 
@@ -1273,7 +1298,7 @@ export class QueueManager implements Queue {
       );
   }
 
-  /** Frees a unique job's lock; a cache that fails is logged — the lock then expires after `uniqueFor`, and the job keeps its outcome. */
+  /** Frees a unique job's lock; a cache that fails or does not answer within 2 seconds is logged — the lock then expires after `uniqueFor`, and the job keeps its outcome. */
   async #releaseUnique(record: JobRecord, moment: 'processing' | 'done'): Promise<void> {
     try {
       await releaseUnique(this.#cache, record, moment);
