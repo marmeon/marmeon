@@ -33,13 +33,19 @@ export interface SendInit {
 }
 
 /**
- * How a response is read: `replace` the entry on a 409, report a 5xx (`failed`), the guards a full load may pass (`consented`).
+ * How a response is read: `replace` the entry on a 409, report a 5xx (`failed`), the guards a full load may pass (`consented`),
+ * and whether the browser may load another document for it (`leave`).
  * @internal
  */
 export interface ReadOptions {
   readonly replace: boolean;
   readonly failed: boolean;
   readonly consented?: true | readonly NavigationGuard[] | undefined;
+  /**
+   * Asked before the answer makes the browser load another document — a redirect to another site (`409` with
+   * `x-marmeon-reload: foreign`, or one `fetch` followed), an answer that is no page. False keeps the page and reads nothing.
+   */
+  readonly leave?: (() => boolean | Promise<boolean>) | undefined;
 }
 
 /**
