@@ -1,9 +1,12 @@
 /**
- * A package in the app's workspace (docs/package-workspace.md#a-package-in-your-apps-workspace) on the smoke app. The files come
- * from the titled blocks of that section, word for word, and the commands from its `sh` block. With the variable and without the
- * package's `dist/`, `dev` (its server and the child `node --watch` runs), `migrate` and `check` run the package's source; without the
- * variable `build` and `start` run its `dist/`, told apart by the `origin` the package reports. Each of them fails the other way round:
- * without the variable and without `dist/`, or without `customConditions` for the types. A function, no command of its own.
+ * A package in the app's workspace (docs/package-workspace.md#a-package-in-your-apps-workspace) on the smoke app, and the app's
+ * build script (docs/package-workspace.md#build-packages-before-the-app). The files come from the titled blocks of the first
+ * section, word for word, and the commands from its `sh` block; the build script from the `package.json` block of the second. With
+ * the variable and without the package's `dist/`, `dev` (its server and the child `node --watch` runs), `migrate` and `check` run
+ * the package's source; without the variable `build` and `start` run its `dist/`, told apart by the `origin` the package reports.
+ * `build` is the app's `pnpm run build` with the section's script, which builds the package and the app; a bare `marmeon build`
+ * without the package's `dist/` fails. Each of them fails the other way round: without the variable and without `dist/`, or
+ * without `customConditions` for the types. A function, no command of its own.
  *
  * The app is left as it was found: every file below it (but `node_modules`, `.git` and `vendor/`) is put back byte for byte, the
  * workspace package's link is removed again, and a difference is an error.
@@ -28,6 +31,11 @@ export const COMMANDS = [
   'pnpm marmeon dev',
 ];
 const PACKAGE = 'packages/status-board';
+
+const RECIPE = 'Build packages before the app';
+
+/** The app's build script as the section "Build packages before the app" writes it. */
+export const BUILD_SCRIPT = `marmeon package:build ${PACKAGE} --clean && marmeon build`;
 /** The titles the check writes files from. */
 const TITLES = [
   'pnpm-workspace.yaml',
@@ -44,19 +52,25 @@ export interface WorkspaceTarget {
   readonly app: string;
   readonly env: NodeJS.ProcessEnv;
   run(command: string, args: string[], env?: NodeJS.ProcessEnv): string;
-  buildWithoutEnv(): string;
+  buildWithoutEnv(command?: string, args?: string[], scan?: readonly string[]): string;
   serve(path: string, check?: (base: string, output: () => string) => Promise<void>): Promise<void>;
   launch(command: string, args: string[], env?: NodeJS.ProcessEnv): Launched;
 }
 
-/** The titled blocks of the section (title → text) and the lines of its `sh` block. */
-export function sectionBlocks(page: string): { titled: Map<string, string>; commands: string[] } {
-  const start = page.indexOf(`\n## ${HEADING}\n`);
+/** The text of the section `heading`: from its heading to the next `## ` or the page's end. */
+function section(page: string, heading: string): string {
+  const start = page.indexOf(`\n## ${heading}\n`);
 
-  if (start === -1) throw new SmokeError(`docs/package-workspace.md has no section "${HEADING}".`);
+  if (start === -1) throw new SmokeError(`docs/package-workspace.md has no section "${heading}".`);
   const rest = page.slice(start + 1);
   const end = rest.indexOf('\n## ', 1);
-  const found = blocks(end === -1 ? rest : rest.slice(0, end + 1));
+
+  return end === -1 ? rest : rest.slice(0, end + 1);
+}
+
+/** The titled blocks of the section (title → text) and the lines of its `sh` block. */
+export function sectionBlocks(page: string): { titled: Map<string, string>; commands: string[] } {
+  const found = blocks(section(page, HEADING));
   const titled = new Map<string, string>();
 
   for (const block of found) {
@@ -78,6 +92,42 @@ export function sectionBlocks(page: string): { titled: Map<string, string>; comm
   return { titled, commands };
 }
 
+/** The section's titled block, parsed: exactly `{ "scripts": { "build": BUILD_SCRIPT } }`. */
+export function buildRecipe(page: string): { scripts: { build: string } } {
+  const titled = blocks(section(page, RECIPE)).filter((block) => block.title !== undefined);
+
+  if (titled.length === 0) throw new SmokeError(`the section "${RECIPE}" has no block titled package.json.`);
+  if (titled.length !== 1 || titled[0]!.title !== 'package.json')
+    throw new SmokeError(
+      `the section "${RECIPE}" must hold one titled block, package.json; it holds: ${titled.map((block) => block.title).join(', ')}.`,
+    );
+  const text = titled[0]!.text;
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new SmokeError(`the package.json block of "${RECIPE}" is no JSON: ${(error as Error).message}`);
+  }
+
+  const plain = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  const scripts = plain(parsed) ? parsed.scripts : undefined;
+
+  if (
+    !plain(parsed) ||
+    Object.keys(parsed).join() !== 'scripts' ||
+    !plain(scripts) ||
+    Object.keys(scripts).join() !== 'build' ||
+    typeof scripts.build !== 'string'
+  )
+    throw new SmokeError(`the package.json block of "${RECIPE}" must hold only scripts.build, it holds: ${text}`);
+  if (scripts.build !== BUILD_SCRIPT)
+    throw new SmokeError(`the build script of "${RECIPE}" is:\n${scripts.build}\nthe smoke runs:\n${BUILD_SCRIPT}`);
+
+  return { scripts: { build: scripts.build } };
+}
+
 /** Adds `extra` into `base`: objects are merged key by key, anything else is replaced. */
 function merge(base: Record<string, unknown>, extra: Record<string, unknown>): Record<string, unknown> {
   const result = { ...base };
@@ -96,6 +146,59 @@ function merge(base: Record<string, unknown>, extra: Record<string, unknown>): R
   }
 
   return result;
+}
+
+/** A script the proof adds beside the build script: it prints the `NODE_OPTIONS` that `pnpm run` gives a script. */
+const PROBE = 'marmeon-smoke-env';
+const PROBE_SCRIPT = 'node -p "process.env.NODE_OPTIONS ?? \'\'"';
+/** The marker the proof puts into the package's `dist/`: a build that cleans (`--clean`) removes it. */
+const STALE = 'stale-from-an-older-build.txt';
+
+/**
+ * The recipe on the app: merged into package.json, run as `pnpm run build` without .env and without the variable; the package's
+ * dist/ is its result.
+ */
+export function runBuildScript(
+  smoke: Pick<WorkspaceTarget, 'app' | 'run' | 'buildWithoutEnv'>,
+  recipe: { scripts: { build: string } },
+): string {
+  const dist = join(smoke.app, PACKAGE, 'dist');
+  const js = join(dist, 'index.js');
+  const types = join(dist, 'index.d.ts');
+
+  if (existsSync(js) || existsSync(types))
+    throw new SmokeError(
+      `${PACKAGE}/dist/index.js or index.d.ts exists before the build script ran, so the script's build could not be told from an older one.`,
+    );
+  mkdirSync(dist, { recursive: true });
+  writeFileSync(join(dist, STALE), 'an older build\n');
+  const manifest = join(smoke.app, 'package.json');
+  const current = JSON.parse(readFileSync(manifest, 'utf8')) as Record<string, unknown>;
+
+  writeFileSync(
+    manifest,
+    `${JSON.stringify(merge(current, { scripts: { ...recipe.scripts, [PROBE]: PROBE_SCRIPT } }), null, 2)}\n`,
+  );
+  const written = (JSON.parse(readFileSync(manifest, 'utf8')) as { scripts?: { build?: unknown } }).scripts?.build;
+
+  if (written !== BUILD_SCRIPT)
+    throw new SmokeError(`the app's package.json holds the build script "${String(written)}", expected:\n${BUILD_SCRIPT}`);
+  // pnpm can set NODE_OPTIONS from its own settings (`nodeOptions` of config.yaml or pnpm-workspace.yaml), which the smoke's
+  // environment cannot remove; the condition would build the package from its source.
+  const options = smoke.run('pnpm', ['run', '--silent', PROBE]).trim();
+
+  if (options !== '')
+    throw new SmokeError(
+      `pnpm run sets NODE_OPTIONS to "${options}" (the pnpm setting nodeOptions / node-options), so the build script would not run as an image runs it. Unset it for the smoke.`,
+    );
+  const output = smoke.buildWithoutEnv('pnpm', ['run', 'build'], [`${PACKAGE}/dist`]);
+
+  if (!existsSync(js)) throw new SmokeError(`pnpm run build did not build ${PACKAGE}: no dist/index.js\n${output}`);
+  if (!existsSync(types)) throw new SmokeError(`pnpm run build did not build ${PACKAGE}: no dist/index.d.ts\n${output}`);
+  if (existsSync(join(dist, STALE)))
+    throw new SmokeError(`pnpm run build left dist/${STALE}: its package:build did not run with --clean\n${output}`);
+
+  return output;
 }
 
 interface Snapshot {
@@ -292,10 +395,11 @@ export async function checkWorkspacePackage(
   proof: typeof prove = prove,
 ): Promise<void> {
   const { titled, commands } = sectionBlocks(page);
+  const recipe = buildRecipe(page);
   const before = snapshot(smoke.app);
 
   try {
-    await proof(smoke, titled, commands, pnpmFlags);
+    await proof(smoke, titled, commands, pnpmFlags, recipe);
   } catch (error) {
     // The proof's error is the one to read; a restore that fails on top of it is attached, not put in its place.
     try {
@@ -315,6 +419,7 @@ export async function prove(
   titled: ReadonlyMap<string, string>,
   commands: readonly string[],
   pnpmFlags: readonly string[],
+  recipe: { scripts: { build: string } },
 ): Promise<void> {
   const app = smoke.app;
   const block = (title: string): string => {
@@ -422,9 +527,9 @@ export async function prove(
     }
   }
 
-  // With dist/ and without the variable: `build` and `start` answer from the build, which the origin tells from the source.
-  smoke.run(bin, ['package:build', PACKAGE, '--clean']);
-  smoke.buildWithoutEnv();
+  // With dist/ and without the variable: the app's build script from "Build packages before the app" builds the package and the
+  // app, and `start` answers from that build, which the origin tells from the source.
+  runBuildScript(smoke, recipe);
   await smoke.serve('/status-board', async (base) => {
     const response = await fetch(`${base}/status-board`, { signal: AbortSignal.timeout(5_000) });
     const body = (await response.json()) as Partial<Answer>;
