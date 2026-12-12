@@ -10,7 +10,7 @@ import {
   type Container,
   type Duration,
 } from '@marmeon/core';
-import { collectDrivers } from '@marmeon/core/internal';
+import { collectDrivers, guardedLog } from '@marmeon/core/internal';
 import type { Connections } from '@marmeon/database';
 import { QueueConfig } from './config.ts';
 import type { FailedJobStore, FailedJobStoreFactory, QueueConnection, QueueDriver, QueueDriverFactory } from './driver.ts';
@@ -440,11 +440,13 @@ export class QueueConnections {
     const queues = parsePaused(value);
 
     if (queues === undefined) {
-      this.#container
-        .make(Logger)
-        .warn(
-          `The cache holds no list of at most ${MAX_PAUSED} queue names at ${PAUSED_KEY(connection)}; no queue counts as paused.`,
-        );
+      guardedLog(() =>
+        this.#container
+          .make(Logger)
+          .warn(
+            `The cache holds no list of at most ${MAX_PAUSED} queue names at ${PAUSED_KEY(connection)}; no queue counts as paused.`,
+          ),
+      );
 
       return [];
     }
