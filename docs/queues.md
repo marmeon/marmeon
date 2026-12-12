@@ -146,8 +146,10 @@ a nested `connections.transaction()` started elsewhere in the callback is still 
 transactions already must. A `db.transaction()` that is still running when you start a batch or flow is not guarded in that direction,
 so await it first. A call of a repository that joins the transaction without `using(trx)` and runs a nested `transaction()` of its
 own (`tryInsert()`, for example), made in a `Promise.all()` next to a batch or flow, is refused. A nested transaction that a plugin starts from inside the write belongs to it.
-Savepoints you set yourself on the `trx` (a raw `savepoint` statement, `trx.savepoint()` of `db.startTransaction()`, `transaction()` or
-`tryInsert()` of a repository bound with `using(trx)`) are not guarded this way: don't run them beside a batch or flow.
+The same holds for `transaction()`, `tryInsert()` and the other savepoint calls of a repository bound with `using(trx)`, and for
+`savepoint()`, `rollbackToSavepoint()` and `releaseSavepoint()` of a transaction from `db.startTransaction()`
+([Savepoints beside each other](transactions.md#savepoints-beside-each-other)). A `savepoint` or `rollback to` statement you write
+as SQL is not guarded: don't run it beside a batch or flow.
 
 #### Dispatching from a plugin of the handle
 

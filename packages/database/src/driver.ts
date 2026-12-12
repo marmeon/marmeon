@@ -938,7 +938,7 @@ export class MarmeonDriver implements Driver {
    * written in that transaction's savepoint and go with its rollback, while its promise had resolved. The outermost transaction is exempt: it owns the
    * transaction the work writes in anyway.
    */
-  #refuseBesideTransaction(connection: DatabaseConnection): void {
+  #refuseBesideTransaction(connection: DatabaseConnection, message = BESIDE_TRANSACTION): void {
     const levels = this.#frameLevels.get(connection);
     let top = this.#depth.get(connection) ?? 0;
 
@@ -957,7 +957,7 @@ export class MarmeonDriver implements Driver {
     if (!nested) return;
     for (let current: TransactionFrame | undefined = anyTransactionOf(this); current; current = current.parent)
       if (current === frame) return;
-    throw new TransactionError(BESIDE_TRANSACTION);
+    throw new TransactionError(message);
   }
 
   /**
@@ -1140,6 +1140,7 @@ export class MarmeonDriver implements Driver {
       );
     this.#refuseEnded_(args[0]);
     this.#refuseLost(args[0]);
+    this.#refuseSavepointBeside(args[0]);
     args[0] = this.#canonical(args[0]);
 
     return this.#driver.savepoint!(...args);
@@ -1148,6 +1149,7 @@ export class MarmeonDriver implements Driver {
   async rollbackToSavepoint(...args: Parameters<NonNullable<Driver['rollbackToSavepoint']>>): Promise<void> {
     this.#refuseEnded_(args[0]);
     this.#refuseLost(args[0]);
+    this.#refuseSavepointBeside(args[0]);
     args[0] = this.#canonical(args[0]);
     await this.#driver.rollbackToSavepoint!(...args);
     this.#undone(args[0]);
@@ -1156,9 +1158,36 @@ export class MarmeonDriver implements Driver {
   releaseSavepoint(...args: Parameters<NonNullable<Driver['releaseSavepoint']>>): Promise<void> {
     this.#refuseEnded_(args[0]);
     this.#refuseLost(args[0]);
+    this.#refuseSavepointBeside(args[0]);
     args[0] = this.#canonical(args[0]);
 
     return this.#driver.releaseSavepoint!(...args);
+  }
+
+  /**
+   * A savepoint of Kysely's `ControlledTransaction` is one the driver does not track: set, released or rolled back to beside a running unit or a
+   * running nested transaction() that the call is not part of, it would land in that level or take its statements along. It gets the rules of a
+   * level the driver opens (see `beginTransaction` and {@link openLevel}), before anything is sent: refused beside a unit, from outside its work,
+   * when the handle's transaction holds the unit (the outermost transaction of another request, which isolate() lets share the connection, holds
+   * none); refused beside a nested transaction() that the call chain is not inside. Savepoints written as SQL are not seen.
+   */
+  #refuseSavepointBeside(executor: DatabaseConnection): void {
+    const connection = this.#canonical(executor);
+    const running = this.#runningUnit(connection);
+
+    if (running !== undefined) {
+      const lease = this.#leases.get(executor);
+      const holds =
+        lease === undefined ||
+        (this.#leaseLevels.get(executor) ?? []).some((level) => level < running.level) ||
+        (lease.frame !== undefined && this.#holdsLevelBelow(lease.frame, connection, running.level));
+      const inside = LEVEL_OWNER.getStore();
+
+      if (holds && (inside?.driver !== this || inside.connection !== connection || inside.view !== running.view))
+        throw new TransactionError(SAVEPOINT_BESIDE);
+    }
+
+    this.#refuseBesideTransaction(connection, SAVEPOINT_BESIDE);
   }
 
   /**
@@ -1788,19 +1817,28 @@ export const OPEN_NESTED =
  * Work that a write through this transaction runs in a savepoint of its own was still running when the transaction ended.
  */
 export const OPEN_UNIT =
-  'Work that a write through this transaction runs in a savepoint of its own (a batch or flow of queue.using(trx)) was still running when this transaction ended ' +
-  '(not awaited, or left running by a Promise.all() that rejected early), so Marmeon rolled this transaction back instead of committing it. ' +
-  'Await every batch and flow before the callback returns; start several with Promise.allSettled().';
+  'Work that a write through this transaction runs in a savepoint of its own (a batch or flow of queue.using(trx), or transaction(), tryInsert() and the like ' +
+  'of a repository bound with using(trx)) was still running when this transaction ended (not awaited, or left running by a Promise.all() that rejected early), ' +
+  'so Marmeon rolled this transaction back instead of committing it. Await every such write before the callback returns or the transaction commits.';
 
 /** A level of the app's transaction was opened beside a running unit, outside its work. */
 export const BESIDE_UNIT =
-  'A transaction was opened on this connection while a batch or flow of queue.using(trx) was being written in a savepoint of its own, and not from inside that write ' +
-  "(Promise.all over a batch and a transaction?). Its savepoint would interleave with the batch's, so it was not started. Await the batch or flow first.";
+  'A transaction was opened on this connection while a write through the transaction was running in a savepoint of its own (a batch or flow of queue.using(trx), ' +
+  "or transaction(), tryInsert() and the like of a repository bound with using(trx)), and not from inside that write (Promise.all over the two?). Its savepoint " +
+  "would interleave with the write's, so it was not started. Await the write first.";
 
 /** Work was started beside a running nested transaction it was not started in. */
 export const BESIDE_TRANSACTION =
-  'A batch or flow of queue.using(trx) was started while a nested transaction() opened elsewhere in the callback was still running on the same connection ' +
-  "(Promise.all over a batch and a transaction?). It would be written inside that transaction's savepoint, so it was not started. Await the nested transaction first.";
+  'A write through the transaction that runs in a savepoint of its own (a batch or flow of queue.using(trx), or transaction(), tryInsert() and the like of a ' +
+  'repository bound with using(trx)) was started while a nested transaction() opened elsewhere in the callback was still running on the same connection ' +
+  "(Promise.all over the two?). It would be written inside that transaction's savepoint, so it was not started. Await the nested transaction first.";
+
+/** Kysely's `savepoint()`, `rollbackToSavepoint()` or `releaseSavepoint()` was called beside a running unit or nested transaction, outside it. */
+export const SAVEPOINT_BESIDE =
+  'savepoint(), rollbackToSavepoint() or releaseSavepoint() was called on this transaction while a level the call is not part of was running on the same ' +
+  'connection: a write in a savepoint of its own (a batch or flow of queue.using(trx), or transaction(), tryInsert() and the like of a repository bound ' +
+  'with using(trx)) or a nested transaction() opened elsewhere in the callback (Promise.all over the two?). The savepoint would set or take back statements ' +
+  'of that level, so nothing was sent. Await the write or the nested transaction first.';
 
 /** The transaction the work was to run in had ended before its savepoint was set. */
 export const LEVEL_AFTER_END =

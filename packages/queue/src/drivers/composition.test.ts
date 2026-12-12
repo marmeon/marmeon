@@ -2928,7 +2928,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
     };
     const D24 = /^\[marmeon:D24\]/;
     const BATCH_OR_FLOW = 'a batch or flow of queue.using(trx)';
-    const BESIDE_UNIT = 'A transaction was opened on this connection while a batch or flow of queue.using(trx) was being written';
+    const BESIDE_UNIT = 'A transaction was opened on this connection while a write through the transaction was running in a savepoint of its own (a batch or flow of queue.using(trx)';
     const BESIDE_TRANSACTION = 'was started while a nested transaction() opened elsewhere in the callback was still running';
     /** The transaction after the refusal: it is usable, and a batch through `using(trx)` is written and found. */
     const followedBy = async (queue: Under) => {
