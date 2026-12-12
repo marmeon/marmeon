@@ -172,6 +172,11 @@ export class MarmeonDriver implements Driver {
   readonly #pendingUnits = new WeakMap<DatabaseConnection, Set<DatabaseConnection>>();
   /** Which opening each open level of a connection is: a number that no other begin of the process gets, so a level of a later transaction at the same depth is told from this one. */
   readonly #levelIds = new WeakMap<DatabaseConnection, Map<number, number>>();
+  /**
+   * The connection each transaction frame's own begin was handed ({@link #ownView}) → what it is a view of, and whether Kysely released it. Not a lease:
+   * the frame, not the view, owns the level its begin opens. Only that nothing goes through it after its release.
+   */
+  readonly #ownViews = new WeakMap<DatabaseConnection, { readonly connection: DatabaseConnection; released: boolean }>();
   /** The levels the begins of one lease opened, in order: the last is the one its commit or rollback ends. */
   readonly #leaseLevels = new WeakMap<DatabaseConnection, number[]>();
   /** How many levels of a lease an end of another owner took: until its own rollback, the lease refuses every statement. */
@@ -270,7 +275,7 @@ export class MarmeonDriver implements Driver {
     if (frame) this.#refuseEnded(frame);
     if (frame)
       return frame.resource === undefined
-        ? this.#begin(frame, options)
+        ? this.#ownView(await this.#begin(frame, options), frame)
         : this.#lease(await this.#join(frame, frame.resource as DatabaseConnection), frame);
     const left = leftTransactionOf(this);
 
@@ -306,6 +311,24 @@ export class MarmeonDriver implements Driver {
     return view;
   }
 
+  /**
+   * The connection a frame's own begin runs on, as Kysely's `trx` keeps it: a view that refuses every statement once Kysely released it. A
+   * statement sent on the `trx` after that (Kysely leaves the `trx` of a nested transaction open when its `rollback to savepoint` failed) has no
+   * query id of the transaction, and on the connection itself it would pass as infrastructure that merely shares the connection and run outside the transaction.
+   */
+  #ownView(connection: DatabaseConnection, frame: TransactionFrame): DatabaseConnection {
+    const entry = { connection, released: false };
+    const view = leaseOf(connection, ignore, () =>
+      entry.released ? (this.#endedAround(frame) ?? new TransactionFinishedError(frame)) : undefined,
+    );
+
+    if (!view) return connection;
+    this.#ownViews.set(view, entry);
+    LEASED.set(view, connection);
+
+    return view;
+  }
+
   #abandon(lease: Lease): void {
     // A lease that carried more than its stream (a statement, a second stream, a transaction) stays with its caller: session state it set is
     // reset through it, and the connection goes back when Kysely releases it. Only the stream ends.
@@ -331,7 +354,7 @@ export class MarmeonDriver implements Driver {
 
   /** The connection a lease was made of, which the driver keeps its state by. */
   #canonical(connection: DatabaseConnection): DatabaseConnection {
-    return this.#leases.get(connection)?.connection ?? connection;
+    return this.#leases.get(connection)?.connection ?? this.#ownViews.get(connection)?.connection ?? connection;
   }
 
   /** @internal — throws `TransactionFinishedError` when a level of `frame`, or of a transaction of this connection around it, ended on the driver's side, or when one of them finished. */
@@ -372,6 +395,14 @@ export class MarmeonDriver implements Driver {
       connection = lease.connection;
     }
 
+    const own = this.#ownViews.get(connection);
+
+    if (own) {
+      if (own.released) return;
+      own.released = true;
+      connection = own.connection;
+    }
+
     // Kysely releases in the async context it acquired in.
     const frame = anyTransactionOf(this);
     const routed = frame ? this.#routed.get(frame) : undefined;
@@ -383,6 +414,15 @@ export class MarmeonDriver implements Driver {
 
   /** @internal — releases a connection acquired by acquireDetached() or acquireUnchecked(): never routed through a frame, so no frame's count changes. */
   releaseDetached(connection: DatabaseConnection, options?: Parameters<Driver['releaseConnection']>[1]): Promise<void> {
+    const own = this.#ownViews.get(connection);
+
+    // The view of a frame's own begin dies with any release of it, as at releaseConnection().
+    if (own) {
+      if (own.released) return Promise.resolve();
+      own.released = true;
+      connection = own.connection;
+    }
+
     return this.#release(connection, options);
   }
 
