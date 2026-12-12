@@ -69,7 +69,7 @@ export interface HttpRequestMessage extends MessageBase, Ended {
   location?: string;
   /** The route pattern of `location`, when it is a URL of this app that a route matches — as {@link refererRoutePath}. */
   locationRoutePath?: string;
-  /** With a 409 and a location: why the browser reloads (`x-marmeon-reload`: `version`, `history`). */
+  /** With a 409 and a location: why the browser reloads (`x-marmeon-reload`: `version`, `foreign`, `history`). */
   reload?: string;
   /** The page or island it answered with — set only while something listens (the devtools). */
   page?: PageSummary;
