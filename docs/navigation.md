@@ -74,7 +74,8 @@ an object with `title`, `confirmLabel`, `destructive` and `prompt`, a text the u
 Without JavaScript the browser posts the form, as it does for a [form](forms.md#without-javascript): `PUT`, `PATCH` and `DELETE`
 travel as a hidden `_method` field, the page's CSRF token as `_token`, and the strings and numbers of `data` as hidden fields.
 The token goes only to this site: a link whose `href` the browser reads as another origin, such as one with a scheme or `//`, sends
-none.
+none. The button takes no `formAction`, `formMethod`, `formTarget` or `formEncType`: they would send the form, token and all, to
+another address or by another method than the one checked. Write a `<form>` of your own for such a button.
 With JavaScript, every request of a visit, a reload, an action, an island or an upload's first step goes to this site's origin,
 even from a page whose path starts with two slashes. An answer that comes from another origin, such as a redirect followed to
 another site, is never read as a page: a visit, a reload or a layer loads that address in the browser, and a prefetch or a
