@@ -1,0 +1,868 @@
+import { outsideTransaction, TransactionError } from '@marmeon/core';
+import { sql } from 'kysely';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { drivers, freshConnections } from './__fixtures__/databases.ts';
+import type { Connections } from './connections.ts';
+import { BESIDE_TRANSACTION, BESIDE_UNIT, OPEN_UNIT } from './driver.ts';
+import { Repository, type Transaction } from './index.ts';
+import { withinTransactionLevel } from './transaction-level.ts';
+
+// The cases on MySQL run in pnpm test:mysql, which sets MARMEON_TEST_MYSQL_URL.
+
+type Trx = Transaction<any>;
+
+class Notes extends Repository<'level_notes', { level_notes: { id: number; label: string } }> {
+  static table = 'level_notes' as const;
+}
+type Kind = 'connections.transaction()' | 'db.transaction()' | 'db.startTransaction()' | 'nested connections.transaction()';
+
+const kinds: readonly Kind[] = [
+  'connections.transaction()',
+  'db.transaction()',
+  'db.startTransaction()',
+  'nested connections.transaction()',
+];
+/** The row the outer transaction of a nested one inserts before it starts the nested one. */
+const OUTER_ROW = 100;
+
+const gate = () => {
+  let open!: () => void;
+  const promise = new Promise<void>((resolve) => (open = resolve));
+
+  return { promise, open };
+};
+
+const settle = (work: Promise<unknown>) =>
+  work.then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+
+const insert = (trx: Trx, id: number) => sql`insert into level_notes (id, label) values (${id}, ${'row ' + id})`.execute(trx);
+
+afterEach(() => vi.restoreAllMocks());
+
+describe.each(drivers)('work in a level of the driver, on a transaction handle of %s', (driver) => {
+  /** The warnings of the process: none may say that a transaction was left open. */
+  const warned = () => vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+  const leftOpen = (spy: ReturnType<typeof warned>) =>
+    spy.mock.calls.filter((call) => JSON.stringify(call).includes('MARMEON_TRANSACTION_LEFT_OPEN'));
+
+  async function withTable<R>(run: (connections: Connections) => Promise<R>): Promise<R> {
+    const { connections, close } = await freshConnections(driver, { managed: false });
+
+    try {
+      await sql`create table level_notes (id integer primary key, label text not null)`.execute(connections.get());
+
+      return await run(connections);
+    } finally {
+      await close();
+    }
+  }
+
+  const rows = async (connections: Connections): Promise<number[]> =>
+    (await sql<{ id: number }>`select id from level_notes order by id`.execute(connections.get())).rows.map((row) =>
+      Number(row.id),
+    );
+
+  /**
+   * Runs `body` in a transaction of this kind and returns what the transaction threw (for the nested kind: what the nested one threw, with the
+   * outer one committing its own row). `body` is handed a handle that is the transaction itself.
+   */
+  async function attempt(connections: Connections, kind: Kind, body: (trx: Trx) => Promise<void>): Promise<unknown> {
+    const db = connections.get();
+
+    switch (kind) {
+      case 'connections.transaction()':
+        return settle(connections.transaction((trx) => body(trx as Trx)));
+      case 'db.transaction()':
+        return settle(db.transaction().execute(body));
+      case 'db.startTransaction()': {
+        const trx = await db.startTransaction().execute();
+
+        try {
+          await body(trx);
+        } catch (error) {
+          await trx.rollback().execute();
+
+          return error;
+        }
+
+        try {
+          await trx.commit().execute();
+        } catch (error) {
+          await trx.rollback().execute();
+
+          return error;
+        }
+
+        return undefined;
+      }
+
+      case 'nested connections.transaction()': {
+        let inner: unknown;
+
+        await connections.transaction(async (outer) => {
+          await insert(outer as Trx, OUTER_ROW);
+          inner = await settle(connections.transaction((trx) => body(trx as Trx)));
+        });
+
+        return inner;
+      }
+    }
+  }
+
+  /** The rows a transaction of the kind leaves behind: the outer row of the nested kind, and `ids`. */
+  const base = (kind: Kind, ...ids: number[]): number[] =>
+    [...(kind === 'nested connections.transaction()' ? [OUTER_ROW] : []), ...ids].sort((a, b) => a - b);
+
+  /** The connection is usable afterwards: another transaction commits a row and finds it. */
+  async function followedBy(connections: Connections): Promise<void> {
+    await connections.transaction(async (trx) => {
+      await insert(trx as Trx, 900);
+    });
+    expect(await rows(connections)).toContain(900);
+  }
+
+  it.each(kinds)('commits the rows of the work with the transaction and never takes the otherwise path (%s)', async (kind) => {
+    await withTable(async (connections) => {
+      const emitted = warned();
+      const otherwise = vi.fn(async () => 'other');
+      const outcome = await attempt(connections, kind, async (trx) => {
+        await insert(trx, 1);
+        await expect(withinTransactionLevel(trx, async () => (await insert(trx, 2), 'work'), otherwise)).resolves.toBe('work');
+      });
+
+      expect(outcome).toBeUndefined();
+      expect(otherwise).not.toHaveBeenCalled();
+      expect(await rows(connections)).toEqual(base(kind, 1, 2));
+      expect(leftOpen(emitted)).toEqual([]);
+      await followedBy(connections);
+    });
+  });
+
+  it.each(kinds)('a work that throws takes back only its own rows (%s)', async (kind) => {
+    await withTable(async (connections) => {
+      const emitted = warned();
+      const failure = new Error('work failed');
+      const outcome = await attempt(connections, kind, async (trx) => {
+        await insert(trx, 1);
+        await expect(
+          withinTransactionLevel(
+            trx,
+            async () => {
+              await insert(trx, 2);
+              throw failure;
+            },
+            async () => undefined,
+          ),
+        ).rejects.toBe(failure);
+      });
+
+      expect(outcome).toBeUndefined();
+      expect(await rows(connections)).toEqual(base(kind, 1));
+      expect(leftOpen(emitted)).toEqual([]);
+      await followedBy(connections);
+    });
+  });
+
+  it.each(kinds)(
+    'a transaction whose callback returns while the work is still running rolls back and throws D24; nothing of the work is kept (%s)',
+    async (kind) => {
+      await withTable(async (connections) => {
+        const emitted = warned();
+        const held = gate();
+        const inserted = gate();
+        let unit!: Promise<unknown>;
+        let later!: Promise<unknown>;
+        const outcome = await attempt(connections, kind, async (trx) => {
+          await insert(trx, 1);
+          const work = withinTransactionLevel(
+            trx,
+            async () => {
+              await insert(trx, 2);
+              inserted.open();
+              await held.promise;
+              later = settle(insert(trx, 3));
+              await later;
+              await insert(trx, 4);
+            },
+            async () => undefined,
+          );
+
+          unit = settle(work);
+          await inserted.promise;
+          try {
+            await Promise.all([work, Promise.reject(new Error('refused'))]);
+          } catch {
+            // The batch failed early and the callback goes on: the work is still running.
+          }
+        });
+
+        expect(outcome).toBeInstanceOf(TransactionError);
+        expect((outcome as Error).message).toContain(OPEN_UNIT);
+        held.open();
+        const ended = await unit;
+
+        // Kysely's own state refuses what the work sends after the rollback.
+        expect(ended).toBeInstanceOf(Error);
+        expect((ended as Error).message).toMatch(/already rolled back/);
+        expect(await later).toBeInstanceOf(Error);
+        expect(((await later) as Error).message).toMatch(/already rolled back/);
+        expect(await rows(connections)).toEqual(base(kind));
+        expect(leftOpen(emitted)).toEqual([]);
+        await followedBy(connections);
+      });
+    },
+  );
+
+  type Beside = readonly [string, (connections: Connections, body: (inner: Trx) => Promise<void>) => Promise<unknown>];
+  const siblings: readonly Beside[] = [
+    ['a nested connections.transaction()', (connections, body) => connections.transaction((inner) => body(inner as Trx))],
+    ['a db.transaction() inside connections.transaction()', (connections, body) => connections.get().transaction().execute(body)],
+  ];
+
+  it.each(siblings)(
+    'a nested transaction started beside a running work, outside it, is refused before it sends anything; the work keeps all its rows (%s)',
+    async (_name, nested) => {
+      await withTable(async (connections) => {
+        const reached = gate();
+        const go = gate();
+        let ran = false;
+        let sibling: unknown;
+        let result: unknown;
+        const outcome = await settle(
+          connections.transaction(async (trx) => {
+            const work = withinTransactionLevel(
+              trx as Trx,
+              async () => {
+                await insert(trx as Trx, 1);
+                reached.open();
+                await go.promise;
+                await insert(trx as Trx, 2);
+                await insert(trx as Trx, 3);
+
+                return 'done';
+              },
+              async () => 'other',
+            );
+
+            await reached.promise;
+            sibling = await settle(
+              nested(connections, async (inner) => {
+                ran = true;
+                await insert(inner, 100);
+              }),
+            );
+            go.open();
+            result = await work;
+          }),
+        );
+
+        expect(outcome).toBeUndefined();
+        expect(sibling).toBeInstanceOf(TransactionError);
+        expect((sibling as Error).message).toContain(BESIDE_UNIT);
+        expect(ran).toBe(false);
+        expect(result).toBe('done');
+        expect(await rows(connections)).toEqual([1, 2, 3]);
+        await followedBy(connections);
+      });
+    },
+  );
+
+  it('a nested transaction started inside the work belongs to it: it commits with the work', async () => {
+    await withTable(async (connections) => {
+      const outcome = await settle(
+        connections.transaction(async (trx) => {
+          await withinTransactionLevel(
+            trx as Trx,
+            async () => {
+              await insert(trx as Trx, 1);
+              await connections.transaction(async (inner) => void (await insert(inner as Trx, 2)));
+              await connections
+                .get()
+                .transaction()
+                .execute(async (inner) => void (await insert(inner, 3)));
+            },
+            async () => undefined,
+          );
+        }),
+      );
+
+      expect(outcome).toBeUndefined();
+      expect(await rows(connections)).toEqual([1, 2, 3]);
+      await followedBy(connections);
+    });
+  });
+
+  it('a work started beside a running nested transaction, outside it, is refused before it sends anything', async () => {
+    await withTable(async (connections) => {
+      const nestedIn = gate();
+      const refused = gate();
+      let ran = false;
+      let work: unknown;
+      let nested: unknown;
+      const outcome = await settle(
+        connections.transaction(async (trx) => {
+          const running = settle(
+            connections.transaction(async (inner) => {
+              await insert(inner as Trx, 100);
+              nestedIn.open();
+              await refused.promise;
+              throw new Error('nested fails');
+            }),
+          );
+
+          await nestedIn.promise;
+          work = await settle(
+            withinTransactionLevel(
+              trx as Trx,
+              async () => {
+                ran = true;
+                await insert(trx as Trx, 1);
+              },
+              async () => undefined,
+            ),
+          );
+          refused.open();
+          nested = await running;
+        }),
+      );
+
+      expect(outcome).toBeUndefined();
+      expect(work).toBeInstanceOf(TransactionError);
+      expect((work as Error).message).toContain(BESIDE_TRANSACTION);
+      expect(ran).toBe(false);
+      expect((nested as Error).message).toBe('nested fails');
+      expect(await rows(connections)).toEqual([]);
+      await followedBy(connections);
+    });
+  });
+
+  it('a work started inside a nested transaction through the outer trx belongs to it: it commits with the nested one', async () => {
+    await withTable(async (connections) => {
+      const outcome = await settle(
+        connections.transaction(async (trx) => {
+          await connections.transaction(async (inner) => {
+            await insert(inner as Trx, 100);
+            await withinTransactionLevel(
+              trx as Trx,
+              async () => void (await insert(trx as Trx, 1)),
+              async () => undefined,
+            );
+          });
+        }),
+      );
+
+      expect(outcome).toBeUndefined();
+      expect(await rows(connections)).toEqual([1, 100]);
+      await followedBy(connections);
+    });
+  });
+
+  it.each([
+    ['db.transaction()', false],
+    ['connections.transaction() under isolate()', true],
+  ] as const)(
+    'a statement from a timer the work started runs after the transaction ended, also in a new transaction on the same connection (%s)',
+    async (_name, isolated) => {
+      await withTable(async (connections) => {
+        const isolation = isolated ? await connections.isolate() : undefined;
+        const held = gate();
+        const inserted = gate();
+        const later = gate();
+        let unit!: Promise<unknown>;
+        let task!: Promise<unknown>;
+        const begin = (work: (trx: Trx) => Promise<void>) =>
+          isolated ? connections.transaction((trx) => work(trx as Trx)) : connections.get().transaction().execute(work);
+
+        try {
+          const outcome = await settle(
+            begin(async (trx) => {
+              unit = settle(
+                withinTransactionLevel(
+                  trx,
+                  async () => {
+                    await insert(trx, 1);
+                    // Something the work starts and does not own: a timer, a lazily started background loop.
+                    task = new Promise((resolve) => setTimeout(resolve, 0))
+                      .then(() => later.promise)
+                      .then(() =>
+                        outsideTransaction(async () => {
+                          await sql`select 1`.execute(connections.get());
+                          await connections.transaction(async (fresh) => void (await insert(fresh as Trx, 7)));
+
+                          return 'fresh statements ran';
+                        }),
+                      )
+                      .catch((error: unknown) => error);
+                    inserted.open();
+                    await held.promise;
+                  },
+                  async () => undefined,
+                ),
+              );
+              await inserted.promise;
+            }),
+          );
+
+          expect(outcome).toBeInstanceOf(TransactionError);
+          expect((outcome as Error).message).toContain(OPEN_UNIT);
+          held.open();
+          await unit;
+          // The transaction is over and the connection is free: a fresh transaction on it, then the timer.
+          await connections.transaction(async (fresh) => void (await insert(fresh as Trx, 5)));
+          later.open();
+          expect(await task).toBe('fresh statements ran');
+          expect(await rows(connections)).toContain(7);
+        } finally {
+          held.open();
+          if (isolation) await expect(isolation.rollback()).resolves.toEqual({ ended: false });
+        }
+      });
+    },
+  );
+
+  it('a repository call that opens its own savepoint, started beside a running work, is refused: tryInsert() of a repository that joins the transaction', async () => {
+    await withTable(async (connections) => {
+      const notes = new Notes(connections as never);
+      const reached = gate();
+      const go = gate();
+      let beside: unknown;
+      const outcome = await settle(
+        connections.transaction(async (trx) => {
+          const work = withinTransactionLevel(
+            trx as Trx,
+            async () => {
+              await insert(trx as Trx, 1);
+              reached.open();
+              await go.promise;
+              await insert(trx as Trx, 3);
+            },
+            async () => undefined,
+          );
+
+          await reached.promise;
+          beside = await settle(notes.tryInsert({ id: 2, label: 'beside' } as never));
+          go.open();
+          await work;
+        }),
+      );
+
+      expect(outcome).toBeUndefined();
+      expect(beside).toBeInstanceOf(TransactionError);
+      expect((beside as Error).message).toContain(BESIDE_UNIT);
+      expect(await rows(connections)).toEqual([1, 3]);
+    });
+  });
+
+  it.each(['db.transaction()', 'connections.transaction()'] as const)(
+    'a %s whose callback returns after n microticks with a work still running keeps all of the work or none of it, whatever n is',
+    async (kind) => {
+      await withTable(async (connections) => {
+        const outcomes = new Set<string>();
+
+        for (let ticks = 0; ticks <= 60; ticks++) {
+          await sql`delete from level_notes`.execute(connections.get());
+          let unit: Promise<unknown> | undefined;
+          const body = async (trx: Trx) => {
+            unit = settle(
+              withinTransactionLevel(
+                trx,
+                async () => {
+                  await insert(trx, 1);
+                  await insert(trx, 2);
+                  await insert(trx, 3);
+                },
+                async () => undefined,
+              ),
+            );
+            // The first steps are microticks, the later ones macrotasks: the statements of a server take a few of those.
+            for (let tick = 0; tick < ticks; tick++)
+              await (tick < 30 ? Promise.resolve() : new Promise((resolve) => setImmediate(resolve)));
+          };
+          const outcome =
+            kind === 'db.transaction()'
+              ? await settle(connections.get().transaction().execute(body))
+              : await settle(connections.transaction((trx) => body(trx as Trx)));
+
+          await unit;
+          // Let the unit's statements that were queued behind the end settle.
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          const kept = await rows(connections);
+
+          outcomes.add(outcome instanceof TransactionError ? 'refused' : 'committed');
+          expect(kept, `n=${ticks} (${outcome instanceof Error ? outcome.message.slice(0, 20) : 'committed'})`).toSatisfy(
+            (found: number[]) =>
+              outcome instanceof TransactionError ? found.length === 0 : found.length === 0 || found.length === 3,
+          );
+        }
+
+        // (A work that began after the end took its otherwise path: committed, nothing written.)
+        // The connection is usable afterwards.
+        await followedBy(connections);
+        expect(outcomes.has('refused')).toBe(true);
+      });
+    },
+    120_000,
+  );
+
+  it('a work started beside a nested transaction() is refused even while a db.transaction() runs inside that nested one', async () => {
+    await withTable(async (connections) => {
+      const inside = gate();
+      const finish = gate();
+      let beside: unknown;
+      const outcome = await settle(
+        connections.transaction(async (trx) => {
+          const nested = settle(
+            connections.transaction(async (inner) => {
+              await insert(inner as Trx, 100);
+              const kysely = connections
+                .get()
+                .transaction()
+                .execute(async (k) => {
+                  await insert(k, 101);
+                  inside.open();
+                  await finish.promise;
+                });
+
+              await kysely;
+              throw new Error('nested fails');
+            }),
+          );
+
+          await inside.promise;
+          beside = await settle(
+            withinTransactionLevel(
+              trx as Trx,
+              async () => void (await insert(trx as Trx, 1)),
+              async () => undefined,
+            ),
+          );
+          finish.open();
+          await nested;
+        }),
+      );
+
+      expect(outcome).toBeUndefined();
+      expect((beside as Error).message).toContain(BESIDE_TRANSACTION);
+      expect(await rows(connections)).toEqual([]);
+    });
+  });
+
+  it.runIf(driver !== 'sqlite')(
+    "under isolate(), a request that opens its own transaction beside a work of another request's frameless transaction is not refused",
+    async () => {
+      await withTable(async (connections) => {
+        const isolation = await connections.isolate();
+        const reached = gate();
+        const go = gate();
+
+        try {
+          // Request 1: a transaction of Kysely's own, outside any frame, with a work running in it.
+          const first = connections
+            .get()
+            .transaction()
+            .execute(async (trx) => {
+              await withinTransactionLevel(
+                trx,
+                async () => {
+                  await insert(trx, 1);
+                  reached.open();
+                  await go.promise;
+                },
+                async () => undefined,
+              );
+            });
+
+          await reached.promise;
+          // Request 2: in production it gets a connection of its own.
+          const second = await settle(connections.transaction(async (trx) => void (await insert(trx as Trx, 2))));
+
+          go.open();
+          await first;
+
+          expect(second).toBeUndefined();
+          expect(await rows(connections)).toEqual([1, 2]);
+        } finally {
+          go.open();
+          await expect(isolation.rollback()).resolves.toEqual({ ended: false });
+        }
+      });
+    },
+  );
+
+  it.runIf(driver !== 'sqlite')(
+    "under isolate(), the own work of a request's transaction beside a work of another request's frameless transaction is not refused",
+    async () => {
+      await withTable(async (connections) => {
+        const isolation = await connections.isolate();
+        const reached = gate();
+        const go = gate();
+
+        try {
+          const first = connections
+            .get()
+            .transaction()
+            .execute(async (trx) => {
+              await withinTransactionLevel(
+                trx,
+                async () => {
+                  await insert(trx, 1);
+                  reached.open();
+                  await go.promise;
+                },
+                async () => undefined,
+              );
+            });
+
+          await reached.promise;
+          const second = await settle(
+            connections.transaction(async (trx) => {
+              await insert(trx as Trx, 9);
+              await withinTransactionLevel(
+                trx as Trx,
+                async () => void (await insert(trx as Trx, 10)),
+                async () => undefined,
+              );
+            }),
+          );
+
+          go.open();
+          await first;
+
+          expect(second).toBeUndefined();
+          expect(await rows(connections)).toEqual([1, 9, 10]);
+        } finally {
+          go.open();
+          await isolation.rollback();
+        }
+      });
+    },
+  );
+
+  it.runIf(driver !== 'sqlite')(
+    'under isolate(), a second work in the same transaction as a running work is still refused',
+    async () => {
+      await withTable(async (connections) => {
+        const isolation = await connections.isolate();
+        const reached = gate();
+        const go = gate();
+        let beside: unknown;
+
+        try {
+          const outcome = await settle(
+            connections.transaction(async (trx) => {
+              const work = withinTransactionLevel(
+                trx as Trx,
+                async () => {
+                  await insert(trx as Trx, 1);
+                  reached.open();
+                  await go.promise;
+                },
+                async () => undefined,
+              );
+
+              await reached.promise;
+              beside = await settle(
+                withinTransactionLevel(
+                  trx as Trx,
+                  async () => void (await insert(trx as Trx, 2)),
+                  async () => undefined,
+                ),
+              );
+              go.open();
+              await work;
+            }),
+          );
+
+          expect(outcome).toBeUndefined();
+          expect((beside as Error).message).toContain(BESIDE_UNIT);
+          expect(await rows(connections)).toEqual([1]);
+        } finally {
+          go.open();
+          await isolation.rollback();
+        }
+      });
+    },
+  );
+
+  it.runIf(driver === 'pgsql')(
+    'under isolate(), the end of another request does not lift the refusal of a work whose outermost transaction ended: its late statement is refused',
+    async () => {
+      await withTable(async (connections) => {
+        const isolation = await connections.isolate();
+        const inserted = gate();
+        const otherIn = gate();
+        const otherGo = gate();
+        const otherDone = gate();
+        let late: Promise<unknown> | undefined;
+        let unit!: Promise<unknown>;
+
+        try {
+          const first = settle(
+            connections
+              .get()
+              .transaction()
+              .execute(async (trx) => {
+                unit = settle(
+                  withinTransactionLevel(
+                    trx,
+                    async () => {
+                      await insert(trx, 1);
+                      inserted.open();
+                      await otherIn.promise;
+                      // Holds the connection while the callback returns and the other request ends.
+                      await sql`select pg_sleep(0.4)`.execute(trx);
+                      await otherDone.promise;
+                      late = settle(insert(trx, 2));
+                      await late;
+                    },
+                    async () => undefined,
+                  ),
+                );
+                await inserted.promise;
+                await otherIn.promise;
+                await new Promise((resolve) => setTimeout(resolve, 150));
+              }),
+          );
+
+          await inserted.promise;
+          const second = settle(
+            connections.transaction(async (trx) => {
+              await insert(trx as Trx, 9);
+              otherIn.open();
+              await otherGo.promise;
+            }),
+          ).then((value) => {
+            otherDone.open();
+
+            return value;
+          });
+
+          await otherIn.promise;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          otherGo.open();
+          const [outcome] = await Promise.all([first, second]);
+
+          await unit;
+          expect(outcome).toBeInstanceOf(TransactionError);
+          expect(((await late) as Error).message).toContain('D24');
+          expect(await rows(connections)).toEqual([]);
+        } finally {
+          otherDone.open();
+          await isolation.rollback();
+        }
+      });
+    },
+  );
+
+  it('an ended transaction is refused before anything runs', async () => {
+    await withTable(async (connections) => {
+      const saved = await connections
+        .get()
+        .transaction()
+        .execute(async (trx) => trx);
+      const work = vi.fn(async () => 'work');
+      const otherwise = vi.fn(async () => 'other');
+
+      await expect(withinTransactionLevel(saved, work, otherwise)).rejects.toThrow(/already committed/);
+      expect(work).not.toHaveBeenCalled();
+      expect(otherwise).not.toHaveBeenCalled();
+      await followedBy(connections);
+    });
+  });
+
+  it('a handle of no Marmeon driver runs otherwise; a value that is no transaction is refused', async () => {
+    const work = vi.fn(async () => 'work');
+    const otherwise = vi.fn(async () => 'other');
+    const foreign = {
+      isTransaction: true,
+      getExecutor: () => ({ provideConnection: (consume: (c: object) => unknown) => consume({}) }),
+    };
+
+    await expect(withinTransactionLevel(foreign as never, work, otherwise)).resolves.toBe('other');
+    expect(otherwise).toHaveBeenCalledTimes(1);
+    expect(work).not.toHaveBeenCalled();
+
+    const provideConnection = vi.fn();
+    const plain = { isTransaction: false, getExecutor: () => ({ provideConnection }) };
+
+    await expect(withinTransactionLevel(plain as never, work, otherwise)).rejects.toBeInstanceOf(TypeError);
+    expect(provideConnection).not.toHaveBeenCalled();
+    let returned: Promise<unknown> | undefined;
+
+    expect(() => (returned = withinTransactionLevel(null as never, work, otherwise))).not.toThrow();
+    await expect(returned).rejects.toBeInstanceOf(TypeError);
+    expect(otherwise).toHaveBeenCalledTimes(1);
+  });
+
+  it("under isolate(), a transaction that ends while the work runs leaves the test's transaction open", async () => {
+    await withTable(async (connections) => {
+      const isolation = await connections.isolate();
+      const held = gate();
+      const inserted = gate();
+
+      try {
+        await connections.transaction(async (trx) => void (await insert(trx as Trx, 50)));
+        let unit!: Promise<unknown>;
+        const outcome = await settle(
+          connections.transaction(async (trx) => {
+            const work = withinTransactionLevel(
+              trx as Trx,
+              async () => {
+                await insert(trx as Trx, 2);
+                inserted.open();
+                await held.promise;
+              },
+              async () => undefined,
+            );
+
+            unit = settle(work);
+            await inserted.promise;
+          }),
+        );
+
+        expect(outcome).toBeInstanceOf(TransactionError);
+        expect((outcome as Error).message).toContain(OPEN_UNIT);
+        held.open();
+        expect(await unit).toBeInstanceOf(Error);
+        expect(await rows(connections)).toEqual([50]);
+      } finally {
+        held.open();
+        await expect(isolation.rollback()).resolves.toEqual({ ended: false });
+      }
+
+      expect(await rows(connections)).toEqual([]);
+    });
+  });
+
+  it.runIf(driver === 'pgsql')(
+    "a statement that fails inside the work and is caught there makes the work's end throw D24 and is undone; the transaction goes on",
+    async () => {
+      await withTable(async (connections) => {
+        let ended: unknown;
+        const outcome = await attempt(connections, 'connections.transaction()', async (trx) => {
+          await insert(trx, 1);
+          ended = await settle(
+            withinTransactionLevel(
+              trx,
+              async () => {
+                await insert(trx, 2);
+                // The same key again: the server aborts the level, and the work swallows the error.
+                await insert(trx, 2).catch(() => undefined);
+              },
+              async () => undefined,
+            ),
+          );
+        });
+
+        expect(outcome).toBeUndefined();
+        expect(ended).toBeInstanceOf(TransactionError);
+        expect((ended as Error).message).toContain('D24');
+        expect(await rows(connections)).toEqual([1]);
+        await followedBy(connections);
+      });
+    },
+  );
+});

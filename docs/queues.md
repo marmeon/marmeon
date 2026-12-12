@@ -110,7 +110,7 @@ runs every job **outside** any transaction, and so do the `sync` connection and 
 unique job's lock is freed when the transaction rolls back.
 `queue.using()` takes only a transaction: the connection itself, or anything else, throws a `QueueError`.
 
-A transaction you begin yourself with Kysely (`db.transaction().execute(…)` or `db.startTransaction()`), or one of a second connection, reports neither its commit nor its rollback. A job
+A transaction you begin yourself on Marmeon's `db` (`db.transaction().execute(…)` or `db.startTransaction()`), or one of a second connection, reports neither its commit nor its rollback. A job
 written through it with the `database` driver is a row of that transaction, but `JobQueued` is not fired (nothing says when it
 commits), and a `sync` job, a `sync` batch or flow, or a unique job is refused with a `QueueError` — dispatch those inside `connections.transaction()`. Pass the `trx` itself: a handle derived from it (`trx.withSchema()`,
 `trx.withPlugin()`) is not bound, so it counts as a transaction you began yourself. The
@@ -126,6 +126,13 @@ all of them have settled. A plugin that starts a write without `await` is the ex
 ([below](#dispatching-from-a-plugin-of-the-handle)). A statement of your own that you send on the transaction while a batch or
 flow is being written lands inside its savepoint, and a refusal of the batch or flow takes it back too.
 
+If the transaction's callback returns while a batch or flow through `queue.using(trx)` is still being written, the transaction
+rolls back instead of committing and throws a `TransactionError` ([D24](errors.md#server-error-codes)), and nothing of the batch or
+flow is kept. A nested `transaction()` rolls back only its savepoint. If the callback returns before the batch or flow has set its
+savepoint, the transaction commits, and the batch or flow is refused with an error and writes nothing. This holds for the `trx` of
+`connections.transaction()` and for the transaction of `db.transaction()` or `db.startTransaction()` on Marmeon's `db`. A transaction of
+a Kysely that Marmeon does not own is not guarded that way, so there you await every batch and flow.
+
 The writes of the `database` failed-job store (recording, forgetting, flushing and pruning) are part of this order; a worker's claims are not.
 Neither is a nested `connections.transaction()` of your own: it is a savepoint too.
 A dispatch that you start beside it at the same time can run while its savepoint is open. Then the rollback of the nested
@@ -133,9 +140,19 @@ transaction takes the job back, and `JobQueued` still fires after the outer comm
 the lock of a unique job stays until `uniqueFor` runs out, so the same unique dispatch is skipped until then. Await a nested
 transaction before you dispatch next to it.
 
+A nested transaction (a `transaction()`, or a `db.transaction()` inside `connections.transaction()`) that you start beside a batch or
+flow through `queue.using(trx)` while it is being written is refused with a `TransactionError`. So is a batch or flow you start while
+a nested `connections.transaction()` started elsewhere in the callback is still running. Run them one after the other, as two nested
+transactions already must. A `db.transaction()` that is still running when you start a batch or flow is not guarded in that direction,
+so await it first. A call of a repository that joins the transaction without `using(trx)` and runs a nested `transaction()` of its
+own (`tryInsert()`, for example), made in a `Promise.all()` next to a batch or flow, is refused. A nested transaction that a plugin starts from inside the write belongs to it.
+Savepoints you set yourself on the `trx` (a raw `savepoint` statement, `trx.savepoint()` of `db.startTransaction()`, `transaction()` or
+`tryInsert()` of a repository bound with `using(trx)`) are not guarded this way: don't run them beside a batch or flow.
+
 #### Dispatching from a plugin of the handle
 
-A Kysely plugin on the handle you pass to `queue.using()` sees the statements of the queue's writes. A write that this plugin
+A Kysely plugin on the handle you pass to `queue.using()` sees the statements of the queue's writes, but not the savepoint around a
+batch or flow, which the database connection sets and ends itself. A write that this plugin
 starts belongs to the write it was started from, with or without `await`. That holds whether the plugin writes through
 `queue.using()`, or through `queue.dispatch()` or `queue.batch()` without it inside `connections.transaction()`:
 

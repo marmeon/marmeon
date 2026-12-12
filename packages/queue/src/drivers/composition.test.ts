@@ -1,3 +1,4 @@
+import { TransactionError } from '@marmeon/core';
 import { Connections, sql, type Connection } from '@marmeon/database';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -29,7 +30,7 @@ import {
   type StoredPush,
 } from '../driver.ts';
 import { QueueError } from '../registry.ts';
-import { gatedAfterSavepoint, gatedAtStatement, turns, type Plugin } from '../__fixtures__/gates.ts';
+import { gatedAtStatement, gatedAtUnitStart, startsUnit, turns, type Plugin } from '../__fixtures__/gates.ts';
 import { DatabaseFailedJobStore, DatabaseQueueDriver } from './database.ts';
 
 // The conformance suite of the composition contract: one table of scenarios that every driver which composes has to pass unchanged.
@@ -1940,21 +1941,20 @@ function atFirstStatement(handle: Connection<any>, then: () => void): Connection
   return handle.withPlugin(plugin);
 }
 
-/** `handle` with a plugin that calls `then` once, from the result of the first savepoint statement of a unit, and waits for what it returns. */
-function atSavepoint(handle: Connection<any>, then: () => Promise<void> | void): Connection<any> {
-  const savepoints = new WeakSet<object>();
+/** `handle` with a plugin that calls `then` once, from the result of the first statement of a unit's work, and waits for what it returns. */
+function atUnitStart(handle: Connection<any>, then: () => Promise<void> | void): Connection<any> {
+  const starts = new WeakSet<object>();
   let called = false;
   const plugin: Plugin = {
     transformQuery({ node, queryId }) {
       const raw = node as unknown as { kind: string; sqlFragments?: string[] };
 
-      if (raw.kind === 'RawNode' && (raw.sqlFragments ?? []).join('').trimStart().startsWith('savepoint '))
-        savepoints.add(queryId);
+      if (!called && raw.kind === 'RawNode' && startsUnit((raw.sqlFragments ?? []).join('').trimStart())) starts.add(queryId);
 
       return node;
     },
     async transformResult({ result, queryId }) {
-      if (savepoints.has(queryId) && !called) {
+      if (starts.has(queryId) && !called) {
         called = true;
         await then();
       }
@@ -2585,7 +2585,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           .execute(async (trx) => {
             let release!: () => void;
             const open = new Promise<void>((resolve) => (release = resolve));
-            const gate = gatedAfterSavepoint(trx, () => open);
+            const gate = gatedAtUnitStart(trx, () => open);
             const store = (await driver.using(gate.handle).composition())!;
             const unit = store.create(
               [
@@ -2603,7 +2603,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
             await Promise.race([
               gate.reached,
               unit.then(() => {
-                throw new Error('the unit ended before its savepoint');
+                throw new Error('the unit ended before its first statement');
               }),
             ]);
             let settled = false;
@@ -2653,9 +2653,9 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
             let release!: () => void;
             const open = new Promise<void>((resolve) => (release = resolve));
             let unitSettled!: Promise<unknown>;
-            const first = gatedAfterSavepoint(trx, () => open);
+            const first = gatedAtUnitStart(trx, () => open);
             // Pauses inside the savepoint of the other unit until that unit is over: it then opens its own, or fails.
-            const second = gatedAfterSavepoint(derive(trx, await currentSchema(trx, kind)), () => unitSettled);
+            const second = gatedAtUnitStart(derive(trx, await currentSchema(trx, kind)), () => unitSettled);
             const unit = (await driver.using(first.handle).composition())!.create(
               [
                 {
@@ -2676,7 +2676,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
             await Promise.race([
               first.reached,
               unit.then(() => {
-                throw new Error('the unit ended before its savepoint');
+                throw new Error('the unit ended before its first statement');
               }),
             ]);
             const valid = (await driver.using(second.handle).composition())!.create(
@@ -2767,12 +2767,28 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
             [{ queue: 'kept', payload: '{}', delaySeconds: 0 }],
           ),
         );
+    const validFlow = (driver: DatabaseQueueDriver, id: string) =>
+      driver.composition().then((store) =>
+        store!.create(
+          [
+            {
+              id,
+              kind: 'flow',
+              total: 1,
+              allowFailures: false,
+              members: [{ id: crypto.randomUUID(), job: 'test.child' }],
+              parent: { queue: 'follow', payload: '{}' },
+            },
+          ],
+          [{ queue: 'kept', payload: '{}', delaySeconds: 0 }],
+        ),
+      );
     const atBatchCheck = (text: string) => text.startsWith('select id from job_batches');
 
     type Side = 'using' | 'ambient';
     const unitOf = async (side: Side, queue: Under, trx: Connection<any>, wait: () => Promise<unknown>) => {
       if (side === 'using') {
-        const gate = gatedAfterSavepoint(trx, wait);
+        const gate = gatedAtUnitStart(trx, wait);
 
         return { gate, driver: (queue.driver as DatabaseQueueDriver).using(gate.handle) };
       }
@@ -2806,7 +2822,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           await Promise.race([
             gate.reached,
             unit.then(() => {
-              throw new Error('the unit ended before its savepoint');
+              throw new Error('the unit ended before its first statement');
             }),
           ]);
           let settled = false;
@@ -2826,6 +2842,433 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'fulfilled']);
         expect((outcomes[0] as PromiseRejectedResult).reason).toMatchObject({ message: expect.stringMatching(/refused/) });
         expect(Number(kept)).toBe(1);
+        expect(await queue.driver.size('kept')).toBe(1);
+        expect(await queue.driver.size('follow')).toBe(0);
+      } finally {
+        await close();
+      }
+    });
+
+    const gate = () => {
+      let open!: () => void;
+      const promise = new Promise<void>((resolve) => (open = resolve));
+
+      return { promise, open };
+    };
+    /**
+     * `trx` as a handle whose connection no Marmeon driver owns, as the transaction of a Kysely of the app's own is: its statements still go through `trx`, but
+     * the connection it hands out is a plain object the driver does not know.
+     */
+    const foreignOf = (trx: Connection<any>): Connection<any> => {
+      const real = trx as unknown as { getExecutor(): object };
+      const executor = real.getExecutor();
+      // One plain wrapper per held connection: the connection key of a wrapper must be the same on every call.
+      const plains = new WeakMap<object, object>();
+      const plain = (held: { executeQuery: (...args: unknown[]) => unknown; streamQuery: (...args: unknown[]) => unknown }) => {
+        let wrapper = plains.get(held);
+
+        if (!wrapper) {
+          wrapper = {
+            executeQuery: (...args: unknown[]) => held.executeQuery(...args),
+            streamQuery: (...args: unknown[]) => held.streamQuery(...args),
+          };
+          plains.set(held, wrapper);
+        }
+
+        return wrapper;
+      };
+      const seen = new Proxy(executor, {
+        get(target, property) {
+          if (property === 'provideConnection')
+            return (consume: (held: object) => unknown, ...rest: unknown[]) =>
+              (target as { provideConnection: (...args: unknown[]) => unknown }).provideConnection(
+                (held: never) => consume(plain(held)),
+                ...rest,
+              );
+          const value = Reflect.get(target, property, target);
+
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+
+      return new Proxy(trx, {
+        get(target, property) {
+          if (property === 'getExecutor') return () => seen;
+          const value = Reflect.get(target, property, target);
+
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    };
+    const insertMarker = (trx: Connection<any>, name: string) =>
+      sql`insert into jobs (queue, payload, attempts, available_at, created_at) values (${name}, '{}', 0, 0, 0)`.execute(trx);
+    const rowsOf = async (queue: Under, text: ReturnType<typeof sql>) =>
+      Number((await (text as ReturnType<typeof sql<{ n: number | string }>>).execute(queue.connections!.get())).rows[0]!.n);
+    const batchRows = (queue: Under, id: string) => rowsOf(queue, sql`select count(*) as n from job_batches where id = ${id}`);
+    const markerRows = (queue: Under, name: string) => rowsOf(queue, sql`select count(*) as n from jobs where queue = ${name}`);
+    /** A batch through `using(trx)`, held after its batch row is written; `refused` rejects once the row is there, so that a `Promise.all` fails with the batch still running. */
+    const heldBatch = (
+      queue: Under,
+      trx: Connection<any>,
+      id: string,
+      open: Promise<void>,
+      shape: 'batch' | 'flow' = 'batch',
+    ) => {
+      const gate = gatedAtStatement(
+        trx,
+        (text) => text.startsWith('insert into job_batches'),
+        () => open,
+      );
+      const valid = (shape === 'flow' ? validFlow : validBatch)((queue.driver as DatabaseQueueDriver).using(gate.handle), id);
+      const refused = gate.reached.then(() => {
+        throw new Error('refused');
+      });
+
+      return { valid, refused, gate };
+    };
+    const D24 = /^\[marmeon:D24\]/;
+    const BATCH_OR_FLOW = 'a batch or flow of queue.using(trx)';
+    const BESIDE_UNIT = 'A transaction was opened on this connection while a batch or flow of queue.using(trx) was being written';
+    const BESIDE_TRANSACTION = 'was started while a nested transaction() opened elsewhere in the callback was still running';
+    /** The transaction after the refusal: it is usable, and a batch through `using(trx)` is written and found. */
+    const followedBy = async (queue: Under) => {
+      const id = crypto.randomUUID();
+
+      await queue.connections!.transaction(async (trx) => {
+        await validBatch((queue.driver as DatabaseQueueDriver).using(trx), id);
+      });
+      expect(await batchRows(queue, id)).toBe(1);
+    };
+
+    it.each([
+      [
+        'connections.transaction()',
+        (queue: Under, work: (trx: Connection<any>) => Promise<void>) => queue.connections!.transaction(work),
+        'batch',
+      ],
+      [
+        "Kysely's db.transaction()",
+        (queue: Under, work: (trx: Connection<any>) => Promise<void>) => queue.connections!.get().transaction().execute(work),
+        'batch',
+      ],
+      [
+        'connections.transaction(), a flow',
+        (queue: Under, work: (trx: Connection<any>) => Promise<void>) => queue.connections!.transaction(work),
+        'flow',
+      ],
+    ] as const)(
+      'rolls the transaction back and keeps no batch when its callback returns while a batch through using(trx) is still being written (%s)',
+      { timeout: 90_000 },
+      async (_name, begin, shape) => {
+        const { queue, close } = await harness(kind);
+
+        try {
+          const kept = crypto.randomUUID();
+          let release!: () => void;
+          const open = new Promise<void>((resolve) => (release = resolve));
+          let valid!: Promise<void>;
+          const outcome = await begin(queue, async (trx) => {
+            const held = heldBatch(queue, trx, kept, open, shape);
+
+            valid = held.valid;
+            try {
+              await Promise.all([held.valid, held.refused]);
+            } catch {
+              // The batch failed early and the callback goes on: the batch is still being written.
+            }
+          }).then(
+            () => 'committed',
+            (error: unknown) => error,
+          );
+
+          release();
+          const unit = await valid.then(
+            () => 'fulfilled',
+            (error: unknown) => error,
+          );
+
+          expect(outcome).toBeInstanceOf(TransactionError);
+          expect((outcome as Error).message).toMatch(D24);
+          expect((outcome as Error).message).toContain(BATCH_OR_FLOW);
+          expect(unit).toBeInstanceOf(Error);
+          expect(await batchRows(queue, kept)).toBe(0);
+          expect(await queue.driver.size('kept')).toBe(0);
+          await followedBy(queue);
+        } finally {
+          await close();
+        }
+      },
+    );
+
+    it.each(['connections.transaction()', "Kysely's db.transaction()"] as const)(
+      'a %s whose callback returns after n microticks with a batch through using(trx) still being written keeps the whole batch or none of it, whatever n is',
+      { timeout: 300_000 },
+      async (name) => {
+        const { queue, close } = await harness(kind);
+
+        try {
+          let refused = 0;
+
+          for (let ticks = 0; ticks <= 440; ticks += ticks < 400 ? 4 : 1) {
+            const id = crypto.randomUUID();
+            let unit!: Promise<unknown>;
+            const body = async (trx: Connection<any>) => {
+              unit = validBatch((queue.driver as DatabaseQueueDriver).using(trx), id).then(
+                () => 'fulfilled',
+                (error: unknown) => error,
+              );
+              // The first steps are microticks, the later ones macrotasks: the statements of a server take a few of those.
+              for (let tick = 0; tick < ticks; tick++)
+                await (tick < 400 ? Promise.resolve() : new Promise((resolve) => setImmediate(resolve)));
+            };
+            const outcome = await (
+              name === 'connections.transaction()'
+                ? queue.connections!.transaction(body)
+                : queue.connections!.get().transaction().execute(body)
+            ).then(
+              () => 'committed',
+              (error: unknown) => error,
+            );
+
+            await unit;
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            const batches = await batchRows(queue, id);
+            const kept = await queue.driver.size('kept');
+
+            if (outcome instanceof TransactionError) refused++;
+            expect({ batches, kept }, `n=${ticks}`).toSatisfy(
+              (found: { batches: number; kept: number }) =>
+                found.batches === found.kept && (found.batches === 0 || outcome === 'committed'),
+            );
+            await sql`delete from jobs`.execute(queue.connections!.get());
+            await sql`delete from job_batches`.execute(queue.connections!.get());
+          }
+
+          expect(refused).toBeGreaterThan(0);
+          await followedBy(queue);
+        } finally {
+          await close();
+        }
+      },
+    );
+
+    it('rolls back only its savepoint when a nested connections.transaction() returns while a batch through using(trx) of it is still being written; the outer transaction commits its own row', async () => {
+      const { queue, close } = await harness(kind);
+
+      try {
+        const kept = crypto.randomUUID();
+        let release!: () => void;
+        const open = new Promise<void>((resolve) => (release = resolve));
+        let valid!: Promise<void>;
+        let nested: unknown;
+
+        await queue.connections!.transaction(async (outer) => {
+          await insertMarker(outer, 'outer');
+          nested = await queue
+            .connections!.transaction(async (trxN) => {
+              const held = heldBatch(queue, trxN, kept, open);
+
+              valid = held.valid;
+              try {
+                await Promise.all([held.valid, held.refused]);
+              } catch {
+                // The batch failed early and the callback goes on: the batch is still being written.
+              }
+            })
+            .then(
+              () => 'committed',
+              (error: unknown) => error,
+            );
+        });
+        release();
+        const unit = await valid.then(
+          () => 'fulfilled',
+          (error: unknown) => error,
+        );
+
+        expect(nested).toBeInstanceOf(TransactionError);
+        expect((nested as Error).message).toMatch(D24);
+        expect((nested as Error).message).toContain(BATCH_OR_FLOW);
+        expect(unit).toBeInstanceOf(Error);
+        expect(await markerRows(queue, 'outer')).toBe(1);
+        expect(await batchRows(queue, kept)).toBe(0);
+        await followedBy(queue);
+      } finally {
+        await close();
+      }
+    });
+
+    it('refuses a nested transaction() started beside a batch through using(trx) while it is written, and the batch resolves with its jobs', async () => {
+      const { queue, close } = await harness(kind);
+
+      try {
+        const kept = crypto.randomUUID();
+        let release!: () => void;
+        const open = new Promise<void>((resolve) => (release = resolve));
+        let nestedRan = false;
+        let nested: unknown;
+        let batch: unknown;
+
+        await queue.connections!.transaction(async (trx) => {
+          const held = heldBatch(queue, trx, kept, open);
+
+          held.refused.catch(() => {});
+          await held.gate.reached;
+          nested = await queue
+            .connections!.transaction(async (inner) => {
+              nestedRan = true;
+              await insertMarker(inner, 'nested');
+            })
+            .then(
+              () => 'committed',
+              (error: unknown) => error,
+            );
+          release();
+          batch = await held.valid.then(
+            () => 'fulfilled',
+            (error: unknown) => error,
+          );
+        });
+
+        expect(nested).toBeInstanceOf(TransactionError);
+        expect((nested as Error).message).toContain(BESIDE_UNIT);
+        expect(nestedRan).toBe(false);
+        expect(batch).toBe('fulfilled');
+        expect(await batchRows(queue, kept)).toBe(1);
+        expect(await queue.driver.size('kept')).toBe(1);
+        expect(await markerRows(queue, 'nested')).toBe(0);
+        await followedBy(queue);
+      } finally {
+        await close();
+      }
+    });
+
+    it('cannot lose the jobs of a batch through using(trx) to a nested transaction() that fails beside it', async () => {
+      const { queue, close } = await harness(kind);
+
+      try {
+        const kept = crypto.randomUUID();
+        let release!: () => void;
+        const open = new Promise<void>((resolve) => (release = resolve));
+        let nested: unknown;
+        let batch: unknown;
+
+        await queue.connections!.transaction(async (trx) => {
+          const held = heldBatch(queue, trx, kept, open);
+
+          held.refused.catch(() => {});
+          await held.gate.reached;
+          const failing = queue
+            .connections!.transaction(async (inner) => {
+              await insertMarker(inner, 'nested');
+              throw new Error('nested fails');
+            })
+            .then(
+              () => 'committed',
+              (error: unknown) => error,
+            );
+
+          release();
+          nested = await failing;
+          batch = await held.valid.then(
+            () => 'fulfilled',
+            (error: unknown) => error,
+          );
+        });
+
+        expect(nested).toBeInstanceOf(TransactionError);
+        expect((nested as Error).message).toContain(BESIDE_UNIT);
+        expect(batch).toBe('fulfilled');
+        // Both halves are there, or neither: the batch row and its job.
+        expect(await batchRows(queue, kept)).toBe(1);
+        expect(await queue.driver.size('kept')).toBe(1);
+        await followedBy(queue);
+      } finally {
+        await close();
+      }
+    });
+
+    it('refuses a batch through using(trx) that is started beside a running nested transaction(), and the nested one finishes as written', async () => {
+      const { queue, close } = await harness(kind);
+
+      try {
+        const kept = crypto.randomUUID();
+        const written = gate();
+        const refused = gate();
+        let batch: unknown;
+        let nested: unknown;
+
+        await queue.connections!.transaction(async (trx) => {
+          const running = queue
+            .connections!.transaction(async (inner) => {
+              await insertMarker(inner, 'nested');
+              written.open();
+              await refused.promise;
+            })
+            .then(
+              () => 'committed',
+              (error: unknown) => error,
+            );
+
+          await written.promise;
+          batch = await validBatch((queue.driver as DatabaseQueueDriver).using(trx), kept).then(
+            () => 'fulfilled',
+            (error: unknown) => error,
+          );
+          refused.open();
+          nested = await running;
+        });
+
+        expect(batch).toBeInstanceOf(TransactionError);
+        expect((batch as Error).message).toContain(BESIDE_TRANSACTION);
+        expect(nested).toBe('committed');
+        expect(await batchRows(queue, kept)).toBe(0);
+        expect(await queue.driver.size('kept')).toBe(0);
+        expect(await markerRows(queue, 'nested')).toBe(1);
+        await followedBy(queue);
+      } finally {
+        await close();
+      }
+    });
+
+    it("writes a batch through a transaction of no Marmeon driver in a savepoint of the queue's own, and a refused batch takes back only its own rows", async () => {
+      const { queue, close } = await harness(kind);
+
+      try {
+        await refuseExplode(queue.connections!.get(), kind);
+        const kept = crypto.randomUUID();
+        const statements: string[] = [];
+        let refusedOutcome: unknown;
+
+        await queue
+          .connections!.get()
+          .transaction()
+          .execute(async (own) => {
+            const watched = own.withPlugin({
+              transformQuery({ node }) {
+                const raw = node as unknown as { kind: string; sqlFragments?: string[] };
+
+                if (raw.kind === 'RawNode') statements.push((raw.sqlFragments ?? []).join('').trimStart());
+
+                return node;
+              },
+              transformResult: async ({ result }) => result,
+            });
+            const foreign = foreignOf(watched);
+            const driver = (queue.driver as DatabaseQueueDriver).using(foreign);
+
+            refusedOutcome = await refusedBatch(driver).then(
+              () => 'fulfilled',
+              (error: unknown) => error,
+            );
+            await validBatch(driver, kept);
+          });
+
+        expect(refusedOutcome).toMatchObject({ message: expect.stringMatching(/refused/) });
+        expect(statements.filter((text) => text.startsWith('savepoint ')).length).toBe(2);
+        expect(statements.filter((text) => text.startsWith('rollback to savepoint ')).length).toBe(1);
+        expect(statements.join('\n')).not.toContain('marmeon_savepoint');
+        expect(await batchRows(queue, kept)).toBe(1);
         expect(await queue.driver.size('kept')).toBe(1);
         expect(await queue.driver.size('follow')).toBe(0);
       } finally {
@@ -2882,7 +3325,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
               await Promise.race([
                 gate.reached,
                 unit.then(() => {
-                  throw new Error('the unit ended before its savepoint');
+                  throw new Error('the unit ended before its first statement');
                 }),
               ]);
               let settled = false;
@@ -2950,7 +3393,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           await Promise.race([
             first.gate.reached,
             unit.then(() => {
-              throw new Error('the unit ended before its savepoint');
+              throw new Error('the unit ended before its first statement');
             }),
           ]);
           const valid = validBatch(second.driver, kept);
@@ -3145,7 +3588,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           .transaction()
           .execute(async (trx) => {
             const schema = await currentSchema(trx, kind);
-            const handle = atSavepoint(trx, () => inside(driver, trx, schema, 'inner', kept));
+            const handle = atUnitStart(trx, () => inside(driver, trx, schema, 'inner', kept));
             const store = (await driver.using(handle).composition())!;
 
             [unitOutcome] = await Promise.allSettled([
@@ -3196,7 +3639,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
               const childStore = (await driver.using(derive(trx, schema)).composition())!;
               let child: Promise<void> | undefined;
               // The plugin starts the batch and does not wait for it.
-              const handle = atSavepoint(trx, () => {
+              const handle = atUnitStart(trx, () => {
                 child = childStore.create(
                   [{ id: inner, kind: 'batch', total: 1, allowFailures: false }],
                   [{ queue: 'child', payload: '{}', delaySeconds: 0 }],
@@ -3261,7 +3704,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
               const open = new Promise<void>((resolve) => (release = resolve));
               let settled = false;
               // The timer is made inside the first unit: it carries that unit's context, and fires after that unit has ended.
-              const handle = atSavepoint(trx, () => {
+              const handle = atUnitStart(trx, () => {
                 setTimeout(() => {
                   void mayStart.then(() => {
                     late = driver.using(derive(trx, schema)).push('late', '{}', 0);
@@ -3280,7 +3723,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
               // Timers of the same length fire in the order they were made: the one of the first unit is due before this one.
               await new Promise((resolve) => setTimeout(resolve, 0));
               // A second unit holds the connection open; the late write has to wait for it.
-              const second = gatedAfterSavepoint(trx, () => open);
+              const second = gatedAtUnitStart(trx, () => open);
               const unit = (await driver.using(second.handle).composition())!.create(
                 [{ id: crypto.randomUUID(), kind: 'batch', total: 0, allowFailures: false }],
                 [],
@@ -3289,7 +3732,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
               await Promise.race([
                 second.reached,
                 unit.then(() => {
-                  throw new Error('the unit ended before its savepoint');
+                  throw new Error('the unit ended before its first statement');
                 }),
               ]);
               go();
@@ -3324,23 +3767,27 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         const driver = (own?.driver ?? queue.driver) as DatabaseQueueDriver;
         let state: string | undefined;
 
-        await connections
+        // The transaction ends while the unit still runs in its level: it rolls back and throws D24.
+        const ended = connections
           .get()
           .transaction()
           .execute(async (trx) => {
-            const gate = gatedAfterSavepoint(trx, () => open);
+            const gate = gatedAtUnitStart(trx, () => open);
 
-            // Stops in its savepoint, and the transaction ends without it.
+            // Stops after its first statement, and the transaction ends without it.
             unit = (await driver.using(gate.handle).composition())!
               .create([{ id: crypto.randomUUID(), kind: 'batch', total: 0, allowFailures: false }], [])
               .catch(() => {});
             await Promise.race([
               gate.reached,
               unit.then(() => {
-                throw new Error('the unit ended before its savepoint');
+                throw new Error('the unit ended before its first statement');
               }),
             ]);
           });
+
+        await expect(ended).rejects.toBeInstanceOf(TransactionError);
+        await expect(ended).rejects.toThrow(/^\[marmeon:D24\].*a batch or flow of queue\.using\(trx\)/);
         await connections
           .get()
           .transaction()
@@ -3433,10 +3880,10 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
                 await sql`select 1`.execute(first);
                 await sql`select 1`.execute(other);
                 // The write of the plugin is a unit on the other transaction, and stops inside its savepoint.
-                const gate = gatedAfterSavepoint(other, () => open);
+                const gate = gatedAtUnitStart(other, () => open);
                 const childStore = (await driver.using(gate.handle).composition())!;
                 let child: Promise<void> | undefined;
-                const handle = atSavepoint(first, () => {
+                const handle = atUnitStart(first, () => {
                   child = childStore.create([{ id: crypto.randomUUID(), kind: 'batch', total: 0, allowFailures: false }], []);
                 });
                 const unit = (await driver.using(handle).composition())!.create(
@@ -3452,7 +3899,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
                 await Promise.race([
                   gate.reached,
                   child!.then(() => {
-                    throw new Error('the child write ended before its savepoint');
+                    throw new Error('the child write ended before its first statement');
                   }),
                 ]);
                 release();
@@ -3490,7 +3937,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
               .execute(async (other) => {
                 await sql`select 1`.execute(first);
                 await sql`select 1`.execute(other);
-                const gate = gatedAfterSavepoint(first, () => open);
+                const gate = gatedAtUnitStart(first, () => open);
                 const unit = (await driver.using(gate.handle).composition())!.create(
                   [{ id: crypto.randomUUID(), kind: 'batch', total: 0, allowFailures: false }],
                   [],
@@ -3499,7 +3946,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
                 await Promise.race([
                   gate.reached,
                   unit.then(() => {
-                    throw new Error('the unit ended before its savepoint');
+                    throw new Error('the unit ended before its first statement');
                   }),
                 ]);
                 const done = driver.using(other).push('other', '{}', 0);

@@ -1,4 +1,4 @@
-import type { DatabaseConnection, Transaction } from 'kysely';
+import type { DatabaseConnection, QueryExecutor, Transaction } from 'kysely';
 import type { Connections } from './connections.ts';
 import { tokens } from './connection-key-state.ts';
 import { canonicalConnection } from './driver.ts';
@@ -6,7 +6,7 @@ import { canonicalConnection } from './driver.ts';
 /** Per handle: the key promise. Kept so that callers that chain on it keep their order. */
 const keys = new WeakMap<object, Promise<object>>();
 
-const REFUSED =
+export const REFUSED =
   'The value is no Kysely transaction: it hands out no connection, so its statements cannot be ordered with the other writes on that transaction.';
 
 /**
@@ -61,23 +61,31 @@ function endedWith(handle: Pick<Transaction<any>, 'getExecutor'>): { readonly er
 }
 
 function find(handle: Pick<Transaction<any>, 'isTransaction' | 'getExecutor'>): Promise<object> {
-  if (typeof handle !== 'object' || handle === null || handle.isTransaction !== true || typeof handle.getExecutor !== 'function')
-    return Promise.reject(new TypeError(REFUSED));
-
   // Kysely throws at once on an ended transaction: the `then` turns that into a rejection.
   return Promise.resolve()
-    .then(() => {
-      const executor = handle.getExecutor();
-
-      if (typeof executor?.provideConnection !== 'function') throw new TypeError(REFUSED);
-
-      return executor.provideConnection(async (held) => held);
-    })
+    .then(() => executorOf(handle).provideConnection(async (held) => held))
     .then((held) => {
       if (typeof held !== 'object' || held === null) throw new TypeError(REFUSED);
 
       return tokenOf(held);
     });
+}
+
+/**
+ * The executor of a Kysely transaction, after the checks that keep a value that is no transaction from taking a connection: a non-null
+ * object, `isTransaction === true`, a `getExecutor` and a `provideConnection`. Throws a `TypeError` otherwise.
+ * @internal
+ */
+export function executorOf(
+  handle: Pick<Transaction<any>, 'isTransaction' | 'getExecutor'>,
+): Pick<QueryExecutor, 'provideConnection'> {
+  if (typeof handle !== 'object' || handle === null || handle.isTransaction !== true || typeof handle.getExecutor !== 'function')
+    throw new TypeError(REFUSED);
+  const executor = handle.getExecutor();
+
+  if (typeof executor?.provideConnection !== 'function') throw new TypeError(REFUSED);
+
+  return executor;
 }
 
 /** The key of the physical connection `held` is (or wraps), made on first use. */

@@ -14,7 +14,7 @@ import {
   silent,
   type QueueTarget,
 } from './__fixtures__/targets.ts';
-import { gatedAfterSavepoint, turns } from './__fixtures__/gates.ts';
+import { gatedAtUnitStart, turns } from './__fixtures__/gates.ts';
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import { QueueFake } from './fake.ts';
 import { JobQueued, Queue, QueueServiceProvider, type JobPayload } from './index.ts';
@@ -261,7 +261,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       await connections.transaction(async (trx) => {
         let release!: () => void;
         const open = new Promise<void>((resolve) => (release = resolve));
-        const gate = gatedAfterSavepoint(trx, () => open);
+        const gate = gatedAtUnitStart(trx, () => open);
         const batch = queue
           .using(gate.handle as Parameters<Queue['using']>[0])
           .batch([[LookJob, { n: 6 }]], { queue: 'refused-using' });
@@ -269,7 +269,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
         await Promise.race([
           gate.reached,
           batch.then(() => {
-            throw new Error('the batch ended before its savepoint');
+            throw new Error('the batch ended before its first statement');
           }),
         ]);
         let settled = false;
