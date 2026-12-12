@@ -252,7 +252,35 @@ export class DatabaseAccessTokens extends AccessTokenStore {
   }
 
   async revokeAll(userId: AuthUserId): Promise<number> {
-    const result = await this.#db().deleteFrom(ACCESS_TOKEN_TABLE).where('user_id', '=', userId).executeTakeFirst();
+    const db = this.#db(); // a driver the stores have no SQL for is refused before any work
+
+    // MySQL: one `delete … where user_id = ?` can scan the table when the account owns most of it, and then locks the tokens of other accounts until the commit. The covering read
+    // stays on the index of `user_id` that the kit's foreign key gives the table; the deletes go by id, in the id order of the read. Only database statements run, so the
+    // transaction may run again after a deadlock where this call owns it.
+    if (onMysql(this.#connections))
+      return mysqlTransaction(this.#connections, async () => {
+        const ids = (
+          await db
+            .selectFrom(ACCESS_TOKEN_TABLE)
+            .select('id')
+            .where('user_id', '=', userId)
+            .orderBy('id', 'asc')
+            .forUpdate()
+            .execute()
+        ).map((token) => token.id);
+        let deleted = 0;
+
+        for (const id of ids)
+          for (const result of await db.deleteFrom(ACCESS_TOKEN_TABLE).where('id', '=', id).execute())
+            deleted += Number(result.numDeletedRows);
+
+        return deleted;
+      });
+
+    // Other drivers: one delete. SQLite has one writer and no row locks. Postgres locks in the order of its plan, as do the foreign key cascade of a deleted account,
+    // `prune()` and `revokeEveryone()`; without an index on `user_id` they all scan the table in the same order. An id order for this statement alone would differ from the
+    // cascade's order and could deadlock with it.
+    const result = await db.deleteFrom(ACCESS_TOKEN_TABLE).where('user_id', '=', userId).executeTakeFirst();
 
     return Number(result.numDeletedRows);
   }
