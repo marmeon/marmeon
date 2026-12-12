@@ -669,6 +669,8 @@ export declare function useUpload(field: FormField): (file: File) => Promise<voi
 ```ts
 // AnchorAttributes
 type AnchorAttributes = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'>;
+// AnchorOnlyAttributes
+type AnchorOnlyAttributes = Omit<AnchorAttributes, keyof ButtonAttributes | 'type'>;
 // AnswersLayer
 type AnswersLayer<C> = C extends {
     handle: (...args: never[]) => infer R;
@@ -826,7 +828,13 @@ type MemberFields<In, Out> = {
 // MemberOf
 type MemberOf<V, O> = [ByLiterals<V, O>] extends [never] ? O : ByLiterals<V, O>;
 // MethodProps
-type MethodProps<N extends string> = [MethodOf<N>] extends ['get'] ? AnchorAttributes & PrefetchProps & CurrentProps & {
+type MethodProps<N extends string> = string extends MethodOf<N> ? (ButtonAttributes & AnchorOnlyAttributes & PrefetchProps & CurrentProps & {
+    method?: 'get';
+    data?: VisitOptions['data'];
+}) | (ButtonAttributes & NoPrefetch & {
+    method: VisitMethod;
+    data?: VisitOptions['data'];
+}) : [MethodOf<N>] extends ['get'] ? AnchorAttributes & PrefetchProps & CurrentProps & {
     method?: 'get';
 } : ButtonAttributes & NoPrefetch & {
     method?: MethodOf<N> & VisitMethod;
