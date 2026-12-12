@@ -80,6 +80,9 @@ export function InTheBrowser() {
         ok
       </Link>
       <Link route="auth.logout">a POST route renders a button</Link>
+      <Link route="auth.logout" disabled>
+        a known POST route takes button attributes without a written method
+      </Link>
       <Link route="auth.logout" method="post">
         the method may be written out
       </Link>

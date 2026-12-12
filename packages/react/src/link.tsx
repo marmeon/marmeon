@@ -132,10 +132,23 @@ type HrefLinkProps =
 type ParamsProp<N extends string> =
   {} extends BrowserParamsOf<N> ? { params?: BrowserParamsOf<N> } : { params: BrowserParamsOf<N> };
 
-/** A GET route is a link; any other method is a `<button>` in a `<form>` with that method — written out or left to the route. */
-type MethodProps<N extends string> = [MethodOf<N>] extends ['get']
-  ? AnchorAttributes & PrefetchProps & CurrentProps & { method?: 'get' }
-  : ButtonAttributes & NoPrefetch & { method?: MethodOf<N> & VisitMethod; data?: VisitOptions['data'] };
+/** The attributes only an `<a>` has — `type` excepted: it would replace the `type` the button of a sending link gets. */
+type AnchorOnlyAttributes = Omit<AnchorAttributes, keyof ButtonAttributes | 'type'>;
+
+/**
+ * A GET route is a link; any other method is a `<button>` in a `<form>` with that method — written out or left to the route.
+ * Without a generated entry (a package's own type check) the method is unknown: without `method`, or with `method="get"`, the
+ * props of a link and of a button both compile (handlers keep a button's event type). Without `method`, the route's method in the
+ * app decides at run time; a written `method` (`"get"` too) decides itself. Any other written `method` is checked as a button,
+ * which is never prefetched.
+ */
+type MethodProps<N extends string> =
+  string extends MethodOf<N>
+    ? | (ButtonAttributes & AnchorOnlyAttributes & PrefetchProps & CurrentProps & { method?: 'get'; data?: VisitOptions['data'] })
+      | (ButtonAttributes & NoPrefetch & { method: VisitMethod; data?: VisitOptions['data'] })
+    : [MethodOf<N>] extends ['get']
+      ? AnchorAttributes & PrefetchProps & CurrentProps & { method?: 'get' }
+      : ButtonAttributes & NoPrefetch & { method?: MethodOf<N> & VisitMethod; data?: VisitOptions['data'] };
 
 type Instance<C> = C extends abstract new (...args: never) => infer I ? I : never;
 

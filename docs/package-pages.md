@@ -86,7 +86,11 @@ source, so the pieces work as they do for a component of the app:
 - The route names that the package's compiled code hands to `<Link route>`, `useRoute()`, `useAction()` or another hook that takes one go into the
   browser's route manifest, as if the page had written them. Write the names out as the app does: [names written out](urls.md#names-written-out).
   [Packages with pages or components](vite.md#packages-with-pages-or-components) shows the compiled form the build reads.
-  The package's own type check has no generated routes, so any name compiles there, `data` takes any fields and `query` takes any query.
+  The package's own type check has no generated routes, so any name compiles there, and `useAction()` takes any `data` and any `query`.
+  Without `method`, `<Link route>` takes a link's props and a button's alike (`prefetch`, `target`, `activeMatch`, `disabled`, `data`).
+  The route's method in the app then decides at run time which one it renders, and a button is never prefetched.
+  With `method="post"` (or `put`, `patch`, `delete`) written out, the type check treats the link as a button: `prefetch`, `preload`,
+  `cacheForMs`, `activeMatch` and the attributes of an anchor are then errors.
   Pass the values of a GET route as `query`, because `submit()` sends no body for a GET and drops `data`. The app's build still reads every name.
 - A stylesheet the component imports (`import './status-board.css'`) ships in the package's `dist` and lands in the chunk of the page
   that imports the component when a lazily loaded page does, not in the stylesheet every page loads. A component imported by a layout or the client
