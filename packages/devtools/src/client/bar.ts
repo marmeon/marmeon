@@ -480,7 +480,7 @@ export class DevtoolsBar {
           ? [
               h('span', { class: 'badge' }, `controller ${request.content.controller}`),
               ' ',
-              this.#editor('controller', request.content.controller),
+              this.#editor('controller', request.content.controller, request.content.routePath),
             ]
           : null,
         layer ? h('span', { class: 'badge' }, `key ${layer.key}${layer.once ? ' · once' : ''}`) : null,
@@ -571,8 +571,8 @@ export class DevtoolsBar {
   }
 
   /** "Open in editor" for a view or a controller — through `/api/source` and Vite's `/__open-in-editor`. */
-  #editor(kind: 'view' | 'controller', name: string): Node {
-    const key = `source:${kind}:${name}`;
+  #editor(kind: 'view' | 'controller', name: string, routePath?: string): Node {
+    const key = `source:${kind}:${name}:${routePath ?? ''}`;
     const found = this.#api.cache.get(key) as Fetched | undefined;
     const said = (text: string) => {
       this.#opened.set(key, text);
@@ -591,9 +591,10 @@ export class DevtoolsBar {
           title: found?.state === 'done' ? (found.value as SourceLocation).display : `Open the ${kind} in the editor`,
           onclick: async () => {
             said(' …');
-            const location = (await this.#json(key, `${API}/source?${kind}=${encodeURIComponent(name)}`)) as
-              | SourceLocation
-              | undefined;
+            const location = (await this.#json(
+              key,
+              `${API}/source?${new URLSearchParams({ [kind]: name, ...(routePath === undefined ? {} : { routePath }) })}`,
+            )) as SourceLocation | undefined;
 
             if (!location) return said(` ${kind} not found`);
             const response = await this.#fetch(location.editor).catch(() => undefined);

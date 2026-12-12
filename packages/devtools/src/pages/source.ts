@@ -1,12 +1,13 @@
 /**
  * Where a controller or a view is in the app's sources — for the in-page bar's "open in editor": Vite's
- * `/__open-in-editor` opens a file, the bar knows a controller's class name (the request entry's `controller`) and a page's
- * component (`users/Show`). Read only, inside the app's root only: a controller is found by `export class <Name>` in the app's
- * modules, a view by the page naming convention (`modules/<module>/views/<Page>.tsx`). Nothing runs, nothing is written.
+ * `/__open-in-editor` opens a file. A controller is the class of the request's route: the routes hold it, V8 names the file it
+ * was defined in, and only a file of the app's own sources counts (docs/devtools.md#the-bar-on-every-page). A view is found by
+ * the page naming convention (`modules/<module>/views/<Page>.tsx`). Read only: no app code runs, and no file is written.
  */
-import { existsSync } from 'node:fs';
-import { glob, readFile } from 'node:fs/promises';
+import { existsSync, realpathSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
+import { definingLocations, isInside, leavesApp } from '@marmeon/core/internal';
 
 /** A place in a source file: absolute, as shown (relative to the app's root), and Vite's editor link. */
 export interface SourceLocation {
@@ -21,8 +22,6 @@ export interface SourceLocation {
 const IDENTIFIER = /^[A-Za-z_$][\w$]{0,127}$/;
 /** A page component (`user-profile/Show`, `users/settings/Edit`): segments of word characters and dashes, no `..`. */
 const COMPONENT = /^[\w-]+(?:\/[\w-]+)+$/;
-/** Where controllers live — every module file but tests (`ShowLabPageController.ts` holds several). */
-const SOURCES = ['modules/**/*.ts', 'app/**/*.ts'];
 
 const location = (root: string, file: string, line: number): SourceLocation => ({
   file,
@@ -38,27 +37,113 @@ const inside = (root: string, file: string) => {
   return path !== '' && !path.startsWith('..') && !isAbsolute(path);
 };
 
-/** The file and line of `export class <name>` in the app's modules — undefined when there is none (or the name is no class name). */
-export async function findController(root: string, name: string): Promise<SourceLocation | undefined> {
+/** A route as the router holds it: its path and the action (a controller class, a closure). */
+export interface RoutedAction {
+  readonly path: string;
+  readonly action: unknown;
+}
+
+/** The router's route table as `routedActions` reads it. */
+export interface RouteTable {
+  readonly routes: readonly TableRoute[];
+  readonly registrationOrder: readonly TableRoute[];
+  readonly fallbacks: readonly TableRoute[];
+  /** The locale whose pages have no prefix, when the app has one. */
+  readonly unprefixedLocale: string | undefined;
+}
+
+interface TableRoute extends RoutedAction {
+  /** Set on the address a localized route has without its prefix. */
+  readonly generatedFrom?: RoutedAction | undefined;
+}
+
+/**
+ * Every route the router holds as `{ path, action }`, with the action the kernel names the controller after: with a locale
+ * served without a prefix, the address of a localized route without its prefix stands for that route, so its action is the
+ * page's own — the stub the router registers for the address is no controller. Read at every call.
+ */
+export function routedActions(table: RouteTable): RoutedAction[] {
+  const stands = table.unprefixedLocale !== undefined;
+
+  return [...new Set([...table.routes, ...table.registrationOrder, ...table.fallbacks])].map((route) => ({
+    path: route.path,
+    action: stands && route.generatedFrom !== undefined ? route.generatedFrom.action : route.action,
+  }));
+}
+
+/** Whether `real` (a real path) is one of the app's own sources: a TypeScript file inside the root, outside packages and builds. */
+function isAppSource(realRoot: string, real: string): boolean {
+  if (!isInside(realRoot, real) || leavesApp(realRoot, real)) return false;
+  if (
+    relative(realRoot, real)
+      .split(sep)
+      .some((segment) => ['node_modules', 'dist'].includes(segment.toLowerCase()))
+  )
+    return false;
+
+  return /\.tsx?$/.test(real) && !real.endsWith('.d.ts');
+}
+
+/**
+ * The file and line of the controller class `name` that `routes` hold — for the route at `routePath` when given. The class
+ * comes from the routes, never from the name alone; V8 says which file defined it. Undefined (fail closed) when the name
+ * fits no class or more than one, when V8 names no file, and when the file is not one of the app's own sources: outside the
+ * root (also through a link), below `node_modules` or `dist`, in a folder with its own `package.json`, or no `.ts`/`.tsx`.
+ * See docs/devtools.md#the-bar-on-every-page.
+ */
+export async function findController(
+  root: string,
+  routes: readonly RoutedAction[],
+  name: string,
+  routePath?: string,
+): Promise<SourceLocation | undefined> {
   if (!IDENTIFIER.test(name)) return undefined;
-  const declaration = new RegExp(`^export\\s+(?:default\\s+)?(?:abstract\\s+)?class\\s+${name.replaceAll('$', '\\$')}\\b`, 'm');
+  const classes = new Set<Function>();
 
-  for (const pattern of SOURCES) {
-    for await (const found of glob(pattern, {
-      cwd: root,
-      exclude: (path) => /node_modules|(^|\/)dist\/|\.test\.ts$/.test(String(path)),
-    })) {
-      const file = join(root, found);
+  for (const route of routes) {
+    const action = route.action;
 
-      if (!inside(root, file)) continue;
-      const text = await readFile(file, 'utf8').catch(() => '');
-      const match = declaration.exec(text);
-
-      if (match) return location(root, file, text.slice(0, match.index).split('\n').length);
+    if (
+      typeof action === 'function' &&
+      typeof (action as { prototype?: { handle?: unknown } }).prototype?.handle === 'function' &&
+      action.name === name &&
+      (routePath === undefined || route.path === routePath)
+    ) {
+      classes.add(action);
     }
   }
 
-  return undefined;
+  const [controller] = classes;
+
+  if (classes.size !== 1 || !controller) return undefined;
+  const found = (await definingLocations([controller])).get(controller);
+
+  if (!found) return undefined;
+  let realRoot: string;
+  let real: string;
+
+  try {
+    realRoot = realpathSync.native(root);
+    real = realpathSync.native(found.file);
+  } catch {
+    return undefined;
+  }
+
+  if (!isAppSource(realRoot, real)) return undefined;
+  let line = found.line;
+
+  try {
+    // V8 gives a constructor's line for a class that has one: the class's own line, when it is unambiguous in this file.
+    const text = await readFile(real, 'utf8');
+    const declaration = new RegExp(String.raw`\bclass\s+${RegExp.escape(name)}(?![\w$])`, 'g');
+    const matches = [...text.matchAll(declaration)];
+
+    if (matches.length === 1) line = text.slice(0, matches[0]!.index).split('\n').length;
+  } catch {
+    // keep V8's line
+  }
+
+  return location(realRoot, real, line);
 }
 
 /** The file of page component `component` (`users/Show` → `modules/users/views/Show.tsx`) — undefined when it is not there. */

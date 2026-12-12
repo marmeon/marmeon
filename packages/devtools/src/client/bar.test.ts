@@ -63,7 +63,8 @@ async function server(input: string, init: RequestInit = {}): Promise<Response> 
             url: '/users/1',
             path: '/users/1',
             route: 'users.show',
-            routePath: '/users/:user',
+            // The document's request is the users route; a later visit answers on another route with a same-named controller.
+            routePath: requestId === 'req-document' ? '/users/:user' : '/people/:person',
             controller: 'ShowUserController',
             status: 200,
             durationMs: 12,
@@ -357,9 +358,45 @@ describe('the in-page bar on a plain-DOM adapter', () => {
     expect(open).toHaveLength(2);
     open[1]!.click();
     await flush();
-    expect(requests.map((request) => request.url)).toContain('/_marmeon/devtools/api/source?controller=ShowUserController');
+    expect(requests.map((request) => request.url)).toContain(
+      '/_marmeon/devtools/api/source?controller=ShowUserController&routePath=%2Fusers%2F%3Auser',
+    );
     expect(editors).toEqual(['?file=x']);
     expect(text()).toContain('opened modules/users/controllers/ShowUserController.ts');
+    // The view's link names the component only: no route path.
+    open[0]!.click();
+    await flush();
+    expect(requests.map((request) => request.url)).toContain('/_marmeon/devtools/api/source?view=users%2FShow');
+    stop();
+  });
+
+  it('Page: same-named controllers on two routes are two lookups — the answer for one route is not reused for the other', async () => {
+    const { navigator, bar, stop } = app();
+    const sources = () => requests.filter((request) => request.url.startsWith('/_marmeon/devtools/api/source?controller='));
+    const click = async () => {
+      const open = [...bar.root.querySelectorAll('button')].filter((button) => button.textContent === 'open in editor');
+
+      open[1]!.click();
+      await flush();
+    };
+
+    bar.show('page');
+    await flush();
+    const before = sources().length;
+
+    await click();
+    await navigator.visit('/users/2');
+    bar.show('page');
+    await flush();
+    await click();
+    expect(
+      sources()
+        .slice(before)
+        .map((request) => request.url),
+    ).toEqual([
+      '/_marmeon/devtools/api/source?controller=ShowUserController&routePath=%2Fusers%2F%3Auser',
+      '/_marmeon/devtools/api/source?controller=ShowUserController&routePath=%2Fpeople%2F%3Aperson',
+    ]);
     stop();
   });
 

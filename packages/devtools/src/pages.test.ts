@@ -1,5 +1,6 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createApplication, defineModule, Logger, type Application } from '@marmeon/core';
 import { channels } from '@marmeon/core/diagnostics';
 import { messageBase, runWithRequest } from '@marmeon/core/internal';
@@ -11,6 +12,7 @@ import { html, Mailer, MailServiceProvider, type Mailable } from '@marmeon/mail'
 import { Queue, QueueConnections, QueueServiceProvider } from '@marmeon/queue';
 import { QUEUE_MIGRATION } from '@marmeon/queue/internal';
 import { Router, type HttpContext } from '@marmeon/router';
+import { UrlLocales } from '@marmeon/router/internal';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { DevDocument } from '@marmeon/server/internal';
 import * as v from 'valibot';
@@ -75,7 +77,14 @@ interface Booted {
   readonly tester?: DevtoolsTester;
 }
 
-async function boot(env: Record<string, string> = {}, { test = true }: { test?: boolean } = {}): Promise<Booted> {
+async function boot(
+  env: Record<string, string> = {},
+  {
+    test = true,
+    urlLocales,
+    prepare,
+  }: { test?: boolean; urlLocales?: UrlLocales; prepare?: (app: Application) => Promise<void> } = {},
+): Promise<Booted> {
   const root = workspaceTempDir('marmeon-devtools-pages-');
 
   roots.push(root);
@@ -116,6 +125,7 @@ async function boot(env: Record<string, string> = {}, { test = true }: { test?: 
       },
       override: (container) => {
         if (test) tester = enableDevtoolsForTests(container);
+        if (urlLocales) container.instance(UrlLocales, urlLocales);
       },
     },
   );
@@ -123,6 +133,8 @@ async function boot(env: Record<string, string> = {}, { test = true }: { test?: 
 
   await new Migrator(app, connections).migrate();
   await runMigration(connections, ((await import(QUEUE_MIGRATION.href)) as { default: Migration }).default);
+
+  await prepare?.(app); // routes the kernel is to know
 
   return { app, kernel: createHttpKernel(app), ...(tester ? { tester } : {}) };
 }
@@ -653,7 +665,7 @@ describe('what the pages show', () => {
 });
 
 describe('the in-page bar’s side on the server', () => {
-  it('/api/source: where a controller or a view is, for "open in editor" — inside the app only, nothing else', async () => {
+  it('/api/source: a same-named app class does not answer for a controller defined elsewhere; the class of the route does — inside the app only', async () => {
     const { app, kernel } = await boot();
 
     try {
@@ -664,21 +676,39 @@ describe('the in-page bar’s side on the server', () => {
         `import { Controller } from '@marmeon/http';\n\nexport class ListPeopleController extends Controller {}\n\nexport class ShowPersonController extends Controller {}\n`,
       );
       writeFileSync(join(app.root, 'modules/people/views/Show.tsx'), 'export default function Show() { return null; }\n');
+      const listFile = join(realpathSync.native(app.root), 'modules/people/controllers/List.ts');
+
+      writeFileSync(
+        listFile,
+        `// the people list\n// of the app\nexport class ListPeopleController {\n  constructor() {}\n\n  handle() {\n    return new Response('list');\n  }\n}\n`,
+      );
+      const { ListPeopleController } = (await import(pathToFileURL(listFile).href)) as { ListPeopleController: new () => object };
+
+      app.container.make(Router).load(openRoutes((Route) => Route.get('/people-list', ListPeopleController as never)));
       const source = async (query: string) => {
         const response = await kernel.request(`${BASE}/api/source?${query}`, { headers: { host: 'localhost' } });
 
         return { status: response.status, body: (await response.json()) as Record<string, unknown> };
       };
 
-      expect(await source('controller=ShowPersonController')).toEqual({
+      // The routed ShowPersonController is defined in this test file, outside the app (it stands for a package's class).
+      expect(await source('controller=ShowPersonController')).toEqual({ status: 404, body: { error: 'not found' } });
+      expect(await source('controller=ShowPersonController&routePath=/people/:person')).toEqual({
+        status: 404,
+        body: { error: 'not found' },
+      });
+      const found = {
         status: 200,
         body: {
-          file: join(app.root, 'modules/people/controllers/People.ts'),
-          display: 'modules/people/controllers/People.ts',
-          line: 5,
-          editor: `/__open-in-editor?file=${encodeURIComponent(`${join(app.root, 'modules/people/controllers/People.ts')}:5`)}`,
+          file: listFile,
+          display: 'modules/people/controllers/List.ts',
+          line: 3,
+          editor: `/__open-in-editor?file=${encodeURIComponent(`${listFile}:3`)}`,
         },
-      });
+      };
+
+      expect(await source('controller=ListPeopleController&routePath=/people-list')).toEqual(found);
+      expect(await source('controller=ListPeopleController')).toEqual(found);
       expect(await source('view=people/Show')).toMatchObject({
         status: 200,
         body: { display: 'modules/people/views/Show.tsx', line: 1 },
@@ -701,6 +731,53 @@ describe('the in-page bar’s side on the server', () => {
       }
     } finally {
       await app.shutdown();
+    }
+  });
+
+  it('/api/source: a localized route served without a prefix opens the page’s class from the entry the request recorded — the redirecting address does not', async () => {
+    for (const unprefixed of ['de', undefined]) {
+      let file = '';
+      const { app, kernel, tester } = await boot(
+        {},
+        {
+          urlLocales: { supported: ['de', 'en'], unprefixed, preferred: async () => 'de' },
+          prepare: async (app) => {
+            mkdirSync(join(app.root, 'modules/pages'), { recursive: true });
+            file = join(realpathSync.native(app.root), 'modules/pages/AboutController.ts');
+            writeFileSync(file, `export class AboutController {\n  handle() {\n    return new Response('about');\n  }\n}\n`);
+            const { AboutController } = (await import(pathToFileURL(file).href)) as { AboutController: never };
+
+            app.container.make(Router).load(openRoutes((Route) => void Route.localized().get('/about', AboutController)));
+          },
+        },
+      );
+
+      try {
+        const answer = await kernel.request('/about', { headers: { host: 'localhost' } });
+
+        await tester!.settled();
+        const content = tester!.assertRecorded('request').content;
+
+        expect(content.routePath).toBe('/about');
+        const source = await kernel.request(
+          `${BASE}/api/source?${new URLSearchParams({ controller: content.controller ?? 'AboutController', routePath: content.routePath! })}`,
+          { headers: { host: 'localhost' } },
+        );
+
+        if (unprefixed === 'de') {
+          // Served at its own address: the request's route path is that address's, the class the page's.
+          expect(answer.status).toBe(200);
+          expect(content).toMatchObject({ routePath: '/about', controller: 'AboutController' });
+          expect(source.status).toBe(200);
+          expect(await source.json()).toMatchObject({ file, display: 'modules/pages/AboutController.ts', line: 1 });
+        } else {
+          // Redirecting address (`/about` → `/de/about`): the recorded route has no controller, so nothing is looked up.
+          expect(content.controller).toBeUndefined();
+          expect(source.status).toBe(404);
+        }
+      } finally {
+        await app.shutdown();
+      }
     }
   });
 

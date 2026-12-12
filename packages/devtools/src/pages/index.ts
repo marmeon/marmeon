@@ -8,7 +8,7 @@ import { queueSnapshot, scheduleSnapshot } from './infra.ts';
 import { BASE, entryHref, SLUGS } from './layout.ts';
 import { row } from './rows.ts';
 import { htmlResponse, jsonResponse } from './security.ts';
-import { findController, findView } from './source.ts';
+import { findController, findView, routedActions, type RoutedAction } from './source.ts';
 import {
   batchPage,
   entryPage,
@@ -70,6 +70,7 @@ export async function registerDevtoolsPages(options: PagesOptions): Promise<bool
     options,
     () => app.container.make(router.Router).routes.some((route) => route.path === '/_marmeon/mail'),
     closing,
+    () => routedActions(app.container.make(router.Router)),
   );
   // The guard of every development route (`@marmeon/core/dev`): 403 for another host, the dev headers on every answer.
   const guard = router.defineMiddleware(
@@ -161,16 +162,24 @@ class DevtoolsPages {
   readonly #redactor: Redactor;
   readonly #maxBytes: number | undefined;
   readonly #mailPreviews: () => boolean;
+  /** Every route the router holds, read at each call: the table can grow after the pages are registered. */
+  readonly #routes: () => readonly RoutedAction[];
   /** The server's closing signal: a stream ends when the server closes. */
   readonly #closing: () => AbortSignal | undefined;
 
-  constructor(options: PagesOptions, mailPreviews: () => boolean, closing: () => AbortSignal | undefined) {
+  constructor(
+    options: PagesOptions,
+    mailPreviews: () => boolean,
+    closing: () => AbortSignal | undefined,
+    routes: () => readonly RoutedAction[],
+  ) {
     this.#store = options.store;
     this.#app = options.app;
     this.#redactor = options.redactor;
     this.#maxBytes = options.maxBytes;
     this.#mailPreviews = mailPreviews;
     this.#closing = closing;
+    this.#routes = routes;
   }
 
   /** The app's `APP_ENV` for the header — informative, as everywhere. */
@@ -378,7 +387,7 @@ class DevtoolsPages {
         batch: `${BASE}/api/batches/:batch`,
         queue: `${BASE}/api/queue`,
         schedule: `${BASE}/api/schedule`,
-        source: `${BASE}/api/source?controller=|view=`,
+        source: `${BASE}/api/source?controller=[&routePath=]|view=`,
         stream: `${BASE}/stream?type=&tag=&requestId=&jobId=&batch=&search=`,
       },
     });
@@ -423,12 +432,13 @@ class DevtoolsPages {
     return jsonResponse(await queueSnapshot(this.#app, this.#redactor));
   }
 
-  /** Where a controller (`?controller=ShowUserController`) or a view (`?view=users/Show`) is — for "open in editor". */
+  /** Where a controller (`?controller=ShowUserController&routePath=/users/:user`) or a view (`?view=users/Show`) is — for "open in editor". */
   async apiSource(url: URL): Promise<Response> {
     const controller = url.searchParams.get('controller');
     const view = url.searchParams.get('view');
+    const routePath = url.searchParams.get('routePath') ?? undefined;
     const found = controller
-      ? await findController(this.#app.root, controller)
+      ? await findController(this.#app.root, this.#routes(), controller, routePath)
       : view
         ? findView(this.#app.root, view)
         : undefined;
