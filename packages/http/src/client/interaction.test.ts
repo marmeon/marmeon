@@ -836,16 +836,28 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
         await navigator.layers[0]!.visit('/users/1/links');
         const [first, second] = navigator.layers;
 
+        navigator.use(guard).add({ message: 'Page.' });
+        navigator.use(guard).add({ message: 'First.', layer: first! });
         navigator.use(guard).add({ message: 'Second.', layer: second! });
-        // From the first layer, a post answered with another layer dismisses the second.
-        win.handler = () => pageResponse(dialog('/users/1/other'));
-        await first!.visit('/users/1/other', { method: 'post', data: {} });
+        const sent = win.requests.length;
+
+        // A partial reload of the first layer keeps it, so nothing is asked before it goes. Answered with another layer, it
+        // opens over the first and dismisses the second: only that one is asked.
+        win.handler = () =>
+          pageResponse({ ...page('/users/1/other', {}, 'other/Page'), layer: { key: '/users/1/other', base: '/users/1' } });
+        await first!.visit('/users/1/edit', { only: ['x'] });
+        expect(win.requests.length, 'the request did not run').toBe(sent + 1);
         expect(asked).toEqual([{ kind: 'leave', message: 'Second.' }]);
         expect(navigator.layers).toHaveLength(2);
-        // Answered with a page: every level goes.
+        // Answered with a page: every level goes, the page's guard first.
         win.handler = () => pageResponse(page('/', {}, 'Home'));
-        await first!.visit('/users/1/other', { method: 'post', data: {} });
-        expect(asked).toHaveLength(2);
+        await first!.visit('/users/1/edit', { only: ['x'] });
+        expect(win.requests.length, 'the request did not run').toBe(sent + 2);
+        expect(asked).toEqual([
+          { kind: 'leave', message: 'Second.' },
+          { kind: 'leave', message: 'Page.' },
+        ]);
+        expect(navigator.layers).toHaveLength(2);
       });
 
       it('a request in the background answered with another page is dropped while a guard holds — nothing asked, nothing lands', async () => {
