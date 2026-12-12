@@ -1106,6 +1106,147 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
       });
     });
 
+    describe('an answer that closes dialogs (closeLayer)', () => {
+      const dialog = (url: string) => ({
+        ...page(url, {}, 'user-profile/Edit'),
+        layer: { key: url, base: '/users/1' },
+      });
+      const closing = (layers: number, ...flash: FlashMessage[]) =>
+        new Response(JSON.stringify({ close: { layers }, flash }), {
+          headers: { 'content-type': 'application/json', [LAYER_CLOSE_HEADER]: 'true' },
+        });
+      /** The page with two dialogs over it — the handler answers a dialog's GET with the dialog. */
+      const stacked = async (confirm: (request: ConfirmRequest) => boolean | Promise<boolean>) => {
+        const opened = tab(page('/users/1'), undefined, { confirm });
+
+        opened.win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await opened.navigator.visit('/users/1/edit', { layer: true });
+        await opened.navigator.layers[0]!.visit('/users/1/links');
+        expect(opened.navigator.layers).toHaveLength(2);
+
+        return opened;
+      };
+
+      it('closing the dialog beneath too asks about its unsaved changes — Stay keeps both open, Leave closes them', async () => {
+        const { asked, confirm } = asking([false, true]);
+        const { win, fired, navigator } = await stacked(confirm);
+        const [first, second] = navigator.layers;
+
+        navigator.use(guard).add({ message: 'First.', layer: first! });
+        win.handler = () => closing(2, toast('close', 'Links saved.'));
+        const sent = win.requests.length;
+
+        expect(await second!.visit('/users/1/links', { method: 'put', data: {} })).toBeUndefined();
+        expect(win.requests.length, 'the request ran').toBe(sent + 1);
+        expect(asked).toEqual([{ kind: 'leave', message: 'First.' }]);
+        expect(navigator.layers).toHaveLength(2);
+        expect(fired).toEqual(['close Links saved.']);
+
+        await second!.visit('/users/1/links', { method: 'put', data: {} });
+        await settle();
+        expect(asked).toHaveLength(2);
+        expect(navigator.layers).toHaveLength(0);
+      });
+
+      it('the dialog the visit asked about before it went is not asked about again', async () => {
+        const { asked, confirm } = asking([true]);
+        const { win, navigator } = await stacked(confirm);
+        const second = navigator.layers[1]!;
+
+        navigator.use(guard).add({ message: 'Second.', layer: second });
+        win.handler = () => closing(1);
+        await second.visit('/users/1/other', { method: 'put', data: {} });
+        await settle();
+        expect(asked).toEqual([{ kind: 'leave', message: 'Second.' }]);
+        expect(navigator.layers).toHaveLength(1);
+      });
+
+      it('a form’s own guard passes its dialog’s close — no question', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator } = await stacked(confirm);
+        const second = navigator.layers[1]!;
+        const own = { message: 'Own.', layer: second };
+
+        navigator.use(guard).add(own);
+        win.handler = () => closing(1);
+        await second.visit('/users/1/links', { method: 'put', data: {}, ignoreGuards: [own] });
+        await settle();
+        expect(asked).toEqual([]);
+        expect(navigator.layers).toHaveLength(1);
+      });
+
+      it('a partial reload that kept the dialog asks about it when the answer closes it', async () => {
+        const { asked, confirm } = asking([false]);
+        const { win, navigator } = await stacked(confirm);
+        const second = navigator.layers[1]!;
+
+        navigator.use(guard).add({ message: 'Second.', layer: second });
+        win.handler = () => closing(1);
+        await second.visit('/users/1/links', { only: ['x'] });
+        expect(asked).toEqual([{ kind: 'leave', message: 'Second.' }]);
+        expect(navigator.layers).toHaveLength(2);
+      });
+
+      it('in the background the close is dropped while a guard holds a dialog it closes — nothing asked', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator } = await stacked(confirm);
+        const [first, second] = navigator.layers;
+        let dirty = true;
+
+        navigator.use(guard).add({ message: 'First.', layer: first!, active: () => dirty });
+        win.handler = () => closing(2);
+        await second!.visit('/users/1/links', { async: true, only: ['x'] });
+        expect(asked).toEqual([]);
+        expect(navigator.layers).toHaveLength(2);
+        dirty = false;
+        await second!.visit('/users/1/links', { async: true, only: ['x'] });
+        await settle();
+        expect(navigator.layers).toHaveLength(0);
+      });
+
+      it('more layers than are open close the dialogs only — a guard on the page is not asked', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator, visible } = await stacked(confirm);
+
+        navigator.use(guard).add({ message: 'Page.' });
+        win.handler = () => closing(5);
+        await navigator.layers[1]!.visit('/users/1/links', { method: 'put', data: {} });
+        await settle();
+        expect(asked).toEqual([]);
+        expect(navigator.layers).toHaveLength(0);
+        expect(visible().url).toBe('/users/1');
+      });
+
+      it('ignoreGuards: true closes unasked', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator } = await stacked(confirm);
+
+        navigator.use(guard).add({ message: 'First.', layer: navigator.layers[0]! });
+        win.handler = () => closing(2);
+        await navigator.layers[1]!.visit('/users/1/links', { only: ['x'], ignoreGuards: true });
+        await settle();
+        expect(asked).toEqual([]);
+        expect(navigator.layers).toHaveLength(0);
+      });
+
+      it('a dialog that closes while the question is open closes nothing more when Leave comes', async () => {
+        let answer: (leave: boolean) => void = () => undefined;
+        const { win, navigator } = await stacked(() => new Promise<boolean>((resolve) => (answer = resolve)));
+        const [first, second] = navigator.layers;
+
+        navigator.use(guard).add({ message: 'First.', layer: first! });
+        win.handler = () => closing(2);
+        const sent = second!.visit('/users/1/links', { method: 'put', data: {} });
+
+        await settle();
+        await navigator.layers[1]!.close();
+        answer(true);
+        expect(await sent).toBeUndefined();
+        await settle();
+        expect(navigator.layers).toHaveLength(1);
+      });
+    });
+
     it('closing the tab or reloading while dirty gets the browser’s question — never after a 409 (signed out, a new build): the server wins', async () => {
       const { asked, confirm } = asking([]);
       const { win, navigator } = tab(page('/users/1/edit'), undefined, { confirm });

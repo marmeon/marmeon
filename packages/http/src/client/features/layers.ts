@@ -11,8 +11,8 @@ import type { LayerClose } from '../../protocol.ts';
 import { LAYER_CLOSE_HEADER, MAX_LAYER_DEPTH, REGION_HEADER, type PageObject } from '../../protocol.ts';
 import { updatePage } from '../cache.ts';
 import type { FeatureHost, PlaceOptions } from '../core.ts';
-import type { Visit, VisitCallbacks } from '../events.ts';
-import { defineFeature, slot, type EntryStack } from '../feature.ts';
+import type { Visit } from '../events.ts';
+import { defineFeature, slot, type EntryStack, type PendingVisit } from '../feature.ts';
 import { takeFlash } from '../flash.ts';
 import { entry, isHistoryState, newKey, type HistoryState, type PositionCheck } from '../history.ts';
 import { Layer, type LayerControl } from '../layer.ts';
@@ -231,16 +231,18 @@ export class LayerStack {
 
   /**
    * `closeLayer()` answered a layer's request: close, then the visit ends on what is beneath (a success). `visitSignal`: the visit
-   * whose answer this shows; its messages fire with it.
+   * whose answer this shows; its messages fire with it. The close may take more off the screen than the visit asked about before
+   * it went (`closeLayer({ layers: 2 })`, or a visit that kept the layer and asked nobody): it asks about those layers first, as an
+   * answer that is a page does — Stay keeps them open, and in the background the close is dropped while a guard holds them.
    * @internal
    */
   async closed(
-    from: LayerControl | undefined,
+    pending: PendingVisit,
     response: Response,
     visit: Visit,
-    callbacks: VisitCallbacks,
     visitSignal: AbortSignal,
   ): Promise<PageObject | undefined> {
+    const { from, options: callbacks } = pending;
     let close: LayerClose = { layers: 1 };
 
     try {
@@ -254,6 +256,21 @@ export class LayerStack {
     }
 
     if (!from || from.layer.closed) return undefined;
+    const index = this.controls.findIndex((control) => control.layer === from.layer);
+
+    if (index < 0 || this.#core.left) return undefined;
+    // The levels it closes: the layers over `keep`. Those the visit asked about before it went are not asked again.
+    const keep = Math.max(0, index + 1 - Math.max(1, close.layers));
+    const asked = pending.keeps ? () => false : (at: number) => pending.leaving(at);
+    const unasked = (at: number) => at > keep && !asked(at);
+    const { ignoreGuards } = pending.options;
+
+    if (ignoreGuards !== true && this.#core.blocking(unasked, ignoreGuards).length > 0) {
+      if (pending.options.async === true || !(await this.#core.mayLeave(unasked, ignoreGuards))) return undefined;
+      // Escape, Back or a newer visit meanwhile: what is on screen now is not this close's to take.
+      if (visitSignal.aborted || from.layer.closed || this.#core.left) return undefined;
+    }
+
     await this.#close(from.layer, close, visitSignal);
     const shown = this.controls.at(-1)?.layer.page ?? this.#core.page;
 
@@ -811,9 +828,7 @@ export const layers = /* @__PURE__ */ defineFeature(
 
     host.history.field('layer', isLayerPosition);
     host.on('response', (response, visit, event, signal) =>
-      response.headers.get(LAYER_CLOSE_HEADER) === 'true'
-        ? stack.closed(visit.from, response, event, visit.options, signal)
-        : undefined,
+      response.headers.get(LAYER_CLOSE_HEADER) === 'true' ? stack.closed(visit, response, event, signal) : undefined,
     );
     host.on('place', (from, page, options, signal) => stack.place(from, page, options, signal));
     host.on('extras', () => ({ layers: stack.list }));
