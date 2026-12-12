@@ -4,7 +4,7 @@ import { Clock, createApplication, Logger, type ServiceProviderClass } from '@ma
 import { TestClock } from '@marmeon/core/testing';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   composingQueue,
   queueKindsAndMysql,
@@ -389,9 +389,12 @@ async function boot(
     others?: Record<string, QueueDriver>;
     encryption?: boolean;
     env?: Record<string, string>;
+    logger?: Logger;
   } = {},
 ) {
-  const { logger, lines } = recorder();
+  const recorded = recorder();
+  const { lines } = recorded;
+  const logger = options.logger ?? recorded.logger;
   const application = await createApplication(
     {
       root: tempDir('marmeon-queue-results-'),
@@ -1327,11 +1330,11 @@ describe.each(kinds)('job results on the %s queue', (kind) => {
 });
 
 describe('the result of the fake', () => {
-  async function setup(env: Record<string, string> = {}) {
+  async function setup(env: Record<string, string> = {}, logger?: Logger) {
     const queue = await queueUnderTest('memory');
 
     queue.clock.freeze(new Date('2031-01-01T00:00:00Z'));
-    const app = await boot(queue, { env });
+    const app = await boot(queue, { env, logger });
 
     return {
       ...app,
@@ -1366,6 +1369,56 @@ describe('the result of the fake', () => {
       spy.mockRestore();
     }
   });
+
+  it.each(['throws', 'rejects'] as const)(
+    'gives nothing back for a plain envelope of an encrypted class when the logger %s on the warning, as the real queue does',
+    async (how) => {
+      const told: string[] = [];
+      const rejections: unknown[] = [];
+      const listener = (reason: unknown) => void rejections.push(reason);
+      // A plain function, not vi.fn: a spy would handle the rejection itself.
+      const broken: Logger = {
+        ...silent,
+        warn: (message: string) => {
+          told.push(message);
+          if (how === 'throws') throw new Error('log sink down');
+
+          return Promise.reject(new Error('log sink down')) as unknown as void;
+        },
+        child: () => broken,
+      };
+
+      process.on('unhandledRejection', listener);
+      onTestFinished(() => void process.off('unhandledRejection', listener));
+      await using ctx = await setup({}, broken);
+      const fake = new QueueFake(ctx.application.container);
+      const id = crypto.randomUUID();
+      const composition = MemoryQueueDriver.prototype.composition;
+      const spy = vi.spyOn(MemoryQueueDriver.prototype, 'composition').mockImplementation(async function (
+        this: MemoryQueueDriver,
+      ) {
+        const store = await composition.call(this);
+        const value = JSON.stringify({ v: 1, data: { url: `https://example.com/${SECRET}` } });
+
+        return {
+          ...store,
+          result: async (given: string) =>
+            given === id ? { id, job: 'test.secret-report', value, expiresAt: Number.MAX_SAFE_INTEGER } : undefined,
+        };
+      });
+
+      try {
+        expect(await fake.result(SecretJob, id)).toBeUndefined();
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(told).toEqual([expect.stringContaining('test.secret-report is not encrypted')]);
+      // The event fires after the microtasks of a turn: one macrotask later is enough.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(rejections).toEqual([]);
+    },
+  );
 
   it('reads on a sync default connection, where the real queue keeps nothing', async () => {
     await using ctx = await setup({ QUEUE_DRIVER: 'sync' });

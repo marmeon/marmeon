@@ -1755,7 +1755,7 @@ export class Worker {
 
     // Lost while the job was being prepared: it never starts.
     if (claim.keeper?.lost) return this.#lost(reserved, record.job, claim);
-    logger.info(`Processing ${record.job}`, base);
+    guardedLog(() => logger.info(`Processing ${record.job}`, base));
     // The attempt may take its timeout plus the stop timeout to start, counted from the claim.
     claim.bound?.rearm(limit - (performance.now() - claimedAt));
     try {
@@ -2019,9 +2019,11 @@ export class Worker {
         ? ` — the entry of the failed jobs written for it may be stale, and queue:retry would run it once more`
         : '';
 
-      logger.warn(
-        `${record.job} finished after its claim expired (retryAfterSeconds) — another worker may have run it as well${stale}`,
-        context,
+      guardedLog(() =>
+        logger.warn(
+          `${record.job} finished after its claim expired (retryAfterSeconds) — another worker may have run it as well${stale}`,
+          context,
+        ),
       );
     } else {
       await this.#releaseUnique(record, 'done');
@@ -2031,8 +2033,10 @@ export class Worker {
       requested?.kind === 'discard' && record.chain?.length ? ` (and the ${record.chain.length} job(s) chained after it)` : '';
 
     if (requested?.kind === 'discard')
-      logger.info(`Discarded ${record.job}${dropped}${requested.reason ? `: ${requested.reason}` : ''}`, context);
-    else logger.info(`Processed ${record.job}`, context);
+      guardedLog(() =>
+        logger.info(`Discarded ${record.job}${dropped}${requested.reason ? `: ${requested.reason}` : ''}`, context),
+      );
+    else guardedLog(() => logger.info(`Processed ${record.job}`, context));
     await this.#emit(
       new JobProcessed({
         ...this.#about(reserved, record),
@@ -2564,7 +2568,7 @@ export class Worker {
             if (counts.ready > 0 && counts.reserved === 0) now.add(queue);
           }
         } catch (error) {
-          logger.debug(`Could not look at the other queues: ${this.#message(error)}`);
+          guardedLog(() => logger.debug(`Could not look at the other queues: ${this.#message(error)}`));
 
           return;
         }
@@ -2572,10 +2576,12 @@ export class Worker {
         for (const queue of now) {
           if (!waiting.has(queue)) continue;
           named.add(queue);
-          logger.warn(
-            `Jobs are waiting on the "${queue}" queue of the ${connection} connection, which this worker does not take (it takes ${list.join(', ')}). ` +
-              `If no other worker takes it, start this one without --queue (a worker without --queue takes every queue) or with --queue=${[queue, ...list].join(',')} (in priority order).`,
-            { queue, connection },
+          guardedLog(() =>
+            logger.warn(
+              `Jobs are waiting on the "${queue}" queue of the ${connection} connection, which this worker does not take (it takes ${list.join(', ')}). ` +
+                `If no other worker takes it, start this one without --queue (a worker without --queue takes every queue) or with --queue=${[queue, ...list].join(',')} (in priority order).`,
+              { queue, connection },
+            ),
           );
         }
 

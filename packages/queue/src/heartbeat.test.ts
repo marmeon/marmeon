@@ -747,13 +747,13 @@ describe('a claim that cannot be vouched for when the attempt ends', () => {
 });
 
 describe('what a renewal does not survive', () => {
-  it('a throwing log line before the first outcome ends the renewals: nothing is renewed after process() rejected', async () => {
+  it('a logger that throws before the first outcome ends the renewals: nothing is renewed after process() rejected', async () => {
+    // The job's logger is made before any decision and is the one call there not guarded: its lines (Processing …) are.
     const logger = (capture: any): any => ({
       ...capture,
-      info: () => {
+      child: () => {
         throw new Error('log down');
       },
-      child: () => logger(capture),
     });
     const { application, driver, worker, push } = await manual(1, { logger });
 

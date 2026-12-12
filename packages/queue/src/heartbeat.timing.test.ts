@@ -160,12 +160,12 @@ describe('the bound before the start of an attempt', () => {
   }, 15_000);
 
   it('ends with process() when it throws before any decision', async () => {
+    // The job's logger is made before any decision and is the one call there not guarded: its lines (Processing …) are.
     const logger = (capture: any): any => ({
       ...capture,
-      info: () => {
+      child: () => {
         throw new Error('log down');
       },
-      child: () => logger(capture),
     });
     const { application, driver, worker, push, warned } = await manual(1, { logger });
 

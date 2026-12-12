@@ -14,7 +14,7 @@ import {
   type QueuedListenerClass,
 } from '@marmeon/core';
 import { channels, type QueueDispatchMessage } from '@marmeon/core/diagnostics';
-import { followsTransaction, messageBase, trace } from '@marmeon/core/internal';
+import { followsTransaction, guardedLog, messageBase, trace } from '@marmeon/core/internal';
 import type { Transaction } from '@marmeon/database';
 import { isCompositionId } from './composition.ts';
 import { QueueConfig } from './config.ts';
@@ -392,7 +392,7 @@ export class QueueFake implements Queue {
     const logger = owner.#container.make(Logger);
     const deps = {
       cipher: () => connections.cipher(),
-      warn: (message: string) => logger.child({ channel: 'queue', job: job.job }).warn(message),
+      warn: (message: string) => guardedLog(() => logger.child({ channel: 'queue', job: job.job }).warn(message)),
     };
     // Inside the look, as the real queue asks its driver there: a wait that is aborted already never asks.
     const found = await pollResult(
