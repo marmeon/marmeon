@@ -525,36 +525,39 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
     },
   );
 
-  it.each(handles)('tryInsert() of a repository bound with using(trx), started beside a running work, is refused (%s)', async (handle) => {
-    await withTable(async (connections) => {
-      const notes = new Notes(connections as never);
-      const reached = gate();
-      const go = gate();
-      let beside: unknown;
-      const outcome = await inTransaction(connections, handle, async (trx) => {
-        const work = withinTransactionLevel(
-          trx,
-          async () => {
-            await insert(trx, 1);
-            reached.open();
-            await go.promise;
-            await insert(trx, 3);
-          },
-          async () => undefined,
-        );
+  it.each(handles)(
+    'tryInsert() of a repository bound with using(trx), started beside a running work, is refused (%s)',
+    async (handle) => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        const reached = gate();
+        const go = gate();
+        let beside: unknown;
+        const outcome = await inTransaction(connections, handle, async (trx) => {
+          const work = withinTransactionLevel(
+            trx,
+            async () => {
+              await insert(trx, 1);
+              reached.open();
+              await go.promise;
+              await insert(trx, 3);
+            },
+            async () => undefined,
+          );
 
-        await reached.promise;
-        beside = await settle(notes.using(trx).tryInsert({ id: 2, label: 'beside' } as never));
-        go.open();
-        await work;
+          await reached.promise;
+          beside = await settle(notes.using(trx).tryInsert({ id: 2, label: 'beside' } as never));
+          go.open();
+          await work;
+        });
+
+        expect(outcome).toBeUndefined();
+        expect(beside).toBeInstanceOf(TransactionError);
+        expect((beside as Error).message).toContain(BESIDE_UNIT);
+        expect(await rows(connections)).toEqual([1, 3]);
       });
-
-      expect(outcome).toBeUndefined();
-      expect(beside).toBeInstanceOf(TransactionError);
-      expect((beside as Error).message).toContain(BESIDE_UNIT);
-      expect(await rows(connections)).toEqual([1, 3]);
-    });
-  });
+    },
+  );
 
   it('two transaction() calls of a repository bound with using(trx) in a Promise.all: the second is refused, the first keeps its rows', async () => {
     await withTable(async (connections) => {
@@ -690,7 +693,7 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
   });
 
   it.each(['savepoint', 'rollbackToSavepoint', 'releaseSavepoint'] as const)(
-    'Kysely\'s %s() on a transaction of db.startTransaction(), beside a running work, is refused before it sends anything; the work keeps all its rows',
+    "Kysely's %s() on a transaction of db.startTransaction(), beside a running work, is refused before it sends anything; the work keeps all its rows",
     async (method) => {
       await withTable(async (connections) => {
         const db = connections.get();

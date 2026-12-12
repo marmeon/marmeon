@@ -1824,7 +1824,7 @@ export const OPEN_UNIT =
 /** A level of the app's transaction was opened beside a running unit, outside its work. */
 export const BESIDE_UNIT =
   'A transaction was opened on this connection while a write through the transaction was running in a savepoint of its own (a batch or flow of queue.using(trx), ' +
-  "or transaction(), tryInsert() and the like of a repository bound with using(trx)), and not from inside that write (Promise.all over the two?). Its savepoint " +
+  'or transaction(), tryInsert() and the like of a repository bound with using(trx)), and not from inside that write (Promise.all over the two?). Its savepoint ' +
   "would interleave with the write's, so it was not started. Await the write first.";
 
 /** Work was started beside a running nested transaction it was not started in. */
