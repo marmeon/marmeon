@@ -7,6 +7,7 @@ import type { Connection, NewRowOf, RowOf, RowUpdateOf, SelectQuery, Transaction
 import { Connections } from './connections.ts';
 import { retryDeadlock } from './deadlock.ts';
 import { shielded, unshielded } from './driver.ts';
+import { withinTransactionLevel } from './transaction-level.ts';
 import { canonicalDecimal, decimalBound } from './mysql-decimal.ts';
 import { keyClassOf, type KeyClass } from './mysql-key-class.ts';
 import { mysqlDuplicateKey, uniqueIndexColumns } from './mysql-duplicates.ts';
@@ -346,6 +347,11 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    * awaited inside joins it, other repositories too. Inside another transaction it becomes a savepoint (also for a
    * repository bound with `using(trx)` — Kysely itself refuses a transaction in a transaction). An `err` returned by the
    * callback rolls back like a thrown error and is returned. See `docs/transactions.md#returning-an-err`.
+   *
+   * Bound with `using(trx)`, the savepoint is one the connection's driver knows: a commit of `trx` while the callback runs is refused,
+   * and so is a nested transaction, a batch or flow of `queue.using(trx)` or another such call started beside it, from outside the
+   * callback (`Promise.all` over two of them) — see `docs/transactions.md#savepoints-beside-each-other`. A transaction of no Marmeon driver
+   * keeps a plain savepoint.
    */
   async transaction<R>(callback: (repository: this) => Promise<R>): Promise<R> {
     const db = this.db;
@@ -369,17 +375,28 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
       }
     }
 
-    const name = sql.raw(`repository_savepoint_${++savepoints}`);
+    // A savepoint level the driver knows: a commit or a level opened beside it (Promise.all over this and a nested transaction or a batch) is refused
+    // instead of tearing it. A transaction of no Marmeon driver keeps a savepoint of the repository's own.
+    const work = async (): Promise<R> => rollBackOnErr(await callback(this));
+    const raw = async (): Promise<R> => {
+      const name = sql.raw(`repository_savepoint_${++savepoints}`);
 
-    await sql`savepoint ${name}`.execute(db);
+      await sql`savepoint ${name}`.execute(db);
+      try {
+        const result = await work();
+
+        await sql`release savepoint ${name}`.execute(db);
+
+        return result;
+      } catch (error) {
+        await sql`rollback to savepoint ${name}`.execute(db);
+        throw error;
+      }
+    };
+
     try {
-      const result = rollBackOnErr(await callback(this));
-
-      await sql`release savepoint ${name}`.execute(db);
-
-      return result;
+      return await withinTransactionLevel(db as Transaction<DB>, work, raw);
     } catch (error) {
-      await sql`rollback to savepoint ${name}`.execute(db);
       const result = errOfRollback(error);
 
       if (result) return result as R;

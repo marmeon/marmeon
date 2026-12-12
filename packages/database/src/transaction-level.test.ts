@@ -3,7 +3,7 @@ import { sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import type { Connections } from './connections.ts';
-import { BESIDE_TRANSACTION, BESIDE_UNIT, OPEN_UNIT } from './driver.ts';
+import { BESIDE_TRANSACTION, BESIDE_UNIT, OPEN_UNIT, SAVEPOINT_BESIDE } from './driver.ts';
 import { Repository, type Transaction } from './index.ts';
 import { withinTransactionLevel } from './transaction-level.ts';
 
@@ -453,6 +453,317 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
       expect(beside).toBeInstanceOf(TransactionError);
       expect((beside as Error).message).toContain(BESIDE_UNIT);
       expect(await rows(connections)).toEqual([1, 3]);
+    });
+  });
+
+  type Handle = 'connections.transaction()' | 'db.startTransaction()';
+  const handles: readonly Handle[] = ['connections.transaction()', 'db.startTransaction()'];
+
+  /** Runs `body` in a transaction of this kind, handed the transaction itself, and returns what the transaction threw. */
+  const inTransaction = (connections: Connections, handle: Handle, body: (trx: Trx) => Promise<void>) =>
+    attempt(connections, handle, body);
+
+  it.each(handles)(
+    'transaction() of a repository bound with using(trx) that rolls back beside a running work is refused, and cannot take the rows of the work with it (%s)',
+    async (handle) => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        const reached = gate();
+        const go = gate();
+        const second = gate();
+        const besideIn = gate();
+        const besideGo = gate();
+        const finish = gate();
+        let ran = false;
+        let beside: unknown;
+        let result: unknown;
+        const outcome = await inTransaction(connections, handle, async (trx) => {
+          const work = withinTransactionLevel(
+            trx,
+            async () => {
+              await insert(trx, 1);
+              reached.open();
+              await go.promise;
+              await insert(trx, 2);
+              second.open();
+              await finish.promise;
+              await insert(trx, 3);
+
+              return 'done';
+            },
+            async () => 'other',
+          );
+
+          await reached.promise;
+          const besideRun = settle(
+            notes.using(trx).transaction(async () => {
+              ran = true;
+              besideIn.open();
+              await besideGo.promise;
+              throw new Error('beside fails');
+            }),
+          );
+
+          // Main: the repository's savepoint is set above the work's, and takes the work's next row into it. Now: refused at once.
+          await Promise.race([besideIn.promise, besideRun]);
+          go.open();
+          await second.promise;
+          besideGo.open();
+          beside = await besideRun;
+          finish.open();
+          result = await work;
+        });
+
+        expect(outcome).toBeUndefined();
+        expect(beside).toBeInstanceOf(TransactionError);
+        expect((beside as Error).message).toContain(BESIDE_UNIT);
+        expect(ran).toBe(false);
+        expect(result).toBe('done');
+        expect(await rows(connections)).toEqual([1, 2, 3]);
+        await followedBy(connections);
+      });
+    },
+  );
+
+  it.each(handles)('tryInsert() of a repository bound with using(trx), started beside a running work, is refused (%s)', async (handle) => {
+    await withTable(async (connections) => {
+      const notes = new Notes(connections as never);
+      const reached = gate();
+      const go = gate();
+      let beside: unknown;
+      const outcome = await inTransaction(connections, handle, async (trx) => {
+        const work = withinTransactionLevel(
+          trx,
+          async () => {
+            await insert(trx, 1);
+            reached.open();
+            await go.promise;
+            await insert(trx, 3);
+          },
+          async () => undefined,
+        );
+
+        await reached.promise;
+        beside = await settle(notes.using(trx).tryInsert({ id: 2, label: 'beside' } as never));
+        go.open();
+        await work;
+      });
+
+      expect(outcome).toBeUndefined();
+      expect(beside).toBeInstanceOf(TransactionError);
+      expect((beside as Error).message).toContain(BESIDE_UNIT);
+      expect(await rows(connections)).toEqual([1, 3]);
+    });
+  });
+
+  it('two transaction() calls of a repository bound with using(trx) in a Promise.all: the second is refused, the first keeps its rows', async () => {
+    await withTable(async (connections) => {
+      const notes = new Notes(connections as never);
+      const firstIn = gate();
+      const go = gate();
+      let outcomes: unknown[] = [];
+      const outcome = await settle(
+        connections.transaction(async (trx) => {
+          const bound = notes.using(trx as Trx);
+          const first = settle(
+            bound.transaction(async () => {
+              await insert(trx as Trx, 1);
+              firstIn.open();
+              await go.promise;
+              await insert(trx as Trx, 2);
+            }),
+          );
+
+          await firstIn.promise;
+          const second = settle(bound.transaction(async () => void (await insert(trx as Trx, 3))));
+
+          outcomes = [await second];
+          go.open();
+          outcomes.push(await first);
+        }),
+      );
+
+      expect(outcome).toBeUndefined();
+      expect((outcomes[0] as Error).message).toContain(BESIDE_UNIT);
+      expect(outcomes[1]).toBeUndefined();
+      expect(await rows(connections)).toEqual([1, 2]);
+    });
+  });
+
+  it('transaction() of a repository bound with using(trx), started beside a running nested transaction outside it, is refused', async () => {
+    await withTable(async (connections) => {
+      const notes = new Notes(connections as never);
+      const nestedIn = gate();
+      const refused = gate();
+      let ran = false;
+      let beside: unknown;
+      let nested: unknown;
+      const outcome = await settle(
+        connections.transaction(async (trx) => {
+          const running = settle(
+            connections.transaction(async (inner) => {
+              await insert(inner as Trx, 100);
+              nestedIn.open();
+              await refused.promise;
+              throw new Error('nested fails');
+            }),
+          );
+
+          await nestedIn.promise;
+          beside = await settle(
+            notes.using(trx as Trx).transaction(async () => {
+              ran = true;
+              await insert(trx as Trx, 1);
+            }),
+          );
+          refused.open();
+          nested = await running;
+        }),
+      );
+
+      expect(outcome).toBeUndefined();
+      expect((beside as Error).message).toContain(BESIDE_TRANSACTION);
+      expect(ran).toBe(false);
+      expect((nested as Error).message).toBe('nested fails');
+      expect(await rows(connections)).toEqual([]);
+    });
+  });
+
+  it.each(handles)(
+    'a repository bound with using(trx) inside the work belongs to it: a taken value is an err, its savepoint goes, and the work commits (%s)',
+    async (handle) => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        let taken: unknown;
+        const outcome = await inTransaction(connections, handle, async (trx) => {
+          await withinTransactionLevel(
+            trx,
+            async () => {
+              await insert(trx, 1);
+              taken = await notes.using(trx).tryInsert({ id: 1, label: 'again' } as never);
+              await notes.using(trx).transaction(async (bound) => {
+                await bound.insert({ id: 2, label: 'inside' } as never);
+                await bound.transaction(async () => void (await insert(trx, 3)));
+              });
+            },
+            async () => undefined,
+          );
+          await notes.using(trx).insert({ id: 4, label: 'after' } as never);
+        });
+
+        expect(outcome).toBeUndefined();
+        expect(taken).toMatchObject({ ok: false, error: { kind: 'duplicate' } });
+        expect(await rows(connections)).toEqual([1, 2, 3, 4]);
+        await followedBy(connections);
+      });
+    },
+  );
+
+  it('a commit of the transaction while transaction() of a repository bound with using(trx) runs is refused: neither commits a part of it', async () => {
+    await withTable(async (connections) => {
+      const notes = new Notes(connections as never);
+      const db = connections.get();
+      const trx = await db.startTransaction().execute();
+      const inside = gate();
+      const go = gate();
+      const write = settle(
+        notes.using(trx as Trx).transaction(async () => {
+          await insert(trx as Trx, 1);
+          inside.open();
+          await go.promise;
+          await insert(trx as Trx, 2);
+        }),
+      );
+
+      await inside.promise;
+      const commit = await settle(trx.commit().execute());
+
+      go.open();
+      const written = await write;
+
+      await settle(trx.rollback().execute());
+      expect(commit).toBeInstanceOf(TransactionError);
+      expect(written).toBeInstanceOf(Error);
+      expect(await rows(connections)).toEqual([]);
+      await followedBy(connections);
+    });
+  });
+
+  it.each(['savepoint', 'rollbackToSavepoint', 'releaseSavepoint'] as const)(
+    'Kysely\'s %s() on a transaction of db.startTransaction(), beside a running work, is refused before it sends anything; the work keeps all its rows',
+    async (method) => {
+      await withTable(async (connections) => {
+        const db = connections.get();
+        const trx = await db.startTransaction().execute();
+        const reached = gate();
+        const go = gate();
+        let beside: unknown;
+
+        try {
+          const marked = await trx.savepoint('mark').execute();
+          const work = withinTransactionLevel(
+            trx as Trx,
+            async () => {
+              await insert(trx as Trx, 1);
+              reached.open();
+              await go.promise;
+              await insert(trx as Trx, 2);
+            },
+            async () => undefined,
+          );
+
+          await reached.promise;
+          beside = await settle(
+            method === 'savepoint'
+              ? marked.savepoint('beside').execute()
+              : method === 'rollbackToSavepoint'
+                ? marked.rollbackToSavepoint('mark').execute()
+                : marked.releaseSavepoint('mark').execute(),
+          );
+          go.open();
+          await work;
+          await marked.releaseSavepoint('mark').execute();
+          await trx.commit().execute();
+        } catch (error) {
+          await trx.rollback().execute();
+          throw error;
+        }
+
+        expect(beside).toBeInstanceOf(TransactionError);
+        expect((beside as Error).message).toContain(SAVEPOINT_BESIDE);
+        expect(await rows(connections)).toEqual([1, 2]);
+        await followedBy(connections);
+      });
+    },
+  );
+
+  it("Kysely's savepoints set inside the work belong to it: set, rolled back to and released there, the work commits", async () => {
+    await withTable(async (connections) => {
+      const db = connections.get();
+      const trx = await db.startTransaction().execute();
+
+      try {
+        await withinTransactionLevel(
+          trx as Trx,
+          async () => {
+            await insert(trx as Trx, 1);
+            const marked = await trx.savepoint('inside').execute();
+
+            await insert(trx as Trx, 2);
+            await marked.rollbackToSavepoint('inside').execute();
+            await marked.releaseSavepoint('inside').execute();
+            await insert(trx as Trx, 3);
+          },
+          async () => undefined,
+        );
+        await trx.commit().execute();
+      } catch (error) {
+        await trx.rollback().execute();
+        throw error;
+      }
+
+      expect(await rows(connections)).toEqual([1, 3]);
+      await followedBy(connections);
     });
   });
 
