@@ -688,7 +688,7 @@ type ArrayShape<F extends readonly unknown[]> = number extends F['length'] ? 'it
 // BooleanRuleInput
 type BooleanRuleInput = boolean | 0 | 1 | '0' | '1' | 'true' | 'false' | 'on' | 'off' | 'yes' | 'no';
 // ButtonAttributes
-type ButtonAttributes = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type'>;
+type ButtonAttributes = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type' | FormOverride>;
 // ByLiterals
 type ByLiterals<V, O> = [LiteralKeys<V>] extends [never] ? Extract<O, Partial<V>> : Extract<O, Partial<Pick<V, LiteralKeys<V>>>>;
 // CheckFormRoute
@@ -727,6 +727,8 @@ type Flatten<T> = {
 };
 // FormFields
 type FormFields<T> = [FormOf<T>] extends [never] ? T : SchemaFields<FormOf<T>, FormOutputOf<T>>;
+// FormOverride
+type FormOverride = 'formAction' | 'formMethod' | 'formTarget' | 'formEncType';
 // FormValue
 type FormValue<V, Numbers extends boolean = true, Missing extends boolean = TakesMissing<V>> = unknown extends V ? V : [NonNullable<V>] extends [never] ? V : [NonNullable<V>] extends [BooleanRuleInput] ? [BooleanRuleInput] extends [NonNullable<V>] ? boolean | Extract<V, null | undefined> : V : Numbers extends true ? [NonNullable<V>] extends [NumberRuleInput] ? [NumberRuleInput] extends [NonNullable<V>] ? number | Extract<V, null | undefined> | (Missing extends true ? '' : never) : V : FormValueInner<V, Numbers> : FormValueInner<V, Numbers>;
 // FormValueInner
