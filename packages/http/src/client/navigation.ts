@@ -145,7 +145,7 @@ export interface VisitOptions extends VisitCallbacks {
   /**
    * In the background (a poll, "load more" as you scroll): no progress bar, it does not cancel the visit under way
    * and a newer visit does not cancel it. It lands only on the page it started from — moved on meanwhile, the
-   * answer is dropped, and so is any answer that would close a dialog with a guard or replace a guarded page (a page, a dialog in place, a dialog over a dialog).
+   * answer is dropped, and so is any answer that would close a dialog with a guard or replace a guarded page (a page, a dialog in place, a dialog over a dialog, a `closeLayer()`).
    */
   async?: boolean;
   /**
