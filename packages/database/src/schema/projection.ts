@@ -55,6 +55,8 @@ export interface ProjectedIndex {
   readonly unique: boolean;
   /** The condition of a partial index (see `IndexCondition`); present only when set. Such an index identifies no row of the table, so it is no unique set. */
   readonly where?: IndexCondition;
+  /** The columns the index sorts descending, in the order of `columns`; present only when there is one. */
+  readonly descending?: readonly string[];
 }
 
 /** A single-column foreign key. */
@@ -521,6 +523,7 @@ function change(table: ProjectedTable, blueprint: Blueprint, where: string): Pro
     indexes = indexes.map((i) => ({
       ...i,
       columns: i.columns.map((c) => (c === from ? to : c)),
+      ...(i.descending ? { descending: i.descending.map((c) => (c === from ? to : c)) } : {}),
       ...(i.where
         ? { where: Object.fromEntries(Object.entries(i.where).map(([c, value]) => [c === from ? to : c, value])) }
         : {}),
@@ -632,7 +635,13 @@ function change(table: ProjectedTable, blueprint: Blueprint, where: string): Pro
 
     indexes = [
       ...indexes.filter((other) => other.name !== index.name),
-      { name: index.name, columns: index.columns, unique: index.unique, ...(index.where ? { where: index.where } : {}) },
+      {
+        name: index.name,
+        columns: index.columns,
+        unique: index.unique,
+        ...(index.where ? { where: index.where } : {}),
+        ...(index.descending ? { descending: index.descending } : {}),
+      },
     ];
   }
 

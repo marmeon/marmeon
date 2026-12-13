@@ -330,39 +330,71 @@ export class ConstrainedForeignKey {
  */
 export type IndexCondition = Readonly<Record<string, string | number | boolean | null | { readonly not: null }>>;
 
-/** What `index()` and `unique()` take besides the columns. */
-export interface IndexOptions {
+/**
+ * What `index()` and `unique()` take besides the columns. `C` is the columns of the index, which `descending` picks from; a plain
+ * `IndexOptions` fits every index and names no descending column.
+ */
+export interface IndexOptions<C extends string = never> {
   /** The name of the index; default `{table}_{columns}_{index|unique}`. */
   readonly name?: string;
   /** Makes the index partial: it covers only the rows that match. */
   readonly where?: IndexCondition;
+  /**
+   * The columns of the index it sorts descending; the others ascend, as with an empty list. A column the index does not have, or one
+   * named twice, throws. See `docs/migrations.md#descending-columns`.
+   */
+  readonly descending?: readonly C[];
 }
 
 type IndexSpec = {
+  /** The names of the columns, in the order of the index: the direction is in `descending`, never in a name. */
   readonly columns: readonly string[];
   readonly unique: boolean;
   readonly name: string;
   readonly where?: IndexCondition;
+  /** The columns sorted descending, in the order of `columns`; present only when there is one. */
+  readonly descending?: readonly string[];
 };
 
-/** The options of `index()` and `unique()`: a plain object with a `name` and a `where` at most, so a misspelt key is no silent full index. */
-function checkOptions(table: string, options: unknown): IndexOptions {
+const OPTION_KEYS = new Set(['name', 'where', 'descending']);
+
+/** The options of `index()` and `unique()`: a plain object with a `name`, a `where` and a `descending` at most, so a misspelt key is no silent full or ascending index. */
+function checkOptions(table: string, options: unknown): IndexOptions<string> {
   const prototype = typeof options === 'object' && options !== null ? Object.getPrototypeOf(options) : undefined;
   const isObject = prototype === Object.prototype || prototype === null;
-  const unknown = isObject ? Object.keys(options as object).filter((key) => key !== 'name' && key !== 'where') : [];
+  const unknown = isObject ? Object.keys(options as object).filter((key) => !OPTION_KEYS.has(key)) : [];
 
   if (!isObject || unknown.length) {
     throw new Error(
-      `The options of an index on "${table}" are an object with \`name\` and \`where\` only${unknown.length ? `; got ${unknown.map((key) => JSON.stringify(key)).join(', ')}` : ''}.`,
+      `The options of an index on "${table}" are an object with \`name\`, \`where\` and \`descending\` only${unknown.length ? `; got ${unknown.map((key) => JSON.stringify(key)).join(', ')}` : ''}.`,
     );
   }
 
-  const { name } = options as IndexOptions;
+  const { name } = options as IndexOptions<string>;
 
   if (name !== undefined && (typeof name !== 'string' || name === ''))
     throw new Error(`The \`name\` of an index on "${table}" is a non-empty string.`);
 
-  return options as IndexOptions;
+  return options as IndexOptions<string>;
+}
+
+/**
+ * The columns an index sorts descending, in the order of `columns`: each one a column of the index, named once. A JS caller passes
+ * past the type of `descending`, so a name the index does not have throws here instead of being left ascending.
+ */
+function checkDescending(table: string, columns: readonly string[], descending: unknown): readonly string[] {
+  if (!Array.isArray(descending) || descending.some((column) => typeof column !== 'string'))
+    throw new Error(`The \`descending\` of an index on "${table}" is a list of the index's column names.`);
+  for (const [at, column] of descending.entries()) {
+    if (!columns.includes(column))
+      throw new Error(
+        `The \`descending\` of an index on "${table}" names "${column}", which is not a column of the index (${columns.map((c) => JSON.stringify(c)).join(', ')}).`,
+      );
+    if (descending.indexOf(column) !== at)
+      throw new Error(`The \`descending\` of an index on "${table}" names "${column}" twice.`);
+  }
+
+  return Object.freeze(columns.filter((column) => descending.includes(column)));
 }
 
 /** The rules for the condition of a partial index: values the projection and both drivers read the same way, written as literals into the DDL. */
@@ -635,16 +667,27 @@ export class Blueprint {
     this.#parts.oneOfChanges.push({ column, values: Object.freeze([...values]) });
   }
 
-  /** An index over one or more columns. Pass a name, or `{ name, where }` for a partial index. See `docs/migrations.md#partial-indexes`. */
-  index(columns: string | readonly string[], nameOrOptions?: string | IndexOptions): void {
+  /**
+   * An index over one or more columns. Pass a name, or `{ name, where, descending }`: `where` makes it partial, `descending` sorts
+   * some of its columns from the highest value down. See `docs/migrations.md#partial-indexes` and
+   * `docs/migrations.md#descending-columns`.
+   */
+  index<const C extends string>(columns: C | readonly C[], nameOrOptions?: string | IndexOptions<NoInfer<C>>): void;
+  // The plain form keeps `Parameters<Blueprint['index']>` an options type that fits every index, as it was before `descending`.
+  index(columns: string | readonly string[], nameOrOptions?: string | IndexOptions): void;
+  index(columns: string | readonly string[], nameOrOptions?: string | IndexOptions<string>): void {
     this.#index(columns, false, nameOrOptions);
   }
 
   /**
    * A unique index over one or more columns (for one column, `.unique()` on the column is shorter). With `where` it is unique among the rows
-   * that match only, and so identifies no row of the table. See `docs/migrations.md#partial-indexes`.
+   * that match only, and so identifies no row of the table; `descending` changes its order, not what it keeps unique. See `docs/migrations.md#partial-indexes` and
+   * `docs/migrations.md#descending-columns`.
    */
-  unique(columns: string | readonly string[], nameOrOptions?: string | IndexOptions): void {
+  unique<const C extends string>(columns: C | readonly C[], nameOrOptions?: string | IndexOptions<NoInfer<C>>): void;
+  // The plain form keeps `Parameters<Blueprint['unique']>` an options type that fits every index, as it was before `descending`.
+  unique(columns: string | readonly string[], nameOrOptions?: string | IndexOptions): void;
+  unique(columns: string | readonly string[], nameOrOptions?: string | IndexOptions<string>): void {
     this.#index(columns, true, nameOrOptions);
   }
 
@@ -784,9 +827,10 @@ export class Blueprint {
     this.#parts.nullability.push({ column, nullable });
   }
 
-  #index(columns: string | readonly string[], unique: boolean, nameOrOptions?: string | IndexOptions): void {
+  #index(columns: string | readonly string[], unique: boolean, nameOrOptions?: string | IndexOptions<string>): void {
     this.#open();
-    const list = typeof columns === 'string' ? [columns] : columns;
+    // A copy: `descending` is checked against these columns, and a caller's array changed later would part the two.
+    const list = Object.freeze(typeof columns === 'string' ? [columns] : [...columns]);
 
     if (
       nameOrOptions !== undefined &&
@@ -798,15 +842,17 @@ export class Blueprint {
 
     const options =
       nameOrOptions === undefined || typeof nameOrOptions === 'string'
-        ? { name: nameOrOptions, where: undefined }
+        ? { name: nameOrOptions, where: undefined, descending: undefined }
         : checkOptions(this.table, nameOrOptions);
     const where = options.where === undefined ? undefined : checkCondition(this.table, options.where);
+    const descending = options.descending === undefined ? undefined : checkDescending(this.table, list, options.descending);
 
     this.#parts.indexes.push({
       columns: list,
       unique,
       name: options.name ?? `${this.table}_${list.join('_')}_${unique ? 'unique' : 'index'}`,
       ...(where ? { where } : {}),
+      ...(descending?.length ? { descending } : {}),
     });
   }
 

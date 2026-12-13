@@ -36,7 +36,9 @@ export declare class Blueprint {
     foreignUuid(name: string): ForeignIdColumn<string>;
     foreign(column: string): ForeignKeyReference;
     oneOf(column: string, values: readonly string[]): void;
+    index<const C extends string>(columns: C | readonly C[], nameOrOptions?: string | IndexOptions<NoInfer<C>>): void;
     index(columns: string | readonly string[], nameOrOptions?: string | IndexOptions): void;
+    unique<const C extends string>(columns: C | readonly C[], nameOrOptions?: string | IndexOptions<NoInfer<C>>): void;
     unique(columns: string | readonly string[], nameOrOptions?: string | IndexOptions): void;
     dropColumn(name: string): void;
     dropIndex(name: string): void;
@@ -228,9 +230,10 @@ export type IndexCondition = Readonly<Record<string, string | number | boolean |
     readonly not: null;
 }>>;
 // IndexOptions
-export interface IndexOptions {
+export interface IndexOptions<C extends string = never> {
     readonly name?: string;
     readonly where?: IndexCondition;
+    readonly descending?: readonly C[];
 }
 // InfrastructureTransactionError
 export declare class InfrastructureTransactionError extends TransactionError {
@@ -439,6 +442,7 @@ export interface ProjectedIndex {
     readonly columns: readonly string[];
     readonly unique: boolean;
     readonly where?: IndexCondition;
+    readonly descending?: readonly string[];
 }
 // ProjectedTable
 export interface ProjectedTable {
