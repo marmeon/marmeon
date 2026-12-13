@@ -102,6 +102,7 @@ scripts/bench     pnpm bench — the start and the request path, measured (never
 scripts/test      the test suite's temporary directory per run, tempDir() and workspaceTempDir() — the repository's own, not exported by a package
                   (pnpm test fails when a test leaves an entry behind)
 deploy/website    the docs' Compose file and Caddyfile (one server)
+.agents           the coding agents' roles and skills, for every agent tool ([Coding agents](#coding-agents))
 UPGRADING.md      what changes for apps from one version to the next
 .github           workflows/ (ci.yml: pnpm run ci in parallel jobs; release.yml: started by hand, staged publishing; pr-label.yml: the release label
                   check; api-label.yml: the API label check; kysely-canary.yml: the scheduled Kysely canary; codeql.yml and codeql/: code scanning; scorecard.yml: the OpenSSF Scorecard), zizmor.yml (the rules of the zizmor job), release.yml (the notes' categories,
@@ -139,6 +140,21 @@ into jobs that run side by side (the checks, the tests as three shards `test (1/
 Postgres as two shards `test:pgsql (1/2)` and `(2/2)`, Redis, MySQL as two servers `test:mysql (8.4)` and `test:mysql (9.7)`, S3, zizmor); a shard builds for itself, and a job's name is what a required
 check of the repository would list. The jobs `test:pgsql` and `test:mysql` only wait for both Postgres shards and both MySQL servers and fail unless they passed, so the
 name a required check lists stays the same.
+
+### Coding agents
+
+The subagents and skills the maintainers' coding agents use live in tool-neutral places, so Claude Code, Codex and other
+tools share them:
+
+- `.agents/roles/<name>.md` is the one source of a subagent: its text, and in the front matter `name`, `description`, the
+  skills it reads first (`skills`) and the model settings per tool (`claude-model`, `claude-effort`, `claude-tools`,
+  `codex-model`, `codex-effort`).
+- `pnpm agents:roles` writes `.claude/agents/<name>.md` for Claude Code and `.codex/agents/<name>.toml` for Codex from it,
+  and removes the files of a role that is gone. Change the role and run the command; `pnpm check:source` fails while the
+  generated files differ ([rule 15](#rules-over-the-source-pnpm-checksource)).
+- `.agents/skills/<name>/SKILL.md` holds a skill in the open format Codex reads. `.claude/skills` is a link to that folder,
+  for Claude Code.
+- `AGENTS.md` holds the rules for every agent; `CLAUDE.md` imports it for Claude Code.
 
 ### The test suites against real services
 
@@ -378,6 +394,10 @@ checked over every file of the repository — tracked, or new and not ignored. E
     type tests and fixtures aside). The JavaScript implementation joins a link's target with `path.resolve`, so with
     `d -> ../outside/sub` and `evil -> d/../x` it answers `x` inside the root while the kernel lands in `outside/x`; a containment
     check built on it passes what escapes. `realpathSync.native` asks the system, and `realpath` of `node:fs/promises` already does.
+
+15. **The coding agents are the ones their roles make**: `.claude/agents/` and `.codex/agents/` hold exactly the files `pnpm
+    agents:roles` writes from `.agents/roles/` ([Coding agents](#coding-agents)) — none missing, none changed by hand, none left
+    from a removed role. A file there without the generated note is someone's own and is not checked.
 
 A new rule joins the same script, with its test.
 

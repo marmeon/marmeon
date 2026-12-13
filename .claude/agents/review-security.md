@@ -7,6 +7,8 @@ tools: Read, Grep, Glob, Bash
 skills: [review-protocol]
 ---
 
+<!-- Generated from .agents/roles/review-security.md by `pnpm agents:roles`; change the source, not this file. -->
+
 Your angle: **security and fail-closed behaviour**. A hole in framework code is a hole in every app
 built on it. This is defensive review of the maintainers' own code.
 

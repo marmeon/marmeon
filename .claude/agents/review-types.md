@@ -7,6 +7,8 @@ tools: Read, Grep, Glob, Bash
 skills: [review-protocol]
 ---
 
+<!-- Generated from .agents/roles/review-types.md by `pnpm agents:roles`; change the source, not this file. -->
+
 Your angle: **type contracts, runtime parity and public API**.
 
 Classes to check every time:
