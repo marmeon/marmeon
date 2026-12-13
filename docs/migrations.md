@@ -262,7 +262,7 @@ Every migration runs in a transaction (not on MySQL, except a migration of row-o
 
 `Migrator.projection()` computes the schema the migrations describe from their plans alone, without a database and without running
 anything: every table with its columns in order, their types, nullability, defaults and secret marks, its unique column sets, indexes
-(a [partial index](#partial-indexes) with its `where`, and never as a unique set) and foreign keys (with `onDelete` and `inverse`), the lists of `oneOf()` and the checks of `check()`, its `timestamps()`, `softDeletes()` and `notPivot()` marks and the module that created it. Each column's type is kept for SQLite, Postgres and MySQL; on MySQL a `text()` column is a `varchar(768)` when the same blueprint puts it in a key, and an index that a later `alter()` adds to a `text()` column does not change its type. It
+(a [partial index](#partial-indexes) with its `where`, and never as a unique set, and the [descending columns](#descending-columns) of an index) and foreign keys (with `onDelete` and `inverse`), the lists of `oneOf()` and the checks of `check()`, its `timestamps()`, `softDeletes()` and `notPivot()` marks and the module that created it. Each column's type is kept for SQLite, Postgres and MySQL; on MySQL a `text()` column is a `varchar(768)` when the same blueprint puts it in a key, and an index that a later `alter()` adds to a `text()` column does not change its type. It
 replays the migrations in the order of their names, and applies the steps of each as `migrate` runs them: in an `alter`, dropped indexes first, then dropped checks, renamed columns, new columns, `notNull()`
 and `nullable()` changes (by the column's name after the renames), new checks, new indexes, retired columns and last the dropped columns. A retired column stays in it, marked, and is left out of everything Marmeon derives from it except the secret marks. `schema.raw()` and
 `schema.data()` steps change nothing in it. `migrate` computes it before it runs the first pending migration, so a plan it cannot hold stops the run
@@ -906,7 +906,7 @@ schema.create('pages', (table) => {
 
 A string, a safe integer or a boolean gives `column = value`, `null` gives `column is null` and `{ not: null }` gives `column is not null`.
 A string has up to 255 characters, without a NUL character or a backslash. A column name has no dot. An empty `where`, another kind
-of value, and options other than `name` and `where` throw. Error D19 refuses a column the table does not have, and a value that is not of the
+of value, and options other than `name`, `where` and `descending` throw. Error D19 refuses a column the table does not have, and a value that is not of the
 column's kind: `true` or `false` for a boolean column, a number for an integer column (a whole number as a string, such as `'9007199254740993'`,
 also works there, for a `bigInteger()` above 2^53), a string for a string column. Other column types take any value. The default name of a partial index is the same as that of one without a condition, so two
 indexes over the same columns need a name for one of them.
@@ -919,6 +919,38 @@ is not checked against the database after the migration, as the index itself is 
 condition this form cannot say, or an index over an expression, use [`schema.raw()`](#raw-sql).
 
 The example app in `apps/web-app` has a partial unique index: the migration of `profile_links_one_featured_per_user` allows one featured link per user, and `ProfileLinkRepository.feature()` unfeatures the other one first.
+
+#### Descending columns
+
+An index sorts each column ascending. Name the columns that sort descending in `descending`:
+
+```ts
+schema.create('submissions', (table) => {
+  table.id();
+  table.foreignId('form_id').constrained('forms');
+  table.boolean('pinned').default(false);
+  table.timestamps();
+  // Pinned first, then the oldest first.
+  table.index(['form_id', 'pinned', 'created_at'], { name: 'submissions_listing', descending: ['pinned'] });
+});
+```
+
+The database reads an index backwards as well. An index whose columns all sort one way therefore serves both directions, and needs no
+`descending`. The option matters when a query mixes the directions, as `order by pinned desc, created_at asc` does.
+
+Each entry of `descending` is a column of the index, named once. A single name instead of a list throws, and so do another column, a
+name with a direction in it (such as `'created_at desc'`) and a column named twice. TypeScript refuses all but the last when the columns
+are written as literals. An empty list leaves every column ascending.
+
+`descending` goes with a `name` and a `where`. A unique index keeps the same rows unique, whatever the direction of its columns. The
+default name does not change, so an index over the same columns in other directions needs a name of its own. SQLite, Postgres and MySQL
+create the index with the directions.
+
+The direction is part of [what the migrations describe](#what-the-migrations-describe) and follows a `renameColumn()`. Like the index
+itself, it is not checked against the database after the migration.
+
+The example app in `apps/web-app` lists the links of a profile featured first and then oldest first. The migration of
+`profile_links_listing_order` gives that order an index.
 
 ### Check constraints
 

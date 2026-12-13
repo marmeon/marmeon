@@ -14,9 +14,20 @@ import { Migrator } from '../index.ts';
 
 // MySQL runs when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`); its test is skipped without it.
 // A group may have a sibling directory `<group>-pgsql` or `<group>-mysql` for what SQLite cannot do, loaded on that driver only.
-const GROUPS = ['columns', 'indexes', 'alter', 'rename', 'drop', 'checks', 'partial-indexes'];
-// MySQL has no partial index, so that group is held as a refusal (see mysql-limits.test.ts), not as DDL.
-const GROUPS_OF = { sqlite: GROUPS, pgsql: GROUPS, mysql: GROUPS.filter((group) => group !== 'partial-indexes') } as const;
+const GROUPS = [
+  'columns',
+  'indexes',
+  'alter',
+  'rename',
+  'drop',
+  'checks',
+  'partial-indexes',
+  'descending-indexes',
+  'descending-partial-indexes',
+];
+const PARTIAL = new Set(['partial-indexes', 'descending-partial-indexes']);
+// MySQL has no partial index, so those groups are held as a refusal (see mysql-limits.test.ts), not as DDL.
+const GROUPS_OF = { sqlite: GROUPS, pgsql: GROUPS, mysql: GROUPS.filter((group) => !PARTIAL.has(group)) } as const;
 const POSTGRES_MAJOR = 18;
 const MYSQL_VERSIONS = /^(8\.4|9)\./;
 

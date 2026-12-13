@@ -119,7 +119,11 @@ function isTable(value: unknown, name: string): value is ProjectedTable {
         text(i, 'name') &&
         isStrings(i.columns) &&
         typeof i.unique === 'boolean' &&
-        (i.where === undefined || isCondition(i.where)),
+        (i.where === undefined || isCondition(i.where)) &&
+        (i.descending === undefined ||
+          (isStrings(i.descending) &&
+            i.descending.length > 0 &&
+            i.descending.every((column) => (i.columns as string[]).includes(column)))),
     ) &&
     each(
       table.foreignKeys,

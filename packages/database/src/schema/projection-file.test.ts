@@ -449,6 +449,25 @@ describe('the schema projection file', () => {
     }
   });
 
+  it('reads the descending columns of an index and refuses a list that is not of its columns', () => {
+    const file = JSON.parse(
+      readFileSync(new URL('../__fixtures__/formats/schema-projection/v3.json', import.meta.url), 'utf8'),
+    ) as Record<string, any>;
+    const withDescending = (descending: unknown) => {
+      const copy = structuredClone(file);
+
+      copy.tables.users.indexes = [{ name: 'users_recent', columns: ['email', 'id'], unique: false, descending }];
+
+      return parseProjectionFile(JSON.stringify(copy));
+    };
+
+    expect(withDescending(['id'])?.tables.users?.indexes[0]?.descending).toEqual(['id']);
+    expect(parseProjectionFile(JSON.stringify(file))?.tables.users?.indexes[0]?.descending).toBeUndefined();
+    for (const descending of [[], 'id', ['name'], [1], null]) {
+      expect(withDescending(descending), JSON.stringify(descending)).toBeUndefined();
+    }
+  });
+
   it('reads a list and a check, refuses a malformed one, and reads the file of an app without any as before', () => {
     const file = JSON.parse(
       readFileSync(new URL('../__fixtures__/formats/schema-projection/v3.json', import.meta.url), 'utf8'),
