@@ -141,7 +141,38 @@ connection, so the second one throws:
 Two transactions were opened at the same time inside one transaction on "default" (Promise.all over transaction() calls?) — they would share one connection and interleave their savepoints. Run them one after the other.
 ```
 
+Await each nested `transaction()` and `db.transaction()` before you start the next one and before the callback returns. If the callback returns while a nested `transaction()` or a `db.transaction()` is still running inside its savepoint, the transaction rolls back instead of committing (a nested one: only its savepoint) and throws `TransactionError` (D24). The nested `transaction()` throws `TransactionFinishedError`, and the `db.transaction()` throws `TransactionError` (D24). If a nested `transaction()` has not set its savepoint yet when the callback returns, the transaction commits as usual, and the nested one throws `TransactionFinishedError` and keeps nothing. A nested `transaction()` whose savepoint is set only after the transaction around it ended, or that starts after it, throws `TransactionFinishedError` as well, and nothing of it is kept. A `db.transaction()` that you opened inside, and whose level an earlier end took, is refused with `TransactionError` (D24) and keeps nothing. If a `db.transaction()` or `db.startTransaction()` of your own began or ended on the connection while a nested `transaction()` set its savepoint, even when the depth is the same again, the nested one throws `TransactionError` instead, and does not start. If the rollback of a nested transaction fails, what it did may still be part of the transaction around it: that transaction rolls back instead of committing and throws `TransactionError` (D24).
+
+Beside a batch or flow of `queue.using(trx)`, a nested `transaction()` or `db.transaction()` that you start while it is being written is refused with `TransactionError`, and so is a batch or flow that you start while a nested `connections.transaction()` is running ([Savepoints beside each other](#savepoints-beside-each-other)). A callback that returns while a batch or flow is still being written rolls the transaction back with D24 ([Inside a transaction](queues.md#inside-a-transaction)).
+
 A savepoint has no isolation level of its own, so `isolationLevel` on a nested `transaction()` throws as well.
+
+### Savepoints beside each other
+
+Inside one transaction, every savepoint lives on the same connection. Two of them that run at the same time, such as both sides of a
+`Promise.all`, would interleave: a `rollback to` of one would take back statements of the other, while the other still reports
+success. So Marmeon refuses the second one with a `TransactionError` before it sends anything, when they are:
+
+- a batch or flow of `queue.using(trx)`,
+- `transaction()`, `tryInsert()`, `tryInsertMany()` and the other calls of a repository bound with `using(trx)` that run in a
+  savepoint,
+- a nested `transaction()`, or a `db.transaction()` inside `connections.transaction()`,
+- `savepoint()`, `rollbackToSavepoint()` and `releaseSavepoint()` of a transaction from `db.startTransaction()`.
+
+What you start from inside one of them belongs to it, and is not refused. A commit of the transaction while one of them runs is
+refused with `TransactionError` (D24) and rolls the transaction back, so no part of it is committed. Two calls of a repository bound
+with `using(trx)` that each run in a savepoint (two `tryInsert()` calls, for example) therefore have to run one after the other as well:
+
+```ts
+const notes = this.#notes.using(trx);
+
+// Not Promise.all([notes.tryInsert(a), notes.tryInsert(b)]): the second one is refused.
+const first = await notes.tryInsert(a);
+const second = await notes.tryInsert(b);
+```
+
+A `savepoint` or `rollback to` statement that you write as SQL is not seen by Marmeon, so it is not guarded: don't run it beside any
+of the above. A transaction of a Kysely instance that is no Marmeon connection keeps plain savepoints, without these checks.
 
 ## On MySQL
 
@@ -359,8 +390,11 @@ This work was started inside transaction() on "default" but ran after that trans
 The error is a `TransactionFinishedError`.
 It also covers a query that was already on its way when the transaction ended: it holds the transaction's connection but reaches it after the commit or rollback, so it is not sent.
 The same holds for a nested `transaction()`: work that arrives after its savepoint ended throws a `TransactionFinishedError` and does not run in the transaction around it.
+This includes a statement on the `trx` of a nested `transaction()` whose rollback to its savepoint failed: Kysely keeps that `trx` open, but once the transaction around it ended, the statement throws instead of running on its own.
+Work on this connection that you started inside the callback also throws a `TransactionFinishedError` when it runs inside a `transaction()` on another connection that you started in the callback and that is still running after this transaction ended. Statements on the other connection itself are not affected.
 Such work never runs on the bare connection by accident.
 This guarantee covers work started inside the callback, in its call chain. A `trx` that you use outside that call chain, and Kysely's own transactions, rely on Kysely's checks: an un-awaited statement on them can still run after the end, so await every one.
+Once Kysely has released the connection of such a transaction, a statement that reaches it is refused with a `TransactionError`: it never runs in the transaction of whoever gets the connection next.
 
 A statement that is still running when the callback returns is no exception: if it fails while the transaction is still open, the transaction is rolled back and throws D24, as described under [Nested transactions](#nested-transactions).
 
@@ -481,7 +515,7 @@ chain. Three helpers bind to a transaction explicitly:
 
 - `repository.using(trx)` builds the repository again, working in `trx`. This is why a repository's constructor takes only
   `Connections`: with more parameters, `using()` throws and says so.
-- `queue.using(trx).dispatch(…)` writes the job's row through `trx`. Nothing reports the commit of a transaction you began yourself, so `JobQueued` is not fired for it, and a `sync` or unique job through it throws a `QueueError`; dispatch those inside `connections.transaction()`.
+- `queue.using(trx).dispatch(…)` writes the job's row through `trx`. Nothing reports the commit of a transaction you began yourself, so `JobQueued` is not fired for it, and a `sync` or unique job through it throws a `QueueError`; dispatch those inside `connections.transaction()`. `queue.using()` takes only a transaction: the connection itself throws a `QueueError`.
 - `factory(…).using(trx)` inserts a factory's rows through it.
 
 They are for transactions the ambient context does not know: one you start with Kysely's `db.startTransaction()`, a second

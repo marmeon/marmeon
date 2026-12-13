@@ -81,9 +81,9 @@ package store, the registry and Docker, `zizmor` needs [zizmor](#the-workflows-z
   app or its workspace.
 - **`pnpm check:source` holds** — the rules over the repository's own files ([next section](#rules-over-the-source-pnpm-checksource)).
 - **A pull request** is one change; its title is its line in the release notes, and a maintainer gives it one release label
-  ([Pull requests and releases](#pull-requests-and-releases)). You write no changelog entry. A breaking change gets its entry in
-  [UPGRADING.md](UPGRADING.md) — impact, before → after, the way back — when the release is prepared; say in the description what
-  an app has to do.
+  ([Pull requests and releases](#pull-requests-and-releases)). You write no changelog entry. A breaking change or a security hardening
+  gets its entry in [UPGRADING.md](UPGRADING.md) — impact, before → after, the way back — when the release is prepared; say in the
+  description what an app has to do.
 - **A change to a public API, an environment default or a command** changes its page under `docs/` in the same commit
   ([Writing documentation](#writing-documentation)).
 - Code, comments and commit messages are in English; a commit subject says what the change does, in the imperative.
@@ -104,7 +104,7 @@ scripts/test      the test suite's temporary directory per run, tempDir() and wo
 deploy/website    the docs' Compose file and Caddyfile (one server)
 UPGRADING.md      what changes for apps from one version to the next
 .github           workflows/ (ci.yml: pnpm run ci in parallel jobs; release.yml: started by hand, staged publishing; pr-label.yml: the release label
-                  check; codeql.yml and codeql/: code scanning; scorecard.yml: the OpenSSF Scorecard), zizmor.yml (the rules of the zizmor job), release.yml (the notes' categories,
+                  check; api-label.yml: the API label check; kysely-canary.yml: the scheduled Kysely canary; codeql.yml and codeql/: code scanning; scorecard.yml: the OpenSSF Scorecard), zizmor.yml (the rules of the zizmor job), release.yml (the notes' categories,
                   generated) and release-base (the commit a release was prepared from)
 ```
 
@@ -462,14 +462,17 @@ version. Nobody writes a changelog entry: the release notes are made from the pu
 - **One change per pull request.** Its **title is its line in the release notes**: in the imperative, saying what the change
   does, like a commit subject (`Add a dry-run flag to make:migration`, not `dry-run` or `Fixes #12`).
 - **Exactly one label**, set by a maintainer at review, sorts it into the notes: `breaking` (an app has to change something),
-  `feature` (something new), `fix` (a bug fixed), `docs` (documentation only) or `internal` (tests, tooling, refactoring — no
-  line in the notes). The `release label` check fails a pull request with none or with two; contributors need not label.
-  A `breaking` pull request says in its description what an app has to do — the release preparation turns that into the
+  `hardening` (a security hardening an app may notice), `feature` (something new), `fix` (a bug fixed), `docs` (documentation
+  only) or `internal` (tests, tooling, refactoring — no line in the notes). A `hardening` pull request may break an app in a minor
+  or a patch ([What is public API](docs/releases.md#what-is-public-api)) and counts as a fix for the version; a vulnerability fix
+  that changes nothing an app relies on stays `fix`. The `release label` check fails a pull request with none or with two;
+  contributors need not label.
+  A `breaking` or `hardening` pull request says in its description what an app has to do — the release preparation turns that into the
   upgrade guide's entry.
 - **Pull requests are squash-merged:** the title and `(#N)` become the commit's subject, and the pull request keeps its
   individual commits on GitHub. Merge commits and rebase merges are switched off.
 - **Only release preparation writes the `CHANGELOG.md` files and the package versions;** a pull request that edits them is sent
-  back at review. A breaking change's entry in the upgrade guide is written there too ([The upgrade guide](#the-upgrade-guide)).
+  back at review. A breaking change's or a hardening's entry in the upgrade guide is written there too ([The upgrade guide](#the-upgrade-guide)).
 
 ### The API snapshot
 
@@ -553,11 +556,12 @@ otherwise meet it as a type it cannot import.
 
 A pull request that changes an `api.md` needs matching labels. The check "api label" (`.github/workflows/api-label.yml`,
 `scripts/api-label.ts`) compares the merge commit GitHub builds for the pull request with its first parent, `Experimental`
-and hidden-command items left out — so what merged into the base meanwhile is not counted as its change. A **removed** entry needs `breaking`; a
-removed `Referenced, not exported` item counts as a change, since an app cannot import it by name. A **changed** entry needs
-`breaking`, or `api-compatible` when no app breaks — a loosened parameter, or a constructor that is only exported as a type
+and hidden-command items left out — so what merged into the base meanwhile is not counted as its change. A **removed** entry needs `breaking`, or `hardening` for a security
+hardening; a removed `Referenced, not exported` item counts as a change, since an app cannot import it by name. A **changed** entry needs
+`breaking` or `hardening`, or `api-compatible` when no app breaks — a loosened parameter, or a constructor that is only exported as a type
 (core's `EnvString` and its kin), which no app can call anyway; `api-compatible` never covers a removal. A **new** entry needs
-a release label other than `docs` and `internal`. Environment variables and commands are entries like any other; hiding a command moves it out of Commands, so it counts as a removal and needs `breaking`. The check
+a release label other than `docs` and `internal`. Environment variables and commands are entries like any other; hiding a command
+moves it out of Commands, so it counts as a removal and needs `breaking` (or `hardening`). The check
 reminds and does not protect — a pull request runs its own copy of the workflow, the review is the protection — and it runs on
 untrusted code, so it holds no token and installs nothing: `pnpm check-release` keeps that shape, down to the files the script
 may import. What it says about a fixture or a migration depends on the releases at the time of the run: a pull request that was green can merge
@@ -572,7 +576,7 @@ of that directory and checks that the code still reads it, or refuses it once it
 fixture nobody tests cannot sit there. The directory is append-only from the first release that ships a fixture: a new version adds a
 fixture and leaves the old ones, but a fixture that no release has shipped yet may still change or go.
 Only a version that was once supported gets a fixture; data without the mark is a negative case written inside the test.
-"api label" asks for `breaking` when a pull request changes, renames or deletes a file under `formats/` that a release ships: any
+"api label" asks for `breaking` (or `hardening`, for a security hardening) when a pull request changes, renames or deletes a file under `formats/` that a release ships: any
 `vMAJOR.MINOR.PATCH` tag (no pre-release) contains it, or the last release commit of the base does, which counts before its tag exists.
 A new file and a file no release contains are free. When the check finds no release tag (no tags, a shallow checkout) every file
 counts as shipped. `api-compatible` does not lift that — an old node or old data would otherwise read something else without
@@ -585,13 +589,14 @@ file only. A changed v1 file means old migrations build another database, which 
 
 ### The upgrade guide
 
-`UPGRADING.md` has a section `## Upgrading to <version> from <version>` for every breaking release. `pnpm check-release` (a part
-of `pnpm run ci`) refuses a section that is not headed exactly so — level 2, the version as x.y.z, steps as `###` inside it; any
+`UPGRADING.md` has a section `## Upgrading to <version> from <version>` for every breaking release and every release with a
+`hardening` pull request. `pnpm check-release` (a part of `pnpm run ci`) refuses a section that is not headed exactly so — level 2, the version as x.y.z, steps as `###` inside it; any
 other heading that starts with "Upgrading to" or "Upgrading from" is refused. A section's `from` is the line directly below it
 (for 1.0.0 any 0.y.z), its entries are listed in `UPGRADING_ANCHORS` (`scripts/check-release.ts`) and every listed entry must
 stand under its release with its impact and its likelihood. A breaking release is a version `0.y.0` (y of 2 or more) or `x.0.0`
-(x of 1 or more), and `check-release` asks for its section; a patch or a feature release asks for nothing. Prerelease versions
-are refused. An entry is a `####` heading that starts with its impact (`#### High: …`, `Medium:` or `Low:`) under the section, and
+(x of 1 or more), and `check-release` asks for its section; a patch or a feature release asks for nothing unless its changelog
+section lists `### Security hardening`: then `check-release` asks for its section with that step and at least one entry.
+Prerelease versions are refused. An entry is a `####` heading that starts with its impact (`#### High: …`, `Medium:` or `Low:`) under the section, and
 a line `*Likelihood of impact: high|medium|low…` in its body.
 
 ### Preparing a release
@@ -606,10 +611,10 @@ pnpm release:prepare                          # write them and print the next st
 ```
 
 - **The version** comes from the last tag and the labels of the pull requests merged since: below 1.0 a `breaking` pull request
-  makes a minor, anything else a patch; from 1.0 on `breaking` makes a major, `feature` a minor, anything else a patch. On a
-  maintenance branch `breaking` is refused (it would leave the line). It stops while a merged pull request has no label and names
+  makes a minor, anything else a patch; from 1.0 on `breaking` makes a major, `feature` a minor, anything else (`hardening` too) a patch. On a
+  maintenance branch `breaking` is refused (it would leave the line); `hardening` is not. It stops while a merged pull request has no label and names
   it. Every published package gets the version and the same `## <version>` section on top of its `CHANGELOG.md` —
-  `### Breaking changes`, `### Features`, `### Fixes`, `### Documentation`, new contributors, the full-changelog link. Sections of
+  `### Breaking changes`, `### Security hardening`, `### Features`, `### Fixes`, `### Documentation`, new contributors, the full-changelog link. Sections of
   maintenance releases that `main` does not hold yet are carried over from their tags.
 - **1.0 and release candidates:** `pnpm release:prepare --major` makes `1.0.0` from a 0.x release whatever the labels ask for
   (from 1.0 on it is refused: the labels decide); it says whether a merged pull request is `breaking`. `--rc` makes a release
@@ -618,12 +623,17 @@ pnpm release:prepare                          # write them and print the next st
   candidates lead to, they replace them: the version starts over (`--rc` at `-rc.1`), the log names the replaced candidates and
   their changelog sections stay. Candidates are made on `main` only. A run without `--rc` after a candidate makes the release itself. A
   candidate has its own changelog section, with the notes since the previous candidate; the release's section covers everything
-  since the last release, and the candidates' sections stay below it. Only the release gets the `UPGRADING.md` heading. The
+  since the last release, and the candidates' sections stay below it. Only the release gets the `UPGRADING.md` heading (also for hardening). The
   deprecation check below sees the version already (`--major --rc` is refused for what `1.0.0` would be refused for). Other
   prereleases (`beta`, `alpha`) are not supported.
 - **A breaking release** gets the heading of its `UPGRADING.md` section and a placeholder comment naming the pull requests.
   Replace it with one entry per breaking pull request (impact, before → after, the way back) and list the anchors in
   `UPGRADING_ANCHORS` **before** the printed `git add -A` and commit; `check-release` refuses the comment.
+- **A release with `hardening` pull requests** gets the same heading with a `### Security hardening` step and a placeholder naming
+  them — in a breaking release inside its section, after the breaking placeholder; a section of the release that exists already
+  gets the step appended when it has none. Replace the placeholder with one entry per hardening pull request and list the anchors,
+  as above. When the step is there already, a comment naming every hardening pull request of the release goes under its heading
+  (an earlier one is replaced, never doubled): check that each has an entry, then delete the comment; `check-release` refuses it.
 - **A release is refused while a deprecation is due:** every `@deprecated` tag or `deprecated()` call whose "Removed in x.y" is
   the release's version or an earlier one is listed with its path and line. Remove the API and its `deprecated()` calls with an
   entry in `UPGRADING.md`, or move the "Removed in" to the next breaking release. `--dry-run` refuses the same way.
@@ -777,7 +787,7 @@ and the rules of `main` — so that no branch from an unreviewed commit satisfie
     ends green, so the `release` job tags `v<version>` and drafts the release before you verify: run `pnpm release:verify <commit>`
     as always. If it reports a rebuilt package that is not staged or a hash that differs, do not approve: reject everything staged,
     delete the draft and release the next version as under "Staged, not yet approved". `--replace` refuses a tagged version, and plain
-    `pnpm release:prepare` says "Nothing to release" until a pull request labelled `fix`, `feature`, `breaking` or `docs` has merged
+    `pnpm release:prepare` says "Nothing to release" until a pull request labelled `fix`, `hardening`, `feature`, `breaking` or `docs` has merged
     after the release commit (`internal` ones are not in the notes): merge the fix, or another such pull request, first. Its label
     decides the next version (a `feature` gives the next minor); a candidate uses `--rc`. The tag `v<version>` and that version's changelog section
     stay; the tag is protected.
@@ -785,7 +795,7 @@ and the rules of `main` — so that no branch from an unreviewed commit satisfie
     run `pnpm release:prepare --replace` (a candidate: `--rc --replace`). It takes the
     untagged version the packages carry as rejected, removes its CHANGELOG sections and prepares the one after it (the next patch,
     or what the labels ask for if higher; a candidate: the next number) with the notes since the last tag. Merge that release pull
-    request and start the workflow. A rejected breaking release moves its UPGRADING.md heading to the new version; the script says
+    request and start the workflow. A rejected release moves its UPGRADING.md section (a breaking release's, or one with Security hardening) to the new version; the script says
     which `UPGRADING_ANCHORS` key in `scripts/check-release.ts` to rename. Later plain runs stay on the replacing version (within its line: a release that labels pushed too high still comes down when the label is fixed).
 - **The tag step or the draft step failed after staging:** use **"Re-run failed jobs"** on the run. It repeats only the `release`
   job with the `build` job's outputs; nothing is staged again, a tag that already stands on the release commit is kept, and the
@@ -817,7 +827,9 @@ The dist-tag follows from the version: above npm's `latest` (or none yet) it is 
 it, `latest-<line>` (`latest-0.1`, `latest-1`) and the draft is not marked latest, so `latest` never moves back. `main` never
 releases below `latest`, and a version equal to `latest` is refused. An app on an old line installs the exact version, or
 `pnpm add @marmeon/core@latest-0.1`. The section of a maintenance release reaches `main`'s changelogs with `main`'s next
-`pnpm release:prepare`.
+`pnpm release:prepare`. A `hardening` pull request may go into a maintenance release (it counts as a fix); its entry stands in that
+release's section on the branch, and `main` writes its own entry with the release that ships the pull request there (only the
+CHANGELOG sections are carried over).
 
 ### Release candidates
 
@@ -831,10 +843,11 @@ the pair again: a version with `-rc.` is staged as `next` only, any other versio
 whatever the tag, so the guard refuses a candidate while npm has no `latest`. After `x.y.z` ships, `next` still points at the last
 candidate (below `latest`) until a maintainer moves or removes it (`npm dist-tag add|rm`, with two-factor authentication).
 
-Between the first candidate and its release, the project is frozen: only pull requests labelled `fix`, `docs` or `internal` are
-merged, and `feature` and `breaking` ones wait. A security hardening is the exception
-([Releases and Support](docs/releases.md#what-is-public-api)): it may be merged and brings the next candidate; whether the version
-changes follows from its label, as for any release.
+Between the first candidate and its release, the project is frozen: only pull requests labelled `fix`, `hardening`, `docs` or
+`internal` are merged, and `feature` and `breaking` ones wait. A security hardening is the exception
+([Releases and Support](docs/releases.md#what-is-public-api)): it carries `hardening` even when it breaks an app, may be merged and
+brings the next candidate; it counts as a fix, so the release the candidates lead to stays, and its entry in the upgrade guide
+comes with the release.
 
 ### The tarballs
 
@@ -1048,7 +1061,7 @@ mark. Seven rules:
    next. Without that step, a change of format belongs to a major release with an upgrade guide. A record that only a feature new in
    this release writes may carry N in that release: readers of the release before hold it untouched.
 5. **A fixture per version**, under `__fixtures__/formats/`, append-only, read by a test over the whole directory
-   ([fixtures](#fixtures-of-stored-and-wire-formats)). A format that a pull request changes needs `breaking`, once a release ships its fixture.
+   ([fixtures](#fixtures-of-stored-and-wire-formats)). A format that a pull request changes needs `breaking` (`hardening` for a security hardening), once a release ships its fixture.
 6. **Tables the framework creates have plain names** (`jobs`, `sessions`, …; only `migrations` and `migration_lock` are the migrator's),
    and the migrations a package ships (the files under a package's `stubs/`, the kit's among them) are append-only: once a file is
    on `main` it never moves or goes, and once a release ships it, it never changes either (an app may have run it). Until then its
@@ -1152,6 +1165,7 @@ CodeQL (`.github/workflows/codeql.yml`, configured by `.github/codeql/codeql-con
 workflows with the `security-extended` queries, on every pull request, on every push to `main` and once a week. It is not a
 required check; its alerts show in the repository's Security tab, which only maintainers see. The job that uploads them runs no
 step of the repository — no install, no build — and `pnpm check-release` holds that shape.
+`codeql.yml` and its config are printable ASCII (a CRLF line end and one leading byte order mark pass): `pnpm check-release` compares the workflow with a shape line by line and reads the config line by line.
 
 A false positive is dismissed on GitHub with its reason, never suppressed in the code. A real finding becomes its own `fix`
 pull request; one an attacker can exploit goes through a private advisory first ([SECURITY.md](SECURITY.md)).
@@ -1160,7 +1174,7 @@ pull request; one an attacker can exploit goes through a private advisory first 
 
 `.github/workflows/scorecard.yml` runs the [OpenSSF Scorecard](https://scorecard.dev) on every push to `main`, once a week and
 when the branch protection changes, publishes the score to the public Scorecard API (the README's badge) and uploads the SARIF to
-code scanning. It is not a required check. Publishing limits the job: no top-level `env` or `defaults`, no container, only approved actions.
+code scanning. It is not a required check. Publishing limits the job: no top-level `env` or `defaults`, no container, only approved actions. The file is printable ASCII, like `codeql.yml`.
 
 ### The workflows: zizmor
 
@@ -1175,6 +1189,7 @@ days (the install policy's wait for npm packages — change both together).
 installed version differs from the one in `ci.yml`. Without zizmor installed the part is skipped (exit 75), never green. Fix a
 finding first; ignore one only inline, with `# zizmor: ignore[<audit>] <reason>` on the same line (a comment above does not count), never by line
 number in `zizmor.yml`. `pnpm check-release` holds `ci.yml` to the shape the job relies on.
+In the workflows `pnpm check-release` reads with a comment strip (`release.yml`, `ci.yml`, `pr-label.yml`, `api-label.yml`, `kysely-canary.yml`) a Unicode space, a vertical tab, a form feed, a line separator, a lone carriage return or a byte order mark after the first character is refused anywhere in the file. Outside a block scalar every line is a comment, blank, `key: value` or a port item such as `- 8080:80` under `ports:` (one key per line; no anchors, tags or flow mappings, no double-quoted value, a `[` only for a list of plain words), and a `#` after a space follows a plain value only. A quote or `[` that a line opens must close on that line; a `{` is allowed only as `{}` or inside `${{ … }}`. The only block scalars are `run: |` (with an optional `-` or `+`, and only as the `run` key of a step, never as an input under `with:`) and, in `ci.yml` only, `options: >-`; the key rules read the workflow without the bodies of its block scalars, so a line of a script is no key. A `#` after a space is refused in them: write a comment in a script above its step as a YAML comment. The check also reads each of them as a tree. It refuses, with the line, a duplicate key (in any letter case), a line deeper than the `key: value` before it and an indentation between two levels. A blank or comment line inside a map or a list ends neither; a comment line less deep than the body of a `run: |` ends that block, as in YAML. A line of nothing but spaces before the first line of a block scalar may not be deeper than that first line, as in YAML. `.github/workflows/` holds only the files named in `WORKFLOW_CHECKS` (`scripts/check-release.ts`). Any other entry makes `pnpm check-release` fail, a local `.DS_Store` too, and so does a directory or a symlink in the place of a workflow. A new workflow gets its check there first. In each of them a `uses:` stands unquoted and in lower case as `<action>@<full SHA>`. `release.yml` has its three jobs fixed key by key: the keys of the workflow and of each job are exact, the steps of the build job have an allow list of keys (`name` and `id` optional) and those of the staging and the release job exactly the keys of their kind, and the inputs of every action (but the `fetch-depth` of the build checkout), the `env` of every step and the script of the staging, the tag and the draft step are exact, the scripts line by line. The checks on the text stay as a second layer and check, among other things, the order of the build job (guard, install, pack:check, pack, the upload last), its scripts (no `${{ … }}`), no action after the guard and the `fetch-depth: 0` checkout before it; the build job has exactly one step with the id `guard`, and it is the single line `run: node scripts/release-guard.ts` (a line of that text inside another script does not count); both layers report and the findings are merged. `ci.yml` has the keys of the workflow, of each job and of each step listed. The events are limited to `push`, `pull_request` and `workflow_dispatch` (no `pull_request_target`). Every job runs on `ubuntu-latest` and has no job-level `uses`, `secrets`, `container`, `environment`, `env` or `defaults`; `needs` and `if: always()` come together or not at all, and no other `if` is allowed. Service containers exist only in the jobs that have them today (never in one that saves the cache), with their keys, images and health options listed, and the images of the MySQL matrix are pinned by digest. The matrix is exact, too: only the jobs that have one, `fail-fast: false`, one dimension each (a list of numbers for the shards, a list of entries of exactly `server` and `image` for MySQL), and an image only as `mysql:<version>@sha256:<digest>`. Every `${{ … }}` in the file, a script's included, is one the file uses today (`github.ref`, the base commit of the pull request, `runner.os`, `hashFiles` of the lockfile, `matrix.shard`, `matrix.server`, `matrix.image`, `needs.<job>.result` and `steps.<id>.outputs.<name>`, in lower case), so that no secret or the token is read in another spelling. Only the actions of `CI_ACTIONS` may run, each with its listed inputs, no step that uses an action has an `env` (it would reach the action, as `NODE_OPTIONS` or an `INPUT_*` variable), and the cache save has exactly the main-only condition. No other step has an `if`, as a skipped step lets a required check pass without running. The `zizmor` job is exactly one job of exactly two steps with the audits on. `pr-label.yml`, `api-label.yml` and `kysely-canary.yml` list the keys of the workflow, the one job and each step, the events, the actions and their inputs; `api-label.yml` has exactly three steps, and a step of the canary has no `env` but exactly `VERSION`. The two label checks take `LABELS` (and, in `pr-label.yml`, `CATEGORIES`) from the `env` of their own step, the one their script reads, and refuse an `env` of the job or the workflow. The checks on the text stay as a second layer, except for those label variables: their text rule runs only when the reader refuses the file.
 
 ## Comments
 
@@ -1231,10 +1246,11 @@ shortened, never deleted.
 The docs under `docs/` are the framework's documentation: one page per topic, in the order `apps/website/docs.config.ts` lists
 them. They are the only source, written in English for people who build apps. **A change to a public API, an environment
 default or a command changes its docs page in the same commit.** No check compiles the examples, except those of the recipes, of
-"Your First App" and of the section "A package in your app's workspace" of `docs/package-workspace.md`, which `pnpm test` and
-`pnpm pack:smoke` check against an app; for every other page that commit is where they stay true. That section's heading, the titles
-of its code blocks and its `sh` block are tied to `scripts/workspace-package-smoke.ts`: the smoke writes the files from the blocks and
-runs the commands, so a rename there fails the smoke and `scripts/workspace-package-smoke.test.ts`. Comments in the code follow [Comments](#comments).
+"Your First App", of the section "A package in your app's workspace" of `docs/package-workspace.md` and of the `package.json`
+block of its section "Build packages before the app", which `pnpm test` and `pnpm pack:smoke` check against an app; for every
+other page that commit is where they stay true. The two sections' headings, the titles of their code blocks, the `sh` block and
+the build script are tied to `scripts/workspace-package-smoke.ts`: the smoke writes the files from the blocks and runs the
+commands and the build script, so a rename there fails the smoke and `scripts/workspace-package-smoke.test.ts`. Comments in the code follow [Comments](#comments).
 `pnpm website:dev` shows the pages on http://localhost:3970. `docs/installation.md` and `docs/routing.md` are the model for every
 other page.
 

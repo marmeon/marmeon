@@ -2,9 +2,9 @@
   "format": 1,
   "lines": {
     "1.x": {
-      "version": "1.4.0",
-      "tag": "v1.4.0",
-      "commit": "b2aa1d0404c5ea968128adf7b19d333f538d9e4d"
+      "version": "1.4.1",
+      "tag": "v1.4.1",
+      "commit": "4b6da6e75931b7373e241e484f7494161daf42da"
     }
   }
 }

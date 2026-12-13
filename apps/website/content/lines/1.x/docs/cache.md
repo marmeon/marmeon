@@ -72,6 +72,14 @@ pnpm marmeon migrate
 @marmeon/cache`: when your app has the migration already, it writes nothing and ends with exit code 0. The migration creates the
 tables on the cache's connection, `CACHE_CONNECTION`. See [the framework's tables](migrations.md#the-frameworks-tables).
 
+### A file the cache cannot read
+
+When the `file` driver cannot read the file of an entry or a lock (no permission, a failing disk, too many open files), the
+call throws, as the `database` and `redis` drivers do when they cannot answer. A lock is then not taken, `add()` stores nothing
+and a counter does not start over. A file that reads but holds no valid entry, such as an empty one that a power loss can
+leave behind, counts as absent, and the next write replaces it. A file that `cache:prune` cannot read or remove, or whose
+guard stays busy, stays; `cache:prune` still deletes the other expired files and then ends with the first such error.
+
 ### Cache drivers
 
 A package or an app can bring a cache driver of its own, such as one for DynamoDB. Its provider lists it in `static cacheDrivers`,
@@ -156,6 +164,13 @@ symbol reads `null` until it is overwritten or expires. A `file` entry without a
 `add()` calls at once, exactly one stores its value. Two processes that count at once never lose a count. A new key of
 `increment()` gets the time to live, and an existing one keeps its expiry, so a window does not start over with every hit.
 
+The `file` driver decides `add()`, `increment()` and locks under a guard per key. A process that stands still inside it for more
+than 2 seconds (a blocked event loop, a stopped or frozen machine) loses the guard to a waiting one: its change then fails, and
+it decides again on the new state, so it never writes on a stale read. A call that keeps losing or waiting for 10 seconds
+throws "stayed busy". The driver needs a file system with hard links; without them `add()` and locks on a key that does not
+exist yet throw, so put the cache folder on one that has them or use the `database` or `redis` driver. `cache:prune` also sweeps the
+leftovers of a guard a crashed process was building.
+
 `remember()` is no lock: when two requests miss at once, both compute the value. When the work must run only once, take a lock.
 
 ### Counters
@@ -196,13 +211,9 @@ export class ExportNotesController extends Controller {
   }
 
   async handle(ctx: HttpContext<Authenticated>) {
-    const lock = this.#cache.lock(`notes:export:${ctx.user.id}`, 60);
-    if (!(await lock.get())) abort(423);
-    try {
-      await this.#exports.build(ctx.user.id);
-    } finally {
-      await lock.release();
-    }
+    const exported = await this.#cache.lock(`notes:export:${ctx.user.id}`, 60).get(() => this.#exports.build(ctx.user.id));
+    if (!exported.ok) abort(423);
+
     return this.back();
   }
 }
@@ -223,10 +234,10 @@ export class ExportNotesController extends Controller {
 Each lock object has a random owner token. `cache.lock(name, ttl, owner)` makes an object with a known owner, so a job can
 release a lock that a request took, given the lock's `owner`. The time to live must be positive, and `owner` a non-empty string.
 
-```ts
-const exported = await this.#cache.lock('report', 60).get(() => this.#exports.build(ctx.user.id));
-if (!exported.ok) abort(423);
-```
+If freeing the lock fails after the callback of `get(callback)` or `block()` returned, for example because the store is
+unreachable, the call rejects with the error of the store although the callback ran, and the lock stays until its time is up. A
+callback that throws keeps its own error, and a failure to free the lock after it is dropped: the lock stays until its time
+is up, and nothing reports it, since a lock has no logger.
 
 A lock taken for work inside a transaction must go when the transaction rolls back. `afterRollback(() => lock.release())` of
 `@marmeon/database` does that, and the [transactions](transactions.md#after-a-rollback) page explains it.

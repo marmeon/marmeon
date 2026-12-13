@@ -252,7 +252,17 @@ request, and a red dot after a failed request or a hydration error. A click or `
 | Server | What the server recorded for a request: the request line, then its queries, log entries, events, jobs, mails, notifications, live hints and exceptions. |
 | SSR | The server rendering of the document, and the hydration errors React recovered from. |
 
-The component and the controller have an "open in editor" link through Vite. The bar exists only under the Vite dev server: it
+The component and the controller have an "open in editor" link through Vite. The controller's link opens the file Node recorded for the class of the request's route.
+
+The bar says "controller not found" instead of opening a file when:
+
+- the controller is a class of a package, or lies below `node_modules` or `dist`;
+- the file lies in a folder with its own `package.json`, or outside your app;
+- the file is not a `.ts` or `.tsx` file, which includes `.d.ts` files;
+- more than one class matches the controller's name and the request's route;
+- Node knows no file for the class.
+
+The bar exists only under the Vite dev server: it
 is added to the document's head in development and comes from the Vite dev server, so no build contains it. It keeps what it
 saw only for the current document: after a sign-in or sign-out, or a new build, it starts empty. It never stores props. The
 browser's session storage holds only whether the panel is open and which tab is chosen.

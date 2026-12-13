@@ -25,7 +25,10 @@ the app copies them. The contract has six parts:
    take it with `app.container.make(SchemaRequirements)` once `app.container.has(Connections)`, and call
    `require({ connection, table, columns, secrets?, whenPresent? })`; a new instance checks nothing. `columns` are the columns
    the package reads and writes and `secrets` the ones that must be marked `.secret()`: readiness is red while the table
-   is missing, lacks a column or has one unmarked, as in a table made by hand (not on a connection with `managed: false`). A
+   is missing, lacks a column or has one unmarked. On a connection Marmeon manages, the default, readiness compares the requirements
+   with the schema the migration files describe, and the database only says which migrations ran. A column someone dropped by hand
+   does not turn this check red; a package's own health check may still catch it. On a connection with `managed: false`, readiness reads the database's catalog
+   instead, so it sees that column, and it skips `secrets`. A
    requirement with `whenPresent: true` is for a table the app may never have made (the feature is unused): it is only checked once
    the table exists.
 6. **No module with migrations.** A module's `migrations` must not point into the package's own folder in `node_modules`: the app

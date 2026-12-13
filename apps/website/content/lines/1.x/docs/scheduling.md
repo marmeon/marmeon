@@ -185,8 +185,7 @@ hour.
 ### No overlapping runs
 
 `withoutOverlapping()` skips a run while the previous one still runs, on any server. The lock expires after 24 hours, or after
-the [span](time.md#spans-of-time) you pass, `withoutOverlapping({ expiresAfter: { minutes: 30 } })`, so a scheduler that crashed cannot block the task forever. A scheduler that stops
-before its runs end frees their locks. `s.job()` takes no `withoutOverlapping()`: queuing a job never overlaps, and the type error
+the [span](time.md#spans-of-time) you pass, `withoutOverlapping({ expiresAfter: { minutes: 30 } })`, so a scheduler that crashed cannot block the task forever. `schedule:work` frees the locks of runs still going when `--stop-timeout` runs out. A run that has not taken its lock by then skips with `overlapping` instead of taking it, if it gets that far before the process ends. A cache that does not answer holds the stop for 2 seconds at most: the log says so, a lock whose request answers later is given back if the process still runs, and a lock whose release does not answer stays until it expires as above. If the cache cannot free the lock after a run, or does not answer the release within 2 seconds, that changes nothing about the result of the run and adds no `ScheduledTaskFailed` and no error report of its own: the log says so, and the lock may stay until it expires as above (a release that answers later still gives it back). The end of the run (its result, `ScheduledTaskFinished` and the end of `schedule:run`) waits for the cache for those 2 seconds at most. `schedule:run` and `schedule:test` free the lock when the run ends, but not when you stop them: an aborted process leaves its lock, and it expires as above. `s.job()` takes no `withoutOverlapping()`: queuing a job never overlaps, and the type error
 says so. Runs of the job itself that must not overlap use the job's [middleware](queues.md#job-middleware).
 
 ### The cache they need
@@ -210,8 +209,21 @@ A scheduler that was down, during a deploy or on a machine that slept, runs a ta
 often the task was due meanwhile. It looks back at most 7 days. `catchUp('skip')` waits for the next due time instead.
 
 The scheduler keeps the time of its last tick in the cache: one for the tasks with `onOneServer()`, which any server's tick
-updates, and one per host name for the others. So nothing is caught up after `cache:clear`, and a task without `onOneServer()`
-catches up nothing in a container that starts with a new host name.
+updates, and one per host name for the others. So a `schedule:run` catches nothing up after `cache:clear`, and neither does a
+restarted `schedule:work`; a running `schedule:work` remembers the minutes it ticked and catches up from them. A task without
+`onOneServer()` catches up nothing in a container that starts with a new host name.
+
+The scheduler writes the last tick before it starts the runs. When the cache refuses the write, the error goes to the log and the
+tick goes on, but what happens next depends on the command:
+
+- `schedule:work` holds nothing back. It keeps going from the minutes it ticked itself, so a cache that refuses the last-tick write for hours does not
+  stop a task or run it twice (a task with `onOneServer()`, `withoutOverlapping()` or `s.job()` still fails while the cache cannot write
+  its lock). If a process starts again during such an outage, it catches up from the last time the cache holds:
+  a task with `onOneServer()` can then run once more when a server starts again after the lock of its minute (one hour) has expired.
+- `schedule:run` cannot remember anything between its calls. It holds back the `catchUp('once')` tasks that the next call would
+  catch up again, names them in its output and ends with exit code 1. They run once, as soon as a call can write the last tick.
+  Until then they do not run, not even those that need no cache. A write that the cache only completes after `schedule:run`
+  read the key again means that run is dropped. Tasks with `catchUp('skip')` run on time.
 
 ## Running the scheduler
 
@@ -223,12 +235,12 @@ pnpm marmeon schedule:work
 
 Its first line names its tasks and the environment it assumed, such as `Running the schedule every minute: 3 tasks (session:prune,
 cache:prune, queue:prune-failed --hours=168) — in production (APP_ENV=production)`. On `SIGTERM` or `SIGINT` it starts no new run, gives
-the runs still going `--stop-timeout` seconds, 30 by default and at most 2073600 (24 days; a blank `--stop-timeout=` is refused, not 0), then ends and frees their locks.
+the runs still going `--stop-timeout` seconds, 30 by default and at most 2073600 (24 days; a blank `--stop-timeout=` is refused, not 0), then ends and frees their locks, waiting at most 2 seconds for the cache.
 
 | Command | What it does |
 | --- | --- |
 | `schedule:work [--stop-timeout=30]` | Runs the schedule every minute, until stopped. |
-| `schedule:run` | Runs what is due now, waits for the runs and ends: with exit code 1 when a run failed. |
+| `schedule:run` | Runs what is due now, waits for the runs and ends: with exit code 1 when a run failed or a task was held back because the cache refused the last-tick write. |
 | `schedule:list [--json]` | Lists the tasks, their schedule in their time zone, the next run and their options. |
 | `schedule:test <name>` | Runs one task now, whatever its frequency, filters and environments say. Its overlap lock still counts. |
 
@@ -304,7 +316,7 @@ Every run says what became of it through the app's event dispatcher:
 | `ScheduledTaskStarting` | The run passed its filters and locks and starts. | none |
 | `ScheduledTaskFinished` | The run ended. | `ms` |
 | `ScheduledTaskFailed` | The run threw, or its command ended with another exit code than 0. | `error`, `ms` |
-| `ScheduledTaskSkipped` | The task was due and did not run. With `job-waiting` it comes after `ScheduledTaskStarting`, because the queue says no only when the task tries to queue its job. | `skipped`: `filter`, `other-server`, `overlapping` or `job-waiting` |
+| `ScheduledTaskSkipped` | The task was due and did not run. With `job-waiting` it comes after `ScheduledTaskStarting`, because the queue says no only when the task tries to queue its job. `overlapping` also comes when `schedule:work` runs out of `--stop-timeout` while this run has not taken its lock. The event comes only if the run gets that far before the process ends. | `skipped`: `filter`, `other-server`, `overlapping` or `job-waiting` |
 
 `dueAt` is the time the task was due (epoch ms; for a catch-up, the last time it was missed). `reason` says why it ran: `due`, `catch-up` or `test`. All of them extend `ScheduledTaskEvent`. A listener runs in the scheduler's
 process, and its error is logged and changes nothing about the run. This one raises an alert for every failed task:

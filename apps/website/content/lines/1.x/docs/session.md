@@ -195,6 +195,13 @@ Cookies are sent without Secure: APP_URL is not https:// — the session cookie 
 The `database` driver needs `@marmeon/database`, and the `redis` driver `@marmeon/redis`. A driver whose package is missing stops
 the app at start-up with the command that installs it.
 
+The `file` driver lets one process write a session at a time, across the processes of one machine. A process that stands still
+inside its write (a blocked event loop, a frozen virtual machine) for more than two seconds, while another process waits for the
+same session, loses its turn: the other takes over, and the first one compares the version again instead of overwriting what the
+other wrote. A sign-out waits for a write of the same session that is running. A call that does not get the session's turn within
+10 seconds, `destroy` included, fails with "stayed busy"; the clean-up gives up after 1 second. A sign-out also fails when the disk
+has no room left for the guard's folders, and the session stays valid until it does. The driver needs a file system with hard links.
+
 ### The `database` driver
 
 The table belongs to your app, and a command writes its migration:
@@ -228,7 +235,9 @@ may keep them; then the server's lifetimes below decide. A user who wants to sta
 signed in" ([remember me](authentication.md#remember-me)).
 
 A session expires `SESSION_LIFETIME_MINUTES` minutes after its last request, whatever the cookie says (`SessionConfig.lifetimeMinutes`). A sign-in also ends `AUTH_SESSION_MAX_HOURS` hours after it began, however active the user is; [how long a sign-in lasts](authentication.md#how-long-a-sign-in-lasts) lists every lifetime, and [sign-ins](authentication.md#sign-ins) lists the browsers a user is signed in on, with any session driver. Expired sessions of the `file` and `database` drivers are
-deleted after the response of 2 in 100 requests, as `SESSION_LOTTERY` says. The `redis` driver needs no clean-up.
+deleted after the response of 2 in 100 requests, as `SESSION_LOTTERY` says. The `redis` driver needs no clean-up. A session file the process cannot inspect or delete ends the clean-up with an error, after the other expired files are deleted; `session:prune` reports the error.
+The `file` driver deletes an expired session under the session's turn, so a request that is still writing it cannot bring it
+back. A session that stays busy for 1 second is an error of the run in the same way.
 
 On a busy app, run the clean-up on a schedule instead. When the app's scheduler runs `session:prune`, requests stop drawing the
 lottery by themselves:
@@ -263,8 +272,11 @@ from `@marmeon/session`: the stores index sessions by it, which is how a user's 
 **Concurrent requests.** A browser often has several requests of one session in flight, a page and its deferred props. Each write
 compares the version the request read. When another request wrote the session in between, the store reads it again and applies
 this request's changes key by key: what this request changed wins, everything else stays. Flash messages are merged by their ids,
-so none is lost and none comes back. A request that keeps losing for 2 seconds saves nothing and logs a warning that names the
-route.
+so none is lost and none comes back. A request that loses 64 races in a row saves nothing and logs a warning that names the
+route. So does one that is still losing after 10 seconds. A request that finds another request has rewritten the session in a form it cannot read (a newer format during a rollout, for one) also saves nothing and logs the warning. It leaves the stored session as it is. On a route without `block()` the request answers as usual. A
+`block()` request answers 500 when it gives up (after 64 lost rounds, or after 2 seconds, where the request holds the lock of its session until it has saved and a flood must not keep the lock that long). It answers 500 too when it finds the session rewritten like that. The error it reports names the route. The
+answer is that of any failed save (see [when saving a sign-in or sign-out fails](#when-saving-a-sign-in-or-sign-out-fails)). Only
+the saving of the session is lost: what the route did otherwise, in the database for one, stays.
 
 What this does not do is add up. Two requests that read a counter and write it back plus one both write the same number. A route
 that reads the session, decides and writes it back needs `block()`.
@@ -310,10 +322,37 @@ export default defineRoutes((Route) => {
 });
 ```
 
-`block({ lock, wait })` holds the lock for at most `lock`, 10 seconds by default, and waits at most `wait` for it,
-by default as long. A request that waits longer answers 423 with `Retry-After`. A request without a session cookie locks nothing.
+`block({ lock, wait })` waits at most `wait` for the lock, by default as long as `lock`. A request that waits longer answers 423 with `Retry-After`. A request without a session cookie locks nothing.
 The lock needs the cache's atomic locks: without `@marmeon/cache`, the route fails with an error that says so. The starter kit
 blocks the password change and "sign out other devices".
+
+A running request keeps its lock and renews it every third of `lock`. `lock`, 10 seconds by default, only sets how long the lock of a request that crashed, or whose process stopped, stays.
+
+When freeing the lock after the request fails with an error, the answer stays as it is (not a 500), and the log gets a warning. The same happens when the cache does not answer within 2 seconds: the answer goes out then, and the log gets the same warning. The lock may stay until it expires. A blocked request of this session that comes meanwhile gets it once it has expired, or answers 423 when `wait` ends first.
+
+The request no longer renews the lock, so it expires on its own at most `lock` seconds after the answer. With Redis, that time counts from when Redis carried out the request's last renewal, which a Redis that answers slowly may do after the answer. A release that arrives late frees the lock only while it still belongs to this request.
+
+The 2 seconds apply only to freeing the lock. A cache that does not answer while the request takes the lock (`wait` counts only between attempts) or checks it before saving the session holds the answer back for as long as it does not answer.
+
+A request that hangs holds its session's lock as long as the process lives. The other blocked requests of that session answer 423 after `wait`. No other session and no other route is affected.
+
+A blocked request saves its session only while it holds the lock, and checks that in the cache right before the write. When it has lost the lock, the request answers with an error and saves nothing. The lock is lost when another holder took it, when the cache failed for longer than two thirds of `lock`, or when the cache could not confirm the lock right before the write. What the browser sees depends on the request:
+
+- A request that writes back its session: the error, nothing saved, and the browser keeps its session cookie.
+- A sign-in, or a sign-out of a stored session: the error, and the old session ids are destroyed. The browser drops the session cookie.
+- A sign-out of a request without a stored session: it usually has nothing to write and works as usual.
+
+A write can still land after the lock ended in these cases. The version check then merges the write instead of overwriting.
+
+- The event loop is blocked for longer than the lock lasts.
+- A write takes longer than what is left of the lock: a slow session store, or a cache that fails while the write runs.
+- The lock is taken away in the moment between the check and the write.
+- The lock is taken away while a renewal runs (force-released, evicted, or lost in a cache restart), and another request takes and frees it before the renewal arrives: the renewal takes it back without noticing.
+- The servers' clocks differ and the cache is the `file` or `database` cache.
+
+The lock also lives as long as the request does, while the request is still reading its body. Someone who holds a session cookie can keep that session's blocked routes busy by sending a body slowly, until the server's request timeout (about 300 seconds) ends the request. The other blocked requests of that session answer 423 meanwhile.
+
+A blocked request that keeps losing the race to write the session (see [how sessions are stored](#how-sessions-are-stored)) gives up after 2 seconds, so a flood of requests does not hold the lock of its session for long. Its changes to the session are not saved and it answers 500, and the error it reports names the route. The session cookie stays, the cookies the request bound to the session expire, and the answer is private. The warning is for routes without `block()`.
 
 ## Signing out while requests run
 
@@ -365,6 +404,12 @@ A failed save of an ordinary request, without a new session id, also answers 500
 of the store signs nobody out. A request that gives the session a new id is no ordinary request: signing in or out (also when
 auth ends a session that is over) and confirming a password or a re-authentication lose their session cookie when the store fails. Cookies that the request set for the new session, such as a new `XSRF-TOKEN`, are still expired.
 
+### When the store cannot read the session
+
+When the store cannot read the session at the start of a request, because a database or Redis is down or the process may not
+read the session file, the request answers 500. The browser keeps its session cookie and no new session starts, so you are
+still signed in once the store reads again.
+
 ## Requests that only read
 
 An island, a live validation, an upload, an event stream, the session's epoch check and a page rendered as the base of a layer for its
@@ -403,6 +448,10 @@ cannot break a store silently. [What your app implements](authentication.md#what
 creates the key at version 1, and answers `conflict` when something is stored under it already. A write with a number replaces
 exactly that version: `conflict` when the stored version differs, `gone` when there is none. Compare and write in one atomic step.
 `destroyUser` is optional (it is not security-relevant, since a session it leaves standing ends at its next request), has no default and ends every session of a user; a store without it keeps sessions until their next request ends them (`UserSessions.canEnd()` says which). With `noImplicitOverride`, write `override` before it.
+
+`read` returns `undefined` only when no live session is stored under the key. When the store cannot read, `read` throws, and
+the request answers 500 and keeps its session. A `read` that returned `undefined` instead would start a new session and sign
+the user out.
 
 ## Testing
 
