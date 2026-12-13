@@ -3,6 +3,28 @@
 This page lists every change between one version and the next that an app has to act on: how likely it is to affect your app, what to do, and the way back where there is one. The
 [release policy](docs/releases.md#what-a-version-promises) says what a version promises.
 
+## Upgrading to 1.4.1 from 1.4.0
+
+### Security hardening
+
+#### Low: Discovery reads a package's package.json the way Node does, and judges the folders of its lookup at every start
+
+*Likelihood of impact: low — apps that list a package Node refuses to load, inject a class whose import Node resolves to another copy of its package, or start from a folder a package lookup passed that later became writable by others.*
+
+Discovery now reads a package as Node reads it and loads the file Node loads. A listed package with a `marmeon` field stops the start with `K7` and the exact reason when Node refuses its `package.json`: text that is not valid UTF-8, a `name` or `type` that is no string, or a string `exports` that is no JSON. The same holds when Discovery needs its entry and its `main` is one Node would complete (`a` to `a.js`, a folder to its `index.js`), or its provider entry is a target Node reads as a URL. Node refuses to load such a package too. An injected class whose import Node resolves to another copy of its package (a nearer `package.json` with `exports`, a copy in a nested `node_modules`, a copy the package does not list) is unresolvable, `K3` when it is built, instead of bound to the wrong copy. The folders a package lookup passed are judged again at every start: one that came to be owned by another user or writable by everyone drops the package behind it with the usual warning, and the package comes back once the folder is fixed. An app whose own `package.json` is not valid UTF-8 stops with `H14` in development, build and tests; one with a byte order mark now works with every command. Fix the package's `package.json` or layout, or list the copy the app should load. There is no way back. See [discovery](docs/modules.md#discovery).
+
+#### Low: The file cache and file sessions fence a process that stalls inside its guard
+
+*Likelihood of impact: low — apps on the `file` cache or `file` session driver whose folder sits on a file system without hard links, and apps that roll back from this release while file sessions or the file cache are in use.*
+
+The `file` cache and the `file` session driver used to let a process that stood still for more than 2 seconds inside its guard write after a waiting process took the guard over: two `lock()` or `add()` calls could both win, a count could be lost, and a session could come back after its sign-out. The guard is now a folder, and a process whose hold was taken over writes nothing and decides again on the new state. The `file` cache needs a file system with hard links for `add()` and for a lock on a key that does not exist yet; on one without them (FAT, exFAT, some SMB or FUSE mounts) these calls throw and name the folder. Put the cache folder on a file system with hard links, or use the `database` or `redis` driver. With the `file` session driver, a sign-out waits for a running write-back of the same session and fails with "stayed busy" after 10 seconds; the cookie then expires and the request answers with the error. During a rollout, old and new processes still exclude each other, but a process of 1.4.0 is not fenced. Before rolling back to 1.4.0, delete the `*.guard` folders in the session and cache folders. See [locks](docs/cache.md#locks), [signing out while requests run](docs/session.md#signing-out-while-requests-run) and [a mixed fleet during a deploy](docs/deployment.md#what-else-a-mixed-fleet-does).
+
+#### Low: A sending Link takes no formAction, formMethod, formTarget or formEncType
+
+*Likelihood of impact: low — apps that pass `formAction`, `formMethod`, `formTarget` or `formEncType` to a `<Link>` that sends (a route that is not `GET`, or a `method` other than `get`).*
+
+A `<Link>` that sends renders a form with the page's CSRF token and a submit button, and its other props went onto that button. Without JavaScript, `formAction` sent the token to another address and `formMethod="get"` put it into the query string. These four props are now a type error on a sending `<Link>`, and at run time the button drops them in any letter case: it sends to the link's own `href` with its method. Move such a button into a `<form>` of your own. There is no way back. See [links that send](docs/navigation.md#links-that-send).
+
 ## Upgrading to 1.4.0 from 1.3.0
 
 ### Security hardening

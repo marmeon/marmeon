@@ -1,5 +1,93 @@
 # @marmeon/http
 
+## 1.4.1
+
+### Security hardening
+
+- Read packages in discovery the way Node does, and judge the folders of a package lookup again at every start by @maxeckel in https://github.com/marmeon/marmeon/pull/1136
+- Keep a process that stalls from writing a file cache lock, entry or session after its guard was taken over by @maxeckel in https://github.com/marmeon/marmeon/pull/1161
+- Keep a sending link's button from sending its form elsewhere: no formAction, formMethod, formTarget or formEncType by @maxeckel in https://github.com/marmeon/marmeon/pull/1177
+
+### Fixes
+
+- Keep a Redis connection reconnecting when the app's logger throws or rejects by @maxeckel in https://github.com/marmeon/marmeon/pull/1098
+- Keep a worker database whose process the check cannot prove gone by @maxeckel in https://github.com/marmeon/marmeon/pull/1099
+- Keep the live database poller going when the app's logger throws by @maxeckel in https://github.com/marmeon/marmeon/pull/1101
+- Refuse the connection itself in queue.using(), on the real queue and the fake by @maxeckel in https://github.com/marmeon/marmeon/pull/1102
+- Run a scheduled task once when the scheduler cannot write its last tick by @maxeckel in https://github.com/marmeon/marmeon/pull/1103
+- Find the entry of a package whose "exports" Node ignores through its "main" by @maxeckel in https://github.com/marmeon/marmeon/pull/1104
+- Make a MySQL claim on every queue but some lock only the job it takes by @maxeckel in https://github.com/marmeon/marmeon/pull/1105
+- Land every concurrent session write-back under load, and queue a process's waiters for a file guard by @maxeckel in https://github.com/marmeon/marmeon/pull/1107
+- Fold a locale segment in ASCII only, as localeKey does by @maxeckel in https://github.com/marmeon/marmeon/pull/1108
+- Refuse queue:retry for a failed job that its cancelled batch counts as failed by @maxeckel in https://github.com/marmeon/marmeon/pull/1109
+- Delete the documents search cannot vouch for when it gives up on rows that keep changing by @maxeckel in https://github.com/marmeon/marmeon/pull/1110
+- Keep a failing log sink from costing a live stream its answer or a committed change its success by @maxeckel in https://github.com/marmeon/marmeon/pull/1113
+- Keep the database pool and its queries working when the app's logger throws or rejects by @maxeckel in https://github.com/marmeon/marmeon/pull/1114
+- Free the overlap lock of a run that takes it after schedule:work gives up on its runs by @maxeckel in https://github.com/marmeon/marmeon/pull/1115
+- Delete the documents of a sync job's keys when its last attempt leaves the index unvouched by @maxeckel in https://github.com/marmeon/marmeon/pull/1116
+- Read "main" from a package.json the way Node does by @maxeckel in https://github.com/marmeon/marmeon/pull/1117
+- Delete what search wrote when reading the rows again or a further write fails by @maxeckel in https://github.com/marmeon/marmeon/pull/1118
+- Keep the Redis live backend's log lines from ending the process when the app's logger rejects by @maxeckel in https://github.com/marmeon/marmeon/pull/1119
+- Answer 500 when a block() route cannot save its session by @maxeckel in https://github.com/marmeon/marmeon/pull/1120
+- Name why discovery refuses a folder in its warnings by @maxeckel in https://github.com/marmeon/marmeon/pull/1121
+- Order the queue's writes through a transaction by its connection, also through handles derived from it by @maxeckel in https://github.com/marmeon/marmeon/pull/1124
+- Keep a block() route's session lock while its request runs, and save nothing once it is lost by @maxeckel in https://github.com/marmeon/marmeon/pull/1122
+- Lock a user's OAuth accounts in provider order, so two unlinks queue instead of failing with a deadlock by @maxeckel in https://github.com/marmeon/marmeon/pull/1130
+- Keep a failing logger from stopping the start, a committed session end or a live stream by @maxeckel in https://github.com/marmeon/marmeon/pull/1127
+- Answer 500 and keep the session when the file session store cannot read it by @maxeckel in https://github.com/marmeon/marmeon/pull/1128
+- Keep the document a later job of a row wrote when a sync job fails for good by @maxeckel in https://github.com/marmeon/marmeon/pull/1129
+- Warn when a route without block() cannot save a session another request rewrote by @maxeckel in https://github.com/marmeon/marmeon/pull/1131
+- Throw when the file cache cannot read a lock or an entry by @maxeckel in https://github.com/marmeon/marmeon/pull/1133
+- End marmeon check and doctor without process.exit(), so a V8 background thread cannot hang them by @maxeckel in https://github.com/marmeon/marmeon/pull/1132
+- Order the queue's writes without using() through the transaction of the call chain by @maxeckel in https://github.com/marmeon/marmeon/pull/1134
+- Warn about a controller route:types cannot import only when the app defines it by @maxeckel in https://github.com/marmeon/marmeon/pull/1139
+- Give a call without its auth middleware error A13 and name the route by @maxeckel in https://github.com/marmeon/marmeon/pull/1141
+- Refuse a nested transaction that ends or sets its savepoint after the transaction around it by @maxeckel in https://github.com/marmeon/marmeon/pull/1143
+- Name the workspace package and the command that builds it when its built entry is missing by @maxeckel in https://github.com/marmeon/marmeon/pull/1142
+- Pre-bundle the browser dependencies of a package's client entry and views before the first visit by @maxeckel in https://github.com/marmeon/marmeon/pull/1145
+- Let useAction take query for a route a package's own type check does not know by @maxeckel in https://github.com/marmeon/marmeon/pull/1147
+- Keep a failing logger from stopping the start and the stop, and write the warnings of the start to stderr instead by @maxeckel in https://github.com/marmeon/marmeon/pull/1148
+- Fire the flash messages of an action that follows its redirect once the page it visits is on screen by @maxeckel in https://github.com/marmeon/marmeon/pull/1146
+- Keep a failed job forgotten inside connections.transaction() when a batch beside it is taken back by @maxeckel in https://github.com/marmeon/marmeon/pull/1149
+- Lock and delete a user's OAuth accounts, sign-ins and passkeys one row at a time in a fixed order, so other users' sign-ins don't wait and removals don't deadlock by @maxeckel in https://github.com/marmeon/marmeon/pull/1150
+- Keep the result of finished work when the lock around it cannot be freed afterwards by @maxeckel in https://github.com/marmeon/marmeon/pull/1151
+- Mask a failure of app code in marmeon check that comes while tsc or oxlint still run or while the app loads by @maxeckel in https://github.com/marmeon/marmeon/pull/1152
+- Keep a failing logger from failing the password reset that takes the provider links of an unconfirmed account by @maxeckel in https://github.com/marmeon/marmeon/pull/1153
+- Refuse a search write that arrives after the app's transaction has ended instead of dropping it by @maxeckel in https://github.com/marmeon/marmeon/pull/1154
+- Discovery looks up injected imports where Node does and shows only name- and path-shaped text in its messages by @maxeckel in https://github.com/marmeon/marmeon/pull/1155
+- Fire a page's flash messages with the page of the visit under way, not with a revalidation or a placeholder drawn meanwhile by @maxeckel in https://github.com/marmeon/marmeon/pull/1156
+- Show module paths, export names and folders of a package outside the workspace in discovery messages only when they are shaped by @maxeckel in https://github.com/marmeon/marmeon/pull/1158
+- Mask an error of marmeon check or marmeon doctor itself with the app's redactor and still write the report by @maxeckel in https://github.com/marmeon/marmeon/pull/1160
+- Keep a failing logger from changing the server's answer to a request or leaving an unhandled rejection by @maxeckel in https://github.com/marmeon/marmeon/pull/1159
+- Refuse a statement of a transaction that waited for the schema until after the transaction ended, instead of sending it outside the transaction by @maxeckel in https://github.com/marmeon/marmeon/pull/1163
+- Lock only an account's own rows when ending its sign-ins, revoking its tokens or replacing its recovery codes by @maxeckel in https://github.com/marmeon/marmeon/pull/1164
+- Refuse a package's missing server entry before marmeon build empties dist/client, so a failed build leaves no new client assets next to an old server by @maxeckel in https://github.com/marmeon/marmeon/pull/1165
+- Keep a failing logger from failing a confirmation through a linked account or replacing the error of a link that could not be taken out again by @maxeckel in https://github.com/marmeon/marmeon/pull/1166
+- Let &lt;Link route> to a route a package's own type check does not know take a link's props (prefetch, target, activeMatch) without method by @maxeckel in https://github.com/marmeon/marmeon/pull/1167
+- Roll back a transaction that ends while a batch or flow of queue.using(trx) is still being written, instead of committing half of it by @maxeckel in https://github.com/marmeon/marmeon/pull/1169
+- Open the controller of a request's route in the devtools editor link, not a same-named class of the app by @maxeckel in https://github.com/marmeon/marmeon/pull/1170
+- Keep a failing logger from failing paused(), pause() and resume() when the cache holds no valid list of paused queues by @maxeckel in https://github.com/marmeon/marmeon/pull/1172
+- Ask the navigation guard when a partial reload or a dialog's request is answered with another view by @maxeckel in https://github.com/marmeon/marmeon/pull/1173
+- Keep a failing log sink from ending a queue job: guard the worker's Processing/Processed lines and the fake's result warning by @maxeckel in https://github.com/marmeon/marmeon/pull/1174
+- Free a lock after its work within 2 seconds when the cache does not answer: queue jobs, block() routes and scheduled runs by @maxeckel in https://github.com/marmeon/marmeon/pull/1176
+- Refuse a statement on a lease of Kysely's own transaction once the lease was released by @maxeckel in https://github.com/marmeon/marmeon/pull/1178
+- Refuse a stream on trx that nobody awaited when its transaction ends before the stream's turn, instead of running it after the rollback by @maxeckel in https://github.com/marmeon/marmeon/pull/1179
+- Ask the navigation guard when the server's closeLayer() answer closes a dialog the request did not ask about by @maxeckel in https://github.com/marmeon/marmeon/pull/1175
+- Refuse savepoints of a bound repository and of Kysely's savepoint() beside a running batch or nested transaction by @maxeckel in https://github.com/marmeon/marmeon/pull/1181
+- Refuse a statement on the trx of a nested transaction whose savepoint rollback failed, once the transaction around it ended by @maxeckel in https://github.com/marmeon/marmeon/pull/1182
+- Ask the navigation guard when a partial reload or a dialog's request is answered with another document by @maxeckel in https://github.com/marmeon/marmeon/pull/1180
+
+### Documentation
+
+- Add a release label hardening for a security hardening that may break in a patch by @maxeckel in https://github.com/marmeon/marmeon/pull/1125
+- Say that a page's flash list is there on the server only, and that a toast takes useFlash() by @maxeckel in https://github.com/marmeon/marmeon/pull/1137
+- Correct readiness, flash, route:types and source map docs by @maxeckel in https://github.com/marmeon/marmeon/pull/1138
+- Document deleting an account of a package's guard by @maxeckel in https://github.com/marmeon/marmeon/pull/1140
+- Show an autosave that sends one save at a time instead of a keyed action by @maxeckel in https://github.com/marmeon/marmeon/pull/1144
+- Say which index entries a queue claim on MySQL keeps locked, and stage the claims of the skip-locked test by @maxeckel in https://github.com/marmeon/marmeon/pull/1171
+
+**Full Changelog**: https://github.com/marmeon/marmeon/compare/v1.4.0...v1.4.1
+
 ## 1.4.0
 
 ### Features

@@ -75,6 +75,11 @@ const VERIFY_HINT = 'pnpm release:verify';
  * entries are listed here.
  */
 export const UPGRADING_ANCHORS: Readonly<Record<string, readonly string[]>> = {
+  '1.4.1': [
+    'low-discovery-reads-a-packages-packagejson-the-way-node-does-and-judges-the-folders-of-its-lookup-at-every-start',
+    'low-the-file-cache-and-file-sessions-fence-a-process-that-stalls-inside-its-guard',
+    'low-a-sending-link-takes-no-formaction-formmethod-formtarget-or-formenctype',
+  ],
   '1.4.0': [
     'low-a-limiter-that-answers-without-a-valid-limit-fails-and-a-limit-key-must-be-a-string',
     'low-a-relation-callback-that-joins-the-outer-table-under-its-name-is-refused',
