@@ -218,3 +218,36 @@ export function widened(state: FormState<Levels>, path: string) {
 
   return [wide, sure];
 }
+
+interface Token {
+  name: string;
+  abilities: string[];
+  links: { url: string }[];
+}
+
+/** `form.old(name)` of `<Form>`: a text for a field, a list of texts for a list name, names checked like `field()`. */
+export function oldValues(handle: FormRenderState<Token>) {
+  const name: string | undefined = handle.old('name');
+  const abilities: readonly string[] | undefined = handle.old('abilities[]');
+  const url: string | undefined = handle.old('links[0][url]');
+  // @ts-expect-error — a list name reads a list, not a text
+  const single: string | undefined = handle.old('abilities[]');
+  // @ts-expect-error — a text field reads a text, not a list
+  const list: readonly string[] | undefined = handle.old('name');
+  // @ts-expect-error — always possibly undefined: the form may not have been sent back
+  const sure: string = handle.old('name');
+
+  // @ts-expect-error — a field the route does not have
+  handle.old('missing');
+
+  return [name, abilities, url, single, list, sure];
+}
+
+/** A wide record's names are only `string`: `form.old()` may give either a text or a list, as it does at run time for `tags[]`. */
+export function oldValuesOfAWideRecord(handle: FormRenderState<Record<string, string | string[]>>, name: string) {
+  const either: string | readonly string[] | undefined = handle.old(name);
+  // @ts-expect-error — not surely a text: `name` may be a list name
+  const text: string | undefined = handle.old(name);
+
+  return [either, text];
+}

@@ -50,7 +50,13 @@ export class StoreAccessTokenController extends Controller {
 
   async handle(ctx: ContextOf<typeof StoreAccessTokenRequest> & Authenticated) {
     const checked = await this.#auth.checkPassword(ctx.body.current_password);
-    if (!checked.ok) throw new ValidationError({ current_password: [passwordCheckMessage(this.#translator, checked.error)] });
+    if (!checked.ok) {
+      // The input goes back with the error, so the form comes back filled in (`form.old()`); the password does not.
+      throw new ValidationError(
+        { current_password: [passwordCheckMessage(this.#translator, checked.error)] },
+        { name: ctx.body.name, abilities: ctx.body.abilities },
+      );
+    }
     const { plainText } = await this.#tokens.create(ctx.user.id, ctx.body.name, {
       abilities: ctx.body.abilities,
       expiresIn: { days: 90 },

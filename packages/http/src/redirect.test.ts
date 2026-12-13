@@ -603,6 +603,8 @@ describe('RedirectResult: the name of the form sent back', () => {
 
   const errors = { email: ['Invalid.'] };
   const input = { email: 'bad' };
+  // The submit the input belongs to, beside it.
+  const action = `POST ${new URL(request('POST').url).pathname}`;
 
   it('keeps the name beside the errors and the input of the record', () => {
     const { flasher, records } = recording();
@@ -612,7 +614,7 @@ describe('RedirectResult: the name of the form sent back', () => {
       flasher,
       formName: 'newsletter',
     });
-    expect(records.map((record) => record.data)).toEqual([{ errors, input, name: 'newsletter' }]);
+    expect(records.map((record) => record.data)).toEqual([{ errors, input, action, name: 'newsletter' }]);
   });
 
   it('leaves the `name` key out of a record that is sent without a name', () => {
@@ -620,7 +622,7 @@ describe('RedirectResult: the name of the form sent back', () => {
 
     new RedirectResult().back().withErrors(errors).withInput(input).toResponse(request('POST'), { routes: router, flasher });
     expect(records).toHaveLength(1);
-    expect(records[0]!.data).toEqual({ errors, input });
+    expect(records[0]!.data).toEqual({ errors, input, action });
     expect(Object.hasOwn(records[0]!.data as object, 'name')).toBe(false);
   });
 

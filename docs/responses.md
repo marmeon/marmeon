@@ -133,8 +133,8 @@ wins, and `usePage().props` reads the shared ones in any component.
 
 Declare shared props as optional. A path that matches no route passes no group's middleware, so its 404 page renders without
 them, inside the same layout. The starter kit shares the signed-in user as `auth`, and the session shares the validation errors of
-the last form as `errors`, the conflict of a stale save as `_conflict` and the name of the form they were sent back from as `_form`
-(`null` when none names one, see [session](session.md#flash-data)). A page's own prop called `_conflict` or `_form` is dropped, because
+the last form as `errors`, its input as `_old` (bound to the submit and the form name it came with), the conflict of a stale save as `_conflict` and the name of the form they were sent back from as `_form`
+(`null` when none names one, see [session](session.md#flash-data)). A page's own prop called `_conflict`, `_form` or `_old` is dropped, because
 it would fake or hide what a form shows; the shared one always wins.
 
 To pass the app's name or a public key from configuration to the browser, share it here. See [values for the
@@ -225,10 +225,11 @@ return this.back().with('email', ctx.body.email);
 `Session` reads them with `get()`. `withErrors(errors)` and `withInput(input)` flash a form's errors and its input. `errors` is a `Record<string, readonly string[]>`, the field's name (`'email'`, or `'address.city'` for a nested one) with its messages: `withErrors({ email: ['Already taken.'] })`. A field whose
 name looks secret, among them one that contains "password", "passcode", "secret", "token", "credential", "signature", "jwt", "recovery", "card", "cvc", "cvv" or
 "iban", an API key, private key or session id, or a one-time code (`otp`, `totp_secret`, `code`, `sms_code`, `backup_codes`;
-not `footprint`, `zip_code`, `language_code` or `promoCode`), the `_token`, a top-level `_back` and every file are left out of the input. The names follow the rules of [remembered input](forms.md#remembering-input), without `include`, and every field whose name your app added with `redact.keys` (or a package with `addKeys()`) is left out as well. The framework does both for you when validation
+not `footprint`, `zip_code`, `language_code` or `promoCode`), the `_token`, a top-level `_back` and every file are left out of the input. The names follow the rules of [remembered input](forms.md#remembering-input), without `include`, and every field whose name your app added with `redact.keys` (or a package with `addKeys()`) is left out as well. The input that is kept goes to the browser as the page's `_old` prop, so flash only
+input the user may see, never a value your server added. The framework does both for you when validation
 fails, so you rarely call them. The errors and the input, whichever way you flashed them, wait for the page of that submit (for five minutes at most), as the
 conflict of a stale save does, so a prefetch or another tab in between neither takes nor shows them; read them through the `errors`
-prop and `old()`. See [flash data](session.md#flash-data). A page with several forms names each one with `formName`, so the errors reach only the form they belong to: see [several forms on one page](forms.md#several-forms-on-one-page).
+and `_old` props and `old()`. See [flash data](session.md#flash-data). A page with several forms names each one with `formName`, so the errors reach only the form they belong to: see [several forms on one page](forms.md#several-forms-on-one-page).
 
 A flash message is something to show the user once, such as "Note saved.":
 

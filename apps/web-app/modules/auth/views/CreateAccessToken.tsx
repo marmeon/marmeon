@@ -8,7 +8,8 @@ type Props = PageProps<ShowCreateAccessTokenController>;
 /**
  * A new token's form — a layer over the list. Validation errors come back into it; the answer replaces it (the plain text).
  * An uncontrolled `<Form>`: the fields are plain named inputs (`form.field('abilities[]')` checks the name against the
- * route's schema), sent as the server parses them; without JavaScript a real form with `_token`.
+ * route's schema), sent as the server parses them; without JavaScript a real form with `_token`, which comes back filled in
+ * from `form.old()` when it fails (the password never comes back).
  */
 export default function CreateAccessToken({ abilities }: Props) {
   const t = useTranslation('auth');
@@ -28,6 +29,7 @@ export default function CreateAccessToken({ abilities }: Props) {
               <input
                 id={`${id}-name`}
                 {...form.field('name')}
+                defaultValue={form.old('name')}
                 autoFocus={layer.isLayer}
                 aria-describedby={form.error('name') ? `${id}-name-error` : undefined}
                 placeholder={t('tokens.name_placeholder')}
@@ -43,7 +45,13 @@ export default function CreateAccessToken({ abilities }: Props) {
               <legend>{t('tokens.may')}</legend>
               {Object.entries(abilities).map(([ability, description]) => (
                 <label key={ability} className="block">
-                  <input type="checkbox" {...form.field('abilities[]')} value={ability} /> <code>{ability}</code> — {description}
+                  <input
+                    type="checkbox"
+                    {...form.field('abilities[]')}
+                    value={ability}
+                    defaultChecked={form.old('abilities[]')?.includes(ability)}
+                  />{' '}
+                  <code>{ability}</code> — {description}
                 </label>
               ))}
               {form.error('abilities[]') && <small role="alert">{form.error('abilities[]')}</small>}

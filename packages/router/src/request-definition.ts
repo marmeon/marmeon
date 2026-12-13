@@ -370,7 +370,7 @@ export class ValidationError extends HttpError {
   override name = 'ValidationError';
   /** The messages by field, in an object without a prototype: read a field with `Object.hasOwn`. */
   readonly errors: ValidationErrors;
-  /** The input that failed, for `old()`. */
+  /** The input that failed, for `old()` — and, filtered, for the browser as the page's `_old` prop: pass only input the user may see. */
   readonly input: Record<string, unknown>;
   /** The schema's issues, when the errors come from validation — what {@link translate} translates. */
   readonly issues: readonly StandardIssue[] | undefined;

@@ -234,6 +234,7 @@ export interface FormRenderState<F, C = unknown> {
         'aria-invalid'?: true;
     };
     error(name: FieldName<F> | '_'): string | undefined;
+    old<K extends FieldName<F>>(name: K): OldValue<K>;
     validating(name?: FieldName<F>): boolean;
     submit(): void;
     reset(): void;
@@ -400,6 +401,8 @@ export interface NewVersion {
     readonly location: string;
     reload(): void;
 }
+// OldValue
+export type OldValue<K extends string> = (string extends K ? string | readonly string[] : K extends `${string}[]` ? readonly string[] : string) | undefined;
 // OpenGraph
 export interface OpenGraph {
     title?: string;

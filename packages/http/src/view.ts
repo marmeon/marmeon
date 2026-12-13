@@ -10,10 +10,10 @@ const VIEW_RESULT = Symbol.for('marmeon.view-result');
 export type ViewProps = Record<string, unknown>;
 
 /**
- * Props a page cannot set: `_conflict` and `_form` are the session's shared props (the conflict a form shows, the name of the form the
- * errors were sent back from), and a page's own would be dropped. Setting one is a type error. See docs/forms.md#conflicts and `docs/session.md#flash-data`.
+ * Props a page cannot set: `_conflict`, `_form` and `_old` are the session's shared props (the conflict a form shows, the name of the
+ * form the errors were sent back from, the input a form refills from), and a page's own would be dropped. Setting one is a type error. See docs/forms.md#conflicts and `docs/session.md#flash-data`.
  */
-export type ReservedProps = { readonly _conflict?: never; readonly _form?: never };
+export type ReservedProps = { readonly _conflict?: never; readonly _form?: never; readonly _old?: never };
 
 /**
  * What `view()` and `json()` take besides the data: the response's `status` (default 200) and extra `headers`.
@@ -222,14 +222,15 @@ type ActionResult<TAction extends PageAction> = TAction extends { handle: (...ar
 
 /**
  * Infers a page's props from the controller that renders it (`PageProps<ShowUserProfileController>`): its view branches only,
- * plus the `SharedProps` (a controller's own prop of the same name wins — but `_conflict` and `_form`, which are the framework's: a page's own is dropped), typed as they arrive — resolved (`optional()` and
+ * plus the `SharedProps` (a controller's own prop of the same name wins — but `_conflict`, `_form` and `_old`, which are the framework's: a page's own is dropped), typed as they arrive — resolved (`optional()` and
  * `defer()` props are `T | undefined`) and serialized (`Serialize`: a `Date` prop is a `string`). See docs/responses.md#pages.
  */
 export type PageProps<TAction extends PageAction> =
   Awaited<ActionResult<TAction>> extends infer TResult
     ? TResult extends ViewResult<infer TProps>
       ? Serialize<
-          Omit<SharedProps, Exclude<keyof TProps, '_conflict' | '_form'>> & ResolvedProps<Omit<TProps, '_conflict' | '_form'>>
+          Omit<SharedProps, Exclude<keyof TProps, '_conflict' | '_form' | '_old'>> &
+            ResolvedProps<Omit<TProps, '_conflict' | '_form' | '_old'>>
         >
       : never
     : never;

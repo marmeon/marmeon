@@ -185,6 +185,11 @@ interface SharedProps {
         current?: unknown;
     } | null;
     _form: string | null;
+    _old: {
+        action: string;
+        form: string | null;
+        input: Record<string, unknown>;
+    } | null;
 }
 ```
 

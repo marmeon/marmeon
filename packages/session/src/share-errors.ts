@@ -22,12 +22,20 @@ declare module '@marmeon/http/page' {
      * page's own prop of that name is dropped. See `docs/session.md#flash-data`.
      */
     _form: string | null;
+    /**
+     * The input the form that was sent back to this page came with, the submit it belongs to (`PUT /notes/1`) and the name of the form
+     * it came from (`form`, `null` when none named one), `null` if none —
+     * what the `<Form>` of that submit and name refills its fields from (`form.old(name)`), so a form sent without JavaScript comes back
+     * filled in. Without the fields whose names look secret; a page that carries it is `no-store`. The prefixed name is the
+     * framework's. See `docs/forms.md#without-javascript`.
+     */
+    _old: { action: string; form: string | null; input: Record<string, unknown> } | null;
   }
 }
 
 /**
- * Shares what a form that was sent back comes back with: its validation errors, the conflict of a stale save and the name of the form it
- * was sent back from, `null` when there is none. All come from the record the page of that submit takes (see `docs/session.md#flash-data`), and reach every page of the `web`
+ * Shares what a form that was sent back comes back with: its validation errors, its input, the conflict of a stale save and the name of
+ * the form it was sent back from, `null` when there is none. All come from the record the page of that submit takes (see `docs/session.md#flash-data`), and reach every page of the `web`
  * group, partial reloads too (`always`).
  */
 export class ShareErrorsFromSession {
@@ -56,6 +64,11 @@ export class ShareErrorsFromSession {
     this.#shared.share(
       'errors',
       always(() => this.#session.shownErrors()),
+    );
+    // The input of the record it took, bound to its submit: what the `<Form>` of that submit refills its fields from when it mounts.
+    this.#shared.share(
+      '_old',
+      always(() => this.#session.shownSentBackInput()),
     );
     // `null`, not absent: a partial reload keeps a prop the answer leaves out.
     this.#shared.share(

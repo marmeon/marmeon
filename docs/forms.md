@@ -244,7 +244,7 @@ notation, checked by the compiler: `title`, `folders[]` for a list of values, `l
 any input, a component library's included. `form.error(name)` is the field's first message.
 
 The state has `errors`, `hasErrors`, `processing`, `progress`, `wasSuccessful`, `recentlySuccessful`, `isDirty(name)`,
-`validating(name)`, `submit()`, `reset()` and `clearErrors()`. The form carries `data-pending` while it is sent and `data-dirty`
+`validating(name)`, `old(name)`, `submit()`, `reset()` and `clearErrors()`. The form carries `data-pending` while it is sent and `data-dirty`
 while a field differs. `resetOnSuccess` empties the fields again after a success, as a create form wants. A form with an upload
 field needs `useForm()` instead, as [uploads](#uploads) explains.
 
@@ -290,6 +290,87 @@ Without JavaScript the browser loads the answer as a new page, and the option do
 
 The [CSRF protection](csrf.md#forms-and-javascript) page explains when the token is needed. A `useForm()` form has no such
 fallback, because its fields live in React.
+
+When the server refuses such a form, the browser loads the form's page again. `form.old(name)` returns what the field held, so the
+form comes back filled in instead of empty. Use it as the field's default:
+
+```tsx title="modules/notes/views/Edit.tsx"
+// `note` and `folders` are props of the edit page.
+<Form route="notes.update" params={{ note: note.id }}>
+  {(form) => {
+    const sentBack = form.old('title') !== undefined;
+
+    return (
+      <>
+        <input {...form.field('title')} defaultValue={form.old('title') ?? note.title} />
+        <textarea {...form.field('body')} defaultValue={form.old('body') ?? note.body} />
+        {folders.map((folder) => (
+          <input
+            key={folder.id}
+            type="checkbox"
+            {...form.field('folders[]')}
+            value={folder.id}
+            defaultChecked={
+              sentBack ? (form.old('folders[]')?.includes(String(folder.id)) ?? false) : note.folderIds.includes(folder.id)
+            }
+          />
+        ))}
+      </>
+    );
+  }}
+</Form>
+```
+
+`form.old(name)` returns a text, or a list of texts for a list name such as `folders[]`. It returns `undefined` when the form was
+not sent back, or when the input has no such field or holds no text there. A browser leaves a list without a ticked box out of the post, so
+`form.old('folders[]')` cannot tell an untouched form from one whose boxes were all unticked. The example asks a field that is
+always sent, `title`, whether the form came back, and only then reads the boxes from the input.
+
+The session leaves every field whose name looks like a secret out of the input it sends back, so a field named `password` or
+`current_password` stays empty. The rule goes by name ([flash data](responses.md#flash-data-and-flash-messages) lists the names), and the input it
+keeps is part of the page the browser gets. Add the name of any other secret field, such as `pin` or `passwort`, with
+[`redact.keys`](logging.md#patterns-of-your-own). A page that carries the input is never kept by a cache (`Cache-Control: no-store`).
+
+A form posted before the app has started comes back filled in the same way.
+
+The input is bound to the submit that was refused, its method and its path (`PUT /notes/1`). A form that sends to another method
+or path gets `undefined` from `form.old()`, also a form of the same route for another record, such as the next row of a list
+(`PUT /notes/2`). So one row's input never ends up in another row, where the next save would write it.
+
+Forms that send to the same method and path share the input, unless a name tells them apart. A reply form per
+comment is one such case:
+
+```tsx
+{comments.map((comment) => (
+  <Form key={comment.id} route="comments.store" formName={`reply-${comment.id}`}>
+    {(form) => (
+      <>
+        <input type="hidden" name="parent_id" value={comment.id} />
+        <textarea {...form.field('body')} defaultValue={form.old('body') ?? ''} />
+      </>
+    )}
+  </Form>
+))}
+```
+
+The name is the one of [several forms on one page](#several-forms-on-one-page). Only the form with the same name refills, and a
+form without a name never refills from the input of a named one, even where it would show that form's errors. Give each such form
+a name, or a path of its own (`/comments/:parent/replies`). A `GET` form sends no name, so a `GET` form with a `formName` never refills.
+
+The input comes from the page prop `_old`, `{ action, form, input }` with the submit in `action` and the form's name in `form`
+(`null` without one), or `null` when there is none. The session
+shares it like `errors`. Input flashed before a redirect, with `withInput()` or `flashInput()`, is bound to the request that
+flashed it, so only a form that posts to that method and path refills. Input that the page's own request flashed, or plain flash
+data, belongs to no submit: `_old` is then `null`, and `old()` alone returns it. The name is the framework's: a page's own prop called `_old` is a
+type error at `view()` and is dropped, so a page can neither hide nor fake the input a form refills from.
+
+`<Form>` reads `_old` once, when it mounts. With JavaScript, a form that is sent back keeps what was typed, and its defaults stay
+where they were. A form refilled from `_old` holds input that was not saved: it is dirty, so `guard` asks, until it succeeds.
+`reset()`, and `resetOnSuccess` after a success, go back to the page's own values (`note.title` in the example), not to the input.
+
+A controller that throws a `ValidationError` passes the input to send back as its second argument:
+`throw new ValidationError({ title: ['Taken.'] }, { title: ctx.body.title })`. A named form refills only when the server learned
+its name, which it reads from a body the request already read, as it does for the errors.
 
 ### Several forms on one page
 
@@ -430,7 +511,7 @@ not the whole document. The page's own props carry the rest.
 The page reloads when a save is refused, so a version read from its props is the newer one. Keep the version the form was opened
 with, as `useForm` does with its initial data, and do not follow the props while the form is open. `<Form>` gives `conflict` and
 `onConflict` the same way: `{(form) => form.conflict && <p>{form.conflict.message}</p>}`. A form without JavaScript gets its
-input back with `old()`, and the page reads the conflict from its `_conflict` prop.
+input back with [`form.old()`](#without-javascript), and the page reads the conflict from its `_conflict` prop.
 
 An autosave is not a form visit: use an [action](actions.md#a-stale-save) that sends one save at a time. It ends `conflict`
 instead of going back, and the page compares `current` with the draft.

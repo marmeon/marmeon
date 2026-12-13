@@ -58,6 +58,55 @@ export function isSentBackTo(page: { readonly props: object }, formName: string 
 }
 
 /**
+ * The input the form that sends to `target` was sent back with (the shared `_old` prop): `{}` unless the page's `_old` names that
+ * very submit, its method and path, and the form's name (`formName`, the {@link FORM_NAME_FIELD}) — or none, for a form without
+ * one. Unlike {@link isSentBackTo} a form without a name never takes the input of a named one. See docs/package-pages.md#writing-a-ui-adapter.
+ */
+export function oldInput(
+  page: PageObject,
+  target: { readonly method: string; readonly url: string; readonly formName?: string | undefined },
+): Readonly<Record<string, unknown>> {
+  const old = (page.props as { _old?: unknown })._old;
+
+  if (typeof old !== 'object' || old === null || Array.isArray(old)) return {};
+  const { action, form, input } = old as { action?: unknown; form?: unknown; input?: unknown };
+  const path = new URL(target.url, 'http://local.invalid').pathname;
+
+  if (action !== `${target.method.toUpperCase()} ${path}`) return {};
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return {};
+
+  // Forms that send to the same submit tell themselves apart by their name: the input of one never refills another.
+  return formNameOf(form) === formNameOf(target.formName) ? (input as Record<string, unknown>) : {};
+}
+
+/**
+ * A field of that input by its bracket name (`links[0][url]`, own keys only): a text, a list of texts for a list name
+ * (`abilities[]`), `undefined` for anything else. See docs/package-pages.md#writing-a-ui-adapter.
+ */
+export function oldValue(input: Readonly<Record<string, unknown>>, name: string): string | readonly string[] | undefined {
+  // The segments as `formObject` splits them: a key in brackets may hold a dot (`meta[a.b]`).
+  const match = KEY.exec(name);
+  const path = match ? [match[1]!, ...[...match[2]!.matchAll(/\[([^[\]]*)\]/g)].map((part) => part[1]!)] : [name];
+
+  if (name.endsWith('[]')) path.pop();
+  let value: unknown = input;
+
+  for (const segment of path) {
+    if (typeof value !== 'object' || value === null || !Object.hasOwn(value, segment)) return undefined;
+    value = (value as Record<string, unknown>)[segment];
+  }
+
+  const text = (item: unknown) =>
+    typeof item === 'string' ? item : typeof item === 'number' || typeof item === 'boolean' ? String(item) : undefined;
+
+  if (!name.endsWith('[]')) return text(value);
+  const items = Array.isArray(value) ? value : [value];
+  const texts = items.map(text);
+
+  return texts.every((item) => item !== undefined) ? texts : undefined;
+}
+
+/**
  * The conflict a form was sent back with (the shared `_conflict` prop, after `conflict(current)` of its controller answered a
  * page request): `{ message, current }`, `current` undefined when the server left it out (over 64 KiB). Undefined when the page has
  * none — `null` (what the server shares when there is none), or anything that is not an object with a text `message` counts as none.

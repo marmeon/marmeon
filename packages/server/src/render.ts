@@ -993,8 +993,11 @@ export function createResponseFactory(
     const headers = {
       ...withoutVary(result.headers),
       vary: varied(pageVary(result.headers)),
-      // A conflict in the props is shown once, like a message: never from a cache.
-      ...(flash.length > 0 || resolved.props._conflict != null ? { 'cache-control': 'no-store' } : {}),
+      // A conflict in the props is shown once, like a message: never from a cache. Nor is the input of a form sent back (`_old`):
+      // what the user typed stays out of the browser's cache, whatever the name filter let through.
+      ...(flash.length > 0 || resolved.props._conflict != null || resolved.props._old != null
+        ? { 'cache-control': 'no-store' }
+        : {}),
       ...(waiting ? { [FLASH_WAITING_HEADER]: 'true' } : {}),
     };
 

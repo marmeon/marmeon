@@ -10,7 +10,7 @@ import {
 } from '@marmeon/router';
 import { urlFor } from '@marmeon/router/url';
 import { flashEntry, type FlashEntry } from './flash.ts';
-import { formNameOf } from './form-name.ts';
+import { FORM_NAME_FIELD, formNameOf } from './form-name.ts';
 import type { CheckFlashKey, FlashValue } from './page.ts';
 import { SUBMIT_HEADER } from './protocol.ts';
 import { isSensitiveField } from './sensitive-fields.ts';
@@ -212,7 +212,8 @@ export class RedirectResult {
 
   /**
    * Flashes the input for `old()`, so the form can be filled again. Files, uploads and
-   * passwords never go into the session, and neither does input over 64 KiB. See `docs/session.md#flash-data`.
+   * passwords never go into the session, and neither does input over 64 KiB. What is kept reaches the browser as the page's `_old`
+   * prop, so flash only input the user may see. See `docs/session.md#flash-data`.
    */
   withInput(input: Record<string, unknown>): this {
     return this.with(OLD_INPUT_KEY, flashableInput(input));
@@ -226,7 +227,7 @@ export class RedirectResult {
     }
 
     // Built from what this request flashed, whatever way it did: a controller's own `session.flashData('errors', …)` is part of it.
-    const sentBack = this.#sentBack(flasher, formName);
+    const sentBack = this.#sentBack(flasher, request, formName);
 
     if (this.#messages.length > 0 || sentBack !== undefined) {
       sessionFor(this.#messages.length > 0 ? 'redirect().flash()' : 'redirect().withErrors()', request.method, route, flasher);
@@ -265,9 +266,10 @@ export class RedirectResult {
   /**
    * The record of what this redirect sends the form back with — what the session holds as flashed in this request for `errors` and
    * `_old_input`, validated and bounded, and the conflict. Errors that are no record of texts are left out (the plain flash data
-   * then shows as it always did); none when the redirect carries neither errors, input nor conflict.
+   * then shows as it always did); none when the redirect carries neither errors, input nor conflict. Input is bound to the submit
+   * that was refused, its method and path, so only the form that sent it refills from it.
    */
-  #sentBack(flasher: Flasher | undefined, formName: string | undefined): SentBack | undefined {
+  #sentBack(flasher: Flasher | undefined, request: Request, formName: string | undefined): SentBack | undefined {
     const live = flasher !== undefined && flasher.started !== false ? flasher : undefined;
     const errors = errorsOf(live?.flashed(ERRORS_KEY));
     const given = live?.flashed(OLD_INPUT_KEY);
@@ -283,7 +285,7 @@ export class RedirectResult {
 
     return {
       ...(errors !== undefined ? { errors } : {}),
-      ...(input !== undefined ? { input } : {}),
+      ...(input !== undefined ? { input, action: actionOf(request) } : {}),
       ...(this.#conflict !== undefined ? { conflict: this.#conflict } : {}),
       ...(name !== undefined ? { name } : {}),
     };
@@ -313,15 +315,28 @@ export const ERRORS_KEY = 'errors';
 /** The reserved key of what a form was sent back with: its own session key, apart from the flash messages; each entry holds a {@link SentBack}. */
 export const SENT_BACK_KEY = '_sent_back';
 
-/** @internal — what a form was sent back with: its validation errors, its input for `old()`, or the conflict of a stale save. */
+/**
+ * @internal — what a form was sent back with: its validation errors, its input for `old()`, or the conflict of a stale save. The
+ * input comes with the {@link actionOf} of the submit that was refused.
+ */
 export interface SentBack {
   readonly errors?: Record<string, string[]>;
   readonly input?: Record<string, unknown>;
+  readonly action?: string;
   readonly conflict?: { readonly message: string; readonly current?: unknown };
   /** The name of the form it was sent back from (the request's `_form` field, once its body was read), 1 to 128 UTF-16 units without NUL, CR, LF or an unpaired surrogate. See `docs/session.md#flash-data`. */
   readonly name?: string;
 }
 export const OLD_INPUT_KEY = '_old_input';
+
+/**
+ * The submit a request is, as a form names it: its method (after `_method`) and its path — `PUT /notes/1`. The input of a refused
+ * form is bound to it, so that only the form that sent it refills from it (`oldInput()` of `@marmeon/http/client/adapter`).
+ */
+function actionOf(request: Request): string {
+  return `${request.method.toUpperCase()} ${new URL(request.url).pathname}`;
+}
+
 /** Where the app's `authenticate()` keeps the page a guest wanted, for `redirect().intended()`; a package guard keeps its own, under another key. */
 export const INTENDED_KEY = '_intended_url';
 
@@ -363,11 +378,11 @@ function formPage(value: unknown): string | undefined {
 }
 
 /**
- * The input as the session may keep it for `old()`: without credential and payment fields (`password`, `api_token`, `otp`, `recovery_code`, `card_number`, … — `isSensitiveField`), without `_token` and a top-level `_back`, and
+ * The input as the session may keep it for `old()`: without credential and payment fields (`password`, `api_token`, `otp`, `recovery_code`, `card_number`, … — `isSensitiveField`), without `_token` and a top-level `_back` and `_form` (the form's name travels in the record), and
  * without files, at every depth; over 64 KiB as JSON none is kept (`docs/session.md#flash-data`). `redirect().withInput()`, the failed form and `Session.flashInput()` all flash through it.
  */
 export function flashableInput(input: Record<string, unknown>): Record<string, unknown> {
-  const { [BACK_FIELD]: _back, ...rest } = input;
+  const { [BACK_FIELD]: _back, [FORM_NAME_FIELD]: _form, ...rest } = input;
   const result = stripInput(rest);
 
   // A form refills from the session, it does not keep documents: over the cap nothing is kept (never a cut-off half that looks valid).

@@ -79,7 +79,7 @@ const DUPLICATE = 'The {attribute} has already been taken.';
  * with the message of the `unique` rule of @marmeon/validation (`marmeon.validation.unique`, in the request's language): the rule
  * gives the friendly message before the insert, the index is the truth when two requests race past it. A violation of another
  * index stays what it is (a 500 — a bug, not the user's input). `fields` maps columns to form fields when their names differ;
- * `input` goes back to the form for `old()`. See `docs/validation.md#the-unique-index-is-the-truth`.
+ * `input` goes back to the form for `old()` and reaches the browser as the page's `_old` prop: pass the user's input, not a row. See `docs/validation.md#the-unique-index-is-the-truth`.
  */
 export async function failOnDuplicate<T>(
   fields: string | readonly string[] | Readonly<Record<string, string>>,

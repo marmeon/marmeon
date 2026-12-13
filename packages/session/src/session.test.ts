@@ -401,11 +401,34 @@ describe('Session', () => {
     expect(island.old()).toEqual({ title: 'typed' });
     expect(island.shownErrors()).toEqual({ title: ['Required.'] });
     expect(page.old()).toEqual({ title: 'typed' });
+    // A record that names no submit (as the release before this one queues them): `old()` shows its input, no form refills from it.
+    expect(page.shownSentBackInput()).toBeNull();
     // A request that is no page (a prefetch, an island of its own) shows none of it while a record waits.
     await request(store, id, (other) => {
       expect(other.old()).toEqual({});
       expect(other.shownErrors()).toEqual({});
     });
+  });
+
+  it('shares the input of a record with the submit it names — and drops a submit that is no text', async () => {
+    const store = new MemorySessionStore();
+    const queue = (action: unknown, document: string) =>
+      request(store, undefined, (session) =>
+        session.queueSentBack({ id: 'r', key: '_sent_back', data: { input: { title: 'typed' }, action }, document }),
+      );
+
+    for (const [action, expected] of [
+      ['PUT /notes/1', { action: 'PUT /notes/1', form: null, input: { title: 'typed' } }],
+      [5, null],
+    ] as const) {
+      const { id } = await queue(action, 'tab-a');
+      const page = new Session(store, config, plainSessionCodec);
+
+      await page.start(id);
+      page.expectSentBack('tab-a', undefined);
+      expect(page.shownSentBackInput(), JSON.stringify(action)).toEqual(expected);
+      expect(page.old()).toEqual({ title: 'typed' });
+    }
   });
 
   describe('the lifetime of a record of a form sent back', () => {
