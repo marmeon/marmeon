@@ -478,8 +478,8 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   const privateAnswers = new WeakMap<Request, boolean>();
   /** Pages whose layer's base made their document private — for the warning's wording. */
   const privateByBase = new WeakSet<Request>();
-  /** Development only: each request's state (its parsed body) and route parameters, for the error page — and, while
-   * something listens to `http.request`, the state and the page it answered with (the devtools). */
+  /** Each request's state (its parsed body, once read): a validation failure that redirects back names its form from it. Beside it, for the error page
+   * in development — and, while something listens to `http.request`, the page it answered with (the devtools) — the route parameters. */
   const states = new WeakMap<Request, RequestState>();
   const pages = new WeakMap<Request, PageSummary>();
   const parameters = new WeakMap<Request, Record<string, string>>();
@@ -796,8 +796,17 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
         if (developed) return developed;
       }
 
+      // What the failed request read of its body, never more: a validation failure of the body (it was read) that redirects back carries the
+      // `_form` field the form was sent with; a failure before any read (a query, a stalled upload) waits on nothing.
+      const state = states.get(failed);
+      const inputRead = state ? { inputRead: () => state.inputRead?.() } : {};
+
       // The route only for a redirect, which names it when the session is missing; an error page does not carry it (its page object would show the route).
-      return await toResponse(result, isRedirectResult(result) ? { request, route: matched.get(failed) } : { request }, scope);
+      return await toResponse(
+        result,
+        isRedirectResult(result) ? { request, route: matched.get(failed), ...inputRead } : { request, ...inputRead },
+        scope,
+      );
     } catch (failure) {
       // Building the error page failed too — most likely a shared prop (the database is down). Once more without
       // the request's scope, so with the error's own props only; server rendering failing is no reason (the browser
@@ -1135,7 +1144,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       ...(cookieDefaults ? { cookies: cookieDefaults } : {}),
     });
 
-    if (debug || requests.hasSubscribers) states.set(request, state);
+    states.set(request, state);
     scope.instance(CookieJar, state.cookies); // injectable per request
     scope.instance(IncomingRequest, request); // which tab sent it (`x-marmeon-connection`), for the live Broadcaster
     // Who sent it — for services without `ctx`: `Auth`'s SignedIn event. The header is read only when asked for.

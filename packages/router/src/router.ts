@@ -94,6 +94,8 @@ export interface ResponseContext {
   readonly input?: (() => Promise<Record<string, unknown>>) | undefined;
   /** The route the request was dispatched to — present for a result a route made, and for a redirect the exception handler returns for a matched request; absent otherwise (any other error page, a 404, a request refused before it matched). */
   readonly route?: RouteDefinition | undefined;
+  /** The route's body if something read it already, else `undefined` — never reads it: a response that only wants to look (the form a refused request came from) must not wait on a body. Present for a route's result and for an error's, absent outside a request. */
+  readonly inputRead?: (() => Record<string, unknown> | undefined) | undefined;
 }
 
 /** Turns a handler result into a Response. Needs only the request, so errors outside a route can use it too. */

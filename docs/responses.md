@@ -133,8 +133,9 @@ wins, and `usePage().props` reads the shared ones in any component.
 
 Declare shared props as optional. A path that matches no route passes no group's middleware, so its 404 page renders without
 them, inside the same layout. The starter kit shares the signed-in user as `auth`, and the session shares the validation errors of
-the last form as `errors` and the conflict of a stale save as `_conflict`. A page's own prop called `_conflict` is dropped, because it
-would fake or hide the conflict a form shows; the shared one always wins.
+the last form as `errors`, the conflict of a stale save as `_conflict` and the name of the form they were sent back from as `_form`
+(`null` when none names one, see [session](session.md#flash-data)). A page's own prop called `_conflict` or `_form` is dropped, because
+it would fake or hide what a form shows; the shared one always wins.
 
 To pass the app's name or a public key from configuration to the browser, share it here. See [values for the
 browser](configuration.md#values-for-the-browser).

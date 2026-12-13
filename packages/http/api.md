@@ -405,7 +405,7 @@ export interface PageObject {
 // PagePropNames
 export type PagePropNames<TProps> = (keyof TProps & string) | (keyof SharedProps & string);
 // PageProps
-export type PageProps<TAction extends PageAction> = Awaited<ActionResult<TAction>> extends infer TResult ? TResult extends ViewResult<infer TProps> ? Serialize<Omit<SharedProps, Exclude<keyof TProps, '_conflict'>> & ResolvedProps<Omit<TProps, '_conflict'>>> : never : never;
+export type PageProps<TAction extends PageAction> = Awaited<ActionResult<TAction>> extends infer TResult ? TResult extends ViewResult<infer TProps> ? Serialize<Omit<SharedProps, Exclude<keyof TProps, '_conflict' | '_form'>> & ResolvedProps<Omit<TProps, '_conflict' | '_form'>>> : never : never;
 // PageResult
 export interface PageResult<TProps extends ViewProps = ViewProps, TComponent extends string = string> extends ViewResult<TProps, TComponent> {
     readonly layer: LayerMethod<TProps, TComponent>;
@@ -802,6 +802,7 @@ type Registered = [keyof Routes] extends [never] ? false : true;
 // ReservedProps
 export type ReservedProps = {
     readonly _conflict?: never;
+    readonly _form?: never;
 };
 // SerializeElement
 type SerializeElement<E> = E extends Unserializable ? null : Serialize<E>;
@@ -2701,7 +2702,7 @@ export interface PageInfo<TProps = ViewProps> {
     readonly flash?: readonly FlashMessage[];
 }
 // PageProps
-export type PageProps<TAction extends PageAction> = Awaited<ActionResult<TAction>> extends infer TResult ? TResult extends ViewResult<infer TProps> ? Serialize<Omit<SharedProps, Exclude<keyof TProps, '_conflict'>> & ResolvedProps<Omit<TProps, '_conflict'>>> : never : never;
+export type PageProps<TAction extends PageAction> = Awaited<ActionResult<TAction>> extends infer TResult ? TResult extends ViewResult<infer TProps> ? Serialize<Omit<SharedProps, Exclude<keyof TProps, '_conflict' | '_form'>> & ResolvedProps<Omit<TProps, '_conflict' | '_form'>>> : never : never;
 // PaginationMeta
 export interface PaginationMeta {
     readonly page: number;

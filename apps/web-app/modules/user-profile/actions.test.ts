@@ -36,7 +36,7 @@ describe('profile links as actions — what useAction sends and gets back', () =
         .get(`/users/${ada.public_id}`)
         .assertOk()
     ).page()!;
-    expect(Object.keys(page.props).sort()).toEqual(['_conflict', 'errors', 'profile']);
+    expect(Object.keys(page.props).sort()).toEqual(['_conflict', '_form', 'errors', 'profile']);
     // …and the reload does not deliver it again: the action took it.
     expect(page.flash).toBeUndefined();
     expect((page.props.profile as { links: { label: string }[] }).links.map((link) => link.label)).toEqual(['Blog']);

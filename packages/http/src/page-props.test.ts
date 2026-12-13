@@ -113,6 +113,20 @@ describe('resolvePageProps', () => {
     ).toEqual({ note: 'a' });
   });
 
+  it('the shared `_form` is the only one on a page: its own prop of that name is dropped, with or without a shared one', async () => {
+    const shared = new SharedData().share('_form' as never, always(() => 'newsletter') as never);
+
+    for (const own of ['signup', undefined, () => 'signup', null, ['signup']]) {
+      const { props } = await resolvePageProps(pageOwnProps({ note: 'a', _form: own }), shared, undefined);
+
+      expect(props).toEqual({ note: 'a', _form: 'newsletter' });
+    }
+
+    expect((await resolvePageProps(pageOwnProps({ note: 'a', _form: 'signup' }), undefined, undefined)).props).toEqual({
+      note: 'a',
+    });
+  });
+
   it('an island keeps its own props, `_conflict` included: it has no form to show a conflict to', async () => {
     expect((await resolvePageProps({ note: 'a', _conflict: 'mine' }, undefined, undefined)).props).toEqual({
       note: 'a',

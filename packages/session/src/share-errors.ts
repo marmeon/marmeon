@@ -16,12 +16,18 @@ declare module '@marmeon/http/page' {
      * page's own prop of that name is dropped. See `docs/forms.md#conflicts`.
      */
     _conflict: { message: string; current?: unknown } | null;
+    /**
+     * The name of the form the errors were sent back from — the `_form` field of the request that was refused — `null` when none names
+     * one, or when the errors and input shown come from this request's own flash or a plain copy. The prefixed name is the framework's: a
+     * page's own prop of that name is dropped. See `docs/session.md#flash-data`.
+     */
+    _form: string | null;
   }
 }
 
 /**
- * Shares what a form that was sent back comes back with: its validation errors, and the conflict of a stale save, `null` when there is
- * none. Both come from the record the page of that submit takes (see `docs/session.md#flash-data`), and reach every page of the `web`
+ * Shares what a form that was sent back comes back with: its validation errors, the conflict of a stale save and the name of the form it
+ * was sent back from, `null` when there is none. All come from the record the page of that submit takes (see `docs/session.md#flash-data`), and reach every page of the `web`
  * group, partial reloads too (`always`).
  */
 export class ShareErrorsFromSession {
@@ -55,6 +61,10 @@ export class ShareErrorsFromSession {
     this.#shared.share(
       '_conflict',
       always(() => this.#session.sentBack()?.conflict ?? null),
+    );
+    this.#shared.share(
+      '_form',
+      always(() => this.#session.shownFormName()),
     );
 
     return next();

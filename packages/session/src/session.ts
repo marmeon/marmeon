@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Redactor } from '@marmeon/core';
 import type { ValidationErrors } from '@marmeon/http';
 import type { CookieOptions } from '@marmeon/router';
-import { flashableInput, OLD_INPUT_KEY, type FlashEntry, type SentBack } from '@marmeon/http/internal';
+import { flashableInput, formNameOf, OLD_INPUT_KEY, type FlashEntry, type SentBack } from '@marmeon/http/internal';
 import { SessionCodec } from './codec.ts';
 import { SessionConfig } from './config.ts';
 import { EMPTY_PAYLOAD, openPayload, sealPayload } from './format.ts';
@@ -657,14 +657,36 @@ export class Session {
 
   /** The value of `part` this request shows — see {@link shownErrors}; `undefined` when there is none. */
   #shown<K extends 'errors' | 'input'>(plainKey: string, part: K): SentBack[K] | undefined {
+    return this.#shownFrom(plainKey, part).value;
+  }
+
+  /** {@link #shown} and where it comes from: this request's own flash, the record it took, the plain flash data of the previous request, or nothing. */
+  #shownFrom<K extends 'errors' | 'input'>(
+    plainKey: string,
+    part: K,
+  ): { readonly value: SentBack[K] | undefined; readonly source: 'fresh' | 'record' | 'plain' | 'none' } {
     const fresh = this.#flashedHere(plainKey) ? this.#plain(plainKey) : undefined;
 
-    if (fresh !== undefined) return fresh as SentBack[K];
+    if (fresh !== undefined) return { value: fresh as SentBack[K], source: 'fresh' };
     const taken = this.sentBack()?.[part];
 
-    if (taken !== undefined) return taken;
+    if (taken !== undefined) return { value: taken, source: 'record' };
+    const plain = this.#plain(plainKey) as SentBack[K] | undefined;
 
-    return this.#plain(plainKey) as SentBack[K] | undefined;
+    return plain !== undefined ? { value: plain, source: 'plain' } : { value: undefined, source: 'none' };
+  }
+
+  /**
+   * The name of the form the errors and input this request shows were sent back from (its `_form` field), `null` when none names one — or
+   * when what is shown comes from this request's own flash or a plain copy, which no form named. See `docs/session.md#flash-data`.
+   * @internal
+   */
+  shownFormName(): string | null {
+    const sources = [this.#shownFrom('errors', 'errors').source, this.#shownFrom(OLD_INPUT, 'input').source];
+
+    if (sources.includes('fresh') || sources.includes('plain')) return null;
+
+    return this.sentBack()?.name ?? null;
   }
 
   /** The plain flash data under `key`, unless a record of a form sent back mirrors it: only that record's page shows it. */
@@ -1064,6 +1086,7 @@ function expired(message: FlashEntry, now: number): boolean {
 function sentBackOf(value: unknown): SentBack | undefined {
   if (!isPlainObject(value)) return undefined;
   const { errors, input } = value as { errors?: unknown; input?: unknown };
+  const name = formNameOf((value as { name?: unknown }).name);
   const kept: {
     errors?: Record<string, string[]>;
     input?: Record<string, unknown>;
@@ -1080,7 +1103,10 @@ function sentBackOf(value: unknown): SentBack | undefined {
 
   if (conflict !== undefined) kept.conflict = conflict;
 
-  return Object.keys(kept).length > 0 ? kept : undefined;
+  // A name alone is no record.
+  if (Object.keys(kept).length === 0) return undefined;
+
+  return name !== undefined ? { ...kept, name } : kept;
 }
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>

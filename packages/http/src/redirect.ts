@@ -10,6 +10,7 @@ import {
 } from '@marmeon/router';
 import { urlFor } from '@marmeon/router/url';
 import { flashEntry, type FlashEntry } from './flash.ts';
+import { formNameOf } from './form-name.ts';
 import type { CheckFlashKey, FlashValue } from './page.ts';
 import { SUBMIT_HEADER } from './protocol.ts';
 import { isSensitiveField } from './sensitive-fields.ts';
@@ -28,6 +29,8 @@ export interface RedirectContext {
   readonly route?: LabeledRoute | undefined;
   /** The session key `intended()` reads: {@link INTENDED_KEY} (the app's) when no package guard owns the request; `null` reads none, so `intended()` takes its fallback. A function is asked only when `intended()` pulls a page. */
   readonly intendedKey?: string | null | (() => string | null);
+  /** The name of the form the request was sent from (its `_form` field), read by the caller; a record the redirect sends back keeps it. */
+  readonly formName?: string;
 }
 
 /**
@@ -216,14 +219,14 @@ export class RedirectResult {
   }
 
   /** @internal — the kernel turns the result into the redirect. */
-  toResponse(request: Request, { routes, flasher, locale, route, intendedKey }: RedirectContext): Response {
+  toResponse(request: Request, { routes, flasher, locale, route, intendedKey, formName }: RedirectContext): Response {
     if (this.#flash.size > 0) {
       sessionFor('redirect().with()', request.method, route, flasher);
       for (const [key, value] of this.#flash) flasher.flashData(key, value);
     }
 
     // Built from what this request flashed, whatever way it did: a controller's own `session.flashData('errors', …)` is part of it.
-    const sentBack = this.#sentBack(flasher);
+    const sentBack = this.#sentBack(flasher, formName);
 
     if (this.#messages.length > 0 || sentBack !== undefined) {
       sessionFor(this.#messages.length > 0 ? 'redirect().flash()' : 'redirect().withErrors()', request.method, route, flasher);
@@ -264,7 +267,7 @@ export class RedirectResult {
    * `_old_input`, validated and bounded, and the conflict. Errors that are no record of texts are left out (the plain flash data
    * then shows as it always did); none when the redirect carries neither errors, input nor conflict.
    */
-  #sentBack(flasher: Flasher | undefined): SentBack | undefined {
+  #sentBack(flasher: Flasher | undefined, formName: string | undefined): SentBack | undefined {
     const live = flasher !== undefined && flasher.started !== false ? flasher : undefined;
     const errors = errorsOf(live?.flashed(ERRORS_KEY));
     const given = live?.flashed(OLD_INPUT_KEY);
@@ -275,10 +278,14 @@ export class RedirectResult {
 
     if (errors === undefined && input === undefined && this.#conflict === undefined) return undefined;
 
+    // A name alone never makes a record: it is only added to one that has a part.
+    const name = formNameOf(formName);
+
     return {
       ...(errors !== undefined ? { errors } : {}),
       ...(input !== undefined ? { input } : {}),
       ...(this.#conflict !== undefined ? { conflict: this.#conflict } : {}),
+      ...(name !== undefined ? { name } : {}),
     };
   }
 
@@ -311,6 +318,8 @@ export interface SentBack {
   readonly errors?: Record<string, string[]>;
   readonly input?: Record<string, unknown>;
   readonly conflict?: { readonly message: string; readonly current?: unknown };
+  /** The name of the form it was sent back from (the request's `_form` field, once its body was read), 1 to 128 UTF-16 units. See `docs/session.md#flash-data`. */
+  readonly name?: string;
 }
 export const OLD_INPUT_KEY = '_old_input';
 /** Where the app's `authenticate()` keeps the page a guest wanted, for `redirect().intended()`; a package guard keeps its own, under another key. */

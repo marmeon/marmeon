@@ -28,7 +28,7 @@ import {
   type RegionResult,
   type SsrRender,
 } from '@marmeon/http';
-import { IntendedKey, ReadOnly } from '@marmeon/http/internal';
+import { FORM_NAME_FIELD, formNameOf, IntendedKey, ReadOnly } from '@marmeon/http/internal';
 import {
   ACTION_HEADER,
   assertStatus,
@@ -441,6 +441,16 @@ export type LayerBaseResult =
   | { readonly status: 'page'; readonly page: PageObject }
   | { readonly status: 'unavailable'; readonly httpStatus: number };
 
+/** Whether the request writes: only a write is sent back to a form. */
+const write = (request: Request): boolean => request.method !== 'GET' && request.method !== 'HEAD';
+
+/** The name of the form a body was sent from (its own `_form` field, 1 to 128 UTF-16 units), `undefined` for none — an own property only, never an inherited one. */
+function formNameIn(input: unknown): string | undefined {
+  return typeof input === 'object' && input !== null && Object.hasOwn(input, FORM_NAME_FIELD)
+    ? formNameOf((input as Record<string, unknown>)[FORM_NAME_FIELD])
+    : undefined;
+}
+
 /**
  * Turns controller results into HTTP responses. Client-side navigations get the
  * page object as JSON, full page loads get a server-rendered document. A partial reload of the rendered component
@@ -779,11 +789,15 @@ export function createResponseFactory(
     if (isRedirectResult(result)) {
       const flasher = scope?.has(Flasher) ? scope.make(Flasher) : undefined;
       const translator = scope?.has(Translator) ? scope.make(Translator) : undefined;
+      // The form's name comes from the body only if something read it already (`inputRead`): a redirect never waits on a body nobody asked
+      // for — a stalled upload, a body that cannot be parsed — to name a form.
+      const formName = write(ctx.request) ? formNameIn(ctx.inputRead?.()) : undefined;
       const response = result.toResponse(ctx.request, {
         routes: routes ?? noRouter,
         flasher,
         locale: translator?.locale,
         route: ctx.route,
+        formName,
         intendedKey: scope?.has(IntendedKey) ? () => scope.make(IntendedKey).key : undefined,
       });
 
@@ -833,7 +847,12 @@ export function createResponseFactory(
           .withInput(input)
           .header('vary', addVary(undefined, [...EXPECTS_JSON_VARY, PAGE_HEADER]).vary);
 
-        return back.toResponse(ctx.request, { routes: routes ?? noRouter, flasher, locale: translator?.locale });
+        return back.toResponse(ctx.request, {
+          routes: routes ?? noRouter,
+          flasher,
+          locale: translator?.locale,
+          formName: formNameIn(input),
+        });
       }
 
       // No flash messages: a failure leaves them for the page. Never a location: the 409 must not read as a document change.

@@ -87,16 +87,18 @@ function onceKey(prop: OnceProp<unknown>, name: string, shared: boolean, compone
   return prop.key ?? (shared ? name : `${component}:${name}`);
 }
 
-/** The shared prop the session fills with the conflict a form was sent back with. */
+/** The shared prop the session fills with the conflict of a form that was sent back. */
 const CONFLICT_PROP = '_conflict';
+/** The shared prop the session fills with the name of the form the errors were sent back from. */
+const FORM_PROP = '_form';
 
 /**
- * A page's own props without the framework's `_conflict`: the shared one alone is the conflict a form shows, so a page's own prop of
- * that name — typed away with `as`, a wide record or `undefined` — is dropped before the props are resolved, and can neither shadow
- * it nor fake one. For a page (and a layer) only: an island has no forms to show it to.
+ * A page's own props without the framework's `_conflict` and `_form`: the shared one alone is the conflict a form shows and the name of
+ * the form the errors go to, so a page's own prop of that name — typed away with `as`, a wide record or `undefined` — is dropped before
+ * the props are resolved, and can neither shadow it nor fake one. For a page (and a layer) only: an island has no forms to show it to.
  */
 export function pageOwnProps(props: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-  const { [CONFLICT_PROP]: _dropped, ...own } = props;
+  const { [CONFLICT_PROP]: _conflict, [FORM_PROP]: _form, ...own } = props;
 
   return own;
 }

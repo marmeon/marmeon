@@ -90,7 +90,7 @@ describe('abilities in the frontend — an explicit, typed projection', () => {
         .get(profile(ada))
         .assertOk()
     ).page()!;
-    expect(page.props).toEqual({ abilities: { update: false }, errors: {}, _conflict: null });
+    expect(page.props).toEqual({ abilities: { update: false }, errors: {}, _conflict: null, _form: null });
     expect(asked.sort()).toEqual(['profile.update', 'profile.viewEmail']);
   });
 
