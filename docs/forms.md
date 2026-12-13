@@ -270,7 +270,7 @@ The first field in the form with `aria-invalid="true"` gets the focus, as `form.
 
 The focus moves after a submit of this form that the server answers with field errors, which is when `onError` runs. It does not move when the page loads with errors, after a live check, after a conflict or after a success. Each rejection moves it again.
 
-A field outside the form that you moved to while the form was sent keeps the focus. The focus follows a rejected submit only, and a query route never answers with a rejection, so nothing moves in a `GET` form. With `preserveState={false}` the page renders anew and nothing is focused.
+A field outside the form that you moved to while the form was sent keeps the focus. A submit button outside the form (`<button form="…">`) that had the focus when you sent it does not count as moved. The focus follows a rejected submit only, and a query route never answers with a rejection, so nothing moves in a `GET` form. With `preserveState={false}` the page renders anew and nothing is focused.
 
 Without JavaScript the browser loads the answer as a new page, and the option does nothing. A `useForm()` form has no element to search, so you move the focus yourself.
 

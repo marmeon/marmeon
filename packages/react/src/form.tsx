@@ -240,6 +240,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   const [conflict, setConflict] = useState<FormConflict | undefined>(undefined);
   const [focusTurn, setFocusTurn] = useState(0);
   const handledTurn = useRef(0);
+  const focusedOnSend = useRef<Element | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -335,7 +336,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   useEffect(() => {
     if (focusTurn <= handledTurn.current) return;
     handledTurn.current = focusTurn;
-    if (element.current) focusFirstInvalid(element.current);
+    if (element.current) focusFirstInvalid(element.current, focusedOnSend.current);
   }, [focusTurn]);
 
   // Live validation: the form's data as the server would parse it, the field left by its path.
@@ -346,6 +347,11 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
     if (!form || processing) return;
     live?.cancel();
+    // Only a submit button that has the focus is the user's place; a script's submit leaves the focus to whoever has it.
+    focusedOnSend.current =
+      submitter && (submitter as HTMLButtonElement).form === form && form.ownerDocument.activeElement === submitter
+        ? submitter
+        : null;
     // The button that sent it adds its `name=value` (a form of buttons: the language switcher) — when it is this form's.
     const data = submitter && (submitter as HTMLButtonElement).form === form ? new FormData(form, submitter) : new FormData(form);
 
@@ -597,13 +603,14 @@ const FOCUSABLE = 'input, select, textarea, button, a[href], [tabindex], [conten
 
 /**
  * Focuses the first control marked `aria-invalid="true"`; a marked group (a fieldset) hands over to its first control that takes
- * the focus. It does nothing when the user has moved the focus outside the form.
+ * the focus. It does nothing when the user has moved the focus outside the form since the submit (a submit button outside the
+ * form, `sentFrom`, keeps it and does not count as moved).
  */
-function focusFirstInvalid(form: HTMLFormElement): void {
+function focusFirstInvalid(form: HTMLFormElement, sentFrom: Element | null): void {
   const doc = form.ownerDocument;
   const active = doc.activeElement;
 
-  if (active !== null && active !== doc.body && !form.contains(active) && !active.contains(form)) return;
+  if (active !== null && active !== doc.body && active !== sentFrom && !form.contains(active) && !active.contains(form)) return;
 
   for (const marked of form.querySelectorAll<HTMLElement>('[aria-invalid="true"]')) {
     const inside = marked.querySelectorAll<HTMLElement>(FOCUSABLE);

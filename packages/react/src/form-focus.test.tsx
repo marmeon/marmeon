@@ -43,6 +43,36 @@ function Focusing() {
   );
 }
 
+/** The submit button lives outside the form: `<button form="…">`. */
+function Detached() {
+  return (
+    <>
+      <Form route="notes.update" focusFirstError id="detached" data-testid="form">
+        {(form) => <input {...(form as never as Api).field('name')} data-testid="name" />}
+      </Form>
+      <button type="submit" form="detached" data-testid="outside-submit" />
+      <input data-testid="outside" />
+    </>
+  );
+}
+
+/** A submit from the render state (`form.submit()`), as an autosave or a hotkey sends it. */
+function Scripted() {
+  return (
+    <>
+      <Form route="notes.update" focusFirstError data-testid="form">
+        {(form) => (
+          <>
+            <input {...(form as never as Api).field('name')} data-testid="name" />
+            <button type="button" data-testid="script" onClick={() => form.submit()} />
+          </>
+        )}
+      </Form>
+      <input data-testid="outside" />
+    </>
+  );
+}
+
 function Plain() {
   return (
     <Form route="notes.update" data-testid="form">
@@ -132,10 +162,9 @@ function Hideable() {
 
 const resolve = resolveModulePages(
   Object.fromEntries(
-    Object.entries({ Focusing, Plain, Group, Mounted, Manual, Live, Skipping, Renewed, Hideable }).map(([name, view]) => [
-      `/modules/app/views/${name}.tsx`,
-      async () => ({ default: view as PageComponent }),
-    ]),
+    Object.entries({ Focusing, Detached, Scripted, Plain, Group, Mounted, Manual, Live, Skipping, Renewed, Hideable }).map(
+      ([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view as PageComponent })],
+    ),
   ),
 );
 const routes: RouteManifest = { 'notes.update': { method: 'put', path: '/notes/1' } };
@@ -225,6 +254,37 @@ describe('<Form focusFirstError>', () => {
     await submit();
     await act(async () => $('outside').focus());
     await act(async () => release(json(page('Focusing', REJECTED))));
+    await until(() => expect($('name').getAttribute('aria-invalid')).toBe('true'));
+    expect(document.activeElement).toBe($('outside'));
+  });
+
+  it('focuses the field when the submit button outside the form had the focus', async () => {
+    server = () => json(page('Detached', { errors: { name: ['Taken.'] } }));
+    await mount(page('Detached'));
+    await act(async () => $('outside-submit').focus());
+    await act(async () => $('outside-submit').click());
+    await until(() => expect($('name').getAttribute('aria-invalid')).toBe('true'));
+    expect(document.activeElement).toBe($('name'));
+  });
+
+  it('keeps the focus on the outside button the user went to during a scripted submit that named it', async () => {
+    let release!: (response: Response) => void;
+
+    server = () => new Promise<Response>((done) => (release = done));
+    await mount(page('Detached'));
+    await act(async () => $('outside').focus());
+    await act(async () => ($('form') as HTMLFormElement).requestSubmit($('outside-submit') as HTMLButtonElement));
+    await act(async () => $('outside-submit').focus());
+    await act(async () => release(json(page('Detached', { errors: { name: ['Taken.'] } }))));
+    await until(() => expect($('name').getAttribute('aria-invalid')).toBe('true'));
+    expect(document.activeElement).toBe($('outside-submit'));
+  });
+
+  it('leaves the focus in a field outside the form when a script submits it', async () => {
+    server = () => json(page('Scripted', { errors: { name: ['Taken.'] } }));
+    await mount(page('Scripted'));
+    await act(async () => $('outside').focus());
+    await act(async () => $('script').click());
     await until(() => expect($('name').getAttribute('aria-invalid')).toBe('true'));
     expect(document.activeElement).toBe($('outside'));
   });
