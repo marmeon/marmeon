@@ -45,6 +45,14 @@ describe('the name of the form a redirect sends back', () => {
     });
   });
 
+  it('is none for a name a form encoding would change: LF, CR, NUL or an unpaired surrogate', async () => {
+    for (const name of ['a\nb', 'a\rb', 'a\u0000b', 'x\ud800y', 'x'.repeat(129), '']) {
+      const record = await sentBack('POST', () => ({ _form: name }));
+
+      expect(record, JSON.stringify(name)).toEqual({ errors: { email: ['Invalid.'] } });
+    }
+  });
+
   it('is none when nothing was read, for a GET or a HEAD, and for a `_form` the body only inherits', async () => {
     const inherited = Object.create({ _form: 'inherited' }) as Record<string, unknown>;
     let asked = 0;

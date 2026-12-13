@@ -939,6 +939,11 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     expect(FORM_NAME_FIELD).toBe('_form');
     expect(isFormName('a')).toBe(true);
     expect(isFormName('a'.repeat(128))).toBe(true);
+    expect(isFormName('😀')).toBe(true); // a paired surrogate survives
+    // A form encoding or the HTML parser changes these: LF and CR (to CRLF), a lone surrogate (to U+FFFD), NUL (to U+FFFD).
+    for (const changed of ['a\nb', 'a\rb', 'x\ud800y', 'x\udc00y', 'x\ud800', 'a\u0000b'])
+      expect(isFormName(changed)).toBe(false);
+    expect(isSentBackTo(page('users/Edit', '/users/1/edit', { _form: 'a\nb' }), 'a\nb')).toBe(true);
     expect(isFormName('')).toBe(false);
     expect(isFormName('a'.repeat(129))).toBe(false);
     for (const value of [42, null, undefined, {}, ['a'], true]) expect(isFormName(value)).toBe(false);

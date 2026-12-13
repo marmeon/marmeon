@@ -177,7 +177,7 @@ export type FormProps<N extends string> = {
    */
   remember?: true | string | { key?: string; include?: readonly (PasswordNeverRemembered | IncludableName<FormFieldsOf<N>>)[] };
   /**
-   * The name of this form on a page with several, 1 to 128 UTF-16 units (any other throws a `TypeError`). A form of a write route
+   * The name of this form on a page with several, 1 to 128 UTF-16 units without NUL, line breaks or unpaired surrogates (any other throws a `TypeError`). A form of a write route
    * sends it as `_form` (a hidden field, also in the JavaScript body), and every named form starts without the errors another named
    * form was sent back with. A GET form sends nothing, and only skips those errors. See `docs/forms.md#several-forms-on-one-page`.
    */
@@ -243,7 +243,9 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   const element = useRef<HTMLFormElement | null>(null);
 
   if (formName !== undefined && !isFormName(formName))
-    throw new TypeError('<Form formName> takes a name of 1 to 128 UTF-16 units.');
+    throw new TypeError(
+      '<Form formName> takes a name of 1 to 128 UTF-16 units, without NUL, line breaks or unpaired surrogates.',
+    );
   const [errors, setErrors] = useState<Partial<Record<string, string>>>(() =>
     isSentBackTo(page, formName) ? firstErrors(page) : errorRecord(),
   );

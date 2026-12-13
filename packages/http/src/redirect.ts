@@ -318,7 +318,7 @@ export interface SentBack {
   readonly errors?: Record<string, string[]>;
   readonly input?: Record<string, unknown>;
   readonly conflict?: { readonly message: string; readonly current?: unknown };
-  /** The name of the form it was sent back from (the request's `_form` field, once its body was read), 1 to 128 UTF-16 units. See `docs/session.md#flash-data`. */
+  /** The name of the form it was sent back from (the request's `_form` field, once its body was read), 1 to 128 UTF-16 units without NUL, CR, LF or an unpaired surrogate. See `docs/session.md#flash-data`. */
   readonly name?: string;
 }
 export const OLD_INPUT_KEY = '_old_input';

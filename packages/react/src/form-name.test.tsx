@@ -305,8 +305,8 @@ describe('<Form formName> and the errors a page was sent back with', () => {
     expect(kept().keys()).toEqual([]);
   });
 
-  it('throws a TypeError for a name that is empty or longer than 128 UTF-16 units', () => {
-    for (const name of ['', 'x'.repeat(129)]) {
+  it('throws a TypeError for a name that is empty, too long, or changed by a form encoding', () => {
+    for (const name of ['', 'x'.repeat(129), 'a\nb', 'a\rb', 'x\ud800y', 'a\u0000b']) {
       const Named = () => (
         <Form route="contact.send" formName={name}>
           {() => null}
@@ -314,7 +314,7 @@ describe('<Form formName> and the errors a page was sent back with', () => {
       );
 
       expect(() => renderToString(tree(page('Several'), Named))).toThrow(
-        new TypeError('<Form formName> takes a name of 1 to 128 UTF-16 units.'),
+        new TypeError('<Form formName> takes a name of 1 to 128 UTF-16 units, without NUL, line breaks or unpaired surrogates.'),
       );
     }
   });

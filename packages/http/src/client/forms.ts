@@ -38,7 +38,7 @@ export function firstErrors(page: PageObject): Record<string, string> {
   );
 }
 
-/** Whether a value is a form name the framework keeps: a string of 1 to 128 UTF-16 units. `<Form formName>` refuses any other. */
+/** Whether a value is a form name the framework keeps: 1 to 128 UTF-16 units, no NUL, CR, LF or unpaired surrogate. `<Form formName>` refuses any other. */
 export function isFormName(value: unknown): value is string {
   return formNameOf(value) !== undefined;
 }
@@ -46,8 +46,9 @@ export function isFormName(value: unknown): value is string {
 /**
  * Whether the errors of a page were sent back to a form of this name — what a form asks before it starts with them. The page
  * (the shared `_form` prop) names the form the request came from; a form that names itself skips only the errors another form
- * named. A page that names no form (`null`, absent or invalid), and a form without a name or with an invalid one (not 1 to 128 UTF-16
- * units), take the errors as before: an error is never hidden for a name that cannot be compared. The name is no access check. See `docs/forms.md#several-forms-on-one-page`.
+ * named. A page that names no form (`null`, absent or invalid), and a form without a name or with an invalid one (see `isFormName`),
+ * take the errors as before: an error is never hidden for a name that cannot be compared. The name is no access check.
+ * See `docs/forms.md#several-forms-on-one-page`.
  */
 export function isSentBackTo(page: { readonly props: object }, formName: string | undefined): boolean {
   const pageName = formNameOf((page.props as { _form?: unknown })._form);

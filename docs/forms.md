@@ -330,7 +330,7 @@ export default function Contact() {
 A form of a write route (`POST`, `PUT`, `PATCH` or `DELETE`) renders its name as a hidden `_form` field, and the same name goes in the body of a JavaScript submit. The server
 keeps the name of the request that was refused with the errors, and the page shares it as the `_form` prop. A named form skips the
 errors another named form was sent back with and shows the others. Your controller needs nothing, as long as it has read the body (`ctx.input()`, or a request definition's `ctx.body`): the request carries the name,
-also when it calls `withErrors()` itself. A name is 1 to 128 UTF-16 units, and `<Form>` throws a `TypeError` on any other. A `GET` form sends no name, because it would land in the URL, and only skips the errors of another named form.
+also when it calls `withErrors()` itself. A name is 1 to 128 UTF-16 units without NUL, line breaks or unpaired surrogates, and `<Form>` throws a `TypeError` on any other, so build a name from a fixed string or an id, never from text a user entered. A `GET` form sends no name, because it would land in the URL, and only skips the errors of another named form.
 
 A form without a name, and errors without a name, show everywhere, as they did before. So name every form of a page that mixes
 the two, or the unnamed form still shows the errors of a named one. The server only learns the name from a body the request

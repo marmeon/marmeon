@@ -444,7 +444,7 @@ export type LayerBaseResult =
 /** Whether the request writes: only a write is sent back to a form. */
 const write = (request: Request): boolean => request.method !== 'GET' && request.method !== 'HEAD';
 
-/** The name of the form a body was sent from (its own `_form` field, 1 to 128 UTF-16 units), `undefined` for none — an own property only, never an inherited one. */
+/** The name of the form a body was sent from (its own `_form` field, 1 to 128 UTF-16 units, no NUL, CR, LF or unpaired surrogate), `undefined` for none — an own property only, never an inherited one. */
 function formNameIn(input: unknown): string | undefined {
   return typeof input === 'object' && input !== null && Object.hasOwn(input, FORM_NAME_FIELD)
     ? formNameOf((input as Record<string, unknown>)[FORM_NAME_FIELD])
