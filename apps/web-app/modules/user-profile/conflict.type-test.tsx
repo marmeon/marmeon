@@ -113,6 +113,15 @@ export class OwnConflictProp extends Controller {
     return this.view('user-profile/Links', { _conflict: 1 });
   }
 }
+/** `_form` is the session's shared prop too: the name of the form the errors were sent back from. */
+export class OwnFormProp extends Controller {
+  handle() {
+    // Type 'string' is not assignable to type 'undefined'.
+    // @ts-expect-error
+    return this.view('user-profile/Links', { _form: 'mine' });
+  }
+}
+expectTypeOf<PageProps<SearchProfileLinksController>['_form']>().toEqualTypeOf<string | null>();
 expectTypeOf<PageProps<SearchProfileLinksController>['_conflict']>().toEqualTypeOf<{
   message: string;
   current?: unknown;

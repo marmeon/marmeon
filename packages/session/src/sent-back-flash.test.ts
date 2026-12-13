@@ -1,6 +1,17 @@
 import { createApplication, defineModule } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
-import { conflict, Controller, HttpServiceProvider, RedirectResult, ValidationError, view, type PageObject } from '@marmeon/http';
+import {
+  conflict,
+  Controller,
+  defineRequest,
+  HttpServiceProvider,
+  RedirectResult,
+  ValidationError,
+  view,
+  type ContextOf,
+  type PageObject,
+} from '@marmeon/http';
+import type { StandardSchemaV1 } from '@marmeon/router';
 import { DOCUMENT_HEADER, SUBMIT_HEADER } from '@marmeon/http/internal';
 import {
   FLASH_WAITING_HEADER,
@@ -11,7 +22,7 @@ import {
   VERSION_HEADER,
 } from '@marmeon/http/protocol';
 import { createHttpKernel } from '@marmeon/server';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { SessionServiceProvider } from './provider.ts';
 import { Session } from './session.ts';
 import { SessionStore } from './store.ts';
@@ -122,6 +133,64 @@ class FreshInputController extends Controller {
   }
 }
 
+/** A body schema without a library: `email` must contain an `@`. */
+const emailSchema: StandardSchemaV1<unknown, { email: string }> = {
+  '~standard': {
+    version: 1,
+    vendor: 'test',
+    validate: (value) => {
+      const email = (value as { email?: unknown } | null)?.email;
+
+      return typeof email === 'string' && email.includes('@')
+        ? { value: { email } }
+        : { issues: [{ message: 'Invalid.', path: ['email'] }] };
+    },
+  },
+};
+const SignUpRequest = defineRequest({ schema: emailSchema });
+
+/** The route's own request fails validation before the controller runs: the kernel sends the form back. */
+class SignUpController extends Controller {
+  static request = SignUpRequest;
+  handle(_ctx: ContextOf<typeof SignUpRequest>) {
+    return new RedirectResult('/notes/page');
+  }
+}
+
+/** Reads the body, then sends the form back with its own errors and input. */
+class ReadingBackController extends Controller {
+  async handle(ctx: { input(): Promise<Record<string, unknown>> }) {
+    const input = await ctx.input();
+
+    return new RedirectResult()
+      .back()
+      .withErrors({ email: ['Mine.'] })
+      .withInput(input);
+  }
+}
+
+/** Refuses with errors before it read the body — it never does. */
+class UnreadErrorsController extends Controller {
+  handle() {
+    return new RedirectResult().back().withErrors({ email: ['Unread.'] });
+  }
+}
+
+/** A page that flashes errors of its own while a named record waits. */
+class FreshErrorsController extends Controller {
+  readonly #session: Session;
+  constructor(session: Session) {
+    super();
+    this.#session = session;
+  }
+
+  handle() {
+    this.#session.flashData('errors', { title: ['Own.'] });
+
+    return view('notes/Edit', { old: this.#session.old() });
+  }
+}
+
 const routes = openRoutes((Route) => {
   Route.post('/notes/1', () => {
     throw new ValidationError({ title: ['Required.'] }, { title: '', password: 'x' });
@@ -135,6 +204,10 @@ const routes = openRoutes((Route) => {
   Route.get('/notes/keep', KeepController);
   Route.get('/notes/fresh', FreshInputController);
   Route.get('/notes/page', EditController);
+  Route.post('/notes/sign-up', SignUpController);
+  Route.post('/notes/reading-back', ReadingBackController);
+  Route.post('/notes/errors-unread', UnreadErrorsController);
+  Route.get('/notes/fresh-errors', FreshErrorsController);
 });
 
 async function boot(store?: SessionStore, assetVersion?: string) {
@@ -489,5 +562,135 @@ describe('a form that fails validation', () => {
       vi.advanceTimersByTime(6 * 60_000);
       expect((await prefetch()).headers.get(FLASH_WAITING_HEADER)).toBeNull();
     });
+  });
+});
+
+describe('the name of the form a request was sent from', () => {
+  const FORM = { 'content-type': 'application/x-www-form-urlencoded' };
+  const post = (headers: Record<string, string>, body: string) => ({ method: 'POST', headers: { ...FORM, ...headers }, body });
+  const allProps = async (response: Response) => ((await response.json()) as PageObject).props as Record<string, unknown>;
+  const withoutForm = ({ _form, ...rest }: Record<string, unknown>) => rest;
+
+  it('names the record of a failed validation, and leaves the errors as they are for the same submit without the field', async () => {
+    const named = await boot();
+    const unnamed = await boot();
+
+    expect((await named('/notes/sign-up', post(NO_SCRIPT, '_form=newsletter&email=bad'))).status).toBe(303);
+    expect((await unnamed('/notes/sign-up', post(NO_SCRIPT, 'email=bad'))).status).toBe(303);
+    const withName = await allProps(await named('/notes/page', { headers: PAGE }));
+    const without = await allProps(await unnamed('/notes/page', { headers: PAGE }));
+
+    expect(withName._form).toBe('newsletter');
+    expect(withName.errors).toEqual({ email: ['Invalid.'] });
+    // Everything but the name is what a submit without the field shows.
+    expect({ ...withoutForm(withName), old: withoutForm(withName.old as Record<string, unknown>) }).toEqual(withoutForm(without));
+    expect(without._form).toBeNull();
+    // `old()` stays as it was: a field called `_form` is input like any other.
+    expect(withName.old).toEqual({ _form: 'newsletter', email: 'bad' });
+    expect(without.errors).toEqual({ email: ['Invalid.'] });
+  });
+
+  it('shares `_form: null` on a page with nothing sent back', async () => {
+    const send = await boot();
+
+    expect(await allProps(await send('/notes/page', { headers: PAGE }))).toMatchObject({ _form: null, errors: {} });
+  });
+
+  it('names a record the controller sends back itself after it read the body', async () => {
+    const send = await boot();
+
+    expect((await send('/notes/reading-back', post(NO_SCRIPT, '_form=profile&email=x'))).status).toBe(303);
+    const page = await allProps(await send('/notes/page', { headers: PAGE }));
+
+    expect(page._form).toBe('profile');
+    expect(page.errors).toEqual({ email: ['Mine.'] });
+  });
+
+  it('names the record of a conflict that goes back to the page', async () => {
+    const send = await boot();
+
+    expect((await send('/notes/stale', post(VISIT, '_form=profile&title=x'))).status).toBe(303);
+    const page = await allProps(await send('/notes/page', { headers: PAGE }));
+
+    expect(page._form).toBe('profile');
+    expect(page._conflict).toMatchObject({ message: expect.any(String) });
+  });
+
+  it('never waits on a body nobody read: a refusal before the controller read it answers at once, unnamed', async () => {
+    const send = await boot();
+    const reading = vi.spyOn(ReadableStream.prototype, 'getReader');
+
+    onTestFinished(() => reading.mockRestore());
+    // A body that never delivers a byte: a stalled upload. A JSON type, so that the method override of a form leaves it alone.
+    const stalled = () => new ReadableStream<Uint8Array>({}, { highWaterMark: 0 });
+    const refused = (path: string) =>
+      send(path, {
+        method: 'POST',
+        headers: { ...NO_SCRIPT, 'content-type': 'application/json' },
+        body: stalled(),
+        duplex: 'half',
+      } as Parameters<typeof send>[1]);
+
+    expect((await refused('/notes/errors-unread')).status).toBe(303);
+    expect(reading).not.toHaveBeenCalled();
+    const page = await allProps(await send('/notes/page', { headers: PAGE }));
+
+    expect(page.errors).toEqual({ email: ['Unread.'] });
+    expect(page._form).toBeNull();
+  });
+
+  it('names what the controller read: the same refusal after `input()` carries the field', async () => {
+    const send = await boot();
+    const body = JSON.stringify({ _form: 'profile', email: 'bad' });
+
+    expect(
+      (await send('/notes/reading-back', { method: 'POST', headers: { ...NO_SCRIPT, 'content-type': 'application/json' }, body }))
+        .status,
+    ).toBe(303);
+    expect((await allProps(await send('/notes/page', { headers: PAGE })))._form).toBe('profile');
+  });
+
+  it.each([
+    ['129 characters', `_form=${'x'.repeat(129)}&email=bad`],
+    ['an array', '_form[]=a&email=bad'],
+    ['an object', '_form[x]=a&email=bad'],
+    ['empty', '_form=&email=bad'],
+  ])('ignores a name that is %s: the errors still show', async (_label, body) => {
+    const send = await boot();
+
+    expect((await send('/notes/sign-up', post(NO_SCRIPT, body))).status).toBe(303);
+    const page = await allProps(await send('/notes/page', { headers: PAGE }));
+
+    expect(page._form).toBeNull();
+    expect(page.errors).toEqual({ email: ['Invalid.'] });
+  });
+
+  it('shares no name for errors the page flashed itself while a named record waits', async () => {
+    const send = await boot();
+
+    expect((await send('/notes/sign-up', post(NO_SCRIPT, '_form=newsletter&email=bad'))).status).toBe(303);
+    const page = await allProps(await send('/notes/fresh-errors', { headers: PAGE }));
+
+    expect(page.errors).toEqual({ title: ['Own.'] });
+    expect(page._form).toBeNull();
+  });
+
+  it('is sent again by a partial reload of the page that took the record; a prefetch gets none and leaves it waiting', async () => {
+    const send = await boot();
+    const own = { [DOCUMENT_HEADER]: 'tab-a', [SUBMIT_HEADER]: 's1' };
+
+    expect((await send('/notes/sign-up', post(bound('tab-a', 's1'), '_form=newsletter&email=bad'))).status).toBe(303);
+    const prefetched = await allProps(
+      await send('/notes/page', { headers: { ...PAGE, [DOCUMENT_HEADER]: 'tab-a', purpose: 'prefetch' } }),
+    );
+
+    expect(prefetched._form).toBeNull();
+    const partial = await allProps(
+      await send('/notes/page', {
+        headers: { ...PAGE, ...own, [PARTIAL_COMPONENT_HEADER]: 'notes/Edit', [PARTIAL_DATA_HEADER]: 'old' },
+      }),
+    );
+
+    expect(partial._form).toBe('newsletter');
   });
 });

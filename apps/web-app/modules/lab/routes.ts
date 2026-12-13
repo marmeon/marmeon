@@ -51,6 +51,11 @@ import {
   StoreLocalOidcAuthorizeController,
 } from './controllers/LocalOidcController.ts';
 import {
+  ShowFormsOnOnePageLabController,
+  StoreContactLabController,
+  StoreNewsletterLabController,
+} from './controllers/FormsOnOnePageLabController.ts';
+import {
   RaceValidationLabController,
   ShowValidationLabController,
   StoreValidationLabController,
@@ -82,6 +87,10 @@ export default defineRoutes((Route) => {
   lab.get('/validation', ShowValidationLabController);
   lab.post('/validation', StoreValidationLabController);
   lab.post('/validation/race', RaceValidationLabController);
+  // Two forms with the same field: each names itself (`_form`), so a rejected submit shows its errors only in its own form.
+  lab.get('/forms-on-one-page', ShowFormsOnOnePageLabController);
+  lab.post('/forms-on-one-page/contact', StoreContactLabController);
+  lab.post('/forms-on-one-page/newsletter', StoreNewsletterLabController);
   // Two forms that share a component: the fields a guest's create and edit forms have in common (`FormPart`).
   lab.get('/guests/new', CreateGuestLabController);
   lab.post('/guests', StoreGuestLabController);

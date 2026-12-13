@@ -285,10 +285,78 @@ Without JavaScript the browser loads the answer as a new page, and the option do
 - A hidden `_back` field names the page a refused form returns to. `<Form>` does not render it: your app sets the hidden field
   itself (see [validation](validation.md#from-schema-to-handler)). It
   travels with the client-side submit too, because `<Form>` removes only `_token` and `_method`. `r.object()` leaves it out of the
-  validated body; a strict schema of another library must allow it, as it allows `_token`.
+  validated body; a strict schema of another library must allow it, as it allows `_token`. The field is never dirty, remembered or restored, like `_token` and `_form`.
+- With `formName`, a form of a write route sends its name as `_form`. A `GET` form sends none.
 
 The [CSRF protection](csrf.md#forms-and-javascript) page explains when the token is needed. A `useForm()` form has no such
 fallback, because its fields live in React.
+
+### Several forms on one page
+
+When a request is refused and sent back to the page, every `<Form>` that has a field of the same name starts with that field's
+error. Without JavaScript, a contact form and a newsletter form that both have an `email` field would both show the error of
+the one you sent. Give each form a `formName`:
+
+```tsx title="modules/home/views/Contact.tsx"
+import { Form, Head } from '@marmeon/react';
+
+export default function Contact() {
+  return (
+    <main>
+      <Head title="Contact" />
+      <Form route="contact.send" formName="contact">
+        {(form) => (
+          <>
+            <input {...form.field('email')} />
+            {form.error('email') && <p role="alert">{form.error('email')}</p>}
+            <button>Send</button>
+          </>
+        )}
+      </Form>
+      <Form route="newsletter.join" formName="newsletter">
+        {(form) => (
+          <>
+            <input {...form.field('email')} />
+            {form.error('email') && <p role="alert">{form.error('email')}</p>}
+            <button>Subscribe</button>
+          </>
+        )}
+      </Form>
+    </main>
+  );
+}
+```
+
+A form of a write route (`POST`, `PUT`, `PATCH` or `DELETE`) renders its name as a hidden `_form` field, and the same name goes in the body of a JavaScript submit. The server
+keeps the name of the request that was refused with the errors, and the page shares it as the `_form` prop. A named form skips the
+errors another named form was sent back with and shows the others. Your controller needs nothing, as long as it has read the body (`ctx.input()`, or a request definition's `ctx.body`): the request carries the name,
+also when it calls `withErrors()` itself. A name is 1 to 128 UTF-16 units without NUL, line breaks or unpaired surrogates, and `<Form>` throws a `TypeError` on any other, so build a name from a fixed string or an id, never from text a user entered. A `GET` form sends no name, because it would land in the URL, and only skips the errors of another named form.
+
+A form without a name, and errors without a name, show everywhere, as they did before. So name every form of a page that mixes
+the two, or the unnamed form still shows the errors of a named one. The server only learns the name from a body the request
+already read; a controller that sends errors back without reading its body sends no name, and every form shows them
+([flash data](session.md#flash-data)).
+
+A form you write by hand adds the field itself:
+
+```html
+<form method="post" action="/newsletter">
+  <input type="hidden" name="_form" value="newsletter" />
+  <input name="email" />
+</form>
+```
+
+The page's `_form` prop holds the name the errors were sent back to, or `null`. A form you write by hand shows the page's errors
+when it is the one they belong to, or when the page names no form:
+
+```tsx
+const { props } = usePage();
+const mine = props._form === null || props._form === 'newsletter';
+// … {mine && props.errors.email && <p role="alert">{props.errors.email}</p>}
+```
+
+The name only tells a page which of its forms the errors belong to. It is no access check, and a request can send any name. With
+JavaScript, a submit already shows its errors only in its own form.
 
 ## Validating while typing
 

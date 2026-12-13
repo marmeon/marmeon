@@ -9,6 +9,7 @@ export { isConflictResult } from './conflict.ts';
 export { isIslandResult } from './island.ts';
 export { isLayerResult } from './layer.ts';
 export { flashableInput, Flasher, INTENDED_KEY, IntendedKey, isRedirectResult, OLD_INPUT_KEY } from './redirect.ts';
+export { FORM_NAME_FIELD, formNameOf } from './form-name.ts';
 export type { SentBack } from './redirect.ts';
 export { PageSession } from './page-session.ts';
 export { ServerClosing, ServerServing } from './server-closing.ts';

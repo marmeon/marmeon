@@ -137,6 +137,79 @@ describe('Session', () => {
     await request(store, id, (session) => expect(session.takeFlash().map((taken) => taken.id)).toEqual(['b']));
   });
 
+  it('names the form a record was sent back from: validated on read, never cast, and kept when the record is released', async () => {
+    const store = new MemorySessionStore();
+    const errors = { email: ['Invalid.'] };
+    const entry = (id: string, data: unknown) => ({ id, key: '_sent_back', data, document: 'tab-a' });
+    const shown = async (data: unknown, use: (session: Session) => void = () => {}) => {
+      const { id } = await request(store, undefined, (session) => session.queueSentBack(entry('n', data)));
+      let name: string | null | undefined;
+
+      await request(store, id, (session) => {
+        use(session);
+        session.expectSentBack('tab-a', undefined);
+        name = session.shownFormName();
+      });
+
+      return name;
+    };
+
+    expect(await shown({ errors, name: 'newsletter' })).toBe('newsletter');
+    // A record as the release before wrote it has no name.
+    expect(await shown({ errors })).toBeNull();
+    // A stored name of the wrong type or length is dropped, the errors stay.
+    for (const name of [42, 'x'.repeat(200), '', ['a'], { a: 1 }, null]) {
+      expect(await shown({ errors, name })).toBeNull();
+      const { id } = await request(store, undefined, (session) => session.queueSentBack(entry('m', { errors, name })));
+
+      await request(store, id, (session) => {
+        session.expectSentBack('tab-a', undefined);
+        expect(session.sentBack()).toEqual({ errors });
+        expect(session.shownErrors()).toEqual(errors);
+      });
+    }
+
+    // A name alone is no record.
+    expect(await shown({ name: 'newsletter' })).toBeNull();
+    // What the request flashed itself is no form's: no name, though a named record waits.
+    expect(await shown({ errors, name: 'newsletter' }, (session) => session.flashData('errors', { title: ['Own.'] }))).toBeNull();
+    // Input that no record mirrors shows as the plain copy of the previous request, and no form named that: no name, though the record has one.
+    const { id: mixed } = await request(store, undefined, (session) => {
+      session.queueSentBack(entry('p', { errors, name: 'newsletter' }));
+      session.flashInput({ email: 'typed' });
+    });
+
+    await request(store, mixed, (session) => {
+      session.expectSentBack('tab-a', undefined);
+      expect(session.old('email')).toBe('typed');
+      expect(session.shownFormName()).toBeNull();
+    });
+    // A put-back record keeps its name.
+    const { id } = await request(store, undefined, (session) =>
+      session.queueSentBack(entry('r', { errors, name: 'newsletter' })),
+    );
+
+    await request(store, id, (session) => {
+      session.expectSentBack('tab-a', undefined);
+      expect(session.sentBack()?.name).toBe('newsletter');
+      session.reflash();
+    });
+    await request(store, id, (session) => {
+      session.expectSentBack('tab-a', undefined);
+      expect(session.shownFormName()).toBe('newsletter');
+    });
+    // Released from its submit (the follow-up became a full load), it keeps the name too.
+    const { id: bound } = await request(store, undefined, (session) =>
+      session.queueSentBack({ ...entry('b', { errors, name: 'newsletter' }), form: 'submit-1' }),
+    );
+
+    await request(store, bound, (session) => session.releaseSentBack('tab-a', 'submit-1'));
+    await request(store, bound, (session) => {
+      session.expectSentBack('tab-a', undefined);
+      expect(session.shownFormName()).toBe('newsletter');
+    });
+  });
+
   it('keeps the conflict of a form that went back apart from the messages: only takeSentBack() takes it, validated, hidden from all()', async () => {
     const store = new MemorySessionStore();
     const entry = (id: string, data: unknown, document?: string) => ({

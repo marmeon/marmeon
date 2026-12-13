@@ -31,7 +31,8 @@ What the starter kit has, and a little more — each part tested here:
 - **More defaults:** development routes answer 404 outside development and 403 to a foreign host (`devOnly()`); `NODE_ENV` is
   asked positively; accounts that never confirmed an address go after 7 days, with their avatar, data export and
   notifications; the CSRF token is drawn on demand; validation never answers "taken" live; the lab
-  (`/lab/validation`) shows the rules, `when`, an async check, `exists` and `failOnDuplicate()` after a race.
+  (`/lab/validation`) shows the rules, `when`, an async check, `exists` and `failOnDuplicate()` after a race, and
+  `/lab/forms-on-one-page` two forms with the same field, where a rejected one shows its errors only in itself.
 - **Tab sync**: sign in, out or switch the language in one tab and the others follow; a tab with unsaved changes asks
   first, in the app's own `Confirm` (`layouts/Confirm.tsx`). Signing out clears the site's storage; the language
   switch only forces a full load (`clear({ siteData: false })`). `modules/auth/tab-sync.test.ts` drives two tabs against the app.

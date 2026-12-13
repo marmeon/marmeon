@@ -184,6 +184,7 @@ interface SharedProps {
         message: string;
         current?: unknown;
     } | null;
+    _form: string | null;
 }
 ```
 

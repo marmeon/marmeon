@@ -107,6 +107,12 @@ a follow-up that comes later than five minutes shows no errors, and during a rol
 that answers the follow-up shows the plain copy, as 1.1.0 always did. See
 [forms](forms.md#conflicts).
 
+The record also keeps the name of the form it came from: the `_form` field of the request that was refused, 1 to 128 UTF-16 units without NUL, CR, LF or an unpaired surrogate, else
+none. The name comes only from a body the request already read: a controller that sends errors back without reading its body names
+no form, and every form shows them. `ShareErrorsFromSession` shares it as the `_form` prop, which is `null` when none names one, or when the errors or input shown
+come from the page's own flash or from a plain copy. A process of the release before ignores the name and shows the errors in every
+form. [`<Form formName>`](forms.md#several-forms-on-one-page) sends the name and skips the errors of another form. The name only tells a page which form the errors belong to. It is no access check. A page's own prop called `_form` is dropped, like `_conflict`, so a page's own prop can neither fake nor hide the name.
+
 The errors and the input are also kept as plain flash data, which any next request ages: a prefetch, a poll or another tab takes it
 before the form's own page does. When a record mirrors that copy, the session marks it, and neither `errors` nor `old()` ever show
 a marked copy, whatever request asks and however long the record waits: only the record shows them, on the page of its submit.

@@ -32,6 +32,7 @@ import {
 import {
   actions,
   firstErrors,
+  FORM_NAME_FIELD,
   guard,
   hasServerMarkup,
   instant,
@@ -41,7 +42,9 @@ import {
   remember,
   revalidateOnBack,
   selection,
+  isFormName,
   isHistoryState,
+  isSentBackTo,
   liveValidationOnFirstUse,
   loadHistoryFallback,
   loadPageMessages,
@@ -930,6 +933,42 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     expect(
       firstErrors(page('users/Edit', '/users/1/edit', { errors: { name: ['Too short.', 'Taken.'], bio: 'Too long.' } })),
     ).toEqual({ name: 'Too short.', bio: 'Too long.' });
+  });
+
+  it('isFormName takes a string of 1 to 128 units and nothing else', () => {
+    expect(FORM_NAME_FIELD).toBe('_form');
+    expect(isFormName('a')).toBe(true);
+    expect(isFormName('a'.repeat(128))).toBe(true);
+    expect(isFormName('😀')).toBe(true); // a paired surrogate survives
+    // A form encoding or the HTML parser changes these: LF and CR (to CRLF), a lone surrogate (to U+FFFD), NUL (to U+FFFD).
+    for (const changed of ['a\nb', 'a\rb', 'x\ud800y', 'x\udc00y', 'x\ud800', 'a\u0000b'])
+      expect(isFormName(changed)).toBe(false);
+    expect(isSentBackTo(page('users/Edit', '/users/1/edit', { _form: 'a\nb' }), 'a\nb')).toBe(true);
+    expect(isFormName('')).toBe(false);
+    expect(isFormName('a'.repeat(129))).toBe(false);
+    for (const value of [42, null, undefined, {}, ['a'], true]) expect(isFormName(value)).toBe(false);
+  });
+
+  it('isSentBackTo skips only the errors another named form was sent back with', () => {
+    const sent = (props: Record<string, unknown>) => page('users/Edit', '/users/1/edit', props);
+    const names: [string, Record<string, unknown>][] = [
+      ['absent', {}],
+      ['null', { _form: null }],
+      ['42', { _form: 42 }],
+      ['empty', { _form: '' }],
+      ['129 units', { _form: 'x'.repeat(129) }],
+    ];
+
+    // A page without a usable name: every form takes the errors, as before.
+    for (const [, props] of names) {
+      for (const formName of [undefined, 'a', 'b']) expect(isSentBackTo(sent(props), formName)).toBe(true);
+    }
+
+    // An invalid name of the form is no name: the errors show, as before.
+    for (const invalid of ['', 'x'.repeat(129), 42 as never]) expect(isSentBackTo(sent({ _form: 'a' }), invalid)).toBe(true);
+    expect(isSentBackTo(sent({ _form: 'a' }), undefined)).toBe(true);
+    expect(isSentBackTo(sent({ _form: 'a' }), 'a')).toBe(true);
+    expect(isSentBackTo(sent({ _form: 'a' }), 'b')).toBe(false);
   });
 
   it('validates a plain form live: an input left shows the server’s message in the DOM, the password never leaves', async () => {

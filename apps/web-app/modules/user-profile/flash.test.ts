@@ -51,7 +51,7 @@ describe('flash messages: taken only by an answer that is shown', () => {
       .reloading<ShowUserProfileController>('user-profile/Show', { only: ['activity'] })
       .get(profile(ada))
       .assertOk();
-    expect(Object.keys(partial.page()!.props).sort()).toEqual(['_conflict', 'activity', 'errors']);
+    expect(Object.keys(partial.page()!.props).sort()).toEqual(['_conflict', '_form', 'activity', 'errors']);
     partial.assertFlash('toast', { message: 'Profile saved.' });
   });
 

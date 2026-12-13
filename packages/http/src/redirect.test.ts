@@ -583,6 +583,70 @@ class OnlyRedirectsController extends Controller {
   }
 }
 
+describe('RedirectResult: the name of the form sent back', () => {
+  /** A Flasher over the data the redirect flashed, recording the sent-back records it queues. */
+  function recording() {
+    const flashed: Record<string, unknown> = {};
+    const records: { data: unknown }[] = [];
+    const flasher = {
+      flashData: (key: string, value: unknown) => (flashed[key] = value),
+      flashed: (key: string) => flashed[key],
+      pull: () => undefined,
+      queueFlash: () => {},
+      queueSentBack: (record: { data: unknown }) => void records.push(record),
+      takeFlash: () => [],
+      hasFlash: () => false,
+    };
+
+    return { flasher, records };
+  }
+
+  const errors = { email: ['Invalid.'] };
+  const input = { email: 'bad' };
+
+  it('keeps the name beside the errors and the input of the record', () => {
+    const { flasher, records } = recording();
+
+    new RedirectResult().back().withErrors(errors).withInput(input).toResponse(request('POST'), {
+      routes: router,
+      flasher,
+      formName: 'newsletter',
+    });
+    expect(records.map((record) => record.data)).toEqual([{ errors, input, name: 'newsletter' }]);
+  });
+
+  it('leaves the `name` key out of a record that is sent without a name', () => {
+    const { flasher, records } = recording();
+
+    new RedirectResult().back().withErrors(errors).withInput(input).toResponse(request('POST'), { routes: router, flasher });
+    expect(records).toHaveLength(1);
+    expect(records[0]!.data).toEqual({ errors, input });
+    expect(Object.hasOwn(records[0]!.data as object, 'name')).toBe(false);
+  });
+
+  it.each([
+    ['empty', ''],
+    ['over 128 characters', 'x'.repeat(129)],
+    ['an array', ['a']],
+    ['a number', 42],
+  ])('drops a name that is %s', (_label, formName) => {
+    const { flasher, records } = recording();
+
+    new RedirectResult()
+      .back()
+      .withErrors(errors)
+      .toResponse(request('POST'), { routes: router, flasher, formName: formName as string });
+    expect(Object.hasOwn(records[0]!.data as object, 'name')).toBe(false);
+  });
+
+  it('queues nothing for a name alone', () => {
+    const { flasher, records } = recording();
+
+    new RedirectResult().back().toResponse(request('POST'), { routes: router, flasher, formName: 'newsletter' });
+    expect(records).toEqual([]);
+  });
+});
+
 describe('types', () => {
   it('keeps page props free of redirect branches', () => {
     // Only `saved` is checked: PageProps also carries the shared props, and test files augment those.

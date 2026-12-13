@@ -1,4 +1,7 @@
+import { FORM_NAME_FIELD, formNameOf } from '../form-name.ts';
 import { SUBMIT_HEADER, type PageObject } from '../protocol.ts';
+
+export { FORM_NAME_FIELD };
 
 /** The header of one submit of a form: a fresh id, which the conflict the server answers with waits for (`useForm`, `<Form>`). */
 export function submitHeaders(headers?: Record<string, string>): Record<string, string> {
@@ -33,6 +36,25 @@ export function firstErrors(page: PageObject): Record<string, string> {
       return typeof first === 'string' ? [[field, first] as const] : [];
     }),
   );
+}
+
+/** Whether a value is a form name the framework keeps: 1 to 128 UTF-16 units, no NUL, CR, LF or unpaired surrogate. `<Form formName>` refuses any other. */
+export function isFormName(value: unknown): value is string {
+  return formNameOf(value) !== undefined;
+}
+
+/**
+ * Whether the errors of a page were sent back to a form of this name — what a form asks before it starts with them. The page
+ * (the shared `_form` prop) names the form the request came from; a form that names itself skips only the errors another form
+ * named. A page that names no form (`null`, absent or invalid), and a form without a name or with an invalid one (see `isFormName`),
+ * take the errors as before: an error is never hidden for a name that cannot be compared. The name is no access check.
+ * See `docs/forms.md#several-forms-on-one-page`.
+ */
+export function isSentBackTo(page: { readonly props: object }, formName: string | undefined): boolean {
+  const pageName = formNameOf((page.props as { _form?: unknown })._form);
+  const ownName = formNameOf(formName);
+
+  return pageName === undefined || ownName === undefined || pageName === ownName;
 }
 
 /**
@@ -96,6 +118,12 @@ function comparable(value: unknown): unknown {
 /** The fields `<Form>` adds for browsers without JavaScript — never sent by a client-side submit (the header carries them). */
 export const FORM_TOKEN_FIELD = '_token';
 export const FORM_METHOD_FIELD = '_method';
+
+/** The hidden field an app sets to the page a refused form returns to (`BACK_FIELD` in `redirect.ts`, which the client may not import). A JavaScript submit still sends it. */
+const FORM_BACK_FIELD = '_back';
+
+/** The fields a form renders for the server's bookkeeping, not for its user: never part of its entries, so never dirty, remembered or restored. */
+const BOOKKEEPING_FIELDS: readonly string[] = [FORM_TOKEN_FIELD, FORM_METHOD_FIELD, FORM_NAME_FIELD, FORM_BACK_FIELD];
 
 /** Entries of a form, in document order: `[name, value]` — strings, or files. */
 export type FormEntries = readonly (readonly [string, FormDataEntryValue])[];
@@ -186,13 +214,13 @@ function controlsOf(form: { readonly elements: ArrayLike<unknown> }): Control[] 
 
 /**
  * The entries a form starts with — its controls' defaults (`defaultValue`, `defaultChecked`, the options selected in the
- * markup), as `new FormData(form)` would give them right after a reset. What "dirty" compares against. Files: none.
+ * markup), as `formEntries` would give them right after a reset: without files and without the bookkeeping fields. What "dirty" compares against.
  */
 export function defaultFormEntries(form: { readonly elements: ArrayLike<unknown> }): [string, string][] {
   const entries: [string, string][] = [];
 
   for (const control of controlsOf(form)) {
-    if (control.type === 'file') continue;
+    if (control.type === 'file' || BOOKKEEPING_FIELDS.includes(control.name)) continue;
     if (control.type === 'checkbox' || control.type === 'radio') {
       if (control.defaultChecked) entries.push([control.name, control.value || 'on']);
     } else if (control.options && control.type.startsWith('select')) {
@@ -210,11 +238,10 @@ export function defaultFormEntries(form: { readonly elements: ArrayLike<unknown>
   return entries;
 }
 
-/** The entries of a form now, without files and without the no-JavaScript fields (`_token`, `_method`). */
+/** The entries of a form now, without files and without the no-JavaScript fields (`_token`, `_method`, `_form`, `_back`): a remembered name must never be written back over the form's own. */
 export function formEntries(form: HTMLFormElement): [string, string][] {
   return [...new FormData(form)].filter(
-    (entry): entry is [string, string] =>
-      typeof entry[1] === 'string' && entry[0] !== FORM_TOKEN_FIELD && entry[0] !== FORM_METHOD_FIELD,
+    (entry): entry is [string, string] => typeof entry[1] === 'string' && !BOOKKEEPING_FIELDS.includes(entry[0]),
   );
 }
 
