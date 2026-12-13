@@ -1,5 +1,5 @@
 import type { PageProps } from '@marmeon/http';
-import { Head, useForm } from '@marmeon/react';
+import { Head, useForm, usePage } from '@marmeon/react';
 import type { ShowValidationLabController } from '../controllers/ValidationLabController.ts';
 
 /** What the inputs hold — strings and checkboxes; the rules read them (`age: '42'` is a number to `r.integer()`). */
@@ -18,9 +18,10 @@ interface Fields {
   kind: 'person' | 'company';
   vat: string;
   terms: boolean;
+  _back: string;
 }
 
-type TextField = Exclude<keyof Fields, 'kind' | 'terms'>;
+type TextField = Exclude<keyof Fields, 'kind' | 'terms' | '_back'>;
 
 /**
  * The rules of @marmeon/validation: a form whose schema is `rules` — messages in the request's language, the
@@ -29,6 +30,7 @@ type TextField = Exclude<keyof Fields, 'kind' | 'terms'>;
  * route without `unique`: the unique index answers through `failOnDuplicate()`, with the same message.
  */
 export default function Validation(_props: PageProps<ShowValidationLabController>) {
+  const page = usePage();
   const form = useForm<Fields>({
     name: '',
     email: '',
@@ -44,6 +46,8 @@ export default function Validation(_props: PageProps<ShowValidationLabController
     kind: 'person',
     vat: '',
     terms: false,
+    // The page this form lives on: a refused form comes back here even when the browser sends no Referer.
+    _back: page.url,
   });
   const error = (name: keyof Fields | '_') =>
     form.errors[name] && (
@@ -81,6 +85,7 @@ export default function Validation(_props: PageProps<ShowValidationLabController
           send('/lab/validation');
         }}
       >
+        <input type="hidden" name="_back" value={page.url} />
         {error('_')}
         {field('name', 'Name')}
         {field('email', 'E-mail', 'email')}
