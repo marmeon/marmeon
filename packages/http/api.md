@@ -2247,7 +2247,9 @@ export declare function isPackagePageName(key: string): boolean;
 // isSensitiveRememberField
 export declare function isSensitiveRememberField(field: string, include?: readonly string[]): boolean;
 // isSentBackTo
-export declare function isSentBackTo(page: PageObject, formName: string | undefined): boolean;
+export declare function isSentBackTo(page: {
+    readonly props: object;
+}, formName: string | undefined): boolean;
 // islands
 export declare const islands: import("../feature.ts").Feature<IslandsFeature>;
 // laterTarget

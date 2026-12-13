@@ -245,7 +245,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   if (formName !== undefined && !isFormName(formName))
     throw new TypeError('<Form formName> takes a name of 1 to 128 UTF-16 units.');
   const [errors, setErrors] = useState<Partial<Record<string, string>>>(() =>
-    isSentBackTo(page as never, formName) ? firstErrors(page as never) : errorRecord(),
+    isSentBackTo(page, formName) ? firstErrors(page) : errorRecord(),
   );
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState<VisitProgress | null>(null);

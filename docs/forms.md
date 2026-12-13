@@ -346,6 +346,15 @@ A form you write by hand adds the field itself:
 </form>
 ```
 
+The page's `_form` prop holds the name the errors were sent back to, or `null`. A form you write by hand shows the page's errors
+when it is the one they belong to, or when the page names no form:
+
+```tsx
+const { props } = usePage();
+const mine = props._form === null || props._form === 'newsletter';
+// … {mine && props.errors.email && <p role="alert">{props.errors.email}</p>}
+```
+
 The name only tells a page which of its forms the errors belong to. It is no access check, and a request can send any name. With
 JavaScript, a submit already shows its errors only in its own form.
 

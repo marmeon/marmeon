@@ -280,6 +280,7 @@ declare module '@marmeon/http/page' {
     'lab/ClientOnly': true;
     'lab/Devtools': true;
     'lab/Errors': true;
+    'lab/FormsOnOnePage': true;
     'lab/GuestCreate': true;
     'lab/GuestEdit': true;
     'lab/Invitation': true;

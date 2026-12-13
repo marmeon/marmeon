@@ -49,7 +49,7 @@ export function isFormName(value: unknown): value is string {
  * named. A page that names no form (`null`, absent or invalid), and a form without a name or with an invalid one (not 1 to 128 UTF-16
  * units), take the errors as before: an error is never hidden for a name that cannot be compared. The name is no access check. See `docs/forms.md#several-forms-on-one-page`.
  */
-export function isSentBackTo(page: PageObject, formName: string | undefined): boolean {
+export function isSentBackTo(page: { readonly props: object }, formName: string | undefined): boolean {
   const pageName = formNameOf((page.props as { _form?: unknown })._form);
   const ownName = formNameOf(formName);
 
