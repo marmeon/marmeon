@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -27,6 +28,7 @@ const REVIEWER = [
   'claude-model: sonnet',
   'claude-effort: high',
   'claude-tools: Read, Grep',
+  'codex-model: gpt-x',
   'codex-effort: xhigh',
   '---',
   '',
@@ -65,6 +67,7 @@ describe('the coding agents', () => {
         '# Generated from .agents/roles/reviewer.md by `pnpm agents:roles`; change the source, not this file.',
         'name = "reviewer"',
         'description = "Reviews one change. Read-only."',
+        'model = "gpt-x"',
         'model_reasoning_effort = "xhigh"',
         "developer_instructions = '''",
         'Before you start, read `.agents/skills/protocol/SKILL.md` and follow it.',
@@ -75,6 +78,31 @@ describe('the coding agents', () => {
       ].join('\n'),
     );
     expect(staleAgentFiles(dir)).toEqual([]);
+  });
+
+  it('read only the .md files of the roles folder, and none where there is no such folder', () => {
+    const dir = repository();
+
+    writeFileSync(join(dir, '.agents/roles/notes.txt'), 'Not a role.');
+
+    expect([...agentFiles(dir).keys()]).toEqual(['.claude/agents/reviewer.md', '.codex/agents/reviewer.toml']);
+    expect(agentFiles(tempDir('marmeon-agent-roles-'))).toEqual(new Map());
+  });
+
+  it('make --check exit with 1 and name the stale files, without writing them', () => {
+    const dir = repository();
+
+    mkdirSync(join(dir, 'scripts'));
+    copyFileSync(join(root, 'scripts/agent-roles.ts'), join(dir, 'scripts/agent-roles.ts'));
+    const run = () => spawnSync(process.execPath, ['scripts/agent-roles.ts', '--check'], { cwd: dir, encoding: 'utf8' });
+
+    const stale = run();
+
+    expect(stale.status).toBe(1);
+    expect(stale.stderr).toContain('.claude/agents/reviewer.md');
+    expect(existsSync(join(dir, '.claude/agents/reviewer.md'))).toBe(false);
+    writeAgentFiles(dir);
+    expect(run().status).toBe(0);
   });
 
   it('are stale when a role changed, and written again', () => {

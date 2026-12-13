@@ -1,6 +1,6 @@
 ---
 name: review-protocol
-description: How a Marmeon review pass runs (cold pass 1, plan pass 2), what it may touch, and the reply format. Preloaded by the review-* agents.
+description: How a Marmeon review pass runs (cold pass 1, plan pass 2), what it may touch, and the reply format. Read first by the review-* agents.
 ---
 
 # Review protocol

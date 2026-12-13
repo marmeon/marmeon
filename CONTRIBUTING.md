@@ -397,7 +397,7 @@ checked over every file of the repository — tracked, or new and not ignored. E
 
 15. **The coding agents are the ones their roles make**: `.claude/agents/` and `.codex/agents/` hold exactly the files `pnpm
     agents:roles` writes from `.agents/roles/` ([Coding agents](#coding-agents)) — none missing, none changed by hand, none left
-    from a removed role. A file there without the generated note is someone's own and is not checked.
+    from a removed role. A file there that no role makes and that lacks the generated note is someone's own and is not checked.
 
 A new rule joins the same script, with its test.
 

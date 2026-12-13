@@ -15,7 +15,7 @@ export const SKILLS = '.agents/skills';
 export const CLAUDE_AGENTS = '.claude/agents';
 export const CODEX_AGENTS = '.codex/agents';
 
-/** Marks a file this script writes; a file without it in the two target folders is left alone. */
+/** Marks a file this script writes; a file without it whose name no role makes is left alone. */
 export const GENERATED = 'by `pnpm agents:roles`';
 
 /** The keys a role's front matter may hold; `name` and `description` are required. */
