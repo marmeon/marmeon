@@ -823,11 +823,11 @@ export function createResponseFactory(
           throw new HttpError(406, debug(ctx.request) ? CONFLICT_FOR_PAGE : undefined);
         }
 
-        // Like a failed validation: the page's props are the current record, the flash is the conflict, `old()` the input. The input is a
+        // Like a failed validation (back to the page its `_back` field names, else the `Referer`): the page's props are the current record, the flash is the conflict, `old()` the input. The input is a
         // convenience for the refilled form: a body that cannot be read (too large, malformed) leaves it out, the conflict still goes back.
         const input = await (ctx.input?.() ?? Promise.resolve({})).catch(() => ({}));
         const back = new RedirectResult()
-          .back()
+          .backFrom(input)
           .withConflict({ message, current: result.current })
           .withInput(input)
           .header('vary', addVary(undefined, [...EXPECTS_JSON_VARY, PAGE_HEADER]).vary);

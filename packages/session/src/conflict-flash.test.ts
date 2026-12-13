@@ -1,6 +1,6 @@
 import { createApplication, defineModule, Translator } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
-import { conflict, HttpServiceProvider, view, type PageObject } from '@marmeon/http';
+import { conflict, Controller, HttpServiceProvider, view, type PageObject } from '@marmeon/http';
 import { DOCUMENT_HEADER, SUBMIT_HEADER } from '@marmeon/http/internal';
 import {
   FLASH_WAITING_HEADER,
@@ -13,13 +13,29 @@ import {
 import { createHttpKernel } from '@marmeon/server';
 import { describe, expect, it } from 'vitest';
 import { SessionServiceProvider } from './provider.ts';
+import { Session } from './session.ts';
 import { SessionStore } from './store.ts';
 import { MemorySessionStore } from './stores/memory.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { wrapped } from './test-helpers/wrapped-store.ts';
 
+/** A page that shows the old input of the refused form. */
+class OldInputController extends Controller {
+  readonly #session: Session;
+  constructor(session: Session) {
+    super();
+    this.#session = session;
+  }
+
+  handle() {
+    return view('notes/Edit', { note: 'current', old: this.#session.old() });
+  }
+}
+
 const routes = openRoutes((Route) => {
+  Route.get('/notes/page-old', OldInputController);
   Route.post('/notes/1', () => conflict({ updatedAt: 'T2' }, { message: 'Edited by Ada.' }));
+  Route.post('/hooks/notes', () => conflict({ updatedAt: 'T2' }, { message: 'Edited by Ada.' }));
   Route.post('/notes/huge', () => conflict({ document: 'x'.repeat(70_000) }, { message: 'Too big to keep.' }));
   Route.post('/notes/cycle', () => {
     const current: Record<string, unknown> = { updatedAt: 'T2' };
@@ -58,7 +74,7 @@ async function boot(store?: SessionStore, translated = false, assetVersion?: str
       root: import.meta.dirname,
       discover: false,
       providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider],
-      modules: [defineModule({ name: 'notes', routes, apiRoutes })],
+      modules: [defineModule({ name: 'notes', routes, apiRoutes, csrfExcept: ['/hooks/*'] })],
     },
     {
       env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', LOG_LEVEL: 'silent' },
@@ -177,6 +193,49 @@ describe('a form that is answered with conflict(current)', () => {
     const again = await props(await send('/notes/page', { headers: partial }));
 
     expect(again).toHaveProperty('_conflict', null);
+  });
+
+  it('goes back to the page the body’s _back field names when there is no Referer, and to the fallback for another host', async () => {
+    const send = await boot();
+    const { referer: _referer, ...withoutReferer } = VISIT;
+    const post = (_back: string) =>
+      send('/notes/1', {
+        method: 'POST',
+        headers: { ...withoutReferer, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: 'Mine', _back }),
+      });
+    const named = await post('/notes/1/edit');
+
+    expect(named.status).toBe(303);
+    expect(named.headers.get('location')).toBe('/notes/1/edit');
+    const next = await props(await send('/notes/page-old', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } }));
+
+    expect(next._conflict).toMatchObject({ message: 'Edited by Ada.' });
+    expect(next.old, 'the old input has no _back').toEqual({ title: 'Mine' });
+    expect((await post('https://evil.example/notes/1/edit')).headers.get('location')).toBe('/');
+    expect((await post('//evil.example')).headers.get('location')).toBe('/');
+  });
+
+  it('honours the _back field of a urlencoded post that asks for HTML, while CSRF stops it from another site', async () => {
+    const send = await boot();
+    const post = (headers: Record<string, string>) =>
+      send('/notes/1', { method: 'POST', headers, body: new URLSearchParams({ title: 'Mine', _back: '/notes/1/edit' }) });
+    const html = { accept: 'text/html', 'sec-fetch-site': 'same-origin' };
+
+    expect((await post(html)).headers.get('location')).toBe('/notes/1/edit');
+    expect((await post({ ...html, 'sec-fetch-site': 'cross-site' })).status).toBe(403);
+  });
+
+  it('ignores _back from another site on a route outside CSRF protection (conflict)', async () => {
+    const send = await boot();
+    const response = await send('/hooks/notes', {
+      method: 'POST',
+      headers: { accept: 'text/html', 'sec-fetch-site': 'cross-site' },
+      body: new URLSearchParams({ title: 'Mine', _back: '/settings/email' }),
+    });
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe('/');
   });
 
   it('speaks the request’s language in the flash, goes to the fallback without a Referer, and keeps going back when the body cannot be read', async () => {

@@ -129,8 +129,10 @@ a `Referrer-Policy` of `no-referrer` or `same-origin` that a controller set stay
     that holds an id is no right by itself (the link may be used up or revoked since), and a visitor without one gets a 404.
   - After the use, `redeem()` the row and `session.forget()` the id.
 
-  A request class with a schema always returns with `back()` on a failure. A form that must keep the token in its path validates in
-  its controller instead, and redirects to its own URL with `this.redirect(…)` and the input.
+  A request class with a schema returns with `back()` on a failure: to the page a hidden `_back` field names, else to the `Referer`,
+  else to `/`. On a page whose URL carries the token, `_back` would carry it too, so keep this recipe: trade the token first, and
+  put the field on the page after the trade. A form that must keep the token in its path validates in its controller instead,
+  and redirects to its own URL with `this.redirect(…)` and the input.
 
 The [URL generation](urls.md#a-link-that-is-used-once) page shows how to make and look up the token. The [code](#a-form-behind-a-token-in-code) below puts the rules together.
 

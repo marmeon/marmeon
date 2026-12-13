@@ -2,7 +2,7 @@ import { REDACTED_KEYS } from '@marmeon/core/internal';
 import { defineRoutes, Router, type HttpContext } from '@marmeon/router';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { Controller } from './controller.ts';
-import { INTENDED_KEY, isLocalPath, isRedirectResult, RedirectResult } from './redirect.ts';
+import { flashableInput, INTENDED_KEY, isLocalPath, isRedirectResult, RedirectResult } from './redirect.ts';
 import { isSensitiveField } from './sensitive-fields.ts';
 import type { PageProps } from './view.ts';
 
@@ -87,6 +87,102 @@ describe('RedirectResult', () => {
     expect(back('http://app.test///evil.example/x?a=1')).toBe('/evil.example/x?a=1');
     expect(back('http://app.test//%2f/evil.example')).toBe('/%2f/evil.example');
     expect(back('http://app.test/%2f/evil.example')).toBe('/%2f/evil.example');
+  });
+
+  describe('backFrom() — a refused form goes back to the page its _back field names', () => {
+    const SAME = { 'sec-fetch-site': 'same-origin' };
+    const backFrom = (input: Record<string, unknown>, referer?: string, headers: Record<string, string> = SAME) =>
+      new RedirectResult()
+        .backFrom(input)
+        .toResponse(request('POST', { ...(referer ? { referer } : {}), ...headers }), { routes: router })
+        .headers.get('location');
+
+    it('prefers a path of this site over the Referer', () => {
+      expect(backFrom({ _back: '/notes/7?tab=links' }, 'http://app.test/other')).toBe('/notes/7?tab=links');
+      expect(backFrom({ _back: '/notes/7' })).toBe('/notes/7');
+    });
+
+    it('ignores a value that is not a path of this site and falls back to the Referer, else to /', () => {
+      const BS = String.fromCharCode(92);
+      const huge = '/' + 'a'.repeat(2048);
+      const inherited = Object.create({ _back: '/x' }) as Record<string, unknown>;
+      const bad: unknown[] = [
+        '//evil.example',
+        '/' + BS + 'evil.example',
+        BS + BS + 'evil.example',
+        'https://evil.example/x',
+        'http:/evil.example',
+        'javascript:alert(1)',
+        '/a/..//evil.example',
+        '/x\r\nSet-Cookie: a=b',
+        '/x\tfoo',
+        '',
+        'notes',
+        ['/a', '/b'],
+        { x: '/a' },
+        42,
+        new File(['x'], '/a'),
+        huge,
+      ];
+
+      for (const value of bad) {
+        expect(backFrom({ _back: value }, 'http://app.test/form'), String(value)).toBe('/form');
+        expect(backFrom({ _back: value }), String(value)).toBe('/');
+      }
+
+      expect(backFrom(inherited, 'http://app.test/form'), 'inherited').toBe('/form');
+      expect(backFrom(inherited), 'inherited').toBe('/');
+    });
+
+    it('normalises to an ASCII path and query without a fragment, and keeps the bound inclusive', () => {
+      expect(backFrom({ _back: '/über?q=ä#frag' })).toBe('/%C3%BCber?q=%C3%A4');
+      expect(backFrom({ _back: '/€' })).toBe('/%E2%82%AC');
+      expect(backFrom({ _back: '/%2F%2Fevil.example' })).toBe('/%2F%2Fevil.example');
+      const edge = '/' + 'a'.repeat(2047);
+
+      expect(backFrom({ _back: edge })).toBe(edge);
+      expect(backFrom({ _back: edge + 'a' }), 'one over').toBe('/');
+    });
+
+    it('measures the bound after the encoding: a short value that encodes to more than 2048 characters is ignored', () => {
+      // 700 euro signs are 700 characters raw and 6300 encoded.
+      expect(backFrom({ _back: '/' + '€'.repeat(700) }, 'http://app.test/form')).toBe('/form');
+      // 600 characters of `ä` are 3600 encoded: over. 200 are 1200 encoded: under.
+      expect(backFrom({ _back: '/' + 'ä'.repeat(200) })).toBe('/' + '%C3%A4'.repeat(200));
+      expect(backFrom({ _back: '/' + 'ä'.repeat(342) }), '2053 encoded').toBe('/');
+    });
+
+    it('counts only for a request from this site’s own origin', () => {
+      const own = { _back: '/notes/7' };
+      const via = (headers: Record<string, string>) => backFrom(own, 'http://app.test/form', headers);
+
+      expect(via({ 'sec-fetch-site': 'same-origin' })).toBe('/notes/7');
+      for (const site of ['cross-site', 'same-site', 'none', 'unknown']) {
+        expect(via({ 'sec-fetch-site': site }), site).toBe('/form');
+      }
+
+      expect(via({ origin: 'http://app.test' }), 'no Fetch Metadata, matching Origin').toBe('/notes/7');
+      expect(via({ origin: 'http://evil.test' }), 'other Origin').toBe('/form');
+      expect(via({ origin: 'null' }), 'Origin: null').toBe('/form');
+      expect(via({}), 'neither header').toBe('/form');
+      expect(via({ 'sec-fetch-site': 'cross-site', origin: 'http://app.test' }), 'Fetch Metadata wins').toBe('/form');
+      expect(backFrom(own, undefined, { 'sec-fetch-site': 'cross-site' })).toBe('/');
+    });
+
+    it('is the only way a _back field counts: back() ignores it', () => {
+      const response = new RedirectResult().back().toResponse(request('POST', { referer: 'http://app.test/form' }), {
+        routes: router,
+      });
+
+      expect(response.headers.get('location')).toBe('/form');
+    });
+  });
+
+  it('leaves a top-level _back out of the old input, and keeps a nested one', () => {
+    expect(flashableInput({ _back: '/x', name: 'Ada', address: { _back: 'kept' } })).toEqual({
+      name: 'Ada',
+      address: { _back: 'kept' },
+    });
   });
 
   it('carries extra headers and fails loudly without a target', () => {

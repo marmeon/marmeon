@@ -293,6 +293,20 @@ describe('Session', () => {
     });
   });
 
+  it('flashInput leaves a top-level _back out of old(), and keeps a nested one', async () => {
+    const store = new MemorySessionStore();
+    const { id } = await request(store, undefined, (session) =>
+      session.flashInput({ _back: '/x', a: 1, nested: { _back: 'kept' } }),
+    );
+    let old: unknown;
+
+    await request(store, id, (session) => {
+      old = session.old();
+    });
+
+    expect(old).toEqual({ a: 1, nested: { _back: 'kept' } });
+  });
+
   it('an island resolved in-process reads the same old() and errors as its page: the record the page took, not a second take', async () => {
     const store = new MemorySessionStore();
     const record = {

@@ -74,7 +74,7 @@ A failed form flashes its errors and its input. The session's `ShareErrorsFromSe
 `errors` prop with every page of the `web` group, `{}` when there are none, so a form shows them next to its fields. `old(key)`
 returns the flashed input. The failed form, `redirect().withInput(input)` and `session.flashInput(input)` all leave out every
 field whose name looks like a secret (a password, a token, a card number, a one-time code, an API key; the same names that keep
-them out of [remembered input](forms.md#remembering-input)), the `_token` and every file, also inside nested objects and lists,
+them out of [remembered input](forms.md#remembering-input)), the `_token`, a top-level `_back` and every file, also inside nested objects and lists,
 and every field whose name your app added with `redact.keys` (or a package with `addKeys()`), matched exactly at any depth,
 ignoring case. So a password never reaches the session store through flashed input. A field named `__proto__` is left out at any
 depth, whatever way the input is flashed, and `old(key)` reads own keys only: `old('constructor')` is `undefined` unless the form sent one.

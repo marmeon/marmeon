@@ -264,6 +264,10 @@ The button that sends the form adds its own `name` and `value`, so a row of butt
   lands in a URL by accident.
 - Any other route's form posts its fields. `PUT`, `PATCH` and `DELETE` travel as a hidden `_method` field.
 - The page's CSRF token goes along as `_token`, when the page has one.
+- A hidden `_back` field names the page a refused form returns to. `<Form>` does not render it: your app sets the hidden field
+  itself (see [validation](validation.md#from-schema-to-handler)). It
+  travels with the client-side submit too, because `<Form>` removes only `_token` and `_method`. `r.object()` leaves it out of the
+  validated body; a strict schema of another library must allow it, as it allows `_token`.
 
 The [CSRF protection](csrf.md#forms-and-javascript) page explains when the token is needed. A `useForm()` form has no such
 fallback, because its fields live in React.
