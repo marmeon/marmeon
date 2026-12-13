@@ -102,6 +102,10 @@ describe('createHttpKernel — islands', async () => {
       '/islands/post',
       islandRoute(() => island('dashboard/Feed', {})),
     );
+    (Route.post as (path: string, action: unknown) => unknown)(
+      '/isl/:token',
+      islandRoute(() => island('dashboard/Feed', {})),
+    );
   });
 
   class DeferringIsland {
@@ -255,6 +259,18 @@ describe('createHttpKernel — islands', async () => {
     expect((await json(response)).message).toContain('islands answer GET requests only');
   });
 
+  it('names the declared route of a POST island, never the path with its token', async () => {
+    const token = ['ada', 'isl', 'z9q4k7'].join('-');
+    const response = await app.request(`/isl/${token}`, { method: 'POST', headers: ISLAND });
+    const { message } = await json(response);
+
+    expect(response.status).toBe(500);
+    expect(message).toBe(
+      '[dashboard/Feed] is an island, and islands answer GET requests only — the route POST /isl/:token returned this.island(…).',
+    );
+    expect(message).not.toContain(token);
+  });
+
   it('a 409 (a new build) passes as it is — the client loads the whole page again', async () => {
     const versioned = createHttpKernel(application, { assetVersion: 'v2' });
     const stale = await versioned.request('/islands/feed', { headers: { ...ISLAND, 'x-marmeon-version': 'v1' } });
@@ -269,7 +285,7 @@ describe('createHttpKernel — islands', async () => {
     expect(cookie.status).toBe(500);
     expect(cookie.headers.get('set-cookie')).toBeNull();
     expect((await json(cookie)).message).toContain(
-      "cookies.set('tracking') in an island request (GET /islands/cookie): an island is read-only",
+      "cookies.set('tracking') in an island request on the route GET /islands/cookie: an island is read-only",
     );
     const deferred = await app.request('/islands/defers', { headers: ISLAND });
 

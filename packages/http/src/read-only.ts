@@ -7,7 +7,7 @@ export class ReadOnlyError extends Error {
 
 /** What engages a request's {@link ReadOnly} guard. */
 export interface ReadOnlyOptions {
-  /** What the request is, for the message: `an island request (GET /dashboard/islands/sign-ins)`. */
+  /** What the request is, for the message: `an island request on the route GET /dashboard/islands/sign-ins`. */
   readonly reason: string;
   /** Throw on a write (development, tests) — otherwise the write is dropped and reported. */
   readonly strict: boolean;

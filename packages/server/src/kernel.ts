@@ -56,6 +56,7 @@ import {
   ResponseLifecycle,
   isVisit,
   speaksProtocol,
+  isRedirectResult,
   isResponseStatus,
   VERSION_HEADER,
   partialReloadOf,
@@ -92,6 +93,7 @@ import {
   keptFromSharedCaches,
   liveValidationFields,
   namesLocaleSegment,
+  routeLabel,
   SharedCacheWarnings,
   UrlLocales,
   VALIDATED_HEADER,
@@ -794,7 +796,8 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
         if (developed) return developed;
       }
 
-      return await toResponse(result, { request }, scope);
+      // The route only for a redirect, which names it when the session is missing; an error page does not carry it (its page object would show the route).
+      return await toResponse(result, isRedirectResult(result) ? { request, route: matched.get(failed) } : { request }, scope);
     } catch (failure) {
       // Building the error page failed too — most likely a shared prop (the database is down). Once more without
       // the request's scope, so with the error's own props only; server rendering failing is no reason (the browser
@@ -1164,20 +1167,25 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     // (a tab becoming visible is no activity), takes no flash data, sets no cookie.
     const epoch = routePath === SESSION_PATH;
     const readOnly = scope.has(ReadOnly) ? scope.make(ReadOnly) : undefined;
-    const shownPath = redactor.text(new URL(request.url).pathname);
+    // Only what the code declares: the matched route, never the request's path (a value in it can be a secret no mask knows).
+    const subject = () => {
+      const route = matched.get(request);
+
+      return route ? `the route ${redactor.text(routeLabel(route))}` : `a ${request.method} request outside any route`;
+    };
 
     if ((island || parent || live || upload || stream || epoch) && readOnly) {
       const reason = live
-        ? `a live validation (${request.method} ${shownPath})`
+        ? `a live validation on ${subject()}`
         : epoch
-          ? `the session's epoch (${request.method} ${shownPath})`
+          ? `the session's epoch on ${subject()}`
           : upload
-            ? `an upload (${request.method} ${shownPath})`
+            ? `an upload on ${subject()}`
             : stream
-              ? `an event stream (${request.method} ${shownPath})`
+              ? `an event stream on ${subject()}`
               : island
-                ? `an island request (${request.method} ${shownPath})`
-                : `a layer's base, resolved for its deep link (${request.method} ${shownPath})`;
+                ? `an island request on ${subject()}`
+                : `a layer's base, resolved for its deep link, on ${subject()}`;
       const rule = live
         ? 'a live validation is read-only — it checks the input and changes nothing: no session, cookies or flash data, no work after the response. Middleware with side effects skips them for it.'
         : epoch
@@ -1286,7 +1294,10 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     // streams on, computing its deferred props — cannot change the session, cookies or work after the response.
     if (!island && !parent && readOnly) {
       readOnly.engage({
-        reason: `${request.method} ${shownPath} after its response headers were sent (a deferred prop, streamed with the page)`,
+        // Read only when a write is refused: masking the path for every page would be work for a line almost never written.
+        get reason() {
+          return `${subject()} after its response headers were sent (a deferred prop, streamed with the page)`;
+        },
         rule: 'the response headers are out — a deferred prop streamed with the page cannot change the session, cookies or flash data, nor defer work after the response. Do that in the controller before it returns the page, or in an action.',
         strict: strictReadOnly,
         report: (message) => void guardedLog(() => logger.error(message)),

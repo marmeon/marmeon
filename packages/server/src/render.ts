@@ -84,7 +84,7 @@ import {
 } from '@marmeon/http/internal';
 import { UPLOAD_HEADER } from '@marmeon/http/protocol';
 import { addVary, EXPECTS_JSON_VARY, ownResponse, RequestNonce, type ResponseContext } from '@marmeon/router';
-import { localLocation } from '@marmeon/router/internal';
+import { localLocation, routeLabel } from '@marmeon/router/internal';
 import { urlFor } from '@marmeon/router/url';
 import {
   defaultToResponse,
@@ -783,6 +783,7 @@ export function createResponseFactory(
         routes: routes ?? noRouter,
         flasher,
         locale: translator?.locale,
+        route: ctx.route,
         intendedKey: scope?.has(IntendedKey) ? () => scope.make(IntendedKey).key : undefined,
       });
 
@@ -1078,7 +1079,7 @@ async function islandResponse(
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     // The types refuse this already (`Route.post(…)` with an island's controller); a route built without them fails here.
     throw new Error(
-      `[${result.component}] is an island, and islands answer GET requests only — ${request.method} ${new URL(request.url).pathname} returned this.island(…).`,
+      `[${result.component}] is an island, and islands answer GET requests only — ${ctx.route ? `the route ${routeLabel(ctx.route)}` : 'the route'} returned this.island(…).`,
     );
   }
 

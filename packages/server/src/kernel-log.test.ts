@@ -220,7 +220,7 @@ describe('createHttpKernel — what its error lines write', async () => {
             headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-region': 'island' },
           }),
         ),
-      /^cookies\.set\('tracking'\) in an island request \(GET .*\).* \(dropped\)$/,
+      /^cookies\.set\('tracking'\) in an island request on the route GET .*: .* \(dropped\)$/,
     );
   });
 
