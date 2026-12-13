@@ -298,6 +298,24 @@ develop, and the build stops with the file, the line and the fix:
 An indirect import counts too. When a page imports a helper that imports a controller, the error names the helper's line and the
 way from the page to it. Tests check the same: server rendering in tests and Vitest with `marmeon({ test: true })`.
 
+The check also looks at the server module itself. Every server module the browser loads any other way than through a value import in
+your code is refused where it is loaded, when it comes through one of these ways: `import.meta.glob`, a plugin's virtual module, `?raw` or `?url`, a package's code, a name a
+plugin resolves to one of your files. A test file in a server folder counts like
+any other file there. The overlay and the build name the module and, where Vite knows it, the importer, and show none of its source.
+An app that ships server code this way stops: an `import.meta.glob` over a folder with server modules is the case to expect, and its
+build fails. A third-party package that imports your files, and that Vite pre-bundles in development, is read without this
+check there; the build refuses it. Tests with `marmeon({ test: true })` skip this check, because nothing there reaches a browser; the
+check on the imports of your own code still runs. With `server.warmup.clientFiles` naming server modules, `marmeon dev` logs a
+pre-transform error for each. The list above is what the check knows today, not a promise that nothing else loads a file.
+
+`new URL('./file', import.meta.url)` in your code counts like a value import: Vite copies or inlines the file into the assets, and the
+check refuses the line when the file is a server module. It resolves the path the way Vite does for the common cases: a path starting with `.` like an import
+(extensions, `index`, `.js` for `.ts`), any other path against the folder or, with `/`, the root, through aliases and `#` imports.
+It recognises the plain spelling only: a string literal and `import.meta.url` itself, as two arguments, without a type expression
+such as `as const` or parentheses around either. Vite also reads other spellings, and this check does not see them; neither does it
+look at `publicDir`. A path written with `\` or in a letter case other than the file's on disk is not matched either. A `@vite-ignore` comment right after the opening parenthesis skips the line, as it does for Vite. A server module
+that a worker imports is refused in the worker's own build.
+
 These files are server modules by convention:
 
 | Pattern | What |
@@ -366,7 +384,7 @@ export default defineConfig({
 });
 ```
 
-In this mode the plugin sets up module resolution, the container's injection, the virtual modules and the server-import check,
+In this mode the plugin sets up module resolution, the container's injection, the virtual modules and the check of your own code's server imports,
 and nothing for the browser: no entries, no HTML, no nonce and no build settings.
 
 Resolution includes the condition `@marmeon/source`, so a test loads the sources of a package in your workspace with no variable. A

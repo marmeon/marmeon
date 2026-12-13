@@ -1,5 +1,5 @@
 import { readFileSync, realpathSync } from 'node:fs';
-import { matchesGlob, relative, sep } from 'node:path';
+import { basename, matchesGlob, relative, sep } from 'node:path';
 import { declaredServerModules, SERVER_MODULES, type ServerModule } from '@marmeon/core/internal';
 import { parseSync } from 'oxc-parser';
 import type { Plugin, ResolvedConfig } from 'vite';
@@ -14,6 +14,21 @@ export const SERVER_PACKAGES: readonly string[] = ['@marmeon/mail', '@marmeon/re
 const CLIENT_LAYOUTS = ['layouts/**', 'modules/*/layouts/**'];
 const TEST_FILE = /\.(?:test|spec|type-test)\.[cm]?[jt]sx?$/;
 
+/**
+ * The paths a module id or a URL may name: with the query cut and a `#` cut in the last segment only (the usual case — a folder may
+ * be called `c#`), and cut at the first `?` or `#` like Vite's `cleanUrl` (a leading `#` is a subpath import, not a fragment). A
+ * check that judged one reading would be skipped by whichever the other reads, so every one is judged.
+ */
+function readings(path: string): string[] {
+  const query = path.indexOf('?');
+  const head = query === -1 ? path : path.slice(0, query);
+  const hash = head.lastIndexOf('#');
+  const last = hash > head.lastIndexOf('/') ? head.slice(0, hash) : head;
+  const first = path.slice(0, 1) + path.slice(1).split(/[?#]/, 1)[0]!;
+
+  return [...new Set([last, first])];
+}
+
 export interface ServerImportsOptions {
   /** The page glob (`modules/*\/views/**\/*.tsx`), client code. */
   readonly pages: readonly string[];
@@ -21,6 +36,8 @@ export interface ServerImportsOptions {
   readonly client: string;
   /** More server modules (globs relative to the app root); `!glob` takes modules out. */
   readonly serverModules?: readonly string[];
+  /** Vitest runs the app (`marmeon({ test: true })`): its client environment loads modules for itself and reaches no browser. */
+  readonly test?: boolean;
 }
 
 /** A value import of one of the app's own modules. */
@@ -32,6 +49,8 @@ interface Edge {
   readonly hint: string;
   /** Set when the import names a package of `SERVER_PACKAGES`: `target` is then the specifier, not a file. */
   readonly serverPackage?: boolean;
+  /** Set for `new URL('<file>', import.meta.url)`: Vite ships the file's text, so only the target itself is judged. */
+  readonly url?: boolean;
 }
 
 interface Problem {
@@ -87,6 +106,46 @@ export function serverImports(options: ServerImportsOptions): Plugin {
     excluded.some((pattern) => matchesGlob(rel, pattern))
       ? undefined
       : serverModules.find((module) => matchesGlob(rel, module.pattern));
+  /** An importer for a message: a virtual id without its `\0`, a file under the app's root relative to it, a package file from its `node_modules/`. */
+  const shown = (id: string): string => {
+    const path = id.replace(/^\0/, '').split('?')[0]!;
+    const base = roots.find((dir) => path.startsWith(dir));
+    const at = path.lastIndexOf('/node_modules/');
+
+    if (at !== -1) return path.slice(at + 1);
+
+    return base === undefined ? path : path.slice(base.length);
+  };
+  /** The reading of a resolved id that is one of the app's files. */
+  const pick = (id: string): string | undefined => readings(id).find((reading) => own(reading) !== undefined);
+  /**
+   * The server module a `new URL('<literal>', import.meta.url)` may name, found through `resolve` (an id, or `undefined`). Vite
+   * resolves a URL starting with `.` like an import (extensions, `index`, `.js` for `.ts`): any server module that resolves counts.
+   * It resolves every other URL against the folder or the root and reads that very file, `.js` for `.ts` allowed: a server module
+   * counts when its name is the one the URL ends in.
+   */
+  const urlTarget = async (
+    literal: string,
+    resolve: (candidate: string) => Promise<string | undefined>,
+  ): Promise<string | undefined> => {
+    const dotted = literal.startsWith('.');
+
+    for (const specifier of readings(literal)) {
+      const name = specifier.split('/').pop()!;
+
+      for (const candidate of dotted || specifier.startsWith('/') ? [specifier] : [specifier, `./${specifier}`]) {
+        const id = await resolve(candidate);
+
+        for (const reading of id === undefined ? [] : readings(id)) {
+          const rel = own(reading);
+
+          if (rel !== undefined && serverModule(rel) && (dotted || sameName(basename(reading), name))) return reading;
+        }
+      }
+    }
+
+    return undefined;
+  };
   const isClientRoot = (rel: string) => !TEST_FILE.test(rel) && clientRoots.some((pattern) => matchesGlob(rel, pattern));
   /** Specifiers that can name one of the app's files: relative, root-absolute, subpath imports (`#modules/…`), aliases. */
   const resolvable = (specifier: string) =>
@@ -133,14 +192,42 @@ export function serverImports(options: ServerImportsOptions): Plugin {
       states.clear();
     },
     async transform(code, id, transformOptions) {
-      const path = id.split('?')[0]!;
-
       if (id.startsWith('\0')) return undefined;
-      const rel = own(path);
+      // The reading that is a server module wins: it is the one to refuse.
+      const named = readings(id).flatMap((reading) => {
+        const rel = own(reading);
 
-      if (rel === undefined) return undefined;
-      const environment = (this as { environment?: { name: string; config: { consumer: string } } }).environment;
+        return rel === undefined ? [] : [{ path: reading, rel }];
+      });
+      const { path, rel } = named.find((entry) => serverModule(entry.rel)) ?? named[0] ?? {};
+
+      if (path === undefined || rel === undefined) return undefined;
+      const environment = (this as { environment?: Environment }).environment;
       const client = environment ? environment.config.consumer === 'client' : transformOptions?.ssr !== true;
+
+      // What the client environment transforms, dev serves to the browser and the build bundles into it — whoever loads it: a
+      // virtual module, a package, a name a plugin resolves, `import.meta.glob`, `?raw`. A test run reaches no browser.
+      if (client && !options.test) {
+        const server = serverModule(rel);
+
+        if (server) {
+          const importers = [...(environment?.moduleGraph?.getModuleById(id)?.importers ?? [])].map(
+            (node) => node.id ?? node.url,
+          );
+          const by = importers.length > 0 ? ` (imported by ${importers.map(shown).join(', ')})` : '';
+          const message = `[marmeon] ${rel} — ${server.what} is server code, and the browser loads it${by}: whatever loads it bundles it into the browser. Import it on the server only; if the browser needs a value from it, move that value into a module both sides import.`;
+
+          // Vite appends the source of the module being transformed (`pluginCode`) to an error it formats itself, and sends it to
+          // the browser's overlay. An error that carries its own `pluginCode`, plugin and id goes through unchanged.
+          this.error(
+            Object.assign(new Error(message), {
+              plugin: 'marmeon:server-imports',
+              id,
+              pluginCode: '(source withheld: server code)',
+            }),
+          );
+        }
+      }
 
       // The SSR build may bundle server code; the client build has already checked what reaches the browser.
       if (command === 'build' && !client) return undefined;
@@ -164,13 +251,25 @@ export function serverImports(options: ServerImportsOptions): Plugin {
             continue;
           }
 
+          if (found.url) {
+            // Vite resolves the URL itself and reads the file without a transform: this is where we resolve it the same way.
+            const hit = await urlTarget(found.specifier, async (candidate) => {
+              const resolved = await this.resolve(candidate, file, { skipSelf: true });
+
+              return resolved && !resolved.external ? resolved.id : undefined;
+            });
+
+            if (hit) edges.push({ ...found, target: hit });
+            continue;
+          }
+
           if (!resolvable(found.specifier)) continue;
           const resolved = await this.resolve(found.specifier, file, { skipSelf: true });
 
           if (!resolved || resolved.external) continue;
-          const target = resolved.id.split('?')[0]!;
+          const target = pick(resolved.id);
 
-          if (own(target) !== undefined) edges.push({ ...found, target });
+          if (target !== undefined) edges.push({ ...found, target });
         }
 
         return edges;
@@ -196,6 +295,9 @@ export function serverImports(options: ServerImportsOptions): Plugin {
             problems.push({ file, edge, what: server.what });
             continue;
           }
+
+          // Vite copies the text of a `new URL()` target and runs no code of it: it is no client code.
+          if (edge.url) continue;
 
           if (!state.parents.has(edge.target) && edge.target !== file) state.parents.set(edge.target, file);
           if (client || state.reached.has(edge.target)) continue;
@@ -223,11 +325,23 @@ export function serverImports(options: ServerImportsOptions): Plugin {
         const chain = isClientRoot(at) ? [] : chainOf(file, state.parents, own);
         const via = chain.length > 1 ? ` (${at} is client code: ${chain.join(' → ')})` : '';
 
+        if (edge.url)
+          return `[marmeon] ${at}:${edge.line}:${edge.column} — names ${own(edge.target)} in new URL(…, import.meta.url): ${what} is server code, and Vite ships the file with the browser's assets. ${edge.hint}`;
+
         return `[marmeon] ${at}:${edge.line}:${edge.column} — imports ${edge.serverPackage ? edge.target : own(edge.target)} as a value${via}: ${what} is server code, and a value import bundles it — with everything it imports — into the browser. ${edge.hint}`;
       });
 
       this.error(lines.join('\n'));
     },
+  };
+}
+
+/** The part of the environment the plugin reads (Vite's `this.environment`). */
+interface Environment {
+  readonly name: string;
+  readonly config: { readonly consumer: string };
+  readonly moduleGraph?: {
+    getModuleById(id: string): { readonly importers: Iterable<{ readonly id: string | null; readonly url: string }> } | undefined;
   };
 }
 
@@ -250,6 +364,7 @@ type Node = { type: string; start: number; end: number; [key: string]: any };
  * The imports of a module that load another module at runtime — everything but `import type`, `export type … from` and
  * `export type * from`. `import { type A } from` counts: with `verbatimModuleSyntax` it stays as `import {} from …` and loads
  * the module (and so does `export { type A } from`). `import()` with a literal counts; a `typeof import()` type does not.
+ * So does `new URL('<literal>', import.meta.url)`, marked `url`: Vite ships the file it names, unless a `@vite-ignore` comment is there.
  */
 export function valueImports(code: string, filename: string): Omit<Edge, 'target'>[] {
   if (!/\bimport\b|\bexport\b/.test(code)) return [];
@@ -285,7 +400,84 @@ export function valueImports(code: string, filename: string): Omit<Edge, 'target
     });
   }
 
+  // `new URL('<file>', import.meta.url)`: Vite reads the file as an asset, without a transform, and ships its text (inlined as a
+  // data URL or copied to the assets). Which file it means is decided where the edge is resolved (`edgesOf`); here only the literal
+  // as written, and not the ones Vite leaves unprocessed: a URL with a scheme, a `@vite-ignore` comment.
+  if (/\bimport\.meta\.url\b/.test(code)) {
+    for (const node of newUrls(program as Node)) {
+      const [first] = node.arguments as Node[];
+      const literal = first!.type === 'TemplateLiteral' ? (first!.quasis[0].value.cooked as string) : (first!.value as string);
+
+      if (ignored(code.slice(node.callee.end, first!.start))) continue;
+      if (literal === '' || /^[a-z][a-z\d+.-]*:/i.test(literal)) continue;
+
+      found.push({
+        specifier: literal,
+        ...at(node.start),
+        url: true,
+        hint: 'Ask the server for what the page needs (a prop, a route) instead.',
+      });
+    }
+  }
+
   return found.sort((a, b) => a.line - b.line || a.column - b.column);
+}
+
+/**
+ * Whether the text between `URL` and the first argument is `(` and comments, one of them `@vite-ignore`: the form Vite skips. A comment
+ * before the `(` is not counted, and neither is any other text; then the URL is judged.
+ */
+function ignored(between: string): boolean {
+  const comments = /^\s*\(((?:\s|\/\*[^]*?\*\/|\/\/[^\n]*\n)*)$/.exec(between)?.[1];
+
+  return comments !== undefined && /\/\*\s*@vite-ignore\s*\*\/|\/\/\s*@vite-ignore/.test(comments);
+}
+
+/** `.js` for `.ts`: the file Vite reads for a URL that names `name`. */
+function sameName(file: string, name: string): boolean {
+  return file === name || file === name.replace(/\.([cm]?)js(x?)$/, '.$1ts$2');
+}
+
+/**
+ * `new URL(<string literal>, import.meta.url)` in a module: the plain spelling, exactly these two arguments, `import.meta.url` as
+ * itself. Other spellings (a type expression such as `as const`, parentheses, `new (URL)`, a computed path) are not recognised —
+ * Vite reads some of them all the same, and this check does not see them.
+ */
+function newUrls(root: Node): Node[] {
+  const found: Node[] = [];
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+
+      return;
+    }
+
+    if (typeof value !== 'object' || value === null) return;
+    const node = value as Node;
+
+    if (node.type === 'NewExpression' && node.callee.type === 'Identifier' && node.callee.name === 'URL') {
+      const [first, second, ...more] = node.arguments as Node[];
+      const literal =
+        more.length === 0 &&
+        first !== undefined &&
+        ((first.type === 'Literal' && typeof first.value === 'string') ||
+          (first.type === 'TemplateLiteral' && first.expressions.length === 0));
+      const meta =
+        second?.type === 'MemberExpression' &&
+        !second.computed &&
+        second.property.name === 'url' &&
+        second.object.type === 'MetaProperty' &&
+        second.object.meta.name === 'import';
+
+      if (literal && meta) found.push(node);
+    }
+
+    for (const [key, child] of Object.entries(node)) if (key !== 'parent') visit(child);
+  };
+
+  visit(root);
+
+  return found;
 }
 
 function importHint(node: Node, specifier: string): string {

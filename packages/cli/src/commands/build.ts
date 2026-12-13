@@ -194,16 +194,26 @@ export class BuildCommand {
  * in `@marmeon/vite` — readable on their own, no stack. Anything else is thrown on.
  */
 function pluginProblems(error: unknown): { routes: string[]; imports: string[] } | undefined {
+  const problems = { routes: [] as string[], imports: [] as string[] };
+
+  return collectProblems(error, problems) ? problems : undefined;
+}
+
+/** Fills `problems` from `error.errors`; an error of another plugin that wraps a bundle (a worker's) is read through its own `errors`. */
+function collectProblems(error: unknown, problems: { routes: string[]; imports: string[] }, depth = 0): boolean {
   const errors = (error as { errors?: unknown } | null)?.errors;
 
-  if (!Array.isArray(errors) || errors.length === 0) return undefined;
+  if (!Array.isArray(errors) || errors.length === 0 || depth > 3) return false;
   const plugins = { 'marmeon:routes': 'routes', 'marmeon:server-imports': 'imports' } as const;
-  const problems = { routes: [] as string[], imports: [] as string[] };
 
   for (const entry of errors as { plugin?: unknown; message?: unknown }[]) {
     const kind = plugins[entry.plugin as keyof typeof plugins];
 
-    if (kind === undefined) return undefined;
+    if (kind === undefined) {
+      if (!collectProblems(entry, problems, depth + 1)) return false;
+      continue;
+    }
+
     problems[kind].push(
       ...String(entry.message ?? '')
         .split('\n')
@@ -211,5 +221,5 @@ function pluginProblems(error: unknown): { routes: string[]; imports: string[] }
     );
   }
 
-  return problems;
+  return true;
 }

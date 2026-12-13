@@ -36,7 +36,7 @@ import {
 import { ROUTE_SINKS, type RouteSink } from './route-references.ts';
 import { routesModule } from './routes-module.ts';
 import { testPackages } from './test-packages.ts';
-import { serverImports } from './server-imports.ts';
+import { serverImports, type ServerImportsOptions } from './server-imports.ts';
 
 /**
  * The export condition that maps framework packages to their TypeScript sources inside the
@@ -122,7 +122,7 @@ export interface MarmeonOptions {
    */
   fonts?: readonly MarmeonFont[];
   /**
-   * For `vitest.config.ts`: conditions, injection, virtual modules (and `virtual:marmeon/test-packages`) and the server-import check only — no entries,
+   * For `vitest.config.ts`: conditions, injection, virtual modules (and `virtual:marmeon/test-packages`) and the check of the app's own server imports only — no entries,
    * no HTML, no CSP nonce, no pre-bundling, no build settings. Default `false`. See docs/vite.md#tests.
    */
   test?: boolean;
@@ -196,6 +196,12 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
   checkFonts(options.fonts ?? []);
   const entries: MarmeonEntries = { ...DEFAULT_ENTRIES, ...options.entries };
   const api: MarmeonPluginApi = { entries, surfaces: [] };
+  const importsOptions: ServerImportsOptions = {
+    pages: [PAGES_GLOB],
+    client: entries.client,
+    ...(options.serverModules ? { serverModules: options.serverModules } : {}),
+    ...(options.test ? { test: true } : {}),
+  };
   let packages: readonly PackageSurface[] = [];
   let resolveLikeApp: ReturnType<ResolvedConfig['createResolver']> | undefined;
   let appRoot = process.cwd();
@@ -324,6 +330,9 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
           }
 
           result.build = { outDir: 'dist/client', emptyOutDir: true, manifest: true, rolldownOptions };
+          // A worker is bundled with plugins of its own, the app's are not among them: the guard joins them. Vite chains this with the
+          // app's own `worker.plugins` when it merges the configs.
+          result.worker = { plugins: () => [serverImports(importsOptions)] };
         }
       }
 
@@ -400,11 +409,7 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
       packageDirectories: () => uiPackageSettings(packages).directories,
       ...(options.test ? { test: true } : {}),
     }),
-    serverImports({
-      pages: [PAGES_GLOB],
-      client: entries.client,
-      ...(options.serverModules ? { serverModules: options.serverModules } : {}),
-    }),
+    serverImports(importsOptions),
     images(options.images),
     // `enforce: 'pre'` orders it, so no other plugin changes its position.
     ...(options.test ? [testPackages()] : []),
