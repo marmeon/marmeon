@@ -1515,21 +1515,23 @@ describe('Session', () => {
     const api = new Request(`http://app.test/api/notes/${secret}`, { method: 'POST' });
     const route = { methods: ['POST'], path: '/api/notes', routeName: 'notes.store' };
     const message = (what: string, named: string) =>
-      `${what} needs a session, and the route${named} runs without one: StartSession is not among its middleware. Put the route in the web group (an API route has none), or add StartSession to its group.`;
+      `${what} needs a session, and the route ${named} runs without one: StartSession is not among its middleware. Put the route in the web group (an API route has none), or add StartSession to its group.`;
 
     expect(() =>
       new RedirectResult('/').with('status', 'Saved.').toResponse(api, { routes: new Router(), flasher: session, route }),
-    ).toThrow(message('redirect().with()', ' POST /api/notes (notes.store)'));
+    ).toThrow(message('redirect().with()', 'POST /api/notes (notes.store)'));
     expect(() =>
       new RedirectResult('/')
         .flash('toast', 'Saved.' as never)
         .toResponse(api, { routes: new Router(), flasher: session, route }),
-    ).toThrow(message('redirect().flash()', ' POST /api/notes (notes.store)'));
+    ).toThrow(message('redirect().flash()', 'POST /api/notes (notes.store)'));
     // Outside a route it names none, and the request's path is no substitute.
     const fail = () =>
       new RedirectResult('/').with('status', 'Saved.').toResponse(api, { routes: new Router(), flasher: session });
 
-    expect(fail).toThrow(message('redirect().with()', ''));
+    expect(fail).toThrow(
+      'redirect().with() needs a session, and this POST request outside any route runs without one: no global middleware starts a session. Add StartSession to the global middleware, or answer without flash data.',
+    );
     // Without data to keep it needs none: intended() goes to its fallback.
     expect(
       new RedirectResult('/notes').intended().toResponse(api, { routes: new Router(), flasher: session }).headers.get('location'),

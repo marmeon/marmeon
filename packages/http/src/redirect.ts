@@ -206,7 +206,7 @@ export class RedirectResult {
   /** @internal — the kernel turns the result into the redirect. */
   toResponse(request: Request, { routes, flasher, locale, route, intendedKey }: RedirectContext): Response {
     if (this.#flash.size > 0) {
-      sessionFor('redirect().with()', route, flasher);
+      sessionFor('redirect().with()', request.method, route, flasher);
       for (const [key, value] of this.#flash) flasher.flashData(key, value);
     }
 
@@ -214,7 +214,7 @@ export class RedirectResult {
     const sentBack = this.#sentBack(flasher);
 
     if (this.#messages.length > 0 || sentBack !== undefined) {
-      sessionFor(this.#messages.length > 0 ? 'redirect().flash()' : 'redirect().withErrors()', route, flasher);
+      sessionFor(this.#messages.length > 0 ? 'redirect().flash()' : 'redirect().withErrors()', request.method, route, flasher);
       // Bound to the document whose request flashed them: another tab's request (a poll, a visit) never takes them —
       // this tab's next answer does, or the full page load that follows a 409.
       const document = request.headers.get(DOCUMENT_HEADER);
@@ -477,11 +477,21 @@ function previousUrl(request: Request): string | undefined {
 }
 
 /** What keeps data for the next request: the session — or an error that names why there is none for this route, as declared, never by the request's path. */
-function sessionFor(what: string, route: LabeledRoute | undefined, flasher: Flasher | undefined): asserts flasher is Flasher {
+function sessionFor(
+  what: string,
+  method: string,
+  route: LabeledRoute | undefined,
+  flasher: Flasher | undefined,
+): asserts flasher is Flasher {
   if (!flasher) throw new Error(`${what} needs a session: install @marmeon/session and start it for this route.`);
   if (flasher.started === false) {
+    // Only the method of a request outside any route: its path can carry a secret.
+    if (route === undefined)
+      throw new Error(
+        `${what} needs a session, and this ${method} request outside any route runs without one: no global middleware starts a session. Add StartSession to the global middleware, or answer without flash data.`,
+      );
     throw new Error(
-      `${what} needs a session, and the route${route === undefined ? '' : ` ${routeLabel(route)}`} runs without one: StartSession is not among its middleware. Put the route in the web group (an API route has none), or add StartSession to its group.`,
+      `${what} needs a session, and the route ${routeLabel(route)} runs without one: StartSession is not among its middleware. Put the route in the web group (an API route has none), or add StartSession to its group.`,
     );
   }
 }

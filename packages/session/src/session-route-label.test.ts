@@ -119,6 +119,16 @@ describe('the error of a redirect on a route without a session', () => {
     expect(line).not.toContain(token);
   });
 
+  it('names only the method for a request that matched no route — never its path', async () => {
+    const outside = ['hopper', 'gone', 'w5n8r6'].join('-');
+    const { kernel } = await boot(() => new RedirectResult('/').with('status', 'x'));
+
+    await kernel.request(`/nowhere/${outside}`, { method: 'POST' });
+    expect(logged).toEqual([
+      'Error: redirect().with() needs a session, and this POST request outside any route runs without one: no global middleware starts a session. Add StartSession to the global middleware, or answer without flash data.',
+    ]);
+  });
+
   it('names the route a generated address stands for, with the pattern it was declared with', () => {
     const router = new Router().load(
       defineRoutes((Root) => {
