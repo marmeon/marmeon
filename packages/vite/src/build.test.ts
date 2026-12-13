@@ -1,5 +1,15 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -97,6 +107,28 @@ const bundle = (dir: string) =>
     .filter((file) => file.endsWith('.js'))
     .map((file) => readFileSync(join(dir, file), 'utf8'))
     .join('\n');
+
+/**
+ * Whether anything in `dist/client` carries `secret`: as text, or inside a `data:` URL — Vite embeds a file it inlines as base64 —
+ * or as a copy of the file itself (an asset). A build that failed has no `dist/client` and ships nothing.
+ */
+function shipped(root: string, secret: string): boolean {
+  const dir = join(root, 'dist/client');
+
+  if (!existsSync(dir)) return false;
+
+  return readdirSync(dir, { recursive: true, encoding: 'utf8' }).some((file) => {
+    const path = join(dir, file);
+
+    if (!statSync(path).isFile()) return false;
+    const text = readFileSync(path, 'utf8');
+    const decoded = [...text.matchAll(/base64,([A-Za-z0-9+/=]+)/g)].map((found) =>
+      Buffer.from(found[1]!, 'base64').toString('utf8'),
+    );
+
+    return [text, ...decoded].some((part) => part.includes(secret));
+  });
+}
 
 describe('marmeon build with the marmeon() plugin', () => {
   it('never resolves the source condition, builds for production, and writes both bundles where the server looks', async () => {
@@ -1064,6 +1096,8 @@ function serverCodeApp(files: Record<string, string>): string {
   });
 }
 
+const SECRET = 'server-only-config-secret';
+
 describe('server imports in a build', () => {
   it('fails the build for a page that imports a controller as a value — file, line and the fix, no stack', () => {
     const root = serverCodeApp({
@@ -1078,6 +1112,330 @@ describe('server imports in a build', () => {
     expect(out).toContain('✗ Not built: 1 import brings server code into the browser.');
     expect(out).not.toContain('RolldownError');
     expect(out).not.toContain('Built dist/client');
+    expect(code).toBe(1);
+  }, 60_000);
+
+  it("fails the build for a server module that a plugin's virtual module loads — one line, no stack", () => {
+    const root = serverCodeApp({
+      'modules/demo/config.ts': "export default { apiKey: 'server-only-config-secret' };\n",
+      'vite.config.ts': [
+        "import { marmeon } from '@marmeon/vite';",
+        'const leak = {',
+        "  name: 'test:leak',",
+        "  enforce: 'pre' as const,",
+        "  resolveId: (source: string) => (source === 'virtual:test/leak' ? '\\0virtual:test/leak' : undefined),",
+        "  load: (id: string) => (id === '\\0virtual:test/leak' ? \"import config from '/modules/demo/config.ts';\\nexport default config;\\n\" : undefined),",
+        '};',
+        "export default { plugins: [leak, ...marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' } })] };",
+        '',
+      ].join('\n'),
+      'modules/demo/views/Home.tsx': "import leak from 'virtual:test/leak';\nexport default () => leak;\n",
+    });
+    const { code, out } = build(root, '--no-typecheck');
+
+    expect(out).toContain(
+      "[marmeon] modules/demo/config.ts — a module's config (read from the server's environment) is server code, and the browser loads it: whatever loads it bundles it into the browser. Import it on the server only; if the browser needs a value from it, move that value into a module both sides import.",
+    );
+    expect(out).toContain('✗ Not built: 1 import brings server code into the browser.');
+    expect(out).not.toMatch(/\n\s+at /);
+    expect(out).not.toContain('server-only-config-secret');
+    expect(code).toBe(1);
+  }, 60_000);
+
+  it("fails the build for a virtual module that loads a server module with a #fragment — the plugin's path is judged as Vite reads it", () => {
+    const root = serverCodeApp({
+      'modules/demo/config.ts': `export default { apiKey: '${SECRET}' };\n`,
+      'vite.config.ts': [
+        "import { marmeon } from '@marmeon/vite';",
+        'const leak = {',
+        "  name: 'test:leak',",
+        "  enforce: 'pre' as const,",
+        "  resolveId: (source: string) => (source === 'virtual:test/leak' ? '\\0virtual:test/leak' : undefined),",
+        "  load: (id: string) => (id === '\\0virtual:test/leak' ? \"import config from '/modules/demo/config.ts#x';\\nexport default config;\\n\" : undefined),",
+        '};',
+        "export default { plugins: [leak, ...marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' } })] };",
+        '',
+      ].join('\n'),
+      'modules/demo/views/Home.tsx': "import leak from 'virtual:test/leak';\nexport default () => leak;\n",
+    });
+    const { code, out } = build(root, '--no-typecheck');
+
+    expect(shipped(root, SECRET)).toBe(false);
+    expect(out).toContain('[marmeon] modules/demo/config.ts — ');
+    expect(out).toContain('✗ Not built: 1 import brings server code into the browser.');
+    expect(code).toBe(1);
+    expect(existsSync(join(root, 'dist/client'))).toBe(false);
+  }, 60_000);
+
+  it("fails the build for new URL('<server module>', import.meta.url) — Vite would copy the source into dist/client", () => {
+    const root = serverCodeApp({
+      'modules/demo/config.ts': "export default { apiKey: 'server-only-config-secret' };\n",
+      'modules/demo/views/Home.tsx': "export default () => new URL('../config.ts', import.meta.url).href;\n",
+    });
+    const { code, out } = build(root, '--no-typecheck');
+
+    expect(shipped(root, SECRET)).toBe(false);
+    expect(out).toContain(
+      "[marmeon] modules/demo/views/Home.tsx:1:22 — names modules/demo/config.ts in new URL(…, import.meta.url): a module's config (read from the server's environment) is server code, and Vite ships the file with the browser's assets. Ask the server for what the page needs (a prop, a route) instead.",
+    );
+    expect(out).toContain('✗ Not built: 1 import brings server code into the browser.');
+    expect(out).not.toContain('server-only-config-secret');
+    expect(code).toBe(1);
+    expect(existsSync(join(root, 'dist/client'))).toBe(false);
+  }, 60_000);
+
+  it('fails the build for a server module named with a #fragment, or with new URL() and no ./ before it', () => {
+    const files = {
+      'modules/demo/config.ts': "export default { apiKey: 'server-only-config-secret' };\n",
+    };
+
+    for (const [name, page] of Object.entries({
+      'an import with #x': "import config from '../config.ts#x';\nexport default () => config;\n",
+      'new URL() with #x': "export default () => new URL('../config.ts#x', import.meta.url).href;\n",
+    })) {
+      const root = serverCodeApp({ ...files, 'modules/demo/views/Home.tsx': page });
+      const { code, out } = build(root, '--no-typecheck');
+
+      expect(shipped(root, SECRET), name).toBe(false);
+      expect(out, name).toContain('modules/demo/config.ts');
+      expect(out, name).toContain('✗ Not built: 1 import brings server code into the browser.');
+      expect(out, name).not.toContain('server-only-config-secret');
+      expect(code, name).toBe(1);
+    }
+
+    // Without `./` Vite still resolves against the page's folder: a module the app declares there is refused ...
+    const declared = {
+      'package.json': JSON.stringify({
+        name: 'fixture',
+        private: true,
+        type: 'module',
+        dependencies: { '@marmeon/fake': '*' },
+        marmeon: { serverModules: ['modules/demo/views/secret.ts'] },
+      }),
+      'modules/demo/views/secret.ts': "export default 'server-only-config-secret';\n",
+      'modules/demo/views/Home.tsx': "export default () => new URL('secret.ts', import.meta.url).href;\n",
+    };
+    const bare = build(serverCodeApp(declared), '--no-typecheck');
+
+    expect(bare.out).toContain('modules/demo/views/Home.tsx:1:22 — names modules/demo/views/secret.ts in new URL(');
+    expect(bare.code).toBe(1);
+
+    // ... and the config.ts of the app's root is not the one it names.
+    const sibling = serverCodeApp({
+      ...files,
+      'modules/demo/views/Home.tsx': "export default () => new URL('config.ts', import.meta.url).href;\n",
+      'modules/demo/views/config.ts': "export default 'not the server module';\n",
+    });
+
+    expect(build(sibling, '--no-typecheck').code).toBe(0);
+  }, 120_000);
+
+  it('fails the build for new URL() onto a server module in the forms the check resolves — from the root, an alias, a #import, an extension left out, an index, .js for .ts, a #x/y suffix', () => {
+    const viteConfig = [
+      "import { marmeon } from '@marmeon/vite';",
+      "import { resolve } from 'node:path';",
+      "export default { resolve: { alias: { '@app': resolve(process.cwd()), '@cfg': resolve(process.cwd(), 'modules/demo/config.ts') } }, plugins: [...marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' } })] };",
+      '',
+    ].join('\n');
+    const config = 'modules/demo/config.ts';
+    const forms: Record<string, [string, string]> = {
+      'a #import onto an index (the map every app has)': ["new URL('#mod/demo', import.meta.url)", 'modules/demo/index.ts'],
+      'an alias onto a file': ["new URL('@cfg', import.meta.url)", config],
+      'a comment that only mentions @vite-ignore': ["new URL(/* see // @vite-ignore */ '../config.ts', import.meta.url)", config],
+      'a path from the root': ["new URL('/modules/demo/config.ts', import.meta.url)", config],
+      'an alias': ["new URL('@app/modules/demo/config.ts', import.meta.url)", config],
+      'a #import': ["new URL('#modules/demo/config.ts', import.meta.url)", config],
+      'a #x/y suffix': ["new URL('../config.ts#x/y', import.meta.url)", config],
+      'an extension left out': ["new URL('../config', import.meta.url)", config],
+      'an index': ["new URL('../controllers', import.meta.url)", 'modules/demo/controllers/index.ts'],
+      '.js for .ts': ["new URL('../config.js', import.meta.url)", config],
+      'a .js for .ts without a ./': ["new URL('@app/modules/demo/config.js', import.meta.url)", config],
+      'a @vite-ignore between new and URL': ["new /* @vite-ignore */ URL('../config.ts', import.meta.url)", config],
+    };
+
+    for (const [name, [url, module]] of Object.entries(forms)) {
+      const root = serverCodeApp({
+        'package.json': JSON.stringify({
+          name: 'fixture',
+          private: true,
+          type: 'module',
+          dependencies: { '@marmeon/fake': '*' },
+          imports: { '#modules/*': './modules/*', '#mod/*': './modules/*/index.ts' },
+        }),
+        'vite.config.ts': viteConfig,
+        'modules/demo/config.ts': `export default { apiKey: '${SECRET}' };\n`,
+        'modules/demo/controllers/index.ts': `export const secret = '${SECRET}';\n`,
+        'modules/demo/index.ts': `export const secret = '${SECRET}';\n`,
+        'modules/demo/views/Home.tsx': `export default () => ${url}.href;\n`,
+      });
+      const { code, out } = build(root, '--no-typecheck');
+
+      expect(shipped(root, SECRET), name).toBe(false);
+      expect(out, name).toContain(`${module} in new URL(`);
+      expect(out, name).toContain('✗ Not built: 1 import brings server code into the browser.');
+      expect(out, name).not.toContain(SECRET);
+      expect(code, name).toBe(1);
+      expect(existsSync(join(root, 'dist/client')), name).toBe(false);
+    }
+  }, 240_000);
+
+  it('fails the build for a file of a server folder that is no script — ?raw of a .sql, new URL() of a .html — and builds the assets outside them', () => {
+    const files = {
+      'modules/demo/migrations/0001.sql': `insert into secrets values ('${SECRET}');\n`,
+      'modules/demo/mail/welcome.html': `<p>${SECRET}</p>\n`,
+    };
+    const forms: Record<string, [string, string]> = {
+      'a ?raw import': [
+        "import sql from '../migrations/0001.sql?raw';\nexport default () => sql;\n",
+        'modules/demo/migrations/0001.sql',
+      ],
+      'a plain import': [
+        "import sql from '../migrations/0001.sql?url';\nexport default () => sql;\n",
+        'modules/demo/migrations/0001.sql',
+      ],
+      'a new URL()': [
+        "export default () => new URL('../mail/welcome.html', import.meta.url).href;\n",
+        'modules/demo/mail/welcome.html',
+      ],
+    };
+
+    for (const [name, [page, module]] of Object.entries(forms)) {
+      const root = serverCodeApp({ ...files, 'modules/demo/views/Home.tsx': page });
+      const { code, out } = build(root, '--no-typecheck');
+
+      expect(shipped(root, SECRET), name).toBe(false);
+      expect(out, name).toContain(module);
+      expect(out, name).toContain('✗ Not built: 1 import brings server code into the browser.');
+      expect(code, name).toBe(1);
+    }
+
+    const outside = serverCodeApp({
+      ...files,
+      'modules/demo/views/style.css': 'body { color: red; }\n',
+      'modules/demo/views/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"></svg>\n',
+      'modules/demo/views/Home.tsx': "import './style.css';\nexport default () => new URL('./logo.svg', import.meta.url).href;\n",
+    });
+    const built = build(outside, '--no-typecheck');
+
+    expect(built.code, built.out).toBe(0);
+    expect(shipped(outside, SECRET)).toBe(false);
+  }, 120_000);
+
+  it('builds new URL() with an anchor only — it names no file', () => {
+    const root = serverCodeApp({
+      'modules/demo/views/Home.tsx':
+        "export default () => [new URL('#anchor', import.meta.url), new URL('#', import.meta.url)];\n",
+    });
+    const { code, out } = build(root, '--no-typecheck');
+
+    expect(code, out).toBe(0);
+  }, 60_000);
+
+  it('builds new URL() that Vite leaves unprocessed or that names no file, and ships nothing — a missing file, a root path without its extension, a // @vite-ignore, a third argument', () => {
+    const forms: Record<string, string> = {
+      'a name that is no file': "new URL('../missing', import.meta.url)",
+      'a path from the root without its extension': "new URL('/modules/demo/config', import.meta.url)",
+      'a // @vite-ignore after the parenthesis': "new URL( // @vite-ignore\n'../config.ts', import.meta.url)",
+      'a third argument': "new URL('../config.ts', import.meta.url, 1)",
+    };
+
+    for (const [name, url] of Object.entries(forms)) {
+      const root = serverCodeApp({
+        'modules/demo/config.ts': `export default { apiKey: '${SECRET}' };\n`,
+        'modules/demo/views/Home.tsx': `export default () => ${url}.href;\n`,
+      });
+      const { code, out } = build(root, '--no-typecheck');
+
+      expect(code, `${name}: ${out}`).toBe(0);
+      expect(shipped(root, SECRET), name).toBe(false);
+    }
+  }, 180_000);
+
+  it('fails the build for a server module in a folder named with a #, and for new URL() onto it', () => {
+    const files = {
+      'modules/c#/config.ts': "export default { apiKey: 'server-only-config-secret' };\n",
+    };
+    const imported = serverCodeApp({
+      ...files,
+      'modules/c#/views/Home.tsx': "import config from '../config.ts';\nexport default () => config;\n",
+    });
+    const refused = build(imported, '--no-typecheck');
+
+    expect(refused.out).toContain('modules/c#/views/Home.tsx:1:1 — imports modules/c#/config.ts');
+    expect(refused.out).toContain('✗ Not built: 1 import brings server code into the browser.');
+    expect(refused.code).toBe(1);
+
+    const suffixed = serverCodeApp({
+      ...files,
+      'modules/c#/views/Home.tsx': "import config from '../config.ts#x';\nexport default () => config;\n",
+    });
+    const fragment = build(suffixed, '--no-typecheck');
+
+    expect(fragment.out).toContain('modules/c#/views/Home.tsx:1:1 — imports modules/c#/config.ts');
+    expect(fragment.code).toBe(1);
+
+    const named = serverCodeApp({
+      ...files,
+      'modules/c#/views/Home.tsx': "export default () => new URL('../config.ts', import.meta.url).href;\n",
+    });
+    const url = build(named, '--no-typecheck');
+
+    expect(url.out).toContain('modules/c#/views/Home.tsx:1:22 — names modules/c#/config.ts in new URL(');
+    expect(url.code).toBe(1);
+  }, 120_000);
+
+  it('builds new URL() on a server module under @vite-ignore — Vite skips it too', () => {
+    const root = serverCodeApp({
+      'modules/demo/config.ts': "export default { apiKey: 'server-only-config-secret' };\n",
+      'modules/demo/views/Home.tsx': "export default () => new URL(/* @vite-ignore */ '../config.ts', import.meta.url).href;\n",
+    });
+    const { code } = build(root, '--no-typecheck');
+
+    expect(code).toBe(0);
+    expect(shipped(root, SECRET)).toBe(false);
+  }, 60_000);
+
+  it('runs a worker plugin of the app once — as a function or as an array — beside the guard', () => {
+    const marker = {
+      plugin: [
+        "const marker = { name: 'test:marker', transform: (code: string, id: string) => (id.endsWith('worker.ts') ? `${code}\\nself.postMessage('worker-plugin-ran');` : undefined) };",
+        "const entries = { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' };",
+      ],
+    };
+
+    for (const worker of ['{ plugins: () => [marker] }', '{ plugins: [marker] }']) {
+      const root = serverCodeApp({
+        'vite.config.ts': [
+          "import { marmeon } from '@marmeon/vite';",
+          ...marker.plugin,
+          `export default { worker: ${worker}, plugins: [...marmeon({ entries })] };`,
+          '',
+        ].join('\n'),
+        'modules/demo/worker.ts': "self.postMessage('hello');\n",
+        'modules/demo/views/Home.tsx':
+          "export default () => new Worker(new URL('../worker.ts', import.meta.url), { type: 'module' });\n",
+      });
+      const { code, out } = build(root, '--no-typecheck');
+
+      expect(code, `${worker}: ${out}`).toBe(0);
+      expect(bundle(join(root, 'dist/client')).split('worker-plugin-ran').length - 1, worker).toBe(1);
+    }
+  }, 120_000);
+
+  it('fails the build for a server module a worker imports — the worker bundle has the guard too', () => {
+    const root = serverCodeApp({
+      'modules/demo/config.ts': "export default { apiKey: 'server-only-config-secret' };\n",
+      'modules/demo/worker.ts': "import config from './config.ts';\nself.postMessage(config);\n",
+      'modules/demo/views/Home.tsx':
+        "export default () => new Worker(new URL('../worker.ts', import.meta.url), { type: 'module' });\n",
+    });
+    const { code, out } = build(root, '--no-typecheck');
+
+    expect(out).toContain('[marmeon] modules/demo/worker.ts:1:1 — imports modules/demo/config.ts as a value');
+    expect(out).toContain('✗ Not built: 1 import brings server code into the browser.');
+    expect(out).not.toContain('RolldownError');
+    expect(out).not.toMatch(/\n\s+at /);
+    expect(out).not.toContain('server-only-config-secret');
     expect(code).toBe(1);
   }, 60_000);
 

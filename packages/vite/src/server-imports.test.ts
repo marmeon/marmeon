@@ -1,6 +1,6 @@
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { createServer, isRunnableDevEnvironment, type ViteDevServer } from 'vite';
+import { createServer, isRunnableDevEnvironment, type Plugin, type ViteDevServer } from 'vite';
 import { afterAll, describe, expect, it } from 'vitest';
 import { marmeon, type MarmeonOptions } from './plugin.ts';
 import { valueImports } from './server-imports.ts';
@@ -40,14 +40,14 @@ function app(files: Record<string, string>): string {
   return root;
 }
 
-async function serve(root: string, options: MarmeonOptions = {}): Promise<ViteDevServer> {
+async function serve(root: string, options: MarmeonOptions = {}, others: Plugin[] = []): Promise<ViteDevServer> {
   const server = await createServer({
     root,
     configFile: false,
     logLevel: 'silent',
     appType: 'custom',
     server: { middlewareMode: true, hmr: false, ws: false },
-    plugins: marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' }, ...options }),
+    plugins: [...others, ...marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' }, ...options })],
   });
 
   servers.push(server);
@@ -102,6 +102,56 @@ describe('valueImports()', () => {
     expect(hints[2]).toContain('side effects only');
     expect(hints[3]).toContain("export type { … } from './g.ts'");
     expect(hints[5]).toContain('import() loads it in the browser');
+  });
+});
+
+describe('valueImports() and new URL()', () => {
+  it("finds new URL('<literal>', import.meta.url) — Vite reads that file as an asset — and no other URL", () => {
+    const code = [
+      "const a = new URL('./a.ts', import.meta.url);",
+      'const b = new URL(`./b.ts`, import.meta.url);',
+      "const c = new URL('./c.ts', document.baseURI);",
+      'const d = new URL(name, import.meta.url);',
+      "const e = () => new Worker(new URL('./e.ts', import.meta.url), { type: 'module' });",
+      "const f = new Other('./f.ts', import.meta.url);",
+      'const g = new URL(`./${name}.ts`, import.meta.url);',
+      "const h = new URL('h.ts', import.meta.url);",
+      "const i = new URL(/* @vite-ignore */ './i.ts', import.meta.url);",
+      "const j = new URL('/public/j.ts', import.meta.url);",
+      "const k = new URL('https://example.com/k.ts', import.meta.url);",
+      "const l = new URL( // @vite-ignore\n'./l.ts', import.meta.url);",
+      "const m = new URL('./m.ts', import.meta.url, 1);",
+      "const n = new /* @vite-ignore */ URL('./n.ts', import.meta.url);",
+      "const o = new URL('./o.ts#x/y?z', import.meta.url);",
+      "const p = new URL('@app/p.ts', import.meta.url);",
+      "const q = new URL /* @vite-ignore */ ('./q.ts', import.meta.url);",
+      "const r = new URL(/* a */ /* @vite-ignore */ './r.ts', import.meta.url);",
+      "const s = new URL(/* see // @vite-ignore */ './s.ts', import.meta.url);",
+      "const t = new URL('./t.ts', import.meta\n.url);",
+    ].join('\n');
+
+    // One entry per edge, as written (cut at the first `?` or `#`, like Vite's cleanUrl); which file it means is decided on resolving.
+    expect(valueImports(code, 'x.ts').map((found) => `${found.line}:${found.column} ${found.specifier}`)).toEqual([
+      '1:11 ./a.ts',
+      '2:11 ./b.ts',
+      '5:28 ./e.ts',
+      '8:11 h.ts',
+      '10:11 /public/j.ts',
+      '15:11 ./n.ts',
+      '16:11 ./o.ts#x/y?z',
+      '17:11 @app/p.ts',
+      '18:11 ./q.ts',
+      '20:11 ./s.ts',
+      '21:11 ./t.ts',
+    ]);
+  });
+});
+
+describe('valueImports() and new URL() across lines', () => {
+  it('finds import.meta.url written over two lines — the pre-filter must not look for the one-line form', () => {
+    expect(
+      valueImports("export const u = new URL('./u.ts', import.meta\n.url);\n", 'x.ts').map((found) => found.specifier),
+    ).toEqual(['./u.ts']);
   });
 });
 
@@ -172,6 +222,22 @@ describe('server imports while serving', () => {
       await expect(ssrImport(later, '/modules/demo/views/Home.tsx')).rejects.toThrow(
         '(modules/demo/helpers.ts is client code: modules/demo/views/Home.tsx → modules/demo/helpers.ts)',
       );
+    }
+  });
+
+  it('judges the target of new URL() only: a file it names is no client code, so what that file imports is not refused', async () => {
+    const files = {
+      'modules/demo/examples/demo.ts':
+        "import { ShowHomeController } from '../controllers/ShowHomeController.ts';\nexport const name = ShowHomeController.name;\n",
+      'modules/demo/views/Home.tsx': "export default () => new URL('../examples/demo.ts', import.meta.url).href;\n",
+    };
+
+    for (const test of [false, true]) {
+      const server = await serve(app(files), { test });
+
+      // The file is server code first (the examples may import anything); the page that names it must not turn it into client code.
+      await expect(ssrImport(server, '/modules/demo/examples/demo.ts'), String(test)).resolves.toBeTruthy();
+      await expect(ssrImport(server, '/modules/demo/views/Home.tsx'), String(test)).resolves.toBeTruthy();
     }
   });
 
@@ -321,5 +387,155 @@ describe('server imports while serving', () => {
     await expect(ssrImport(server, '/modules/demo/views/Home.tsx')).rejects.toThrow(
       '[marmeon] modules/demo/helpers.ts:1:1 — imports @marmeon/mail as a value',
     );
+  });
+});
+
+const SECRET_CONFIG = "export default { apiKey: 'server-only-config-secret' };\n";
+
+/** A plugin of the app (not one of Marmeon's): `virtual:test/leak` loads the config, `leak-config` names it. */
+const leaking: Plugin = {
+  name: 'test:leak',
+  enforce: 'pre',
+  resolveId(source) {
+    if (['virtual:test/leak', 'virtual:test/leak?v=1', 'virtual:test/leak-hash'].includes(source)) return `\0${source}`;
+    if (source === 'leak-config') return `${this.environment.config.root}/modules/demo/config.ts`;
+
+    return undefined;
+  },
+  load(id) {
+    if (id === '\0virtual:test/leak-hash') return "import config from '/modules/demo/config.ts#x';\nexport default config;\n";
+    if (id.startsWith('\0virtual:test/leak')) return "import config from '/modules/demo/config.ts';\nexport default config;\n";
+
+    return undefined;
+  },
+};
+const LEAKING_FILES = {
+  'modules/demo/config.ts': SECRET_CONFIG,
+  'modules/demo/controllers/Show.test.ts': "export const name = 'a test';\n",
+};
+const REFUSED =
+  "[marmeon] modules/demo/config.ts — a module's config (read from the server's environment) is server code, and the browser loads it";
+
+describe("a server module the browser environment loads through a module that is not the app's", () => {
+  it('refuses it in the browser environment, naming the module and the virtual importer, without its source', async () => {
+    const server = await serve(app(LEAKING_FILES), {}, [leaking]);
+    const client = server.environments.client!;
+
+    await client.transformRequest('virtual:test/leak');
+    const error = await client.transformRequest('/modules/demo/config.ts').catch((caught: unknown) => caught);
+
+    expect(message(error)).toContain(REFUSED);
+    expect(message(error)).toContain('imported by virtual:test/leak)');
+    expect(message(error)).not.toContain('server-only-config-secret');
+    expect(message(error)).not.toContain('\n');
+    expect((error as { frame?: string }).frame).toBeUndefined();
+    expect((error as { plugin?: string }).plugin).toBe('marmeon:server-imports');
+  });
+
+  it("refuses it behind a bare specifier a plugin resolves to the app's file", async () => {
+    const server = await serve(
+      app({
+        ...LEAKING_FILES,
+        'modules/demo/views/Home.tsx': "import config from 'leak-config';\nexport default () => config;\n",
+      }),
+      {},
+      [leaking],
+    );
+    const client = server.environments.client!;
+
+    await client.transformRequest('/modules/demo/views/Home.tsx');
+    const error = await client.transformRequest('/modules/demo/config.ts').catch((caught: unknown) => caught);
+
+    expect(message(error)).toContain(REFUSED);
+    expect(message(error)).toContain('imported by modules/demo/views/Home.tsx)');
+  });
+
+  it('refuses it with ?raw too', async () => {
+    const server = await serve(app(LEAKING_FILES), {}, [leaking]);
+    const error = await server.environments
+      .client!.transformRequest('/modules/demo/config.ts?raw')
+      .catch((caught: unknown) => caught);
+
+    expect(message(error)).toContain(REFUSED);
+  });
+
+  it('refuses it behind a #fragment a plugin adds to the path', async () => {
+    const server = await serve(app(LEAKING_FILES), {}, [leaking]);
+    const client = server.environments.client!;
+
+    await client.transformRequest('virtual:test/leak-hash');
+    const error = await client.transformRequest('/modules/demo/config.ts#x').catch((caught: unknown) => caught);
+
+    expect(message(error)).toContain(REFUSED);
+  });
+
+  it('lets it through in server rendering', async () => {
+    const server = await serve(app(LEAKING_FILES), {}, [leaking]);
+
+    await expect(ssrImport(server, 'virtual:test/leak')).resolves.toMatchObject({
+      default: { apiKey: 'server-only-config-secret' },
+    });
+  });
+
+  it('lets it through with marmeon({ test: true }) — Vitest loads modules for itself', async () => {
+    const server = await serve(app(LEAKING_FILES), { test: true }, [leaking]);
+    const client = server.environments.client!;
+
+    await expect(client.transformRequest('virtual:test/leak')).resolves.toBeTruthy();
+    await expect(client.transformRequest('/modules/demo/config.ts')).resolves.toBeTruthy();
+  });
+
+  it('refuses a test file inside a server folder too, as it does for an import', async () => {
+    const server = await serve(app(LEAKING_FILES), {}, [leaking]);
+    const error = await server.environments
+      .client!.transformRequest('/modules/demo/controllers/Show.test.ts')
+      .catch((caught: unknown) => caught);
+
+    expect(message(error)).toContain('[marmeon] modules/demo/controllers/Show.test.ts — ');
+  });
+
+  it('keeps the module source out of the error — message, pluginCode and every other field — for the file, ?raw and ?url', async () => {
+    const server = await serve(app(LEAKING_FILES), {}, [leaking]);
+
+    for (const url of ['/modules/demo/config.ts', '/modules/demo/config.ts?raw', '/modules/demo/config.ts?url']) {
+      const error = (await server.environments.client!.transformRequest(url).catch((caught: unknown) => caught)) as Error;
+
+      expect(message(error), url).toContain(REFUSED);
+      expect(JSON.stringify({ ...error, message: error.message }), url).not.toContain('server-only-config-secret');
+      expect((error as { pluginCode?: string }).pluginCode, url).not.toContain('server-only-config-secret');
+    }
+  });
+
+  it('names a package file that loads it, from node_modules/, and an importer without its query', async () => {
+    const server = await serve(
+      app({
+        ...LEAKING_FILES,
+        'node_modules/pkg/package.json': JSON.stringify({ name: 'pkg', type: 'module', exports: './index.js' }),
+        'node_modules/pkg/index.js': "import config from '/modules/demo/config.ts';\nexport default config;\n",
+      }),
+      {},
+      [leaking],
+    );
+    const client = server.environments.client!;
+
+    await client.transformRequest('/node_modules/pkg/index.js');
+    const fromPackage = await client.transformRequest('/modules/demo/config.ts').catch((caught: unknown) => caught);
+
+    expect(message(fromPackage)).toContain('imported by node_modules/pkg/index.js)');
+
+    const queried = await serve(app(LEAKING_FILES), {}, [leaking]);
+
+    await queried.environments.client!.transformRequest('virtual:test/leak?v=1');
+    const error = await queried.environments
+      .client!.transformRequest('/modules/demo/config.ts')
+      .catch((caught: unknown) => caught);
+
+    expect(message(error)).toContain('imported by virtual:test/leak)');
+  });
+
+  it('honours a !glob of serverModules for it', async () => {
+    const server = await serve(app(LEAKING_FILES), { serverModules: ['!modules/demo/config.ts'] }, [leaking]);
+
+    await expect(server.environments.client!.transformRequest('/modules/demo/config.ts')).resolves.toBeTruthy();
   });
 });
