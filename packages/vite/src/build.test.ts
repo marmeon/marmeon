@@ -1234,11 +1234,14 @@ describe('server imports in a build', () => {
     const viteConfig = [
       "import { marmeon } from '@marmeon/vite';",
       "import { resolve } from 'node:path';",
-      "export default { resolve: { alias: { '@app': resolve(process.cwd()) } }, plugins: [...marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' } })] };",
+      "export default { resolve: { alias: { '@app': resolve(process.cwd()), '@cfg': resolve(process.cwd(), 'modules/demo/config.ts') } }, plugins: [...marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' } })] };",
       '',
     ].join('\n');
     const config = 'modules/demo/config.ts';
     const forms: Record<string, [string, string]> = {
+      'a #import onto an index (the map every app has)': ["new URL('#mod/demo', import.meta.url)", 'modules/demo/index.ts'],
+      'an alias onto a file': ["new URL('@cfg', import.meta.url)", config],
+      'a comment that only mentions @vite-ignore': ["new URL(/* see // @vite-ignore */ '../config.ts', import.meta.url)", config],
       'a path from the root': ["new URL('/modules/demo/config.ts', import.meta.url)", config],
       'an alias': ["new URL('@app/modules/demo/config.ts', import.meta.url)", config],
       'a #import': ["new URL('#modules/demo/config.ts', import.meta.url)", config],
@@ -1257,11 +1260,12 @@ describe('server imports in a build', () => {
           private: true,
           type: 'module',
           dependencies: { '@marmeon/fake': '*' },
-          imports: { '#modules/*': './modules/*' },
+          imports: { '#modules/*': './modules/*', '#mod/*': './modules/*/index.ts' },
         }),
         'vite.config.ts': viteConfig,
         'modules/demo/config.ts': `export default { apiKey: '${SECRET}' };\n`,
         'modules/demo/controllers/index.ts': `export const secret = '${SECRET}';\n`,
+        'modules/demo/index.ts': `export const secret = '${SECRET}';\n`,
         'modules/demo/views/Home.tsx': `export default () => ${url}.href;\n`,
       });
       const { code, out } = build(root, '--no-typecheck');
@@ -1274,6 +1278,58 @@ describe('server imports in a build', () => {
       expect(existsSync(join(root, 'dist/client')), name).toBe(false);
     }
   }, 240_000);
+
+  it('fails the build for a file of a server folder that is no script — ?raw of a .sql, new URL() of a .html — and builds the assets outside them', () => {
+    const files = {
+      'modules/demo/migrations/0001.sql': `insert into secrets values ('${SECRET}');\n`,
+      'modules/demo/mail/welcome.html': `<p>${SECRET}</p>\n`,
+    };
+    const forms: Record<string, [string, string]> = {
+      'a ?raw import': [
+        "import sql from '../migrations/0001.sql?raw';\nexport default () => sql;\n",
+        'modules/demo/migrations/0001.sql',
+      ],
+      'a plain import': [
+        "import sql from '../migrations/0001.sql?url';\nexport default () => sql;\n",
+        'modules/demo/migrations/0001.sql',
+      ],
+      'a new URL()': [
+        "export default () => new URL('../mail/welcome.html', import.meta.url).href;\n",
+        'modules/demo/mail/welcome.html',
+      ],
+    };
+
+    for (const [name, [page, module]] of Object.entries(forms)) {
+      const root = serverCodeApp({ ...files, 'modules/demo/views/Home.tsx': page });
+      const { code, out } = build(root, '--no-typecheck');
+
+      expect(shipped(root, SECRET), name).toBe(false);
+      expect(out, name).toContain(module);
+      expect(out, name).toContain('✗ Not built: 1 import brings server code into the browser.');
+      expect(code, name).toBe(1);
+    }
+
+    const outside = serverCodeApp({
+      ...files,
+      'modules/demo/views/style.css': 'body { color: red; }\n',
+      'modules/demo/views/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"></svg>\n',
+      'modules/demo/views/Home.tsx': "import './style.css';\nexport default () => new URL('./logo.svg', import.meta.url).href;\n",
+    });
+    const built = build(outside, '--no-typecheck');
+
+    expect(built.code, built.out).toBe(0);
+    expect(shipped(outside, SECRET)).toBe(false);
+  }, 120_000);
+
+  it('builds new URL() with an anchor only — it names no file', () => {
+    const root = serverCodeApp({
+      'modules/demo/views/Home.tsx':
+        "export default () => [new URL('#anchor', import.meta.url), new URL('#', import.meta.url)];\n",
+    });
+    const { code, out } = build(root, '--no-typecheck');
+
+    expect(code, out).toBe(0);
+  }, 60_000);
 
   it('builds new URL() that Vite leaves unprocessed or that names no file, and ships nothing — a missing file, a root path without its extension, a // @vite-ignore, a third argument', () => {
     const forms: Record<string, string> = {

@@ -126,6 +126,8 @@ describe('valueImports() and new URL()', () => {
       "const p = new URL('@app/p.ts', import.meta.url);",
       "const q = new URL /* @vite-ignore */ ('./q.ts', import.meta.url);",
       "const r = new URL(/* a */ /* @vite-ignore */ './r.ts', import.meta.url);",
+      "const s = new URL(/* see // @vite-ignore */ './s.ts', import.meta.url);",
+      "const t = new URL('./t.ts', import.meta\n.url);",
     ].join('\n');
 
     // One entry per edge, as written (cut at the first `?` or `#`, like Vite's cleanUrl); which file it means is decided on resolving.
@@ -139,7 +141,17 @@ describe('valueImports() and new URL()', () => {
       '16:11 ./o.ts#x/y?z',
       '17:11 @app/p.ts',
       '18:11 ./q.ts',
+      '20:11 ./s.ts',
+      '21:11 ./t.ts',
     ]);
+  });
+});
+
+describe('valueImports() and new URL() across lines', () => {
+  it('finds import.meta.url written over two lines — the pre-filter must not look for the one-line form', () => {
+    expect(
+      valueImports("export const u = new URL('./u.ts', import.meta\n.url);\n", 'x.ts').map((found) => found.specifier),
+    ).toEqual(['./u.ts']);
   });
 });
 

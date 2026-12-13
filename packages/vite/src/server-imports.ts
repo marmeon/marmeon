@@ -1,5 +1,5 @@
 import { readFileSync, realpathSync } from 'node:fs';
-import { basename, matchesGlob, relative, sep } from 'node:path';
+import { dirname, matchesGlob, relative, resolve as resolvePath, sep } from 'node:path';
 import { declaredServerModules, SERVER_MODULES, type ServerModule } from '@marmeon/core/internal';
 import { parseSync } from 'oxc-parser';
 import type { Plugin, ResolvedConfig } from 'vite';
@@ -26,7 +26,7 @@ function readings(path: string): string[] {
   const last = hash > head.lastIndexOf('/') ? head.slice(0, hash) : head;
   const first = path.slice(0, 1) + path.slice(1).split(/[?#]/, 1)[0]!;
 
-  return [...new Set([last, first])];
+  return [...new Set([last, first])].filter((reading) => reading !== '');
 }
 
 export interface ServerImportsOptions {
@@ -87,6 +87,8 @@ export function serverImports(options: ServerImportsOptions): Plugin {
   let roots: string[] = [];
   let command: 'build' | 'serve' = 'serve';
   let aliases: ResolvedConfig['resolve']['alias'] = [];
+  // Vite's resolver for the URL of `new URL()`, with the options Vite gives it (no extension, no index, relative first).
+  let assets: (id: string, importer: string) => Promise<string | undefined> = async () => undefined;
   const states = new Map<string, State>();
   const stateOf = (environment: string): State => {
     let state = states.get(environment);
@@ -96,8 +98,12 @@ export function serverImports(options: ServerImportsOptions): Plugin {
     return state;
   };
 
-  const own = (path: string): string | undefined => {
-    if (path.includes('/node_modules/') || !/\.[cm]?[jt]sx?$/.test(path)) return undefined;
+  /**
+   * A file of the app, relative to its root. Only a script (`.js`, `.ts`, …) unless `anyFile`: scripts are what is parsed for
+   * imports, but a server folder holds other files too (a `.sql`, a `.html`) and the browser must not load those either.
+   */
+  const own = (path: string, anyFile = false): string | undefined => {
+    if (path.includes('/node_modules/') || (!anyFile && !/\.[cm]?[jt]sx?$/.test(path))) return undefined;
     const base = roots.find((dir) => path.startsWith(dir));
 
     return base === undefined ? undefined : relative(base, path).split(sep).join('/');
@@ -116,31 +122,43 @@ export function serverImports(options: ServerImportsOptions): Plugin {
 
     return base === undefined ? path : path.slice(base.length);
   };
-  /** The reading of a resolved id that is one of the app's files. */
-  const pick = (id: string): string | undefined => readings(id).find((reading) => own(reading) !== undefined);
+  /** The reading of a resolved id that an edge can follow: a script of the app, or any file of a server folder. */
+  const pick = (id: string): string | undefined =>
+    readings(id).find((reading) => {
+      const rel = own(reading, true);
+
+      return rel !== undefined && (own(reading) !== undefined || serverModule(rel) !== undefined);
+    });
   /**
-   * The server module a `new URL('<literal>', import.meta.url)` may name, found through `resolve` (an id, or `undefined`). Vite
-   * resolves a URL starting with `.` like an import (extensions, `index`, `.js` for `.ts`): any server module that resolves counts.
-   * It resolves every other URL against the folder or the root and reads that very file, `.js` for `.ts` allowed: a server module
-   * counts when its name is the one the URL ends in.
+   * The server module (any file) a `new URL('<literal>', import.meta.url)` may name — an id, or `undefined`. Vite resolves a URL
+   * starting with `.` like an import (extensions, `index`, `.js` for `.ts`) and falls back to the exact path against the folder.
+   * It resolves every other URL with its resolver for assets (aliases and `#` imports, no extension added, no index) and falls back
+   * to the exact path against the folder as well. Here the same: `viaImport` stands for the first, `assets` for the second.
    */
   const urlTarget = async (
     literal: string,
-    resolve: (candidate: string) => Promise<string | undefined>,
+    importer: string,
+    viaImport: (candidate: string) => Promise<string | undefined>,
   ): Promise<string | undefined> => {
-    const dotted = literal.startsWith('.');
+    // A resolver may throw on a name it cannot take (an empty one): that names no file.
+    const attempt = async (resolve: () => Promise<string | undefined> | string | undefined) => {
+      try {
+        return await resolve();
+      } catch {
+        return undefined;
+      }
+    };
 
     for (const specifier of readings(literal)) {
-      const name = specifier.split('/').pop()!;
+      const ids = [
+        await attempt(() => (literal.startsWith('.') ? viaImport(specifier) : assets(specifier, importer))),
+        resolvePath(dirname(importer), specifier),
+      ];
 
-      for (const candidate of dotted || specifier.startsWith('/') ? [specifier] : [specifier, `./${specifier}`]) {
-        const id = await resolve(candidate);
+      for (const reading of ids.flatMap((id) => (id === undefined ? [] : readings(id)))) {
+        const rel = own(reading, true);
 
-        for (const reading of id === undefined ? [] : readings(id)) {
-          const rel = own(reading);
-
-          if (rel !== undefined && serverModule(rel) && (dotted || sameName(basename(reading), name))) return reading;
-        }
+        if (rel !== undefined && serverModule(rel)) return reading;
       }
     }
 
@@ -177,6 +195,9 @@ export function serverImports(options: ServerImportsOptions): Plugin {
           .map(({ pattern, what }) => ({ pattern: plain(pattern), what })),
       ];
       excluded = lists.filter(({ pattern }) => pattern.startsWith('!')).map(({ pattern }) => plain(pattern.slice(1)));
+      const assetResolver = config.createResolver({ extensions: [], mainFields: [], tryIndex: false, preferRelative: true });
+
+      assets = (id, importer) => assetResolver(id, importer);
       aliases = config.resolve.alias.filter(({ find }) => typeof find !== 'string' || !find.startsWith('@vite/'));
       let real = config.root;
 
@@ -193,9 +214,9 @@ export function serverImports(options: ServerImportsOptions): Plugin {
     },
     async transform(code, id, transformOptions) {
       if (id.startsWith('\0')) return undefined;
-      // The reading that is a server module wins: it is the one to refuse.
+      // The reading that is a server module wins: it is the one to refuse. Any file counts here, not only scripts.
       const named = readings(id).flatMap((reading) => {
-        const rel = own(reading);
+        const rel = own(reading, true);
 
         return rel === undefined ? [] : [{ path: reading, rel }];
       });
@@ -229,6 +250,8 @@ export function serverImports(options: ServerImportsOptions): Plugin {
         }
       }
 
+      // Only scripts are parsed for imports.
+      if (own(path) === undefined) return undefined;
       // The SSR build may bundle server code; the client build has already checked what reaches the browser.
       if (command === 'build' && !client) return undefined;
 
@@ -253,7 +276,7 @@ export function serverImports(options: ServerImportsOptions): Plugin {
 
           if (found.url) {
             // Vite resolves the URL itself and reads the file without a transform: this is where we resolve it the same way.
-            const hit = await urlTarget(found.specifier, async (candidate) => {
+            const hit = await urlTarget(found.specifier, file, async (candidate) => {
               const resolved = await this.resolve(candidate, file, { skipSelf: true });
 
               return resolved && !resolved.external ? resolved.id : undefined;
@@ -288,7 +311,7 @@ export function serverImports(options: ServerImportsOptions): Plugin {
             continue;
           }
 
-          const target = own(edge.target)!;
+          const target = own(edge.target, true)!;
           const server = serverModule(target);
 
           if (server) {
@@ -326,9 +349,9 @@ export function serverImports(options: ServerImportsOptions): Plugin {
         const via = chain.length > 1 ? ` (${at} is client code: ${chain.join(' → ')})` : '';
 
         if (edge.url)
-          return `[marmeon] ${at}:${edge.line}:${edge.column} — names ${own(edge.target)} in new URL(…, import.meta.url): ${what} is server code, and Vite ships the file with the browser's assets. ${edge.hint}`;
+          return `[marmeon] ${at}:${edge.line}:${edge.column} — names ${own(edge.target, true)} in new URL(…, import.meta.url): ${what} is server code, and Vite ships the file with the browser's assets. ${edge.hint}`;
 
-        return `[marmeon] ${at}:${edge.line}:${edge.column} — imports ${edge.serverPackage ? edge.target : own(edge.target)} as a value${via}: ${what} is server code, and a value import bundles it — with everything it imports — into the browser. ${edge.hint}`;
+        return `[marmeon] ${at}:${edge.line}:${edge.column} — imports ${edge.serverPackage ? edge.target : own(edge.target, true)} as a value${via}: ${what} is server code, and a value import bundles it — with everything it imports — into the browser. ${edge.hint}`;
       });
 
       this.error(lines.join('\n'));
@@ -402,8 +425,9 @@ export function valueImports(code: string, filename: string): Omit<Edge, 'target
 
   // `new URL('<file>', import.meta.url)`: Vite reads the file as an asset, without a transform, and ships its text (inlined as a
   // data URL or copied to the assets). Which file it means is decided where the edge is resolved (`edgesOf`); here only the literal
-  // as written, and not the ones Vite leaves unprocessed: a URL with a scheme, a `@vite-ignore` comment.
-  if (/\bimport\.meta\.url\b/.test(code)) {
+  // as written, and not the ones Vite leaves unprocessed (a `@vite-ignore` comment) or this check does not follow: a URL with a
+  // scheme (`https:`, `data:` — and `file:`, which Vite does read, a gap noted in docs/vite.md#server-code-in-the-browser).
+  if (/\bURL\b/.test(code)) {
     for (const node of newUrls(program as Node)) {
       const [first] = node.arguments as Node[];
       const literal = first!.type === 'TemplateLiteral' ? (first!.quasis[0].value.cooked as string) : (first!.value as string);
@@ -424,18 +448,22 @@ export function valueImports(code: string, filename: string): Omit<Edge, 'target
 }
 
 /**
- * Whether the text between `URL` and the first argument is `(` and comments, one of them `@vite-ignore`: the form Vite skips. A comment
- * before the `(` is not counted, and neither is any other text; then the URL is judged.
+ * Whether the text between `URL` and the first argument is `(` and comments, one of which begins with `@vite-ignore`: the form
+ * Vite skips. Each comment is judged on its own; a comment before the `(`, or any other text, does not count.
  */
 function ignored(between: string): boolean {
-  const comments = /^\s*\(((?:\s|\/\*[^]*?\*\/|\/\/[^\n]*\n)*)$/.exec(between)?.[1];
+  const open = /^\s*\(/.exec(between);
 
-  return comments !== undefined && /\/\*\s*@vite-ignore\s*\*\/|\/\/\s*@vite-ignore/.test(comments);
-}
+  if (!open) return false;
 
-/** `.js` for `.ts`: the file Vite reads for a URL that names `name`. */
-function sameName(file: string, name: string): boolean {
-  return file === name || file === name.replace(/\.([cm]?)js(x?)$/, '.$1ts$2');
+  for (let rest = between.slice(open[0].length).trimStart(); ;) {
+    const comment = /^\/\*([^]*?)\*\//.exec(rest) ?? /^\/\/([^\n]*)(?:\n|$)/.exec(rest);
+
+    if (!comment) return false;
+    if (/^\s*@vite-ignore\s*$/.test(comment[1]!) || (comment[0].startsWith('//') && /^\s*@vite-ignore\b/.test(comment[1]!)))
+      return true;
+    rest = rest.slice(comment[0].length).trimStart();
+  }
 }
 
 /**
