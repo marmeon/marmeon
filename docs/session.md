@@ -74,7 +74,7 @@ A failed form flashes its errors and its input. The session's `ShareErrorsFromSe
 `errors` prop with every page of the `web` group, `{}` when there are none, so a form shows them next to its fields. `old(key)`
 returns the flashed input. The failed form, `redirect().withInput(input)` and `session.flashInput(input)` all leave out every
 field whose name looks like a secret (a password, a token, a card number, a one-time code, an API key; the same names that keep
-them out of [remembered input](forms.md#remembering-input)), the `_token`, a top-level `_back` and every file, also inside nested objects and lists,
+them out of [remembered input](forms.md#remembering-input)), the `_token`, a top-level `_back` and `_form` and every file, also inside nested objects and lists,
 and every field whose name your app added with `redact.keys` (or a package with `addKeys()`), matched exactly at any depth,
 ignoring case. So a password never reaches the session store through flashed input. A field named `__proto__` is left out at any
 depth, whatever way the input is flashed, and `old(key)` reads own keys only: `old('constructor')` is `undefined` unless the form sent one.
@@ -96,11 +96,14 @@ answered with the [new-version 409](navigation.md#a-new-version-of-the-app), the
 the binding is released: the full load takes it. A form without JavaScript sends no id, and the next page the document is shown
 takes it. A later submit of the same document that is not the one a record waits for ends it. A prefetch of the document is told
 that something waits, as for messages, whether the record is bound to a submit or not.
-`ShareErrorsFromSession` takes the record once for the page the user is shown and shares its errors as the `errors` prop and its
-conflict as the `_conflict` prop (`null` on every other page, so a partial reload overwrites an old conflict instead of keeping it);
-`old()` reads the input of the same record. Errors or input that the page's own request flashed (`flashData('errors', …)`,
+`ShareErrorsFromSession` takes the record once for the page the user is shown and shares its errors as the `errors` prop, its
+input as the `_old` prop and its conflict as the `_conflict` prop (both `null` on every other page, so a partial reload
+overwrites an old value instead of keeping it); `old()` reads the input of the same record. `_old` is `{ action, form, input }`: the
+record binds its input to the submit that was refused, its method and path (`PUT /notes/1`), and to the form's name (`form`, `null`
+without one), and only the [`<Form>` of that submit and name refills from it](forms.md#without-javascript). Input that is not a record's, flashed by the page's own
+request or plain flash data, is `null` in `_old` and returns from `old()` alone, and so is a record that a process of the release before this one queued, which names no submit. Errors or input that the page's own request flashed (`flashData('errors', …)`,
 `flashInput()`) win over the record. A part of the record that has the wrong shape is dropped, and errors that are no record of
-texts are left out of it. A page's own prop called `_conflict` is dropped too. Over 64 KiB as JSON, a conflict's `current` is left
+texts are left out of it. A page's own prop called `_conflict` or `_old` is dropped too. Over 64 KiB as JSON, a conflict's `current` is left
 out and `{ message }` stays (a message over the cap is cut), so return the version and the fields that differ, not the whole
 document. The five minutes are counted on the server's clock, so the servers of one app need synchronised clocks. Two things you may meet:
 a follow-up that comes later than five minutes shows no errors, and during a rolling deploy from 1.1.0 a process of that release
@@ -117,7 +120,7 @@ The errors and the input are also kept as plain flash data, which any next reque
 before the form's own page does. When a record mirrors that copy, the session marks it, and neither `errors` nor `old()` ever show
 a marked copy, whatever request asks and however long the record waits: only the record shows them, on the page of its submit.
 Flash data that no record mirrors, such as the errors your controller flashed with `flashData('errors', …)` and answers with a
-plain response, shows as before. Read errors and input through the `errors` prop and `old()`, not through `session.get('errors')`.
+plain response, shows as before. Read errors and input through the `errors` and `_old` props and `old()`, not through `session.get('errors')`.
 
 ### Signing in and out
 

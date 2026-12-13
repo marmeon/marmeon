@@ -405,7 +405,7 @@ export interface PageObject {
 // PagePropNames
 export type PagePropNames<TProps> = (keyof TProps & string) | (keyof SharedProps & string);
 // PageProps
-export type PageProps<TAction extends PageAction> = Awaited<ActionResult<TAction>> extends infer TResult ? TResult extends ViewResult<infer TProps> ? Serialize<Omit<SharedProps, Exclude<keyof TProps, '_conflict' | '_form'>> & ResolvedProps<Omit<TProps, '_conflict' | '_form'>>> : never : never;
+export type PageProps<TAction extends PageAction> = Awaited<ActionResult<TAction>> extends infer TResult ? TResult extends ViewResult<infer TProps> ? Serialize<Omit<SharedProps, Exclude<keyof TProps, '_conflict' | '_form' | '_old'>> & ResolvedProps<Omit<TProps, '_conflict' | '_form' | '_old'>>> : never : never;
 // PageResult
 export interface PageResult<TProps extends ViewProps = ViewProps, TComponent extends string = string> extends ViewResult<TProps, TComponent> {
     readonly layer: LayerMethod<TProps, TComponent>;
@@ -803,6 +803,7 @@ type Registered = [keyof Routes] extends [never] ? false : true;
 export type ReservedProps = {
     readonly _conflict?: never;
     readonly _form?: never;
+    readonly _old?: never;
 };
 // SerializeElement
 type SerializeElement<E> = E extends Unserializable ? null : Serialize<E>;
@@ -2288,6 +2289,14 @@ export declare function markBusy(navigator: Pick<Navigator, 'on'>, element?: Pic
 export { matchesPath } from '@marmeon/router/url';
 // observeWith
 export declare function observeWith(navigator: Pick<Navigator, 'load' | 'loaded'>, element: Element, url: string | undefined, options?: PrefetchOptions, preload?: () => Promise<unknown>): () => void;
+// oldInput
+export declare function oldInput(page: PageObject, target: {
+    readonly method: string;
+    readonly url: string;
+    readonly formName?: string | undefined;
+}): Readonly<Record<string, unknown>>;
+// oldValue
+export declare function oldValue(input: Readonly<Record<string, unknown>>, name: string): string | readonly string[] | undefined;
 // optimistic
 export declare const optimistic: import("../feature.ts").Feature<PagePatches>;
 // pageInfo
@@ -2710,7 +2719,7 @@ export interface PageInfo<TProps = ViewProps> {
     readonly flash?: readonly FlashMessage[];
 }
 // PageProps
-export type PageProps<TAction extends PageAction> = Awaited<ActionResult<TAction>> extends infer TResult ? TResult extends ViewResult<infer TProps> ? Serialize<Omit<SharedProps, Exclude<keyof TProps, '_conflict' | '_form'>> & ResolvedProps<Omit<TProps, '_conflict' | '_form'>>> : never : never;
+export type PageProps<TAction extends PageAction> = Awaited<ActionResult<TAction>> extends infer TResult ? TResult extends ViewResult<infer TProps> ? Serialize<Omit<SharedProps, Exclude<keyof TProps, '_conflict' | '_form' | '_old'>> & ResolvedProps<Omit<TProps, '_conflict' | '_form' | '_old'>>> : never : never;
 // PaginationMeta
 export interface PaginationMeta {
     readonly page: number;

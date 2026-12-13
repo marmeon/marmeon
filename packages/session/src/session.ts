@@ -625,7 +625,8 @@ export class Session {
   /**
    * Flashes the request input, so the next page can refill the form (`old()`) — filtered like `redirect().withInput()`: it leaves
    * out every field that looks like a secret (a password, a token, a card detail, a one-time code, the names
-   * `isSensitiveField` knows), the `_token` and every file. See `docs/responses.md#flash-data-and-flash-messages`.
+   * `isSensitiveField` knows), the `_token` and every file. What is kept of a refused submit's input reaches the browser as the page's `_old` prop. See
+   * `docs/responses.md#flash-data-and-flash-messages`.
    */
   flashInput(input: Record<string, unknown>): void {
     this.flashData(OLD_INPUT, flashableInput(input));
@@ -653,6 +654,25 @@ export class Session {
     const shown = this.#shown('errors', 'errors');
 
     return isPlainObject(shown) ? shown : {};
+  }
+
+  /**
+   * The input this request shows, with the submit it belongs to and the name of the form it came from (`null` when none named one) — when it is the input of the record this request took and that
+   * record names its submit; `null` otherwise (input the page flashed itself, plain flash data, a record of an older release),
+   * which no form refills from. What the shared `_old` prop carries.
+   * @internal
+   */
+  shownSentBackInput(): {
+    readonly action: string;
+    readonly form: string | null;
+    readonly input: Record<string, unknown>;
+  } | null {
+    if (this.#flashedHere(OLD_INPUT) && this.#plain(OLD_INPUT) !== undefined) return null;
+    const taken = this.sentBack();
+
+    return taken?.input !== undefined && taken.action !== undefined
+      ? { action: taken.action, form: taken.name ?? null, input: taken.input }
+      : null;
   }
 
   /** The value of `part` this request shows — see {@link shownErrors}; `undefined` when there is none. */
@@ -1085,11 +1105,12 @@ function expired(message: FlashEntry, now: number): boolean {
 /** What a form was sent back with, as the session may hold it — each part validated, never cast: a part of the wrong shape is dropped, an entry with no part is none. */
 function sentBackOf(value: unknown): SentBack | undefined {
   if (!isPlainObject(value)) return undefined;
-  const { errors, input } = value as { errors?: unknown; input?: unknown };
+  const { errors, input, action } = value as { errors?: unknown; input?: unknown; action?: unknown };
   const name = formNameOf((value as { name?: unknown }).name);
   const kept: {
     errors?: Record<string, string[]>;
     input?: Record<string, unknown>;
+    action?: string;
     conflict?: { readonly message: string; readonly current?: unknown };
   } = {};
 
@@ -1098,7 +1119,12 @@ function sentBackOf(value: unknown): SentBack | undefined {
     Object.values(errors).every((list) => Array.isArray(list) && list.every((item) => typeof item === 'string'))
   )
     kept.errors = Object.fromEntries(Object.entries(errors).map(([field, list]) => [field, [...(list as string[])]]));
-  if (isPlainObject(input)) kept.input = input;
+  if (isPlainObject(input)) {
+    kept.input = input;
+    // The submit the input belongs to; a record without one (an older release's) is input no form refills from.
+    if (typeof action === 'string') kept.action = action;
+  }
+
   const conflict = Object.hasOwn(value, 'conflict') ? conflictOf((value as { conflict: unknown }).conflict) : undefined;
 
   if (conflict !== undefined) kept.conflict = conflict;

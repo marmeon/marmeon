@@ -158,7 +158,10 @@ entry. `@marmeon/http/client` keeps what an app uses (the `hooks` and `tabSync` 
 `xsrfToken`, the types an adapter re-exports).
 
 An adapter that keeps a form's errors builds the record with `errorRecord(entries)`: an object without a prototype, so a field named
-`constructor` or `__proto__` is a key and not an inherited member. `firstErrors(page)` returns one.
+`constructor` or `__proto__` is a key and not an inherited member. `firstErrors(page)` returns one. `oldInput(page, { method, url, formName })` returns the
+input the form that sends to that target was sent back with, `{}` for any other form (stricter than `isSentBackTo`: a form without
+a name never takes a named form's input), and `oldValue(input, name)` reads one field
+of it by its bracket name, for an adapter's `form.old()`.
 
 An adapter that starts a form with the page's errors asks `isSentBackTo(page, formName)` first. A form that names itself skips the errors another named form was sent back with. A form or errors without a name take them as before. The adapter reads the page's `_form` prop from the router's page, as it does `errors`, never from a component's props. A named form of a write route renders a hidden `FORM_NAME_FIELD` (`_form`) field and keeps it in the body of its own submit. `isFormName(value)` checks the name. See [several forms on one page](forms.md#several-forms-on-one-page).
 

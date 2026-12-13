@@ -45,4 +45,38 @@ describe('a new API token, answered to a browser without JavaScript', { timeout:
     expect(layerOf(markup)).not.toContain('<button type="button"');
     expect(firstControlOf(layerOf(markup))).toBe('<a ');
   });
+
+  it('a failed token form comes back filled in: the name and the ticked ability, never the password', async () => {
+    const { session } = cookieNames(app);
+    const ada = await app.factory(UserFactory).create();
+    const login = await app.post('/login', { form: { email: ada.email, password: 'password' } });
+    const signedIn = app.withCookie(session, login.cookie(session)!);
+    // Before a submit, nothing to refill from: an empty name and no ticked box.
+    const fresh = layerOf(markupOf((await signedIn.get('/settings/tokens/create', document).assertOk()).body));
+    expect(fresh).toMatch(/<input [^>]*name="name"\/>/);
+    expect(fresh).not.toContain('checked=""');
+    const refused = await signedIn
+      .post('/settings/tokens', {
+        form: { current_password: 'wrong', name: 'Backup <script>', abilities: 'users:read' },
+        headers: { ...document.headers, referer: 'http://localhost/settings/tokens/create' },
+      })
+      .assertRedirect('/settings/tokens/create');
+    const refilled = await app
+      .withCookie(session, refused.cookie(session) ?? login.cookie(session)!)
+      .get('/settings/tokens/create', document)
+      .assertOk()
+      .assertServerRendered();
+    // The whole document, its page data included: the password is nowhere, and a cache keeps none of it.
+    expect(refilled.page()!.props).toMatchObject({
+      _old: { action: 'POST /settings/tokens', form: null, input: { name: 'Backup <script>', abilities: ['users:read'] } },
+    });
+    expect((refilled.page()!.props._old as { input: object }).input).not.toHaveProperty('current_password');
+    expect(refilled.body).not.toContain('wrong');
+    expect(refilled.headers.get('cache-control')).toContain('no-store');
+    const form = layerOf(markupOf(refilled.body));
+    expect(form).toMatch(/name="name"[^>]* value="Backup &lt;script&gt;"/);
+    expect(form).toMatch(/<input type="checkbox" name="abilities\[\]" checked="" value="users:read"\/>/);
+    expect(form).toMatch(/name="current_password"(?![^>]*value="wrong")[^>]*\/>/);
+    expect(form).not.toContain('wrong');
+  });
 });

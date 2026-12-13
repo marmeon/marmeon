@@ -34,6 +34,8 @@ import {
   firstErrors,
   FORM_NAME_FIELD,
   guard,
+  oldInput,
+  oldValue,
   hasServerMarkup,
   instant,
   islands,
@@ -969,6 +971,76 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     expect(isSentBackTo(sent({ _form: 'a' }), undefined)).toBe(true);
     expect(isSentBackTo(sent({ _form: 'a' }), 'a')).toBe(true);
     expect(isSentBackTo(sent({ _form: 'a' }), 'b')).toBe(false);
+  });
+
+  it('reads the input a form was sent back with by a field’s name: texts, lists of texts, own keys only', () => {
+    const TOKENS = { method: 'post', url: '/tokens' };
+    const old = oldInput(
+      page('tokens/Create', '/tokens/create', {
+        _old: {
+          action: 'POST /tokens',
+          input: JSON.parse(
+            '{"name":"CI","abilities":["read","write"],"one":"only","none":[],"meta":{"a.b":"dotted"},"links":[{"url":"https://a.test"}],"user":{"age":7,"admin":false},"__proto__":"x"}',
+          ),
+        },
+      }),
+      TOKENS,
+    );
+
+    expect(oldValue(old, 'name')).toBe('CI');
+    expect(oldValue(old, 'abilities[]')).toEqual(['read', 'write']);
+    expect(oldValue(old, 'one[]'), 'a single value of a list name').toEqual(['only']);
+    expect(oldValue(old, 'meta[a.b]'), 'a bracket key with a dot').toBe('dotted');
+    expect(oldValue(old, 'none[]'), 'an empty list: nothing ticked, not "no input"').toEqual([]);
+    expect(oldValue(old, 'links[0][url]')).toBe('https://a.test');
+    expect(oldValue(old, 'user[age]'), 'a number of a JSON body').toBe('7');
+    expect(oldValue(old, 'user[admin]')).toBe('false');
+    expect(oldValue(old, '__proto__'), 'an own key').toBe('x');
+    // What the field cannot hold, or what the input does not have, is no value.
+    expect(oldValue(old, 'abilities'), 'a list for a text field').toBeUndefined();
+    expect(oldValue(old, 'user'), 'an object for a text field').toBeUndefined();
+    expect(oldValue(old, 'links[]'), 'objects for a list of texts').toBeUndefined();
+    expect(oldValue(old, 'missing')).toBeUndefined();
+    expect(oldValue(old, 'toString'), 'no inherited member').toBeUndefined();
+    expect(oldValue(old, 'name[length]'), 'no member of a text').toBeUndefined();
+    // No input, or one of the wrong shape: none.
+    for (const _old of [undefined, null, 'text', ['a']])
+      expect(oldInput(page('tokens/Create', '/tokens/create', { _old }), TOKENS), JSON.stringify(_old)).toEqual({});
+  });
+
+  it('gives the input only to the form of the submit it belongs to: same method, same path', () => {
+    const sentBack = page('notes/Index', '/notes', { _old: { action: 'PUT /notes/1', input: { title: 'Mine' } } });
+
+    expect(oldInput(sentBack, { method: 'put', url: '/notes/1' })).toEqual({ title: 'Mine' });
+    expect(oldInput(sentBack, { method: 'PUT', url: 'https://app.test/notes/1?tab=x' }), 'the query is no part of it').toEqual({
+      title: 'Mine',
+    });
+    // Another row of the same route, another method on the same path, another route: nothing to refill from.
+    expect(oldInput(sentBack, { method: 'put', url: '/notes/2' })).toEqual({});
+    expect(oldInput(sentBack, { method: 'delete', url: '/notes/1' })).toEqual({});
+    expect(oldInput(sentBack, { method: 'post', url: '/notes' })).toEqual({});
+    // Input that names no submit (a page's own prop of the old shape) refills nothing.
+    for (const _old of [{ title: 'Mine' }, { input: { title: 'Mine' } }, { action: 5, input: { title: 'Mine' } }])
+      expect(oldInput(page('notes/Index', '/notes', { _old }), { method: 'put', url: '/notes/1' })).toEqual({});
+    expect(
+      oldInput(page('notes/Index', '/notes', { _old: { action: 'PUT /notes/1', input: ['x'] } }), {
+        method: 'put',
+        url: '/notes/1',
+      }),
+    ).toEqual({});
+  });
+
+  it('tells forms of one submit apart by their name: the input refills only the form of the name it was sent back from', () => {
+    const replies = (form: unknown) =>
+      page('posts/Show', '/posts/1', { _old: { action: 'POST /comments', form, input: { body: 'Reply to three' } } });
+    const to = (formName?: string) => ({ method: 'post', url: '/comments', formName });
+
+    expect(oldInput(replies('reply-3'), to('reply-3'))).toEqual({ body: 'Reply to three' });
+    expect(oldInput(replies('reply-3'), to('reply-4')), 'another row').toEqual({});
+    expect(oldInput(replies('reply-3'), to()), 'a form without a name').toEqual({});
+    expect(oldInput(replies(null), to('reply-3')), 'input of a form without a name').toEqual({});
+    expect(oldInput(replies(null), to()), 'neither named').toEqual({ body: 'Reply to three' });
+    expect(oldInput(replies(3), to('3')), 'a name is text, as a form sends it').toEqual({});
   });
 
   it('validates a plain form live: an input left shows the server’s message in the DOM, the password never leaves', async () => {

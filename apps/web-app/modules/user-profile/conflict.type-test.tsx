@@ -121,7 +121,20 @@ export class OwnFormProp extends Controller {
     return this.view('user-profile/Links', { _form: 'mine' });
   }
 }
+/** `_old` is the session's shared prop too: the input a form was sent back with. */
+export class OwnOldProp extends Controller {
+  handle() {
+    // Type '{ … }' is not assignable to type 'undefined'.
+    // @ts-expect-error
+    return this.view('user-profile/Links', { _old: { action: 'POST /x', form: null, input: {} } });
+  }
+}
 expectTypeOf<PageProps<SearchProfileLinksController>['_form']>().toEqualTypeOf<string | null>();
+expectTypeOf<PageProps<SearchProfileLinksController>['_old']>().toEqualTypeOf<{
+  action: string;
+  form: string | null;
+  input: Record<string, unknown>;
+} | null>();
 expectTypeOf<PageProps<SearchProfileLinksController>['_conflict']>().toEqualTypeOf<{
   message: string;
   current?: unknown;

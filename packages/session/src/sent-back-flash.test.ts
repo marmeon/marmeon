@@ -17,6 +17,7 @@ import {
   FLASH_WAITING_HEADER,
   PAGE_HEADER,
   PARTIAL_COMPONENT_HEADER,
+  PAGE_SCRIPT_ID,
   PARTIAL_DATA_HEADER,
   PROTOCOL_VERSION,
   VERSION_HEADER,
@@ -196,6 +197,9 @@ const routes = openRoutes((Route) => {
     throw new ValidationError({ title: ['Required.'] }, { title: '', password: 'x' });
   });
   Route.post('/notes/ok', () => ({ ok: true }));
+  Route.put('/notes/2', () => {
+    throw new ValidationError({ title: ['Required.'] }, { title: 'typed' });
+  });
   Route.post('/notes/own', OwnErrorsController);
   Route.post('/notes/by-hand', ByHandController);
   Route.post('/notes/plain', PlainFlashController);
@@ -251,12 +255,19 @@ const submit = (headers: Record<string, string>) => ({
   headers,
   body: new URLSearchParams({ title: '', password: 'x' }),
 });
+/** The shared `_old` of the last page `props()` read: what `<Form>` refills from. */
+let shared: { action: string; form: string | null; input: Record<string, unknown> } | null = null;
 const props = async (response: Response) => {
-  const { errors, old, _conflict } = ((await response.json()) as PageObject).props as {
+  const { errors, old, _old, _conflict } = ((await response.json()) as PageObject).props as {
     errors: Record<string, string[]>;
     old: Record<string, unknown>;
+    _old: { action: string; form: string | null; input: Record<string, unknown> } | null;
     _conflict: unknown;
   };
+
+  // `_old` is the input `old()` gives the page's controller, in every case below — when that input is a record's (else `null`).
+  if (_old !== null) expect(_old.input).toEqual(old);
+  shared = _old;
 
   return { errors, old, _conflict };
 };
@@ -290,14 +301,20 @@ describe('a form that fails validation', () => {
     const send = await boot();
 
     expect((await send('/notes/1', submit(bound('tab-a', 's1')))).status).toBe(303);
-    for (const headers of [{ ...PAGE, [DOCUMENT_HEADER]: 'tab-b' }, PAGE])
+    for (const headers of [{ ...PAGE, [DOCUMENT_HEADER]: 'tab-b' }, PAGE]) {
       expect(await props(await send('/notes/page', { headers })), JSON.stringify(headers)).toEqual(NONE);
+      expect(shared).toBeNull();
+    }
+
     expect(
       await props(await send('/notes/page', { headers: { ...PAGE, [DOCUMENT_HEADER]: 'tab-a', [SUBMIT_HEADER]: 's1' } })),
     ).toEqual(REFUSED);
+    // Bound to the submit that was refused: only the form of `POST /notes/1` refills from it.
+    expect(shared).toEqual({ action: 'POST /notes/1', form: null, input: { title: '' } });
     expect(
       await props(await send('/notes/page', { headers: { ...PAGE, [DOCUMENT_HEADER]: 'tab-a', [SUBMIT_HEADER]: 's1' } })),
     ).toEqual(NONE);
+    expect(shared).toBeNull();
   });
 
   it('waits through a poll or a partial reload of the same document that carries no submit id', async () => {
@@ -330,6 +347,45 @@ describe('a form that fails validation', () => {
     expect((await send('/notes/1', submit(NO_SCRIPT))).status).toBe(303);
     expect(await props(await send('/notes/page', { headers: { ...PAGE, 'sec-purpose': 'prefetch' } }))).toEqual(NONE);
     expect(await props(await send('/notes/page', { headers: PAGE }))).toEqual(REFUSED);
+  });
+
+  it('binds the input to the method a form stood for with `_method`, and to the path — not to the page it goes back to', async () => {
+    const send = await boot();
+
+    expect(
+      (
+        await send('/notes/2', {
+          method: 'POST',
+          headers: { ...NO_SCRIPT, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ _method: 'PUT', title: 'typed' }),
+        })
+      ).status,
+    ).toBe(303);
+    await props(await send('/notes/page', { headers: PAGE }));
+    expect(shared).toEqual({ action: 'PUT /notes/2', form: null, input: { title: 'typed' } });
+  });
+
+  it('shares the input as `_old` in the document a form posted without JavaScript comes back to — never a password, never cached', async () => {
+    const send = await boot();
+
+    // A page without input to show may be cached as usual.
+    const before = await send('/notes/page', { headers: { accept: 'text/html' } });
+
+    expect(before.headers.get('cache-control') ?? '').not.toContain('no-store');
+    expect((await send('/notes/1', submit(NO_SCRIPT))).status).toBe(303);
+    const shown = await send('/notes/page', { headers: { accept: 'text/html' } });
+
+    // What the user typed stays out of the browser's cache.
+    expect(shown.headers.get('cache-control')).toBe('no-store');
+    const html = await shown.text();
+    const script = new RegExp(`<script[^>]*id="${PAGE_SCRIPT_ID}"[^>]*>(.*?)</script>`, 's').exec(html)![1]!;
+    const page = JSON.parse(script) as PageObject;
+
+    expect(page.props).toMatchObject({
+      errors: { title: ['Required.'] },
+      _old: { action: 'POST /notes/1', form: null, input: { title: '' } },
+    });
+    expect((page.props._old as { input: object }).input).not.toHaveProperty('password');
   });
 
   it('releases the binding when the follow-up is answered with the asset-version 409: the full load takes the errors', async () => {
@@ -435,6 +491,8 @@ describe('a form that fails validation', () => {
 
     expect(page.old).toEqual({ fresh: 'x' });
     expect(page.errors).toEqual({ title: ['Required.'] });
+    // Input a page flashed itself belongs to no submit: no form refills from it.
+    expect(shared).toBeNull();
   });
 
   describe('plain flash data that no record mirrors', () => {
@@ -451,6 +509,8 @@ describe('a form that fails validation', () => {
         old: { title: 'own input' },
         _conflict: null,
       });
+      // Plain flash data belongs to no submit: `old()` shows it, no form refills from it.
+      expect(shared).toBeNull();
       expect(await props(await follow(send, 'tab-b', 's9'))).toEqual(REFUSED);
     });
 
@@ -569,7 +629,7 @@ describe('the name of the form a request was sent from', () => {
   const FORM = { 'content-type': 'application/x-www-form-urlencoded' };
   const post = (headers: Record<string, string>, body: string) => ({ method: 'POST', headers: { ...FORM, ...headers }, body });
   const allProps = async (response: Response) => ((await response.json()) as PageObject).props as Record<string, unknown>;
-  const withoutForm = ({ _form, ...rest }: Record<string, unknown>) => rest;
+  const withoutForm = ({ _form, _old, ...rest }: Record<string, unknown>) => rest;
 
   it('names the record of a failed validation, and leaves the errors as they are for the same submit without the field', async () => {
     const named = await boot();
@@ -583,10 +643,12 @@ describe('the name of the form a request was sent from', () => {
     expect(withName._form).toBe('newsletter');
     expect(withName.errors).toEqual({ email: ['Invalid.'] });
     // Everything but the name is what a submit without the field shows.
-    expect({ ...withoutForm(withName), old: withoutForm(withName.old as Record<string, unknown>) }).toEqual(withoutForm(without));
+    expect(withoutForm(withName)).toEqual(withoutForm(without));
     expect(without._form).toBeNull();
-    // `old()` stays as it was: a field called `_form` is input like any other.
-    expect(withName.old).toEqual({ _form: 'newsletter', email: 'bad' });
+    // The name travels in the record, never in the input: `old()` leaves `_form` out, and `_old` names the form beside the input.
+    expect(withName.old).toEqual({ email: 'bad' });
+    expect(withName._old).toEqual({ action: 'POST /notes/sign-up', form: 'newsletter', input: { email: 'bad' } });
+    expect(without._old).toEqual({ action: 'POST /notes/sign-up', form: null, input: { email: 'bad' } });
     expect(without.errors).toEqual({ email: ['Invalid.'] });
   });
 

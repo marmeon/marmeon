@@ -83,7 +83,7 @@ it('loads the revisions after the page', async () => {
   expect(first.page()!.deferredProps).toEqual({ default: ['revisions'], sidebar: ['backlinks'] });
 
   const later = await app.actingAs(ada).reloading<ShowNoteController>('notes/Show', { only: ['revisions'] }).get(`/notes/${note.id}`);
-  expect(Object.keys(later.page()!.props).sort()).toEqual(['errors', 'revisions']);
+  expect(Object.keys(later.page()!.props).sort()).toEqual(['_conflict', '_form', '_old', 'errors', 'revisions']);
 });
 ```
 

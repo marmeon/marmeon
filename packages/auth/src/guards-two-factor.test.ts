@@ -230,7 +230,7 @@ const routes = openRoutes((Route) => {
 
 // The app's error page for a 401, as the page payload names it.
 const ERROR_PAGE =
-  /"component":"system\/errors\/Error","props":\{"errors":\{\},"_conflict":null,"_form":null,"status":401,"title":"Unauthorized"/;
+  /"component":"system\/errors\/Error","props":\{"errors":\{\},"_old":null,"_conflict":null,"_form":null,"status":401,"title":"Unauthorized"/;
 
 type Who = 'app' | 'office';
 

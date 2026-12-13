@@ -130,6 +130,8 @@ export {
   isDirtyPath,
   isFormName,
   isSentBackTo,
+  oldInput,
+  oldValue,
   restoreFormEntries,
   sameEntries,
   sensitiveControl,

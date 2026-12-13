@@ -43,7 +43,7 @@ export type { NewVersion, UseBlockerOptions, UsePendingOptions } from './state.t
 export { useRemember } from './remember.ts';
 export type { RememberKey, UseRememberOptions } from './remember.ts';
 export { Form } from './form.tsx';
-export type { CheckFormElementRoute, FieldName, FormFieldsOf, FormProps, FormRenderState } from './form.tsx';
+export type { CheckFormElementRoute, FieldName, FormFieldsOf, FormProps, FormRenderState, OldValue } from './form.tsx';
 export { ConfirmDialog } from './confirm.tsx';
 export type {
   Confirm,

@@ -14,6 +14,8 @@ import {
   isSentBackTo,
   linkQuery,
   liveValidationOnFirstUse,
+  oldInput,
+  oldValue,
   restoreFormEntries,
   sameEntries,
   sensitiveControl,
@@ -135,14 +137,29 @@ export interface FormRenderState<F, C = unknown> {
   field(name: FieldName<F>): { name: string; 'aria-invalid'?: true };
   /** The first message of a field — `form.error('links[0][url]')` — or `'_'`, the one that belongs to the form. */
   error(name: FieldName<F> | '_'): string | undefined;
+  /**
+   * What the field held when this form's submit was refused — a text, a list of texts for a list name (`abilities[]`) — else
+   * undefined: `defaultValue={form.old('title') ?? note.title}`. Read from the page the form mounted with, so a form sent without
+   * JavaScript comes back filled in; a form that sends to another method or path, or has another `formName`, gets undefined. See
+   * `docs/forms.md#without-javascript`.
+   */
+  old<K extends FieldName<F>>(name: K): OldValue<K>;
   /** Whether a live check of the field (or any) is under way (`validate`). */
   validating(name?: FieldName<F>): boolean;
   /** Sends it — what pressing its submit button does. */
   submit(): void;
-  /** Back to where it started: the markup's values (the DOM's reset), no errors. */
+  /** Back to where it started: the markup's values (the DOM's reset), no errors — not the input it was sent back with. */
   reset(): void;
   clearErrors(...names: FieldName<F>[]): void;
 }
+
+/**
+ * What `form.old(name)` reads: a list of texts for a list name (`abilities[]`), else a text. A name typed only as `string` (the
+ * fields of a wide record) may be either.
+ */
+export type OldValue<K extends string> =
+  | (string extends K ? string | readonly string[] : K extends `${string}[]` ? readonly string[] : string)
+  | undefined;
 
 /** The fields of a form that `remember.include` may name: any but those named like a password, which are never remembered. */
 type IncludableName<F> =
@@ -179,10 +196,11 @@ export type FormProps<N extends string> = {
   /**
    * The name of this form on a page with several, 1 to 128 UTF-16 units without NUL, line breaks or unpaired surrogates (any other throws a `TypeError`). A form of a write route
    * sends it as `_form` (a hidden field, also in the JavaScript body), and every named form starts without the errors another named
-   * form was sent back with. A GET form sends nothing, and only skips those errors. See `docs/forms.md#several-forms-on-one-page`.
+   * form was sent back with. The input of a refused submit refills only the form with the same name, or the one without, among forms
+   * that send to the same route and parameters (`form.old()`). A GET form sends nothing: it only skips those errors, and with a name it never refills. See `docs/forms.md#several-forms-on-one-page`.
    */
   formName?: string;
-  /** After it succeeded, back to the markup's values (a create form: empty again). */
+  /** After it succeeded, back to the markup's values (a create form: empty again) — never to the input it was sent back with. */
   resetOnSuccess?: boolean;
   /**
    * After the server rejects a submit, the focus moves to the first field marked `aria-invalid` — the first box of a group.
@@ -206,6 +224,11 @@ export type FormProps<N extends string> = {
   Omit<FormHTMLAttributes<HTMLFormElement>, 'action' | 'method' | 'children' | 'onSubmit'>;
 
 const noSubscription = () => () => {};
+/**
+ * The sent-back input (a page's `_old`) a form has refilled from. A page shown again from memory (Back, Forward) carries the same
+ * object: it refills no form again, as without JavaScript, where Back asks the server, whose record was taken once.
+ */
+const TAKEN = new WeakSet<object>();
 const NOTHING_PENDING: readonly string[] = [];
 
 /**
@@ -249,6 +272,21 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   const [errors, setErrors] = useState<Partial<Record<string, string>>>(() =>
     isSentBackTo(page, formName) ? firstErrors(page) : errorRecord(),
   );
+  // The input it was sent back with, as it mounted: a later answer does not move the markup's defaults (what `isDirty` compares).
+  // Refilled from it, the form holds input that was not saved: dirty (the guard asks) until a success or `reset()`.
+  const sentBack = (page.props as { _old?: unknown })._old;
+  const submit = { method, url: target.url, formName };
+  const [old, setOld] = useState(() =>
+    typeof sentBack === 'object' && sentBack !== null && TAKEN.has(sentBack) ? {} : oldInput(page, submit),
+  );
+  const [refilled, setRefilled] = useState(() => Object.keys(old).length > 0);
+
+  // This form's input, on screen — refilled at mount, or typed into the form an answer sent back: no later mount refills from it.
+  useEffect(() => {
+    if (typeof sentBack !== 'object' || sentBack === null) return;
+    if (Object.keys(oldInput(page, submit)).length > 0) TAKEN.add(sentBack);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- follows the page's `_old`: the page and the target are read with it
+  }, [sentBack]);
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState<VisitProgress | null>(null);
   const [wasSuccessful, setWasSuccessful] = useState(false);
@@ -282,7 +320,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       current.length === names.length && current.every((name, index) => name === names[index]) ? current : names,
     );
   }, []);
-  const dirty = dirtyNames.length > 0;
+  const dirty = dirtyNames.length > 0 || refilled;
   const guard = useGuard(
     guardSetting !== undefined && guardSetting !== false && dirty,
     typeof guardSetting === 'string' ? guardSetting : undefined,
@@ -444,7 +482,10 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         return;
       }
 
+      setRefilled(false);
       if (resetOnSuccess) {
+        // The refused input leaves the markup's defaults: the fields the reset cleared follow the page's own values when React commits.
+        setOld({});
         form.reset();
         baseline.current = sent;
       } else {
@@ -478,15 +519,20 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     wasSuccessful,
     recentlySuccessful,
     conflict,
-    isDirty: (name?: string) => (name === undefined ? dirty : dirtyNames.includes(name)),
+    isDirty: (name?: string) =>
+      name === undefined ? dirty : dirtyNames.includes(name) || (refilled && oldValue(old, name) !== undefined),
     field: (name: string) => ({ name, ...(Object.hasOwn(errors, fieldPath(name)) ? { 'aria-invalid': true as const } : {}) }),
     error: (name: string) => (Object.hasOwn(errors, fieldPath(name)) ? errors[fieldPath(name)] : undefined),
+    old: (name: string) => oldValue(old, name),
     validating: (name?: string) =>
       live
         ? live.pending.some((path) => name === undefined || path === fieldPath(name) || path.startsWith(`${fieldPath(name)}.`))
         : false,
     submit: () => void send(),
     reset: () => {
+      // Back to the page's own values, not to the input it was sent back with.
+      setOld({});
+      setRefilled(false);
       element.current?.reset();
       baseline.current = undefined;
       setErrors(errorRecord());
