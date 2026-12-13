@@ -1,4 +1,4 @@
-/** The request field that names the form a request was sent from: `<Form formName="newsletter">` renders it as a hidden field. */
+/** The request field that names the form a request was sent from: `<Form formName="newsletter">` of a write route renders it as a hidden field. */
 export const FORM_NAME_FIELD = '_form';
 /** The longest form name the framework keeps, in UTF-16 units. */
 export const MAX_FORM_NAME_LENGTH = 128;

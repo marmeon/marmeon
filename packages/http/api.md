@@ -1454,6 +1454,8 @@ export interface ErrorPageProps {
 }
 // FORM_METHOD_FIELD
 export declare const FORM_METHOD_FIELD = "_method";
+// FORM_NAME_FIELD
+export declare const FORM_NAME_FIELD = "_form";
 // FORM_TOKEN_FIELD
 export declare const FORM_TOKEN_FIELD = "_token";
 // Feature
@@ -2236,12 +2238,16 @@ export declare function isCurrentLink(page: {
 export declare function isDevelopment(): boolean;
 // isDirtyPath
 export declare function isDirtyPath(dirty: readonly string[], path?: string): boolean;
+// isFormName
+export declare function isFormName(value: unknown): value is string;
 // isHistoryState
 export declare function isHistoryState(value: unknown): value is HistoryState;
 // isPackagePageName
 export declare function isPackagePageName(key: string): boolean;
 // isSensitiveRememberField
 export declare function isSensitiveRememberField(field: string, include?: readonly string[]): boolean;
+// isSentBackTo
+export declare function isSentBackTo(page: PageObject, formName: string | undefined): boolean;
 // islands
 export declare const islands: import("../feature.ts").Feature<IslandsFeature>;
 // laterTarget

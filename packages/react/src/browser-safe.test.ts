@@ -58,6 +58,7 @@ describe('@marmeon/react in the browser', () => {
       id === 'http/src/protocol.ts' ||
       id === 'http/src/sensitive-fields.ts' ||
       id === 'http/src/upload-header.ts' ||
+      id === 'http/src/form-name.ts' ||
       id === 'http/src/live-protocol.ts' ||
       id === 'http/src/tab-sync-protocol.ts' ||
       id === 'router/src/url.ts' ||

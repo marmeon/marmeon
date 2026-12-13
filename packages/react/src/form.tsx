@@ -6,9 +6,12 @@ import {
   fieldPath,
   firstErrors,
   FORM_METHOD_FIELD,
+  FORM_NAME_FIELD,
   FORM_TOKEN_FIELD,
   formEntries,
   formObject,
+  isFormName,
+  isSentBackTo,
   linkQuery,
   liveValidationOnFirstUse,
   restoreFormEntries,
@@ -173,6 +176,12 @@ export type FormProps<N extends string> = {
    * password-, token-, secret-, code- or card-like fields, nor password, one-time-code or card controls (`include` lets the non-password ones in, a card control by its name) or files.
    */
   remember?: true | string | { key?: string; include?: readonly (PasswordNeverRemembered | IncludableName<FormFieldsOf<N>>)[] };
+  /**
+   * The name of this form on a page with several, 1 to 128 UTF-16 units (any other throws a `TypeError`). A form of a write route
+   * sends it as `_form` (a hidden field, also in the JavaScript body), and every named form starts without the errors another named
+   * form was sent back with. A GET form sends nothing, and only skips those errors. See `docs/forms.md#several-forms-on-one-page`.
+   */
+  formName?: string;
   /** After it succeeded, back to the markup's values (a create form: empty again). */
   resetOnSuccess?: boolean;
   /**
@@ -201,7 +210,7 @@ const NOTHING_PENDING: readonly string[] = [];
 
 /**
  * An uncontrolled form for a named route: it reads its fields from the DOM — any input with a `name` — and
- * sends them like `useForm` does. Without JavaScript it is a real `<form>` (`_method`, the CSRF token as `_token`); only a GET
+ * sends them like `useForm` does. Without JavaScript it is a real `<form>` (`_method`, the CSRF token as `_token`, `formName` as `_form`); only a GET
  * route's form writes its fields into the URL, any other sends them in the body. See docs/forms.md#forms-without-state.
  */
 export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>) {
@@ -210,6 +219,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     params,
     children,
     confirm,
+    formName,
     validate,
     guard: guardSetting,
     remember: rememberSetting,
@@ -232,7 +242,11 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   const method = target.method.toLowerCase() as VisitMethod;
   const element = useRef<HTMLFormElement | null>(null);
 
-  const [errors, setErrors] = useState<Partial<Record<string, string>>>(() => firstErrors(page as never));
+  if (formName !== undefined && !isFormName(formName))
+    throw new TypeError('<Form formName> takes a name of 1 to 128 UTF-16 units.');
+  const [errors, setErrors] = useState<Partial<Record<string, string>>>(() =>
+    isSentBackTo(page as never, formName) ? firstErrors(page as never) : errorRecord(),
+  );
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState<VisitProgress | null>(null);
   const [wasSuccessful, setWasSuccessful] = useState(false);
@@ -487,7 +501,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     },
   } as unknown as FormRenderState<Record<string, unknown>>;
 
-  // Without JavaScript: a plain form — POST for every write (the method in `_method`), the token in `_token`.
+  // Without JavaScript: a plain form — POST for every write (the method in `_method`), the token in `_token`, the name in `_form`.
   const native = method === 'get' ? 'get' : 'post';
 
   return (
@@ -522,6 +536,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       {/* `_method` first: the server looks for it at the start of the body only. */}
       {native === 'post' && method !== 'post' && <input type="hidden" name={FORM_METHOD_FIELD} value={method.toUpperCase()} />}
       {native === 'post' && page.csrf !== undefined && <input type="hidden" name={FORM_TOKEN_FIELD} value={page.csrf} />}
+      {native === 'post' && formName !== undefined && <input type="hidden" name={FORM_NAME_FIELD} value={formName} />}
       {typeof children === 'function'
         ? (children as (form: FormRenderState<Record<string, unknown>>) => ReactNode)(state)
         : children}

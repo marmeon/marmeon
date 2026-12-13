@@ -206,6 +206,7 @@ export type FormProps<N extends string> = {
         key?: string;
         include?: readonly (PasswordNeverRemembered | IncludableName<FormFieldsOf<N>>)[];
     };
+    formName?: string;
     resetOnSuccess?: boolean;
     focusFirstError?: boolean;
     preserveScroll?: boolean;

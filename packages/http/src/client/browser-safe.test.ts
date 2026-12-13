@@ -61,6 +61,7 @@ const SHARED = [
   'http/src/protocol.ts',
   'http/src/sensitive-fields.ts',
   'http/src/upload-header.ts',
+  'http/src/form-name.ts',
   'http/src/live-protocol.ts',
   'http/src/tab-sync-protocol.ts',
   'router/src/url.ts',
