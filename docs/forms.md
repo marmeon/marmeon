@@ -256,6 +256,24 @@ The button that sends the form adds its own `name` and `value`, so a row of butt
 </Form>
 ```
 
+### Focus after a rejected submit
+
+Set `focusFirstError` and the focus moves to the first invalid field when the server rejects a submit. Keyboard and screen-reader users then learn where the error is. The option is off by default.
+
+```tsx
+<Form route="notes.store" focusFirstError>
+  {(form) => <input {...form.field('title')} />}
+</Form>
+```
+
+The first field in the form with `aria-invalid="true"` gets the focus, as `form.field()` marks it. A group marked as a whole gives the focus to its first control, and a checkbox group lands on its first box. Disabled and hidden fields are skipped. An error only under `_` belongs to no field, so the focus stays where it is.
+
+The focus moves after a submit of this form that the server answers with field errors, which is when `onError` runs. It does not move when the page loads with errors, after a live check, after a conflict or after a success. Each rejection moves it again.
+
+A field outside the form that you moved to while the form was sent keeps the focus. A submit button outside the form (`<button form="…">`) that had the focus when you sent it does not count as moved. The focus follows a rejected submit only, and a query route never answers with a rejection, so nothing moves in a `GET` form. With `preserveState={false}` the page renders anew and nothing is focused.
+
+Without JavaScript the browser loads the answer as a new page, and the option does nothing. A `useForm()` form has no element to search, so you move the focus yourself.
+
 ### Without JavaScript
 
 `<Form>` renders a real `<form>`. Before the app has started, or without JavaScript, the browser sends it by itself:

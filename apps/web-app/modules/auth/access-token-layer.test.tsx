@@ -40,10 +40,13 @@ const page = (component: string, url: string, props: Record<string, unknown> = {
   version: null,
   locale: 'en',
 });
+const ABILITIES = { 'users:read': 'Read users', 'users:write': 'Write users' };
+let rejected = false;
 const asLayer = (object: PageObject): PageObject => ({ ...object, layer: { key: 'tokens.create', base: '/settings/tokens' } });
 
 beforeEach(() => {
   history.replaceState(null, '', '/settings/tokens');
+  rejected = false;
   // happy-dom's showModal() moves no focus; a browser's puts it on the dialog's first focusable element (the dialog focusing steps).
   const showModal = HTMLDialogElement.prototype.showModal;
   vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) {
@@ -53,9 +56,11 @@ beforeEach(() => {
   vi.spyOn(window, 'fetch').mockImplementation(async (input, init = {}) => {
     const url = String(input).replace(window.location.origin, '');
     const answer =
-      init.method === 'POST'
-        ? asLayer(page('auth/NewAccessToken', url, { name: 'Backup script', plainText: 'marmeon_0123456789abcdef' }))
-        : asLayer(page('auth/CreateAccessToken', url, { abilities: [] }));
+      init.method === 'POST' && rejected
+        ? asLayer(page('auth/CreateAccessToken', url, { abilities: ABILITIES, errors: { abilities: ['Pick at least one.'] } }))
+        : init.method === 'POST'
+          ? asLayer(page('auth/NewAccessToken', url, { name: 'Backup script', plainText: 'marmeon_0123456789abcdef' }))
+          : asLayer(page('auth/CreateAccessToken', url, { abilities: ABILITIES }));
     return new Response(JSON.stringify(answer), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
   });
 });
@@ -78,5 +83,18 @@ describe('the new token replacing the create form in its layer', () => {
     const done = document.querySelector<HTMLAnchorElement>('dialog a[href="/settings/tokens"]')!;
     expect(done.textContent).toContain('Done');
     expect(document.activeElement).toBe(done);
+  });
+
+  it('moves the focus to the first ability after a rejected create — inside the dialog', async () => {
+    rejected = true;
+    document.body.innerHTML = `<div id="app"></div><script type="application/json" id="${PAGE_SCRIPT_ID}">${JSON.stringify(page('auth/Tokens', '/settings/tokens'))}</script>`;
+    await act(async () => createMarmeonApp({ resolve, routes, messages }));
+    await wait();
+    await act(async () => document.querySelector<HTMLElement>('[data-testid="open"]')!.click());
+    await wait(40);
+    expect(document.activeElement).toBe(document.querySelector('dialog input[name="name"]'));
+    await act(async () => document.querySelector<HTMLFormElement>('dialog form')!.requestSubmit());
+    await vi.waitFor(() => expect(document.querySelector('dialog [aria-invalid="true"]')).not.toBeNull());
+    expect(document.activeElement).toBe(document.querySelector('dialog input[name="abilities[]"]'));
   });
 });
