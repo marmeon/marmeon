@@ -1331,6 +1331,48 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
         expect(visible().url).toBe('/users/1');
       });
 
+      it('a dialog that closes while the question is open loads nothing — answering Leave afterwards', async () => {
+        let answer: (leave: boolean) => void = () => undefined;
+        const { win, navigator, visible } = tab(page('/users/1'), undefined, {
+          confirm: () => new Promise<boolean>((resolve) => (answer = resolve)),
+        });
+
+        win.handler = (url) =>
+          pageResponse({ ...page(new URL(url).pathname, {}, 'user-profile/Edit'), layer: { key: 'edit', base: '/users/1' } });
+        await navigator.visit('/users/1/edit', { layer: true });
+        navigator.use(guard).add({ message: 'Page.' });
+        win.handler = foreign;
+        const sent = navigator.layers[0]!.visit('/users/1/links', { method: 'post', data: {} });
+
+        await settle();
+        await navigator.layers[0]!.close();
+        answer(true);
+        expect(await sent).toBeUndefined();
+        expect(win.loads).toEqual([]);
+        expect(visible().url).toBe('/users/1');
+      });
+
+      it('a dialog that closed while its request was out asks nothing and loads nothing', async () => {
+        const { asked, confirm } = asking([true]);
+        const { win, navigator, visible } = tab(page('/users/1'), undefined, { confirm });
+        let respond: (response: Response) => void = () => undefined;
+
+        win.handler = (url) =>
+          pageResponse({ ...page(new URL(url).pathname, {}, 'user-profile/Edit'), layer: { key: 'edit', base: '/users/1' } });
+        await navigator.visit('/users/1/edit', { layer: true });
+        navigator.use(guard).add({ message: 'Page.' });
+        win.handler = () => new Promise<Response>((resolve) => (respond = resolve));
+        const sent = navigator.layers[0]!.visit('/users/1/links', { method: 'post', data: {} });
+
+        await settle();
+        await navigator.layers[0]!.close();
+        respond(foreign());
+        expect(await sent).toBeUndefined();
+        expect(asked).toEqual([]);
+        expect(win.loads).toEqual([]);
+        expect(visible().url).toBe('/users/1');
+      });
+
       it('a request in the background is dropped while a guard holds — nothing asked, nothing loaded', async () => {
         const { asked, confirm } = asking([]);
         const { win, navigator, visible } = tab(edit(), undefined, { confirm });

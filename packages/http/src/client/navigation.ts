@@ -930,9 +930,15 @@ export class Navigator {
 
           if (answered) return answered;
           // An answer that makes the browser load another document (another site, no page) takes every level: the ones the
-          // visit did not ask about ask now — a plain page visit asked about all of them before it went.
+          // visit did not ask about ask now — a plain page visit asked about all of them before it went. A dialog that closed
+          // while its request was out, or while the question was open, gets no answer: closing it does not abort its request.
+          const closed = () => from?.layer.closed === true;
           const leave = async () =>
-            (await this.#mayTake((at) => !asked(at), options, background)) && !signal.aborted && !core.left;
+            !closed() &&
+            (await this.#mayTake((at) => !asked(at), options, background)) &&
+            !signal.aborted &&
+            !core.left &&
+            !closed();
 
           page = await this.#read(response, { replace, failed: true, consented, leave }, visit, options);
         }
