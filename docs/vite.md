@@ -235,6 +235,13 @@ sees its modules. For each such package the plugin
   `createElement` from `react`), with the component imported from `@marmeon/react` and the props written as an object literal. This needs ES module output:
   props built by a helper (`Object.assign`, `_objectSpread`) or CommonJS `require` calls are not read, and their route names are missing.
 
+A package with an entry gets the same treatment. Its entries, its views and the package's own modules they import pass through every
+plugin of your app: in development in the browser and in server rendering, in `marmeon build`, and in `dist/server/ssr-<namespace>.js`.
+So do the modules a plugin of your app supplies to them, whether a virtual module or a module of the package that the plugin replaces.
+An `import()` in such a module stays a chunk of its own as long as nothing imports that module statically; neither your app's
+first scripts nor the package entry's first scripts contain it then. Such a module may not bring a server file of your app into the
+browser either: development and the build refuse it as described in [server code in the browser](#server-code-in-the-browser).
+
 Discovery does not search `node_modules`: the plugin acts on the packages the app's dependencies declare, and lists only the folders
 their `package.json` names. A package with a client entry also gets `virtual:marmeon/pages/<namespace>`, the same as
 `virtual:marmeon/pages` for the pages the package lists under `views`, keyed `<namespace>::<view>` (`status::entries/Edit`). A namespace
