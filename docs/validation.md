@@ -54,9 +54,24 @@ body and only the body, never the query.
 
 A body that fails answers in one of two ways:
 
-- **A page's form** goes back to where it came from, the `Referer` of this host. The errors and the input are flashed, and the
-  page shows the errors next to the fields: the session shares them as the `errors` prop. A request without such a `Referer`,
-  say from a browser or policy that strips it, goes to `/`.
+- **A page's form** goes back to the page it names in a hidden `_back` field, a path of this site; without one, to where it came
+  from, the `Referer` of this host. The errors and the input are flashed, and the page shows the errors next to the fields: the
+  session shares them as the `errors` prop. A request with neither, say from a browser or policy that strips the `Referer`,
+  goes to `/`. Add the field where a page can lose its `Referer`:
+
+  ```tsx
+  <input type="hidden" name="_back" value={usePage().url} />
+  ```
+
+  On a page whose URL carries a token, `usePage().url` carries it too. Put the field on the page you redirect to after the token
+  is traded for a session entry, whose URL has none; see [a link that is a credential](security.md#a-link-that-is-a-credential).
+
+  The field counts only for a form sent from this site (`Sec-Fetch-Site: same-origin`; without Fetch Metadata, an `Origin` of this
+  site). Anything that is not a path of this site starting with `/` is ignored, and the form goes back as without the field: a
+  full URL, even of your own site, a path that starts with `//`, a backslash, a tab, a line break or another control character
+  below U+0020, and a path that is longer than 2048 characters once encoded. Other characters are percent-encoded. The field
+  never goes into the old input. A `ValidationError` you throw yourself honours it when its `input` holds the field. `r.object()`
+  removes `_back` from `ctx.body`, so pass the raw input on: `new ValidationError(errors, await ctx.input())`.
 - **A JSON client**, and an action of a page, gets a 422 with the errors per field:
 
 ```json

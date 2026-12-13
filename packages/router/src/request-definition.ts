@@ -364,7 +364,7 @@ function addError(errors: ValidationErrors, field: string, message: string): voi
 
 /**
  * Invalid input (422). The exception handler answers APIs with `{ message, errors }`
- * and sends pages back with the errors and the old input in the session.
+ * and sends pages back (to the form's `_back` page, else the `Referer`) with the errors and the old input in the session.
  */
 export class ValidationError extends HttpError {
   override name = 'ValidationError';

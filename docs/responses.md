@@ -224,7 +224,7 @@ return this.back().with('email', ctx.body.email);
 `Session` reads them with `get()`. `withErrors(errors)` and `withInput(input)` flash a form's errors and its input. `errors` is a `Record<string, readonly string[]>`, the field's name (`'email'`, or `'address.city'` for a nested one) with its messages: `withErrors({ email: ['Already taken.'] })`. A field whose
 name looks secret, among them one that contains "password", "passcode", "secret", "token", "credential", "signature", "jwt", "recovery", "card", "cvc", "cvv" or
 "iban", an API key, private key or session id, or a one-time code (`otp`, `totp_secret`, `code`, `sms_code`, `backup_codes`;
-not `footprint`, `zip_code`, `language_code` or `promoCode`), the `_token` and every file are left out of the input. The names follow the rules of [remembered input](forms.md#remembering-input), without `include`, and every field whose name your app added with `redact.keys` (or a package with `addKeys()`) is left out as well. The framework does both for you when validation
+not `footprint`, `zip_code`, `language_code` or `promoCode`), the `_token`, a top-level `_back` and every file are left out of the input. The names follow the rules of [remembered input](forms.md#remembering-input), without `include`, and every field whose name your app added with `redact.keys` (or a package with `addKeys()`) is left out as well. The framework does both for you when validation
 fails, so you rarely call them. The errors and the input, whichever way you flashed them, wait for the page of that submit (for five minutes at most), as the
 conflict of a stale save does, so a prefetch or another tab in between neither takes nor shows them; read them through the `errors`
 prop and `old()`. See [flash data](session.md#flash-data).
@@ -326,7 +326,7 @@ second argument takes `message` and nothing else; any other option is a `TypeErr
 
 The answer to an action or an API client is never cached, takes no flash messages and never carries a location. A request that asks
 for a page, such as a visit or a form of `useForm`, or a request whose first accepted type is HTML, such as a form posted without
-JavaScript, is answered like a failed validation: it goes back to the page it came from (the `Referer`, else `/`), and the
+JavaScript, is answered like a failed validation: it goes back to the page its `_back` field names (for a form sent from this site), else the page it came from (the `Referer`, else `/`; see [validation](validation.md#from-schema-to-handler)), and the
 session keeps the conflict and the input of the form for that page. The page of the document that sent the form takes it, once; a
 prefetch or another tab's request in between leaves it waiting. The form shows it as `form.conflict`; see
 [forms](forms.md#conflicts).

@@ -1,8 +1,13 @@
 import { createTestApp, type TestApp } from '@marmeon/testing';
+import { validate } from '@marmeon/validation';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
 import { UserFactory } from '../auth/factories/UserFactory.ts';
-import type { RaceValidationLabController, StoreValidationLabController } from './controllers/ValidationLabController.ts';
+import {
+  ValidationLabRequest,
+  type RaceValidationLabController,
+  type StoreValidationLabController,
+} from './controllers/ValidationLabController.ts';
 import { WARM_UP_TIMEOUT, warmUpDatabase } from '../auth/warm-up.ts';
 
 beforeAll(warmUpDatabase, WARM_UP_TIMEOUT);
@@ -36,6 +41,31 @@ describe('the validation lab', () => {
       .assertOk()
       .assertFlash('toast', { message: 'Valid: Ada Lovelace <ada@example.com> — nothing was saved.' });
     await app.assertDatabaseMissing('users', { email: 'ada@example.com' });
+  });
+
+  it('a refused form goes back to the page its `_back` field names — also without a Referer; a foreign target is ignored', async () => {
+    const sameSite = { 'sec-fetch-site': 'same-origin' };
+    const refused = { name: 'The Name field is required.' };
+    await app
+      .post('/lab/validation', { form: { ...valid, name: '', _back: '/lab/validation' }, headers: sameSite })
+      .assertRedirect('/lab/validation')
+      .assertInvalid<StoreValidationLabController>(refused);
+    await app
+      .post('/lab/validation', { form: { ...valid, name: '', _back: '//evil.example' }, headers: sameSite })
+      .assertRedirect('/')
+      .assertInvalid<StoreValidationLabController>(refused);
+  });
+
+  it('a `_back` from a request that is not marked as from this site is ignored — no Sec-Fetch-Site, no Origin', async () => {
+    await app.post('/lab/validation', { form: { ...valid, name: '', _back: '/lab/validation' } }).assertRedirect('/');
+  });
+
+  it('the rules drop `_back` from the validated body — the field steers the redirect only', async () => {
+    const schema = ValidationLabRequest.schema;
+    if (schema === undefined || typeof schema === 'function') throw new Error('the lab request has a plain schema');
+    const result = await validate(schema, { ...valid, _back: '/lab/validation' }, { resolve: (key) => app.make(key) });
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.value).not.toHaveProperty('_back');
   });
 
   it('normalize() cleans the name before its checks: control characters come off, a name of nothing else is required', async () => {

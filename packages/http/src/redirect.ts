@@ -83,7 +83,7 @@ type Target =
       readonly params?: Readonly<Record<string, Param>> | undefined;
       readonly query?: Query | undefined;
     }
-  | { readonly kind: 'back'; readonly fallback: string };
+  | { readonly kind: 'back'; readonly fallback: string; readonly page?: string };
 
 /**
  * What a controller returns to redirect — a description, like a view. The kernel
@@ -123,6 +123,18 @@ export class RedirectResult {
   /** Redirects to the previous page (the `Referer` of this site), or to `fallback`. */
   back(fallback = '/'): this {
     this.#target = { kind: 'back', fallback };
+
+    return this;
+  }
+
+  /**
+   * @internal — `back()` for a refused form: to the page its `_back` field names when that is a path of this site (`isLocalPath`)
+   * and the request comes from this site (`fromThisSite`), else as `back()`. See `docs/validation.md#from-schema-to-handler`.
+   */
+  backFrom(input: Readonly<Record<string, unknown>>): this {
+    const page = Object.hasOwn(input, BACK_FIELD) ? formPage(input[BACK_FIELD]) : undefined;
+
+    this.#target = { kind: 'back', fallback: '/', ...(page !== undefined ? { page } : {}) };
 
     return this;
   }
@@ -283,7 +295,9 @@ export class RedirectResult {
       return urlFor(routes, target.name, localized ? { ...target.params, locale } : target.params, target.query);
     }
 
-    return previousUrl(request) ?? target.fallback;
+    return (
+      (target.page !== undefined && fromThisSite(request) ? target.page : undefined) ?? previousUrl(request) ?? target.fallback
+    );
   }
 }
 
@@ -320,12 +334,32 @@ export function isLocalPath(value: unknown): value is string {
   }
 }
 
+/** The form field that names the page a refused form goes back to (`docs/validation.md#from-schema-to-handler`). */
+const BACK_FIELD = '_back';
+/** A `_back` whose normalised path and query are longer is ignored: a `Location` a proxy may refuse, and a form's page path is far shorter. */
+const MAX_BACK_LENGTH = 2048;
+
 /**
- * The input as the session may keep it for `old()`: without credential and payment fields (`password`, `api_token`, `otp`, `recovery_code`, `card_number`, … — `isSensitiveField`), without `_token` and
+ * The page a form's `_back` value names, or `undefined`. The value is request input that steers a `Location`: only a path of this
+ * site (`isLocalPath`) counts, normalised like the `Referer` — `URL` percent-encodes it to ASCII (`Headers` refuses a character
+ * above U+00FF) and drops the fragment.
+ */
+function formPage(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !isLocalPath(value)) return undefined;
+  const url = new URL(value, 'http://local.invalid');
+  const location = localLocation(url.pathname, url.search);
+
+  // The length that counts is the one that goes out as the `Location`, after the encoding.
+  return location.length > MAX_BACK_LENGTH ? undefined : location;
+}
+
+/**
+ * The input as the session may keep it for `old()`: without credential and payment fields (`password`, `api_token`, `otp`, `recovery_code`, `card_number`, … — `isSensitiveField`), without `_token` and a top-level `_back`, and
  * without files, at every depth; over 64 KiB as JSON none is kept (`docs/session.md#flash-data`). `redirect().withInput()`, the failed form and `Session.flashInput()` all flash through it.
  */
 export function flashableInput(input: Record<string, unknown>): Record<string, unknown> {
-  const result = stripInput(input);
+  const { [BACK_FIELD]: _back, ...rest } = input;
+  const result = stripInput(rest);
 
   // A form refills from the session, it does not keep documents: over the cap nothing is kept (never a cut-off half that looks valid).
   return jsonBytes(result) > MAX_FLASHED_INPUT_BYTES ? {} : result;
@@ -455,6 +489,24 @@ function stripInput(input: Record<string, unknown>): Record<string, unknown> {
 
 export function isRedirectResult(value: unknown): value is RedirectResult {
   return typeof value === 'object' && value !== null && REDIRECT_RESULT in value;
+}
+
+/**
+ * Whether the request was sent from this site's own origin: `Sec-Fetch-Site: same-origin`; a browser without Fetch Metadata
+ * counts when its `Origin` is this one. `none`, `same-site`, `cross-site`, `Origin: null` and no header at all are not this site.
+ * A `_back` is request input: a cross-site form that reaches a route without CSRF protection must not steer the `Location`.
+ */
+function fromThisSite(request: Request): boolean {
+  const site = request.headers.get('sec-fetch-site');
+
+  if (site !== null) return site === 'same-origin';
+  const origin = request.headers.get('origin');
+
+  try {
+    return origin !== null && origin === new URL(request.url).origin;
+  } catch {
+    return false;
+  }
 }
 
 /**

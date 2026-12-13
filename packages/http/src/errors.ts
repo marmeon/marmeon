@@ -74,8 +74,8 @@ export class DefaultExceptionHandler implements ExceptionHandler {
 
 /**
  * Invalid input: clients that expect JSON get 422 with the field errors; everyone
- * else goes back to the form, with the errors and the old input in the session —
- * the form shows them next to the fields.
+ * else goes back to the form's page — its `_back` field, else the `Referer`, else `/` —
+ * with the errors and the old input in the session; the form shows them next to the fields.
  */
 function renderInvalid(error: ValidationError, request: Request): unknown {
   // The 422 and the redirect back are chosen by `expectsJson`, so both name what it reads.
@@ -83,7 +83,7 @@ function renderInvalid(error: ValidationError, request: Request): unknown {
 
   if (expectsJson(request)) return Response.json({ message: error.message, errors: error.errors }, { status: 422, headers });
 
-  return new RedirectResult().back().withErrors(error.errors).withInput(error.input).header('vary', headers.vary);
+  return new RedirectResult().backFrom(error.input).withErrors(error.errors).withInput(error.input).header('vary', headers.vary);
 }
 
 /** Page loads and client-side navigations get an error page; everything else JSON. */

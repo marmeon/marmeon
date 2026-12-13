@@ -92,6 +92,40 @@ describe('DefaultExceptionHandler Vary', () => {
   });
 });
 
+describe('DefaultExceptionHandler back to the form', () => {
+  const sendBack = (error: ValidationError, headers: Record<string, string>, translator?: never) => {
+    headers = { 'sec-fetch-site': 'same-origin', ...headers };
+    const result = handler.render(error, request({ accept: 'text/html', ...headers }), { debug: false, translator });
+
+    expect(result).toBeInstanceOf(RedirectResult);
+
+    return (result as RedirectResult)
+      .toResponse(request({ accept: 'text/html', ...headers }), { routes: router, flasher })
+      .headers.get('location');
+  };
+
+  it('goes to the page the _back field names, even with a Referer', () => {
+    const error = new ValidationError({ title: ['Required'] }, { _back: '/notes/new' });
+
+    expect(sendBack(error, {})).toBe('/notes/new');
+    expect(sendBack(error, { referer: 'http://app.test/other' })).toBe('/notes/new');
+  });
+
+  it('falls back to the Referer when _back is another site', () => {
+    const error = new ValidationError({ title: ['Required'] }, { _back: '//evil.example' });
+
+    expect(sendBack(error, { referer: 'http://app.test/form' })).toBe('/form');
+    expect(sendBack(error, {})).toBe('/');
+  });
+
+  it('keeps _back in the translated copy', () => {
+    const translator = { text: (_key: string, _params: unknown, fallback?: string) => fallback ?? '', has: () => false } as never;
+    const error = new ValidationError({ title: ['Required'] }, { _back: '/notes/new' });
+
+    expect(sendBack(error, {}, translator)).toBe('/notes/new');
+  });
+});
+
 describe('DefaultExceptionHandler without a body', () => {
   for (const status of [204, 205, 304]) {
     for (const [kind, accept] of [
