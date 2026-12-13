@@ -92,6 +92,8 @@ export interface ResponseContext {
   readonly pageQuery?: PageQuery | undefined;
   /** The route's parsed body (`ctx.input()`) — present for a result a route made, absent for an error or a result outside a route. */
   readonly input?: (() => Promise<Record<string, unknown>>) | undefined;
+  /** The route the request was dispatched to — present for a result a route made, and for a redirect the exception handler returns for a matched request; absent otherwise (any other error page, a 404, a request refused before it matched). */
+  readonly route?: RouteDefinition | undefined;
 }
 
 /** Turns a handler result into a Response. Needs only the request, so errors outside a route can use it too. */

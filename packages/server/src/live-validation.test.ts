@@ -218,7 +218,7 @@ describe('createHttpKernel — live validation', async () => {
 
     expect(response.status).toBe(500);
     expect(((await response.json()) as { message: string }).message).toContain(
-      "cookies.set('tracked') in a live validation (POST /tracked): a live validation is read-only",
+      "cookies.set('tracked') in a live validation on the route POST /tracked (tracked): a live validation is read-only",
     );
   });
 

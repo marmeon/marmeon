@@ -1,5 +1,5 @@
 import { token } from '@marmeon/core';
-import { localLocation, type RouteLookup } from '@marmeon/router/internal';
+import { localLocation, routeLabel, type LabeledRoute, type RouteLookup } from '@marmeon/router/internal';
 import {
   ownResponse,
   type CheckRouteName,
@@ -24,6 +24,8 @@ export interface RedirectContext {
   readonly flasher?: Flasher;
   /** The request's, for a route of the redirect that is localized and names none. */
   readonly locale?: string;
+  /** The route the request was dispatched to, named in the error of a missing session — never the request's own path. Absent outside a route. */
+  readonly route?: LabeledRoute | undefined;
   /** The session key `intended()` reads: {@link INTENDED_KEY} (the app's) when no package guard owns the request; `null` reads none, so `intended()` takes its fallback. A function is asked only when `intended()` pulls a page. */
   readonly intendedKey?: string | null | (() => string | null);
 }
@@ -202,9 +204,9 @@ export class RedirectResult {
   }
 
   /** @internal — the kernel turns the result into the redirect. */
-  toResponse(request: Request, { routes, flasher, locale, intendedKey }: RedirectContext): Response {
+  toResponse(request: Request, { routes, flasher, locale, route, intendedKey }: RedirectContext): Response {
     if (this.#flash.size > 0) {
-      sessionFor('redirect().with()', request, flasher);
+      sessionFor('redirect().with()', route, flasher);
       for (const [key, value] of this.#flash) flasher.flashData(key, value);
     }
 
@@ -212,7 +214,7 @@ export class RedirectResult {
     const sentBack = this.#sentBack(flasher);
 
     if (this.#messages.length > 0 || sentBack !== undefined) {
-      sessionFor(this.#messages.length > 0 ? 'redirect().flash()' : 'redirect().withErrors()', request, flasher);
+      sessionFor(this.#messages.length > 0 ? 'redirect().flash()' : 'redirect().withErrors()', route, flasher);
       // Bound to the document whose request flashed them: another tab's request (a poll, a visit) never takes them —
       // this tab's next answer does, or the full page load that follows a 409.
       const document = request.headers.get(DOCUMENT_HEADER);
@@ -474,12 +476,12 @@ function previousUrl(request: Request): string | undefined {
   }
 }
 
-/** What keeps data for the next request: the session — or an error that names why there is none for this route. */
-function sessionFor(what: string, request: Request, flasher: Flasher | undefined): asserts flasher is Flasher {
+/** What keeps data for the next request: the session — or an error that names why there is none for this route, as declared, never by the request's path. */
+function sessionFor(what: string, route: LabeledRoute | undefined, flasher: Flasher | undefined): asserts flasher is Flasher {
   if (!flasher) throw new Error(`${what} needs a session: install @marmeon/session and start it for this route.`);
   if (flasher.started === false) {
     throw new Error(
-      `${what} needs a session, and ${request.method} ${new URL(request.url).pathname} runs without one: StartSession is not among its middleware. Put the route in the web group (an API route has none), or add StartSession to its group.`,
+      `${what} needs a session, and the route${route === undefined ? '' : ` ${routeLabel(route)}`} runs without one: StartSession is not among its middleware. Put the route in the web group (an API route has none), or add StartSession to its group.`,
     );
   }
 }

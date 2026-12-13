@@ -16,6 +16,8 @@ export {
   isControllerClass,
   isIslandAction,
 } from './router.ts';
+export { routeLabel } from './route-label.ts';
+export type { LabeledRoute } from './route-label.ts';
 export { PageAlternates } from './page-alternates.ts';
 export type { PageAlternatesSource } from './page-alternates.ts';
 export { UrlLocales } from './url-locales.ts';

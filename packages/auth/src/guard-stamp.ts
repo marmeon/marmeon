@@ -1,5 +1,5 @@
-import { redactText } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
+import { routeLabel, type LabeledRoute } from '@marmeon/router/internal';
 
 /** The names an app guard stamps: the session guard and the token guard of the app. A package guard can have neither name. */
 const APP_STAMPS: readonly string[] = ['web', 'api'];
@@ -27,12 +27,7 @@ export function missingMiddleware(call: string, needs: string, middleware: strin
 }
 
 /** The part of a route definition the label of {@link RequestGuard.describeRoute} reads. */
-type ServedRoute = {
-  readonly methods: readonly string[];
-  readonly path: string;
-  readonly routeName: string | undefined;
-  readonly generatedFrom?: ServedRoute | undefined;
-};
+type ServedRoute = LabeledRoute;
 
 /**
  * The guard a request's route acts for, set by the first middleware that signs a user in or checks one (`authenticate()` stamps
@@ -69,12 +64,7 @@ export class RequestGuard {
    * request's path, query or parameters: an error message reaches logs and reporters, and those can carry tokens.
    */
   describeRoute(): string | undefined {
-    const served = this.#served;
-
-    if (served === undefined) return undefined;
-    const shown = served.generatedFrom ?? served;
-
-    return `${shown.methods.join('|')} ${redactText(shown.path)}${shown.routeName ? ` (${shown.routeName})` : ''}`;
+    return this.#served === undefined ? undefined : routeLabel(this.#served);
   }
 
   /** The guard of the route, or `undefined` while no middleware has named one. */

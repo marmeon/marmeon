@@ -548,7 +548,7 @@ describe('islands resolved in-process while the page streams', async () => {
     expect(lenient).toContain('<deferred group="default">{"props":{"report":"written"}}</deferred>');
     const message =
       logged.find((line) =>
-        line.includes("cookies.set('written-late') in GET /page/deferred-writes after its response headers were sent"),
+        line.includes("cookies.set('written-late') in the route GET /page/deferred-writes after its response headers were sent"),
       ) ?? JSON.stringify(logged);
 
     // Its own rule, not an island's: the deferred prop wrote after the headers.

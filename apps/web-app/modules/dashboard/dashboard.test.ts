@@ -205,7 +205,7 @@ describe('the dashboard: a page of islands', () => {
     await browser.islanding().get('/fixtures/islands/defers').assertStatus(500).assertIslandStatus('exception');
     // Nothing of it reached the session.
     (await browser.navigating().get('/dashboard').assertOk()).assertSessionMissing('island_wrote').assertNoFlash();
-    // (The message, with debug on: "session.put('island_wrote') in an island request (GET …): an island is read-only …" —
+    // (The message, with debug on: "session.put('island_wrote') in an island request on the route GET …: an island is read-only …" —
     // see packages/server/src/islands.test.ts.)
   });
 

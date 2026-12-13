@@ -1509,18 +1509,27 @@ describe('Session', () => {
     );
   });
 
-  it('as the Flasher of a route without StartSession: redirect().with() and .flash() name the route and the web group', () => {
+  it("as the Flasher of a route without StartSession: redirect().with() and .flash() name the declared route, never the request's path", () => {
     const session = new Session(new MemorySessionStore(), config, plainSessionCodec);
-    const api = new Request('http://app.test/api/notes', { method: 'POST' });
-    const message = (what: string) =>
-      `${what} needs a session, and POST /api/notes runs without one: StartSession is not among its middleware. Put the route in the web group (an API route has none), or add StartSession to its group.`;
+    const secret = ['reset', 'tok3n', '9x'].join('-');
+    const api = new Request(`http://app.test/api/notes/${secret}`, { method: 'POST' });
+    const route = { methods: ['POST'], path: '/api/notes', routeName: 'notes.store' };
+    const message = (what: string, named: string) =>
+      `${what} needs a session, and the route${named} runs without one: StartSession is not among its middleware. Put the route in the web group (an API route has none), or add StartSession to its group.`;
 
     expect(() =>
-      new RedirectResult('/').with('status', 'Saved.').toResponse(api, { routes: new Router(), flasher: session }),
-    ).toThrow(message('redirect().with()'));
+      new RedirectResult('/').with('status', 'Saved.').toResponse(api, { routes: new Router(), flasher: session, route }),
+    ).toThrow(message('redirect().with()', ' POST /api/notes (notes.store)'));
     expect(() =>
-      new RedirectResult('/').flash('toast', 'Saved.' as never).toResponse(api, { routes: new Router(), flasher: session }),
-    ).toThrow(message('redirect().flash()'));
+      new RedirectResult('/')
+        .flash('toast', 'Saved.' as never)
+        .toResponse(api, { routes: new Router(), flasher: session, route }),
+    ).toThrow(message('redirect().flash()', ' POST /api/notes (notes.store)'));
+    // Outside a route it names none, and the request's path is no substitute.
+    const fail = () =>
+      new RedirectResult('/').with('status', 'Saved.').toResponse(api, { routes: new Router(), flasher: session });
+
+    expect(fail).toThrow(message('redirect().with()', ''));
     // Without data to keep it needs none: intended() goes to its fallback.
     expect(
       new RedirectResult('/notes').intended().toResponse(api, { routes: new Router(), flasher: session }).headers.get('location'),
