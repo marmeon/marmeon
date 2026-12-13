@@ -119,8 +119,11 @@ function comparable(value: unknown): unknown {
 export const FORM_TOKEN_FIELD = '_token';
 export const FORM_METHOD_FIELD = '_method';
 
+/** The hidden field an app sets to the page a refused form returns to (`BACK_FIELD` in `redirect.ts`, which the client may not import). A JavaScript submit still sends it. */
+const FORM_BACK_FIELD = '_back';
+
 /** The fields a form renders for the server's bookkeeping, not for its user: never part of its entries, so never dirty, remembered or restored. */
-const BOOKKEEPING_FIELDS: readonly string[] = [FORM_TOKEN_FIELD, FORM_METHOD_FIELD, FORM_NAME_FIELD];
+const BOOKKEEPING_FIELDS: readonly string[] = [FORM_TOKEN_FIELD, FORM_METHOD_FIELD, FORM_NAME_FIELD, FORM_BACK_FIELD];
 
 /** Entries of a form, in document order: `[name, value]` — strings, or files. */
 export type FormEntries = readonly (readonly [string, FormDataEntryValue])[];
@@ -235,7 +238,7 @@ export function defaultFormEntries(form: { readonly elements: ArrayLike<unknown>
   return entries;
 }
 
-/** The entries of a form now, without files and without the no-JavaScript fields (`_token`, `_method`, `_form`): a remembered name must never be written back over the form's own. */
+/** The entries of a form now, without files and without the no-JavaScript fields (`_token`, `_method`, `_form`, `_back`): a remembered name must never be written back over the form's own. */
 export function formEntries(form: HTMLFormElement): [string, string][] {
   return [...new FormData(form)].filter(
     (entry): entry is [string, string] => typeof entry[1] === 'string' && !BOOKKEEPING_FIELDS.includes(entry[0]),

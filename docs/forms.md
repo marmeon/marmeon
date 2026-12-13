@@ -285,7 +285,7 @@ Without JavaScript the browser loads the answer as a new page, and the option do
 - A hidden `_back` field names the page a refused form returns to. `<Form>` does not render it: your app sets the hidden field
   itself (see [validation](validation.md#from-schema-to-handler)). It
   travels with the client-side submit too, because `<Form>` removes only `_token` and `_method`. `r.object()` leaves it out of the
-  validated body; a strict schema of another library must allow it, as it allows `_token`.
+  validated body; a strict schema of another library must allow it, as it allows `_token`. The field is never dirty, remembered or restored, like `_token` and `_form`.
 - With `formName`, a form of a write route sends its name as `_form`. A `GET` form sends none.
 
 The [CSRF protection](csrf.md#forms-and-javascript) page explains when the token is needed. A `useForm()` form has no such

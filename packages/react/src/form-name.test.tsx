@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options { "url": "https://app.test/users/1/edit" }
 import {
+  defaultFormEntries,
   formEntries,
   loadHistoryFallback,
   remember,
@@ -273,6 +274,26 @@ describe('<Form formName> and the errors a page was sent back with', () => {
       entries.map(([name]) => name),
     );
     expect(hiddenName.value).toBe('settings');
+  });
+
+  it('leaves the `_back` field an app sets out of the entries, so it is never dirty, remembered or restored', () => {
+    const plain = document.createElement('form');
+
+    plain.innerHTML =
+      '<input name="_back" value="/notes/7"><input name="_form" value="a"><input name="_token" value="t"><input name="title" value="x">';
+    const back = plain.querySelector('[name="_back"]') as HTMLInputElement;
+
+    expect(formEntries(plain)).toEqual([['title', 'x']]);
+    expect(defaultFormEntries(plain)).toEqual([['title', 'x']]);
+    const remembered = formEntries(plain);
+
+    back.value = '/notes/8';
+    restoreFormEntries(
+      plain,
+      remembered,
+      remembered.map(([name]) => name),
+    );
+    expect(back.value).toBe('/notes/8');
   });
 
   describe.each([
