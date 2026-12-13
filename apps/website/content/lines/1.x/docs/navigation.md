@@ -74,7 +74,8 @@ an object with `title`, `confirmLabel`, `destructive` and `prompt`, a text the u
 Without JavaScript the browser posts the form, as it does for a [form](forms.md#without-javascript): `PUT`, `PATCH` and `DELETE`
 travel as a hidden `_method` field, the page's CSRF token as `_token`, and the strings and numbers of `data` as hidden fields.
 The token goes only to this site: a link whose `href` the browser reads as another origin, such as one with a scheme or `//`, sends
-none.
+none. The button takes no `formAction`, `formMethod`, `formTarget` or `formEncType`: they would send the form, token and all, to
+another address or by another method than the one checked. Write a `<form>` of your own for such a button.
 With JavaScript, every request of a visit, a reload, an action, an island or an upload's first step goes to this site's origin,
 even from a page whose path starts with two slashes. An answer that comes from another origin, such as a redirect followed to
 another site, is never read as a page: a visit, a reload or a layer loads that address in the browser, and a prefetch or a
@@ -430,7 +431,24 @@ useBlocker({ when: drawing.length > 0, message: 'Discard your drawing?' });
 
 While the guard holds, a visit elsewhere, Back, Forward and closing the dialog it is in ask first, through the app's confirm
 dialog. Closing the tab and reloading get the browser's own question, whose words a page cannot choose. The form's own submit
-passes its guard. Background requests never ask, and neither does a sign-in or sign-out, which always loads the page anew.
+passes its guard.
+
+A partial reload, "load more" and a reload of the page keep the page, so they ask nothing. The exception is an answer that is
+a page of the app but not the one they kept, such as `back()` without a `Referer`, which lands on `/`, or the same page under
+another address, or an answer that closes a dialog over the one it kept. Then the guard asks before that page is shown. Stay keeps the page, its props and its address, but the request
+has already run on the server, so an uploaded file is stored, and its flash messages show. A dialog's request that the server
+answers with a page asks about the page and the dialogs beneath it.
+
+The server's answer that closes dialogs (`closeLayer()`) asks the same way. It asks about every dialog it closes that the request
+did not ask about before it went: the dialogs beneath with `closeLayer({ layers: 2 })`, and the dialog itself when a partial
+reload kept it. Stay keeps them open, and the close's flash messages show.
+
+The same holds for an answer that leaves the app or is no page, such as a redirect to another site, a download or a JSON `401`.
+The browser would load it as a new document, so the guard asks first. Stay keeps the page and loads nothing.
+
+Background requests never ask. An answer that would close a dialog with a guard, replace a guarded page or leave the app is
+dropped instead: a page, a dialog in place, a dialog over a dialog, a close and another document. A sign-in or sign-out never
+asks either, because it always loads the page anew.
 
 What a page may stop is limited on purpose, so that no page can trap its user:
 
@@ -534,7 +552,7 @@ them. Their names and meanings are public API. `@marmeon/http/protocol` exports 
 | `CONNECTION_HEADER` (internal) | `x-marmeon-connection` | every request of a tab that follows live hints | The id of the tab's document, so the server leaves that connection out of the hints its own request causes. |
 | `SUBMIT_HEADER` (internal) | `x-marmeon-submit` | a form's submit (`useForm`, `<Form>`) and the redirect it follows | A fresh id per submit: what a refused form is sent back with (its errors, input or conflict) waits for the page request that carries the same id, not for a poll, a partial reload or another tab. |
 | `CONFLICT_HEADER` | `x-marmeon-conflict` | the `409` of `conflict(…)` | `1`: the JSON body is `{ message, current }` and the `409` is no document change. Never sent with a location. |
-| `RELOAD_HEADER` | `x-marmeon-reload` | a `409` with a location | `version`: a new build, which the client may postpone; `entry`: the page belongs to another package entry's document; anything else is a document change nothing can stop. |
+| `RELOAD_HEADER` | `x-marmeon-reload` | a `409` with a location | `version`: a new build, which the client may postpone; `foreign`: a redirect to another site, which a partial reload or a dialog's request asks the navigation guard about first; `entry`: the page belongs to another package entry's document; anything else is a document change nothing can stop. |
 
 A `409` is a document change only with `x-marmeon-location`, and the client checks that header first. `x-marmeon-conflict: 1` marks the
 other kind: a controller's `conflict(…)`, with a JSON body, which an action reports as a result and no page follows. The server

@@ -60,7 +60,7 @@ depend on the conditions in force and come when the build or the server reads th
 
 The app refuses only what it can see to be wrong: a missing `exports` key, a target outside the package or in its root, a name that is no view name,
 a folder below `views` or `lang` that cannot be read, views nested deeper than the limit, a shared namespace. A folder that does not exist yet (the package is not built) lists nothing, and an entry whose file does not exist
-yet is not an error here: the build and the server say so when they need the file.
+yet is not an error here: the build and the server say so when they need the file. The message names the package and the file, and what to do about it ([build packages before the app](package-workspace.md#build-packages-before-the-app)).
 
 ## Components on the app's pages
 
@@ -83,8 +83,15 @@ export default function Show() {
 The component renders on the server with the page and hydrates in the browser. The app's Vite compiles the package like the app's own
 source, so the pieces work as they do for a component of the app:
 
-- A `<Link route="…">` or `useRoute()` in the package's compiled code puts that route name into the browser's route manifest, as if
-  the page had written it (see [Packages with pages or components](vite.md#packages-with-pages-or-components) for the compiled form the build reads).
+- The route names that the package's compiled code hands to `<Link route>`, `useRoute()`, `useAction()` or another hook that takes one go into the
+  browser's route manifest, as if the page had written them. Write the names out as the app does: [names written out](urls.md#names-written-out).
+  [Packages with pages or components](vite.md#packages-with-pages-or-components) shows the compiled form the build reads.
+  The package's own type check has no generated routes, so any name compiles there, and `useAction()` takes any `data` and any `query`.
+  Without `method`, `<Link route>` takes a link's props and a button's alike (`prefetch`, `target`, `activeMatch`, `disabled`, `data`).
+  The route's method in the app then decides at run time which one it renders, and a button is never prefetched.
+  With `method="post"` (or `put`, `patch`, `delete`) written out, the type check treats the link as a button: `prefetch`, `preload`,
+  `cacheForMs`, `activeMatch` and the attributes of an anchor are then errors.
+  Pass the values of a GET route as `query`, because `submit()` sends no body for a GET and drops `data`. The app's build still reads every name.
 - A stylesheet the component imports (`import './status-board.css'`) ships in the package's `dist` and lands in the chunk of the page
   that imports the component when a lazily loaded page does, not in the stylesheet every page loads. A component imported by a layout or the client
   entry puts its stylesheet into the first one. It must be finished CSS: the app's Tailwind does not see directives in it.
@@ -118,6 +125,23 @@ The provider reads it from `app.modules`. A setting of the whole app goes into `
 `middleware`, and the provider reads it from `app.definition`. Do not put anything there that only a boot decides: `env`,
 `phase` and `override` belong to the options of `createApplication()`. The same works for the framework's other extensible types, such as `SharedProps` of
 `@marmeon/http/page` for a prop on every page.
+
+A package can also declare a flash message, in `FlashData` of `@marmeon/http/page`, where an app declares its own
+([flash data](responses.md#flash-data-and-flash-messages)). Put the declaration in the package's entry, next to its exports, so the
+types the app loads carry it:
+
+```ts title="src/index.ts"
+declare module '@marmeon/http/page' {
+  interface FlashData {
+    'status.toast': { kind: 'success' | 'error'; message: string };
+  }
+}
+```
+
+Every key of the app and of the packages it uses lands in this one interface, so prefix the key with the package's name or topic
+(`status.toast`, not `toast`). Two declarations of one key with different types fail the app's type check with `TS2717`. Once
+a package declares a key, a flash key that nobody declared is a compile error, the app's own among them: without any declaration
+every string is allowed. An app that flashes its own keys declares them next to the package's.
 
 A page name with `::` (`package::Page`) belongs to a package: an app's page files may not contain it, and
 `marmeon route:types` fails when one does (see [where pages live](pages.md#where-pages-live)).

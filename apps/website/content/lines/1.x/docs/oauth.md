@@ -428,15 +428,15 @@ import { defineRoutes, everyone } from '@marmeon/http';
 import { SocialCallbackController } from './controllers/SocialCallbackController.ts';
 
 export default defineRoutes((Route) => {
-  Route.authorize(everyone).get('/auth/:provider/callback', SocialCallbackController).name('auth.social.callback').block({ lock: { minutes: 1 }, wait: { seconds: 10 } });
+  Route.authorize(everyone).get('/auth/:provider/callback', SocialCallbackController).name('auth.social.callback').block();
 });
 ```
 
 The code works once at the provider, but two callbacks that reach the server together can both take the flow from a session before either
 stores it. [`block()`](routing.md#one-request-at-a-time) runs the requests of one session one after another, so the second finds no flow. A
-second request waits up to `wait`, here 10 seconds, and then answers `423`; without `wait` it waits as long as `lock`. The lock needs the
-cache's atomic locks. It must outlast a callback: the token request, the profile and a discovery can take 10 seconds each, so the default
-lock of 10 seconds is too short, and a crashed request holds it for that long.
+second request waits up to `wait` (10 seconds by default) and then answers `423`. The lock needs the cache's atomic locks. A running
+callback renews its lock, so a slow token request, profile or discovery does not let the second request in. `lock` (10 seconds by
+default) only sets how long the lock of a callback that crashed keeps its session blocked.
 
 `callback()` throws, and does not answer, when the app is set up wrongly. It throws a `TypeError` for options of the wrong form. It throws an
 `OAuthSetupError` with the code `A10` ([error codes](errors.md#server-error-codes)) when there is no session package, or no usable callback
@@ -878,6 +878,7 @@ account, with `not-found` when the user has none at the provider, or with `last-
 always asks `otherMethod(remaining)`, with the user's remaining accounts, so the caller decides what counts as a way in: a password, a
 passkey, or an account at a provider that is still active. A passkey removed at the same moment is outside that lock; the
 [password reset](passwords.md) remains the way back in.
+Two unlinks of one user at once queue behind each other on every driver, and the second decides on what the first left: `not-found` when the first took the same account, `last-method` only when `otherMethod` says no for the accounts that remain. The locked rows are only that user's; on MySQL the lock also holds the index gap next to them, so a link of another user that sorts there waits until the unlink ends.
 
 Every read and delete by user checks the user of the rows the database matched, on every driver: `'05'` is not user 5, and a call with a form that
 the database still matches to the user's rows (a number as text with a leading zero, a uuid in another case on a `uuid` column) is refused with an

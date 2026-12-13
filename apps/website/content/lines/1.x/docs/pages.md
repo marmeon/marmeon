@@ -215,7 +215,7 @@ as long as the page is, so it is safe in a dependency list.
 | `route` | The name of the route that answered. Absent for an error page. |
 | `locale` | The page's language, one of the app's supported locales. |
 | `query` | The page's parsed query. Absent for a route without a query schema; defaults are left out, `useQueryState()` has them filled in. |
-| `flash` | The flash messages the page delivered. See [flash messages](#flash-messages). |
+| `flash` | The flash messages of the first document, as the server rendered them for a `<noscript>`. After a visit or an action it is absent: a toast listens with `useFlash()`. See [flash messages](#flash-messages). |
 
 Nothing else is there. What the client needs to keep the page current, such as the build version or the props still to load,
 stays with the framework. Type a variable with `PageInfo` from `@marmeon/react`. `router.visit()` and `router.reload()` resolve with the same fields.
@@ -287,6 +287,13 @@ export function Toasts() {
 The handler runs exactly once per message, after the answer that brought it is on screen. That answer can be a page, a partial
 reload, a layer or an action. Back, Forward and a page shown from memory never fire it again. The key and the shape of its data
 come from `interface FlashData`, so a wrong key is a compile error.
+
+A page's messages fire after that page is rendered, so a layout the visit mounts anew hears them. An action that follows its
+redirect (`onRedirect: 'visit'`) fires its messages once the page it went to is on screen. A visit under way holds every message
+back until its page is on screen; a background visit (`async: true`) holds nothing back. A page being drawn holds them back until
+it is drawn. When a guard refuses the visit, you are offline or the target is no http(s) page, the message fires on the page that
+stays. When a newer visit overtakes it, it fires with the newer page. When the browser loads a new document instead, such as after
+a sign-out or a new build, nothing fires.
 
 `useFlash()` runs in the browser only. On the server, the page's `flash` list is there for a `<noscript>`, so a browser without
 JavaScript still sees the message. The [responses](responses.md#flash-data-and-flash-messages) page shows how to flash one.
