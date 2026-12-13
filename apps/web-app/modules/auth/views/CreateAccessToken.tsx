@@ -19,7 +19,7 @@ export default function CreateAccessToken({ abilities }: Props) {
     <section>
       <Head title={t('tokens.create')} />
       <h2>{t('tokens.create')}</h2>
-      <Form route="auth.tokens.store" noValidate>
+      <Form route="auth.tokens.store" noValidate focusFirstError>
         {(form) => (
           <>
             <p>

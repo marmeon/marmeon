@@ -156,7 +156,7 @@ type ParamsProp<N extends string> =
 
 /**
  * The props of {@link Form}: the `route` it sends to, its `children`, and the options for a confirmation, live
- * validation, the guard and remembered input. See docs/forms.md#forms-without-state.
+ * validation, the guard, remembered input and the focus after a rejected submit. See docs/forms.md#forms-without-state.
  */
 export type FormProps<N extends string> = {
   /** The route it sends to — method and URL from it; a GET route writes its query. */
@@ -175,6 +175,11 @@ export type FormProps<N extends string> = {
   remember?: true | string | { key?: string; include?: readonly (PasswordNeverRemembered | IncludableName<FormFieldsOf<N>>)[] };
   /** After it succeeded, back to the markup's values (a create form: empty again). */
   resetOnSuccess?: boolean;
+  /**
+   * After the server rejects a submit, the focus moves to the first field marked `aria-invalid` — the first box of a group.
+   * Off by default. See `docs/forms.md#focus-after-a-rejected-submit`.
+   */
+  focusFirstError?: boolean;
   /** Visit options of the submit — keep the scroll position (the default), replace the history entry, a partial reload. */
   preserveScroll?: boolean;
   preserveState?: boolean;
@@ -209,6 +214,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     guard: guardSetting,
     remember: rememberSetting,
     resetOnSuccess = false,
+    focusFirstError = false,
     preserveScroll = true,
     preserveState,
     replace,
@@ -232,6 +238,8 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   const [wasSuccessful, setWasSuccessful] = useState(false);
   const [recentlySuccessful, setRecentlySuccessful] = useState(false);
   const [conflict, setConflict] = useState<FormConflict | undefined>(undefined);
+  const [focusTurn, setFocusTurn] = useState(0);
+  const handledTurn = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -322,6 +330,14 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
   useEffect(() => keep(errors), [keep, errors]);
 
+  // An effect: the `aria-invalid` marks of `form.field()` render in the commit after `setErrors`.
+  // A turn is used once: an effect that runs again (`<Activity>` shown after it was hidden) must not focus without a rejection.
+  useEffect(() => {
+    if (focusTurn <= handledTurn.current) return;
+    handledTurn.current = focusTurn;
+    if (element.current) focusFirstInvalid(element.current);
+  }, [focusTurn]);
+
   // Live validation: the form's data as the server would parse it, the field left by its path.
   const live = useFormLiveValidation(method, target.url, validate, element, errors, setErrors);
 
@@ -386,6 +402,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
       setErrors(failed);
       if (Object.keys(failed).length > 0) {
+        if (focusFirstError) setFocusTurn((turn) => turn + 1);
         onError?.(failed);
 
         return;
@@ -574,4 +591,28 @@ function useFormLiveValidation(
   );
 
   return live;
+}
+
+const FOCUSABLE = 'input, select, textarea, button, a[href], [tabindex], [contenteditable=""], [contenteditable="true"]';
+
+/**
+ * Focuses the first control marked `aria-invalid="true"`; a marked group (a fieldset) hands over to its first control that takes
+ * the focus. It does nothing when the user has moved the focus outside the form.
+ */
+function focusFirstInvalid(form: HTMLFormElement): void {
+  const doc = form.ownerDocument;
+  const active = doc.activeElement;
+
+  if (active !== null && active !== doc.body && !form.contains(active) && !active.contains(form)) return;
+
+  for (const marked of form.querySelectorAll<HTMLElement>('[aria-invalid="true"]')) {
+    const inside = marked.querySelectorAll<HTMLElement>(FOCUSABLE);
+
+    for (const target of marked.matches(FOCUSABLE) ? [marked, ...inside] : inside) {
+      if ((target as HTMLInputElement).disabled === true) continue;
+      if (target instanceof HTMLInputElement && target.type === 'hidden') continue;
+      target.focus();
+      if (doc.activeElement === target) return;
+    }
+  }
 }
