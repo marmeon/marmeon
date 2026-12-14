@@ -117,6 +117,70 @@ export default defineApplication({
 for streamed parts of a page. `styleSrc: ["'self'"]` alone blocks nothing of the framework in a build. The
 [Content-Security-Policy](csp.md) page covers the other directives.
 
+### Component libraries
+
+A component library may render `style` attributes of its own. Headless libraries often do this for their switches, checkboxes,
+radio buttons and sliders: next to the visible control they render a hidden native `<input>` with a `style` attribute that clips
+it, on the server too. Under a strict policy the browser ignores that attribute, and the hidden input shows on the page.
+
+You have three ways out:
+
+- **Your own component.** Render the control yourself and hide what needs hiding with a class, for example a
+  `<button role="switch" aria-checked={on}>` in place of the library's switch.
+- **Render the control in the browser only.** React sets a `style` prop through the CSSOM when it creates an element in the
+  browser, and the policy does not govern the CSSOM. Render the control once the page has mounted: a `mounted` state that a
+  `useEffect` sets, as `AdminGuard` on the [client features](client-features.md#introduction) page does. The control is then
+  missing from the server's markup, so a page without JavaScript does not show it, and a form posted without JavaScript sends no
+  value for it.
+- **Allow style attributes.** Add `styleSrcAttr: ["'unsafe-inline'"]` to the policy, and keep `NONCE` out of that list: a browser
+  ignores `'unsafe-inline'` next to a nonce. `<style>` elements and stylesheets stay limited by `styleSrc`. The price: markup
+  that an attacker manages to inject can style itself again, for example lay a fake form over your page or hide a warning.
+
+```ts title="bootstrap/app.ts"
+import { join } from 'node:path';
+import { defineApplication } from '@marmeon/core';
+import { contentSecurityPolicy, NONCE, securityHeaders } from '@marmeon/http';
+import system from '#modules/system';
+import { AppConfig } from '../config/app.ts';
+
+export default defineApplication({
+  root: join(import.meta.dirname, '..'),
+  config: [AppConfig],
+  modules: [system],
+  middleware: {
+    global: [
+      securityHeaders(),
+      contentSecurityPolicy({ styleSrc: ["'self'", NONCE], styleSrcAttr: ["'unsafe-inline'"] }),
+    ],
+  },
+});
+```
+
+A [server-rendering test](testing-pages.md#server-rendering) finds a `style` attribute before a browser does. React writes the
+attribute as ` style="` and escapes the quote everywhere else, in text and in the page's JSON, so the search matches attributes
+only:
+
+```ts title="modules/settings/no-inline-style.test.ts"
+import { createTestApp } from '@marmeon/testing';
+import { it } from 'vitest';
+import application from '../../bootstrap/app.ts';
+import { UserFactory } from '#modules/auth';
+
+it('renders the settings page without a style attribute', async () => {
+  const app = await createTestApp(application, { database: 'refresh', ssr: true });
+  const ada = await app.factory(UserFactory).create();
+  await app
+    .actingAs(ada)
+    .get('/settings', { headers: { accept: 'text/html' } })
+    .assertOk()
+    .assertServerRendered()
+    .assertSee('role="switch"')
+    .assertDontSee(' style="');
+});
+```
+
+`assertSee()` proves the switch is in the markup, so the test cannot pass on a page that renders without it.
+
 ## The framework's look
 
 `@marmeon/react/styles.css` styles the framework's components:

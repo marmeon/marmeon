@@ -136,7 +136,8 @@ The app needs a route that accepts the reports. Switch `reportOnly` off once the
 The framework renders no `style` attribute, so `styleSrc: ["'self'"]` blocks nothing of the framework's in a built app. Under
 `marmeon dev`, Vite adds `<style>` elements, which need `NONCE` in `styleSrc`, as in the example above. A `style` prop of your own
 becomes an attribute, which a nonce does not cover: write classes instead. The
-[styling](styling.md#a-strict-policy-for-styles) page shows how.
+[styling](styling.md#a-strict-policy-for-styles) page shows how. A component library that renders `style` attributes
+itself needs one of the ways in [component libraries](styling.md#component-libraries).
 
 ## Frames with their own document
 
