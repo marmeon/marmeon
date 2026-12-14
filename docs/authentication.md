@@ -1390,7 +1390,58 @@ What stays shared is the browser's session cookie, the CSRF token, the `Hasher` 
 `rememberDays` (0 to 30), `sessionMaxHours` (1 to 720), `passwordTimeoutSeconds`, `loginAttemptsPerMinute` (1 to 60),
 `accountSignInsPerDay` (10 to 100000), `deviceCookieDays` (0 to 365), `resetMinutes` (1 to 1440) and `resetThrottleSeconds`. Give
 `settings` a function when a value comes from the configuration: it receives the container and runs when the guard is first used
-and at boot. A setting outside its limits, or one that does not exist, stops the start with A8.
+and at boot. A setting outside its limits, or one that does not exist, stops the start with A8. [Reading a guard's
+settings](#reading-a-guards-settings) shows how a package reads the values the guard ends up with.
+
+### Reading a guard's settings
+
+The guard's `Settings` token gives the settings the guard ends up with: its own over the app's `AUTH_*` values, as the guard's
+services use them. A package reads them from there instead of from `AuthConfig`, which holds the app's values. Add a type alias and
+a constant beside the guard's other services:
+
+```ts title="office/src/guard.ts"
+import { defineGuard, type EffectiveGuardSettings } from '@marmeon/auth';
+import { OfficeUsers } from './OfficeUsers.ts';
+
+export const OfficeGuard = defineGuard('office', {
+  users: OfficeUsers,
+  tablePrefix: 'office_',
+  settings: { resetMinutes: 15 },
+});
+
+export type OfficeSettings = EffectiveGuardSettings;
+export const OfficeSettings = OfficeGuard.Settings;
+```
+
+A class of the package takes it in its constructor, for instance to word how long a reset link works:
+
+```ts title="office/src/OfficeResetNotice.ts"
+import { OfficeSettings } from './guard.ts';
+
+export class OfficeResetNotice {
+  static readonly inject = [OfficeSettings] as const;
+
+  readonly #settings: OfficeSettings;
+
+  constructor(settings: OfficeSettings) {
+    this.#settings = settings;
+  }
+
+  text(link: string): string {
+    return `Reset your password within ${this.#settings.resetMinutes} minutes: ${link}`;
+  }
+}
+```
+
+It has the nine settings a guard may set, each with a value: `rememberDays`, `sessionMaxHours` (in hours, as `settings` takes
+it), `passwordTimeoutSeconds`, `loginAttemptsPerMinute`, `accountSignInsPerDay`, `deviceCookieDays`, `resetMinutes`,
+`resetThrottleSeconds` and `twoFactorIssuer`. The issuer is the guard's own, else `APP_NAME`, and `undefined` when neither is set.
+Nothing else of the app's configuration is in it.
+
+It is a frozen copy: assigning to it throws, and it cannot change what the guard enforces. Resolve it after
+`OfficeGuard.register(container)`, in the root, in a request's scope or in a command. Before that the container has no binding for
+it and refuses with error [K1](errors.md#server-error-codes). A `settings` function that returns a value outside its limits is error
+[A8](errors.md#server-error-codes) when the token is resolved, as it is at boot: the token never falls back to the app's value.
 
 ### Signing out
 

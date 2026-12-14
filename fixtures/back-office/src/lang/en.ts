@@ -30,6 +30,7 @@ const en = {
   sessions: {
     title: 'Your sign-ins',
     current: 'this browser',
+    lasts: 'A sign-in to the back office lasts at most {hours, plural, one {# hour} other {# hours}}.',
     unknown: 'Unknown browser',
     end: 'Sign out',
     back: 'Back to the back office',

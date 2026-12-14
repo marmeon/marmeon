@@ -1,6 +1,6 @@
 import { UserRepository, type User } from '#modules/auth';
 import { EditorSignInLog, EditorSlot, OfficeGuard, type OfficeUser } from '@fixtures/back-office';
-import { authenticate, can, Gate, type AuthUser } from '@marmeon/auth';
+import { AuthConfig, authenticate, can, Gate, type AuthUser } from '@marmeon/auth';
 import { Hasher } from '@marmeon/auth';
 import { Connections } from '@marmeon/database';
 import { defineModule, Logger } from '@marmeon/core';
@@ -119,6 +119,12 @@ describe('the back office with users of its own', () => {
   });
 
   describe('the sign-ins of an editor', () => {
+    it('reads the guard’s settings: its own, and the app’s where it sets none', () => {
+      const settings = app.make(OfficeGuard.Settings);
+      expect(settings.sessionMaxHours).toBe(8);
+      expect(settings.resetMinutes).toBe(app.make(AuthConfig).resetMinutes);
+    });
+
     it('lists the editor’s own, the current browser first, and ends another with the sudo mode', async () => {
       const laptop = browser(FIREFOX);
       const phone = browser(SAFARI);
@@ -132,6 +138,7 @@ describe('the back office with users of its own', () => {
         [false, 'Safari'],
       ]);
       expect(Object.keys(fromLaptop[0]!).sort()).toEqual(['current', 'device', 'id', 'lastSeenAt']);
+      expect((await propsOf(laptop, '/office/sessions')).sessionMaxHours).toBe(8);
       const other = fromLaptop[1]!.id;
       // A sign-in counts as a password confirmation for a quarter of an hour; ending another browser's needs a fresh one.
       app.travel({ minutes: 20 });

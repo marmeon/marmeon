@@ -25,13 +25,14 @@ function Row({ signIn }: { signIn: SignIn }) {
 }
 
 /** The editor's own sign-ins, the current browser first. */
-export default function Sessions({ signIns }: Props) {
+export default function Sessions({ signIns, sessionMaxHours }: Props) {
   const t = useTranslation('office');
 
   return (
     <main data-area="office">
       <Head title={t('sessions.title')} />
       <h1>{t('sessions.title')}</h1>
+      <p>{t('sessions.lasts', { hours: sessionMaxHours })}</p>
       <ul>
         {signIns.map((signIn) => (
           <Row key={signIn.id} signIn={signIn} />

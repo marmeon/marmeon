@@ -63,6 +63,7 @@ export type { GuardEvents, SlotEvents } from './guard-events.ts';
 export { defineGuardSlot } from './guard-slot.ts';
 export type { GuardSlot, TwoFactorGuardSlot } from './guard-slot.ts';
 export type {
+  EffectiveGuardSettings,
   GuardAccountSessions,
   GuardAuth,
   GuardAuthenticateOptions,

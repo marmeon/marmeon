@@ -320,6 +320,18 @@ export interface DeviceDescription {
 }
 // EMAIL_CHANGES_TABLE
 export declare const EMAIL_CHANGES_TABLE = "email_changes";
+// EffectiveGuardSettings
+export interface EffectiveGuardSettings {
+    readonly rememberDays: number;
+    readonly sessionMaxHours: number;
+    readonly passwordTimeoutSeconds: number;
+    readonly loginAttemptsPerMinute: number;
+    readonly accountSignInsPerDay: number;
+    readonly deviceCookieDays: number;
+    readonly resetMinutes: number;
+    readonly resetThrottleSeconds: number;
+    readonly twoFactorIssuer: string | undefined;
+}
 // EmailChange
 export declare class EmailChange {
     #private;
@@ -460,6 +472,7 @@ export interface GuardDefinition<U> {
     readonly Auth: Token<GuardAuth<U>>;
     readonly AccountSessions: Token<GuardAccountSessions<U>>;
     readonly PasswordBroker: Token<GuardPasswordBroker<U>>;
+    readonly Settings: Token<EffectiveGuardSettings>;
     authenticate<const N extends RouteNameInput>(options: GuardAuthenticateOptions<N>): MiddlewareClass<{}, {
         readonly user: U;
     }>;
@@ -2008,6 +2021,18 @@ export interface DeviceDescription {
     readonly browser: string | undefined;
     readonly system: string | undefined;
 }
+// EffectiveGuardSettings
+export interface EffectiveGuardSettings {
+    readonly rememberDays: number;
+    readonly sessionMaxHours: number;
+    readonly passwordTimeoutSeconds: number;
+    readonly loginAttemptsPerMinute: number;
+    readonly accountSignInsPerDay: number;
+    readonly deviceCookieDays: number;
+    readonly resetMinutes: number;
+    readonly resetThrottleSeconds: number;
+    readonly twoFactorIssuer: string | undefined;
+}
 // EndedSessions
 export interface EndedSessions {
     readonly removed: number;
@@ -2056,6 +2081,7 @@ export interface GuardDefinition<U> {
     readonly Auth: Token<GuardAuth<U>>;
     readonly AccountSessions: Token<GuardAccountSessions<U>>;
     readonly PasswordBroker: Token<GuardPasswordBroker<U>>;
+    readonly Settings: Token<EffectiveGuardSettings>;
     authenticate<const N extends RouteNameInput>(options: GuardAuthenticateOptions<N>): MiddlewareClass<{}, {
         readonly user: U;
     }>;
