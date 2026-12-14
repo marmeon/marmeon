@@ -232,7 +232,23 @@ posts the message with retries of its own. With a database queue on the connecti
 The `sync` queue connection posts without the `delay` and logs one warning for all queued chat messages.
 
 `send(message)` posts now and resolves when the webhook took the message. It throws a `ChatDeliveryError` when the provider
-did not take it, with a `reason` of `refused`, `rejected`, `gone`, `throttled` or `unavailable`, and the `status`.
+did not take it, with a `reason` of `refused`, `rejected`, `gone`, `throttled` or `unavailable`, and the `status`. Its
+`permanent` is `true` when sending the same message again cannot succeed.
+
+A driver of JavaScript whose factory throws while it is built after the start, or whose `render()` throws something other
+than a `ChatError`, gives a `ChatDriverError`, with the driver's error as `cause`. The driver may work next time, so a retry
+may help. A `ChatError` that `render()` throws reaches you as it is. Any other `ChatError`, one that is neither a
+`ChatDeliveryError` nor a `ChatDriverError`, names a mistake in the message, the destination or the setup, which a retry does
+not change.
+
+```ts
+import { ChatDeliveryError, ChatDriverError } from '@marmeon/chat-notifications';
+
+function worthRetrying(error: unknown): boolean {
+  if (error instanceof ChatDeliveryError) return !error.permanent;
+  return error instanceof ChatDriverError;
+}
+```
 
 > [!WARNING]
 > Inside a transaction `send()` posts before the commit, and a rollback does not take the message back. Use `queue()` there.
