@@ -257,7 +257,7 @@ it is built again, because the app's loader leaves `node_modules` alone.
 
 A package that sends mail does not know the app's frame. A service of the package injects `MailLayout` of `@marmeon/mail` and passes
 it to the mail it constructs with `new`; the mail returns `layout.frame({ locale, preview, body })` from `content()`. The app's frame
-then surrounds the package's mails, and an app that binds none gets a plain one. See [Mails of a package](mail.md#mails-of-a-package).
+then surrounds the package's mails, and an app that binds none gets a plain one. See [Mails of a package](mail.md#mails-of-a-package). A body written in React ships compiled in `dist/`, with `@marmeon/mail`, `@marmeon/react`, `react` and `react-dom` as peers: [A body in React](mail.md#a-body-in-react).
 
 ## Drivers
 

@@ -2,6 +2,7 @@ import { mjml, MjmlError, raw, type Mjml } from '@marmeon/mail';
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { checkedProps } from './mail/checks.ts';
+import { EmbedProvider, newEmbedRegistry, renderWithEmbeds, spliceEmbeds } from './mail/embed.ts';
 import { implementation } from './mail/implementation.ts';
 import type {
   MjmlDocumentProps,
@@ -41,6 +42,8 @@ import type {
   MjmlCarouselProps,
   MjmlCarouselImageProps,
 } from './mail/props.ts';
+
+export { embedMjml } from './mail/embed.ts';
 
 export type {
   MjmlDocumentProps,
@@ -272,13 +275,17 @@ const MJML_ROOT_FIRST = /^\s*<mjml[\s>/]/;
  * view and its props, not a call of it (`toMjml(View, props)`): a view with hooks runs inside the renderer only that way.
  * See `docs/mail.md#mail-views-in-react`.
  *
- * @throws MjmlError when React moved a `<title>`, `<meta>` or `<link>` out of the mail, something comes before the root, or the view renders no MJML.
+ * @throws MjmlError when an `embedMjml` body is not rendered exactly once (also under a `<Suspense>` that falls back), React moved a `<title>`, `<meta>` or `<link>` out of the mail, something comes before the root, or the view renders no MJML.
  */
 export function toMjml<P extends object>(view: (props: P) => ReactNode, props: P): Mjml;
 export function toMjml(element: ReactElement): Mjml;
 export function toMjml(view: ReactElement | ((props: never) => ReactNode), props?: object): Mjml {
   const element = isValidElement(view) ? view : createElement(view as (props: object) => ReactNode, props);
-  const markup = renderToStaticMarkup(element);
+  const registry = newEmbedRegistry();
+  const rendered = renderWithEmbeds(registry, [view, props], () =>
+    renderToStaticMarkup(createElement(EmbedProvider, { value: registry }, element)),
+  );
+  const markup = spliceEmbeds(rendered, registry);
 
   // A root, when there is one, must come first: anything in front of it (a sibling in a fragment) is dropped by mjml without a word.
   if (!MJML_START.test(markup) || (!MJML_ROOT_FIRST.test(markup) && MJML_ROOT.test(markup))) {
@@ -290,6 +297,7 @@ export function toMjml(view: ReactElement | ((props: never) => ReactNode), props
   // `raw()` is sound here: React wrote every text and attribute value escaped, with the characters `html` escapes. The two ways to
   // raw output are MjmlRaw's dangerouslySetInnerHTML and the string child of MjmlStyle — as with `raw()`, markup and CSS you wrote,
   // never data; every other component refuses them (checkedProps). What compiles is still a `Mjml`: strict validation, the
-  // checks for images of other hosts and `checkLinks` run on it like on a template.
+  // checks for images of other hosts and `checkLinks` run on it like on a template. A part placed by embedMjml is an `Mjml`
+  // (escaped by its template), its marker carries a nonce of this call and React escapes `<` in data, so data cannot place or forge one.
   return mjml`${raw(markup)}`;
 }

@@ -1669,6 +1669,8 @@ export interface MjmlWrapperProps {
     mjmlClass?: string;
     children?: ReactNode;
 }
+// embedMjml
+export declare function embedMjml(body: Mjml): ReactElement;
 // toMjml
 export declare function toMjml<P extends object>(view: (props: P) => ReactNode, props: P): Mjml;
 export declare function toMjml(element: ReactElement): Mjml;
