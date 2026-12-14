@@ -57,6 +57,8 @@ const PRUNE_EVERY_MS = 60_000;
 /** Logs about a poll that fails, or about rows that are no messages, come at most this often (ms). */
 const LOG_EVERY_MS = 60_000;
 
+const CLOSED_WHILE_STARTING = 'The live backend closed while it started.';
+
 /** The context of the boot, outside any request: the poll loop starts in it, so its queries never become spans of the first request that listened. */
 const atBoot = AsyncLocalStorage.snapshot();
 
@@ -112,6 +114,13 @@ export class DatabaseLiveBackend implements LiveBackend {
   #timer: NodeJS.Timeout | undefined;
   #round: Promise<void> | undefined;
   #stopped = false;
+  /** close() bumps it: a listen of an older generation rejects, whatever its start did. */
+  #generation = 0;
+  /**
+   * What close() still waits for: the old start and round, then the reset. A new start waits for it, so `#stopped` stays set until the
+   * old loop has ended and cannot be cleared by a start that outruns the reset.
+   */
+  #closing: Promise<void> | undefined;
   /**
    * The rows this process delivered, id → channel (null: an end). The poller and a sender both claim an id here, in the step
    * that calls the listeners: whichever comes first delivers, the other skips — a row is never heard twice.
@@ -174,16 +183,31 @@ export class DatabaseLiveBackend implements LiveBackend {
   }
 
   async listen(listener: (message: LiveMessage) => void, onLost?: () => void): Promise<() => Promise<void>> {
+    const generation = this.#generation;
+
     this.#listeners.set(listener, onLost);
-    this.#stopped = false;
-    this.#start ??= atBoot(() => this.#begin()).catch((error: unknown) => {
-      this.#start = undefined;
-      throw error;
-    });
+    if (this.#start === undefined) {
+      const start: Promise<void> = atBoot(async () => {
+        // A start begins only once the close() before it has reset the state.
+        await this.#closing;
+        if (generation !== this.#generation) throw new Error(CLOSED_WHILE_STARTING);
+        this.#stopped = false;
+        await this.#begin();
+      }).catch((error: unknown) => {
+        // A newer start may stand here by now.
+        if (this.#start === start) this.#start = undefined;
+        throw error;
+      });
+
+      this.#start = start;
+    }
+
     try {
       await this.#start;
+      if (generation !== this.#generation || !this.#listeners.has(listener)) throw new Error(CLOSED_WHILE_STARTING);
     } catch (error) {
-      this.#listeners.delete(listener);
+      // close() cleared the listeners of an older generation; the same function may be registered again since.
+      if (generation === this.#generation) this.#listeners.delete(listener);
       throw error;
     }
 
@@ -191,17 +215,28 @@ export class DatabaseLiveBackend implements LiveBackend {
   }
 
   async close(): Promise<void> {
+    this.#generation++;
     this.#stopped = true;
     this.#listeners.clear();
     clearTimeout(this.#timer);
     this.#timer = undefined;
-    await this.#start?.catch(() => undefined);
-    await this.#round;
+    const start = this.#start;
+    const before = this.#closing;
+
     this.#start = undefined;
-    this.#cursor = undefined;
-    this.#lastRead = undefined;
-    this.#forgetDelivered();
-    this.#nextPrune = 0;
+    const closing = (async () => {
+      await before;
+      await start?.catch(() => undefined);
+      await this.#round;
+      this.#cursor = undefined;
+      this.#lastRead = undefined;
+      this.#forgetDelivered();
+      this.#nextPrune = 0;
+    })();
+
+    this.#closing = closing;
+    await closing;
+    if (this.#closing === closing) this.#closing = undefined;
   }
 
   /**
@@ -455,6 +490,8 @@ export class DatabaseLiveBackend implements LiveBackend {
     const gap = this.#lastRead !== undefined && now - this.#lastRead >= LOST_AFTER_MS;
 
     if (rows.length === 0 && late.length === 0 && (await this.#restarted())) {
+      // The check awaits: a close() meanwhile has stopped this loop, and its listeners are those of a start that may still fail.
+      if (this.#stopped) return false;
       this.#cursor = 0;
       // A reconnect at `now` covers everything up to `now`; without a gap, the start of this read is the safe lower bound.
       this.#lastRead = gap ? now : startedAt;

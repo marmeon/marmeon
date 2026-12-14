@@ -1102,6 +1102,8 @@ for (const { name, run, fresh } of targets) {
             calls: 0,
             hold: undefined as Promise<void> | undefined,
             failStarts: 0,
+            /** Fails the one call that waited in `hold()`, after it is released. */
+            failHeld: false,
             loggerThrows: false,
             loggerRejects: false,
             /** Levels whose lines throw, and how often each level was called. */
@@ -1169,6 +1171,11 @@ for (const { name, run, fresh } of targets) {
               }
 
               await gate.hold;
+              if (gate.failHeld) {
+                gate.failHeld = false;
+                throw new Error('database down');
+              }
+
               if (gate.failing) throw new Error('database down');
 
               return { db: slow(connectionsA.infrastructure('default')), driver: target.driver };
@@ -1208,7 +1215,12 @@ for (const { name, run, fresh } of targets) {
 
             hangs.push(entry);
 
-            return { reached: () => vi.waitFor(() => expect(entry.reached).toBeGreaterThan(0), { timeout: 10_000 }), release };
+            return {
+              reached: () => vi.waitFor(() => expect(entry.reached).toBeGreaterThan(0), { timeout: 10_000 }),
+              /** How many queries with `match` have started. */
+              count: () => entry.reached,
+              release,
+            };
           };
           const levels = (level: string) => logs.filter((log) => log.level === level);
 
@@ -1732,6 +1744,231 @@ for (const { name, run, fresh } of targets) {
           await rounds(3);
           expect(failed).not.toHaveBeenCalled();
         });
+
+        it('close() while the start reads the table rejects the listen, keeps no listener and leaves no loop', async () => {
+          const { backendA, hang } = await watched();
+          const heard: LiveMessage[] = [];
+          const begin = hang(BEGIN);
+          const polls = hang(POLL);
+
+          polls.release();
+          const listening = backendA.listen((message) => heard.push(message));
+          const rejected = expect(listening).rejects.toThrow('closed while it started');
+
+          await begin.reached();
+          const closing = backendA.close();
+
+          begin.release();
+          await rejected;
+          await closing;
+          await backendA.refresh('orders.1', null, undefined);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          expect(heard).toEqual([]);
+          expect(polls.count()).toBe(0);
+        });
+
+        it('a listen that comes in while close() still waits starts one loop of its own, from the table’s end', async () => {
+          const { backendA, backendB, hang } = await watched();
+          const heard: LiveMessage[] = [];
+          const existing = await backendB.refresh('orders.1', null, undefined);
+          const begin = hang(BEGIN);
+          const polls = hang(POLL);
+
+          polls.release();
+          const first = backendA.listen(() => {});
+          const firstRejected = expect(first).rejects.toThrow('closed while it started');
+
+          await begin.reached();
+          const closing = backendA.close();
+          const second = backendA.listen((message) => heard.push(message));
+
+          begin.release();
+          await firstRejected;
+          const stop = await second;
+          const fresh = await backendB.refresh('orders.1', null, undefined);
+
+          await vi.waitFor(() => expect(heard).toEqual([{ kind: 'refresh', channel: 'orders.1', only: null, seq: fresh }]), {
+            timeout: 10_000,
+          });
+          expect(heard.map((message) => (message as { seq: number }).seq)).not.toContain(existing);
+          // One start for each listen that began a loop; a second loop would have read the table's end again.
+          expect(begin.count()).toBe(2);
+          await closing;
+          await stop();
+          await backendA.close();
+          const after = polls.count();
+
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          expect(polls.count()).toBe(after);
+        });
+
+        it('a start that fails after close() does not take down the start of the listen that came in meanwhile', async () => {
+          const { backendA, backendB, gate, hold, hang } = await watched();
+          const heard: LiveMessage[] = [];
+          const hear = (message: LiveMessage) => heard.push(message);
+          const begin = hang(BEGIN);
+          const polls = hang(POLL);
+          const release = hold();
+
+          begin.release();
+          polls.release();
+          gate.failHeld = true;
+          const first = backendA.listen(hear);
+          const firstRejected = expect(first).rejects.toThrow('database down');
+
+          await vi.waitFor(() => expect(gate.calls).toBe(1));
+          const closing = backendA.close();
+          const second = backendA.listen(hear);
+
+          release();
+          await firstRejected;
+          // The failed start is over; this listen joins the one that stands instead of starting another loop.
+          const third = backendA.listen(() => {});
+          const stop = await second;
+
+          await third;
+          const id = await backendB.refresh('orders.1', null, undefined);
+
+          await vi.waitFor(() => expect(heard).toEqual([{ kind: 'refresh', channel: 'orders.1', only: null, seq: id }]), {
+            timeout: 10_000,
+          });
+          expect(begin.count()).toBe(1);
+          await closing;
+          await stop();
+          await backendA.close();
+          const after = polls.count();
+
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          expect(polls.count()).toBe(after);
+        });
+
+        it('a listen that comes in while close() waits for a round that is still reading hears what is written after it', async () => {
+          const { backendA, backendB, hang } = await watched();
+          const heard: LiveMessage[] = [];
+          const polls = hang(POLL);
+
+          await backendA.listen(() => {});
+          await polls.reached();
+          const closing = backendA.close();
+          const second = backendA.listen((message) => heard.push(message));
+
+          polls.release();
+          await closing;
+          await second;
+          const id = await backendB.refresh('orders.1', null, undefined);
+
+          await vi.waitFor(() => expect(heard).toEqual([{ kind: 'refresh', channel: 'orders.1', only: null, seq: id }]), {
+            timeout: 10_000,
+          });
+          const seen = polls.count();
+
+          await vi.waitFor(() => expect(polls.count()).toBeGreaterThan(seen + 2), { timeout: 10_000 });
+        });
+
+        it('two close() calls while the start reads the table both end, and a listen after them runs one loop', async () => {
+          const { backendA, backendB, hang } = await watched();
+          const heard: LiveMessage[] = [];
+          const begin = hang(BEGIN);
+          const polls = hang(POLL);
+
+          polls.release();
+          const first = backendA.listen(() => {});
+          const firstRejected = expect(first).rejects.toThrow('closed while it started');
+
+          await begin.reached();
+          const closeOne = backendA.close();
+          const closeTwo = backendA.close();
+          const second = backendA.listen((message) => heard.push(message));
+
+          begin.release();
+          await firstRejected;
+          await Promise.all([closeOne, closeTwo]);
+          const stop = await second;
+          const id = await backendB.refresh('orders.1', null, undefined);
+
+          await vi.waitFor(() => expect(heard).toEqual([{ kind: 'refresh', channel: 'orders.1', only: null, seq: id }]), {
+            timeout: 10_000,
+          });
+          expect(begin.count()).toBe(2);
+          await stop();
+          await backendA.close();
+          const after = polls.count();
+
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          expect(polls.count()).toBe(after);
+        });
+
+        it('a listen that waits for close() while a second close() comes rejects and starts nothing', async () => {
+          const { backendA, hang } = await watched();
+          const begin = hang(BEGIN);
+
+          const first = backendA.listen(() => {});
+          const firstRejected = expect(first).rejects.toThrow('closed while it started');
+
+          await begin.reached();
+          const closeOne = backendA.close();
+          const second = backendA.listen(() => {});
+          const secondRejected = expect(second).rejects.toThrow('closed while it started');
+          const closeTwo = backendA.close();
+
+          begin.release();
+          await firstRejected;
+          await secondRejected;
+          await Promise.all([closeOne, closeTwo]);
+          expect(begin.count()).toBe(1);
+        });
+
+        it('the same function listened again while close() waits does not make the first listen of it succeed', async () => {
+          const { backendA, backendB, hang } = await watched();
+          const heard: LiveMessage[] = [];
+          const hear = (message: LiveMessage) => heard.push(message);
+          const begin = hang(BEGIN);
+          const first = backendA.listen(hear);
+          const firstRejected = expect(first).rejects.toThrow('closed while it started');
+
+          await begin.reached();
+          const closing = backendA.close();
+          const second = backendA.listen(hear);
+
+          begin.release();
+          await firstRejected;
+          await closing;
+          const stop = await second;
+          const id = await backendB.refresh('orders.1', null, undefined);
+
+          await vi.waitFor(() => expect(heard).toEqual([{ kind: 'refresh', channel: 'orders.1', only: null, seq: id }]), {
+            timeout: 10_000,
+          });
+          await stop();
+        });
+
+        // MySQL reads its id counter through `db.connection()`, which the query hook of `watched()` does not see.
+        it.runIf(name !== 'MySQL')(
+          'a round that checks for a restarted table when close() comes tells the listener of the next start nothing',
+          async () => {
+            const { backendA, backendB, connectionsB, levels, rounds, hang } = await watched();
+
+            for (let index = 0; index < 3; index++) await backendB.refresh('orders.1', null, undefined);
+            await backendA.listen(() => {});
+            const check = hang(name === 'SQLite' ? 'sqlite_master' : 'pg_sequence_last_value');
+
+            await check.reached();
+            const closing = backendA.close();
+            const lost = vi.fn();
+            const second = backendA.listen(() => {}, lost);
+
+            // The table starts again with an id below the cursor the held round read.
+            await sql`drop table live_hints`.execute(connectionsB.get());
+            await migrate(connectionsB);
+            await backendB.refresh('orders.1', null, undefined);
+            check.release();
+            await closing;
+            await second;
+            await rounds(3);
+            expect(lost).not.toHaveBeenCalled();
+            expect(levels('info').filter((log) => log.message.includes('started again'))).toEqual([]);
+          },
+        );
 
         it('an onLost that throws is logged and neither stops the loop nor the other listeners', async () => {
           const { clock, backendA, backendB, levels, rounds } = await watched();
