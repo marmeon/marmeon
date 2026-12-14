@@ -219,6 +219,7 @@ export function confirmedPasswordFor(
   if (options.returnToReferer !== undefined && typeof options.returnToReferer !== 'boolean')
     throw new TypeError('confirmedPassword({ returnToReferer }) takes true or false.');
   const returnToReferer = options.returnToReferer === true;
+
   // An untyped `'yes'` must not silently pick an order.
   if (options.afterAuthorize !== undefined && typeof options.afterAuthorize !== 'boolean')
     throw new TypeError('confirmedPassword({ afterAuthorize }) takes true or false.');

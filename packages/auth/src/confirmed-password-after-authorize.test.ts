@@ -171,6 +171,10 @@ const routes = openRoutes((Route) => {
   after.authorize(can(ReportPolicy, 'export', 'report')).get('/reports/:report', ShowReport);
   after.authorize(can(ReportPolicy, 'export', 'report')).post('/reports/:report', ShowReport);
   after.authorize(can(ReportPolicy, 'peek', 'report')).get('/hidden/:report', ShowReport);
+  signedIn
+    .middleware(confirmedPassword({ afterAuthorize: true, returnToReferer: true }))
+    .authorize(can(ReportPolicy, 'export', 'report'))
+    .post('/forms/:report', ShowReport);
   // The control: the same route with the default order.
   signedIn
     .middleware(confirmedPassword())
@@ -358,6 +362,30 @@ describe('confirmedPassword({ afterAuthorize: true })', () => {
     expect(asked.headers.get('vary')).toBe('Accept, X-Requested-With');
     expect(await ada.wish('app')).toBe('/reports/1?tab=x');
     expect(location(await ada.confirm('app'))).toBe('/reports/1?tab=x');
+    expect(handled).toBe(0);
+  });
+
+  it("with returnToReferer, keeps the wish of a refused form as it was, and puts the form's page for an account with the right", async () => {
+    const { lapsed } = await boot();
+    const bob = await lapsed('app', 'bob@example.com');
+
+    // An earlier wish, written by the default order: the refused form must neither replace nor forget it.
+    expect((await bob.call('GET', '/plain/1')).status).toBe(302);
+    expect(await bob.wish('app')).toBe('/plain/1');
+    const refused = await bob.call('POST', '/forms/1', { referer: 'http://localhost/form-page' });
+
+    expect(refused.status).toBe(403);
+    expect(await bob.wish('app')).toBe('/plain/1');
+    // Without a Referer the answer would forget the wish; a refused form does not answer it.
+    expect((await bob.call('POST', '/forms/1')).status).toBe(403);
+    expect(await bob.wish('app')).toBe('/plain/1');
+
+    const ada = await lapsed('app', 'ada@example.com');
+    const asked = await ada.call('POST', '/forms/1', { referer: 'http://localhost/form-page?tab=2' });
+
+    expect(asked.status).toBe(302);
+    expect(location(asked)).toBe('/confirm-password');
+    expect(await ada.wish('app')).toBe('/form-page?tab=2');
     expect(handled).toBe(0);
   });
 
