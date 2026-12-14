@@ -227,6 +227,18 @@ export function confirmedPasswordFor(
       this.#request = request;
     }
 
+    /** Whether the router answers the page with the confirmation route, however its path is spelled (`/%63onfirm`, an optional parameter). */
+    #isConfirmPage(page: string): boolean {
+      try {
+        const claim = this.#router.claimedBy(decodeURI(page.split('?', 1)[0]!));
+
+        return claim?.by === 'route' && claim.route.routeName === confirmRoute;
+      } catch {
+        // A path that cannot be decoded cannot be judged: it is not kept as the way back.
+        return true;
+      }
+    }
+
     async handle(ctx: HttpContext<Authenticated>, next: Next<{}>): Promise<Response> {
       // The window is the guard's own: one that the other guard opened is no confirmation here.
       if (whose.name === undefined) this.#request.requireApp('confirmedPassword()');
@@ -241,8 +253,9 @@ export function confirmedPasswordFor(
         const key = this.#guard.names.session.intended;
         const page = refererPage(ctx.request);
 
-        // Without a usable Referer an older wish (an abandoned GET) must not steer where this form's confirmation ends.
-        if (page === undefined) this.#session.forget(key);
+        // Without a usable Referer an older wish (an abandoned GET) must not steer where this form's confirmation ends. The
+        // confirmation page itself is none: a form sent from it would send the user back to it.
+        if (page === undefined || this.#isConfirmPage(page)) this.#session.forget(key);
         else this.#session.put(key, page);
       }
 

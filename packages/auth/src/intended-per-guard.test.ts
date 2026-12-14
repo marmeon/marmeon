@@ -681,6 +681,27 @@ describe("confirmedPassword({ returnToReferer }): back to the form's page", () =
     expect(await b.wishes()).toEqual({ app: undefined, office: undefined, [who]: `/r/${who}-page` });
   });
 
+  it.each(['app', 'office'] as const)(
+    'does not send the user back to the confirmation page a form was sent from (%s)',
+    async (who) => {
+      const b = await signedIn(who);
+
+      expect(await b.visit(`/r/${who}-sudo`)).toBe(confirmPage[who]);
+      expect(await b.form('POST', `/r/${who}-sudo-form`, { referer: `${base}${confirmPage[who]}?x=1` })).toBe(confirmPage[who]);
+      expect(await b.wishes()).toEqual({ app: undefined, office: undefined });
+      // The router decodes the path: another spelling of the confirmation page is the same page.
+      expect(await b.visit(`/r/${who}-sudo`)).toBe(confirmPage[who]);
+      expect(
+        await b.form('POST', `/r/${who}-sudo-form`, { referer: `${base}${confirmPage[who].replace('confirm', '%63onfirm')}` }),
+      ).toBe(confirmPage[who]);
+      expect(await b.wishes()).toEqual({ app: undefined, office: undefined });
+      // A path that cannot be decoded cannot be judged: it is not kept.
+      expect(await b.visit(`/r/${who}-sudo`)).toBe(confirmPage[who]);
+      expect(await b.form('POST', `/r/${who}-sudo-form`, { referer: `${base}/r/${who}-page%E0` })).toBe(confirmPage[who]);
+      expect(await b.wishes()).toEqual({ app: undefined, office: undefined });
+    },
+  );
+
   describe('behind a proxy', () => {
     const proxied = { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'localhost', referer: 'https://localhost/r/app-page' };
 

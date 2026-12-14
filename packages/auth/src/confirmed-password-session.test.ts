@@ -15,7 +15,7 @@ async function run(session: { started: boolean; readOnly: boolean }, headers: Re
   const middleware = new Middleware(
     { auth: () => ({ passwordRecentlyConfirmed: () => false }), names: APP_GUARD_NAMES },
     { ...session, put, forget },
-    { findByName: () => ({ path: '/confirm' }), unprefixedLocale: undefined, locales: undefined },
+    { findByName: () => ({ path: '/confirm' }), claimedBy: () => undefined, unprefixedLocale: undefined, locales: undefined },
     { requireApp() {}, requireGuard() {} },
   );
   const request = new Request('http://localhost/r/form', { method: 'POST', headers });

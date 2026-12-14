@@ -673,8 +673,10 @@ window is open. The option works for every guard of [a package](#guards-of-a-pac
   request remembers nothing, and a JSON client still gets the 423.
 - A page counts as this site when its `Referer` is an `http` or `https` address with the same scheme, host and port as the request, its
   path and query together are at most 2048 characters (a longer one counts as no page, so the fallback applies), and, where the browser sends
-  `Sec-Fetch-Site`, that header says `same-origin`. Behind a proxy, set `SERVER_TRUSTED_PROXIES` so that the app sees the public
+  `Sec-Fetch-Site`, that header says `same-origin`. A page whose query holds a raw backslash counts as no page either. Behind a proxy, set `SERVER_TRUSTED_PROXIES` so that the app sees the public
   address ([trusted proxies](deployment.md#trusted-proxies)); otherwise the origins differ and the fallback applies.
+- A form sent from the confirmation page itself (the path of `confirmRoute`, whatever its query) counts as no page, so the user does not
+  come back to the confirmation.
 - Without such a `Referer`, the confirmation goes to the fallback, and a page remembered earlier (a `GET` the user abandoned) is
   dropped, so it does not lead the user somewhere they did not come from.
 - The `Referrer-Policy` of your pages decides what the browser sends. The default, `strict-origin-when-cross-origin`, sends the
