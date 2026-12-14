@@ -74,7 +74,7 @@ import {
  * Bump when the manifest format changes, so old manifests are regenerated — also when what a manifest may list narrows: an older one
  * may name modules this core would not import.
  */
-const MANIFEST_VERSION = '8';
+const MANIFEST_VERSION = '9';
 const UNRESOLVABLE = Symbol.for('marmeon.injection.unresolvable');
 const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock'] as const;
 
@@ -210,6 +210,23 @@ export interface Manifest {
    * that a listed package depends on and the app does not list: the app says them once per process. Paths are relative to the app.
    */
   readonly dropped?: readonly string[];
+  /**
+   * The mail-view folders (`"marmeon"."mailViews"`) the packages the app lists declare, for those that run from their sources (a real
+   * folder outside `node_modules`); only the declaration, as the package says it. The app judges the folders again at every start.
+   */
+  readonly mailViews: readonly DeclaredMailViews[];
+}
+
+/** What one package declares in `mailViews`, before its folders are looked at. */
+export interface DeclaredMailViews {
+  readonly package: string;
+  /** The package's real folder, relative to the app's real path, `/`-separated. */
+  readonly dir: string;
+  /** The entries of `mailViews` as written. */
+  readonly folders: readonly string[];
+  readonly browser: readonly string[];
+  /** Digest of the package's `package.json`: a package linked from outside the workspace is not in `sources`, so this is what notices an edit. */
+  readonly digest: string;
 }
 
 /** Builds the manifest data (without writing it) from the packages the app lists. */
@@ -456,6 +473,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     modules,
     injections,
     providers,
+    mailViews: declaredMailViews(root, ordered),
     ...(dropped.length > 0 ? { dropped } : {}),
     ...workspaceSources(
       root,
@@ -800,29 +818,66 @@ export interface PackageMailViews {
  * The mail-view folders (`"marmeon"."mailViews"`, docs/package-development.md#the-marmeon-field) of every package the app lists that runs
  * from its sources, resolved to real paths. Only the packages the app lists count, never the app's own `package.json`. A package whose real
  * folder lies below `node_modules` ships compiled views: its declaration is checked for its shape (`marmeonField`) and nothing else. For
- * the others a folder that does not exist, is no directory, cannot be read or leads out of the package (a link, or a link in its path)
- * throws `K7`; so does anything that cannot be judged. Reads `package.json` files and the folders' metadata; runs no code of a package.
+ * the others a declared folder that does not exist is no folder of the package (a package that ships only `dist/` may still say
+ * `src/mail`), and a `.tsx` there stays refused; a folder that is no directory, cannot be read, leads out of the package (a link, or a link
+ * in its path) or overlaps the app throws `K7`, as does anything that cannot be judged. Reads `package.json` files and the folders'
+ * metadata; runs no code of a package.
  */
 export function packageMailViews({ root }: { root: string }): readonly PackageMailViews[] {
-  const found: PackageMailViews[] = [];
+  return judgeMailViews(root, declaredMailViews(root, walkDependencies(root)));
+}
 
-  for (const pkg of walkDependencies(root)) {
-    const declared = marmeonField(pkg)?.mailViews;
+/** The declarations of the packages in `ordered` that run from their sources; their shape is checked by `marmeonField`. */
+function declaredMailViews(root: string, ordered: readonly FoundPackage[]): DeclaredMailViews[] {
+  const app = realRoot(root);
+  const declared: DeclaredMailViews[] = [];
 
-    if (declared === undefined) continue;
+  for (const pkg of ordered) {
+    const field = marmeonField(pkg);
+
+    if (field?.mailViews === undefined) continue;
     const dir = realFolder(pkg, undefined, pkg.dir);
 
     if (dir.split(sep).some((segment) => segment.toLowerCase() === 'node_modules')) continue;
-    const app = realRoot(root);
+    declared.push({
+      package: pkg.name,
+      dir: relative(app, dir).split(sep).join('/'),
+      folders: field.mailViews,
+      browser: field.browser ?? [],
+      // The bytes the walk parsed: a second read could pair an edit with the older declaration and leave the manifest fresh.
+      digest: pkg.digest,
+    });
+  }
+
+  return declared;
+}
+
+/** The declared folders looked at again: real paths, confined to their package and clear of the app. See {@link packageMailViews}. */
+export function judgeMailViews(root: string, declared: readonly DeclaredMailViews[]): readonly PackageMailViews[] {
+  const found: PackageMailViews[] = [];
+  const app = realRoot(root);
+
+  for (const entry of declared) {
+    const pkg = { name: entry.package };
+
+    if (!isMailViewList(entry.folders)) {
+      throw new DiscoveryError(
+        `${entry.package} has a "marmeon" field whose "mailViews" is not a list of folders (the manifest is damaged).`,
+      );
+    }
+
+    const dir = realFolder(pkg, undefined, join(app, ...entry.dir.split('/')));
     const holdsApp = dir === app || isInside(dir, app);
     const modules = realModules(pkg, app);
+    const folders: string[] = [];
 
-    const folders = declared.map((entry) => {
-      const real = realFolder(pkg, entry, join(dir, entry));
+    for (const name of entry.folders) {
+      const real = realFolder(pkg, name, join(dir, name));
 
+      if (real === undefined) continue;
       if (!belongsTo(dir, real) || !isInside(dir, real)) {
         throw new DiscoveryError(
-          `${pkg.name} has a "marmeon" field whose "mailViews" names "${entry}", which leads out of the package (a symlink or a folder outside it).`,
+          `${entry.package} has a "marmeon" field whose "mailViews" names "${name}", which leads out of the package (a symlink or a folder outside it).`,
         );
       }
 
@@ -838,21 +893,29 @@ export function packageMailViews({ root }: { root: string }): readonly PackageMa
         inModules
       ) {
         throw new DiscoveryError(
-          `${pkg.name} has a "marmeon" field whose "mailViews" names "${entry}", which is, contains or lies inside the app itself, or lies in or contains its "modules" folder (outside modules/<module>/mail/); the mail views of an app are its modules' own.`,
+          `${entry.package} has a "marmeon" field whose "mailViews" names "${name}", which is, contains or lies inside the app itself, or lies in or contains its "modules" folder (outside modules/<module>/mail/); the mail views of an app are its modules' own.`,
         );
       }
 
-      return real;
-    });
+      folders.push(real);
+    }
 
-    found.push({ package: pkg.name, dir, folders, browser: marmeonField(pkg)?.browser ?? [] });
+    if (folders.length > 0) found.push({ package: entry.package, dir, folders, browser: entry.browser });
   }
 
   return found;
 }
 
+/** What the last start judged, by app root: the load hook reads it instead of walking the packages again. */
+const judgedMailViews = new Map<string, readonly PackageMailViews[]>();
+
+/** The mail-view folders the last start of the app in `root` judged in this process, or `undefined` before any start. */
+export function knownMailViews(root: string): readonly PackageMailViews[] | undefined {
+  return judgedMailViews.get(resolvePath(root));
+}
+
 /** The app's `modules` folder after symlinks and in its on-disk case; the plain path when it does not exist; `K7` when it cannot be judged. */
-function realModules(pkg: PackageInfo, app: string): string {
+function realModules(pkg: Pick<PackageInfo, 'name'>, app: string): string {
   const path = join(app, 'modules');
 
   try {
@@ -865,8 +928,10 @@ function realModules(pkg: PackageInfo, app: string): string {
   }
 }
 
-/** The real path of a package directory (`entry` undefined) or of one declared folder, which must be a directory; `K7` for anything else. */
-function realFolder(pkg: PackageInfo, entry: string | undefined, path: string): string {
+/** The real path of a package directory (`entry` undefined) or of one declared folder, which must be a directory; `undefined` for a folder that does not exist, `K7` for anything else. */
+function realFolder(pkg: Pick<PackageInfo, 'name'>, entry: string, path: string): string | undefined;
+function realFolder(pkg: Pick<PackageInfo, 'name'>, entry: undefined, path: string): string;
+function realFolder(pkg: Pick<PackageInfo, 'name'>, entry: string | undefined, path: string): string | undefined {
   const what = entry === undefined ? 'its folder' : `the "mailViews" folder "${entry}"`;
   const field = `${pkg.name} has a "marmeon" field whose "mailViews"`;
   let real: string;
@@ -877,7 +942,7 @@ function realFolder(pkg: PackageInfo, entry: string | undefined, path: string): 
     const code = (error as NodeJS.ErrnoException).code;
 
     if (entry !== undefined && (code === 'ENOENT' || code === 'ENOTDIR')) {
-      throw new DiscoveryError(`${field} names "${entry}", which does not exist in the package.`);
+      return undefined; // not shipped: a package that ships only its build may still name its sources
     }
 
     throw new DiscoveryError(`${field} cannot be checked: ${what} cannot be read (${shownCode(code)}).`);
@@ -905,7 +970,7 @@ function shownCode(code: unknown): string {
 }
 
 /** Post-order walk from the app: the listed packages, each after the packages it depends on. */
-function walkDependencies(root: string): PackageInfo[] {
+function walkDependencies(root: string): FoundPackage[] {
   return walk(root).ordered;
 }
 
@@ -1889,6 +1954,22 @@ function currentFoldersHash(root: string, folders: unknown): string | undefined 
   return verdictsHash(verdicts);
 }
 
+/** Whether every package that declares `mailViews` still has the `package.json` it had; one that cannot be read counts as changed. */
+function mailViewsFresh(root: string, manifest: Manifest): boolean {
+  const app = realRoot(root);
+
+  return manifest.mailViews.every((entry) => {
+    try {
+      return (
+        typeof entry.digest === 'string' &&
+        fileDigest(readFileSync(join(app, ...entry.dir.split('/'), 'package.json'))) === entry.digest
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
 function foldersFresh(root: string, manifest: Manifest): boolean {
   const current = currentFoldersHash(root, manifest.folders);
 
@@ -2005,18 +2086,21 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
   const unreadable = unreadableGeneratedPath(options.root, path);
 
   if (unreadable !== undefined) throw new ConfigError(unreadable);
-  // Every start judges the mail-view folders of the packages afresh: the manifest holds no part of them.
-  packageMailViews({ root: options.root });
   let manifest = readManifest(path);
   let regenerated =
     options.force === true ||
     manifest?.hash !== expected ||
     manifest.version !== MANIFEST_VERSION ||
+    !Array.isArray(manifest.mailViews) ||
+    !mailViewsFresh(options.root, manifest) ||
     !sourcesFresh(options.root, manifest) ||
     !foldersFresh(options.root, manifest);
 
   // Use what was just generated — re-reading the file could see another process's write.
   if (regenerated) manifest = discover();
+
+  // Every start judges the declared mail-view folders afresh, from the manifest: no walk of the packages, and no folder is cached.
+  judgedMailViews.set(resolvePath(options.root), judgeMailViews(options.root, manifest!.mailViews));
 
   // Which modules the test's importer loaded: only for those, a missing export is refused below.
   let routed: boolean[] = [];

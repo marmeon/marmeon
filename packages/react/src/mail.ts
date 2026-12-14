@@ -275,7 +275,7 @@ const MJML_ROOT_FIRST = /^\s*<mjml[\s>/]/;
  * view and its props, not a call of it (`toMjml(View, props)`): a view with hooks runs inside the renderer only that way.
  * See `docs/mail.md#mail-views-in-react`.
  *
- * @throws MjmlError when an `embedMjml` body is not rendered exactly once (also under a `<Suspense>` that falls back), React moved a `<title>`, `<meta>` or `<link>` out of the mail, something comes before the root, or the view renders no MJML.
+ * @throws MjmlError when an `embedMjml` body is not rendered exactly once (also under a `<Suspense>` that falls back; only slots reachable through props, arrays, elements and plain objects, or made during the render, are counted, not ones hidden in closures, class instances or Maps), React moved a `<title>`, `<meta>` or `<link>` out of the mail, something comes before the root, or the view renders no MJML.
  */
 export function toMjml<P extends object>(view: (props: P) => ReactNode, props: P): Mjml;
 export function toMjml(element: ReactElement): Mjml;

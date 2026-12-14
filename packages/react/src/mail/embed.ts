@@ -69,7 +69,9 @@ function Embedded({ slot }: { readonly slot: EmbedSlot }): ReactElement {
 
 /**
  * Puts MJML of a template (or of another `toMjml`) into a view, where `toMjml` writes it as it is. Renders only inside
- * `toMjml`, which throws an `MjmlError` when the view renders the body twice or not at all; rendered anywhere else it
+ * `toMjml`, which throws an `MjmlError` when the view renders the body twice or not at all, as far as it can see the slots:
+ * those reachable through props, arrays, elements and plain objects, or made during the render, not ones hidden in closures,
+ * class instances or Maps. Rendered anywhere else it
  * throws a `TypeError` at render, not at this call. See `docs/mail.md#a-react-frame`.
  *
  * @throws TypeError when `body` is not an `Mjml`.

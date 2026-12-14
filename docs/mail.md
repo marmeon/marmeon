@@ -561,8 +561,8 @@ count, never the `package.json` of your own app, and a package that is, or conta
 its path, and its path after symlinks, lie in a declared folder of the same package, below no `node_modules` or dot-folder. A
 `*.test.tsx` or `*.spec.tsx` file, a file that matches one of the package's `browser` globs and a name with a backslash are left out.
 Any other `.tsx` is refused. A view in such a folder
-is server code: import it only from server code, because Vite does not check the imports of a package's own files. A folder that does
-not exist, is no directory, leads out of the package, is, contains or lies inside your app, or lies in or contains its `modules` folder outside `modules/<module>/mail/`, stops the start with `K7`, as does a `mailViews` of another shape
+is server code: import it only from server code, because Vite does not check the imports of a package's own files. A folder that does not exist is skipped (a package that ships only its build may still name
+`src/mail`), and a `.tsx` file there stays refused. A folder that is no directory, cannot be listed, leads out of the package, is, contains or lies inside your app, or lies in or contains its `modules` folder outside `modules/<module>/mail/`, stops the start with `K7`, as does a `mailViews` of another shape
 ([the field](package-development.md#the-marmeon-field)).
 
 A published package ships its views compiled in `dist/`, as above. Its declared folder is then not required in `node_modules`.

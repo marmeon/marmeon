@@ -4,7 +4,7 @@ import { isAbsolute, join, matchesGlob, relative, resolve, sep } from 'node:path
 import { fileURLToPath } from 'node:url';
 import type * as OxcTransform from 'oxc-transform';
 import { isInside } from './discovery/contain.ts';
-import { DiscoveryError, packageMailViews, type PackageMailViews } from './discovery/discover.ts';
+import { DiscoveryError, knownMailViews, packageMailViews, type PackageMailViews } from './discovery/discover.ts';
 import { ConfigError } from './environment.ts';
 import { matchesBrowserSource } from './injection/browser.ts';
 
@@ -56,10 +56,14 @@ export function mailViewRefusal(root: string, file: string): string | undefined 
 
 type Verdict = { refusal: string; real?: undefined; key?: undefined } | { refusal?: undefined; real: string; key: string };
 
-/** The mail-view folders of the packages the app in `root` lists: read once per process and root, a failure included. */
+/** The mail-view folders of the packages the app in `root` lists, for a load before any start: read once per process and root, a failure included. */
 const packagesOfRoot = new Map<string, readonly PackageMailViews[] | Error>();
 
 function packagesOf(root: string): readonly PackageMailViews[] {
+  // What the app's start judged is the answer; only a load before any start (a tool, a bare import) walks the packages itself.
+  const judged = knownMailViews(root);
+
+  if (judged !== undefined) return judged;
   const key = resolve(root);
   let found = packagesOfRoot.get(key);
 

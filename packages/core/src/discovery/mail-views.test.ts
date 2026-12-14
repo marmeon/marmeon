@@ -1,8 +1,9 @@
-import { chmodSync, mkdirSync, rmSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { tempDir, workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
-import { DiscoveryError, loadDiscoveredPackages, marmeonField, packageMailViews } from './discover.ts';
+import { mailViewOf } from '../mail-views.ts';
+import { DiscoveryError, loadDiscoveredPackages, manifestPath, marmeonField, packageMailViews } from './discover.ts';
 import type { PackageInfo } from './resolve.ts';
 
 const NAME = '@acme/board';
@@ -201,13 +202,19 @@ describe('"marmeon"."mailViews" of a package', () => {
     });
   });
 
-  describe('refuses a folder it cannot resolve inside the package', () => {
-    it('that does not exist', () => {
-      const { root } = workspace({ mailViews: ['src/mail'] }, ['src']);
+  describe('skips a folder that is not there', () => {
+    it('as a package that ships only its build declares one: no folder, no error, and a .tsx there stays refused', () => {
+      const { root, pkg } = workspace({ mailViews: ['src/mail'] }, ['dist']);
 
-      expect(messageOf(() => packageMailViews({ root }))).toBe(
-        `[marmeon:K7] ${NAME} has a "marmeon" field whose "mailViews" names "src/mail", which does not exist in the package.`,
-      );
+      writeFileSync(join(pkg, 'dist/Page.tsx'), '');
+      expect(packageMailViews({ root })).toEqual([]);
+      expect(() => mailViewOf(root, join(pkg, 'dist/Page.tsx'))).toThrow(/is TSX outside modules/);
+    });
+
+    it('keeps the folders that are there', () => {
+      const { root, pkg } = workspace({ mailViews: ['src/mail', 'src/gone'] });
+
+      expect(packageMailViews({ root })).toEqual([{ package: NAME, dir: pkg, folders: [join(pkg, 'src/mail')], browser: [] }]);
     });
 
     it('below a file', () => {
@@ -215,9 +222,11 @@ describe('"marmeon"."mailViews" of a package', () => {
 
       writeFileSync(join(pkg, 'src/x'), '');
 
-      expect(messageOf(() => packageMailViews({ root }))).toContain('"src/x/mail", which does not exist in the package.');
+      expect(packageMailViews({ root })).toEqual([]);
     });
+  });
 
+  describe('refuses a folder it cannot resolve inside the package', () => {
     it.skipIf(process.getuid?.() === 0 || process.platform === 'win32')('that cannot be listed', () => {
       const { root, pkg } = workspace({ mailViews: ['src/mail'] });
       const folder = join(pkg, 'src/mail');
@@ -297,14 +306,93 @@ describe('"marmeon"."mailViews" of a package', () => {
     });
   });
 
-  it('stops a start whose manifest is fresh, once a declared folder is gone', async () => {
+  it('stops a start whose manifest is fresh, once a declared folder has become a file', async () => {
     const { root, pkg } = workspace({ mailViews: ['src/mail'] });
 
     await loadDiscoveredPackages({ root });
     rmSync(join(pkg, 'src/mail'), { recursive: true });
+    writeFileSync(join(pkg, 'src/mail'), '');
 
     await expect(loadDiscoveredPackages({ root })).rejects.toThrow(
-      /^\[marmeon:K7\] @acme\/board .*"src\/mail", which does not exist/,
+      /^\[marmeon:K7\] @acme\/board .*"src\/mail", which is not a folder/,
     );
+  });
+
+  it('judges the folders from the manifest at a fresh start, without walking the packages', async () => {
+    const base = realpathSync(tempDir('marmeon-mail-views-walk-'));
+    const root = join(base, 'app');
+    const dir = join(root, 'node_modules', NAME);
+    const write = (marmeon: unknown) =>
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: NAME, version: '1.0.0', type: 'module', marmeon }));
+
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', type: 'module', dependencies: { [NAME]: '1.0.0' } }));
+    write({});
+    expect((await loadDiscoveredPackages({ root })).regenerated).toBe(true);
+
+    // An installed package is not watched: only a walk of the packages reads this declaration, and refuses its shape.
+    write({ mailViews: ['../x'] });
+    expect(() => packageMailViews({ root })).toThrow(/"mailViews" is not a list/);
+    expect((await loadDiscoveredPackages({ root })).regenerated).toBe(false);
+  });
+
+  describe('at a start with a manifest that looks fresh', () => {
+    const MAIL = 'src/mail/client/Widget.tsx';
+
+    it('notices an edit of a package linked from outside the workspace, whose package.json the manifest does not watch', async () => {
+      const base = realpathSync(tempDir('marmeon-mail-views-linked-'));
+      const root = join(base, 'app');
+      const pkg = join(base, 'outside', 'board');
+
+      mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+      mkdirSync(join(pkg, 'src/mail/client'), { recursive: true });
+      writeFileSync(join(pkg, MAIL), '');
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'app', type: 'module', dependencies: { [NAME]: '1.0.0' } }),
+      );
+      const declare = (marmeon: unknown) =>
+        writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: NAME, version: '1.0.0', type: 'module', marmeon }));
+
+      declare({ mailViews: ['src/mail'] });
+      symlinkSync(pkg, join(root, 'node_modules', NAME), 'dir');
+
+      expect((await loadDiscoveredPackages({ root })).regenerated).toBe(true);
+      expect((await loadDiscoveredPackages({ root })).regenerated).toBe(false);
+      expect(mailViewOf(root, join(pkg, MAIL)).key).toBe(`${NAME}:${MAIL}`);
+
+      declare({ mailViews: ['src/mail'], browser: ['src/mail/client/**'] });
+
+      expect((await loadDiscoveredPackages({ root })).regenerated).toBe(true);
+      expect(() => mailViewOf(root, join(pkg, MAIL))).toThrow(/is TSX outside modules/);
+
+      writeFileSync(join(pkg, 'package.json'), '{');
+      await expect(loadDiscoveredPackages({ root })).rejects.toThrow();
+    });
+
+    it('lets the load hook use the start’s judgement, not a new walk', async () => {
+      const { root, pkg } = workspace({ mailViews: ['src/mail'] }, ['src']);
+
+      await loadDiscoveredPackages({ root });
+      mkdirSync(join(pkg, 'src/mail'));
+      writeFileSync(join(pkg, 'src/mail/Body.tsx'), '');
+
+      // The folder was not there at the start: a walk now would accept the view, the start's verdict has no folder.
+      expect(packageMailViews({ root })).toHaveLength(1);
+      expect(() => mailViewOf(root, join(pkg, 'src/mail/Body.tsx'))).toThrow(/is TSX outside modules/);
+    });
+
+    it('regenerates a manifest of this version that lacks `mailViews`', async () => {
+      const { root } = workspace({ mailViews: ['src/mail'] });
+
+      await loadDiscoveredPackages({ root });
+      const file = manifestPath(root);
+      const manifest = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+
+      delete manifest.mailViews;
+      writeFileSync(file, JSON.stringify(manifest));
+
+      expect((await loadDiscoveredPackages({ root })).regenerated).toBe(true);
+    });
   });
 });
