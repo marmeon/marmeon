@@ -1,4 +1,4 @@
-import { authenticate, verified } from '@marmeon/auth';
+import { authenticate, can, confirmedPassword, verified } from '@marmeon/auth';
 import { throttle } from '@marmeon/cache';
 import { credentialPage, defineRoutes, describeAccess, everyone } from '@marmeon/http';
 import {
@@ -28,6 +28,7 @@ import {
   StoreGuestLabController,
   UpdateGuestLabController,
 } from './controllers/GuestLabController.ts';
+import { MemberPolicy } from '#modules/members';
 import { LabOnly } from './LabOnly.ts';
 import { LocalOidcHost } from './LocalOidcHost.ts';
 import { OneTimeLinkRepository } from './OneTimeLinkRepository.ts';
@@ -44,6 +45,7 @@ import {
   StartFlowLabController,
 } from './controllers/QueueLabController.ts';
 import { SendChatLabController, ShowChatLabController } from './controllers/ChatLabController.ts';
+import { DownloadSudoLabController } from './controllers/SudoDownloadLabController.ts';
 import { PingWebhookLabController, ShowWebhookPingLabController } from './controllers/WebhookPingLabController.ts';
 import {
   ShowLocalOidcAuthorizeController,
@@ -145,6 +147,17 @@ export default defineRoutes((Route) => {
   const chat = lab.middleware(authenticate()).middleware(verified());
   chat.get('/chat', ShowChatLabController);
   chat.middleware(throttle('lab.chat')).post('/chat', SendChatLabController);
+
+  // A download behind sudo mode that asks after the policy: the members' export decides (administrators only), and only an administrator is
+  // asked for the password. Another account gets its 403 at once instead of typing a password to be refused. No `everyone` here: the policy
+  // is the route's decision.
+  group
+    .middleware(LabOnly)
+    .middleware(authenticate())
+    .middleware(verified())
+    .middleware(confirmedPassword({ afterAuthorize: true }))
+    .authorize(can(MemberPolicy, 'export'))
+    .get('/sudo-download', DownloadSudoLabController);
 
   // Batches and flows: a signed-in user starts a run, and its progress page is read for its owner only. The page's address holds the run's own id
   // (`QueueRunRepository`), not the queue's batch id, which is no permission; another user's run is a 404.

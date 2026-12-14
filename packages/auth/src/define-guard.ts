@@ -166,6 +166,12 @@ export interface GuardConfirmedPasswordOptions<N extends string = string> {
    * `docs/authentication.md#back-to-a-forms-page`.
    */
   readonly returnToReferer?: boolean;
+  /**
+   * Ask only once the route's bindings and checks let the request through: an account without the right gets the 403 (or 404)
+   * instead of the confirmation page. Default `false`: the password is asked before the bindings and checks. Anything but a boolean
+   * throws a TypeError. See docs/authentication.md#sudo-mode-after-the-checks.
+   */
+  readonly afterAuthorize?: boolean;
 }
 
 export interface GuardTwoFactorOptions<S extends string = string, V extends string = string> {

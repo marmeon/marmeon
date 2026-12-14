@@ -177,7 +177,7 @@ The package brings four middleware for the routes of the `web` group:
 | `authenticate()` | A signed-in user, as `ctx.user`. | A browser goes to the login page, a JSON client gets 401. |
 | `guest(home)` or `guest({ homeRoute })` | Guests. For the login and registration pages. | A redirect to the path `home`, `/` by default, or to the named route `homeRoute` (no path parameters). |
 | `verified()` | A user whose `email_verified_at` is set. After `authenticate()`. | A browser goes to the notice, `auth.verification.notice`. A JSON client gets 403. |
-| `confirmedPassword()` | A user who confirmed within 15 minutes by default (typed the password, proved a passkey, or [confirmed with a linked provider](oauth.md#confirming-with-a-provider)) ([how long](#how-long-a-sign-in-lasts)). After `authenticate()`. | A browser goes to `auth.password.confirm`, a JSON client gets 423. |
+| `confirmedPassword()` | A user who confirmed within 15 minutes by default (typed the password, proved a passkey, or [confirmed with a linked provider](oauth.md#confirming-with-a-provider)) ([how long](#how-long-a-sign-in-lasts)). After `authenticate()`. | A browser goes to `auth.password.confirm`, a JSON client gets 423. With `{ afterAuthorize: true }`, only after the route's checks ([below](#sudo-mode-after-the-checks)). |
 | `confirmedSecondFactor({ verify })` | A user whose account has no second factor, or whose session proved one within 15 minutes by default ([how long](#how-long-a-sign-in-lasts)). After `confirmedPassword()`, on routes that change factors, the e-mail address or API tokens. | A browser goes to `verify`, a JSON client gets 403. See [changing the factors](two-factor-authentication.md#changing-the-factors). |
 | `twoFactor({ setup, verify, maxAge? })` | A user whose session proved a second factor. After `authenticate()`; never installed by the framework. | A browser goes to `setup` or `verify`, a JSON client gets 403. See [requiring it](two-factor-authentication.md#requiring-it). |
 
@@ -588,8 +588,9 @@ needs a confirmed address as well as the password, because a token outlives a pa
 The password alone does not change the factors of an account that has [a second factor](two-factor-authentication.md#changing-the-factors): that needs a factor proven within 15 minutes as well ([how long](#how-long-a-sign-in-lasts)).
 
 Everyone else goes to `auth.password.confirm`, and after the confirmation back to the page they asked for. A JSON client gets
-`423 {"message":"Password confirmation required."}`. `confirmedPassword({ confirmRoute, maxAge, returnToReferer })` names another page, another
-time, a [`Duration`](time.md#spans-of-time) (`{ minutes: 5 }`; a number is seconds), or [the page of a form](#back-to-a-forms-page) as the way back. The resolved `AuthConfig` carries the
+`423 {"message":"Password confirmation required."}`. `confirmedPassword({ confirmRoute, maxAge, returnToReferer, afterAuthorize })` names another page,
+another time, a [`Duration`](time.md#spans-of-time) (`{ minutes: 5 }`; a number is seconds), [the page of a form](#back-to-a-forms-page) as the way
+back, or asks only [after the route's checks](#sudo-mode-after-the-checks). The resolved `AuthConfig` carries the
 variables as `passwordTimeoutSeconds`, `resetMinutes`, `resetThrottleSeconds` and `emailChangeThrottleSeconds`; the unit is in the name.
 
 In your own code, `auth.passwordRecentlyConfirmed(within?)` answers the same question for the current session: `true` when a password, a passkey or a [linked provider](oauth.md#confirming-with-a-provider) confirmed inside the sign-in and within `within`, a [`Duration`](time.md#spans-of-time) (default `AUTH_PASSWORD_TIMEOUT_SECONDS`). A session with no usable confirmation time is `false`, never `true`.
@@ -624,6 +625,55 @@ A confirmation or a proven second factor dated up to a minute ahead of this serv
 
 An account with neither a password nor a passkey, such as one created by a sign-in link or by an OAuth provider your app wrote, has
 no way to confirm sudo mode yet: `confirmedPassword()` never lets it through.
+
+### Sudo mode after the checks
+
+`confirmedPassword()` is middleware, and the router runs middleware before the bindings and before `authorize`. A user who may not
+open the page is sent to the confirmation page first, types the password, and gets the 403 (or the 404 of a record they may not see)
+only after that. Your own "rights first" middleware cannot fix this: it runs before the bindings, so a policy that decides on a record
+has to load the record itself.
+
+`afterAuthorize: true` moves the question behind the decisions. The middleware keeps its place and its checks, but its refusal (the 423,
+or the redirect to the confirmation page) is held until the bindings, the registrar's checks and the request's `authorize` let the request
+through:
+
+```ts title="modules/notes/routes.ts"
+import { authenticate, can, confirmedPassword } from '@marmeon/auth';
+import { defineRoutes } from '@marmeon/http';
+import { ExportNoteController } from './controllers/ExportNoteController.ts';
+import { NotePolicy } from './policies/NotePolicy.ts';
+import { NoteRepository } from './NoteRepository.ts';
+
+export default defineRoutes((Route) => {
+  Route.middleware(authenticate())
+    .middleware(confirmedPassword({ afterAuthorize: true }))
+    .bind('note', NoteRepository)
+    .authorize(can(NotePolicy, 'export', 'note'))
+    .get('/notes/:note/export', ExportNoteController)
+    .name('notes.export');
+});
+```
+
+Whoever may export the note and has not confirmed goes to the confirmation page, and back to the export afterwards. Whoever may not gets the
+403, and a note that does not exist (or that the policy hides with `denyAsNotFound()`) gets the 404, with no confirmation page in between.
+The page the user asked for is remembered only when the confirmation page is the answer, so a refused request leaves nothing in the
+session. Once the checks pass, a JSON client (423), a prefetch and a `HEAD` request are answered as without the option. The question is still asked before the
+[hooks](routing.md#after-the-checks), any interceptor, a live validation and the handler, and none of them runs for a user who has not
+confirmed.
+
+Mind what this shows and what it leaves:
+
+- A session that has not confirmed the password learns the route's decision: a 403 (with the reason a policy's `deny('…')` gives) or a 404 where the default shows the
+  confirmation page for every page. Use the option where the existence of the page is no secret from a signed-in user; leave it off where it is,
+  and keep `deny()` reasons free of record details on such routes.
+- Every middleware declared after `confirmedPassword()` (`throttle()`, `verified()`, your own) runs for the unconfirmed request too, and its
+  answer wins. Nothing that needs the confirmation belongs in a middleware.
+- A check inside the handler (a table's `authorize`, a `Gate` call in `handle`) still comes after the confirmation.
+- A request that no route's pipeline carries, such as one answered by the global middleware alone, is asked at once.
+
+`twoFactor()` has no such option: before the second factor the sign-in is not complete, and the route's decision should not reach
+whoever holds only the password. `verified()` has none because an address that is not confirmed may be somebody else's, and
+`confirmedSecondFactor()` guards the account's own routes, which decide with `everyone`, so there is no right to wait for.
 
 ### A download behind sudo mode
 
@@ -1476,8 +1526,8 @@ export default defineRoutes((Route) => {
   the app's: guests get 401 (JSON clients) or are sent to the login page and brought back afterwards. `ctx.user` is the guard's user. Someone
   who is signed in to the app only is a guest here.
 - `OfficeGuard.guest({ homeRoute })` is for the login page: the guard's signed-in users are sent home, the app's are guests.
-- `OfficeGuard.confirmedPassword({ confirmRoute, maxAge, returnToReferer })` asks the guard's users for their password again, with the guard's own window
-  (`passwordTimeoutSeconds`). A confirmation of the app opens nothing here, and the guard's opens nothing in the app.
+- `OfficeGuard.confirmedPassword({ confirmRoute, maxAge, returnToReferer, afterAuthorize })` asks the guard's users for their password again, with the guard's own window
+  (`passwordTimeoutSeconds`); [`afterAuthorize`](#sudo-mode-after-the-checks) asks only after the route's checks. A confirmation of the app opens nothing here, and the guard's opens nothing in the app.
 - `OfficeGuard.throttle(name)` is `throttle()` of the limit of an auth route, counted for the guard alone: the names are those of
   [the limits of the auth routes](#the-limits-of-the-auth-routes) without `auth.` (`'login'`, `'password-reset-link'`, …), and
   `OfficeGuard.throttle('login')` uses the limiter `auth.office.login`. The guard's limiters are defined at boot with the same limits as
@@ -1637,7 +1687,7 @@ The modes differ in one place. In the first, `EditorSlot.confirmedPassword()` ne
 with error A9 otherwise. In the second it is the app's `confirmedPassword()`, whose prerequisites stand without `authenticate()` on purpose.
 Used before `authenticate()`, it finds no sign-in time to count from, so the request fails with 423 or a redirect.
 
-A slot forwards `authenticate()`, `guest()` and `confirmedPassword()`, and with `twoFactor: true` also `twoFactor()` and
+A slot forwards `authenticate()`, `guest()` and `confirmedPassword()` (with its `afterAuthorize` option, which a non-boolean value refuses at the call), and with `twoFactor: true` also `twoFactor()` and
 `confirmedSecondFactor()`, and nothing else. `throttle()`, `PasswordBroker` and `AccountSessions` stay with the guard: a package that
 runs in both modes takes them from the guard in the first mode and from the app in the second.
 

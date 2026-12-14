@@ -1,5 +1,6 @@
 // Type guarantees of `Auth.attempt()` and `Auth.signIn()` — checked by `tsc` (typecheck), never run.
 import { expectTypeOf } from 'vitest';
+import { confirmedPassword } from './middleware.ts';
 import type { AccountSessions } from './account-sessions.ts';
 import type { Auth } from './auth.ts';
 import { SignInLockedOut } from './events.ts';
@@ -605,3 +606,10 @@ declare const registration: import('@simplewebauthn/server').RegistrationRespons
 void passkeys.remove(1);
 // @ts-expect-error — registering a passkey asks for the password
 void passkeys.register(registration, 'Laptop');
+
+export function confirmedPasswordOptions() {
+  confirmedPassword({ afterAuthorize: true });
+  confirmedPassword({ afterAuthorize: false });
+  // @ts-expect-error afterAuthorize is true or false
+  confirmedPassword({ afterAuthorize: 'yes' });
+}

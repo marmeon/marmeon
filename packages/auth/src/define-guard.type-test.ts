@@ -106,6 +106,9 @@ export function guardMiddlewareTypes() {
   OfficeGuard.confirmedPassword({ confirmRoute: 'office.confirm', returnToReferer: true });
   // @ts-expect-error the option is a boolean
   OfficeGuard.confirmedPassword({ confirmRoute: 'office.confirm', returnToReferer: 'yes' });
+  // @ts-expect-error afterAuthorize is true or false
+  OfficeGuard.confirmedPassword({ confirmRoute: 'office.confirm', afterAuthorize: 'yes' });
+  OfficeGuard.confirmedPassword({ confirmRoute: 'office.confirm', afterAuthorize: true });
   // @ts-expect-error the guest's home is required too
   OfficeGuard.guest({});
   // @ts-expect-error only the limits of the auth routes

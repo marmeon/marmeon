@@ -286,6 +286,28 @@ const pages = (Route: Parameters<Parameters<typeof openRoutes>[0]>[0]) => {
   }
 };
 
+/** Routes whose slot middleware asks after the checks: one the account may not open, one it may. */
+const afterChecks = (Route: Parameters<Parameters<typeof openRoutes>[0]>[0]) => {
+  const inSlot = Route.middleware(EditorSlot.authenticate(EDITOR)).middleware(
+    EditorSlot.confirmedPassword({ ...EDITOR, afterAuthorize: true }),
+  );
+
+  inSlot.authorize(() => false).get('/s/sudo-refused', () => 'refused');
+  inSlot.authorize(() => true).get('/s/sudo-allowed', () => 'allowed');
+};
+
+async function expectAfterChecks(target: 'office' | 'app') {
+  current = policies();
+  const { did } = await running({ routes: routeList(current, afterChecks) });
+  // Signed in without the password: the window of the target is closed.
+  const browser = await did(target === 'office' ? 'app-login' : 'office-login', `${target}-as`);
+
+  expect((await browser.call('/s/sudo-refused')).status, 'the 403 comes before the confirmation').toBe(403);
+  expect((await browser.call('/s/sudo-allowed')).status, 'the right is there: the confirmation is asked').toBe(423);
+  await browser.call('/act', { 'x-act': `${target}-confirm` });
+  expect((await browser.call('/s/sudo-allowed')).status).toBe(200);
+}
+
 function routeList(
   p: Policies,
   extra: (Route: Parameters<Parameters<typeof openRoutes>[0]>[0]) => void = () => {},
@@ -546,6 +568,10 @@ describe('a slot bound to a guard of the package', () => {
     expect((await browser.call('/s/sudo')).status).toBe(200);
   });
 
+  it("hands the target's confirmedPassword() the option to ask after the route's checks", async () => {
+    await expectAfterChecks('office');
+  });
+
   it("refuses the guard's confirmedPassword() before its authenticate() with A9", async () => {
     current = policies();
     const routes = routeList(
@@ -610,6 +636,11 @@ describe('the same code with the slot bound to the app', () => {
     expect((await browser.call('/s/sudo')).status, "the office's confirmation opens nothing here").toBe(423);
     await browser.call('/act', { 'x-act': 'app-confirm' });
     expect((await browser.call('/s/sudo')).status).toBe(200);
+  });
+
+  it("hands the app's confirmedPassword() the option to ask after the route's checks", async () => {
+    mode = 'web';
+    await expectAfterChecks('app');
   });
 
   it("keeps the app's own rule where its prerequisites stand without authenticate(): the window fails, not an A9", async () => {
@@ -959,6 +990,15 @@ describe('binding a slot', () => {
     );
     expect(() => EditorSlot.twoFactor({ ...FACTOR, maxAge: { seconds: 0 } } as never)).toThrow(/maxAge.*above zero/);
     expect(() => EditorSlot.confirmedPassword({ confirmRoute: 'editor.confirm', maxAge: { minutes: 5 } })).not.toThrow();
+  });
+
+  it('takes afterAuthorize as true or false and refuses anything else at the call', () => {
+    for (const afterAuthorize of ['yes', 1, null, {}])
+      expect(() => EditorSlot.confirmedPassword({ ...EDITOR, afterAuthorize } as never), String(afterAuthorize)).toThrow(
+        new TypeError("Guard slot 'editor'.confirmedPassword({ afterAuthorize }) takes true or false."),
+      );
+    expect(() => EditorSlot.confirmedPassword({ ...EDITOR, afterAuthorize: true })).not.toThrow();
+    expect(() => EditorSlot.confirmedPassword({ ...EDITOR, afterAuthorize: false })).not.toThrow();
   });
 });
 
