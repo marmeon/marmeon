@@ -12,8 +12,8 @@ export class FlashingController extends Controller {
   handle(ctx: HttpContext<{}, { user: string }>) {
     // Typed by `interface FlashData` (middleware/ShareAppProps.ts).
     if (ctx.params.user === 'me') return this.redirect('/').flash('toast', { kind: 'success', message: 'Saved.' });
-    // Argument of type '"tost"' is not assignable to parameter of type '"'tost' is not a flash key — the app declares toast
-    // (interface FlashData of @marmeon/http/page)"'.
+    // Argument of type '"tost"' is not assignable to parameter of type '"'tost' is not a flash key — declared are
+    // memberImport, toast (interfaces FlashData and PackageFlashData of @marmeon/http/page)"'.
     // @ts-expect-error
     if (ctx.params.user === 'a') return this.back().flash('tost', { kind: 'success', message: 'Saved.' });
     // Type '"ok"' is not assignable to type '"error" | "info" | "success"'.
@@ -34,7 +34,7 @@ export function Toasts() {
     expectTypeOf(toast).toEqualTypeOf<{ kind: 'success' | 'error' | 'info'; message: string }>();
     expectTypeOf(message.id).toEqualTypeOf<string>();
   });
-  // Argument of type '"tost"' is not assignable to parameter of type '"'tost' is not a flash key — the app declares toast (…)"'.
+  // Argument of type '"tost"' is not assignable to parameter of type '"'tost' is not a flash key — declared are memberImport, toast (…)"'.
   // @ts-expect-error
   useFlash('tost', () => {});
   return null;
@@ -95,7 +95,7 @@ export function States() {
 
 export async function Tests(app: TestApp) {
   await app.get('/').assertFlash('toast', { message: 'Saved.' });
-  // Argument of type '"tost"' is not assignable to parameter of type '"'tost' is not a flash key — the app declares toast (…)"'.
+  // Argument of type '"tost"' is not assignable to parameter of type '"'tost' is not a flash key — declared are memberImport, toast (…)"'.
   // @ts-expect-error
   await app.get('/').assertFlash('tost');
   // Type '"ok"' is not assignable to type '"error" | "info" | "success" | undefined'.

@@ -286,7 +286,8 @@ export function Toasts() {
 
 The handler runs exactly once per message, after the answer that brought it is on screen. That answer can be a page, a partial
 reload, a layer or an action. Back, Forward and a page shown from memory never fire it again. The key and the shape of its data
-come from `interface FlashData`, so a wrong key is a compile error.
+come from `interface FlashData`, and for a package's keys from `PackageFlashData`
+([flash messages of a package](package-pages.md#flash-messages-of-a-package)), so a wrong key is a compile error.
 
 A page's messages fire after that page is rendered, so a layout the visit mounts anew hears them. An action that follows its
 redirect (`onRedirect: 'visit'`) fires its messages once the page it went to is on screen. A visit under way holds every message

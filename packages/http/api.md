@@ -41,7 +41,7 @@ export declare class CheckAssetVersion {
     handle(ctx: HttpContext, next: Next<{}>): Response | Promise<Response>;
 }
 // CheckFlashKey
-export type CheckFlashKey<K extends string> = string extends K ? FlashKey : K extends FlashKey ? K : `'${K}' is not a flash key — the app declares ${JoinNames<FlashKey>} (interface FlashData of @marmeon/http/page)`;
+export type CheckFlashKey<K extends string> = string extends K ? FlashKey : K extends Exclude<keyof PackageFlashData, PackageFlashKey> ? `'${K}' is a package's flash key without a prefix — PackageFlashData of @marmeon/http/page takes '<package>.${K}'` : K extends keyof FlashData & keyof PackageFlashData ? `'${K}' is declared twice — in FlashData and in PackageFlashData of @marmeon/http/page: a package owns it, so the app declares a key of its own` : K extends FlashKey ? K : `'${K}' is not a flash key — declared are ${JoinNames<FlashKey>} (interfaces FlashData and PackageFlashData of @marmeon/http/page)`;
 // CheckOnceValue
 export type CheckOnceValue<T> = [UnstorablePart<T>] extends [never] ? unknown : 'a once prop is kept by the browser as JSON — its value must be plain data (no functions, Map, Set, bigint, undefined or promises inside)';
 // CheckUploadField
@@ -192,7 +192,7 @@ export interface ExceptionRenderOptions {
 export interface FlashData {
 }
 // FlashKey
-export type FlashKey = [keyof FlashData] extends [never] ? string : keyof FlashData & string;
+export type FlashKey = ([keyof FlashData] extends [never] ? string : keyof FlashData & string) | PackageFlashKey;
 // FlashMessage
 export type FlashMessage<K extends FlashKey = FlashKey> = K extends unknown ? {
     readonly id: string;
@@ -202,7 +202,7 @@ export type FlashMessage<K extends FlashKey = FlashKey> = K extends unknown ? {
 // FlashMethod
 export type FlashMethod<R> = <const K extends string>(key: CheckFlashKey<K>, data: FlashValue<K>) => R;
 // FlashValue
-export type FlashValue<K extends string> = K extends keyof FlashData ? FlashData[K] : unknown;
+export type FlashValue<K extends string> = [Extract<K, PackageFlashKey>] extends [never] ? K extends keyof FlashData ? FlashData[K] : unknown : [K] extends [PackageFlashKey] ? K extends keyof FlashData ? never : PackageFlashData[K] : never;
 // ForeverSignedRouteOptions
 export interface ForeverSignedRouteOptions {
     readonly base?: string;
@@ -367,6 +367,9 @@ export interface OnceProp<T> extends PageProp<'once', T> {
 }
 // OptionalProp
 export interface OptionalProp<T> extends PageProp<'optional', T> {
+}
+// PackageFlashData
+export interface PackageFlashData {
 }
 // PageAlternates
 export { PageAlternates } from '@marmeon/router';
@@ -786,6 +789,8 @@ interface NotOptional {
 }
 // PROP
 declare const PROP: unique symbol;
+// PackageFlashKey
+type PackageFlashKey = keyof PackageFlashData & `${string}.${string}`;
 // PageAction
 type PageAction = {
     handle: (...args: never[]) => unknown;
@@ -1223,7 +1228,7 @@ declare const CODE_PREFIXES = "verification|sms|mfa|2fa|two_factor|auth|backup|s
 export interface FlashData {
 }
 // FlashKey
-export type FlashKey = [keyof FlashData] extends [never] ? string : keyof FlashData & string;
+export type FlashKey = ([keyof FlashData] extends [never] ? string : keyof FlashData & string) | PackageFlashKey;
 // FlashMessage
 export type FlashMessage<K extends FlashKey = FlashKey> = K extends unknown ? {
     readonly id: string;
@@ -1231,7 +1236,7 @@ export type FlashMessage<K extends FlashKey = FlashKey> = K extends unknown ? {
     readonly data: Serialize<FlashValue<K>>;
 } : never;
 // FlashValue
-export type FlashValue<K extends string> = K extends keyof FlashData ? FlashData[K] : unknown;
+export type FlashValue<K extends string> = [Extract<K, PackageFlashKey>] extends [never] ? K extends keyof FlashData ? FlashData[K] : unknown : [K] extends [PackageFlashKey] ? K extends keyof FlashData ? never : PackageFlashData[K] : never;
 // JsonValue
 type JsonValue = string | number | boolean | null | JsonValue[] | {
     [key: string]: JsonValue;
@@ -1250,6 +1255,11 @@ type Lower = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g' | 'h' | 'i' | 'j' | 'k' | '
 declare const NAME_TERMS = "password|passcode|passphrase|secret|token|credential|signature|jwt|recovery|cvv|cvc|card|iban|dsn";
 // PASSWORD_TERMS
 declare const PASSWORD_TERMS = "password|passcode|passphrase";
+// PackageFlashData
+export interface PackageFlashData {
+}
+// PackageFlashKey
+type PackageFlashKey = keyof PackageFlashData & `${string}.${string}`;
 // PageInfo
 export interface PageInfo<TProps = ViewProps> {
     readonly component: string;
@@ -2382,7 +2392,7 @@ export type DeferredResult = Pick<PageObject, 'props' | 'mergeProps' | 'deepMerg
 export interface FlashData {
 }
 // FlashKey
-export type FlashKey = [keyof FlashData] extends [never] ? string : keyof FlashData & string;
+export type FlashKey = ([keyof FlashData] extends [never] ? string : keyof FlashData & string) | PackageFlashKey;
 // FlashMessage
 export type FlashMessage<K extends FlashKey = FlashKey> = K extends unknown ? {
     readonly id: string;
@@ -2390,7 +2400,7 @@ export type FlashMessage<K extends FlashKey = FlashKey> = K extends unknown ? {
     readonly data: Serialize<FlashValue<K>>;
 } : never;
 // FlashValue
-export type FlashValue<K extends string> = K extends keyof FlashData ? FlashData[K] : unknown;
+export type FlashValue<K extends string> = [Extract<K, PackageFlashKey>] extends [never] ? K extends keyof FlashData ? FlashData[K] : unknown : [K] extends [PackageFlashKey] ? K extends keyof FlashData ? never : PackageFlashData[K] : never;
 // JsonValue
 type JsonValue = string | number | boolean | null | JsonValue[] | {
     [key: string]: JsonValue;
@@ -2426,6 +2436,11 @@ export interface OnceInfo {
 }
 // PASSWORD_TERMS
 declare const PASSWORD_TERMS = "password|passcode|passphrase";
+// PackageFlashData
+export interface PackageFlashData {
+}
+// PackageFlashKey
+type PackageFlashKey = keyof PackageFlashData & `${string}.${string}`;
 // PageInfo
 export interface PageInfo<TProps = ViewProps> {
     readonly component: string;
@@ -2575,7 +2590,7 @@ export type CheckActionRouteName<N extends string> = string extends N ? BrowserR
 // CheckBrowserRouteName
 export type { CheckBrowserRouteName } from '@marmeon/router';
 // CheckFlashKey
-export type CheckFlashKey<K extends string> = string extends K ? FlashKey : K extends FlashKey ? K : `'${K}' is not a flash key — the app declares ${JoinNames<FlashKey>} (interface FlashData of @marmeon/http/page)`;
+export type CheckFlashKey<K extends string> = string extends K ? FlashKey : K extends Exclude<keyof PackageFlashData, PackageFlashKey> ? `'${K}' is a package's flash key without a prefix — PackageFlashData of @marmeon/http/page takes '<package>.${K}'` : K extends keyof FlashData & keyof PackageFlashData ? `'${K}' is declared twice — in FlashData and in PackageFlashData of @marmeon/http/page: a package owns it, so the app declares a key of its own` : K extends FlashKey ? K : `'${K}' is not a flash key — declared are ${JoinNames<FlashKey>} (interfaces FlashData and PackageFlashData of @marmeon/http/page)`;
 // CheckIslandRouteName
 export type { CheckIslandRouteName } from '@marmeon/router';
 // CheckLayerBase
@@ -2614,7 +2629,7 @@ export type DeferredResult = Pick<PageObject, 'props' | 'mergeProps' | 'deepMerg
 export interface FlashData {
 }
 // FlashKey
-export type FlashKey = [keyof FlashData] extends [never] ? string : keyof FlashData & string;
+export type FlashKey = ([keyof FlashData] extends [never] ? string : keyof FlashData & string) | PackageFlashKey;
 // FlashMessage
 export type FlashMessage<K extends FlashKey = FlashKey> = K extends unknown ? {
     readonly id: string;
@@ -2622,7 +2637,7 @@ export type FlashMessage<K extends FlashKey = FlashKey> = K extends unknown ? {
     readonly data: Serialize<FlashValue<K>>;
 } : never;
 // FlashValue
-export type FlashValue<K extends string> = K extends keyof FlashData ? FlashData[K] : unknown;
+export type FlashValue<K extends string> = [Extract<K, PackageFlashKey>] extends [never] ? K extends keyof FlashData ? FlashData[K] : unknown : [K] extends [PackageFlashKey] ? K extends keyof FlashData ? never : PackageFlashData[K] : never;
 // FormOf
 export type { FormOf } from '@marmeon/router';
 // FormOutputOf
@@ -2707,6 +2722,9 @@ export interface OnceProp<T> extends PageProp<'once', T> {
 }
 // OptionalProp
 export interface OptionalProp<T> extends PageProp<'optional', T> {
+}
+// PackageFlashData
+export interface PackageFlashData {
 }
 // PageInfo
 export interface PageInfo<TProps = ViewProps> {
@@ -2948,6 +2966,8 @@ export interface OnceInfo {
 }
 // PROP
 declare const PROP: unique symbol;
+// PackageFlashKey
+type PackageFlashKey = keyof PackageFlashData & `${string}.${string}`;
 // PageAction
 type PageAction = {
     handle: (...args: never[]) => unknown;
@@ -3187,7 +3207,7 @@ export declare function regionOf(request: Request): RegionKind | undefined;
 export interface FlashData {
 }
 // FlashKey
-export type FlashKey = [keyof FlashData] extends [never] ? string : keyof FlashData & string;
+export type FlashKey = ([keyof FlashData] extends [never] ? string : keyof FlashData & string) | PackageFlashKey;
 // FlashMessage
 export type FlashMessage<K extends FlashKey = FlashKey> = K extends unknown ? {
     readonly id: string;
@@ -3195,12 +3215,17 @@ export type FlashMessage<K extends FlashKey = FlashKey> = K extends unknown ? {
     readonly data: Serialize<FlashValue<K>>;
 } : never;
 // FlashValue
-export type FlashValue<K extends string> = K extends keyof FlashData ? FlashData[K] : unknown;
+export type FlashValue<K extends string> = [Extract<K, PackageFlashKey>] extends [never] ? K extends keyof FlashData ? FlashData[K] : unknown : [K] extends [PackageFlashKey] ? K extends keyof FlashData ? never : PackageFlashData[K] : never;
 // JsonValue
 type JsonValue = string | number | boolean | null | JsonValue[] | {
     [key: string]: JsonValue;
     [key: symbol]: never;
 };
+// PackageFlashData
+export interface PackageFlashData {
+}
+// PackageFlashKey
+type PackageFlashKey = keyof PackageFlashData & `${string}.${string}`;
 // Serialize
 export type Serialize<T> = 0 extends 1 & T ? T : unknown extends T ? unknown : [T] extends [JsonValue] ? T : SerializeKnown<T>;
 // SerializeElement

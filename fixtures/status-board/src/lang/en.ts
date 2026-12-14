@@ -3,6 +3,7 @@ const en = {
   title: 'Service status',
   intro: 'Every service the board watches, in a document of its own.',
   back: 'Back to the app',
+  attention: 'Needs attention:',
 } as const;
 
 export default en;

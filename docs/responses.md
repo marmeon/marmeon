@@ -251,6 +251,9 @@ declare module '@marmeon/http/page' {
 export {};
 ```
 
+A package declares its own keys in `PackageFlashData` instead, which leaves your `FlashData` as it is (see
+[flash messages of a package](package-pages.md#flash-messages-of-a-package)).
+
 A page and an action's JSON can carry a flash message too: `this.view(…).flash(…)` and `this.json(…).flash(…)`. Both flash data
 and flash messages need a started session, so a route of the `api` group cannot use them: the redirect fails with an error that
 names the route by its methods and pattern, and its name when it has one (never the path the request came with), and says to put it in the `web`
@@ -453,8 +456,8 @@ An app with package entries adds `ENTRY_HEADER` (`x-marmeon-entry`, the document
 
 The same entry has the `PageObject` and `RegionObject` types of the answer, and the checks `isPrefetch(request)`,
 `isActionRequest(request)` and `regionOf(request)`. The header names and the page object are public API, so a change to
-them is a breaking change of the framework. The types you augment (`Views`, `SharedProps`, `FlashData`) are in
-`@marmeon/http/page`.
+them is a breaking change of the framework. The types you augment (`Views`, `SharedProps`, `FlashData`, and `PackageFlashData` for a
+package) are in `@marmeon/http/page`.
 
 ### Cookies
 

@@ -66,6 +66,15 @@ describe("the area's route", () => {
     expect(response.body).toMatch(/<script[^>]* src="[^"]*\/area\/client\.tsx"/);
     expect(response.body).not.toContain('/bootstrap/client.tsx');
   });
+
+  it("delivers the package's own flash message, typed by its PackageFlashData next to the app's FlashData", async () => {
+    // `status.attention` is the package's key: the app declares `toast` and `memberImport` only, and it still compiles here.
+    await app
+      .actingAs(ada)
+      .get('/status', html())
+      .assertOk()
+      .assertFlash('status.attention', { services: ['Mail'] });
+  });
 });
 
 describe("the area's policy", () => {

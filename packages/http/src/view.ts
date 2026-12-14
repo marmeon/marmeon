@@ -94,7 +94,7 @@ export interface PageResult<TProps extends ViewProps = ViewProps, TComponent ext
    */
   readonly layer: LayerMethod<TProps, TComponent>;
   /**
-   * A flash message delivered with this page — typed by the app's `FlashData`: `this.view('auth/Tokens', { tokens })
+   * A flash message delivered with this page — typed by `FlashData` and `PackageFlashData`: `this.view('auth/Tokens', { tokens })
    * .flash('toast', { kind: 'info', message })`. It fires once in the browser, with this response (after a redirect, use
    * `redirect().flash()`).
    */

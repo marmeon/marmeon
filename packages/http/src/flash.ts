@@ -27,7 +27,7 @@ export function flashEntry(key: string, data: unknown): FlashEntry {
   return { id: crypto.randomUUID(), key, data };
 }
 
-/** The `.flash(key, data)` of a result — typed by the app's `FlashData`. */
+/** The `.flash(key, data)` of a result — typed by `FlashData` and `PackageFlashData`. */
 export type FlashMethod<R> = <const K extends string>(key: CheckFlashKey<K>, data: FlashValue<K>) => R;
 
 /** Messages a result carries itself (a page's, delivered with it) — kept beside the result, never one of its fields. */

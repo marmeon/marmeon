@@ -115,23 +115,50 @@ export interface SharedProps {}
 
 /**
  * The app's flash messages — what a controller hands the next page to show once, declared by the app with
- * `declare module '@marmeon/http/page'`. Until the app declares any, every key is allowed and its data is `unknown`.
+ * `declare module '@marmeon/http/page'`. Until the app declares any, every key is allowed and its data is `unknown`; a
+ * package declares its own keys in {@link PackageFlashData}, which leaves this one open.
  * See docs/responses.md#flash-data-and-flash-messages.
  */
 export interface FlashData {}
 
-/** A flash key of the app (any string while `FlashData` declares none). */
-export type FlashKey = [keyof FlashData] extends [never] ? string : keyof FlashData & string;
+/**
+ * The flash messages a package owns, declared by the package with `declare module '@marmeon/http/page'` under a prefix of its
+ * own (`'cms.form'`). Its keys are typed wherever they are named, and they leave `FlashData` as the app declares it: open
+ * while the app declares none. A key without a prefix, or one `FlashData` declares too, is a compile error where it is used.
+ * See docs/package-pages.md#flash-messages-of-a-package.
+ */
+export interface PackageFlashData {}
 
-/** What flash key `K` carries — as the server flashes it. */
-export type FlashValue<K extends string> = K extends keyof FlashData ? FlashData[K] : unknown;
+/** A key of `PackageFlashData` with a prefix — only those count. */
+type PackageFlashKey = keyof PackageFlashData & `${string}.${string}`;
 
-/** `K` when it is a flash key of the app — otherwise a message naming the keys `FlashData` declares. */
+/** A flash key — the app's (any string while `FlashData` declares none) or a package's. */
+export type FlashKey = ([keyof FlashData] extends [never] ? string : keyof FlashData & string) | PackageFlashKey;
+
+/**
+ * What flash key `K` carries — as the server flashes it. A union that mixes a package's key with others carries nothing: with
+ * the app's keys open, `unknown` of the others would swallow the package's type.
+ */
+export type FlashValue<K extends string> = [Extract<K, PackageFlashKey>] extends [never]
+  ? K extends keyof FlashData
+    ? FlashData[K]
+    : unknown
+  : [K] extends [PackageFlashKey]
+    ? K extends keyof FlashData
+      ? never
+      : PackageFlashData[K]
+    : never;
+
+/** `K` when it is a flash key — otherwise a message naming the declared keys, or what is wrong with a package's. */
 export type CheckFlashKey<K extends string> = string extends K
   ? FlashKey
-  : K extends FlashKey
-    ? K
-    : `'${K}' is not a flash key — the app declares ${JoinNames<FlashKey>} (interface FlashData of @marmeon/http/page)`;
+  : K extends Exclude<keyof PackageFlashData, PackageFlashKey>
+    ? `'${K}' is a package's flash key without a prefix — PackageFlashData of @marmeon/http/page takes '<package>.${K}'`
+    : K extends keyof FlashData & keyof PackageFlashData
+      ? `'${K}' is declared twice — in FlashData and in PackageFlashData of @marmeon/http/page: a package owns it, so the app declares a key of its own`
+      : K extends FlashKey
+        ? K
+        : `'${K}' is not a flash key — declared are ${JoinNames<FlashKey>} (interfaces FlashData and PackageFlashData of @marmeon/http/page)`;
 
 /**
  * One flash message as the browser gets it: its key, its data (as JSON made it, `Serialize`), and an id of its own —

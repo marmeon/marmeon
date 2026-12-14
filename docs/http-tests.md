@@ -308,8 +308,8 @@ A flash message travels in two steps. A redirect leaves it waiting in the sessio
 | `assertFlash(key, data)` | This response delivers it: a page, a partial reload, a layer or an action. |
 | `assertNoFlash(key)` | This response delivers no message, or none of that key. |
 
-`data` is a part of the message's data, compared deeply. Keys and data are typed by the app's `FlashData`, so a misspelt key does
-not compile. The [pages](pages.md#flash-messages) page explains flash messages.
+`data` is a part of the message's data, compared deeply. Keys and data are typed by the app's `FlashData` and a package's
+`PackageFlashData`, so a misspelt key does not compile. The [pages](pages.md#flash-messages) page explains flash messages.
 
 ### Session and sign-in
 

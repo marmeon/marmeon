@@ -184,7 +184,7 @@ export class RedirectResult {
   }
 
   /**
-   * A flash message for the page the user sees next — typed by the app's `FlashData`:
+   * A flash message for the page the user sees next — typed by `FlashData` and `PackageFlashData`:
    * `redirect().route('user-profile.show', { user }).flash('toast', { kind: 'success', message })`. It fires exactly once in
    * the browser (`useFlash('toast', …)`): with the page the redirect leads to — or, for an action (`useAction`), with the
    * action's answer itself. Unlike `with()`, it waits for a response that is shown: a prefetch or an island never takes it.
