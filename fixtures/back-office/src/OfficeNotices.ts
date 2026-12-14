@@ -1,6 +1,6 @@
 import { Connections } from '@marmeon/database';
 import { Translators } from '@marmeon/i18n';
-import { Mailer } from '@marmeon/mail';
+import { MailLayout, Mailer } from '@marmeon/mail';
 import { OfficeGuard } from './guard.ts';
 import { OfficeSecurityMail, type OfficeSecurityNotice } from './OfficeSecurityMail.ts';
 
@@ -9,16 +9,18 @@ import { OfficeSecurityMail, type OfficeSecurityNotice } from './OfficeSecurityM
  * the id the guard's event carries, never from the app's `users`: the same id there is another person. An editor who is gone by now gets nothing.
  */
 export class OfficeNotices {
-  static readonly inject = [Connections, Mailer, Translators] as const;
+  static readonly inject = [Connections, Mailer, Translators, MailLayout] as const;
 
   readonly #connections: Connections;
   readonly #mailer: Mailer;
   readonly #translators: Translators;
+  readonly #layout: MailLayout;
 
-  constructor(connections: Connections, mailer: Mailer, translators: Translators) {
+  constructor(connections: Connections, mailer: Mailer, translators: Translators, layout: MailLayout) {
     this.#connections = connections;
     this.#mailer = mailer;
     this.#translators = translators;
+    this.#layout = layout;
   }
 
   /**
@@ -62,6 +64,8 @@ export class OfficeNotices {
       .executeTakeFirst();
 
     if (!editor) return;
-    await this.#mailer.queue(new OfficeSecurityMail(editor, notice, this.#translators.for(null)), { queue: 'mail' });
+    await this.#mailer.queue(new OfficeSecurityMail(editor, notice, this.#translators.for(null), this.#layout), {
+      queue: 'mail',
+    });
   }
 }
