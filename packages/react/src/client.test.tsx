@@ -5,6 +5,7 @@ import { Navigator } from '@marmeon/http/client/adapter';
 import { PAGE_SCRIPT_ID, type PageObject } from '@marmeon/http/protocol';
 import { act, Suspense } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { usePage } from './app.tsx';
 import { createMarmeonApp } from './client.tsx';
 import { resolveModulePages } from './pages.ts';
 import { createSsrRenderer } from './server.tsx';
@@ -40,8 +41,25 @@ function WithPart() {
   );
 }
 
+/** A page that renders more when the first document delivered a flash message — a `<noscript>` and a count. */
+function Thanks() {
+  const { flash = [] } = usePage();
+
+  return (
+    <main>
+      {flash.length > 0 ? (
+        <noscript>
+          <p>Thanks!</p>
+        </noscript>
+      ) : null}
+      <p>{`${flash.length} message`}</p>
+    </main>
+  );
+}
+
 const resolve = resolveModulePages({
   '/modules/users/views/Profile.tsx': async () => ({ default: Profile }),
+  '/modules/users/views/Thanks.tsx': async () => ({ default: Thanks }),
   '/modules/users/views/WithPart.tsx': async () => ({ default: WithPart }),
 });
 
@@ -84,6 +102,23 @@ describe('createMarmeonApp — hydration', () => {
     serve(sent, await ssr(sent));
     await start();
     expect(document.querySelector('time')?.textContent).toBe('2026-10-01T12:00:00.600Z');
+    expect(reported(errors)).toEqual([]);
+    expect(notice()).toBeNull();
+  });
+
+  it("hydrates a first page whose markup depends on its flash: the browser's first render has the flash, like the server's", async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const sent: PageObject = {
+      ...page({}),
+      component: 'users/Thanks',
+      flash: [{ id: 'f1', key: 'toast', data: { message: 'Saved.' } }],
+    };
+    const markup = await ssr(sent);
+
+    // Markup only the flash brings: the browser renders it too, or the page does not hydrate.
+    expect(markup).toContain('<noscript><p>Thanks!</p></noscript><p>1 message</p>');
+    serve(sent, markup);
+    await start();
     expect(reported(errors)).toEqual([]);
     expect(notice()).toBeNull();
   });
