@@ -2,7 +2,7 @@ import type { Clock, Logger } from '@marmeon/core';
 import { readBoundedText, retryAfterSeconds } from '@marmeon/core/internal';
 import { FetchError, type HttpClient } from '@marmeon/fetch';
 import { checkWebhook, type WebhookHref } from './destination.ts';
-import { ChatDeliveryError, type ChatDeliveryReason, ChatError } from './errors.ts';
+import { abortedDelivery, ChatDeliveryError, type ChatDeliveryReason, ChatError } from './errors.ts';
 import type { ChatContent } from './message.ts';
 import { addressProblem, type ChatTargets, type PreparedChat, type Rendered, type Target } from './targets.ts';
 
@@ -62,14 +62,15 @@ export class ChatPoster {
   /**
    * Posts what `prepared` holds to its target, or under `CHAT_DRIVER=log` writes where it would go and sends nothing. Throws
    * `ChatDeliveryError` (`refused` before any request for an address the driver does not accept) or `ChatError` for a delivery
-   * these targets did not prepare, before any request or log. No message names a webhook address.
+   * these targets did not prepare, before any request or log. An aborted `signal` ends the request, and under `CHAT_DRIVER=log`
+   * writes nothing: `ChatDeliveryError` (`unavailable`). No message names a webhook address.
    */
   async deliver(prepared: PreparedChat, signal?: AbortSignal): Promise<void> {
     if (!this.#options.targets.owns(prepared))
       throw new ChatError('The chat message was not prepared by this chat configuration.');
     const { target, content, rendered } = prepared;
 
-    if (target.sink) return this.#log(target, content);
+    if (target.sink) return this.#log(target, content, signal);
     // prepare() never makes this state; the branch refuses if that changes
     if (target.driver === undefined || rendered === undefined) throw this.#refused(target, 'it has no driver');
     const checked = checkWebhook(target.url, target.driver, target.driverName);
@@ -80,10 +81,12 @@ export class ChatPoster {
   }
 
   /** The `log` sink: the address is checked (its driver's rule when it names one, the basic rule otherwise) and never requested. */
-  #log(target: Target, content: ChatContent): void {
+  #log(target: Target, content: ChatContent, signal: AbortSignal | undefined): void {
     const problem = addressProblem(target);
 
     if (problem !== undefined) throw this.#refused(target, problem);
+    // as a request would: an aborted send is not logged as sent
+    if (signal?.aborted) throw abortedDelivery(target.label);
     this.#options.logger.info(`Chat message to ${target.label} (CHAT_DRIVER=log: not sent)`, {
       destination: target.label,
       title: content.title,
@@ -172,9 +175,8 @@ export class ChatPoster {
     if (error.reason === 'redirects')
       return new ChatDeliveryError('rejected', `${base} the webhook answered with a redirect, which is not followed.`);
 
-    return new ChatDeliveryError(
-      'unavailable',
-      `${base} the request ${error.reason === 'timeout' ? 'timed out' : error.reason === 'aborted' ? 'was aborted' : 'failed'}.`,
-    );
+    if (error.reason === 'aborted') return abortedDelivery(target.label);
+
+    return new ChatDeliveryError('unavailable', `${base} the request ${error.reason === 'timeout' ? 'timed out' : 'failed'}.`);
   }
 }

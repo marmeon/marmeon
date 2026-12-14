@@ -383,6 +383,9 @@ A message queued inside a transaction is recorded when the transaction commits, 
 `failNext(error, times)` makes the next `send()` calls throw, a `ChatDeliveryError` of the reason `unavailable` by default. It does not
 touch `queue()`, because the failure of a queued message belongs to its job.
 
+A `send()` whose `signal` has already aborted throws the `ChatDeliveryError` of the real notifier, records nothing and leaves a
+`failNext()` for the next call.
+
 A failed assertion names a destination by its name or host, never by its address.
 
 With `chat: 'real'` the configured driver posts and `app.chat` throws. `app.http` answers the request the driver makes, and

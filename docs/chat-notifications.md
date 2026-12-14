@@ -231,9 +231,38 @@ export class OrderService {
 posts the message with retries of its own. With a database queue on the connection of a transaction, the job commits with it.
 The `sync` queue connection posts without the `delay` and logs one warning for all queued chat messages.
 
-`send(message)` posts now and resolves when the webhook took the message. It throws a `ChatDeliveryError` when the provider
+`send(message, options?)` posts now and resolves when the webhook took the message. It throws a `ChatDeliveryError` when the provider
 did not take it, with a `reason` of `refused`, `rejected`, `gone`, `throttled` or `unavailable`, and the `status`. Its
 `permanent` is `true` when sending the same message again cannot succeed.
+
+`options.signal` takes an `AbortSignal` that ends the request. In a job, pass `job.signal`: it aborts at the job's timeout,
+when the worker's `--stop-timeout` after a stop is over, and when the worker loses the job's claim (see
+[queues](queues.md#timeouts-and-retryafterseconds)). The request then ends with the attempt, so a retry after a timeout or a
+stop does not post beside it. After a lost claim the job may already run again elsewhere, and a fetch driver that ignores its
+signal keeps posting. Aborting while the request is in flight throws a `ChatDeliveryError` with the reason `unavailable`. An answer
+that has already arrived is handled as usual. A request that already reached the provider may still deliver the message.
+Under `CHAT_DRIVER=log` an aborted send logs nothing.
+
+```ts title="modules/orders/jobs/AnnounceShipmentJob.ts"
+import { ChatNotifier } from '@marmeon/chat-notifications';
+import type { JobContext, JobPayload } from '@marmeon/queue';
+import { rules as r } from '@marmeon/validation';
+
+export class AnnounceShipmentJob {
+  static readonly job = 'orders.announce-shipment';
+  static readonly schema = r.object({ order: r.string() });
+
+  readonly #chat: ChatNotifier;
+
+  constructor(chat: ChatNotifier) {
+    this.#chat = chat;
+  }
+
+  async handle(payload: JobPayload<typeof AnnounceShipmentJob>, job: JobContext): Promise<void> {
+    await this.#chat.send({ to: 'ops', text: `Order ${payload.order} shipped.` }, { signal: job.signal });
+  }
+}
+```
 
 A driver of JavaScript whose factory throws while it is built after the start, or whose `render()` throws something other
 than a `ChatError`, gives a `ChatDriverError`, with the driver's error as `cause`. The driver may work next time, so a retry

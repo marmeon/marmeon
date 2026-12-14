@@ -737,6 +737,25 @@ describe('ChatPoster: CHAT_DRIVER=log sends nothing', () => {
     http.assertNothingSent();
     expect(entries).toHaveLength(1);
   });
+
+  it('logs nothing for an aborted signal and fails as a request would: unavailable, after the address check', async () => {
+    const { http, deliver, entries } = setup({ driver: 'log', webhooks: { ops: slackUrl } });
+    const controller = new AbortController();
+
+    controller.abort();
+    const error = await failure(deliver('ops', {}, controller.signal));
+
+    expect(error.reason).toBe('unavailable');
+    expect(error.message).toBe('The chat message to destination "ops" was not delivered: the request was aborted.');
+    expect(await failure(deliver({ url: discordUrl, driver: 'slack' }, {}, controller.signal))).toMatchObject({
+      reason: 'refused',
+    });
+    http.assertNothingSent();
+    expect(entries).toEqual([]);
+
+    await deliver('ops', {}, new AbortController().signal);
+    expect(entries).toHaveLength(1);
+  });
 });
 
 describe('ChatPoster: what a driver renders is checked again', () => {

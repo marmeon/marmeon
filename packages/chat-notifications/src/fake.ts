@@ -2,9 +2,9 @@ import { AssertionError } from 'node:assert';
 import { isDeepStrictEqual } from 'node:util';
 import { afterCommit, inTransaction, TransactionFinishedError, type Container, type Duration } from '@marmeon/core';
 import { describeDestination } from './destination.ts';
-import { ChatDeliveryError, ChatError } from './errors.ts';
+import { abortedDelivery, ChatDeliveryError, ChatError } from './errors.ts';
 import { normalizeMessage, type ChatContent, type ChatDestination, type ChatMessage } from './message.ts';
-import { checkQueued, type ChatNotifier, type QueueChatOptions } from './notifier.ts';
+import { checkQueued, sendSignal, type ChatNotifier, type QueueChatOptions, type SendChatOptions } from './notifier.ts';
 import { importQueue } from './provider.ts';
 import { addressProblem, ChatTargets } from './targets.ts';
 
@@ -126,7 +126,7 @@ function inOpenTransaction(): boolean {
  * A destination `CHAT_WEBHOOKS` does not list, an address its driver refuses and a bad message fail the test.
  * `queue()` also refuses a bad delay and an app without the queue services, with the errors of the real queue.
  * Nothing is requested and no job is queued.
- * `send()` records at once.
+ * `send()` records at once; one whose `signal` already aborted throws the real notifier's `ChatDeliveryError` (`unavailable`) and records nothing.
  * `queue()` records when the transaction around it commits, and never after a rollback.
  * Assertion messages name a destination by its name or host, never by its address.
  */
@@ -142,13 +142,16 @@ export class ChatFake implements ChatNotifier {
     this.#targets = container.make(ChatTargets);
   }
 
-  async send(message: ChatMessage): Promise<void> {
+  async send(message: ChatMessage, options?: SendChatOptions): Promise<void> {
+    const signal = sendSignal(options);
     const { to, content } = normalizeMessage(message);
     const prepared = this.#targets.prepare(to, content);
     const problem = addressProblem(prepared.target);
 
     if (problem !== undefined)
       throw new ChatDeliveryError('refused', `The chat message to ${describeDestination(to)} was refused: ${problem}`);
+    // the real notifier's request ends with the signal; an aborted send leaves a failNext() for the next one
+    if (signal?.aborted) throw abortedDelivery(describeDestination(to));
     const failure = this.#failures.shift();
 
     if (failure !== undefined) throw failure;

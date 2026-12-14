@@ -75,3 +75,11 @@ export class ChatSetupError extends Error {
     this.name = 'ChatSetupError';
   }
 }
+
+/**
+ * The error of a send whose signal aborted, from the poster and the fake alike: `label` is a destination's name or host, never its address.
+ * @internal
+ */
+export function abortedDelivery(label: string): ChatDeliveryError {
+  return new ChatDeliveryError('unavailable', `The chat message to ${label} was not delivered: the request was aborted.`);
+}
