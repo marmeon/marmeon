@@ -26,6 +26,7 @@
     "format": "oxfmt && oxlint --fix && oxfmt",
     "format:check": "oxfmt --check",
     "check:source": "node scripts/check-source.ts",
+    "agents:roles": "node scripts/agent-roles.ts",
     "license:sync": "node scripts/sync-license.ts",
     "template:sync": "node scripts/sync-template.ts",
     "pack:check": "node scripts/pack-check.ts",

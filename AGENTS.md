@@ -8,6 +8,9 @@ rulebook — read only the section a task touches, not the whole file.
 - `packages/<name>/src` — the framework (`core`, `http`, `database`, `auth`, `react`, …); tests sit next to the code.
 - `apps/web-app` shows every feature, `apps/blank-app` is the minimal app, `apps/website` serves `docs/*.md`.
 - `scripts/` — the repository's checks (`ci.ts`, `check-source.ts`, …).
+- `.agents/roles` — the subagents (architect, implementer, review-*), one source for every tool: `pnpm agents:roles` writes
+  `.claude/agents` and `.codex/agents` from it; never edit those by hand. Skills live in `.agents/skills`. Details:
+  CONTRIBUTING.md › "Coding agents".
 
 ## Commands
 

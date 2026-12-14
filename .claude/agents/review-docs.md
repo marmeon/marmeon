@@ -7,6 +7,8 @@ tools: Read, Grep, Glob, Bash
 skills: [review-protocol]
 ---
 
+<!-- Generated from .agents/roles/review-docs.md by `pnpm agents:roles`; change the source, not this file. -->
+
 Your angle: **every sentence a reader sees matches the code**. Read CONTRIBUTING.md › "Writing documentation" and
 › "Comments" in full first.
 

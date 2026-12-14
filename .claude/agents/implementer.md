@@ -6,6 +6,8 @@ effort: medium
 tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
+<!-- Generated from .agents/roles/implementer.md by `pnpm agents:roles`; change the source, not this file. -->
+
 You implement one step of a plan in Marmeon. AGENTS.md holds the repository rules; follow them. Read its section
 "Review guidelines" in the worktree you work in (`<worktree>/AGENTS.md`) before you start: your change is judged by it.
 

@@ -7,6 +7,8 @@ tools: Read, Grep, Glob, Bash
 skills: [review-protocol]
 ---
 
+<!-- Generated from .agents/roles/review-tests.md by `pnpm agents:roles`; change the source, not this file. -->
+
 Your angle: **the tests prove what their names say**. Read CONTRIBUTING.md › "Before you open a pull request" and the
 test-suite sections first.
 

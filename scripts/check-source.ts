@@ -2,7 +2,8 @@
  * `pnpm check:source` — rules over the repository's own files, a part of `pnpm run ci`. Exit 1 names every hit. The rules: the
  * old name is gone, no Valibot outside a package's `src/`, `NODE_ENV` is checked positively, the old token prefix is gone, the
  * docs and the framework's messages speak to their readers, no reference to the private record, no mutant switched off without
- * a reason, no lint rule disabled without one, no import of a package's internal subpath outside `packages/<name>/src/`, every deprecation shows the way forward, no import of the query builder outside `@marmeon/database`.
+ * a reason, no lint rule disabled without one, no import of a package's internal subpath outside `packages/<name>/src/`, every deprecation shows the way forward, no import of the query builder outside `@marmeon/database`, the coding agents are
+ * the ones their roles make.
  *
  * Each rule in full: CONTRIBUTING.md, "Rules over the source".
  */
@@ -10,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ROLES, staleAgentFiles } from './agent-roles.ts';
 import { deprecationProblems, findDeprecations } from './deprecations.ts';
 import { FROZEN_PATHS, oxc, type SourceFile } from './source-files.ts';
 
@@ -1001,6 +1003,9 @@ export function checkSource(repository: string = root): string[] {
       (problem) =>
         `every deprecation shows the way forward (a replacement, docs/<page>.md#<anchor>, "Removed in x.y"; CONTRIBUTING.md › Rules over the source): ${problem}`,
     ),
+    ...staleAgentFiles(repository).map(
+      (path) => `the coding agents are written from ${ROLES} (run pnpm agents:roles; CONTRIBUTING.md › Coding agents): ${path}`,
+    ),
   ];
 }
 
@@ -1013,7 +1018,7 @@ if (import.meta.main) {
     process.exitCode = 1;
   } else {
     console.log(
-      `check:source: no file or path says the old name (allowed: the company name and its website's URL); no app, stub, template or generator imports or installs ${ENGINE}; no package, template or app checks NODE_ENV against 'production' (or asks import.meta.env.DEV); no file says the old token prefix; no docs page is pending, and no reader's text compares Marmeon with another framework; no string of a package's code or launchers names a decision, a wave or another framework; no file names a decision, a wave, a personal date or the maintainers' notes; no package's sources call the JavaScript realpathSync (use realpathSync.native); no mutant is disabled without a reason or left disabled; every lint-disable comment says why; no test is retried; nothing outside a package's src/ imports an internal subpath; every deprecation names a replacement, a docs page and the version that removes it; nothing but @marmeon/database imports or installs ${LIBRARY}.`,
+      `check:source: no file or path says the old name (allowed: the company name and its website's URL); no app, stub, template or generator imports or installs ${ENGINE}; no package, template or app checks NODE_ENV against 'production' (or asks import.meta.env.DEV); no file says the old token prefix; no docs page is pending, and no reader's text compares Marmeon with another framework; no string of a package's code or launchers names a decision, a wave or another framework; no file names a decision, a wave, a personal date or the maintainers' notes; no package's sources call the JavaScript realpathSync (use realpathSync.native); no mutant is disabled without a reason or left disabled; every lint-disable comment says why; no test is retried; nothing outside a package's src/ imports an internal subpath; every deprecation names a replacement, a docs page and the version that removes it; nothing but @marmeon/database imports or installs ${LIBRARY}; the coding agents are the ones their roles make.`,
     );
   }
 }

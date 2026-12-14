@@ -29,6 +29,7 @@ import {
   textRuleHits,
   textRuleWhere,
 } from './check-source.ts';
+import { agentFiles } from './agent-roles.ts';
 import { commandFor, parts, parseShard } from './ci.ts';
 import { checkTarball, privateRecordInTarball } from './pack-check.ts';
 import { checkDriverRule, checkExactPins, frameworkPackages } from './packages.ts';
@@ -1086,6 +1087,21 @@ describe('check:source — a problem names its rule and why', () => {
     expect(problems).toEqual([expect.stringMatching(/^every deprecation shows the way forward .*x\.ts:1:/)]);
   });
 
+  it('names a coding agent its role does not make, and passes the agents the roles make', () => {
+    const role = '---\nname: helper\ndescription: Helps.\nclaude-model: sonnet\ncodex-effort: high\n---\n\nYou help.\n';
+    const source = tempDir('marmeon-ci-test-');
+
+    mkdirSync(join(source, '.agents/roles'), { recursive: true });
+    writeFileSync(join(source, '.agents/roles/helper.md'), role);
+    const generated = Object.fromEntries(agentFiles(source));
+
+    expect(problemsOf({ '.agents/roles/helper.md': role })).toEqual([
+      expect.stringMatching(/^the coding agents are written from \.agents\/roles .*: \.claude\/agents\/helper\.md$/),
+      expect.stringMatching(/^the coding agents are written from \.agents\/roles .*: \.codex\/agents\/helper\.toml$/),
+    ]);
+    expect(problemsOf({ '.agents/roles/helper.md': role, ...generated })).toEqual([]);
+  });
+
   it('names the rule and its why for rules 3, 4, 6 and 8, and the rule for rules 1 and 2', () => {
     const problems = problemsOf({
       'notes/name.txt': OLD_NAME,
@@ -1369,6 +1385,12 @@ describe('rule 12: a test is not retried', () => {
   it('reads tests, the configuration and manifests only, and holds for the repository', () => {
     expect(hits('export const options = { retry: 2 };', 'packages/a/src/a.ts')).toEqual([]);
     expect(checkSource(root).filter((problem) => problem.includes('is retried'))).toEqual([]);
+  });
+});
+
+describe('check:source — the coding agents are the ones their roles make', () => {
+  it('holds for the repository', () => {
+    expect(checkSource(root).filter((problem) => problem.startsWith('the coding agents'))).toEqual([]);
   });
 });
 
