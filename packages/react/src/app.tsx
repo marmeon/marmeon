@@ -15,6 +15,7 @@ import {
   type Layer,
   type LayerStack as LayersFeature,
   type PatchTarget,
+  type NavigatorWindow,
   type RegionOwner as RegionOwnerType,
 } from '@marmeon/http/client/adapter';
 import type {
@@ -39,7 +40,7 @@ import type {
   RouteManifest,
   SharedProps,
 } from '@marmeon/http/page';
-import { matchesRoute, pageInfo } from '@marmeon/http/client/adapter';
+import { matchesRoute, pageInfo, type ConfirmHandler } from '@marmeon/http/client/adapter';
 import type { PageObject } from '@marmeon/http/protocol';
 import type { Catalog, MessageLoader } from '@marmeon/i18n/messages';
 import {
@@ -264,6 +265,7 @@ function Layers(props: {
   resolve: ResolvePage;
   frame: LayerFrame | undefined;
   base: RouterValue;
+  rethrow: boolean;
 }) {
   const { LayerStack } = use(loadLayerStack());
 
@@ -489,6 +491,14 @@ export interface MarmeonAppProps {
    * @internal
    */
   initialPlaceholder?: Readonly<Record<string, unknown>>;
+  /**
+   * Tests only (`TestRouter` of `@marmeon/react/testing`): the navigator's window and the handler of its questions; a render
+   * error of a page, a layout, a placeholder or a layer goes on to the React root instead of the error page, and no fresh copy
+   * of the props is asked for. An island keeps its own failure UI.
+   *
+   * @internal
+   */
+  harness?: { readonly window: NavigatorWindow; readonly confirm: ConfirmHandler } | undefined;
 }
 
 interface Current {
@@ -540,6 +550,7 @@ export function MarmeonApp({
   features,
   viewTransition,
   initialPlaceholder,
+  harness,
 }: MarmeonAppProps) {
   // A deep link's document brings the layers over its page: rendered over it, apart from it.
   const firstPage = useMemo(() => withoutLayers(initialPage), [initialPage]);
@@ -671,7 +682,8 @@ export function MarmeonApp({
       initialPage,
       render: (page, options) => renderRef.current(page, options),
       revalidateOnBack: async (component) => (await resolve(component)).revalidateOnBack,
-      ...(Confirm ? { confirm: ask } : {}),
+      ...(harness ? { window: harness.window } : {}),
+      ...(harness ? { confirm: harness.confirm } : Confirm ? { confirm: ask } : {}),
       loadLayers,
       // Attached before the navigator takes over the history (tab sync).
       features,
@@ -842,7 +854,7 @@ export function MarmeonApp({
   const layoutCatches = layouts.some((Layout) => Layout.error);
   const content = placeholder ? (
     // An instant visit's placeholder: what the link gave it — the real view renders only with its page.
-    <ErrorBoundary resetKey={placeholder} fallback={() => null}>
+    <ErrorBoundary resetKey={placeholder} fallback={(error) => (harness ? <Rethrow error={error} /> : null)}>
       <placeholder.Component {...placeholder.props} />
     </ErrorBoundary>
   ) : (
@@ -850,7 +862,11 @@ export function MarmeonApp({
       resetKey={page}
       onError={() => onPageError(page)}
       onRendered={() => onPageRendered(page)}
-      fallback={(error) => (layoutCatches ? <Rethrow error={error} /> : <RenderErrorFallback resolve={resolve} error={error} />)}
+      // Under the harness a fallback that rethrows never commits: the boundary's `onError` (componentDidCatch) does not run, so no
+      // fresh copy of the props is asked for.
+      fallback={(error) =>
+        harness || layoutCatches ? <Rethrow error={error} /> : <RenderErrorFallback resolve={resolve} error={error} />
+      }
     >
       <Component key={key} {...page.props} />
     </ErrorBoundary>
@@ -864,7 +880,9 @@ export function MarmeonApp({
           <ErrorBoundary
             resetKey={placeholder ?? page}
             onError={() => onPageError(page)}
-            fallback={(error) => <LayoutError fallback={Layout.error!} error={error} retry={retry} />}
+            fallback={(error) =>
+              harness ? <Rethrow error={error} /> : <LayoutError fallback={Layout.error!} error={error} retry={retry} />
+            }
           >
             {children}
           </ErrorBoundary>
@@ -884,14 +902,19 @@ export function MarmeonApp({
             <RouterContext.Provider value={router}>
               <RegionOwnerContext.Provider value={owner}>
                 {/* A layout that throws takes the whole page down — to the error page, without layouts — unless a layout above has `error`. */}
-                <ErrorBoundary resetKey={page} fallback={(error) => <RenderErrorFallback resolve={resolve} error={error} />}>
+                <ErrorBoundary
+                  resetKey={page}
+                  fallback={(error) =>
+                    harness ? <Rethrow error={error} /> : <RenderErrorFallback resolve={resolve} error={error} />
+                  }
+                >
                   {tree}
                 </ErrorBoundary>
               </RegionOwnerContext.Provider>
               {/* The layers over the page — apart from it: opening one changes nothing the page renders from. */}
               {layers.length > 0 && (
                 <Suspense fallback={null}>
-                  <Layers entries={layers} resolve={resolve} frame={frame} base={router} />
+                  <Layers entries={layers} resolve={resolve} frame={frame} base={router} rethrow={harness !== undefined} />
                 </Suspense>
               )}
               <VisitFailure failure={failure} resolve={resolve} onDismiss={() => setFailure(null)} />

@@ -3,7 +3,7 @@ import type { PageObject } from '@marmeon/http/protocol';
 import { Suspense, useContext, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { I18nContext } from './i18n.tsx';
 import { RegionOwnerContext, reloadsOf, RouterContext, type RouterValue } from './app.tsx';
-import { ErrorBoundary, RenderErrorFallback } from './fallbacks.tsx';
+import { ErrorBoundary, RenderErrorFallback, Rethrow } from './fallbacks.tsx';
 import { LayerDialog } from './layer-dialog.tsx';
 import { LayerContext, type LayerEntry, type LayerFrame, type LayerState, type LayerVariant } from './layer.tsx';
 import type { ResolvePage } from './pages.ts';
@@ -32,11 +32,14 @@ export function LayerStack({
   resolve,
   frame,
   base,
+  rethrow,
 }: {
   entries: readonly LayerEntry[];
   resolve: ResolvePage;
   frame: LayerFrame | undefined;
   base: RouterValue;
+  /** A render error goes on to the React root (the test harness) instead of the error page. */
+  rethrow?: boolean | undefined;
 }) {
   const open = entries.length > 0;
 
@@ -86,6 +89,7 @@ export function LayerStack({
           resolve={resolve}
           frame={frame}
           base={base}
+          rethrow={rethrow}
         />
       ))}
     </div>
@@ -98,12 +102,14 @@ function LayerScope({
   resolve,
   frame,
   base,
+  rethrow,
 }: {
   entry: LayerEntry;
   isTop: boolean;
   resolve: ResolvePage;
   frame: LayerFrame | undefined;
   base: RouterValue;
+  rethrow: boolean | undefined;
 }) {
   const { layer } = entry;
   // What its view renders: its props with the optimistic patches under way over them.
@@ -197,7 +203,7 @@ function LayerScope({
         <RegionOwnerContext.Provider value={layer?.owner ?? null}>
           <LayerContext.Provider value={state}>
             <Suspense fallback={null}>
-              <LayerContent resolve={resolve} page={page} frame={frame} state={state} />
+              <LayerContent resolve={resolve} page={page} frame={frame} state={state} rethrow={rethrow} />
             </Suspense>
           </LayerContext.Provider>
         </RegionOwnerContext.Provider>
@@ -211,11 +217,13 @@ function LayerContent({
   page,
   frame,
   state,
+  rethrow,
 }: {
   resolve: ResolvePage;
   page: PageObject;
   frame: LayerFrame | undefined;
   state: LayerState;
+  rethrow: boolean | undefined;
 }) {
   const View = viewOf(resolve, page.component);
   const own = View.layer;
@@ -224,7 +232,10 @@ function LayerContent({
 
   return (
     <Frame layer={state} variant={variant}>
-      <ErrorBoundary resetKey={page} fallback={(error) => <RenderErrorFallback resolve={resolve} error={error} />}>
+      <ErrorBoundary
+        resetKey={page}
+        fallback={(error) => (rethrow ? <Rethrow error={error} /> : <RenderErrorFallback resolve={resolve} error={error} />)}
+      >
         <View {...page.props} />
       </ErrorBoundary>
     </Frame>
