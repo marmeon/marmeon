@@ -11,7 +11,8 @@ import {
 } from './analyze.ts';
 import { isBrowserSource } from './browser.ts';
 import { ConfigError } from '../environment.ts';
-import { isMailView } from '../mail-views.ts';
+import { inMailViewFolder, isMailView, listedMailViews } from '../mail-views.ts';
+import type { PackageMailViews } from '../discovery/discover.ts';
 import { unreadableGeneratedPath, unsafeGeneratedPath } from '../paths.ts';
 
 /**
@@ -100,9 +101,26 @@ export function writeInjectionArtifacts({ root }: { root: string }): { path: str
   return { path, modules: names.length, classes: names.reduce((sum, name) => sum + files[name]!.insert.length, 0) };
 }
 
-/** The mail views `marmeon build` precompiles (see `mail-view-artifacts.ts`): the `.tsx` files {@link appModules} yields. */
+/**
+ * The mail views `marmeon build` precompiles (see `mail-view-artifacts.ts`): the `.tsx` files {@link appModules} yields, then those of the
+ * folders a listed package declares in `mailViews` that the hook's own predicate (`inMailViewFolder`) accepts by their written path. A link to
+ * a folder is not followed; a link named `.tsx` is yielded, so the verdict of `mailViewOf` on it stops the build when it leads out.
+ */
 export function* mailViewFiles(root: string): Generator<string> {
   for (const file of appModules(root)) if (file.endsWith('.tsx')) yield file;
+  for (const p of listedMailViews(root)) for (const folder of p.folders) yield* packageViews(p, folder);
+}
+
+function* packageViews(p: PackageMailViews, dir: string): Generator<string> {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const file = join(dir, entry.name);
+
+    if (entry.isDirectory()) {
+      if (!entry.name.startsWith('.') && entry.name.toLowerCase() !== 'node_modules') yield* packageViews(p, file);
+    } else if (entry.name.endsWith('.tsx') && inMailViewFolder(p, file)) {
+      yield file;
+    }
+  }
 }
 
 function* appModules(root: string, dir = root): Generator<string> {

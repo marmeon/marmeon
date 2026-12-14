@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { tempDir } from '../../../scripts/test/temp-dir.js';
+import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { Output } from './output.ts';
 
 afterEach(() => vi.restoreAllMocks());
@@ -41,6 +41,42 @@ describe('marmeon build and the mail views of an app', () => {
     expect(Object.keys(file.files)).toEqual(['modules/x/mail/View.tsx']);
     expect(file.files['modules/x/mail/View.tsx']!.code).toContain('jsx');
     expect(out.join('')).toContain('Compiled 1 mail view → .marmeon/mail-views.json');
+  });
+
+  it('writes the view of a package the app lists, keyed by package and path', async () => {
+    const { BuildCommand } = await import('./commands/build.ts');
+    const base = realpathSync(workspaceTempDir('marmeon-build-mail-views-pkg-'));
+    const root = join(base, 'app');
+
+    for (const [path, source] of Object.entries({
+      'app/bootstrap/app.ts': '',
+      'app/package.json': JSON.stringify({ type: 'module', dependencies: { pkg: '1.0.0' } }),
+      'packages/pkg/package.json': JSON.stringify({
+        name: 'pkg',
+        version: '1.0.0',
+        type: 'module',
+        marmeon: { mailViews: ['src/mail'] },
+      }),
+      'packages/pkg/src/mail/Body.tsx': 'export default <p>Hi</p>;\n',
+    })) {
+      mkdirSync(dirname(join(base, path)), { recursive: true });
+      writeFileSync(join(base, path), source);
+    }
+
+    mkdirSync(join(root, 'node_modules'), { recursive: true });
+    symlinkSync(join(base, 'packages/pkg'), join(root, 'node_modules/pkg'), 'dir');
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await new BuildCommand().handle({
+      args: [],
+      options: { 'no-typecheck': true },
+      output: new Output(),
+      root,
+      spawn: async () => 0,
+    } as never);
+    const file = JSON.parse(readFileSync(join(root, '.marmeon/mail-views.json'), 'utf8')) as { files: Record<string, unknown> };
+
+    expect(Object.keys(file.files)).toEqual(['pkg:src/mail/Body.tsx']);
   });
 
   it('writes no file for an app without mail views', async () => {

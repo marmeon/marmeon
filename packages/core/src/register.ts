@@ -4,8 +4,8 @@
  * precomputed lists of `marmeon build` are used for every unchanged module (oxc-parser is never loaded); a changed one is
  * analysed and counted for the "stale" warning. See docs/container.md#where-the-lists-come-from.
  *
- * The one TSX it loads is a mail view, a `.tsx` below `modules/<module>/mail/`, compiled with the app's JSX setting by `oxc-transform`
- * (an optional peer); any other `.tsx` is refused.
+ * The one TSX it loads is a mail view — a `.tsx` below `modules/<module>/mail/` of the app, or in a folder a package the app lists declares
+ * in `mailViews` — compiled with the app's JSX setting by `oxc-transform` (an optional peer); any other `.tsx` is refused.
  */
 import { readFileSync, realpathSync } from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -14,8 +14,8 @@ import { ConfigError, environment } from './environment.ts';
 import { injectConstructorDependencies, mayHaveInsertions } from './injection/analyze.ts';
 import { PrecomputedInjections, usePrecomputedInjections } from './injection/artifacts.ts';
 import { isBrowserSource } from './injection/browser.ts';
-import { PrecomputedMailViews, mailViewName } from './mail-view-artifacts.ts';
-import { compileMailView, jsxOptions, mailViewPath, mailViewTransformerAvailable, tsxFileOf } from './mail-views.ts';
+import { PrecomputedMailViews } from './mail-view-artifacts.ts';
+import { compileMailView, jsxOptions, mailViewOf, mailViewTransformerAvailable, tsxFileOf } from './mail-views.ts';
 
 const decoder = new TextDecoder();
 const decode = (source: Uint8Array) => decoder.decode(source);
@@ -32,12 +32,11 @@ const precompiledViews = precomputed ? PrecomputedMailViews.load(process.cwd()) 
  */
 function loadMailView(file: string) {
   const root = process.cwd();
-  const path = mailViewPath(root, file);
+  const { real: path, key: name } = mailViewOf(root, file);
   const bytes = readFileSync(path);
   const realRoot = realpathSync.native(root);
 
   if (precompiledViews) {
-    const name = mailViewName(realRoot, path);
     const code = precompiledViews.code(name, bytes, jsxOptions(realRoot).importSource);
 
     if (code !== undefined) return { format: 'module' as const, source: code, shortCircuit: true };

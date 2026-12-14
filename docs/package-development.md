@@ -76,7 +76,7 @@ The tables below list every part.
 | `entry` | `{ "client": "./area/client", "ssr": "./area/ssr" }`: two subpaths of the package's `exports` that start its own document. Only with `views`. |
 | `views` | The subpath of the package's pages, such as `"./views"`. Its `exports` holds the pattern `"./views/*"`. Only with `entry`. |
 | `lang` | The subpath of the package's texts, such as `"./lang"`, with the pattern `"./lang/*"` in `exports`. |
-| `mailViews` | Folders of the package, relative to it, that hold the package's mail views, such as `["src/mail"]`. |
+| `mailViews` | Folders of the package, relative to it, that hold the package's mail views, such as `["src/mail"]`. The server compiles their `.tsx` files when the package runs from its sources: [mail views of a package](mail.md#mail-views-of-a-package). |
 | `serverModules` | Only in the app's own package.json: globs of server code beyond the conventions. Ignored in a dependency. See [Server folders of your own](vite.md#server-folders-of-your-own). |
 
 The field is an object with these keys and no others. The app reads the field of the packages it lists, the dev dependencies
@@ -90,7 +90,7 @@ A field of a package the app lists stops the app when it breaks one of these rul
   The same holds for a `migrations` key, since migrations are a static of the provider (below).
 - A field that is not an object (an array, a string, `null`), a `providers` that is not a list of class names, or a `browser` that
   is not a list of strings also ends discovery with `K7`.
-- A `mailViews` that is not a list of 1 to 16 folders ends discovery with `K7`. Each entry is a relative path of at most 256 characters, in segments of ASCII letters, digits, `.`, `_` and `-` joined by single slashes. A segment starts with a letter, a digit or `_`, and none is `node_modules`. No entry has `..`, a leading `/` or `./`, a backslash, a glob or an empty segment.
+- A `mailViews` that is not a list of 1 to 16 folders ends discovery with `K7`. Each entry is a relative path of at most 256 characters, in segments of ASCII letters, digits, `.`, `_` and `-` joined by single slashes. A segment starts with a letter, a digit or `_`, and none is `node_modules`. No entry has `..`, a leading `/` or `./`, a backslash, a glob or an empty segment. A folder of a package that runs from its sources ends discovery with `K7` when it does not exist, is no directory or leads out of the package, and when it is, contains or lies inside your app (for a package that is or contains the app), or lies in or contains the `modules` folder of your app outside `modules/<module>/mail/`.
 - For a package that runs from its sources (its real folder is outside `node_modules`), each folder must exist, be a directory you can list, and lie inside the package by its real path. Otherwise discovery ends with `K7`, also when a symlink leads the folder out of the package.
 - An installed package ships its views compiled, so discovery checks only the shape of its list.
 

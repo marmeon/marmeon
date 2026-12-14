@@ -346,7 +346,8 @@ validation when it is sent, a component that would load an image from a host of 
 refused, and the text version is derived from the HTML. A view may be the body of a frame instead of a whole mail: it then renders the
 tags inside one `<mj-column>`, and the frame nests it, `layout(t, { preview, body: toMjml(NoteSharedView, props) })`.
 
-Mail views live in `modules/<module>/mail/`. That is where the server compiles `.tsx` files, so a view is never client code, and
+Mail views live in `modules/<module>/mail/`. The server compiles `.tsx` files there, and in the folders a package declares
+([mail views of a package](#mail-views-of-a-package)), so no view of your modules is client code, and
 Vite refuses a page that imports `@marmeon/react/mail` or `@marmeon/mail` as a value ([Server code in the
 browser](vite.md#server-code-in-the-browser)). A mail view is TSX that Node cannot read by itself: the server compiles it with
 `oxc-transform`, which an app that has mail views installs as a development dependency (`pnpm add -D oxc-transform`), and
@@ -354,7 +355,8 @@ browser](vite.md#server-code-in-the-browser)). A mail view is TSX that Node cann
 of your `tsconfig.json`: `react-jsx` and `react-jsxdev` both compile as `react-jsx`, since a mail needs no development helpers, and
 any other `jsx` mode is refused.
 
-A package's mails do not live here: they use [`MailLayout`](#mails-of-a-package) for the frame of your app.
+A package's mails do not live here: they use [`MailLayout`](#mails-of-a-package) for the frame of your app, and a package that runs from
+its sources can [declare folders of its own](#mail-views-of-a-package).
 
 ### The components
 
@@ -540,6 +542,30 @@ A package may write its body in React too: `toMjml(Body, props)` renders a fragm
 which it then passes as `body`. A published package ships such a view compiled in its `dist/`, with `@marmeon/mail`, `@marmeon/react`,
 `react` and `react-dom` as peer dependencies (`embedMjml` checks `instanceof Mjml`, so the package and the app share one copy
 of `@marmeon/mail`).
+
+### Mail views of a package
+
+A package that runs from its sources in your workspace can write its mail views in TSX. It names the folders in the
+[`marmeon` field](package-development.md#the-marmeon-field) of its `package.json`:
+
+```json title="packages/board/package.json"
+{
+  "marmeon": { "mailViews": ["src/mail"] }
+}
+```
+
+The server compiles the `.tsx` files of these folders like the views of your modules, with the `jsx` setting of your `tsconfig.json`,
+and `marmeon build` compiles them ahead of time. The compiled view imports `react/jsx-runtime` from the package's own folder, so the
+package lists `react` and `react-dom` as peer dependencies, and your app's copy is the one it resolves. Only packages your app lists
+count, never the `package.json` of your own app, and a package that is, or contains, your app is refused. A file is compiled only when
+its path, and its path after symlinks, lie in a declared folder of the same package, below no `node_modules` or dot-folder. A
+`*.test.tsx` or `*.spec.tsx` file, a file that matches one of the package's `browser` globs and a name with a backslash are left out.
+Any other `.tsx` is refused. A view in such a folder
+is server code: import it only from server code, because Vite does not check the imports of a package's own files. A folder that does
+not exist, is no directory, leads out of the package, is, contains or lies inside your app, or lies in or contains its `modules` folder outside `modules/<module>/mail/`, stops the start with `K7`, as does a `mailViews` of another shape
+([the field](package-development.md#the-marmeon-field)).
+
+A published package ships its views compiled in `dist/`, as above. Its declared folder is then not required in `node_modules`.
 
 ## Sending mails
 

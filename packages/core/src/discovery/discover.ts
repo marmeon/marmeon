@@ -813,12 +813,32 @@ export function packageMailViews({ root }: { root: string }): readonly PackageMa
     const dir = realFolder(pkg, undefined, pkg.dir);
 
     if (dir.split(sep).some((segment) => segment.toLowerCase() === 'node_modules')) continue;
+    const app = realRoot(root);
+    const holdsApp = dir === app || isInside(dir, app);
+    const modules = realModules(pkg, app);
+
     const folders = declared.map((entry) => {
       const real = realFolder(pkg, entry, join(dir, entry));
 
       if (!belongsTo(dir, real) || !isInside(dir, real)) {
         throw new DiscoveryError(
           `${pkg.name} has a "marmeon" field whose "mailViews" names "${entry}", which leads out of the package (a symlink or a folder outside it).`,
+        );
+      }
+
+      // A folder that is, contains or (for a package that is or contains the app) lies inside the app would compile the app's own files.
+      const inModules = isInside(modules, real) && !/^[^/\\]+[/\\]mail(?:[/\\]|$)/.test(relative(modules, real));
+
+      if (
+        real === app ||
+        isInside(real, app) ||
+        (holdsApp && isInside(app, real)) ||
+        real === modules ||
+        isInside(real, modules) ||
+        inModules
+      ) {
+        throw new DiscoveryError(
+          `${pkg.name} has a "marmeon" field whose "mailViews" names "${entry}", which is, contains or lies inside the app itself, or lies in or contains its "modules" folder (outside modules/<module>/mail/); the mail views of an app are its modules' own.`,
         );
       }
 
@@ -829,6 +849,20 @@ export function packageMailViews({ root }: { root: string }): readonly PackageMa
   }
 
   return found;
+}
+
+/** The app's `modules` folder after symlinks and in its on-disk case; the plain path when it does not exist; `K7` when it cannot be judged. */
+function realModules(pkg: PackageInfo, app: string): string {
+  const path = join(app, 'modules');
+
+  try {
+    return realpathSync.native(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return path;
+    throw new DiscoveryError(
+      `${pkg.name} has a "marmeon" field whose "mailViews" cannot be checked: the app's "modules" folder cannot be read (${shownCode((error as NodeJS.ErrnoException).code)}).`,
+    );
+  }
 }
 
 /** The real path of a package directory (`entry` undefined) or of one declared folder, which must be a directory; `K7` for anything else. */
