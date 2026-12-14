@@ -4,9 +4,12 @@
  * mistake an app developer makes; the comment above it is the message they get (read with the directive removed).
  */
 import { Controller, type HttpContext } from '@marmeon/http';
+import type { BrowserRouteName } from '@marmeon/http/page';
 import { Link, useAction, useFlash, useForm, usePending } from '@marmeon/react';
 import type { TestApp } from '@marmeon/testing';
 import { expectTypeOf } from 'vitest';
+
+declare const wideName: BrowserRouteName;
 
 export class FlashingController extends Controller {
   handle(ctx: HttpContext<{}, { user: string }>) {
@@ -74,6 +77,50 @@ export function States() {
       {/* Type '"user-profil.*"' is not assignable to type 'readonly ActiveMatch[] | ActiveMatch | undefined'. Did you mean '"user-profile.*"'? */}
       {/* @ts-expect-error */}
       <Link route="user-profile.people" activeMatch="user-profil.*">
+        People
+      </Link>
+      {/* A pattern with path parameters: the keys of the routes it covers, values text or numbers. */}
+      <Link route="user-profile.show" params={{ user: 'x' }} activeMatch={{ name: 'user-profile.*', params: { user: 'x' } }}>
+        Profile
+      </Link>
+      <Link route="user-profile.show" params={{ user: 'x' }} activeMatch={{ name: 'user-profile.*', params: { link: 2 } }}>
+        A key of one covered route
+      </Link>
+      <Link
+        route="user-profile.links.index"
+        params={{ user: 'x' }}
+        activeMatch={{ name: 'user-profile.links.index', params: { user: 1 } }}
+      >
+        Links
+      </Link>
+      <Link
+        route="user-profile.people"
+        activeMatch={['dashboard.show', { name: 'user-profile.*', params: { user: 1 } }, 'auth.*']}
+      >
+        A list mixing the forms
+      </Link>
+      {/* A route name held in a variable of the wide type: no parameters to check. */}
+      <Link route="user-profile.people" activeMatch={{ name: wideName }}>
+        People
+      </Link>
+      {/* Type '{ user: number; }' is not assignable to type 'undefined' — the route has no path parameter. */}
+      {/* @ts-expect-error */}
+      <Link route="user-profile.people" activeMatch={{ name: 'user-profile.people', params: { user: 1 } }}>
+        People
+      </Link>
+      {/* Object literal may only specify known properties, but 'usr' does not exist in type '{ readonly link?: Param | undefined; readonly user?: Param | undefined; }'. Did you mean to write 'user'? */}
+      {/* @ts-expect-error */}
+      <Link route="user-profile.people" activeMatch={{ name: 'user-profile.*', params: { usr: 1 } }}>
+        People
+      </Link>
+      {/* Type 'true' is not assignable to type 'Param | undefined'. */}
+      {/* @ts-expect-error */}
+      <Link route="user-profile.people" activeMatch={{ name: 'user-profile.*', params: { user: true } }}>
+        People
+      </Link>
+      {/* Type '"user-profil.*"' is not assignable to type 'ActiveMatchName | undefined'. Did you mean '"user-profile.*"'? */}
+      {/* @ts-expect-error */}
+      <Link route="user-profile.people" activeMatch={{ name: 'user-profil.*' }}>
         People
       </Link>
       <Link route="user-profile.links.destroy" params={{ user: 1, link: 2 }} confirm="Remove this link?">

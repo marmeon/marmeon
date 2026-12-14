@@ -38,6 +38,12 @@ function Layout({ children }: { children: React.ReactNode }) {
         <Link href="/people" data-testid="nav-people" activeMatch="profile.*">
           People
         </Link>
+        <Link href="/members/1" data-testid="nav-user-1" activeMatch={{ name: 'profile.*', params: { user: 1 } }}>
+          User 1
+        </Link>
+        <Link href="/members/2" data-testid="nav-user-2" activeMatch={{ name: 'profile.*', params: { user: 2 } }}>
+          User 2
+        </Link>
         <Link href="/people" data-testid="nav-people-exact">
           People exactly
         </Link>
@@ -421,6 +427,17 @@ describe('state attributes', () => {
     await until(() => expect($('nav-people-exact').getAttribute('aria-current')).toBe('page'));
     expect($('nav-people-exact').hasAttribute('data-pending')).toBe(false);
     expect(document.documentElement.hasAttribute('aria-busy')).toBe(false);
+  });
+
+  it('marks a link by `activeMatch` params — the page’s route parameters, as text — and follows the visit', async () => {
+    server = () => json(page('Edit', '/users/2/edit', {}, { route: 'profile.edit', routeParams: { user: '2' } }));
+    await mount(page('Edit', '/users/1/edit', { name: 'Ada' }, { route: 'profile.edit', routeParams: { user: '1' } }));
+    expect($('nav-user-1').getAttribute('aria-current')).toBe('page');
+    expect($('nav-user-2').hasAttribute('aria-current')).toBe(false);
+
+    await click('nav-user-2');
+    await until(() => expect($('nav-user-2').getAttribute('aria-current')).toBe('page'));
+    expect($('nav-user-1').hasAttribute('aria-current')).toBe(false);
   });
 
   it('dirty paths per field, `data-dirty` — and `usePending(name)` while the form is sent', async () => {

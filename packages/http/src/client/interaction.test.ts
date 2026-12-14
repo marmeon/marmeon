@@ -489,6 +489,58 @@ describe('state attributes in the core', () => {
     expect(isCurrentLink({ url: '/users/1' }, '/users/1#links')).toBe(true);
   });
 
+  it('a link with `activeMatch` params is current when the name matches and every param equals the page’s, as text', () => {
+    const entry = {
+      url: '/collections/posts/entries/3',
+      route: 'cms.entries.edit',
+      routeParams: { collection: 'posts', entry: '3' },
+    };
+    const match = (activeMatch: unknown) => isCurrentLink(entry, '/elsewhere', activeMatch as never);
+
+    expect(match({ name: 'cms.entries.*', params: { collection: 'posts' } })).toBe(true);
+    expect(match({ name: 'cms.entries.*', params: { collection: 'pages' } })).toBe(false);
+    expect(match({ name: 'cms.entries.*', params: { collection: 'posts', entry: 3 } })).toBe(true); // a number is its text
+    expect(match({ name: 'cms.entries.*', params: { locale: 'de' } })).toBe(false); // the page has none
+    expect(match({ name: 'cms.collections.*', params: { collection: 'posts' } })).toBe(false); // the name decides first
+    expect(match({ name: 'cms.entries.*', params: {} })).toBe(true);
+    expect(match({ name: 'cms.entries.*' })).toBe(true);
+    expect(match({ name: 'cms.entries.*', params: { collection: undefined } })).toBe(true); // no constraint
+    expect(match({ name: 'cms.entries.*', params: { collection: undefined, entry: '4' } })).toBe(false);
+    // The URL decides first: a pattern that fails on its params does not take a link to the page's own URL away.
+    expect(
+      isCurrentLink({ url: '/users/2/edit', route: 'profile.edit', routeParams: { user: '2' } }, '/users/2/edit', {
+        name: 'profile.*',
+        params: { user: 1 },
+      }),
+    ).toBe(true);
+    expect(match(['auth.*', { name: 'cms.entries.edit', params: { entry: '3' } }])).toBe(true);
+    expect(match(['auth.*', { name: 'cms.entries.edit', params: { entry: '4' } }])).toBe(false);
+    expect(
+      isCurrentLink({ url: '/x', route: 'cms.entries.edit' }, '/elsewhere', { name: 'cms.*', params: { collection: 'posts' } }),
+    ).toBe(false);
+    expect(isCurrentLink({ url: '/x', route: 'cms.entries.edit' }, '/elsewhere', { name: 'cms.*', params: {} })).toBe(true);
+  });
+
+  it('`activeMatch` of a JS caller that is no pattern matches nothing — and never throws', () => {
+    const entry = { url: '/a', route: 'cms.entries.edit', routeParams: {} as Record<string, string> };
+    const match = (activeMatch: unknown) => isCurrentLink(entry, '/elsewhere', activeMatch as never);
+
+    expect(match({ name: 7 })).toBe(false);
+    expect(match({ params: { collection: 'posts' } })).toBe(false);
+    expect(match([null, 7, undefined])).toBe(false);
+    expect(match({ name: 'cms.*', params: { collection: {} } })).toBe(false);
+    expect(match({ name: 'cms.*', params: null })).toBe(true);
+    expect(match({ name: 'cms.*', params: 'x' })).toBe(false);
+
+    // Only text or a number: a value that merely prints as the page's text is no match.
+    const posts = (activeMatch: unknown) =>
+      isCurrentLink({ ...entry, routeParams: { collection: 'posts' } }, '/elsewhere', activeMatch as never);
+
+    expect(posts({ name: 'cms.*', params: { collection: 'posts' } })).toBe(true);
+    expect(posts({ name: 'cms.*', params: { collection: ['posts'] } })).toBe(false);
+    expect(posts({ name: 'cms.*', params: { collection: { toString: () => 'posts' } } })).toBe(false);
+  });
+
   it('dirty paths: the leaves that differ, typed paths in and out', () => {
     const initial = { name: 'Ada', bio: '', links: [{ url: 'a' }], tags: ['x'] };
     const dirty = dirtyPaths(initial, { name: 'Ada', bio: 'Math.', links: [{ url: 'b' }], tags: ['x', 'y'] });

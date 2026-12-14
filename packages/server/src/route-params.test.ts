@@ -136,7 +136,10 @@ describe('the route params of a page object', () => {
   });
 
   it('carries a rest parameter as its raw sub-path', async () => {
-    expect((await pageOf(await kernel(), '/docs/a/b')).routeParams).toEqual({ page: 'a/b' });
+    const app = await kernel();
+
+    expect((await pageOf(app, '/docs/a/b')).routeParams).toEqual({ page: 'a/b' });
+    expect((await pageOf(app, '/docs')).routeParams).toEqual({ page: '' });
   });
 
   it('rides along in the server-rendered document', async () => {

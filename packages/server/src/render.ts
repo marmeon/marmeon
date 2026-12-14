@@ -956,7 +956,7 @@ export function createResponseFactory(
     const alternates = scope?.has(PageAlternates) ? scope.make(PageAlternates).paths : undefined;
     const layer = isLayerResult(result) ? layerInfo(result, ctx.request) : undefined;
     // The route that answered (`<Link activeMatch>`): its name and the path values of its match — never an internal one's, and none
-    // for an error page (the params hold for that too: they are read only here).
+    // for an error page: it has no matched route, so no params.
     const matched = (ctx as { route?: { routeName?: string | undefined; isInternal?: boolean } }).route;
     const matchedParams = ctx.routeParams;
     const route =

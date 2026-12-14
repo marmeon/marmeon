@@ -67,21 +67,33 @@ export function prefetchUrlOf(href: string, location: Pick<Location, 'href' | 'o
   return url.origin === location.origin ? url.pathname + url.search : undefined;
 }
 
+/** What `activeMatch` holds: a route name or prefix, or one with path parameters the page's route must carry. */
+type ActiveMatchPattern =
+  | string
+  | { readonly name: string; readonly params?: Readonly<Record<string, string | number>> | undefined };
+
 /**
  * Whether a link to `href` points at the page on screen — `aria-current="page"` and `data-current`: the same URL, path and
  * query (in any order; the fragment aside) — a sort link is current for its own order only. With `activeMatch`, also when the
  * route that answered the page (`PageObject.route`) matches one of the patterns: a name (`user-profile.people` — the list,
  * whatever it is filtered by), or a prefix of names (`user-profile.*` — every route whose name starts with `user-profile.`).
+ * A pattern `{ name, params }` also needs every named path parameter equal to the page's `routeParams`, compared as text.
  */
 export function isCurrentLink(
-  page: { readonly url: string; readonly route?: string | undefined },
+  page: {
+    readonly url: string;
+    readonly route?: string | undefined;
+    readonly routeParams?: Readonly<Record<string, string>> | undefined;
+  },
   href: string,
-  activeMatch?: string | readonly string[],
+  activeMatch?: ActiveMatchPattern | readonly ActiveMatchPattern[],
 ): boolean {
   if (activeMatch !== undefined && page.route !== undefined) {
-    const patterns = typeof activeMatch === 'string' ? [activeMatch] : activeMatch;
+    const patterns: readonly ActiveMatchPattern[] = Array.isArray(activeMatch)
+      ? activeMatch
+      : [activeMatch as ActiveMatchPattern];
 
-    if (patterns.some((pattern) => matchesRouteName(pattern, page.route!))) return true;
+    if (patterns.some((pattern) => matchesPattern(pattern, page.route!, page.routeParams))) return true;
   }
 
   const base = 'http://marmeon.invalid';
@@ -111,4 +123,28 @@ export function matchesRouteName(pattern: string, name: string): boolean {
   if (pattern.endsWith('.*')) return name.startsWith(pattern.slice(0, -1));
 
   return pattern === name;
+}
+
+/** A pattern of `activeMatch` against the page's route; whatever is not a pattern (a JS caller's value) matches nothing. */
+function matchesPattern(
+  pattern: ActiveMatchPattern | null | undefined,
+  route: string,
+  routeParams: Readonly<Record<string, string>> | undefined,
+): boolean {
+  if (typeof pattern === 'string') return matchesRouteName(pattern, route);
+  if (typeof pattern !== 'object' || pattern === null || typeof pattern.name !== 'string') return false;
+  if (!matchesRouteName(pattern.name, route)) return false;
+  if (pattern.params === undefined || pattern.params === null) return true;
+  if (typeof pattern.params !== 'object') return false;
+
+  // A value that is `undefined` names no constraint (`{ user: maybeId }`); any other value that is no text or number never matches.
+  // A page without the parameter never matches either: the link is just not current. `hasOwn` keeps inherited keys out as defence in depth.
+  return Object.entries(pattern.params).every(
+    ([key, value]) =>
+      value === undefined ||
+      ((typeof value === 'string' || typeof value === 'number') &&
+        routeParams !== undefined &&
+        Object.hasOwn(routeParams, key) &&
+        routeParams[key] === String(value)),
+  );
 }

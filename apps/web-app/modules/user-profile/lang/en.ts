@@ -35,6 +35,7 @@ const en = {
     back: 'Back to my profile',
     avatar: 'Picture of {name}',
   },
+  nav: { label: 'Profile pages', profile: 'Profile', links: 'Links' },
   links_page: {
     title: 'Links of {name}',
     search: 'Search the links',

@@ -114,7 +114,9 @@ export interface PageObject {
   /**
    * The path parameters of `route` as its URL holds them (decoded) — what `<Link activeMatch={{ name, params }}>` compares
    * against. Only next to `route`, and never a bound record. Absent when the URL fills none of the route's path parameters
-   * (a route without any, or only optional ones the URL leaves out); an optional parameter the URL leaves out is missing, not `''`.
+   * (a route without any, or only optional ones the URL leaves out); an optional parameter the URL leaves out is missing, not
+   * `''`, but a rest parameter (`/docs/:page*`) it leaves out is `''`. A localized route's include `locale` (the default
+   * locale for an unprefixed address).
    */
   routeParams?: Record<string, string>;
   /**
