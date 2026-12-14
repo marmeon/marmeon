@@ -78,6 +78,8 @@ them out of [remembered input](forms.md#remembering-input)), the `_token`, a top
 and every field whose name your app added with `redact.keys` (or a package with `addKeys()`), matched exactly at any depth,
 ignoring case. So a password never reaches the session store through flashed input. A field named `__proto__` is left out at any
 depth, whatever way the input is flashed, and `old(key)` reads own keys only: `old('constructor')` is `undefined` unless the form sent one.
+On a route whose group has no `StartSession`, such as the `api` group, `old()` returns `{}` and `old(key)` returns `undefined`.
+Flashing input there still throws.
 A failed form keeps at most 64 KiB of input (as JSON) in the session, and the same for its errors, in each of the two places it
 keeps them (the plain flash data and the record below, so up to four times that in all): it refills forms, it does not keep documents. Input over the cap is not flashed at all, and a single string that alone cannot fit is left out, so a form shows its
 default, never a cut-off value. Errors over the cap shrink to the first message of every field, then to the first fields in order.
