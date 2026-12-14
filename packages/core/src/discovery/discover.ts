@@ -14,6 +14,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  opendirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -484,6 +485,7 @@ export const MARMEON_KEYS = [
   'entry',
   'views',
   'lang',
+  'mailViews',
 ] as const;
 const CLASS_NAME = /^[A-Za-z_$][\w$]*$/;
 /** An identifier a message may repeat — a `package.json` key, or a parameter or class name from a declaration file: ASCII, at most 64 characters, so foreign text cannot ride along in it. */
@@ -524,11 +526,16 @@ function shownParameter(param: ParamInfo): string {
  * The `"marmeon"` field of a package, checked — `undefined` when it has none. `package.json` of a dependency is someone else's input:
  * a key this core does not know stops discovery rather than being ignored, because a misspelt `provider` would leave the package's
  * providers out without a word. The messages name the package (from the dependency list) and, when it looks like an identifier,
- * the key — never a value of the field.
+ * the key — never a value of the field. `mailViews` is returned when declared, and `browser` only beside it (the one reader of both is
+ * `packageMailViews`), so a package without `mailViews` keeps the result it always had.
  */
-export function marmeonField(
-  pkg: PackageInfo,
-): ({ readonly providers: readonly string[] } & Partial<PackageUiField>) | undefined {
+export function marmeonField(pkg: PackageInfo):
+  | ({
+      readonly providers: readonly string[];
+      readonly mailViews?: readonly string[];
+      readonly browser?: readonly string[];
+    } & Partial<PackageUiField>)
+  | undefined {
   const json = pkg.json as { marmeon?: unknown };
 
   if (!Object.hasOwn(json, 'marmeon')) return undefined;
@@ -581,9 +588,40 @@ export function marmeonField(
     );
   }
 
+  const mailViews = own('mailViews');
+
+  if (mailViews !== undefined && !isMailViewList(mailViews)) {
+    throw new DiscoveryError(
+      `${pkg.name} has a "marmeon" field whose "mailViews" is not a list of at least one and at most 16 folders relative to the package, each at most 256 characters, such as ["src/mail"] (no "..", no leading "/" or "./", no globs).`,
+    );
+  }
+
   const ui = uiField(pkg, own);
 
-  return { providers: (providers as string[] | undefined) ?? [], ...ui };
+  return {
+    providers: (providers as string[] | undefined) ?? [],
+    ...ui,
+    ...(mailViews ? { mailViews } : {}),
+    ...(mailViews && browser ? { browser: browser as string[] } : {}),
+  };
+}
+
+/** One folder of `mailViews`: segments of ASCII letters, digits, `.`, `_` and `-` joined by single slashes; a segment starts with a letter, digit or `_`, so none is hidden. */
+const MAIL_VIEW_FOLDER = /^(?!.*(?:^|\/)\.)[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$/;
+
+function isMailViewList(value: unknown): value is readonly string[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= 16 &&
+    value.every(
+      (entry) =>
+        typeof entry === 'string' &&
+        entry.length <= 256 &&
+        MAIL_VIEW_FOLDER.test(entry) &&
+        !entry.split('/').some((segment) => segment.toLowerCase() === 'node_modules'),
+    )
+  );
 }
 
 /** A subpath of `exports` as a field names it: `./area/client`, never a pattern. */
@@ -745,6 +783,91 @@ export function packageTexts({ root, conditions = runtimeConditions() }: Discove
   checkNamespaces(declared);
 
   return texts.filter((entry) => Object.keys(entry.lang).length > 0);
+}
+
+/** The mail-view folders one package declares, resolved: `packageMailViews`. */
+export interface PackageMailViews {
+  readonly package: string;
+  /** Real path of the package directory. */
+  readonly dir: string;
+  /** Real paths of the declared folders, each strictly inside `dir`. */
+  readonly folders: readonly string[];
+  /** The package's `browser` globs (relative to `dir`): a file matching one is never a mail view. */
+  readonly browser: readonly string[];
+}
+
+/**
+ * The mail-view folders (`"marmeon"."mailViews"`, docs/package-development.md#the-marmeon-field) of every package the app lists that runs
+ * from its sources, resolved to real paths. Only the packages the app lists count, never the app's own `package.json`. A package whose real
+ * folder lies below `node_modules` ships compiled views: its declaration is checked for its shape (`marmeonField`) and nothing else. For
+ * the others a folder that does not exist, is no directory, cannot be read or leads out of the package (a link, or a link in its path)
+ * throws `K7`; so does anything that cannot be judged. Reads `package.json` files and the folders' metadata; runs no code of a package.
+ */
+export function packageMailViews({ root }: { root: string }): readonly PackageMailViews[] {
+  const found: PackageMailViews[] = [];
+
+  for (const pkg of walkDependencies(root)) {
+    const declared = marmeonField(pkg)?.mailViews;
+
+    if (declared === undefined) continue;
+    const dir = realFolder(pkg, undefined, pkg.dir);
+
+    if (dir.split(sep).some((segment) => segment.toLowerCase() === 'node_modules')) continue;
+    const folders = declared.map((entry) => {
+      const real = realFolder(pkg, entry, join(dir, entry));
+
+      if (!belongsTo(dir, real) || !isInside(dir, real)) {
+        throw new DiscoveryError(
+          `${pkg.name} has a "marmeon" field whose "mailViews" names "${entry}", which leads out of the package (a symlink or a folder outside it).`,
+        );
+      }
+
+      return real;
+    });
+
+    found.push({ package: pkg.name, dir, folders, browser: marmeonField(pkg)?.browser ?? [] });
+  }
+
+  return found;
+}
+
+/** The real path of a package directory (`entry` undefined) or of one declared folder, which must be a directory; `K7` for anything else. */
+function realFolder(pkg: PackageInfo, entry: string | undefined, path: string): string {
+  const what = entry === undefined ? 'its folder' : `the "mailViews" folder "${entry}"`;
+  const field = `${pkg.name} has a "marmeon" field whose "mailViews"`;
+  let real: string;
+
+  try {
+    real = realpathSync.native(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+
+    if (entry !== undefined && (code === 'ENOENT' || code === 'ENOTDIR')) {
+      throw new DiscoveryError(`${field} names "${entry}", which does not exist in the package.`);
+    }
+
+    throw new DiscoveryError(`${field} cannot be checked: ${what} cannot be read (${shownCode(code)}).`);
+  }
+
+  if (entry === undefined) return real;
+  try {
+    if (statSync(real).isDirectory()) {
+      // realpath and stat need no read permission: listing the folder is what proves the server can read its files.
+      opendirSync(real).closeSync();
+
+      return real;
+    }
+  } catch (error) {
+    throw new DiscoveryError(
+      `${field} cannot be checked: ${what} cannot be read (${shownCode((error as NodeJS.ErrnoException).code)}).`,
+    );
+  }
+
+  throw new DiscoveryError(`${field} names "${entry}", which is not a folder.`);
+}
+
+function shownCode(code: unknown): string {
+  return typeof code === 'string' && /^[A-Z0-9_]{1,24}$/.test(code) ? code : 'unknown error';
 }
 
 /** Post-order walk from the app: the listed packages, each after the packages it depends on. */
@@ -1848,6 +1971,8 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
   const unreadable = unreadableGeneratedPath(options.root, path);
 
   if (unreadable !== undefined) throw new ConfigError(unreadable);
+  // Every start judges the mail-view folders of the packages afresh: the manifest holds no part of them.
+  packageMailViews({ root: options.root });
   let manifest = readManifest(path);
   let regenerated =
     options.force === true ||
