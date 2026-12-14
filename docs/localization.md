@@ -317,6 +317,14 @@ From then on the request speaks that language: the `Translator` of the controlle
 the page's `locale`, dates and numbers, mails written with the request's translator, and the `Content-Language` header. The
 visitor's own choice (the session, the account) is not touched, and the next request starts from it again.
 
+`negotiated` reads what `SetLocale` chose before any `use()`: the visitor's language, or the URL's on a localized route. It is
+`undefined` on a route that `SetLocale` does not run for, such as one of the `api` group. Read it when a message belongs to the
+visitor's next page and not to the record, such as a flash message after a form:
+
+```ts
+const visitorLocale = resolve(RequestLocale).negotiated;
+```
+
 `use()` returns `true` when it set the language. A locale that is not supported, `null` or `undefined` (an event without a
 language) changes nothing and returns `false`, so the visitor's language stays. The spelling is the app's own, like everywhere
 else. `afterAuthorize` runs after the bindings and the checks, so the answer to a request they refuse (a 404, a 403) is in the language
