@@ -557,6 +557,24 @@ describe('collectRouteReferences — nested tables', () => {
     expect(names).toEqual(['cms.x']);
   });
 
+  it('a key read from another table selects every member, as that table can change', () => {
+    const { names, problems } = read(
+      `const K = { k: 'forms' }; K.k = 'menus'; const CMS = { forms: { draft: 'cms.forms' }, menus: { draft: 'cms.menus' } } as const; export const A = () => useAction(CMS[K.k].draft);`,
+    );
+
+    expect(problems).toEqual([]);
+    expect(names).toEqual(['cms.forms', 'cms.menus']);
+  });
+
+  it('a computed key in a table literal that is read from another table refuses the table', () => {
+    const { names, problems } = read(
+      `const K = { k: 'draft' }; K.k = 'edit'; const CMS = { forms: { [K.k]: 'cms.d' }, menus: { draft: 'cms.e' } } as const; export const A = () => useAction(CMS.forms.draft);`,
+    );
+
+    expect(problems).toHaveLength(1);
+    expect(names).toEqual([]);
+  });
+
   it('reads a table through a cast and a non-null assertion', () => {
     const { names, problems } = read(
       `const CMS = ${nested}; export const A = () => [useAction((CMS as any).forms.draft), useAction(CMS!.menus.draft)];`,

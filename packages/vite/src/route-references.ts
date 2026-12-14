@@ -643,7 +643,7 @@ function readLiteral(literal: Node, scope: Scope, depth: number): Table | undefi
       let key: string | undefined;
 
       if (property.computed) {
-        const names = staticNames(property.key, scope, depth + 1);
+        const names = writtenKey(property.key, scope, depth + 1);
 
         key = names?.length === 1 ? names[0] : undefined;
       } else {
@@ -727,14 +727,12 @@ function selectNodes(node: Node, scope: Scope, depth: number, walk = false, root
   if (!objects) return undefined;
   const property = target.property as Node;
   const numeric = target.computed && property.type === 'Literal' && typeof property.value === 'number';
-  // The walk reads a key only where it is written out: a key read from another table may be changed there.
+  // A key is read only where it is written out: one read from another table may be changed there.
   const key = !target.computed
     ? [property.name as string]
     : numeric
       ? [String(property.value)]
-      : walk
-        ? writtenKey(property, scope, depth + 1)
-        : staticNames(property, scope, depth + 1);
+      : writtenKey(property, scope, depth + 1);
   const selected = new Set<TableNode>();
 
   for (const object of objects) {
@@ -761,12 +759,19 @@ function selectNodes(node: Node, scope: Scope, depth: number, walk = false, root
   return [...selected];
 }
 
-/** A key given as a literal, a template without expressions or a `const` string; otherwise `undefined`. */
+/** A key given as a literal, a template without expressions, a `const` string, or a conditional of those; otherwise `undefined`. */
 function writtenKey(node: Node, scope: Scope, depth: number): string[] | undefined {
   if (depth > GUARD_DEPTH) return undefined;
   const key = unwrap(node);
 
   if (key.type === 'Literal' || key.type === 'TemplateLiteral') return staticNames(key, scope, depth);
+  if (key.type === 'ConditionalExpression') {
+    const consequent = writtenKey(key.consequent, scope, depth + 1);
+    const alternate = consequent && writtenKey(key.alternate, scope, depth + 1);
+
+    return consequent && alternate ? [...consequent, ...alternate] : undefined;
+  }
+
   if (key.type !== 'Identifier') return undefined;
   const binding = scope.lookup(key.name);
 
