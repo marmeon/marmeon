@@ -277,8 +277,10 @@ export function confirmedPasswordFor(
         return new Response(null, { status: 302, headers: { location: urlFor(this.#router, confirmRoute), ...VARY } });
       };
 
-      // The router answers it after the route's bindings and checks, or `false`: then it is answered at once.
-      if (afterAuthorize && answerAfterAuthorize(ctx, answer)) return next();
+      // The router answers it after the route's bindings and checks, or `false`: then it is answered at once. Only for a signed-in
+      // account: the app's guard does not need `authenticate()` before this, and bindings and checks of a guest must not run
+      // ahead of the answer (a missing record would tell a 404 from the redirect).
+      if (afterAuthorize && (await this.#guard.auth().check()) && answerAfterAuthorize(ctx, answer)) return next();
 
       return answer();
     }

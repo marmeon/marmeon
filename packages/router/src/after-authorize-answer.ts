@@ -28,7 +28,9 @@ export const ANSWER_SLOT: typeof SLOT = SLOT;
 
 /**
  * The router answers `answer` once the route's bindings and checks let the request through, in place of everything after
- * them; `false` when it cannot (not a route's dispatch, or too late) — then answer at once.
+ * them; `false` when it cannot (not a route's dispatch, or too late) — then answer at once. `true` means the handler will not
+ * run unconfirmed, not that this answer goes out: an earlier offer is kept, and the address of a localized route without a
+ * locale answers with its redirect to the locale (that route asks again).
  * @internal
  */
 export function answerAfterAuthorize(ctx: object, answer: Answer): boolean {

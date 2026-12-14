@@ -296,7 +296,9 @@ function slotMiddleware(slot: object, name: string, kind: Kind, given: unknown):
     }
   };
 
-  Object.defineProperty(SlotMiddleware, 'name', { value: `${kind}:slot:${name}` });
+  Object.defineProperty(SlotMiddleware, 'name', {
+    value: `${kind}:slot:${name}` + (kind === 'confirmedPassword' && options.afterAuthorize === true ? ':afterAuthorize' : ''),
+  });
   if (kind === 'authenticate') {
     Object.defineProperty(SlotMiddleware, 'ensures', { value: ['authenticated'] as const });
     Object.defineProperty(SlotMiddleware, 'adds', { value: ['user'] as const });

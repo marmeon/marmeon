@@ -63,6 +63,8 @@ interface Report {
 
 class Reports implements RouteBinder<Report> {
   resolveRouteBinding(value: string) {
+    bound++;
+
     return value === '1' ? { id: 1 } : undefined;
   }
 }
@@ -79,6 +81,7 @@ class ReportPolicy {
 }
 
 let handled = 0;
+let bound = 0;
 
 class ShowReport extends Controller {
   handle() {
@@ -178,6 +181,12 @@ const routes = openRoutes((Route) => {
     .authorize(can(ReportPolicy, 'export', 'report'))
     .post('/plain/:report', ShowReport);
 
+  // No authenticate(): the app's confirmedPassword() does not need it, and a guest must be asked before any binder runs.
+  Route.bind('report', Reports)
+    .middleware(confirmedPassword({ afterAuthorize: true }) as never)
+    .authorize(() => true)
+    .get('/open/:report', ShowReport);
+
   // A route of the guard 'office' that carries the app's middleware: A9 judges it before any check.
   Route.middleware(OfficeGuard.authenticate(OFFICE))
     .middleware(confirmedPassword({ afterAuthorize: true }))
@@ -205,6 +214,7 @@ async function boot() {
   } as Logger;
 
   handled = 0;
+  bound = 0;
   app.rows.clear();
   office.rows.clear();
   const application = await createApplication(
@@ -407,6 +417,18 @@ describe('confirmedPassword({ afterAuthorize: true })', () => {
 
     expect((await bob.call('POST', '/reports/1')).status).toBe(403);
     expect(location(await ada.call('POST', '/reports/1'))).toBe('/confirm-password');
+    expect(handled).toBe(0);
+  });
+
+  it('asks a guest at once, whether the record exists or not, before any binder or handler runs', async () => {
+    const { browser } = await boot();
+    const guest = browser();
+    const existing = await guest.call('GET', '/open/1');
+    const missing = await guest.call('GET', '/open/2');
+
+    expect([existing.status, location(existing)]).toEqual([302, '/confirm-password']);
+    expect([missing.status, location(missing)]).toEqual([302, '/confirm-password']);
+    expect(bound).toBe(0);
     expect(handled).toBe(0);
   });
 

@@ -669,7 +669,8 @@ Mind what this shows and what it leaves:
 - Every middleware declared after `confirmedPassword()` (`throttle()`, `verified()`, your own) runs for the unconfirmed request too, and its
   answer wins. Nothing that needs the confirmation belongs in a middleware.
 - A check inside the handler (a table's `authorize`, a `Gate` call in `handle`) still comes after the confirmation.
-- A request that no route's pipeline carries, such as one answered by the global middleware alone, is asked at once.
+- Without a sign-in, and on a request that no route's pipeline carries (one answered by the global middleware alone), the option asks at once, as
+  without it: a guest's bindings and checks never run ahead of the answer.
 
 `twoFactor()` has no such option: before the second factor the sign-in is not complete, and the route's decision should not reach
 whoever holds only the password. `verified()` has none because an address that is not confirmed may be somebody else's, and
@@ -1685,7 +1686,7 @@ Own login pages belong to the first mode only; a package in the second mode send
 
 The modes differ in one place. In the first, `EditorSlot.confirmedPassword()` needs the guard's `authenticate()` before it and refuses
 with error A9 otherwise. In the second it is the app's `confirmedPassword()`, whose prerequisites stand without `authenticate()` on purpose.
-Used before `authenticate()`, it finds no sign-in time to count from, so the request fails with 423 or a redirect.
+Used before `authenticate()`, it finds no sign-in time to count from, so the request fails with 423 or a redirect, and with `afterAuthorize` it does so at once, ahead of the bindings and checks.
 
 A slot forwards `authenticate()`, `guest()` and `confirmedPassword()` (with its `afterAuthorize` option, which a non-boolean value refuses at the call), and with `twoFactor: true` also `twoFactor()` and
 `confirmedSecondFactor()`, and nothing else. `throttle()`, `PasswordBroker` and `AccountSessions` stay with the guard: a package that
