@@ -189,7 +189,8 @@ For a `GET` visit, the page they wanted is kept in the session, and `this.redire
 back there. Each guard keeps its own page. `intended()` follows the page of the guard that completed a sign-in, a password confirmation or a second factor in this request (a restore from the remember-me cookie does not count); if none did,
 the page of the guard whose `authenticate()` or `guest()` stands on the route, and on a route with neither, the app's. A request
 in which two guards completed one follows none. Give the sign-in routes of a [package's guard](#guards-of-a-package) the guard's `guest()`, as the
-back office does. A prefetch and a request that only reads are not remembered. A client that expects JSON gets
+back office does. A prefetch and a request that only reads are not remembered. A download is a poor page to come back to:
+[a download behind sudo mode](#a-download-behind-sudo-mode) shows the page to put in front of it. A client that expects JSON gets
 `401 {"message":"Unauthenticated."}` instead of the redirect.
 
 #### Sending a guest from an open page to sign in and back
@@ -590,6 +591,7 @@ Everyone else goes to `auth.password.confirm`, and after the confirmation back t
 `423 {"message":"Password confirmation required."}`. `confirmedPassword({ confirmRoute, maxAge })` names another page or another
 time, a [`Duration`](time.md#spans-of-time) (`{ minutes: 5 }`; a number is seconds). The resolved `AuthConfig` carries the
 variables as `passwordTimeoutSeconds`, `resetMinutes`, `resetThrottleSeconds` and `emailChangeThrottleSeconds`; the unit is in the name.
+it the browser again stays on the confirmation page.
 
 In your own code, `auth.passwordRecentlyConfirmed(within?)` answers the same question for the current session: `true` when a password, a passkey or a [linked provider](oauth.md#confirming-with-a-provider) confirmed inside the sign-in and within `within`, a [`Duration`](time.md#spans-of-time) (default `AUTH_PASSWORD_TIMEOUT_SECONDS`). A session with no usable confirmation time is `false`, never `true`.
 
@@ -623,6 +625,20 @@ A confirmation or a proven second factor dated up to a minute ahead of this serv
 
 An account with neither a password nor a passkey, such as one created by a sign-in link or by an OAuth provider your app wrote, has
 no way to confirm sudo mode yet: `confirmedPassword()` never lets it through.
+
+### A download behind sudo mode
+
+The way back after the confirmation leads to the page the user asked for. If that is a [download](responses.md#downloads), a
+response with `Content-Disposition: attachment`, the browser saves the file and stays on the confirmation page with its empty
+field: to the user, nothing happened. The same goes for a guest whom `authenticate()` sends to sign in from a download link.
+
+Put a page in front of the download. Link to a `GET` page behind `confirmedPassword()` instead, and let that page offer the
+file with a link to the download route. The confirmation brings the user back to the page, and the click that follows falls
+inside the window that just opened. Keep `confirmedPassword()` on the download route as well: the page in front protects
+nothing on its own.
+
+If the window runs out while the page is open, the click leads to the confirmation again. After it, the browser again stays on
+the confirmation page.
 
 ### How password checks are counted
 
