@@ -1619,6 +1619,15 @@ describe('Session', () => {
     );
   });
 
+  it('reads no old() input from a session that is not started, and still refuses to flash input to it', () => {
+    const session = new Session(new MemorySessionStore(), config, plainSessionCodec);
+
+    expect(session.old()).toEqual({});
+    expect(session.old('title')).toBeUndefined();
+    expect(() => session.flashInput({ title: 'typed' })).toThrow('add the StartSession middleware');
+    expect(() => session.get('_old_input')).toThrow('add the StartSession middleware');
+  });
+
   it("as the Flasher of a route without StartSession: redirect().with() and .flash() name the declared route, never the request's path", () => {
     const session = new Session(new MemorySessionStore(), config, plainSessionCodec);
     const secret = ['reset', 'tok3n', '9x'].join('-');

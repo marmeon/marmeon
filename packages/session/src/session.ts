@@ -635,11 +635,14 @@ export class Session {
   /**
    * The input a form was sent back with — all of it, or one field: what the request itself flashed, else the record the page of the
    * submit took, else the plain flash data of the previous request — unless a record of a form sent back mirrors that copy (it is
-   * shown by the page of the submit alone). See `docs/session.md#flash-data`.
+   * shown by the page of the submit alone). `{}` (`undefined` for a key) when the session is not started, as on a route outside the
+   * `web` group. See `docs/session.md#flash-data`.
    */
   old(): Record<string, unknown>;
   old(key: string): unknown;
   old(key?: string): unknown {
+    // Nothing can have been flashed to a session this request did not load; flashing it still throws, so a missing StartSession shows there.
+    if (!this.#started) return key === undefined ? {} : undefined;
     const input = this.#shown(OLD_INPUT, 'input') ?? {};
 
     return key === undefined ? input : Object.hasOwn(input, key) ? input[key] : undefined;
