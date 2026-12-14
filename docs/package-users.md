@@ -174,7 +174,8 @@ export class BackOfficeServiceProvider implements ServiceProvider {
         editors.middleware(OfficeGuard.throttle('passkey-confirm-options')).post('/confirm-password/passkey/options', OfficePasskeyConfirmOptionsController).name('office.confirm.passkey.options');
         editors.post('/confirm-password/passkey', OfficePasskeyConfirmController).name('office.confirm.passkey').block();
         const sudo = editors.middleware(OfficeGuard.confirmedPassword({ confirmRoute: 'office.confirm' }));
-        sudo.post('/sessions/:signIn/end', EndSessionController).name('office.sessions.end');
+        // The sessions list is no sudo page: without `returnToReferer` the confirmation would send the editor to the fallback.
+        editors.middleware(OfficeGuard.confirmedPassword({ confirmRoute: 'office.confirm', returnToReferer: true })).post('/sessions/:signIn/end', EndSessionController).name('office.sessions.end');
         sudo.get('/secure', ShowSecureController).name('office.secure');
 
         // Proving the second factor again in this session, where `confirmedSecondFactor()` sends a session that has not proven one lately. A wrong code ends nothing.

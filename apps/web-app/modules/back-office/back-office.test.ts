@@ -135,15 +135,27 @@ describe('the back office with users of its own', () => {
       const other = fromLaptop[1]!.id;
       // A sign-in counts as a password confirmation for a quarter of an hour; ending another browser's needs a fresh one.
       app.travel({ minutes: 20 });
-      await laptop.post(`/office/sessions/${other}/end`).assertRedirect('/office/confirm-password');
+      const fromList = { referer: 'http://localhost/office/sessions' };
+      await laptop.post(`/office/sessions/${other}/end`, { headers: fromList }).assertRedirect('/office/confirm-password');
       expect(await list(laptop)).toHaveLength(2);
       await laptop.post('/office/confirm-password', { form: { password: 'wrong' } }).assertInvalid(['password']);
-      await laptop.post('/office/confirm-password', { form: { password: 'password' } }).assertRedirect();
+      // The confirmation returns to the list the form came from, not to a page of the sudo mode.
+      await laptop.post('/office/confirm-password', { form: { password: 'password' } }).assertRedirect('/office/sessions');
       await laptop.post(`/office/sessions/${other}/end`).assertRedirect('/office/sessions');
       expect((await list(laptop)).map((row) => row.current)).toEqual([true]);
       // The other browser is signed out of the back office.
       await phone.get('/office').assertRedirect('/office/login');
       await laptop.navigating().get('/office').assertOk().assertPage('office::Overview');
+    });
+
+    it('confirms to the fallback when the form came from another origin', async () => {
+      const laptop = browser(FIREFOX);
+      await editorSignsIn(laptop, eve);
+      app.travel({ minutes: 20 });
+      await laptop
+        .post('/office/sessions/none/end', { headers: { referer: 'https://evil.example/office/sessions' } })
+        .assertRedirect('/office/confirm-password');
+      await laptop.post('/office/confirm-password', { form: { password: 'password' } }).assertRedirect('/office/secure');
     });
 
     it('never ends a sign-in of the app, though its id is sent, and never lists one', async () => {
