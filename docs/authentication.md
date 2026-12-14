@@ -1435,12 +1435,12 @@ export class OfficeResetNotice {
 
 It has the nine settings a guard may set, each with a value: `rememberDays`, `sessionMaxHours` (in hours, as `settings` takes
 it), `passwordTimeoutSeconds`, `loginAttemptsPerMinute`, `accountSignInsPerDay`, `deviceCookieDays`, `resetMinutes`,
-`resetThrottleSeconds` and `twoFactorIssuer`. The issuer is the guard's own, else `APP_NAME`, and `undefined` when neither is set.
+`resetThrottleSeconds` and `twoFactorIssuer`. The issuer is the guard's own, else `APP_NAME`, and `undefined` when neither is set or the one that is set is blank.
 Nothing else of the app's configuration is in it.
 
-It is a frozen copy: assigning to it throws, and it cannot change what the guard enforces. Resolve it after
-`OfficeGuard.register(container)`, in the root, in a request's scope or in a command. Before that the container has no binding for
-it and refuses with error [K1](errors.md#server-error-codes). A `settings` function that returns a value outside its limits is error
+It is a frozen copy: assigning to it throws, and it cannot change what the guard enforces. Read it from `boot()` on, in a request, a job
+or a command, and not while a provider registers: an early read fixes the guard's settings before a later binding or an override
+can change them. Before `OfficeGuard.register(container)` the container has no binding for it and refuses with error [K1](errors.md#server-error-codes). A `settings` function that returns a value outside its limits is error
 [A8](errors.md#server-error-codes) when the token is resolved, as it is at boot: the token never falls back to the app's value.
 
 ### Signing out

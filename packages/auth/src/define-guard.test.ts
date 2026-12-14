@@ -252,6 +252,9 @@ describe("a guard's Settings", () => {
     expect(own.container.make(own.guard.Settings).twoFactorIssuer).toBe('Back Office');
     expect(app.container.make(app.guard.Settings).twoFactorIssuer).toBe('Shop');
     expect(neither.container.make(neither.guard.Settings).twoFactorIssuer).toBeUndefined();
+    const blankApp = registered(undefined, { ...appSettings, appName: '   ' } as unknown as AuthConfig);
+
+    expect(blankApp.container.make(blankApp.guard.Settings).twoFactorIssuer).toBeUndefined();
   });
 
   it('is refused before the guard is registered', () => {

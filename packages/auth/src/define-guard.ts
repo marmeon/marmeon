@@ -21,6 +21,7 @@ import { AccountSessions } from './account-sessions.ts';
 import { Auth, type AttemptError, type SignInOptions } from './auth.ts';
 import { AuthConfig } from './config.ts';
 import type { EmailChangeStore } from './email-changes.ts';
+import { twoFactorIssuer } from './issuer.ts';
 import { SessionFingerprints } from './fingerprint.ts';
 import { guardEvents, type GuardEventSet, type GuardEvents } from './guard-events.ts';
 import { slotEventsFor } from './slot-events.ts';
@@ -96,7 +97,7 @@ export interface EffectiveGuardSettings {
   readonly resetMinutes: number;
   /** Seconds before another reset link goes to the same address. */
   readonly resetThrottleSeconds: number;
-  /** What an authenticator app shows: the guard's own, else `APP_NAME`, `undefined` when neither is set. */
+  /** The issuer the guard passes to the authenticator app: its own, else `APP_NAME`; `undefined` when neither is set or the one used is blank. */
   readonly twoFactorIssuer: string | undefined;
 }
 
@@ -256,8 +257,9 @@ export interface GuardDefinition<U> {
   /** Reset links for the guard's users, on the guard's own table. */
   readonly PasswordBroker: Token<GuardPasswordBroker<U>>;
   /**
-   * The guard's settings over the app's `AUTH_*` values, as its services use them: a frozen copy. Resolving it before `register()` is
-   * error K1. See `docs/authentication.md#reading-a-guards-settings`.
+   * The guard's settings over the app's `AUTH_*` values, as its services use them: a frozen copy. Read it from `boot()` on, in a
+   * request, a job or a command, and not while a provider registers: an early read fixes the guard's settings before later bindings
+   * can change them. Resolving it before `register()` is error K1. See `docs/authentication.md#reading-a-guards-settings`.
    */
   readonly Settings: Token<EffectiveGuardSettings>;
   /**
@@ -367,7 +369,7 @@ function effectiveSettings(config: AuthConfig): EffectiveGuardSettings {
     deviceCookieDays: config.deviceCookieDays,
     resetMinutes: config.resetMinutes,
     resetThrottleSeconds: config.resetThrottleSeconds,
-    twoFactorIssuer: config.twoFactorIssuer ?? config.appName,
+    twoFactorIssuer: twoFactorIssuer(config),
   });
 }
 
