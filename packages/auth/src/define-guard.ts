@@ -21,6 +21,7 @@ import { AccountSessions } from './account-sessions.ts';
 import { Auth, type AttemptError, type SignInOptions } from './auth.ts';
 import { AuthConfig } from './config.ts';
 import type { EmailChangeStore } from './email-changes.ts';
+import { twoFactorIssuer } from './issuer.ts';
 import { SessionFingerprints } from './fingerprint.ts';
 import { guardEvents, type GuardEventSet, type GuardEvents } from './guard-events.ts';
 import { slotEventsFor } from './slot-events.ts';
@@ -75,6 +76,31 @@ export interface GuardSettings {
   readonly twoFactorIssuer?: string;
 }
 
+/**
+ * The settings a package guard ends up with: its own over the app's `AUTH_*` values, as the guard's services use them. Read through
+ * the guard's `Settings` token. See `docs/authentication.md#reading-a-guards-settings`.
+ */
+export interface EffectiveGuardSettings {
+  /** Days "Keep me signed in" lasts, 0 when it is off. */
+  readonly rememberDays: number;
+  /** The longest a sign-in lasts, in hours. */
+  readonly sessionMaxHours: number;
+  /** Seconds a password confirmation counts. */
+  readonly passwordTimeoutSeconds: number;
+  /** Password sign-ins a minute for one identifier from one client. */
+  readonly loginAttemptsPerMinute: number;
+  /** Password sign-ins a day for one account. */
+  readonly accountSignInsPerDay: number;
+  /** Days the device cookie lasts, 0 when it is off. */
+  readonly deviceCookieDays: number;
+  /** Minutes a password reset link works. */
+  readonly resetMinutes: number;
+  /** Seconds before another reset link goes to the same address. */
+  readonly resetThrottleSeconds: number;
+  /** The issuer the guard passes to the authenticator app: its own, else `APP_NAME`; `undefined` when neither is set or the one used is blank. */
+  readonly twoFactorIssuer: string | undefined;
+}
+
 interface GuardBaseOptions<U> {
   /**
    * A class implementing `UserProvider` on a table of the package's own. The container builds it; a package guard never reads the
@@ -83,7 +109,7 @@ interface GuardBaseOptions<U> {
   readonly users: Concrete<UserProvider<U>>;
   /** The prefix of the guard's tables (`office_` gives `office_sign_ins` and `office_password_reset_tokens`): lower case, digits and underscores, ending in `_`, at most 32 characters. */
   readonly tablePrefix: string;
-  /** Settings of the guard, or a function that reads them (from the config, say) when the guard is first used and at boot. */
+  /** Settings of the guard, or a function that reads them (from the config, say) when the guard is first used and at boot. The guard reads what it ends up with through `Settings`. */
   readonly settings?: GuardSettings | ((resolver: Resolver) => GuardSettings);
 }
 
@@ -231,6 +257,12 @@ export interface GuardDefinition<U> {
   /** Reset links for the guard's users, on the guard's own table. */
   readonly PasswordBroker: Token<GuardPasswordBroker<U>>;
   /**
+   * The guard's settings over the app's `AUTH_*` values, as its services use them: a frozen copy. Read it from `boot()` on, in a
+   * request, a job or a command, and not while a provider registers: an early read fixes the guard's settings before later bindings
+   * can change them. Resolving it before `register()` is error K1. See `docs/authentication.md#reading-a-guards-settings`.
+   */
+  readonly Settings: Token<EffectiveGuardSettings>;
+  /**
    * Only for the guard's signed-in users: `Route.middleware(OfficeGuard.authenticate({ loginRoute: 'office.login' }))`, then `ctx.user` is
    * the guard's user. Names the guard as the route's: the app's middleware refuses such a route (error A9) and the `Gate` answers no for a policy of another guard.
    */
@@ -324,6 +356,21 @@ function overlay(name: string, base: AuthConfig, given: unknown): AuthConfig {
   }
 
   return out;
+}
+
+/** A new, frozen object of exactly the guard's settings: never a spread of `config`, so no other setting of the app leaks and none can be written back. */
+function effectiveSettings(config: AuthConfig): EffectiveGuardSettings {
+  return Object.freeze({
+    rememberDays: config.rememberDays,
+    sessionMaxHours: config.sessionMaxSeconds / 3600,
+    passwordTimeoutSeconds: config.passwordTimeoutSeconds,
+    loginAttemptsPerMinute: config.loginAttemptsPerMinute,
+    accountSignInsPerDay: config.accountSignInsPerDay,
+    deviceCookieDays: config.deviceCookieDays,
+    resetMinutes: config.resetMinutes,
+    resetThrottleSeconds: config.resetThrottleSeconds,
+    twoFactorIssuer: twoFactorIssuer(config),
+  });
 }
 
 /** The services of one guard, under keys of their own: a guard's stores and settings are never found under a key of the app's. */
@@ -422,6 +469,7 @@ export class Guard {
   readonly Auth: Token<Auth>;
   readonly AccountSessions: Token<AccountSessions>;
   readonly PasswordBroker: Token<PasswordBroker>;
+  readonly Settings: Token<EffectiveGuardSettings>;
   readonly TwoFactor: Token<TwoFactor>;
   readonly Passkeys: Token<SecondFactorPasskeys>;
   /** What the `Passkeys` class gave the guard to work with, or `undefined` for a guard without passkeys. */
@@ -521,6 +569,7 @@ export class Guard {
     this.Auth = key('Auth');
     this.AccountSessions = key('AccountSessions');
     this.PasswordBroker = key('PasswordBroker');
+    this.Settings = key('Settings');
     this.TwoFactor = key('TwoFactor');
     this.Passkeys = key('Passkeys');
   }
@@ -543,6 +592,8 @@ export class Guard {
     // For the middleware of the guard, which the router makes in the request's scope.
     container.bind(tokens.context, (c) => context(c));
     container.singleton(tokens.settings, (c) => this.settings(c));
+    // A projection of the singleton: the value the boot checked and the services read, the `settings` function run once.
+    container.bind(this.Settings, (c) => effectiveSettings(c.make(tokens.settings)));
     container.bind(tokens.users, this.#users as never);
     // Each store on the guard's own table: the same id in the app's table is another account.
     container.singleton(

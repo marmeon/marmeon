@@ -1,6 +1,7 @@
 import {
   defineGuard,
   defineGuardSlot,
+  type EffectiveGuardSettings,
   type GuardAccountSessions,
   type GuardAuth,
   type GuardPasskeys,
@@ -30,6 +31,8 @@ export type OfficeAccountSessions = GuardAccountSessions<OfficeUser>;
 export const OfficeAccountSessions = OfficeGuard.AccountSessions;
 export type OfficeTwoFactor = GuardTwoFactor<OfficeUser>;
 export const OfficeTwoFactor = OfficeGuard.TwoFactor;
+export type OfficeSettings = EffectiveGuardSettings;
+export const OfficeSettings = OfficeGuard.Settings;
 export type OfficePasskeys = GuardPasskeys<OfficeUser, Passkeys>;
 export const OfficePasskeys = OfficeGuard.Passkeys;
 

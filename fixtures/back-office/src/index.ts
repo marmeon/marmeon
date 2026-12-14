@@ -7,7 +7,15 @@ export { DisableOfficeTwoFactorController } from './DisableOfficeTwoFactorContro
 export { DeleteEditorAccount } from './DeleteEditorAccount.ts';
 export { EditorSignInLog, type EditorSignIn } from './EditorSignInLog.ts';
 export { EndSessionController } from './EndSessionController.ts';
-export { EditorSlot, OfficeAccountSessions, OfficeAuth, OfficeGuard, OfficePasskeys, OfficeTwoFactor } from './guard.ts';
+export {
+  EditorSlot,
+  OfficeAccountSessions,
+  OfficeAuth,
+  OfficeGuard,
+  OfficePasskeys,
+  OfficeSettings,
+  OfficeTwoFactor,
+} from './guard.ts';
 // The type of the texts: it carries their keys into the app's `Translations`, and an app that rewords one of them takes it from here.
 export type { default as OfficeTexts } from './lang/en.ts';
 export { OfficeLoginController } from './OfficeLoginController.ts';

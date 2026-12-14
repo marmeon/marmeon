@@ -32,6 +32,7 @@ export default {
   sessions: {
     title: 'Deine Anmeldungen',
     current: 'dieser Browser',
+    lasts: 'Eine Anmeldung im Back Office gilt höchstens {hours, plural, one {# Stunde} other {# Stunden}}.',
     unknown: 'Unbekannter Browser',
     end: 'Abmelden',
     back: 'Zurück zum Back Office',

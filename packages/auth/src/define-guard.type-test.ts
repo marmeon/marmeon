@@ -6,6 +6,8 @@ import type { AccountSessions } from './account-sessions.ts';
 import type { Auth, AttemptError } from './auth.ts';
 import {
   defineGuard,
+  type EffectiveGuardSettings,
+  type GuardSettings,
   type GuardAccountSessions,
   type GuardAuth,
   type GuardDefinition,
@@ -51,6 +53,7 @@ export async function guardTypes(
   expectTypeOf(OfficeGuard.Auth).toEqualTypeOf<Token<GuardAuth<OfficeUser>>>();
   expectTypeOf(OfficeGuard.AccountSessions).toEqualTypeOf<Token<GuardAccountSessions<OfficeUser>>>();
   expectTypeOf(OfficeGuard.PasswordBroker).toEqualTypeOf<Token<GuardPasswordBroker<OfficeUser>>>();
+  expectTypeOf(OfficeGuard.Settings).toEqualTypeOf<Token<EffectiveGuardSettings>>();
 
   const attempted = await auth.attempt('ada@example.com', 'secret');
 
@@ -262,4 +265,17 @@ export function thePasskeysOptionPromisesWhatItDelivers(maybe: typeof Passkeys |
   });
 
   return wrong;
+}
+
+export function effectiveSettingsTypes(settings: EffectiveGuardSettings) {
+  expectTypeOf<EffectiveGuardSettings['resetMinutes']>().toEqualTypeOf<number>();
+  expectTypeOf<EffectiveGuardSettings['twoFactorIssuer']>().toEqualTypeOf<string | undefined>();
+  // A new guard setting without its effective value fails here.
+  expectTypeOf<keyof EffectiveGuardSettings>().toEqualTypeOf<keyof GuardSettings>();
+  // @ts-expect-error the settings are read-only
+  settings.resetMinutes = 5;
+  // @ts-expect-error a setting of the app, not of the guard
+  void settings.tokenPrefix;
+  // @ts-expect-error a setting of the app, not of the guard
+  void settings.rememberCookie;
 }

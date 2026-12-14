@@ -1,7 +1,7 @@
 import { Container, type Resolver } from '@marmeon/core';
 import { describe, expect, it } from 'vitest';
 import { AuthConfig } from './config.ts';
-import { defineGuard, Guard, GuardRegistry, guardRegistry, hasPackageGuards } from './define-guard.ts';
+import { defineGuard, Guard, GuardRegistry, type GuardSettings, guardRegistry, hasPackageGuards } from './define-guard.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
 
 class Users extends MemoryUsers<{ readonly id: number }> {}
@@ -144,5 +144,130 @@ describe('the guard registry', () => {
     guard.register(container);
     for (const key of [guard.Auth, guard.AccountSessions, guard.PasswordBroker]) expect(container.has(key)).toBe(true);
     expect(container.has(AuthConfig)).toBe(false);
+  });
+});
+
+describe("a guard's Settings", () => {
+  const appSettings = {
+    ...app,
+    appName: 'Shop',
+    tokenPrefix: 'mar_',
+    privateRegistration: false,
+    twoFactorIssuer: undefined,
+  } as unknown as AuthConfig;
+  const NAMES = [
+    'accountSignInsPerDay',
+    'deviceCookieDays',
+    'loginAttemptsPerMinute',
+    'passwordTimeoutSeconds',
+    'rememberDays',
+    'resetMinutes',
+    'resetThrottleSeconds',
+    'sessionMaxHours',
+    'twoFactorIssuer',
+  ];
+  const registered = (settings?: GuardSettings | ((resolver: Resolver) => GuardSettings), config: AuthConfig = appSettings) => {
+    const guard = defineGuard('office', {
+      users: Users,
+      tablePrefix: 'office_',
+      ...(settings === undefined ? {} : { settings }),
+    });
+    const container = new Container();
+
+    container.instance(AuthConfig, config);
+    guard.register(container);
+
+    return { guard, container };
+  };
+
+  it("is the guard's value over the app's", () => {
+    const { guard, container } = registered({ resetMinutes: 15, sessionMaxHours: 8 });
+
+    expect(container.make(guard.Settings)).toEqual({
+      rememberDays: 30,
+      sessionMaxHours: 8,
+      passwordTimeoutSeconds: 900,
+      loginAttemptsPerMinute: 5,
+      accountSignInsPerDay: 100,
+      deviceCookieDays: 90,
+      resetMinutes: 15,
+      resetThrottleSeconds: 60,
+      twoFactorIssuer: 'Shop',
+    });
+    expect(container.make(AuthConfig).resetMinutes).toBe(60);
+  });
+
+  it("is the app's value where the guard sets none", () => {
+    const { guard, container } = registered();
+
+    expect(container.make(guard.Settings)).toMatchObject({ resetMinutes: 60, sessionMaxHours: 24 });
+  });
+
+  it("has exactly the keys of a guard's settings", () => {
+    const { guard, container } = registered({ resetMinutes: 15 });
+
+    expect(Object.keys(container.make(guard.Settings)).sort()).toEqual(NAMES);
+  });
+
+  it('is frozen, so assigning to it throws', () => {
+    const { guard, container } = registered();
+    const settings = container.make(guard.Settings);
+
+    expect(Object.isFrozen(settings)).toBe(true);
+    expect(() => {
+      (settings as { loginAttemptsPerMinute: number }).loginAttemptsPerMinute = 60;
+    }).toThrow(TypeError);
+  });
+
+  it("keeps two guards' settings apart in one container", () => {
+    const office = registered({ resetMinutes: 15 });
+    const shop = defineGuard('shop', { users: Users, tablePrefix: 'shop_', settings: { resetMinutes: 30 } });
+
+    shop.register(office.container);
+    expect(office.container.make(office.guard.Settings).resetMinutes).toBe(15);
+    expect(office.container.make(shop.Settings).resetMinutes).toBe(30);
+    expect(office.container.make(AuthConfig).resetMinutes).toBe(60);
+  });
+
+  it("reads the value the guard's services use, computing it once", () => {
+    let calls = 0;
+    const { guard, container } = registered(() => {
+      calls += 1;
+
+      return { resetMinutes: 20 };
+    });
+
+    expect(container.make((guard as unknown as Guard).tokens.settings).resetMinutes).toBe(20);
+    expect(container.make(guard.Settings).resetMinutes).toBe(20);
+    expect(container.make(guard.Settings).resetMinutes).toBe(20);
+    expect(container.createScope().make(guard.Settings).resetMinutes).toBe(20);
+    expect(calls).toBe(1);
+  });
+
+  it('takes the issuer an authenticator app shows', () => {
+    const own = registered({ twoFactorIssuer: 'Back Office' });
+    const app = registered();
+    const neither = registered(undefined, { ...appSettings, appName: undefined } as unknown as AuthConfig);
+
+    expect(own.container.make(own.guard.Settings).twoFactorIssuer).toBe('Back Office');
+    expect(app.container.make(app.guard.Settings).twoFactorIssuer).toBe('Shop');
+    expect(neither.container.make(neither.guard.Settings).twoFactorIssuer).toBeUndefined();
+    const blankApp = registered(undefined, { ...appSettings, appName: '   ' } as unknown as AuthConfig);
+
+    expect(blankApp.container.make(blankApp.guard.Settings).twoFactorIssuer).toBeUndefined();
+  });
+
+  it('is refused before the guard is registered', () => {
+    const guard = defineGuard('office', { users: Users, tablePrefix: 'office_' });
+    const container = new Container();
+
+    container.instance(AuthConfig, appSettings);
+    expect(() => container.make(guard.Settings)).toThrow(/\[marmeon:K1\]/);
+  });
+
+  it("never falls back to the app's value", () => {
+    const { guard, container } = registered(() => ({ resetMinutes: 5000 }));
+
+    expect(() => container.make(guard.Settings)).toThrow(/\[marmeon:A8\].*resetMinutes/);
   });
 });

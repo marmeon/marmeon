@@ -18,6 +18,7 @@ import {
 } from '../auth.ts';
 import { missingMiddleware } from '../guard-stamp.ts';
 import { claimTransaction, refuseInTransaction } from '../mysql.ts';
+import { twoFactorIssuer } from '../issuer.ts';
 import { logQuietly } from '../quiet-log.ts';
 import { writeAuth } from '../session-keys.ts';
 import { claimRefused } from '../account-sessions.ts';
@@ -576,9 +577,9 @@ export class TwoFactor {
   }
 
   #issuer(): string {
-    const issuer = this.#config.twoFactorIssuer ?? this.#config.appName;
+    const issuer = twoFactorIssuer(this.#config);
 
-    if (issuer === undefined || issuer.trim() === '')
+    if (issuer === undefined)
       throw new Error("Two-factor authentication needs the app's name for the authenticator app: set APP_NAME.");
 
     return issuer;

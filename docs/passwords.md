@@ -87,6 +87,8 @@ export class SendPasswordResetLinkJob {
 }
 ```
 
+A guard of a package reads its own `resetMinutes` from its `Settings` token instead: see [reading a guard's settings](authentication.md#reading-a-guards-settings).
+
 `createToken(email)` returns a [`Result`](errors.md#results): `ok` with the user and a new token, or an `err` of kind `unavailable`
 for an address without an account and while the last token for that address is younger than `AUTH_RESET_THROTTLE_SECONDS`, 60 seconds by
 default. So one address gets at most one mail a minute, however often someone asks. It is one kind on purpose: a kind such as
