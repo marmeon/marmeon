@@ -68,6 +68,10 @@ export async function guardTypes(
   const token = await broker.createToken('ada@example.com');
 
   if (token.ok) expectTypeOf(token.value.user).toEqualTypeOf<OfficeUser>();
+  const trusted = await broker.createTokenForTrustedCaller('ada@example.com');
+
+  if (trusted.ok) expectTypeOf(trusted.value.user).toEqualTypeOf<OfficeUser>();
+  else expectTypeOf(trusted.error).toEqualTypeOf<{ readonly kind: 'not-found' } | { readonly kind: 'throttled' }>();
   const reset = await broker.reset('ada@example.com', 'token', 'password');
 
   if (reset.ok) expectTypeOf(reset.value).toEqualTypeOf<OfficeUser>();
@@ -77,6 +81,11 @@ export async function theAppsServicesAreUnchanged(auth: Auth, accounts: AccountS
   expectTypeOf(await auth.user()).toEqualTypeOf<AuthUser | undefined>();
   expectTypeOf(accounts.end).parameter(0).toEqualTypeOf<AuthUser extends { readonly id: infer Id } ? Id : never>();
   expectTypeOf(await broker.reset('a', 'b', 'c')).toEqualTypeOf<Awaited<ReturnType<PasswordBroker['reset']>>>();
+  expectTypeOf(await broker.createToken('a')).toEqualTypeOf<
+    Result<{ user: AuthUser; token: string }, { readonly kind: 'unavailable' }>
+  >();
+  // @ts-expect-error createToken takes no options: the telling answer has its own method
+  await broker.createToken('a', { trusted: true });
 }
 
 // @ts-expect-error `users` is a class, not an instance

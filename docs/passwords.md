@@ -90,7 +90,7 @@ export class SendPasswordResetLinkJob {
 `createToken(email)` returns a [`Result`](errors.md#results): `ok` with the user and a new token, or an `err` of kind `unavailable`
 for an address without an account and while the last token for that address is younger than `AUTH_RESET_THROTTLE_SECONDS`, 60 seconds by
 default. So one address gets at most one mail a minute, however often someone asks. It is one kind on purpose: a kind such as
-`unknown-email` would invite an answer that says "no account".
+`unknown-email` would invite an answer that says "no account". A trusted caller that has to tell the two apart has [its own method](#from-a-trusted-caller).
 
 - **The token** is 256 random bits. The `password_reset_tokens` table keeps only its SHA-256 hash, one row per address: a new
   token replaces the older one, and with it the older link.
@@ -99,6 +99,51 @@ default. So one address gets at most one mail a minute, however often someone as
 - **The link comes from `APP_URL`,** never from a request's `Host` header, so nobody can make the mail point to another site.
 
 The starter kit also limits the form to five requests a minute per client with `throttle('auth.password-reset-link')`, and the form that sets the new password to ten with `throttle('auth.password-reset')`.
+
+### From a trusted caller
+
+An operator who mails someone a link wants to hear "no account has this address" or "wait a minute", and a public form must never say
+either. `createTokenForTrustedCaller(email)` makes the same token as `createToken()`, takes the address in the same form (trimmed, lower
+case) and answers `ok` with the user and the token, or an `err` of kind `not-found` for an address without an account, or `throttled`
+while the last token for that address is younger than `AUTH_RESET_THROTTLE_SECONDS`. Both methods share one throttle, so a link from
+either blocks the other. The error carries the kind only; you know the window, because it is your setting.
+
+```ts title="apps/web-app/modules/auth/commands/SendPasswordResetLinkCommand.ts"
+async handle({ args, output }: CommandInput): Promise<number> {
+  if (args.length !== 1 || args[0]!.trim() === '') {
+    output.error(`Usage: marmeon auth:send-reset-link ${SendPasswordResetLinkCommand.usage}`);
+
+    return 1;
+  }
+
+  const email = args[0]!.trim().toLowerCase();
+  const issued = await this.#broker.createTokenForTrustedCaller(email);
+
+  if (!issued.ok) {
+    output.error(
+      issued.error.kind === 'not-found'
+        ? `No account has the address ${email}.`
+        : `A link went out to ${email} less than ${this.#auth.resetThrottleSeconds} seconds ago (AUTH_RESET_THROTTLE_SECONDS). Try again then.`,
+    );
+
+    return 1;
+  }
+
+  const { user, token } = issued.value;
+  const url = new URL(this.#router.url('auth.password.reset', {}, { token, email }), this.#app.url);
+  const t = this.#translators.for(user.locale);
+
+  await this.#mailer.queue(new ResetPasswordMail(user, url.href, this.#auth.resetMinutes, t), { queue: 'mail' });
+  output.success(`Sent a reset link to ${email}.`);
+
+  return 0;
+}
+```
+
+This command is an example in `apps/web-app`; `make:auth` does not generate it.
+
+**Never let its answer reach a public form or an API anyone can call: it tells whether an address has an account.** This is a help, not a
+guard: nothing stops a controller from calling the method, so its name and this page are the defence. For "forgot password" use `createToken()`.
 
 ## The link
 

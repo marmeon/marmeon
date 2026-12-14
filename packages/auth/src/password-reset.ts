@@ -217,18 +217,36 @@ export class PasswordBroker {
 
   /**
    * A token for `email` (trimmed and lower-case, as the starter kit's `SendPasswordResetLinkRequest` makes it: the store keys links by it, and ending sessions or a new password deletes the link under that form), or an `err` of kind `unavailable`. There is one kind for an unknown e-mail and for
-   * one within `AUTH_RESET_THROTTLE_SECONDS` of the last token, so the answer never tells whether an account exists.
+   * one within `AUTH_RESET_THROTTLE_SECONDS` of the last token, so the answer never tells whether an account exists. A trusted caller that must tell the two apart uses `createTokenForTrustedCaller()`.
    */
   async createToken(email: string): Promise<Result<{ user: AuthUser; token: string }, { readonly kind: 'unavailable' }>> {
+    const issued = await this.#issue(email);
+
+    // Rebuilt, never forwarded: one kind, so the answer never tells whether an account exists.
+    return issued.ok ? issued : err({ kind: 'unavailable' });
+  }
+
+  /**
+   * Like `createToken()`, but tells an address without an account (`not-found`) from one whose last link is too young (`throttled`). Its answer must never reach a response of a public form or of an API anyone can call, since it tells whether an account exists. Pass the address trimmed and in lower case, as for `createToken()`: links are stored and deleted under that form. See `docs/passwords.md#from-a-trusted-caller`.
+   */
+  async createTokenForTrustedCaller(
+    email: string,
+  ): Promise<Result<{ user: AuthUser; token: string }, { readonly kind: 'not-found' } | { readonly kind: 'throttled' }>> {
+    return this.#issue(email);
+  }
+
+  async #issue(
+    email: string,
+  ): Promise<Result<{ user: AuthUser; token: string }, { readonly kind: 'not-found' } | { readonly kind: 'throttled' }>> {
     const users = this.#guard.users();
 
     assertSignInFinder(users);
     const found = await users.findForSignIn(email);
 
-    if (!found) return err({ kind: 'unavailable' });
+    if (!found) return err({ kind: 'not-found' });
     const created = await this.#guard.passwordResets().create(email, this.#guard.settings.resetThrottleSeconds);
 
-    return created.ok ? ok({ user: found.user, token: created.value }) : err({ kind: 'unavailable' });
+    return created.ok ? ok({ user: found.user, token: created.value }) : err({ kind: 'throttled' });
   }
 
   /**

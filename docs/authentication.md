@@ -1360,7 +1360,7 @@ route limits, so it is error [A8](errors.md#server-error-codes). `users` is a cl
 table of the package's own; the container builds it, so it may take the connection or the hasher as constructor parameters. A
 controller of the package takes the guard's services and calls these methods on them, as it does on `Auth`, `AccountSessions` and
 `PasswordBroker`: `attempt()`, `signIn()`, `signOut()`, `user()`, `checkPassword()`, `signIns()`, `endSignIn()`, `updatePassword()`,
-`createToken()`, `reset()` and `end()`. The types name the guard's user instead of the app's.
+`createToken()`, `reset()` and `end()`. The types name the guard's user instead of the app's. The guard's broker also has `createTokenForTrustedCaller()`, for a trusted caller only (a command, never a request path): see [from a trusted caller](passwords.md#from-a-trusted-caller).
 
 The guard's name is lower case letters, digits and single hyphens, starts with a letter and has at most 32 characters. `web`,
 `api`, `app`, `auth` and `marmeon` are taken. The table prefix has lower case letters, digits and underscores, starts with a letter

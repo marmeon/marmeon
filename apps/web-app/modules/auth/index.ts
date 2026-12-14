@@ -14,6 +14,7 @@ import { SendPasswordResetLinkJob } from './jobs/SendPasswordResetLinkJob.ts';
 import { SendWelcomeMailJob } from './jobs/SendWelcomeMailJob.ts';
 import { AuthServiceProvider } from './AuthServiceProvider.ts';
 import { PruneUnverifiedCommand } from './commands/PruneUnverifiedCommand.ts';
+import { SendPasswordResetLinkCommand } from './commands/SendPasswordResetLinkCommand.ts';
 import { NewSignInNotification } from './notifications/NewSignInNotification.ts';
 import { UserRecipients } from './UserRecipients.ts';
 import { DemoUsersSeeder } from './seeders/DemoUsersSeeder.ts';
@@ -65,7 +66,8 @@ export default defineModule({
   // Scheduled work: the nightly prune of tokens, expired changes of address and unconfirmed accounts (marmeon schedule:work).
   schedule,
   // marmeon auth:prune-unverified — the accounts whose address was not confirmed in time (the schedule runs it nightly).
+  // marmeon auth:send-reset-link <email> — an operator mails an account a link to set a new password (a trusted caller: it says "no account" or "wait").
   // marmeon auth:end-sessions and auth:reset-two-factor come with @marmeon/auth.
   // Other modules clear what belongs to a deleted account by listening to AccountDeleted (user-profile: the avatar; notifications).
-  commands: [PruneUnverifiedCommand],
+  commands: [PruneUnverifiedCommand, SendPasswordResetLinkCommand],
 });
