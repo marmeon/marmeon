@@ -48,6 +48,7 @@ export type {
   FlashKey,
   FlashMessage,
   FlashValue,
+  PackageFlashData,
   Upload,
   UploadField,
   UploadToken,

@@ -6,7 +6,7 @@ import { useRouterContext } from './app.tsx';
 export type FlashHandler<K extends FlashKey> = (data: FlashMessage<K>['data'], message: FlashMessage<K>) => void;
 
 /**
- * Runs `handler` for every flash message of `key`, typed by the app's `FlashData` — exactly once per message, never again for
+ * Runs `handler` for every flash message of `key`, typed by `FlashData` and `PackageFlashData` — exactly once per message, never again for
  * a reload, Back/Forward or a page shown from memory; messages nobody heard before this component mounted fire at once. In the
  * browser only (an effect): on the server, the page object's `flash` is what a `<noscript>` may show.
  * See docs/pages.md#flash-messages.

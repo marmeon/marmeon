@@ -9,6 +9,9 @@ export class ShowStatusController extends Controller {
       { name: 'Mail', state: 'degraded' },
     ];
 
-    return this.view('status::Index', { services });
+    const attention = services.filter((service) => service.state !== 'up').map((service) => service.name);
+    const page = this.view('status::Index', { services });
+
+    return attention.length > 0 ? page.flash('status.attention', { services: attention }) : page;
   }
 }

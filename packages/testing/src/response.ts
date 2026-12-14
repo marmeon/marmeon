@@ -557,8 +557,8 @@ export class TestResponse {
   }
 
   /**
-   * The response delivers a flash message of `key` — with data that contains `data`, when given (typed by the app's
-   * `FlashData`): `assertFlash('toast', { message: 'Profile saved.' })`.
+   * The response delivers a flash message of `key` — with data that contains `data`, when given (typed by
+   * `FlashData` and `PackageFlashData`): `assertFlash('toast', { message: 'Profile saved.' })`.
    */
   assertFlash<const K extends string>(key: CheckFlashKey<K>, data?: DeepPartial<FlashValue<K>>): this {
     const messages = this.flash().filter((message) => message.key === key);

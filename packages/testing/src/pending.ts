@@ -110,7 +110,7 @@ export class PendingTestResponse implements PromiseLike<TestResponse> {
     return this.#queue((r) => r.assertActionRedirect(...args));
   }
 
-  /** See {@link TestResponse.assertFlash} — typed by the app's `FlashData`. */
+  /** See {@link TestResponse.assertFlash} — typed by `FlashData` and `PackageFlashData`. */
   assertFlash<const K extends string>(key: CheckFlashKey<K>, data?: DeepPartial<FlashValue<K>>): this {
     return this.#queue((r) => r.assertFlash<K>(key, data));
   }
