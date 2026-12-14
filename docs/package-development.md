@@ -253,6 +253,12 @@ glob gets no list, so no injection code reaches a client bundle. `marmeon packag
 [island](deferred-props.md#the-islands-route); a package built before that mark existed answers an island's request with a 404 until
 it is built again, because the app's loader leaves `node_modules` alone.
 
+## Mails
+
+A package that sends mail does not know the app's frame. A service of the package injects `MailLayout` of `@marmeon/mail` and passes
+it to the mail it constructs with `new`; the mail returns `layout.frame({ locale, preview, body })` from `content()`. The app's frame
+then surrounds the package's mails, and an app that binds none gets a plain one. See [Mails of a package](mail.md#mails-of-a-package).
+
 ## Drivers
 
 A package can bring a driver for a service that selects its drivers by name, such as a queue driver for SQS. It lists a factory in

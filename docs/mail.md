@@ -354,6 +354,8 @@ browser](vite.md#server-code-in-the-browser)). A mail view is TSX that Node cann
 of your `tsconfig.json`: `react-jsx` and `react-jsxdev` both compile as `react-jsx`, since a mail needs no development helpers, and
 any other `jsx` mode is refused.
 
+A package's mails do not live here: they use [`MailLayout`](#mails-of-a-package) for the frame of your app.
+
 ### The components
 
 The components are MJML's tags under the names of the tags (`mj-text` is `MjmlText`; the root `mjml` is `MjmlDocument`, because `Mjml` is the class of `@marmeon/mail`), and every one has the props of
@@ -401,6 +403,87 @@ fallback and nothing else: the render does not wait, so load the data before `to
 The components stand on `@faire/mjml-react`, in a version Marmeon pins exactly. Your app never installs or imports it, and the API is
 that of `@marmeon/react/mail`: the names, the prop types and the checks above are Marmeon's own, so replacing the library is no
 change an app has to follow. [Releases](releases.md#libraries-the-framework-builds-on) lists what is promised.
+
+## Mails of a package
+
+A package that sends mail does not know your frame, so it asks the container for it. `@marmeon/mail` declares `MailLayout`, a
+contract with one function, `frame({ locale, preview, body })`, that returns the whole mail as MJML. A service of the package
+injects `MailLayout` and passes it to the mail it constructs with `new`. The mail puts its content into `body`: the MJML tags that
+go inside one `<mj-column>`, such as `mj-text` and `mj-button`. The text version is derived from the HTML, as for any MJML mail.
+
+```ts title="src/InviteService.ts"
+import { Mailer, MailLayout } from '@marmeon/mail';
+import { InviteMail } from './InviteMail.ts';
+
+export class InviteService {
+  readonly #mailer: Mailer;
+  readonly #layout: MailLayout;
+
+  constructor(mailer: Mailer, layout: MailLayout) {
+    this.#mailer = mailer;
+    this.#layout = layout;
+  }
+
+  async invite(address: string, locale: string) {
+    await this.#mailer.send(new InviteMail(this.#layout, address, locale));
+  }
+}
+```
+
+```ts title="src/InviteMail.ts"
+import { mjml, type MailLayout, type Mailable } from '@marmeon/mail';
+
+export class InviteMail implements Mailable {
+  readonly #layout: MailLayout;
+  readonly #address: string;
+  readonly #locale: string;
+
+  constructor(layout: MailLayout, address: string, locale: string) {
+    this.#layout = layout;
+    this.#address = address;
+    this.#locale = locale;
+  }
+
+  envelope() {
+    return { to: this.#address, subject: 'You are invited' };
+  }
+
+  content() {
+    return this.#layout.frame({
+      locale: this.#locale,
+      preview: 'Your invitation is waiting',
+      body: mjml`<mj-text>You are invited.</mj-text>`,
+    });
+  }
+}
+```
+
+The type requires the body to be an `Mjml`. The plain default frame refuses anything else with a `TypeError`; a frame of yours decides for itself.
+
+Without a binding of yours, the container holds a plain frame: system fonts, no image or font of another host, one white section.
+To put the package's mails into your own frame, bind `MailLayout` in a provider of one of your modules. A module registers after the
+packages ([providers](providers.md#the-order)), so your binding wins. This example takes the template frame of
+`make:mail --template`:
+
+```ts title="modules/ui/UiServiceProvider.ts"
+import type { Container } from '@marmeon/core';
+import { Translators } from '@marmeon/i18n';
+import { MailLayout } from '@marmeon/mail';
+import { layout } from './mail/layout.ts';
+
+export class UiServiceProvider {
+  register(container: Container): void {
+    container.singleton(MailLayout, (c) => {
+      const translators = c.make(Translators);
+
+      return { frame: ({ locale, preview, body }) => layout(translators.for(locale), { preview, body }) };
+    });
+  }
+}
+```
+
+List the provider in the `providers` of the module's `index.ts` ([modules](modules.md)). `layout` is the template frame of [One frame for several modules](#one-frame-for-several-modules). `@marmeon/mail` does not depend on
+`@marmeon/i18n`, so the frame gets the `locale` as a string and your binding looks up the translator.
 
 ## Sending mails
 
