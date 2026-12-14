@@ -9,6 +9,7 @@ interface Installed {
   spec?: string;
   dev?: boolean;
   dependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
   nested?: Record<string, Installed>;
 }
 
@@ -18,8 +19,8 @@ function write(file: string, value: unknown): void {
 }
 
 function install(modules: string, packages: Record<string, Installed>): void {
-  for (const [name, { version, dependencies, nested }] of Object.entries(packages)) {
-    write(join(modules, name, 'package.json'), { name, version, dependencies });
+  for (const [name, { version, dependencies, peerDependencies, nested }] of Object.entries(packages)) {
+    write(join(modules, name, 'package.json'), { name, version, dependencies, peerDependencies });
     if (nested) install(join(modules, name, 'node_modules'), nested);
   }
 }
@@ -94,15 +95,20 @@ describe('packageProblems', () => {
   });
 
   it('does not print a version it cannot read in the error of the transitive walk', () => {
+    // The peer belongs to a package one level down, which only the walk reaches.
     const root = app({
       '@marmeon/core': { version: RC },
-      'some-plugin': { version: '2.0.0', nested: { '@marmeon/storage': { version: '9.9.9\n! FAKE' } } },
-    });
-
-    write(join(root, 'node_modules/some-plugin/package.json'), {
-      name: 'some-plugin',
-      version: '2.0.0',
-      peerDependencies: { '@marmeon/storage': RC },
+      'some-plugin': {
+        version: '2.0.0',
+        dependencies: { inner: '1.0.0' },
+        nested: {
+          inner: {
+            version: '1.0.0',
+            peerDependencies: { '@marmeon/storage': RC },
+            nested: { '@marmeon/storage': { version: '9.9.9\n! FAKE' } },
+          },
+        },
+      },
     });
     const problems = problemsAgainst(root, '@marmeon/core', { transitive: true })!;
 
@@ -119,18 +125,21 @@ describe('packageProblems', () => {
     ['key', '@marmeon/x\n! FAKE KEY/../../../y', undefined],
     ['name', '@marmeon/storage', '@marmeon/y\n! FAKE NAME'],
   ])('does not print a %s of a manifest that adds a line, in the error of the transitive walk', (_label, key, realName) => {
+    // The peer belongs to a package one level down, which only the walk reaches.
     const root = app({
       '@marmeon/core': { version: RC },
-      'some-plugin': { version: '2.0.0', nested: { [key]: { version: '0.4.0' } } },
+      'some-plugin': {
+        version: '2.0.0',
+        dependencies: { inner: '1.0.0' },
+        nested: { inner: { version: '1.0.0', peerDependencies: { [key]: RC }, nested: { [key]: { version: '0.4.0' } } } },
+      },
     });
 
-    write(join(root, 'node_modules/some-plugin/package.json'), {
-      name: 'some-plugin',
-      version: '2.0.0',
-      peerDependencies: { [key]: RC },
-    });
     if (realName !== undefined)
-      write(join(root, 'node_modules/some-plugin/node_modules', key, 'package.json'), { name: realName, version: '0.4.0' });
+      write(join(root, 'node_modules/some-plugin/node_modules/inner/node_modules', key, 'package.json'), {
+        name: realName,
+        version: '0.4.0',
+      });
     const problems = problemsAgainst(root, '@marmeon/core', { transitive: true })!;
 
     expect(problems).toHaveLength(1);
@@ -243,6 +252,240 @@ describe('packageProblems', () => {
         message: expect.stringContaining(`some-plugin 2.0.0 uses @marmeon/core 0.9.0, a second copy next to the app's ${RC}`),
       }),
     ]);
+  });
+
+  it('finds the newer framework package a peer of a package of someone else resolves to, when the app does not list it', () => {
+    const root = app({
+      '@marmeon/core': { version: RC },
+      'some-plugin': {
+        version: '2.0.0',
+        peerDependencies: { '@marmeon/chat-notifications': '^1.0.0-rc.1' },
+        nested: { '@marmeon/chat-notifications': { version: '1.0.0' } },
+      },
+    });
+
+    expect(packageProblems(root)).toEqual([
+      expect.objectContaining({
+        severity: 'error',
+        message: `some-plugin 2.0.0 uses @marmeon/chat-notifications 1.0.0 as its peer, not the app's ${RC} — list @marmeon/chat-notifications in the app in that version`,
+        fix: `pnpm add -E @marmeon/chat-notifications@${RC}`,
+      }),
+    ]);
+  });
+
+  it('finds that peer where the package manager put it next to the app, unlisted', () => {
+    const root = app({
+      '@marmeon/core': { version: RC },
+      'some-plugin': { version: '2.0.0', peerDependencies: { '@marmeon/chat-notifications': '^1.0.0-rc.1' } },
+    });
+
+    write(join(root, 'node_modules/@marmeon/chat-notifications/package.json'), {
+      name: '@marmeon/chat-notifications',
+      version: '1.0.0',
+    });
+    expect(packageProblems(root)).toEqual([
+      expect.objectContaining({
+        severity: 'error',
+        message: `some-plugin 2.0.0 uses @marmeon/chat-notifications 1.0.0 as its peer, not the app's ${RC} — list @marmeon/chat-notifications in the app in that version`,
+        fix: `pnpm add -E @marmeon/chat-notifications@${RC}`,
+      }),
+    ]);
+  });
+
+  it('finds nothing for a peer of a package of someone else in the version of the app', () => {
+    const root = app({
+      '@marmeon/core': { version: RC },
+      'some-plugin': { version: '2.0.0', peerDependencies: { '@marmeon/chat-notifications': '^1.0.0-rc.1' } },
+    });
+
+    write(join(root, 'node_modules/@marmeon/chat-notifications/package.json'), {
+      name: '@marmeon/chat-notifications',
+      version: RC,
+    });
+    expect(packageProblems(root)).toEqual([]);
+  });
+
+  it("leaves a peer the app lists to the error about the app's own version", () => {
+    const root = app({
+      '@marmeon/core': { version: RC },
+      '@marmeon/chat-notifications': { version: '0.4.0' },
+      'some-plugin': {
+        version: '2.0.0',
+        peerDependencies: { '@marmeon/chat-notifications': '^1.0.0-rc.1' },
+        nested: { '@marmeon/chat-notifications': { version: '1.0.0' } },
+      },
+    });
+    const messages = packageProblems(root)!.map((problem) => problem.message);
+
+    expect(messages).toContainEqual(expect.stringContaining('@marmeon/chat-notifications is 0.4.0'));
+    expect(messages.filter((message) => message.includes('as its peer'))).toEqual([]);
+  });
+
+  it('finds the peer of a package the app lists as a development dependency', () => {
+    const root = app({
+      '@marmeon/core': { version: RC },
+      'some-plugin': {
+        version: '2.0.0',
+        dev: true,
+        peerDependencies: { '@marmeon/chat-notifications': '^1.0.0-rc.1' },
+        nested: { '@marmeon/chat-notifications': { version: '1.0.0' } },
+      },
+    });
+
+    expect(packageProblems(root)).toEqual([
+      expect.objectContaining({ severity: 'error', message: expect.stringContaining('as its peer') }),
+    ]);
+  });
+
+  it.each([
+    ['when it is declared as a dependency and as a peer', { group: 'both' }, {}],
+    ['when the walk sees it as well', { group: 'peer' }, { transitive: true }],
+  ] as const)('reports a peer in another version once %s', (_label, { group }, options) => {
+    const range = { '@marmeon/chat-notifications': '^1.0.0-rc.1' };
+    const root = app({
+      '@marmeon/core': { version: RC },
+      'some-plugin': {
+        version: '2.0.0',
+        ...(group === 'both' ? { dependencies: range } : {}),
+        peerDependencies: range,
+        nested: { '@marmeon/chat-notifications': { version: '1.0.0' } },
+      },
+    });
+
+    expect(problemsAgainst(root, '@marmeon/core', options)).toHaveLength(1);
+  });
+
+  it('reports a peer in another version once when the app resolves a copy of its own elsewhere', () => {
+    const root = app({
+      '@marmeon/core': { version: RC },
+      'some-plugin': {
+        version: '2.0.0',
+        peerDependencies: { '@marmeon/chat-notifications': '^1.0.0-rc.1' },
+        nested: { '@marmeon/chat-notifications': { version: '1.0.0' } },
+      },
+    });
+
+    write(join(root, 'node_modules/@marmeon/chat-notifications/package.json'), {
+      name: '@marmeon/chat-notifications',
+      version: RC,
+    });
+    expect(packageProblems(root)).toEqual([
+      expect.objectContaining({ severity: 'error', message: expect.stringContaining('as its peer') }),
+    ]);
+  });
+
+  it('does not print a version it cannot read in the error about a peer', () => {
+    const root = app({
+      '@marmeon/core': { version: RC },
+      'some-plugin': {
+        version: '2.0.0\n! FAKE',
+        peerDependencies: { '@marmeon/chat-notifications': '^1.0.0-rc.1' },
+        nested: { '@marmeon/chat-notifications': { version: '9.9.9\n! FAKE' } },
+      },
+    });
+    const [problem] = packageProblems(root)!;
+
+    expect(problem?.message).toBe(
+      `some-plugin in a version that cannot be read uses @marmeon/chat-notifications in a version that cannot be read as its peer, not the app's ${RC} — list @marmeon/chat-notifications in the app in that version`,
+    );
+    expect(packageAdvice(root).join('')).not.toContain('\n');
+  });
+
+  it('reports a peer once when the app resolves a copy elsewhere in the same version', () => {
+    const root = app({
+      '@marmeon/core': { version: RC },
+      'some-plugin': {
+        version: '2.0.0',
+        peerDependencies: { '@marmeon/chat-notifications': '^1.0.0-rc.1' },
+        nested: { '@marmeon/chat-notifications': { version: '1.0.0' } },
+      },
+    });
+
+    write(join(root, 'node_modules/@marmeon/chat-notifications/package.json'), {
+      name: '@marmeon/chat-notifications',
+      version: '1.0.0',
+    });
+    expect(packageProblems(root)).toEqual([
+      expect.objectContaining({ severity: 'error', message: expect.stringContaining('as its peer') }),
+    ]);
+  });
+
+  it('judges the copy of a linked package that the app loads when strict, not one of the same name above the app', () => {
+    const outer = realpathSync(tempDir('marmeon-packages-outer-'));
+    const root = join(outer, 'app');
+    const plugin = join(outer, 'plugin');
+
+    write(join(root, 'package.json'), { name: 'shop', dependencies: { '@marmeon/core': RC, 'some-plugin': 'link:../plugin' } });
+    write(join(root, 'node_modules/@marmeon/core/package.json'), { name: '@marmeon/core', version: RC });
+    write(join(plugin, 'package.json'), {
+      name: 'some-plugin',
+      peerDependencies: { '@marmeon/chat-notifications': '^1.0.0-rc.1' },
+    });
+    write(join(plugin, 'node_modules/@marmeon/chat-notifications/package.json'), {
+      name: '@marmeon/chat-notifications',
+      version: RC,
+    });
+    link(plugin, join(root, 'node_modules/some-plugin'));
+    write(join(outer, 'node_modules/some-plugin/package.json'), {
+      name: 'some-plugin',
+      version: '1.9.0',
+      peerDependencies: { '@marmeon/chat-notifications': '^1.0.0-rc.1' },
+    });
+    write(join(outer, 'node_modules/some-plugin/node_modules/@marmeon/chat-notifications/package.json'), {
+      name: '@marmeon/chat-notifications',
+      version: '1.0.0',
+    });
+
+    expect(problemsAgainst(root, '@marmeon/core', { strict: true, transitive: true })).toEqual([]);
+  });
+
+  it('leaves a peer whose range is not a string to the warning about its copy', () => {
+    const root = app({
+      '@marmeon/core': { version: RC },
+      'some-plugin': { version: '2.0.0', nested: { '@marmeon/chat-notifications': { version: '1.0.0' } } },
+    });
+
+    write(join(root, 'node_modules/some-plugin/package.json'), {
+      name: 'some-plugin',
+      version: '2.0.0',
+      peerDependencies: { '@marmeon/chat-notifications': 1 },
+    });
+    write(join(root, 'node_modules/@marmeon/chat-notifications/package.json'), {
+      name: '@marmeon/chat-notifications',
+      version: RC,
+    });
+    expect(packageProblems(root)).toEqual([expect.objectContaining({ severity: 'warning' })]);
+  });
+
+  it('refuses a package of someone else it cannot read when strict, without the walk', () => {
+    const root = app({ '@marmeon/core': { version: RC }, 'some-plugin': { version: '2.0.0' } });
+
+    writeFileSync(join(root, 'node_modules/some-plugin/package.json'), '{ not json');
+    expect(() => problemsAgainst(root, '@marmeon/core', { strict: true })).toThrow(
+      'node_modules/some-plugin has a package.json that cannot be read',
+    );
+  });
+
+  it('leaves a peer with a workspace range alone', () => {
+    const root = app({
+      '@marmeon/core': { version: RC },
+      'some-plugin': {
+        version: '2.0.0',
+        peerDependencies: { '@marmeon/chat-notifications': 'workspace:*' },
+        nested: { '@marmeon/chat-notifications': { version: '1.0.0' } },
+      },
+    });
+
+    expect(packageProblems(root)).toEqual([]);
+  });
+
+  it('finds nothing for a peer of a package of someone else that is not installed', () => {
+    const root = app({
+      '@marmeon/core': { version: RC },
+      'some-plugin': { version: '2.0.0', peerDependencies: { '@marmeon/chat-notifications': '^1.0.0-rc.1' } },
+    });
+
+    expect(packageProblems(root)).toEqual([]);
   });
 
   it('does not warn about the range of a package it already reports', () => {

@@ -148,14 +148,26 @@ export function problemsAgainst(
     }
   }
 
-  // A package of someone else that declares an @marmeon package exactly brings its own copy when the version differs.
+  // Strict judges the copy Node loads (the app's own packages from its node_modules only) and refuses one it cannot read, as the walk does.
+  const load = (from: string, name: string, within?: string) => {
+    if (!strict) return resolveInstalled(from, name, within);
+    const first = resolveFirst(from, name, within);
+
+    if (first === undefined) return undefined;
+    if (first.manifest === undefined || Array.isArray(first.manifest))
+      throw new UnreadableTree(`${plain(relative(root, first.dir) || first.dir)} has a package.json that cannot be read`);
+
+    return { dir: first.dir, manifest: first.manifest };
+  };
+
+  // A package of someone else brings its own copy of an @marmeon package it depends on when the version differs.
   for (const name of Object.keys({ ...app.dependencies, ...app.devDependencies })) {
     if (isFramework(name)) continue;
-    const found = resolveInstalled(root, name);
+    const found = load(root, name, strict ? root : undefined);
 
     for (const [other, spec] of Object.entries(found?.manifest.dependencies ?? {})) {
       if (!found || !FRAMEWORK_NAME.test(other) || PROTOCOL.test(spec)) continue;
-      const copy = resolveInstalled(found.dir, other);
+      const copy = load(found.dir, other);
 
       if (!copy || copy.manifest.version === reference.version) continue;
       reported.add(copyKey(name, found.manifest.version, other, copy.manifest.version));
@@ -163,6 +175,26 @@ export function problemsAgainst(
         problem(
           'error',
           `${name} ${shown(found.manifest.version)} uses ${other} ${shown(copy.manifest.version)}, a second copy next to the app's ${shown(reference.version)} — use a version of ${name} that depends on the app's, or override ${other} to ${shown(reference.version)}`,
+        ),
+      );
+    }
+
+    // A peer the app does not list is installed for the package at the newest version its range allows, and that version pins its
+    // siblings to itself. A peer the app lists is judged above and by `copyProblems`.
+    for (const [other, spec] of Object.entries(found?.manifest.peerDependencies ?? {})) {
+      if (!found || !FRAMEWORK_NAME.test(other) || typeof spec !== 'string' || PROTOCOL.test(spec) || listed.has(other)) continue;
+      const copy = load(found.dir, other);
+
+      if (!copy || copy.manifest.version === reference.version) continue;
+      const key = copyKey(name, found.manifest.version, other, copy.manifest.version);
+
+      if (reported.has(key)) continue;
+      reported.add(key);
+      problems.push(
+        problem(
+          'error',
+          `${name} ${shown(found.manifest.version)} uses ${other} ${shown(copy.manifest.version)} as its peer, not the app's ${shown(reference.version)} — list ${other} in the app in that version`,
+          install(other),
         ),
       );
     }
@@ -237,7 +269,7 @@ const COPIES_DOCS = 'docs/package-publishing.md#one-copy-of-a-framework-package'
 /**
  * A package of someone else the app lists (dependencies and devDependencies) whose `@marmeon/*` of `dependencies` or `peerDependencies`, resolved from that
  * package's real directory, is another directory than the one the app resolves the same name to, in the same version (whatever the range says, `workspace:` included).
- * A copy in another version is a warning here only where {@link problemsAgainst} does not judge the key (one that is only a peer, or has a protocol range); elsewhere
+ * A copy in another version is a warning here only where {@link problemsAgainst} does not judge the key (a peer the app lists, or a protocol range); elsewhere
  * it is the error that function reports. The CLI `marmeon` is left out, it is types only. Nothing where {@link problemsAgainst} gives `undefined` (the app does not list
  * an installed `@marmeon/core`). A key that is not the name of a framework package is skipped. Throws when `package.json` cannot be read.
  */
@@ -248,8 +280,10 @@ function copyProblems(root: string): CheckProblem[] {
   if (!app) throw new Error('package.json could not be read');
   const problems: CheckProblem[] = [];
   const reported = new Set<string>();
+  const listed = new Set(Object.keys({ ...app.dependencies, ...app.devDependencies }));
+  const core = resolveInstalled(root, '@marmeon/core')?.manifest.version;
 
-  for (const name of Object.keys({ ...app.dependencies, ...app.devDependencies })) {
+  for (const name of listed) {
     if (isFramework(name)) continue;
     const found = resolveInstalled(root, name);
 
@@ -268,10 +302,16 @@ function copyProblems(root: string): CheckProblem[] {
 
       if (!copy || !mine || copy.dir === mine.dir) continue;
       const same = copy.manifest.version === mine.manifest.version;
-      // Another version of a package that `problemsAgainst` judges (an exact range in `dependencies`) is its error, reported once there.
+      // A copy `problemsAgainst` judges is its error, reported once there: a range in `dependencies`, and a peer the app does not list,
+      // each in a version other than the core's (another version than the app's own copy is also left to it, as it has always been).
+      const judged = (spec: unknown) => typeof spec === 'string' && !PROTOCOL.test(spec);
       const range = declared[other];
 
-      if (!same && typeof range === 'string' && !PROTOCOL.test(range)) continue;
+      if (
+        (!same && judged(range)) ||
+        (copy.manifest.version !== core && (judged(range) || (judged(peers[other]) && !listed.has(other))))
+      )
+        continue;
       reported.add(`${name}|${other}`);
       problems.push({
         severity: 'warning',
@@ -292,7 +332,8 @@ function copyProblems(root: string): CheckProblem[] {
 /**
  * What is wrong with the versions of `marmeon` and the `@marmeon/*` packages an app uses: every package must be in the version of
  * `@marmeon/core` (a package pins its siblings exactly, so another version brings a second core) and be listed exactly, not as a
- * range. A warning besides: a package of someone else resolves its own copy of an `@marmeon/*` package that no error above reports (`workspace:` ranges included).
+ * range. A package of someone else the app lists must resolve the `@marmeon/*` packages it depends on, and a peer the app does not list, in
+ * that version too. A warning besides: a package of someone else resolves its own copy of an `@marmeon/*` package that no error above reports (`workspace:` ranges included).
  * `undefined` without a `package.json` or an installed `@marmeon/core`; throws when `package.json` cannot be read. See docs/check.md#the-packages-check.
  */
 export function packageProblems(root: string): CheckProblem[] | undefined {
