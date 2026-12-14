@@ -5,7 +5,7 @@ import { Layout } from './Layout.tsx';
 
 /**
  * The app's frame for mails whose body comes from a package: the same `Layout` as the app's own mails, with the body where `children` go
- * (`docs/mail.md#mails-of-a-package`).
+ * (`docs/mail.md#a-react-frame`).
  */
 export class AppMailLayout implements MailLayout {
   readonly #translators: Translators;
