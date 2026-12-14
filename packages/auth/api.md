@@ -223,6 +223,7 @@ export type ConfirmEmailChangeError =
 export interface ConfirmedPasswordOptions<N extends string = string> {
     readonly confirmRoute?: CheckRouteName<N>;
     readonly maxAge?: Duration;
+    readonly returnToReferer?: boolean;
 }
 // CredentialWriter
 export type CredentialWriter<U = AuthUser> = Pick<UserProvider<U>, 'updatePasswordHash' | 'updateSessionKey' | 'updateEverySessionKey'>;
@@ -446,6 +447,7 @@ export interface GuardAuthenticateOptions<N extends string = string> {
 export interface GuardConfirmedPasswordOptions<N extends string = string> {
     readonly confirmRoute: CheckRouteName<N>;
     readonly maxAge?: Duration;
+    readonly returnToReferer?: boolean;
 }
 // GuardConfirmedSecondFactorOptions
 export interface GuardConfirmedSecondFactorOptions<V extends string = string> {
@@ -2041,6 +2043,7 @@ export interface GuardAuthenticateOptions<N extends string = string> {
 export interface GuardConfirmedPasswordOptions<N extends string = string> {
     readonly confirmRoute: CheckRouteName<N>;
     readonly maxAge?: Duration;
+    readonly returnToReferer?: boolean;
 }
 // GuardConfirmedSecondFactorOptions
 export interface GuardConfirmedSecondFactorOptions<V extends string = string> {

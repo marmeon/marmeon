@@ -160,6 +160,12 @@ export interface GuardConfirmedPasswordOptions<N extends string = string> {
   readonly confirmRoute: CheckRouteName<N>;
   /** How long a confirmation counts, a {@link Duration} above zero (default: the guard's `passwordTimeoutSeconds`). */
   readonly maxAge?: Duration;
+  /**
+   * A form's request — POST, PUT, PATCH, DELETE — comes back, after the confirmation, to the page of this site it was sent from (its
+   * `Referer`) instead of the fallback. Default `false`; anything but `true` or `false` throws a `TypeError`. See
+   * `docs/authentication.md#back-to-a-forms-page`.
+   */
+  readonly returnToReferer?: boolean;
 }
 
 export interface GuardTwoFactorOptions<S extends string = string, V extends string = string> {

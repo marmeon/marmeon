@@ -16,6 +16,7 @@ import {
   type GuardTwoFactor,
   type GuardTwoFactorDefinition,
 } from './define-guard.ts';
+import { confirmedPassword } from './middleware.ts';
 import type { PasswordBroker } from './password-reset.ts';
 import { Passkeys, type PasskeyError } from './passkeys/passkeys.ts';
 import type { ChallengeError } from './two-factor/two-factor.ts';
@@ -86,6 +87,9 @@ defineGuard('office', { users: OfficeUsers });
 defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', settings: { rememberDay: 1 } });
 
 export function guardMiddlewareTypes() {
+  confirmedPassword({ returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  confirmedPassword({ returnToReferer: 'yes' });
   expectTypeOf(OfficeGuard.authenticate({ loginRoute: 'office.login' })).toEqualTypeOf<
     MiddlewareClass<{}, { readonly user: OfficeUser }>
   >();
@@ -99,6 +103,9 @@ export function guardMiddlewareTypes() {
   OfficeGuard.authenticate();
   // @ts-expect-error the app's confirmation page is the app's
   OfficeGuard.confirmedPassword({});
+  OfficeGuard.confirmedPassword({ confirmRoute: 'office.confirm', returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  OfficeGuard.confirmedPassword({ confirmRoute: 'office.confirm', returnToReferer: 'yes' });
   // @ts-expect-error the guest's home is required too
   OfficeGuard.guest({});
   // @ts-expect-error only the limits of the auth routes

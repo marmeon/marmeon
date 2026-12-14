@@ -28,7 +28,7 @@ import {
   type AuthUser,
 } from './index.ts';
 import { AUTH_SESSION_KEYS } from './auth.ts';
-import { guardNames } from './guard-names.ts';
+import { APP_GUARD_NAMES, guardNames } from './guard-names.ts';
 import { twoFactorCode } from './testing.ts';
 import { RequestGuard, routeGuardOf, stampRoutes } from './request-guard.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
@@ -959,6 +959,48 @@ describe('binding a slot', () => {
     );
     expect(() => EditorSlot.twoFactor({ ...FACTOR, maxAge: { seconds: 0 } } as never)).toThrow(/maxAge.*above zero/);
     expect(() => EditorSlot.confirmedPassword({ confirmRoute: 'editor.confirm', maxAge: { minutes: 5 } })).not.toThrow();
+  });
+});
+
+describe("a slot's confirmedPassword({ returnToReferer })", () => {
+  it.each([
+    ['office', 'office-as', guardNames('office').session.intended],
+    ['web', 'app-as', APP_GUARD_NAMES.session.intended],
+  ] as const)(
+    "keeps the option for the guard the slot is bound to (%s): the wish lands under that guard's key",
+    async (target, act, key) => {
+      mode = target;
+      current = policies();
+      const { did } = await running({
+        routes: routeList(
+          current,
+          (Route) =>
+            void Route.middleware(EditorSlot.authenticate(EDITOR))
+              .middleware(EditorSlot.confirmedPassword({ ...EDITOR, returnToReferer: true }))
+              .post('/s/sudo-form', () => 'form'),
+        ),
+      });
+      // A sign-in without a password: its confirmation window is closed.
+      const browser = await did(act);
+      const form = await browser.call('/s/sudo-form', {
+        'x-act': 'form',
+        accept: 'text/html',
+        referer: 'http://localhost/s/page?tab=2',
+      });
+
+      expect(form.status).toBe(302);
+      let wished: unknown;
+
+      await browser.edit((data) => void (wished = data[key]));
+      expect(wished).toBe('/s/page?tab=2');
+    },
+  );
+
+  it('refuses a returnToReferer that is no boolean', () => {
+    expect(() => EditorSlot.confirmedPassword({ ...EDITOR, returnToReferer: 'yes' } as never)).toThrow(
+      /Guard slot 'editor'.*returnToReferer.*true or false/,
+    );
+    expect(() => EditorSlot.confirmedPassword({ ...EDITOR, returnToReferer: false })).not.toThrow();
   });
 });
 
