@@ -1322,6 +1322,93 @@ describe('where discovery looks for packages', () => {
     );
   });
 
+  describe('stops at the first node_modules folder of a name, as Node does, though it holds no package.json', () => {
+    /** A folder `node_modules/<name>` at `at` with a module but no package.json: what Node loads for the name instead of a package. */
+    const bare = (at: string) => {
+      mkdirSync(at, { recursive: true });
+      writeFileSync(join(at, 'index.js'), 'export class Dep {}\n');
+    };
+
+    it('does not take a copy hoisted above the app when the app has such a folder of the name', async () => {
+      const top = realpathSync(tempDir('marmeon-bounded-'));
+      const root = join(top, 'apps/app');
+      const marker = join(top, 'ran');
+
+      writeFileSync(join(top, 'pnpm-lock.yaml'), '');
+      planted(join(top, 'node_modules/@acme/opt'), marker);
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/opt': '*' } });
+      bare(join(root, 'node_modules/@acme/opt'));
+
+      expect(listed(root)).toEqual([]);
+      expect(dropped(root)).toEqual([
+        'the app depends on @acme/opt (Node uses node_modules/@acme/opt, which has no package.json): installed, but out of reach of discovery, so not listed.',
+      ]);
+      const loaded = await loadDiscoveredPackages({ root, conditions: PROD });
+
+      expect(loaded.packages).toEqual([]);
+      expect(loaded.providers).toEqual([]);
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it('does not walk to the copy beside a package when the package has such a folder of its dependency', () => {
+      const top = realpathSync(tempDir('marmeon-bounded-'));
+      const root = app(top);
+
+      dependOn(root, '@acme/dep', root);
+      expect(reached(root, '@acme/dep')).toBe(true);
+      bare(join(root, 'node_modules/@acme/kit/node_modules/@acme/dep'));
+
+      expect(listed(root)).toEqual(['@acme/kit']);
+      expect(reached(root, '@acme/dep')).toBe(false);
+      expect(dropped(root)).toEqual([
+        '@acme/kit depends on @acme/dep (Node uses node_modules/@acme/kit/node_modules/@acme/dep, which has no package.json): installed, but out of reach of discovery, so not listed.',
+      ]);
+    });
+
+    it.skipIf(unavailable)('does not walk to the copy beside a package when its own folder of the name cannot be read', () => {
+      const top = realpathSync(tempDir('marmeon-bounded-'));
+      const root = app(top);
+      const own = join(root, 'node_modules/@acme/kit/node_modules/@acme/dep');
+
+      dependOn(root, '@acme/dep', root);
+      dependency(own, '@acme/dep');
+      chmodSync(own, 0o000);
+      onTestFinished(() => chmodSync(own, 0o755));
+
+      expect(reached(root, '@acme/dep')).toBe(false);
+      expect(dropped(root)).toEqual([
+        '@acme/kit depends on @acme/dep (Node looks it up in node_modules/@acme/kit/node_modules/@acme/dep, which cannot be read (EACCES)): installed, but out of reach of discovery, so not listed.',
+      ]);
+    });
+
+    it('warns of no dependency whose name is too long for a folder: Node goes on past it, and there is none further out', () => {
+      const top = realpathSync(tempDir('marmeon-bounded-'));
+      const root = app(top);
+      const long = 'a'.repeat(300);
+      const kit = join(root, 'node_modules/@acme/kit');
+
+      writeFileSync(
+        join(kit, 'package.json'),
+        JSON.stringify({ ...JSON.parse(readFileSync(join(kit, 'package.json'), 'utf8')), dependencies: { [long]: '1.0.0' } }),
+      );
+
+      expect(listed(root)).toEqual(['@acme/kit']);
+      expect(dropped(root)).toEqual([]);
+    });
+
+    it('goes on to the copy further out when what lies there is a file, as Node does', () => {
+      const top = realpathSync(tempDir('marmeon-bounded-'));
+      const root = app(top);
+
+      dependOn(root, '@acme/dep', root);
+      mkdirSync(join(root, 'node_modules/@acme/kit/node_modules/@acme'), { recursive: true });
+      writeFileSync(join(root, 'node_modules/@acme/kit/node_modules/@acme/dep'), 'not a folder');
+
+      expect(reached(root, '@acme/dep')).toBe(true);
+      expect(dropped(root)).toEqual([]);
+    });
+  });
+
   describe('a package outside the workspace', () => {
     /** An app at `<top>/app` with its lockfile, linked to `store/a/node_modules/pa`, which depends on `pb`. */
     function stored(top: string) {
@@ -3526,6 +3613,151 @@ describe("what a package's class may inject", () => {
       expect(modules).not.toContain('node_modules/@acme/dep/index.js');
     });
 
+    describe('looks a dependency up beyond the package as Node does', () => {
+      const DEP_FILES = { 'index.js': 'export class Dep {}\n', 'index.d.ts': 'export declare class Dep {}\n' };
+      const depJson = { name: '@acme/dep', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts' };
+
+      /** A workspace whose app installs `@acme/svc`, which lists `@acme/dep`; a complete `@acme/dep` lies hoisted at the workspace root. */
+      function workspaceApp() {
+        const top = realpathSync(tempDir('marmeon-scope-'));
+        const app = join(top, 'apps/app');
+
+        writeFileSync(join(top, 'pnpm-workspace.yaml'), '');
+        write(app, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        svcAt(join(app, 'node_modules/@acme/svc'), { from: '@acme/dep', json: { dependencies: { '@acme/dep': '1.0.0' } } });
+        write(join(top, 'node_modules/@acme/dep'), depJson, DEP_FILES);
+
+        return { app, near: join(app, 'node_modules/@acme/dep') };
+      }
+
+      const HOISTED = '../../node_modules/@acme/dep/index.js';
+
+      it.each([
+        ['without package.json', (at: string) => writeFileSync(join(at, 'index.js'), 'export class Dep {}\n')],
+        ['with a package.json that is broken', (at: string) => writeFileSync(join(at, 'package.json'), '{"name":')],
+      ])(
+        'says the owner does not list its own name, not what the folder of the name above the package holds (%s)',
+        (_name, fill) => {
+          const top = realpathSync(tempDir('marmeon-scope-'));
+          const app = join(top, 'apps/app');
+          const between = join(top, 'packages/node_modules/@acme/svc');
+
+          writeFileSync(join(top, 'pnpm-workspace.yaml'), '');
+          write(app, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+          // A nearer package.json without "exports": the import of the own name is no self reference, so Node looks it up.
+          svcAt(join(top, 'packages/svc'), { nearer: tshy });
+          mkdirSync(join(app, 'node_modules/@acme'), { recursive: true });
+          symlinkSync(join(top, 'packages/svc'), join(app, 'node_modules/@acme/svc'), 'dir');
+          mkdirSync(between, { recursive: true });
+          fill(between);
+          const { unresolvable } = outcome(app);
+
+          expect(unresolvable).toMatch(/does not list "@acme\/svc"/);
+          expect(unresolvable).not.toMatch(/Node uses|no package\.json|cannot be read/);
+        },
+      );
+
+      it('binds the hoisted copy when no nearer folder of the name is there', () => {
+        const { app } = workspaceApp();
+        const { unresolvable, modules } = outcome(app);
+
+        expect(unresolvable).toBeUndefined();
+        expect(modules).toContain(HOISTED);
+      });
+
+      it('refuses a folder without package.json above the package, not the copy further out', () => {
+        const { app, near } = workspaceApp();
+
+        mkdirSync(near, { recursive: true });
+        writeFileSync(join(near, 'index.js'), 'export class Dep {}\n');
+        writeFileSync(join(near, 'index.d.ts'), 'export declare class Dep {}\n');
+        const { unresolvable, inject, modules } = outcome(app);
+
+        expect(unresolvable).toMatch(
+          /Node uses node_modules\/@acme\/dep for "@acme\/dep", which has no package.json; discovery does not follow it\./,
+        );
+        expect(inject).toBeUndefined();
+        expect(modules).not.toContain(HOISTED);
+      });
+
+      it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'refuses a folder above the package whose package.json cannot be read, not the copy further out',
+        () => {
+          const { app, near } = workspaceApp();
+
+          write(near, depJson, DEP_FILES);
+          chmodSync(near, 0o000);
+          onTestFinished(() => chmodSync(near, 0o755));
+          const { unresolvable, modules } = outcome(app);
+
+          expect(unresolvable).toMatch(
+            /node_modules\/@acme\/dep, a folder Node looks the package up in, cannot be read \(EACCES\)\./,
+          );
+          expect(modules).not.toContain(HOISTED);
+        },
+      );
+    });
+
+    describe('refuses a specifier Node imports as a built-in module, though the package lists a package of that name', () => {
+      /** An app with `@acme/svc`, whose class imports `Dep` from `from`, and a package `name` the owner lists that exports `Dep` at `.` and `./sub`. */
+      function builtinApp(from: string, name = 'buffer') {
+        const root = realpathSync(tempDir('marmeon-scope-'));
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        svcAt(join(root, 'node_modules/@acme/svc'), { from, json: { dependencies: { [name]: '6.0.0' } } });
+        write(
+          join(root, 'node_modules', name),
+          {
+            name,
+            version: '6.0.0',
+            type: 'module',
+            exports: {
+              '.': { types: './index.d.ts', default: './index.js' },
+              './sub': { types: './index.d.ts', default: './index.js' },
+            },
+          },
+          { 'index.js': 'export class Dep {}\n', 'index.d.ts': 'export declare class Dep {}\n' },
+        );
+
+        return root;
+      }
+
+      it.each([
+        ['buffer', 'buffer'],
+        ['node:buffer', 'buffer'],
+        ['fs/promises', 'fs'],
+        ['node:test', 'test'],
+      ])('%s', (from, name) => {
+        const { unresolvable, inject, modules } = outcome(builtinApp(from, name));
+
+        expect(unresolvable).toMatch(
+          new RegExp(`Node imports "${from}" as its built-in module, not as a package, so discovery does not bind it\\.`),
+        );
+        expect(inject).toBeUndefined();
+        expect(modules).not.toContain(`node_modules/${name}/index.js`);
+      });
+
+      it('refuses a built-in module before it asks whether the owner lists the package', () => {
+        const root = builtinApp('buffer', 'other');
+
+        expect(outcome(root).unresolvable).toMatch(/Node imports "buffer" as its built-in module/);
+      });
+
+      it('binds a package named like a module Node has only with the node: prefix', () => {
+        const { unresolvable, modules } = outcome(builtinApp('test', 'test'));
+
+        expect(unresolvable).toBeUndefined();
+        expect(modules).toContain('node_modules/test/index.js');
+      });
+
+      it('binds a subpath of the package, which is no built-in module', () => {
+        const { unresolvable, modules } = outcome(builtinApp('buffer/sub'));
+
+        expect(unresolvable).toBeUndefined();
+        expect(modules).toContain('node_modules/buffer/index.js');
+      });
+    });
+
     describe("looks a dependency up in the package's own node_modules first, as Node does", () => {
       const DEP_FILES = { 'index.js': 'export class Dep {}\n', 'index.d.ts': 'export declare class Dep {}\n' };
       const depJson = { name: '@acme/dep', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts' };
@@ -3654,6 +3886,13 @@ describe("what a package's class may inject", () => {
       });
 
       describe('nodeModulesWithin', () => {
+        it('goes on past a name too long for a folder, as Node does', () => {
+          const top = realpathSync(tempDir('marmeon-scope-'));
+
+          mkdirSync(join(top, 'node_modules'));
+          expect(nodeModulesWithin('a'.repeat(300), top, top, { withStop: true })).toBeUndefined();
+        });
+
         it('ends at the stop folder without withStop, and looks in it with withStop', () => {
           const top = realpathSync(tempDir('marmeon-scope-'));
           const target = join(top, 'node_modules/@acme/dep');

@@ -21,6 +21,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DeclarationReader, type Location, type ParamInfo } from './declarations.ts';
@@ -774,9 +775,16 @@ function walk(
   /** Looks `dep` up; one that is installed but out of reach is noted under `who` (only the hard `dependencies` of a package are). */
   const find = (dep: string, from: string, who: { name: string; unreached: string[] } | undefined) => {
     // Lenient: a package.json Node refuses to load is refused only where Node loads the package (a listed package with a `marmeon` field, or the home of an injected class).
-    const { found, stopped, above, outside, installedAt } = lookupPackage(dep, from, bound, { lenient: true });
+    const { found, stopped, above, outside, installedAt, shadowed } = lookupPackage(dep, from, bound, { lenient: true });
 
-    if (!found && above === true && who) {
+    // Node takes this folder for `dep` and it is no package, or it cannot be read: no copy further out is taken in its place.
+    if (shadowed && who) {
+      who.unreached.push(
+        shadowed.code === undefined
+          ? `${dep} (Node uses ${shownFolder(bound, shadowed.at)}, which has no package.json)`
+          : `${dep} (Node looks it up in ${shownFolder(bound, shadowed.at)}, which cannot be read (${printable(shadowed.code)}))`,
+      );
+    } else if (!found && above === true && who) {
       const why = stopped
         ? `the search stopped at ${shownFolder(bound, stopped.at)}, ${distrustReason(stopped.because)}`
         : outside
@@ -1301,6 +1309,14 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
 
       declared = target ? reader.read(target, pkg).exports.get(name) : undefined;
     } else {
+      // Node imports a built-in module for this specifier before it looks at any package, a listed one of that name included. Only
+      // Node's own names pass `isBuiltin`, so the specifier is no foreign text in the message.
+      if (isBuiltin(imported.from)) {
+        throw new DiscoveryError(
+          `Cannot inject ${where}: Node imports "${imported.from}" as its built-in module, not as a package, so discovery does not bind it.`,
+        );
+      }
+
       const { name: packageName, subpath } = splitSpecifier(imported.from);
       const { self, importer } = selfReference(packageName, context.script, pkg, where, context.nearer, context.bound.limit);
       // Security invariant: discovery resolves only what the owner declares: it lists the package in `dependencies`,
@@ -1309,8 +1325,9 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
       // owner's own node_modules also links its dev copy. Node's lookup inside the owner ends at the first folder of the name, the root's
       // `node_modules` included (not for a peer of a workspace owner). That folder may be the owner itself (identity: its real path, decided
       // before anything is read) or a copy, which is read strictly only when the owner lists the name. Beyond the owner, `lookupPackage`
-      // takes the first folder that has a package.json. A name the owner does not list is refused without a lookup, unless it is the
-      // owner's own name (as `name` or as Node reads it), which the lookup may find.
+      // ends at the first folder of the name too; one without a package.json, or one that cannot be read, refuses the class. A name
+      // the owner does not list is refused without a lookup, unless it is the owner's own name (as `name` or as Node reads it), which
+      // the lookup may find.
       const listed = listsAtRunTime(pkg, packageName);
       const unlisted = () =>
         new DiscoveryError(
@@ -1376,7 +1393,19 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
             throw unlisted();
           }
 
-          const { stopped, above, outside, installedAt } = looked;
+          const { stopped, above, outside, installedAt, shadowed } = looked;
+
+          if (shadowed) {
+            if (!listed) throw unlisted();
+
+            const folder = shownFolder(context.bound, shadowed.at);
+
+            throw new DiscoveryError(
+              shadowed.code === undefined
+                ? `Cannot inject ${where}: Node uses ${folder} for ${shownName(packageName)}, which has no package.json; discovery does not follow it.`
+                : `Cannot inject ${where}: ${folder}, a folder Node looks the package up in, cannot be read (${printable(shadowed.code)}).`,
+            );
+          }
 
           found = looked.found;
           if (!found) {

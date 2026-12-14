@@ -900,6 +900,18 @@ describe('the jobs a provider lists in a tinker session', () => {
       expect(() => secondCopies(bare, NAME)).toThrow(new UnreadableTree(`the app's copy of ${NAME} was not found`));
     });
 
+    it('cannot check an app whose folder of the package has no package.json, which Node takes all the same', () => {
+      const bare = realpathSync(tempDir('marmeon-tinker-copies-'));
+
+      put(bare, { name: 'bare' });
+      mkdirSync(join(bare, 'node_modules', NAME), { recursive: true });
+      writeFileSync(join(bare, 'node_modules', NAME, 'index.js'), 'export {};\n');
+      expect(() => secondCopies(bare, NAME)).toThrow(UnreadableTree);
+      expect(() => secondCopies(bare, NAME)).toThrow(
+        /^the app's copy of @marmeon\/database cannot be read \("\[marmeon:K7\] Node uses .*, which has no package\.json/,
+      );
+    });
+
     it('opens --sandbox when every package resolves the one copy', async () => {
       const { app, calls } = await layout((root) => {
         holder(root, 'acme', { peerDependencies: { [NAME]: '1.0.0' } });
