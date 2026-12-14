@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ChatDriverError } from './errors.ts';
 import * as entry from './index.ts';
 
 describe('the package entry', () => {
@@ -6,6 +7,7 @@ describe('the package entry', () => {
     expect(Object.keys(entry).sort()).toEqual([
       'ChatConfig',
       'ChatDeliveryError',
+      'ChatDriverError',
       'ChatError',
       'ChatNotifier',
       'ChatServiceProvider',
@@ -15,5 +17,8 @@ describe('the package entry', () => {
       'escapeSlackText',
     ]);
     expect(entry.ChatDeliveryError.prototype).toBeInstanceOf(entry.ChatError);
+    expect(entry.ChatDriverError.prototype).toBeInstanceOf(entry.ChatError);
+    // the class the package throws, not a copy of the same name: an app tells a driver failure by instanceof
+    expect(entry.ChatDriverError).toBe(ChatDriverError);
   });
 });

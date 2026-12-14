@@ -4,7 +4,7 @@ import { HttpClient } from '@marmeon/fetch';
 import { HttpClientFake } from '@marmeon/fetch/testing';
 import { describe, expect, it } from 'vitest';
 import type { ChatDriver, ChatDriverFactory } from './driver.ts';
-import { ChatDeliveryError, ChatError } from './errors.ts';
+import { ChatDeliveryError, ChatDriverError, ChatError } from './errors.ts';
 import { normalizeMessage, type ChatContent, type ChatDestination, type ChatMessage } from './message.ts';
 import { ChatPoster } from './poster.ts';
 import { ChatTargets } from './targets.ts';
@@ -843,6 +843,7 @@ describe('ChatPoster: what a driver renders is checked again', () => {
       (caught: unknown) => caught,
     )) as ChatError;
 
+    expect(error).toBeInstanceOf(ChatDriverError);
     expect(error.message).toBe('The chat driver "mm" failed to render the message.');
     expect(error.cause).toBeInstanceOf(RangeError);
   });
@@ -998,7 +999,8 @@ describe('ChatPoster: a driver that cannot be built', () => {
     );
 
     expect(calls).toBe(2);
-    expect(first).toBeInstanceOf(ChatError);
+    expect(first).toBeInstanceOf(ChatDriverError);
+    expect(second).toBeInstanceOf(ChatDriverError);
     expect(second).not.toBe(first);
     expect((second as Error).message).toBe('The chat driver "mm" could not be built.');
   });

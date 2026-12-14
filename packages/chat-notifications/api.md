@@ -57,6 +57,12 @@ export interface ChatDriverContext {
     readonly container: Resolver;
     readonly logger: Logger;
 }
+// ChatDriverError
+export declare class ChatDriverError extends ChatError {
+    constructor(message: string, options?: {
+        cause?: unknown;
+    });
+}
 // ChatDriverFactory
 export type ChatDriverFactory = (context: ChatDriverContext) => ChatDriver;
 // ChatError
