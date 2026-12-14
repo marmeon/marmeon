@@ -29,6 +29,8 @@ export class CurrentLocale {
   #locale: string;
   /** Whether the route is localized, so its URL names the locale — set by `SetLocale`. */
   localized = false;
+  /** The locale `SetLocale` chose, which a later `set()` (`RequestLocale.use()`) leaves alone; undefined until it ran. */
+  negotiated: string | undefined = undefined;
 
   constructor(locale: string) {
     this.#locale = locale;

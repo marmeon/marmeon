@@ -114,6 +114,7 @@ export type Namespace = [keyof Translations] extends [never] ? string : keyof Tr
 // RequestLocale
 export declare class RequestLocale {
     #private;
+    get negotiated(): string | undefined;
     use(locale: string | null | undefined): boolean;
 }
 // SetLocale

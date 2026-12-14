@@ -335,6 +335,7 @@ export class SetLocale {
     }
 
     this.#current.set(locale);
+    this.#current.negotiated = locale;
     this.#current.localized = localized;
     // Also when no path can be derived: a controller may still name the versions itself (`PageAlternates.replace()`).
     if (fromUrl !== undefined)
@@ -372,9 +373,9 @@ export class SetLocale {
  * Sets the request's locale from a record, such as the language of an event the page shows: in a route's `afterAuthorize` hook,
  * `resolve(RequestLocale).use(ctx.params.event.locale)`. `SetLocale` has chosen by then, before the bindings; `use()` replaces
  * its choice for this request — messages, `<html lang>`, `Content-Language`, the page's `locale` and dates follow — and leaves
- * the visitor's own choice (session, account) alone. Call it only once every decision is made — never in a binder or a check; on a
- * route that decides in `handle` (a `Gate`, a table's `authorize`), in the controller after that check, not in `afterAuthorize`.
- * Scoped. See `docs/localization.md#a-page-in-the-language-of-a-record`.
+ * the visitor's own choice (session, account) alone; `negotiated` still reads what `SetLocale` chose. Call it only once every
+ * decision is made — never in a binder or a check; on a route that decides in `handle` (a `Gate`, a table's `authorize`), in the
+ * controller after that check, not in `afterAuthorize`. Scoped. See `docs/localization.md#a-page-in-the-language-of-a-record`.
  */
 export class RequestLocale {
   readonly #current: CurrentLocale;
@@ -384,6 +385,15 @@ export class RequestLocale {
   constructor(current: CurrentLocale, locales: Locales) {
     this.#current = current;
     this.#locales = locales;
+  }
+
+  /**
+   * The locale `SetLocale` chose for this request, whatever `use()` set since: the URL's on a localized route, else the visitor's
+   * (session, account, browser, `APP_LOCALE`) — the language of their next page without a record of its own. Undefined on a
+   * route `SetLocale` does not run for (the `api` group) or before it ran.
+   */
+  get negotiated(): string | undefined {
+    return this.#current.negotiated;
   }
 
   /**

@@ -57,8 +57,8 @@ class RegisterController extends Controller {
   }
 }
 
-/** What the hook of `/events/:event/…` saw, per request: its greeting and whether it could write the session. */
-const hooked: { greeting?: string; readOnly?: boolean } = {};
+/** What the hook of `/notes/:event/…` saw, per request: its greeting, whether it could write the session, and `negotiated` after `use()`. */
+const hooked: { greeting?: string; readOnly?: boolean; negotiated?: string | undefined } = {};
 
 const routes = defineRoutes((Root) => {
   const open = Root.authorize(everyone);
@@ -75,6 +75,7 @@ const routes = defineRoutes((Root) => {
   const noted = open.bind('event', Events, { public: true }).afterAuthorize((ctx, resolve) => {
     resolve(RequestLocale).use(ctx.params.event.locale);
     hooked.greeting = resolve(Translator).get('shop.greeting', { name: ctx.params.event.id });
+    hooked.negotiated = resolve(RequestLocale).negotiated;
     const session = resolve(Session);
 
     hooked.readOnly = session.readOnly;
@@ -91,6 +92,14 @@ const routes = defineRoutes((Root) => {
     })
     .get('/guide/:event', ShowEventController)
     .name('events.guide');
+  open
+    .localized()
+    .bind('event', Events, { public: true })
+    .afterAuthorize((_ctx, resolve) => {
+      hooked.negotiated = resolve(RequestLocale).negotiated;
+    })
+    .get('/read/:event', ShowEventController)
+    .name('events.read');
 });
 
 async function boot() {
@@ -152,14 +161,14 @@ describe('RequestLocale', () => {
     const page = await kernel.request('/notes/german', { headers: { ...visit, 'accept-language': 'en' } });
 
     expect(page.status).toBe(200);
-    expect(hooked).toEqual({ greeting: 'Hallo german', readOnly: false });
+    expect(hooked).toEqual({ greeting: 'Hallo german', readOnly: false, negotiated: 'en' });
     // The island of that page runs the same hook with a read-only session: the hook skips its write and the island answers.
     const panel = await kernel.request('/notes/english/panel', {
       headers: { ...visit, 'x-marmeon-region': 'island', 'accept-language': 'de' },
     });
 
     expect(panel.status).toBe(200);
-    expect(hooked).toEqual({ greeting: 'Hello english', readOnly: true });
+    expect(hooked).toEqual({ greeting: 'Hello english', readOnly: true, negotiated: 'de' });
   });
 
   it('keeps the visitor’s locale when the record’s is not supported or missing', async () => {
@@ -184,6 +193,40 @@ describe('RequestLocale', () => {
 
     expect(missing.status).toBe(404);
     expect(missing.headers.get('content-language')).toBe('en');
+  });
+
+  it('keeps what SetLocale chose readable after use(): negotiated is the browser’s language, the page the record’s', async () => {
+    const kernel = await boot();
+    const page = await kernel.request('/notes/german', { headers: { ...visit, 'accept-language': 'en' } });
+
+    expect(await page.json()).toMatchObject({ locale: 'de' });
+    expect(hooked.negotiated).toBe('en');
+    // A record without a supported language: use() changes nothing, and the page speaks what was negotiated.
+    const french = await kernel.request('/notes/french', { headers: { ...visit, 'accept-language': 'de' } });
+
+    expect(await french.json()).toMatchObject({ locale: 'de' });
+    expect(hooked.negotiated).toBe('de');
+  });
+
+  it('reads the URL’s locale as negotiated on a localized route, not the browser’s', async () => {
+    const kernel = await boot();
+    const page = await kernel.request('/de/read/english', { headers: { ...visit, 'accept-language': 'en' } });
+
+    expect(page.status).toBe(200);
+    expect(hooked.negotiated).toBe('de');
+  });
+
+  it('reads negotiated as undefined until SetLocale chose, and use() leaves it alone', () => {
+    const current = new CurrentLocale('en');
+    const requestLocale = new RequestLocale(
+      current,
+      new Locales({ locale: 'en', fallback: 'en', locales: ['en', 'de'], prefixDefault: true } as never),
+    );
+
+    expect(requestLocale.negotiated).toBeUndefined();
+    expect(requestLocale.use('de')).toBe(true);
+    expect(requestLocale.negotiated).toBeUndefined();
+    expect(current.value).toBe('de');
   });
 
   it('throws on a localized route, where the URL names the locale', async () => {
@@ -211,7 +254,16 @@ describe('RequestLocale', () => {
     // @ts-expect-error a number is no locale
     const wrong = (requestLocale: RequestLocale) => requestLocale.use(5);
 
+    const negotiated = (requestLocale: RequestLocale): string | undefined => requestLocale.negotiated;
+    // @ts-expect-error negotiated may be undefined: SetLocale has not run on every route
+    const sure = (requestLocale: RequestLocale): string => requestLocale.negotiated;
+    const assign = (requestLocale: RequestLocale) => {
+      // @ts-expect-error negotiated is read-only: use() sets the request's locale
+      requestLocale.negotiated = 'de';
+    };
+
     expect(apply).toBeTypeOf('function');
     expect(wrong).toBeTypeOf('function');
+    expect([negotiated, sure, assign]).toHaveLength(3);
   });
 });
