@@ -71,8 +71,34 @@ type Node = { type: string; start: number; end: number; [key: string]: any };
 type Binding =
   | { readonly kind: 'import'; readonly module: string; readonly imported: string }
   | { readonly kind: 'namespace'; readonly module: string }
-  | { readonly kind: 'const'; readonly init: Node | undefined; readonly scope: Scope }
+  | ConstBinding
   | { readonly kind: 'other' };
+
+/**
+ * A `const` binding, with every use of it in the module (filled while visiting): a nested table is read only if no use
+ * lets its values change or leave the module.
+ */
+interface ConstBinding {
+  readonly kind: 'const';
+  readonly init: Node | undefined;
+  readonly scope: Scope;
+  /** A use that is not a plain read of one member chain: the binding is passed on, exported, assigned or changed. */
+  escaped: boolean;
+  /** Member chains rooted at the binding, outermost first, with the scope they are written in. */
+  readonly chains: { readonly top: Node; readonly scope: Scope }[];
+  /** `undefined` until decided; `'busy'` while it is being decided (a cycle counts as refused). */
+  refused: boolean | 'busy' | undefined;
+}
+
+/** What a member of a route table is: a name, a nested table, or something the build cannot read. */
+type TableNode =
+  | { readonly kind: 'leaf'; readonly name: string }
+  | { readonly kind: 'opaque' }
+  | { readonly kind: 'table'; readonly members: Map<string, TableNode> };
+
+type Table = Extract<TableNode, { kind: 'table' }>;
+
+const GUARD_DEPTH = 20;
 
 class Scope {
   readonly parent: Scope | undefined;
@@ -94,20 +120,17 @@ class Scope {
 }
 
 /** Keys that hold types or other things no route name flows through. */
-const SKIPPED_KEYS = new Set([
-  'typeAnnotation',
-  'typeParameters',
-  'typeArguments',
-  'returnType',
-  'superTypeArguments',
-  'decorators',
-]);
+const SKIPPED_KEYS = new Set(['typeAnnotation', 'typeParameters', 'typeArguments', 'returnType', 'superTypeArguments']);
 
 /**
  * The route names a module hands to the framework, and the places where it hands one the build cannot know.
  *
  * Seen: string literals, templates without expressions, both branches of a conditional, `as const` / `satisfies` /
  * parentheses, and `const` bindings of those — an `as const` object or array indexed by a variable gives all its values.
+ * Tables may nest (`CMS[kind].draft`): an access gives exactly the string members it can reach, and only if each reached
+ * member is a name. A table is an object or array literal in this module, without a spread, a getter, a `__proto__` key or a
+ * computed key that is not a literal or a `const` string. One that holds a nested table or a member that is not a name must also
+ * be used only by indexing — not exported, passed on, aliased or changed.
  * Imports are resolved by binding (`import { Link as L }`, `import * as B`). Anything else is a problem: the browser's
  * manifest would lack the name. See docs/urls.md#names-written-out.
  */
@@ -162,16 +185,68 @@ export function collectRouteReferences(
     return binding?.kind === 'const' && isRouteFunctionCall(binding.init && unwrap(binding.init), binding.scope);
   };
 
+  /** Sinks are decided after the whole module is visited: a table's uses can follow the sink that reads it. */
+  const pending: { expression: Node; scope: Scope; sink: string; slot: { message: string; start: number } }[] = [];
   const check = (expression: Node, scope: Scope, sink: string): void => {
+    // The slot keeps the problem where the sink stands among the others; a sink that reads fine gives its slot up.
+    const slot = { message: '', start: expression.start };
+
+    problems.push(slot);
+    pending.push({ expression, scope, sink, slot });
+  };
+  const decide = ({ expression, scope, sink, slot }: (typeof pending)[number]): void => {
     const result = staticNames(expression, scope, 0);
 
     if (result) {
       for (const name of result) references.push({ name, start: expression.start });
+      problems.splice(problems.indexOf(slot), 1);
 
       return;
     }
 
-    problems.push({ message: dynamicMessage(code, expression, sink, names), start: expression.start });
+    slot.message = dynamicMessage(code, expression, sink, names, readsTable(expression, scope));
+  };
+
+  const ancestors: Node[] = [];
+  /** Records a use of a `const` binding: a read of a member chain is kept, anything else lets the value escape or change. */
+  const recordUse = (identifier: Node, scope: Scope): void => {
+    const binding = scope.lookup(identifier.name);
+
+    if (binding?.kind !== 'const') return;
+    let top = identifier;
+    let steps = 0;
+    let index = ancestors.length - 2;
+
+    for (; index >= 0; index--) {
+      const parent = ancestors[index]!;
+
+      if (parent.type === 'MemberExpression' && parent.object === top) steps++;
+      else if (!(WRAPPERS.has(parent.type) && parent.expression === top)) break;
+      top = parent;
+    }
+
+    const parent = ancestors[index];
+
+    if (!parent) return;
+    if (steps === 0 || changesOrLeaves(top, parent, ancestors[index - 1])) binding.escaped = true;
+    else binding.chains.push({ top, scope });
+  };
+
+  const visit = (node: unknown, scope: Scope): void => {
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child, scope);
+
+      return;
+    }
+
+    if (!node || typeof node !== 'object' || typeof (node as Node).type !== 'string') return;
+    ancestors.push(node as Node);
+
+    try {
+      visitNode(node as Node, scope);
+    } finally {
+      ancestors.pop();
+    }
   };
 
   /** Whether `callee` is `jsx`, `jsxs`, `jsxDEV` or `createElement` as imported (under any local name, or as a member of the module). */
@@ -324,15 +399,7 @@ export function collectRouteReferences(
     }
   };
 
-  const visit = (node: unknown, scope: Scope): void => {
-    if (Array.isArray(node)) {
-      for (const child of node) visit(child, scope);
-
-      return;
-    }
-
-    if (!node || typeof node !== 'object' || typeof (node as Node).type !== 'string') return;
-    const current = node as Node;
+  const visitNode = (current: Node, scope: Scope): void => {
     let inner = scope;
 
     switch (current.type) {
@@ -385,6 +452,25 @@ export function collectRouteReferences(
       case 'JSXOpeningElement':
         visitElement(current, scope);
         break;
+      case 'Identifier':
+        if (isReference(current, ancestors[ancestors.length - 2])) recordUse(current, scope);
+        break;
+      case 'TSInterfaceDeclaration':
+      case 'TSTypeAliasDeclaration':
+      case 'TSDeclareFunction':
+      case 'TSEmptyBodyFunctionExpression':
+      case 'TSIndexSignature':
+        return; // types and signatures without a body: their names and `typeof TABLE` read no value
+      case 'ExportNamedDeclaration':
+        if (current.declaration?.type === 'VariableDeclaration') {
+          for (const declarator of current.declaration.declarations as Node[]) {
+            const binding = declarator.id.type === 'Identifier' ? scope.lookup(declarator.id.name) : undefined;
+
+            if (binding?.kind === 'const') binding.escaped = true;
+          }
+        }
+
+        break;
     }
 
     for (const key of Object.keys(current)) {
@@ -399,6 +485,7 @@ export function collectRouteReferences(
 
   declareStatements(program.body as Node[], root);
   visit(program.body, root);
+  for (const entry of pending) decide(entry);
 
   return { references, problems };
 }
@@ -433,7 +520,14 @@ function declareStatements(statements: readonly Node[], scope: Scope): void {
     } else if (node.type === 'VariableDeclaration') {
       for (const declarator of node.declarations as Node[]) {
         if (node.kind === 'const' && declarator.id.type === 'Identifier')
-          scope.bindings.set(declarator.id.name, { kind: 'const', init: declarator.init ?? undefined, scope });
+          scope.bindings.set(declarator.id.name, {
+            kind: 'const',
+            init: declarator.init ?? undefined,
+            scope,
+            escaped: false,
+            chains: [],
+            refused: undefined,
+          });
         else declarePattern(declarator.id, scope);
       }
     } else if (
@@ -490,7 +584,7 @@ function unwrap(node: Node): Node {
 
 /** The names an expression can evaluate to, if the build can know them all; otherwise `undefined`. */
 function staticNames(node: Node, scope: Scope, depth: number): string[] | undefined {
-  if (depth > 20) return undefined;
+  if (depth > GUARD_DEPTH) return undefined;
   const expression = unwrap(node);
 
   switch (expression.type) {
@@ -512,16 +606,13 @@ function staticNames(node: Node, scope: Scope, depth: number): string[] | undefi
     }
 
     case 'MemberExpression': {
-      const values = constantMembers(expression.object, scope, depth + 1);
+      const selected = selectNodes(expression, scope, depth + 1);
 
-      if (!values) return undefined;
-      const key = expression.computed ? staticNames(expression.property, scope, depth + 1) : [expression.property.name as string];
+      if (!selected || !selected.every((member): member is TableNode & { kind: 'leaf' } => member.kind === 'leaf'))
+        return undefined;
 
-      // A key the build cannot know (`TABS[tab]`): any of the values — all of them are static.
-      if (!key) return [...new Set(values.values())];
-      const picked = key.map((name) => values.get(name));
-
-      return picked.every((value): value is string => value !== undefined) ? picked : undefined;
+      // A key the build cannot know (`TABS[tab]`) selected every member: all of them are names.
+      return [...new Set(selected.map((member) => member.name))];
     }
 
     default:
@@ -529,41 +620,257 @@ function staticNames(node: Node, scope: Scope, depth: number): string[] | undefi
   }
 }
 
-/** The string members of a `const` object or array literal (`{ edit: 'user-profile.edit' } as const`), all static. */
-function constantMembers(node: Node, scope: Scope, depth: number): Map<string, string> | undefined {
-  const target = unwrap(node);
+/**
+ * Reads an object or array literal as a table. Unreadable (`undefined`) if a member could be something other than what is
+ * written: a spread, a getter or setter, a computed key the build cannot resolve, a hole, or a `__proto__` key (it sets the
+ * prototype, so other keys could resolve through it). The later of two equal keys wins, as in JS.
+ */
+function readLiteral(literal: Node, scope: Scope, depth: number): Table | undefined {
+  if (depth > GUARD_DEPTH) return undefined;
+  const members = new Map<string, TableNode>();
+  const add = (key: string, value: Node): boolean => {
+    const node = readValue(value, scope, depth + 1);
 
-  if (target.type !== 'Identifier' || depth > 20) return undefined;
-  const binding = scope.lookup(target.name);
+    if (!node) return false;
+    members.set(key, node);
 
-  if (binding?.kind !== 'const' || !binding.init) return undefined;
-  const literal = unwrap(binding.init);
-  const members = new Map<string, string>();
+    return true;
+  };
 
   if (literal.type === 'ObjectExpression') {
     for (const property of literal.properties as Node[]) {
       if (property.type !== 'Property' || property.kind !== 'init') return undefined;
-      const key = property.computed
-        ? staticNames(property.key, binding.scope, depth + 1)?.[0]
-        : ((property.key.name ?? String(property.key.value)) as string);
-      const value = staticNames(property.value, binding.scope, depth + 1);
+      let key: string | undefined;
 
-      if (key === undefined || value?.length !== 1) return undefined;
-      members.set(key, value[0]!);
+      if (property.computed) {
+        const names = staticNames(property.key, scope, depth + 1);
+
+        key = names?.length === 1 ? names[0] : undefined;
+      } else {
+        key = (property.key.name ?? String(property.key.value)) as string;
+        if (key === '__proto__') return undefined;
+      }
+
+      if (key === undefined || !add(key, property.value)) return undefined;
     }
-
-    return members;
+  } else {
+    for (const [index, element] of (literal.elements as (Node | null)[]).entries()) {
+      if (!element || element.type === 'SpreadElement' || !add(String(index), element)) return undefined;
+    }
   }
 
-  if (literal.type === 'ArrayExpression') {
-    for (const [index, element] of (literal.elements as (Node | null)[]).entries()) {
-      const value = element && element.type !== 'SpreadElement' ? staticNames(element, binding.scope, depth + 1) : undefined;
+  return { kind: 'table', members };
+}
 
-      if (value?.length !== 1) return undefined;
-      members.set(String(index), value[0]!);
+const isLiteral = (node: Node): boolean => node.type === 'ObjectExpression' || node.type === 'ArrayExpression';
+
+/** A member's value: a table for a literal, a leaf for exactly one name, otherwise opaque (`t('x')`, a number, another object). */
+function readValue(node: Node, scope: Scope, depth: number): TableNode | undefined {
+  const value = unwrap(node);
+
+  if (isLiteral(value)) return readLiteral(value, scope, depth);
+  const names = staticNames(value, scope, depth);
+
+  return names?.length === 1 ? { kind: 'leaf', name: names[0]! } : { kind: 'opaque' };
+}
+
+/** Whether a `const` table that holds more than names is used other than by reading member chains (see `ConstBinding`). */
+function isRefused(binding: ConstBinding): boolean {
+  if (binding.refused === 'busy') return true;
+  if (binding.refused !== undefined) return binding.refused;
+  binding.refused = 'busy';
+  let refused = binding.escaped;
+
+  for (const chain of binding.chains) {
+    if (refused) break;
+    // A chain the walk cannot read at all (`undefined`) refuses: nothing says it leaves the table alone.
+    refused = selectNodes(chain.top, chain.scope, 0, true)?.some((member) => member.kind === 'table') ?? true;
+  }
+
+  binding.refused = refused;
+
+  return refused;
+}
+
+/**
+ * The members an expression can evaluate to, of a table written in this module: the root is a `const` bound to an object or
+ * array literal, each `.key` / `[key]` step selects members — a key the build cannot know selects all of them. `undefined`
+ * if a step cannot be followed (a key the table lacks, a step into a name or an opaque member, an unreadable or escaping
+ * table). `walk` is how `isRefused` follows a chain to see which tables it can reach: it does not ask whether the table is
+ * refused, and a step that finds nothing (a name, an opaque member, a missing key) adds nothing instead of ending the read.
+ * The end may be any kind of member; the caller decides what it needs.
+ */
+function selectNodes(node: Node, scope: Scope, depth: number, walk = false, root = { guarded: false }): TableNode[] | undefined {
+  if (depth > GUARD_DEPTH) return undefined;
+  const target = unwrap(node);
+
+  if (target.type === 'Identifier') {
+    const binding = scope.lookup(target.name);
+
+    if (binding?.kind !== 'const' || !binding.init) return undefined;
+    const literal = unwrap(binding.init);
+
+    if (!isLiteral(literal)) return undefined;
+    const table = readLiteral(literal, binding.scope, depth + 1);
+
+    if (!table) return undefined;
+    // The values stay what was read only while nothing changes or passes on a table that holds more than names.
+    root.guarded = [...table.members.values()].some((member) => member.kind !== 'leaf');
+    if (!walk && root.guarded && isRefused(binding)) return undefined;
+
+    return [table];
+  }
+
+  if (target.type !== 'MemberExpression') return undefined;
+  const objects = selectNodes(target.object, scope, depth + 1, walk, root);
+
+  if (!objects) return undefined;
+  const property = target.property as Node;
+  const numeric = target.computed && property.type === 'Literal' && typeof property.value === 'number';
+  // The walk reads a key only where it is written out: a key read from another table may be changed there.
+  const key = !target.computed
+    ? [property.name as string]
+    : numeric
+      ? [String(property.value)]
+      : walk
+        ? writtenKey(property, scope, depth + 1)
+        : staticNames(property, scope, depth + 1);
+  const selected = new Set<TableNode>();
+
+  for (const object of objects) {
+    if (object.kind !== 'table') {
+      if (walk) continue;
+
+      return undefined;
     }
 
-    return members;
+    // A list of names that nothing guards (`ORDER.reverse()`) may be in another order: any index selects every value.
+    if (!key || (numeric && !walk && !root.guarded)) {
+      for (const member of object.members.values()) selected.add(member);
+      continue;
+    }
+
+    for (const name of key) {
+      const member = object.members.get(name);
+
+      if (member) selected.add(member);
+      else if (!walk) return undefined;
+    }
+  }
+
+  return [...selected];
+}
+
+/** A key given as a literal, a template without expressions or a `const` string; otherwise `undefined`. */
+function writtenKey(node: Node, scope: Scope, depth: number): string[] | undefined {
+  if (depth > GUARD_DEPTH) return undefined;
+  const key = unwrap(node);
+
+  if (key.type === 'Literal' || key.type === 'TemplateLiteral') return staticNames(key, scope, depth);
+  if (key.type !== 'Identifier') return undefined;
+  const binding = scope.lookup(key.name);
+
+  return binding?.kind === 'const' && binding.init ? writtenKey(binding.init, binding.scope, depth + 1) : undefined;
+}
+
+/** Whether an identifier node is a use of a binding (not a property name, a declared name or a label). */
+function isReference(node: Node, parent: Node | undefined): boolean {
+  if (!parent) return false;
+
+  switch (parent.type) {
+    case 'MemberExpression':
+      return parent.object === node || parent.computed;
+    case 'Property':
+      return parent.value === node || (parent.computed && parent.key === node);
+    case 'MethodDefinition':
+    case 'PropertyDefinition':
+    case 'AccessorProperty':
+    case 'TSAbstractMethodDefinition':
+    case 'TSAbstractPropertyDefinition':
+    case 'TSAbstractAccessorProperty':
+      return parent.value === node || (parent.computed && parent.key === node);
+    case 'TSEnumMember':
+      return parent.initializer === node;
+    case 'VariableDeclarator':
+      return parent.id !== node;
+    case 'FunctionDeclaration':
+    case 'FunctionExpression':
+    case 'ClassDeclaration':
+    case 'ClassExpression':
+    case 'TSEnumDeclaration':
+      return parent.id !== node;
+    case 'ImportSpecifier':
+    case 'ImportDefaultSpecifier':
+    case 'ImportNamespaceSpecifier':
+    case 'MetaProperty':
+    case 'ExportAllDeclaration':
+    case 'LabeledStatement':
+    case 'BreakStatement':
+    case 'ContinueStatement':
+      return false;
+    case 'ExportSpecifier':
+      return parent.local === node;
+    default:
+      return true;
+  }
+}
+
+/** Whether a member chain `top` (child of `parent`) is written to, called, or destructured into: its table could change. */
+function changesOrLeaves(top: Node, parent: Node, grandparent: Node | undefined): boolean {
+  switch (parent.type) {
+    case 'AssignmentExpression':
+      return parent.left === top;
+    case 'UpdateExpression':
+    case 'ChainExpression':
+    case 'ArrayPattern':
+    case 'AssignmentPattern':
+    case 'RestElement':
+      return true;
+    case 'UnaryExpression':
+      return parent.operator === 'delete';
+    case 'CallExpression':
+    case 'NewExpression':
+      return parent.callee === top;
+    case 'TaggedTemplateExpression':
+      return parent.tag === top;
+    case 'ForInStatement':
+    case 'ForOfStatement':
+      return parent.left === top;
+    case 'Property':
+      return grandparent?.type === 'ObjectPattern';
+    default:
+      return false;
+  }
+}
+
+/** How a failed member read relates to a table of names: its root is a `const` (or an alias of one) bound to a literal. */
+type TableRead = 'unreadable' | 'guarded' | 'names';
+
+function readsTable(node: Node, scope: Scope): TableRead | undefined {
+  let current = unwrap(node);
+
+  while (current.type === 'ChainExpression' || current.type === 'MemberExpression')
+    current = unwrap(current.type === 'ChainExpression' ? current.expression : current.object);
+  if (current === unwrap(node)) return undefined;
+  let where = scope;
+
+  // `const Q = R; Q[k].t`: follow aliases of a name to the table (a few hops).
+  for (let hops = 0; hops < 5 && current.type === 'Identifier'; hops++) {
+    const binding = where.lookup(current.name);
+
+    if (binding?.kind !== 'const' || !binding.init) return undefined;
+    const init = unwrap(binding.init);
+
+    if (isLiteral(init)) {
+      const table = readLiteral(init, binding.scope, 0);
+
+      if (!table) return 'unreadable';
+
+      return [...table.members.values()].some((member) => member.kind !== 'leaf') ? 'guarded' : 'names';
+    }
+
+    current = init;
+    where = binding.scope;
   }
 
   return undefined;
@@ -596,7 +903,7 @@ function suggestions(prefix: string, names: readonly string[]): string[] {
   return (near.length > 0 ? near : matching).sort();
 }
 
-function dynamicMessage(code: string, node: Node, sink: string, names: readonly string[]): string {
+function dynamicMessage(code: string, node: Node, sink: string, names: readonly string[], tableRead?: TableRead): string {
   const source = code.slice(node.start, node.end).replace(/\s+/g, ' ');
   const shown = source.length > 60 ? `${source.slice(0, 57)}…` : source;
   const prefix = prefixOf(node);
@@ -633,6 +940,18 @@ function dynamicMessage(code: string, node: Node, sink: string, names: readonly 
           : 'A route that comes from props or the server: send its URL instead (router.url() on the server), not its name.'),
     );
   }
+
+  if (tableRead === 'unreadable')
+    lines.push(
+      'A table of names must be an object or array literal in this module, without a spread, a getter or a `__proto__` key; ' +
+        'a computed key in it must be a literal or a `const` string.',
+    );
+  else if (tableRead === 'guarded')
+    lines.push(
+      'A table with a nested table or a member that is not a written-out name is read only if this module just indexes it ' +
+        '(`TABLE[kind].draft`) — it is not exported, passed on, aliased or changed — and the access names a key the table has and ends at a written-out name.',
+    );
+  else if (tableRead === 'names') lines.push('The access must end at a written-out name of the table (`TABLE[kind]`).');
 
   return lines.join(' ');
 }

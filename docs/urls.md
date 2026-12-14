@@ -195,9 +195,29 @@ export function NoteButton({ kind }: { kind: 'pin' | 'archive' }) {
 }
 ```
 
-Both names reach the manifest. A nested object such as `ROUTES[kind].pin` is not read and fails the build with `route names sent to the
-browser must be written out: …`. The hook takes the union of both names, so the compiler does not check the `params` against one route: the
+Both names reach the manifest. The hook takes the union of both names, so the compiler does not check the `params` against one route: the
 router does at run time. A name typed `string` does not compile, and a name the build cannot trace to literals fails the build.
+
+A table may nest, so that one component serves two groups of routes:
+
+```tsx title="modules/notes/components/NoteActions.tsx"
+import { useAction } from '@marmeon/react';
+
+const NOTES = {
+  pinned: { toggle: 'notes.unpin', remove: 'notes.unpin-and-delete' },
+  plain: { toggle: 'notes.pin', remove: 'notes.delete' },
+} as const;
+
+export function NoteActions({ state }: { state: 'pinned' | 'plain' }) {
+  const toggle = useAction(NOTES[state].toggle);
+  return <button onClick={() => toggle.submit({ params: { note: 1 } })}>{state}</button>;
+}
+```
+
+Exactly the names the access can reach go to the manifest: here `notes.unpin` and `notes.pin`, not the `remove` ones. The table must be
+an object or array literal in the module that reads it. One that holds a nested table, or a member that is not a name, must also only
+be indexed there: if you export it, pass it on, alias it or change it, the build fails with `route names sent to the browser must be
+written out: …`. A spread, a getter or a computed key that is not a literal or a `const` string fails it too.
 
 A route the manifest lacks at run time throws `[marmeon:C2]`, followed in development by the reason. The
 [error handling](errors.md#error-codes) page lists these codes.
