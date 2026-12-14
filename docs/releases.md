@@ -20,6 +20,11 @@ packages name each other at exactly that version. A new app gets them that way, 
 one alone. Two versions of a framework package in one app would bring two containers and two sets of tokens that do not know each
 other.
 
+Pin each framework package exactly, also one that only a package of someone else needs. A range such as `^1.4.0` lets an install
+pick a newer version. That version pins the other framework packages exactly, so a second `@marmeon/core` comes in next to yours.
+Packages you install often give their framework packages a range, and your exact versions decide what it resolves to ([ranges on
+framework packages](package-publishing.md#ranges-on-framework-packages)).
+
 ## What a version promises
 
 ### From 1.0 on
