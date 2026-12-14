@@ -17,4 +17,13 @@ describe('confirmedPassword() options', () => {
       expect(() => confirmedPassword({ maxAge }), String(maxAge)).toThrow('Duration above zero');
     expect(() => confirmedPassword({ maxAge: Number.NaN })).toThrow(TypeError);
   });
+
+  it('takes true or false for returnToReferer, and nothing else', () => {
+    expect(() => confirmedPassword({ returnToReferer: true })).not.toThrow();
+    expect(() => confirmedPassword({ returnToReferer: false })).not.toThrow();
+    expect(() => confirmedPassword({ returnToReferer: 'yes' as never })).toThrow(TypeError);
+    expect(() => confirmedPassword({ returnToReferer: 1 as never })).toThrow('takes true or false');
+    // @ts-expect-error a string is no boolean
+    expect(() => confirmedPassword({ returnToReferer: 'yes' })).toThrow(TypeError);
+  });
 });

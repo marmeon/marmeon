@@ -588,10 +588,9 @@ needs a confirmed address as well as the password, because a token outlives a pa
 The password alone does not change the factors of an account that has [a second factor](two-factor-authentication.md#changing-the-factors): that needs a factor proven within 15 minutes as well ([how long](#how-long-a-sign-in-lasts)).
 
 Everyone else goes to `auth.password.confirm`, and after the confirmation back to the page they asked for. A JSON client gets
-`423 {"message":"Password confirmation required."}`. `confirmedPassword({ confirmRoute, maxAge })` names another page or another
-time, a [`Duration`](time.md#spans-of-time) (`{ minutes: 5 }`; a number is seconds). The resolved `AuthConfig` carries the
+`423 {"message":"Password confirmation required."}`. `confirmedPassword({ confirmRoute, maxAge, returnToReferer })` names another page, another
+time, a [`Duration`](time.md#spans-of-time) (`{ minutes: 5 }`; a number is seconds), or [the page of a form](#back-to-a-forms-page) as the way back. The resolved `AuthConfig` carries the
 variables as `passwordTimeoutSeconds`, `resetMinutes`, `resetThrottleSeconds` and `emailChangeThrottleSeconds`; the unit is in the name.
-it the browser again stays on the confirmation page.
 
 In your own code, `auth.passwordRecentlyConfirmed(within?)` answers the same question for the current session: `true` when a password, a passkey or a [linked provider](oauth.md#confirming-with-a-provider) confirmed inside the sign-in and within `within`, a [`Duration`](time.md#spans-of-time) (default `AUTH_PASSWORD_TIMEOUT_SECONDS`). A session with no usable confirmation time is `false`, never `true`.
 
@@ -639,6 +638,50 @@ nothing on its own.
 
 If the window runs out while the page is open, the click leads to the confirmation again. After it, the browser again stays on
 the confirmation page.
+
+### Back to a form's page
+
+The way back after the confirmation normally leads to a page the user asked for with `GET`. A form that sends `POST` behind
+`confirmedPassword()`, such as the button that ends another sign-in, has no such page: the confirmation goes to the page of an
+earlier `GET` the user left unconfirmed, or else to the fallback of your confirmation controller, and the user has to find the form again.
+
+Set `returnToReferer: true`, and a form's request without a recent confirmation remembers the page of this site it was sent from, the
+`Referer`, as the page to come back to:
+
+```ts title="modules/auth/routes.ts"
+import { authenticate, confirmedPassword } from '@marmeon/auth';
+import { defineRoutes, everyone } from '@marmeon/http';
+import { EndSignInController } from './controllers/EndSignInController.ts';
+import { ShowSignInsController } from './controllers/ShowSignInsController.ts';
+
+export default defineRoutes((Route) => {
+  const signedIn = Route.middleware(authenticate()).authorize(everyone);
+
+  signedIn.get('/settings/sign-ins', ShowSignInsController).name('auth.sign-ins');
+  signedIn
+    .middleware(confirmedPassword({ returnToReferer: true }))
+    .post('/settings/sign-ins/:signIn/end', EndSignInController)
+    .name('auth.sign-ins.destroy');
+});
+```
+
+The user lands on the sign-ins page again and presses the button once more: the action itself is not repeated for them. A page that
+sends its form by itself on load must not post to such a route: after the confirmation it loads again and sends the form while the
+window is open. The option works for every guard of [a package](#guards-of-a-package) too (`OfficeGuard.confirmedPassword({ confirmRoute, returnToReferer })`).
+
+- It applies to `POST`, `PUT`, `PATCH` and `DELETE` from a browser. A `GET` still comes back to its own address, a `HEAD`
+  request remembers nothing, and a JSON client still gets the 423.
+- A page counts as this site when its `Referer` is an `http` or `https` address with the same scheme, host and port as the request, its
+  path and query together are at most 2048 characters (a longer one counts as no page, so the fallback applies), and, where the browser sends
+  `Sec-Fetch-Site`, that header says `same-origin`. Behind a proxy, set `SERVER_TRUSTED_PROXIES` so that the app sees the public
+  address ([trusted proxies](deployment.md#trusted-proxies)); otherwise the origins differ and the fallback applies.
+- Without such a `Referer`, the confirmation goes to the fallback, and a page remembered earlier (a `GET` the user abandoned) is
+  dropped, so it does not lead the user somewhere they did not come from.
+- The `Referrer-Policy` of your pages decides what the browser sends. The default, `strict-origin-when-cross-origin`, sends the
+  page. `no-referrer` sends nothing, so the fallback applies. `origin` and `strict-origin` send only the site, so the user comes
+  back to `/`.
+- The path and query of the page stay in the session, as a visited page's do. A page with a secret in its address must not hold such a
+  form; see [sending a guest from an open page](#sending-a-guest-from-an-open-page-to-sign-in-and-back) for the same rule.
 
 ### How password checks are counted
 
@@ -1431,7 +1474,7 @@ export default defineRoutes((Route) => {
   the app's: guests get 401 (JSON clients) or are sent to the login page and brought back afterwards. `ctx.user` is the guard's user. Someone
   who is signed in to the app only is a guest here.
 - `OfficeGuard.guest({ homeRoute })` is for the login page: the guard's signed-in users are sent home, the app's are guests.
-- `OfficeGuard.confirmedPassword({ confirmRoute, maxAge })` asks the guard's users for their password again, with the guard's own window
+- `OfficeGuard.confirmedPassword({ confirmRoute, maxAge, returnToReferer })` asks the guard's users for their password again, with the guard's own window
   (`passwordTimeoutSeconds`). A confirmation of the app opens nothing here, and the guard's opens nothing in the app.
 - `OfficeGuard.throttle(name)` is `throttle()` of the limit of an auth route, counted for the guard alone: the names are those of
   [the limits of the auth routes](#the-limits-of-the-auth-routes) without `auth.` (`'login'`, `'password-reset-link'`, …), and

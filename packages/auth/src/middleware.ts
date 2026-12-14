@@ -14,6 +14,7 @@ import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from './guard-context.ts';
 import { authenticatedByToken, Gate } from './gate.ts';
+import { refererPage } from './referer-page.ts';
 import { markNamingMiddleware, markPackageUser, RequestGuard } from './request-guard.ts';
 import { AccessTokenStore, tokenCan, type WithToken } from './tokens.ts';
 import { UserProvider, type Authenticated } from './user.ts';
@@ -171,12 +172,20 @@ export interface ConfirmedPasswordOptions<N extends string = string> {
   readonly confirmRoute?: CheckRouteName<N>;
   /** How long a confirmation counts, a {@link Duration} above zero (a number is seconds; default `AUTH_PASSWORD_TIMEOUT_SECONDS`, 15 minutes). */
   readonly maxAge?: Duration;
+  /**
+   * A form's request — POST, PUT, PATCH, DELETE — comes back, after the confirmation, to the page of this site it was sent from (its
+   * `Referer`) instead of the fallback. Default `false`; anything but `true` or `false` throws a `TypeError`. See
+   * `docs/authentication.md#back-to-a-forms-page`.
+   */
+  readonly returnToReferer?: boolean;
 }
+
+const FORM_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /**
  * Sensitive pages ask for the password (or a passkey) again — "sudo mode":
  * `Route.middleware(authenticate()).middleware(confirmedPassword())`. Without a recent confirmation,
- * JSON clients get 423, browsers the confirmation page (and come back afterwards).
+ * JSON clients get 423, browsers the confirmation page (and come back afterwards, a form's request to its page with `returnToReferer`).
  */
 export function confirmedPassword<const N extends RouteNameInput = never>(
   options: ConfirmedPasswordOptions<N> = {},
@@ -188,7 +197,7 @@ export function confirmedPassword<const N extends RouteNameInput = never>(
 export function confirmedPasswordFor(
   whose: MiddlewareGuard,
   confirmRoute: string,
-  options: { readonly maxAge?: Duration },
+  options: { readonly maxAge?: Duration; readonly returnToReferer?: boolean },
 ): MiddlewareClass<Authenticated, {}> {
   // An untyped caller passing `seconds` would silently get the default window.
   if (Object.hasOwn(options, 'seconds'))
@@ -199,6 +208,10 @@ export function confirmedPasswordFor(
 
   if (maxAgeSeconds !== undefined && !(Number.isFinite(maxAgeSeconds) && maxAgeSeconds > 0))
     throw new TypeError('confirmedPassword({ maxAge }) takes a Duration above zero.');
+  // An untyped `'yes'` must not switch the option on silently.
+  if (options.returnToReferer !== undefined && typeof options.returnToReferer !== 'boolean')
+    throw new TypeError('confirmedPassword({ returnToReferer }) takes true or false.');
+  const returnToReferer = options.returnToReferer === true;
   const RequirePassword = class {
     static readonly inject = [whose.context, Session, Router, RequestGuard] as const;
 
@@ -224,6 +237,13 @@ export function confirmedPasswordFor(
         const url = new URL(ctx.request.url);
 
         this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
+      } else if (returnToReferer && FORM_METHODS.has(ctx.request.method) && this.#session.started && !this.#session.readOnly) {
+        const key = this.#guard.names.session.intended;
+        const page = refererPage(ctx.request);
+
+        // Without a usable Referer an older wish (an abandoned GET) must not steer where this form's confirmation ends.
+        if (page === undefined) this.#session.forget(key);
+        else this.#session.put(key, page);
       }
 
       return new Response(null, { status: 302, headers: { location: urlFor(this.#router, confirmRoute), ...VARY } });
