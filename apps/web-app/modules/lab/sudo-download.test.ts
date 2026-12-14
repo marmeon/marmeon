@@ -72,7 +72,9 @@ describe('the lab download behind sudo mode, asked after the policy', () => {
 
   it('is a 404 while the lab is off, before anybody is asked for anything', async () => {
     await app.close();
-    app = await createTestApp(application, { database: 'refresh', seed: true, env: { LAB_PAGES: 'false' } });
-    (await app.actingAs(ada).get(PATH, { headers: html })).assertNotFound();
+    app = await createTestApp(application, { database: 'refresh', env: { LAB_PAGES: 'false' } });
+    // The old users are gone with the refreshed database: this one is made in the new app.
+    const admin = await app.factory(UserFactory).create({ email: 'ada@example.com' });
+    (await app.actingAs(admin).get(PATH, { headers: html })).assertNotFound();
   });
 });
