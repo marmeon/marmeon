@@ -305,7 +305,7 @@ export function useRouterContext(): RouterValue {
   if (!value)
     throw new Error(
       process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
-        ? '[marmeon:R9] Marmeon hooks must be used inside the app createMarmeonApp() renders.'
+        ? '[marmeon:R9] Marmeon hooks must be used inside the app createMarmeonApp() renders — or, in a test, inside <TestRouter> of @marmeon/react/testing.'
         : '[marmeon:R9]',
     );
 

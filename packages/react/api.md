@@ -1965,3 +1965,97 @@ export interface TableColumnView<T extends AnyTableData> extends Omit<TableColum
     toggleSort(): void;
 }
 ```
+
+## `@marmeon/react/testing`
+
+Types from other packages: `react`
+
+### Experimental
+
+```ts
+// TestActionAnswer
+export type TestActionAnswer<N extends string> = ([ActionDataOf<N>] extends [never] ? never : undefined extends ActionDataOf<N> ? {
+    readonly kind: 'data';
+    readonly data?: ActionDataOf<N>;
+    readonly status?: number;
+    readonly flash?: readonly FlashMessage[];
+} : {
+    readonly kind: 'data';
+    readonly data: ActionDataOf<N>;
+    readonly status?: number;
+    readonly flash?: readonly FlashMessage[];
+}) | (ActionRedirects<N> extends true ? {
+    readonly kind: 'redirect';
+    readonly redirect: string;
+    readonly flash?: readonly FlashMessage[];
+} : never) | {
+    readonly kind: 'invalid';
+    readonly errors: Partial<Record<ActionField<N>, string | readonly string[]>>;
+    readonly message?: string;
+} | (ActionConflicts<N> extends true ? {
+    readonly kind: 'conflict';
+    readonly current: ActionConflictOf<N>;
+    readonly message: string;
+} : never) | {
+    readonly kind: 'exception';
+    readonly exception: {
+        readonly type: 'server';
+        readonly status: number;
+        readonly message?: string;
+    } | {
+        readonly type: 'network';
+    };
+};
+// TestActionCall
+export interface TestActionCall {
+    readonly url: string;
+    readonly method: ActionMethod;
+    readonly body: unknown;
+}
+// TestActions
+export type TestActions = {
+    readonly [N in BrowserRouteName]?: TestActionAnswer<N> | ((call: TestActionCall) => TestActionAnswer<N> | Promise<TestActionAnswer<N>>);
+};
+// TestPage
+export interface TestPage {
+    readonly url?: string;
+    readonly component?: string;
+    readonly props?: Readonly<Record<string, unknown>>;
+    readonly route?: string;
+    readonly locale?: string;
+    readonly timeZone?: string;
+    readonly query?: Readonly<Record<string, unknown>>;
+    readonly flash?: readonly FlashMessage[];
+}
+// TestRouter
+export declare function TestRouter(props: TestRouterProps): ReactElement;
+// TestRouterProps
+export type TestRouterProps = TestRouterBase & {
+    readonly page?: TestPage;
+    readonly routes?: RouteManifest;
+} & ({
+    readonly actions?: undefined;
+} | {
+    readonly actions: TestActions;
+    readonly routes: RouteManifest;
+}) & ({
+    readonly catalog?: undefined;
+} | {
+    readonly catalog: Catalog | undefined;
+    readonly page: TestPage & {
+        readonly locale: string;
+    };
+});
+```
+
+### Experimental, referenced (not exported)
+
+```ts
+// ActionField
+export type ActionField<N extends string> = [ActionBodyOf<N>] extends [never] ? string : keyof ActionBodyOf<N> & string;
+// TestRouterBase
+interface TestRouterBase {
+    readonly children?: ReactNode;
+    readonly confirm?: (request: ConfirmRequest) => ConfirmAnswer | Promise<ConfirmAnswer>;
+}
+```
