@@ -39,6 +39,24 @@ export function Answers() {
   );
 }
 
+export function Reloads() {
+  return (
+    <>
+      {/* A reload answer is the page's props, also from a promise and asking for only or except. */}
+      <TestRouter reload={() => ({ stats: 1 })} />
+      <TestRouter reload={async ({ only, except }) => ({ stats: only?.length ?? except?.length ?? 0 })} />
+      {/* A reload brings props, an object: Type 'number' is not assignable to type 'Readonly<Record<string, unknown>>'. */}
+      {/* @ts-expect-error */}
+      <TestRouter reload={() => 1} />
+      {/* @ts-expect-error */}
+      <TestRouter reload={async () => 1} />
+      {/* The props are one object, not a list of them: Type '{ stats: number; }[]' is not assignable to type 'Readonly<Record<string, unknown>>'. */}
+      {/* @ts-expect-error */}
+      <TestRouter reload={() => [{ stats: 1 }]} />
+    </>
+  );
+}
+
 export function Setups() {
   return (
     <>

@@ -2027,6 +2027,13 @@ export interface TestPage {
     readonly query?: Readonly<Record<string, unknown>>;
     readonly flash?: readonly FlashMessage[];
 }
+// TestReload
+export type TestReload = (request: TestReloadRequest) => Readonly<Record<string, unknown>> | Promise<Readonly<Record<string, unknown>>>;
+// TestReloadRequest
+export interface TestReloadRequest {
+    readonly only?: readonly string[];
+    readonly except?: readonly string[];
+}
 // TestRouter
 export declare function TestRouter(props: TestRouterProps): ReactElement;
 // TestRouterProps
@@ -2057,5 +2064,6 @@ export type ActionField<N extends string> = [ActionBodyOf<N>] extends [never] ? 
 interface TestRouterBase {
     readonly children?: ReactNode;
     readonly confirm?: (request: ConfirmRequest) => ConfirmAnswer | Promise<ConfirmAnswer>;
+    readonly reload?: TestReload;
 }
 ```

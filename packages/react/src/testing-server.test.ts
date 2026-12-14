@@ -3,13 +3,14 @@ import {
   ACTION_HEADER,
   PARTIAL_COMPONENT_HEADER,
   PARTIAL_DATA_HEADER,
+  PARTIAL_EXCEPT_HEADER,
   PURPOSE_HEADER,
   REGION_HEADER,
   VALIDATE_HEADER,
 } from '@marmeon/http/protocol';
 import { describe, expect, it } from 'vitest';
 import { testWindow } from './testing-server.ts';
-import type { TestActions } from './testing.tsx';
+import type { TestActions, TestReload } from './testing.tsx';
 
 // The window `<TestRouter>` gives the navigator, without React: every refusal says what it refused, and is stored with `fail`.
 const routes: RouteManifest = {
@@ -18,12 +19,14 @@ const routes: RouteManifest = {
 };
 const action = { [ACTION_HEADER]: 'true' };
 
-function windowOf(actions: TestActions | undefined, own: RouteManifest | null = routes) {
+function windowOf(actions: TestActions | undefined, own: RouteManifest | null = routes, reload?: TestReload) {
   const failures: Error[] = [];
   const window = testWindow({
     url: '/users/1',
     routes: own ?? undefined,
     actions: () => actions,
+    page: { component: 'app/Links', props: {}, url: '/users/1', version: null },
+    reload: () => reload,
     fail: (error) => failures.push(error),
   });
   const post = (headers: Record<string, string> = action, extra: RequestInit = {}) =>
@@ -63,8 +66,113 @@ describe('the window of TestRouter', () => {
     await refused(
       post(headers),
       failures,
-      new RegExp(`\\[marmeon:R22\\] The component asked for ${kind} \\(POST /links\\)\\. TestRouter answers actions only`),
+      new RegExp(
+        `\\[marmeon:R22\\] The component asked for ${kind} \\(POST /links\\)\\. TestRouter answers actions and a reload of the page's own URL`,
+      ),
     );
+  });
+
+  it.each([
+    ['an island of the page', '/users/1', { [REGION_HEADER]: 'recent' }, 'GET'],
+    ['a live validation', '/users/1', { [VALIDATE_HEADER]: 'email' }, 'GET'],
+    ['a prefetch', '/users/1', { [PURPOSE_HEADER]: 'prefetch' }, 'GET'],
+    ['another page component', '/users/1', { [PARTIAL_COMPONENT_HEADER]: 'app/Other' }, 'GET'],
+    ['another URL', '/users/2', {}, 'GET'],
+    ['another query', '/users/1?tab=a', {}, 'GET'],
+    ['a write to the page URL', '/users/1', {}, 'POST'],
+  ])('a reload answer is no answer for %s', async (_what, path, headers, method) => {
+    let asked = 0;
+    const { window, failures } = windowOf({}, routes, () => {
+      asked++;
+
+      return {};
+    });
+
+    await refused(
+      window.fetch(`http://localhost${path}`, { method, headers }),
+      failures,
+      /\[marmeon:R22\] The component asked for/,
+    );
+    expect(asked).toBe(0);
+  });
+
+  describe('a reload of the page', () => {
+    const own = 'http://localhost/users/1';
+    const asked = (headers: Record<string, string>, reload: (request: unknown) => unknown) => {
+      const requests: unknown[] = [];
+      const { window } = windowOf({}, routes, ((request: unknown) => {
+        requests.push(request);
+
+        return reload(request);
+      }) as TestReload);
+
+      return { requests, send: () => window.fetch(own, { headers }) };
+    };
+    const all = () => ({ a: 1, b: 2, c: 3 });
+    const propsOf = async (response: Promise<Response>) =>
+      ((await response).json() as Promise<{ props: unknown }>).then((page) => page.props);
+
+    it('asks without only or except when the request names no component: it is a full reload', async () => {
+      const { requests, send } = asked({ [PARTIAL_DATA_HEADER]: 'a', [PARTIAL_EXCEPT_HEADER]: 'b' }, all);
+
+      expect(await propsOf(send())).toEqual({ a: 1, b: 2, c: 3 });
+      expect(requests).toEqual([{}]);
+    });
+
+    it('trims the names, and an empty except is no partial reload', async () => {
+      const component = { [PARTIAL_COMPONENT_HEADER]: 'app/Links' };
+      const named = asked({ ...component, [PARTIAL_DATA_HEADER]: ' a , c ,' }, all);
+
+      expect(await propsOf(named.send())).toEqual({ a: 1, c: 3 });
+      expect(named.requests).toEqual([{ only: ['a', 'c'] }]);
+      const empty = asked({ ...component, [PARTIAL_EXCEPT_HEADER]: ' ' }, all);
+
+      expect(await propsOf(empty.send())).toEqual({ a: 1, b: 2, c: 3 });
+      expect(empty.requests).toEqual([{}]);
+      const except = asked({ ...component, [PARTIAL_EXCEPT_HEADER]: 'b' }, all);
+
+      expect(await propsOf(except.send())).toEqual({ a: 1, c: 3 });
+      expect(except.requests).toEqual([{ except: ['b'] }]);
+    });
+
+    it('sends no flash: the page on screen has shown it', async () => {
+      const failures: Error[] = [];
+      const window = testWindow({
+        url: '/users/1',
+        routes,
+        actions: () => ({}),
+        page: {
+          component: 'app/Links',
+          props: {},
+          url: '/users/1',
+          version: null,
+          flash: [{ id: 'f', type: 'info', message: 'Hi' }] as never,
+        },
+        reload: () => all,
+        fail: (error) => failures.push(error),
+      });
+      const page = (await (await window.fetch(own)).json()) as Record<string, unknown>;
+
+      expect(Object.keys(page).sort()).toEqual(['component', 'props', 'url', 'version']);
+    });
+
+    it('ends a request that is aborted as cancelled: AbortError, and no refusal', async () => {
+      const failures: Error[] = [];
+      const window = testWindow({
+        url: '/users/1',
+        routes,
+        actions: () => ({}),
+        page: { component: 'app/Links', props: {}, url: '/users/1', version: null },
+        reload: () => () => new Promise<never>(() => undefined),
+        fail: (error) => failures.push(error),
+      });
+      const controller = new AbortController();
+      const request = window.fetch(own, { signal: controller.signal });
+
+      controller.abort();
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+      expect(failures).toEqual([]);
+    });
   });
 
   it('refuses a full page load, a step in the history and a live stream', async () => {

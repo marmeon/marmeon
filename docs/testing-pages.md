@@ -385,7 +385,7 @@ version. It gives the component:
 
 - the page: `usePage()`, `useRoute()` and `<Link route>` work, and `useAction()` sends its requests;
 - the messages of the page's locale, for `useTranslation()`;
-- the answers you write for each action (see [below](#actions-in-a-component-test)).
+- the answers you write for each action, and for the reloads of the page (see [below](#actions-in-a-component-test)).
 
 ```tsx title="modules/notes/note-title.test.tsx"
 import { TestRouter } from '@marmeon/react/testing';
@@ -492,9 +492,40 @@ const actions = {
 A `confirm` of the component asks the `confirm` prop of `<TestRouter>`. It returns `true` or `false`, or the text a prompt
 wants typed. A component that confirms in a test that has no `confirm` fails it, and nothing is sent.
 
+An action's `reload` (`submit({ reload: router.reloading(…) })`, see [actions](actions.md#reloading-after-an-action)) and `router.reload()`
+ask the server for the page's props again. `reload` of `<TestRouter>` answers them: it gets `{ only, except }` of the reload and
+returns the props the server sends, or a promise of them. The page keeps its other fields, except its `flash`, which the server
+sends once. Only the props a partial reload names land, so a function may return all of them. Not modelled are `always()` props
+and the shared `errors`, which the server sends anyway, and `optional` and `defer` props, which it leaves out of a plain reload.
+A promise holds the reload pending, and a ghost row stays until the props land:
+
+```tsx title="modules/notes/reload.test.tsx"
+const gate = Promise.withResolvers<void>();
+
+const reload = async () => {
+  await gate.promise;
+  return { notes: [{ id: 1, title: 'Groceries' }], total: 1 };
+};
+
+// … render, with the `routes` of the earlier example:
+<TestRouter
+  page={{ url: '/notes', props: { notes: [], total: 0 } }}
+  routes={routes}
+  actions={{ 'notes.store': { kind: 'data', data: { id: 1 } } }}
+  reload={reload}
+>
+  <NoteList />
+</TestRouter>;
+// … click, assert the ghost row, then `gate.resolve()` inside `act`.
+```
+
+A `reload` answer applies to the page on screen as it is: its own URL, with no other data. A visit to that URL, such as a `<Link>`
+to the page you are on, is answered by `reload` too, as the server answers it with the page. A `reload` that throws, or that
+returns no props object, fails the test.
+
 #### What fails
 
-`<TestRouter>` answers actions only. Everything else it has no answer for fails your test run with `[marmeon:R22]` and a message
+`<TestRouter>` answers actions, and the reloads of its page when you pass `reload`. Everything else it has no answer for fails your test run with `[marmeon:R22]` and a message
 that names it, so a missing answer is never a silent success. Inside `act()` the `act` call rejects with it. A refusal that
 happens after `act()` returned (a timer, a debounce, a request from a mount effect that settles later) fails the run as an
 unhandled rejection. Vitest then lists the test as passed, but the run ends red with the error under "Unhandled Errors". Wrap
@@ -507,10 +538,11 @@ A refusal is one of these:
 
 - an action without an answer in `actions`, or one whose answer matches two routes;
 - a request that matches no route of `routes` (also when you passed no `routes`), and a request to another site;
-- a request that is no action: a visit (a `<Link>` click, `onRedirect: 'visit'`), a reload, an island, a prefetch, a live
+- a request that is no action: a visit to another URL (a `<Link>` click, `onRedirect: 'visit'`; for the page's own URL, see [above](#actions-in-a-component-test)), a reload of an island, of another page, or with other data (a query, as in a "load more" link), a reload of the page without a `reload` prop, a prefetch, a live
   validation, an upload ahead of a form (`<FileInput>`) and a stream; an action with files is answered like any other;
 - an answer no server sends: a `kind` that does not exist, a status outside its range, or a missing `errors`, `redirect` or
-  `message`; an answer function that throws also fails the run, and is never read as offline or cancelled;
+  `message`; an answer function or a `reload` that throws also fails the run, and is never read as offline or cancelled; a
+  `reload` that returns no props object is refused too;
 - a full page load and a step back in the history;
 - a `confirm` without a `confirm` prop.
 

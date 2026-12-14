@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Link } from './link.tsx';
 import { useRouter, usePage } from './app.tsx';
 import { useTranslation } from './i18n.tsx';
-import { TestRouter, type TestActions, type TestPage, type TestRouterProps } from './testing.tsx';
+import { TestRouter, type TestActions, type TestPage, type TestReload, type TestRouterProps } from './testing.tsx';
 import { until } from './test-helpers/settle.ts';
 import { useAction, usePendingSubmissions } from './use-action.ts';
 
@@ -492,6 +492,208 @@ describe('TestRouter', () => {
       </TestRouter>,
     );
     expect(text('shown')).toBe('{"tab":"a"}|05:00');
+  });
+});
+
+/** A list and a counter that reload: an action that reloads the page after it saved, and a partial reload by hand. */
+function Reloading({ seen }: { seen?: string[] }) {
+  const router = useRouter();
+  const { props } = usePage<{ links: Row[]; stats: number }>();
+
+  seen?.push(`${props.stats}:${props.links.length}`);
+  const store = useAction('links.store');
+  const adding = usePendingSubmissions('links.store');
+
+  return (
+    <main>
+      <ul data-testid="links">
+        {props.links.map((row) => (
+          <li key={row.id}>{row.label}</li>
+        ))}
+        {adding.map((call) => (
+          <li key={`ghost-${call.id}`} data-testid="ghost">
+            {(call.input as { label: string }).label}
+          </li>
+        ))}
+      </ul>
+      <p data-testid="stats">{props.stats}</p>
+      <button
+        type="button"
+        data-testid="save"
+        onClick={() => void store.submit({ data: { label: 'Blog' }, reload: router.reloading() })}
+      >
+        save
+      </button>
+      <button
+        type="button"
+        data-testid="reload-stats"
+        onClick={() => void router.reload({ only: ['stats'] }).catch(() => undefined)}
+      >
+        reload stats
+      </button>
+      <Link href="/users/1" data-testid="to-self">
+        this page
+      </Link>
+      <button
+        type="button"
+        data-testid="reload-except"
+        onClick={() => void router.reload({ except: ['stats'] }).catch(() => undefined)}
+      >
+        reload but stats
+      </button>
+    </main>
+  );
+}
+
+describe('TestRouter reload', () => {
+  const reloadPage = { url: '/users/1', props: { links: rows, stats: 1 } };
+  const showReloading = (props: Partial<TestRouterProps> = {}, seen?: string[]) =>
+    mount(
+      <TestRouter page={reloadPage} routes={routes} {...(props as object)}>
+        <Reloading {...(seen ? { seen } : {})} />
+      </TestRouter>,
+    );
+
+  it("an action's reload asks for its props and lands them: the ghost row stays until they land", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const requests: unknown[] = [];
+
+    await showReloading({
+      actions: { 'links.store': { kind: 'data', data: { id: 3 } } },
+      reload: async (request: unknown) => {
+        requests.push(request);
+        await gate;
+
+        return { links: [...rows, { id: 3, label: 'Blog' }], stats: 3 };
+      },
+    });
+    await click('save');
+    await until(() => expect(requests).toEqual([{}]));
+    expect(text('ghost')).toBe('Blog');
+    expect(labels()).toEqual(['Notes', 'Blog']);
+    expect(text('stats')).toBe('1');
+    await act(async () => open());
+    await until(() => expect(text('stats')).toBe('3'));
+    expect(container.querySelectorAll('[data-testid="ghost"]')).toHaveLength(0);
+    expect(labels()).toEqual(['Notes', 'Blog', 'Blog']);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("router.reload({ only: ['stats'] }) asks with only, and lands only those props, whatever the function returns", async () => {
+    const requests: unknown[] = [];
+
+    await showReloading({
+      reload: (request: unknown) => {
+        requests.push(request);
+
+        return { stats: 7, links: [] };
+      },
+    });
+    await click('reload-stats');
+    await until(() => expect(text('stats')).toBe('7'));
+    expect(requests).toEqual([{ only: ['stats'] }]);
+    expect(labels()).toEqual(['Notes', 'Blog']);
+  });
+
+  it('a reload with except asks with except', async () => {
+    const requests: unknown[] = [];
+
+    await showReloading({
+      reload: (request: unknown) => {
+        requests.push(request);
+
+        return { links: [{ id: 9, label: 'New' }], stats: 99 };
+      },
+    });
+    await click('reload-except');
+    await until(() => expect(labels()).toEqual(['New']));
+    expect(requests).toEqual([{ except: ['stats'] }]);
+    expect(text('stats')).toBe('1');
+  });
+
+  it('a reload without a reload answer fails with R22 naming the reload prop', async () => {
+    await showReloading({ actions: { 'links.store': { kind: 'data', data: {} } } });
+    await quietly(() => expect(click('reload-stats')).rejects.toThrow(/\[marmeon:R22\].*no `reload`.*reload=\{/));
+  });
+
+  it('a reload that throws fails with R22 and its message — never an offline or cancelled reload', async () => {
+    await showReloading({
+      reload: () => {
+        throw new TypeError('Failed to fetch');
+      },
+    });
+    await quietly(() =>
+      expect(click('reload-stats')).rejects.toThrow(/\[marmeon:R22\].*The `reload` function threw: Failed to fetch/),
+    );
+  });
+
+  it.each([
+    ['a number', 5],
+    ['null', null],
+    ['an array', [{ stats: 2 }]],
+    ['a string', 'stats'],
+  ])('a reload answer that is %s, no props object, fails with R22 and lands nothing', async (_what, answer) => {
+    const seen: string[] = [];
+
+    await showReloading({ reload: (() => answer) as never }, seen);
+    await quietly(() => expect(click('reload-stats')).rejects.toThrow(/\[marmeon:R22\].*no props object/));
+    // The component rendered the page it started with and never another one.
+    expect(seen.length).toBeGreaterThan(0);
+    expect(new Set(seen)).toEqual(new Set(['1:2']));
+  });
+
+  it('a second reload lands while the first never answers, and nothing fails', async () => {
+    let calls = 0;
+
+    await showReloading({
+      reload: () => {
+        calls++;
+
+        // The first call never answers: only the second reload's request may end it, by aborting it.
+        return calls === 1 ? new Promise<never>(() => undefined) : { stats: 7 };
+      },
+    });
+    await click('reload-stats');
+    await until(() => expect(calls).toBe(1));
+    await click('reload-stats');
+    await until(() => expect(text('stats')).toBe('7'));
+    expect(calls).toBe(2);
+  });
+
+  it('a TestRouter rendered again with another reload uses the new one from then on', async () => {
+    const view = (reload: TestReload) => (
+      <TestRouter page={reloadPage} routes={routes} reload={reload}>
+        <Reloading />
+      </TestRouter>
+    );
+
+    await mount(view(() => ({ stats: 5 })));
+    await click('reload-stats');
+    await until(() => expect(text('stats')).toBe('5'));
+    await act(async () => root.render(view(() => ({ stats: 6 }))));
+    await click('reload-stats');
+    await until(() => expect(text('stats')).toBe('6'));
+  });
+
+  it('a link to the page’s own URL is answered by reload, as the server answers a visit of it', async () => {
+    const requests: unknown[] = [];
+
+    await showReloading({
+      reload: (request: unknown) => {
+        requests.push(request);
+
+        return { links: rows, stats: 8 };
+      },
+    });
+    await click('to-self');
+    await until(() => expect(text('stats')).toBe('8'));
+    expect(requests).toEqual([{}]);
+  });
+
+  it('a reload that is no function fails with R22', async () => {
+    await showReloading({ reload: 5 as never });
+    await quietly(() => expect(click('reload-stats')).rejects.toThrow(/\[marmeon:R22\].*`reload` function threw/));
   });
 });
 

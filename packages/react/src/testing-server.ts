@@ -2,17 +2,20 @@ import type { ActionMethod } from '@marmeon/http/client';
 import { matchesRoute, type NavigatorWindow } from '@marmeon/http/client/adapter';
 import type { FlashMessage, RouteManifest } from '@marmeon/http/page';
 import {
+  protocolHeaders,
+  type PageObject,
   ACTION_HEADER,
   ACTION_REDIRECT_HEADER,
   CONFLICT_HEADER,
   FLASH_HEADER,
   PARTIAL_COMPONENT_HEADER,
   PARTIAL_DATA_HEADER,
+  PARTIAL_EXCEPT_HEADER,
   PURPOSE_HEADER,
   REGION_HEADER,
   VALIDATE_HEADER,
 } from '@marmeon/http/protocol';
-import type { TestActionAnswer, TestActionCall, TestActions } from './testing.tsx';
+import type { TestActionAnswer, TestActionCall, TestActions, TestReload } from './testing.tsx';
 
 /** The origin a test window has without a document: the `APP_URL` a new app's `.env.test` holds. */
 const DEFAULT_ORIGIN = 'http://localhost';
@@ -48,6 +51,10 @@ export interface TestWindowOptions {
   readonly routes: RouteManifest | undefined;
   /** The answers, read on each request. */
   readonly actions: () => TestActions | undefined;
+  /** The page on screen: a reload of its URL is answered with these props instead of being refused. */
+  readonly page: PageObject;
+  /** The answer for a reload of the page, read on each request. */
+  readonly reload: () => TestReload | undefined;
   /** Stores the error where the test sees it: `<TestRouter>` throws it on its next render, and reports it to the run when that render cannot (`testing.tsx` `fail`). */
   readonly fail: (error: Error) => void;
 }
@@ -61,6 +68,13 @@ function kindOf(headers: Headers): string {
 
   return 'a visit';
 }
+
+/** The names of a comma list header, trimmed — as the server reads `only` and `except` of a reload (`page-props.ts`, which holds server code). */
+const listOf = (value: string | null): string[] =>
+  (value ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
 
 const abortError = () => new DOMException('The operation was aborted.', 'AbortError');
 
@@ -171,7 +185,7 @@ function encode(name: string, answer: unknown): Response | typeof OFFLINE {
  * The window of a test: an in-memory location and history, and a `fetch` that answers each action with the answer its route has
  * in `actions` — and refuses everything else. A refusal is stored with `fail` and also rejects the request, so nothing hangs.
  */
-export function testWindow({ url, routes, actions, fail }: TestWindowOptions): NavigatorWindow {
+export function testWindow({ url, routes, actions, page, reload, fail }: TestWindowOptions): NavigatorWindow {
   const origin = originOfDocument();
   let location = new URL(url, origin);
   let state: unknown = null;
@@ -183,6 +197,68 @@ export function testWindow({ url, routes, actions, fail }: TestWindowOptions): N
   const move = (next: string | URL | null | undefined) => {
     if (next !== undefined && next !== null) location = new URL(String(next), origin);
   };
+
+  /**
+   * Runs `produce` (an answer function, or a fixed answer) against the request's abort and encodes what it gives. Only the abort
+   * of this request ends the call as cancelled; whatever else `produce` throws is the test's mistake and a refusal.
+   */
+  async function settle<T>(
+    signal: AbortSignal | undefined,
+    who: string,
+    produce: () => unknown,
+    encodeGiven: (given: unknown) => T,
+  ): Promise<T> {
+    let onAbort: (() => void) | undefined;
+    // The one error of this request's abort: only it ends the call as cancelled, whatever an answer function throws.
+    const abort = abortError();
+    const aborted = new Promise<never>((_, reject) => {
+      if (signal?.aborted) reject(abort);
+      onAbort = () => reject(abort);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+
+    try {
+      const given = await Promise.race([aborted, (async () => produce())()]);
+
+      return encodeGiven(given);
+    } catch (error) {
+      if (error === abort) throw error;
+      if (made.has(error as Error)) throw refuse(error as Error);
+      // Whatever else an answer function throws is the test's mistake, never an offline or cancelled call.
+      throw refuse(
+        refusal('R22', `${who} threw: ${error instanceof Error ? error.message : String(error)}. See ${DOCS}.`, error),
+      );
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  /** The page's props as the server sends them for a reload of the page on screen. */
+  function reloadResponse(target: URL, headers: Headers, signal: AbortSignal | undefined, answer: TestReload): Promise<Response> {
+    // Only a request for the page's own component is partial; an empty `except` without `only` asks for every prop.
+    const partial = headers.get(PARTIAL_COMPONENT_HEADER) === page.component;
+    const only = partial && headers.has(PARTIAL_DATA_HEADER) ? listOf(headers.get(PARTIAL_DATA_HEADER)) : undefined;
+    const except = partial ? listOf(headers.get(PARTIAL_EXCEPT_HEADER)) : [];
+    const { flash: _flash, ...sent } = page;
+
+    return settle(
+      signal,
+      'The `reload` function',
+      () => answer({ ...(only === undefined ? {} : { only }), ...(except.length === 0 ? {} : { except }) }),
+      (given) => {
+        if (typeof given !== 'object' || given === null || Array.isArray(given))
+          throw refusal('R22', `The \`reload\` function returned no props object: return { name: value, … }. See ${DOCS}.`);
+
+        // Only the props a partial reload names land, whatever else the test's function returns.
+        const props = Object.fromEntries(
+          Object.entries(given).filter(([name]) => (only === undefined || only.includes(name)) && !except.includes(name)),
+        );
+
+        // A server flashes once: the page on screen holds its flash already.
+        return json(200, { ...sent, url: `${target.pathname}${target.search}`, props }, protocolHeaders());
+      },
+    );
+  }
 
   async function answerOf(input: string, init: RequestInit): Promise<Response> {
     const target = new URL(input, origin);
@@ -197,14 +273,37 @@ export function testWindow({ url, routes, actions, fail }: TestWindowOptions): N
     const headers = new Headers(init.headers as HeadersInit | undefined);
     const method = (init.method ?? 'GET').toLowerCase() as ActionMethod;
 
-    if (!headers.has(ACTION_HEADER))
+    if (!headers.has(ACTION_HEADER)) {
+      const reloads =
+        method === 'get' &&
+        !headers.has(REGION_HEADER) &&
+        !headers.has(VALIDATE_HEADER) &&
+        !headers.has(PURPOSE_HEADER) &&
+        `${target.pathname}${target.search}` === `${location.pathname}${location.search}` &&
+        (headers.get(PARTIAL_COMPONENT_HEADER) ?? page.component) === page.component;
+
+      if (reloads) {
+        const answer = reload();
+
+        if (answer) return reloadResponse(target, headers, init.signal ?? undefined, answer);
+
+        return refuse(
+          refusal(
+            'R22',
+            `The component reloaded the page (GET ${target.pathname}${target.search}) and TestRouter has no \`reload\`: add reload={() => ({ …props })} to TestRouter, which returns the props the server sends. See ${DOCS}.`,
+          ),
+        );
+      }
+
       return refuse(
         refusal(
           'R22',
-          `The component asked for ${kindOf(headers)} (${method.toUpperCase()} ${target.pathname}${target.search}). TestRouter answers actions only: ` +
-            `a visit, a reload, an island, a prefetch, a live validation, an upload and a stream are refused. See ${DOCS}.`,
+          `The component asked for ${kindOf(headers)} (${method.toUpperCase()} ${target.pathname}${target.search}). TestRouter answers actions` +
+            ` and a reload of the page's own URL (${location.pathname}${location.search}) as it is: a visit to another URL, a reload with other data (a query), a reload of an island or another page, a prefetch, a live validation, an upload and a stream are refused. See ${DOCS}.`,
         ),
       );
+    }
+
     const answers = actions() ?? {};
     const candidates = Object.entries(routes ?? {}).filter(
       ([, entry]) => entry.method.split(',').includes(method) && matchesRoute(entry, target.pathname),
@@ -242,39 +341,12 @@ export function testWindow({ url, routes, actions, fail }: TestWindowOptions): N
     const [name] = answered[0]!;
     const answer = (answers as Record<string, unknown>)[name];
     const call: TestActionCall = { url: `${target.pathname}${target.search}`, method, body: bodyOf(init.body) };
-    const signal = init.signal ?? undefined;
-    let onAbort: (() => void) | undefined;
-    // The one error of this request's abort: only it ends the call as cancelled, whatever an answer function throws.
-    const abort = abortError();
-    const aborted = new Promise<never>((_, reject) => {
-      if (signal?.aborted) reject(abort);
-      onAbort = () => reject(abort);
-      signal?.addEventListener('abort', onAbort, { once: true });
-    });
-
-    let encoded: Response | typeof OFFLINE;
-
-    try {
-      const given = await Promise.race([
-        aborted,
-        (async () => (typeof answer === 'function' ? (answer as (call: TestActionCall) => unknown)(call) : answer))(),
-      ]);
-
-      encoded = encode(name, given as TestActionAnswer<string>);
-    } catch (error) {
-      if (error === abort) throw error;
-      if (made.has(error as Error)) throw refuse(error as Error);
-      // Whatever else an answer function throws is the test's mistake, never an offline or cancelled call.
-      throw refuse(
-        refusal(
-          'R22',
-          `The answer function of '${name}' threw: ${error instanceof Error ? error.message : String(error)}. See ${DOCS}.`,
-          error,
-        ),
-      );
-    } finally {
-      if (onAbort) signal?.removeEventListener('abort', onAbort);
-    }
+    const encoded = await settle(
+      init.signal ?? undefined,
+      `The answer function of '${name}'`,
+      () => (typeof answer === 'function' ? (answer as (call: TestActionCall) => unknown)(call) : answer),
+      (given) => encode(name, given as TestActionAnswer<string>),
+    );
 
     // Offline: what a browser's `fetch` does when the network is gone.
     if (encoded === OFFLINE) throw new TypeError('Failed to fetch');

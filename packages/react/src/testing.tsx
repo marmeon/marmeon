@@ -100,10 +100,28 @@ export type TestActions = {
     | ((call: TestActionCall) => TestActionAnswer<N> | Promise<TestActionAnswer<N>>);
 };
 
+/** What a reload of the page asks for: the props it names (`only`), or all but some (`except`); neither: all of them. */
+export interface TestReloadRequest {
+  readonly only?: readonly string[];
+  readonly except?: readonly string[];
+}
+
+/**
+ * The props the server sends for a reload of the page on screen — an action's `reload` and `router.reload()`. The page keeps its
+ * other fields, except its flash. Of a partial reload (`only`, `except`) only the props it names land. Not modelled: `always()` props
+ * and the shared `errors`, which the server sends anyway, and `optional` and `defer` props, which it leaves out of a plain reload.
+ * See docs/testing-pages.md#actions-in-a-component-test.
+ */
+export type TestReload = (
+  request: TestReloadRequest,
+) => Readonly<Record<string, unknown>> | Promise<Readonly<Record<string, unknown>>>;
+
 interface TestRouterBase {
   readonly children?: ReactNode;
   /** What the user answers a `confirm`; without it, a component that confirms fails the test. */
   readonly confirm?: (request: ConfirmRequest) => ConfirmAnswer | Promise<ConfirmAnswer>;
+  /** What the server sends for a reload of the page on screen, read on each request; without it, a component that reloads fails the test. */
+  readonly reload?: TestReload;
 }
 
 /**
@@ -187,23 +205,23 @@ function checkSetup({ page, routes, catalog, actions }: TestRouterProps): void {
 
 /**
  * The app around a component under test: the real navigator and page, over an in-memory server that answers each action with
- * the answer `actions` holds for its route. Anything else the component asks of the server fails the test with
+ * the answer `actions` holds for its route, and the page's reloads when `reload` is passed. Anything else the component asks of the server fails the test with
  * `[marmeon:R22]`, and a wrong setup throws `[marmeon:R23]` while it renders. Without `page` the page is `/` with no props; without
  * `routes` the browser knows none. Experimental. See docs/testing-pages.md#components-that-use-the-router.
  */
 export function TestRouter(props: TestRouterProps): ReactElement {
   checkSetup(props);
-  const { children, page, routes, catalog, actions, confirm } = props;
+  const { children, page, routes, catalog, actions, confirm, reload } = props;
   const [failure, setFailure] = useState<Error | null>(null);
   const first = useRef<Error | null>(null);
   // Whether `first` reached the test: thrown by a render (act rejects, or React reports it to `window`), or raised.
   const delivered = useRef(false);
-  const latest = useRef({ actions, confirm });
+  const latest = useRef({ actions, confirm, reload });
 
   const mounted = useRef(false);
   const listening = useRef(new Set<() => void>());
 
-  latest.current = { actions, confirm };
+  latest.current = { actions, confirm, reload };
   useEffect(() => {
     mounted.current = true;
 
@@ -288,7 +306,14 @@ export function TestRouter(props: TestRouterProps): ReactElement {
       fail(error);
       throw error;
     };
-    const window = testWindow({ url, routes, actions: () => latest.current.actions, fail });
+    const window = testWindow({
+      url,
+      routes,
+      actions: () => latest.current.actions,
+      page: initialPage,
+      reload: () => latest.current.reload,
+      fail,
+    });
     const ask = async (request: ConfirmRequest): Promise<ConfirmAnswer> => {
       const handler = latest.current.confirm;
 
