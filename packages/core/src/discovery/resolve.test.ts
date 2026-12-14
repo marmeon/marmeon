@@ -1,8 +1,15 @@
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
-import { installedPackage, lenientPackageJsonText, lookupPackage, packageJsonText, shownForeignPath } from './resolve.ts';
+import {
+  findPackage,
+  installedPackage,
+  lenientPackageJsonText,
+  lookupPackage,
+  packageJsonText,
+  shownForeignPath,
+} from './resolve.ts';
 
 const BOM = [0xef, 0xbb, 0xbf];
 const bytes = (...parts: (number[] | string)[]) =>
@@ -41,6 +48,77 @@ describe('lenientPackageJsonText', () => {
   it('drops one leading byte order mark and keeps a second, which JSON.parse refuses', () => {
     expect(JSON.parse(lenientPackageJsonText(bytes(BOM, '{"name":"x"}')))).toEqual({ name: 'x' });
     expect(() => JSON.parse(lenientPackageJsonText(bytes(BOM, BOM, '{"name":"x"}')))).toThrow(SyntaxError);
+  });
+});
+
+describe('findPackage', () => {
+  /** `<top>/app` below `<top>`, which holds a complete `dep` in its node_modules. */
+  function tree() {
+    const top = realpathSync(tempDir('marmeon-find-'));
+    const app = join(top, 'app');
+
+    mkdirSync(join(top, 'node_modules/dep'), { recursive: true });
+    writeFileSync(join(top, 'node_modules/dep/package.json'), '{"name":"dep","version":"1.0.0"}');
+    mkdirSync(app);
+
+    return { top, app, near: join(app, 'node_modules/dep') };
+  }
+
+  it('finds the copy further up when no nearer folder of the name is there', () => {
+    const { top, app } = tree();
+
+    expect(findPackage('dep', app)?.dir).toBe(join(top, 'node_modules/dep'));
+  });
+
+  it('throws at the first folder of the name when it has no package.json, as Node takes it', () => {
+    const { app, near } = tree();
+
+    mkdirSync(near, { recursive: true });
+    writeFileSync(join(near, 'index.js'), '');
+    expect(() => findPackage('dep', app)).toThrow(/Node uses .*node_modules\/dep for "dep", which has no package\.json/);
+  });
+
+  it('throws when the package.json there is a folder, which Node does not read either', () => {
+    const { app, near } = tree();
+
+    mkdirSync(join(near, 'package.json'), { recursive: true });
+    expect(() => findPackage('dep', app)).toThrow(/which has no package\.json/);
+  });
+
+  it.skipIf(process.platform === 'win32')('throws with the code when the folder there cannot be looked into', () => {
+    const { app, near } = tree();
+
+    mkdirSync(join(app, 'node_modules'));
+    symlinkSync(near, near);
+    expect(() => findPackage('dep', app)).toThrow(/Node looks "dep" up in .*node_modules\/dep, which cannot be read \(ELOOP\)\./);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'throws with the code when the package.json there cannot be read',
+    () => {
+      const { app, near } = tree();
+
+      mkdirSync(near, { recursive: true });
+      writeFileSync(join(near, 'package.json'), '{"name":"dep"}');
+      chmodSync(near, 0o000);
+      onTestFinished(() => chmodSync(near, 0o755));
+      expect(() => findPackage('dep', app)).toThrow(/which cannot be read \(EACCES\)\./);
+    },
+  );
+
+  it('goes on past a name too long for a folder, as Node does', () => {
+    const { app } = tree();
+
+    expect(lookupPackage('a'.repeat(300), app)).toEqual({});
+  });
+
+  it('goes on to the copy further up when what lies there is a file, as Node does', () => {
+    const { top, app, near } = tree();
+
+    mkdirSync(join(app, 'node_modules'));
+    writeFileSync(near, '');
+    expect(findPackage('dep', app)?.dir).toBe(join(top, 'node_modules/dep'));
+    expect(lookupPackage('dep', app).shadowed).toBeUndefined();
   });
 });
 

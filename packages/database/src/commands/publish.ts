@@ -44,6 +44,8 @@ type StubManifest = NonNullable<Extract<ReturnType<typeof readStubManifest>, { o
  * The installed package `name` of the app: in `node_modules` of the app, or of a directory above it up to the first one with a
  * lockfile (a workspace root, where the package manager hoists). The way up ends below the first folder that others can write to or
  * that a user other than this user, root or the owner of the app owns (see `installRoot`) — a `node_modules` next to the home directory is not the app's.
+ * As Node, the first folder `node_modules/<name>` on the way is the package: one without a package.json, or one that cannot be looked
+ * into, throws the K7 error of `findPackage`.
  */
 function locate(name: string, root: string): Package | undefined {
   const top = installRoot(root);
@@ -56,10 +58,24 @@ function locate(name: string, root: string): Package | undefined {
   }
 
   for (const dir of directories) {
-    if (existsSync(join(dir, 'node_modules', name, 'package.json'))) return findPackage(name, dir);
+    if (isFolder(join(dir, 'node_modules', name))) return findPackage(name, dir);
   }
 
   return undefined;
+}
+
+/**
+ * Whether `path` is a folder, following links, as Node asks before it takes `node_modules/<name>`. A failure to look other than a missing
+ * path counts as one, so `findPackage` refuses it with its K7 message rather than this taking a copy further up.
+ */
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+
+    return !(code === 'ENOENT' || code === 'ENOTDIR' || code === 'ENAMETOOLONG');
+  }
 }
 
 /** The version in the package's `package.json`, when it has one. */

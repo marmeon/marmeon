@@ -467,6 +467,55 @@ describe('marmeon publish', () => {
     expect(written(inner)).toEqual([]);
   });
 
+  it('refuses a folder of the package without package.json in the app, as Node takes it, not the copy at the workspace root', async () => {
+    const workspace = makeApp();
+
+    writeFileSync(join(workspace, 'pnpm-lock.yaml'), '');
+    const app = join(workspace, 'apps/web');
+
+    mkdirSync(join(app, 'bootstrap'), { recursive: true });
+    mkdirSync(join(app, 'node_modules/@acme/perm'), { recursive: true });
+    writeFileSync(join(app, 'node_modules/@acme/perm/index.js'), 'export {};\n');
+    writeFileSync(join(app, 'package.json'), JSON.stringify({ dependencies: { '@acme/perm': '1.0.0' } }));
+    writeFileSync(
+      join(app, 'bootstrap/app.ts'),
+      "import { defineApplication } from '@marmeon/core';\n\nexport default defineApplication({ root: '', modules: [] });\n",
+    );
+    const refused = await publish(app);
+
+    expect(refused.code).toBe(1);
+    expect(refused.lines[0]).toMatch(/^✗ .*Node uses .*node_modules\/@acme\/perm for "@acme\/perm", which has no package\.json/);
+    expect(written(app)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses with K7 a folder of the package in the app that cannot be looked into, not the copy at the workspace root',
+    async () => {
+      const workspace = makeApp();
+
+      writeFileSync(join(workspace, 'pnpm-lock.yaml'), '');
+      const app = join(workspace, 'apps/web');
+      const scope = join(app, 'node_modules/@acme');
+
+      mkdirSync(join(app, 'bootstrap'), { recursive: true });
+      mkdirSync(join(scope, 'perm'), { recursive: true });
+      writeFileSync(join(app, 'package.json'), JSON.stringify({ dependencies: { '@acme/perm': '1.0.0' } }));
+      writeFileSync(
+        join(app, 'bootstrap/app.ts'),
+        "import { defineApplication } from '@marmeon/core';\n\nexport default defineApplication({ root: '', modules: [] });\n",
+      );
+      chmodSync(scope, 0o000);
+      onTestFinished(() => chmodSync(scope, 0o755));
+      const refused = await publish(app);
+
+      expect(refused.code).toBe(1);
+      expect(refused.lines[0]).toMatch(
+        /^✗ \[marmeon:K7\] Node looks "@acme\/perm" up in .*node_modules\/@acme\/perm, which cannot be read \(EACCES\)\.$/,
+      );
+      expect(written(app)).toEqual([]);
+    },
+  );
+
   it('looks for a package from the real path of an app root that is a symlink', async () => {
     const repo = tempDir('marmeon-publish-');
 

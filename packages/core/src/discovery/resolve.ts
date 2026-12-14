@@ -168,9 +168,9 @@ export function shownName(name: string): string {
 }
 
 /**
- * Finds a package in `node_modules/<name>` of `fromDir` and every parent: the first such folder that has a package.json, read strictly
- * through its real path. Node stops at the first folder `node_modules/<name>` instead, so a folder without a package.json, or one this
- * cannot look into, is passed over here but not by Node.
+ * Finds a package in `node_modules/<name>` of `fromDir` and every parent as Node does: the first such folder, its package.json read
+ * strictly through its real path; `undefined` when there is none. Throws a K7 error when that folder has no package.json or cannot be
+ * looked into: Node takes it all the same, and what it loads there is no package this can read.
  */
 export function findPackage(name: string, fromDir: string): PackageInfo | undefined {
   return findFoundPackage(name, fromDir);
@@ -223,6 +223,61 @@ export interface PackageLookup {
   readonly outside?: boolean;
   /** The last folder the lookup looked in; set only for a start outside the limit. */
   readonly installedAt?: string;
+  /**
+   * The first folder `node_modules/<name>` on the way, which Node takes, is no package this reads: `at` is its path as Node builds it (a
+   * link not followed); it has no package.json, or looking into it failed with `code`.
+   */
+  readonly shadowed?: { readonly at: string; readonly code?: string };
+}
+
+/** What lies at `node_modules/<name>` of a folder, as Node sees it: no folder, a folder with a package.json file, or one without. */
+type Slot =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'package'; readonly file: string }
+  | (NonNullable<PackageLookup['shadowed']> & { readonly kind: 'shadowed' });
+
+/**
+ * The folder `node_modules/<name>` of `dir`. Node goes on to the next folder up only when there is no folder (nothing, a file, a dangling
+ * link, a name too long for the file system) and takes a folder whatever it holds: one without a package.json file (none, or a folder of
+ * that name) Node loads as no package. A failure to look (EACCES, ELOOP) is a `shadowed` slot with its `code`: Node may pass over it, and
+ * which copy it then loads is not guessed.
+ */
+function nodeModulesSlot(dir: string, name: string): Slot {
+  const at = join(dir, 'node_modules', name);
+  const failed = (cause: unknown): Slot => ({
+    kind: 'shadowed',
+    at,
+    code: (cause as NodeJS.ErrnoException).code ?? 'unknown',
+  });
+
+  try {
+    if (!statSync(at).isDirectory()) return { kind: 'none' };
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+
+    // ENAMETOOLONG: no folder of that name can exist, so there is nothing Node could take.
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ENAMETOOLONG') return { kind: 'none' };
+
+    return failed(cause);
+  }
+
+  try {
+    return isFile(join(at, 'package.json')) ? { kind: 'package', file: join(at, 'package.json') } : { kind: 'shadowed', at };
+  } catch (cause) {
+    return failed(cause);
+  }
+}
+
+/** The K7 message for the first folder `node_modules/<name>` of a lookup, which is no package discovery reads. */
+function shadowedMessage(name: string, shadowed: NonNullable<PackageLookup['shadowed']>): string {
+  const where = printable(shadowed.at);
+
+  return withCode(
+    'K7',
+    shadowed.code === undefined
+      ? `Node uses ${where} for ${shownName(name)}, which has no package.json, so it is no package that can be read.`
+      : `Node looks ${shownName(name)} up in ${where}, which cannot be read (${printable(shadowed.code)}).`,
+  );
 }
 
 /** Whether a `node_modules/<name>` lies in `dir` or a parent of it: looked at, never read. */
@@ -502,7 +557,7 @@ export function readScopePackageJson(file: string): { json: PackageJson; selfNam
  * The first folder `node_modules/<name>` from `fromDir` up to `stopDir` (`fromDir` lies in `stopDir`), `stopDir` itself only
  * `withStop`, as Node finds it: the first that is a folder, whatever it holds. Returns `at`, the path as Node builds it (a link not
  * followed), and `dir`, its real path; `undefined` when there is none. Reads nothing in it. Throws an `Error` with the `code` of
- * `statSync` and the `dir` for any failure but a missing path. These folders lie in the package of the importer: nothing is judged
+ * `statSync` and the `dir` for any failure but a missing path or a name too long for the file system. These folders lie in the package of the importer: nothing is judged
  * by `distrust`.
  */
 export function nodeModulesWithin(
@@ -523,7 +578,9 @@ export function nodeModulesWithin(
     } catch (cause) {
       const code = (cause as NodeJS.ErrnoException).code;
 
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw Object.assign(new Error(code ?? 'unknown'), { code, dir: candidate });
+      // ENAMETOOLONG: no folder of that name can exist, so Node goes on.
+      if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ENAMETOOLONG')
+        throw Object.assign(new Error(code ?? 'unknown'), { code, dir: candidate });
     }
 
     if (dir === stopDir || dirname(dir) === dir) return undefined;
@@ -566,8 +623,10 @@ export interface LookupBound {
  * not checked on the way: the app's install tree is the app's, and the folders above it are vetted where the limit is computed. Any other
  * folder the way leads through (a package linked from elsewhere in the workspace) must not be refused by `distrust`, with the owner of
  * the app as an owner too. A start outside the limit (a package of a store elsewhere, a linked one) looks only in its own install tree:
- * up to the folder of its outermost `node_modules`, or just its own `node_modules` when it lies in none. With `lenient`, a package.json
- * that Node refuses to load does not throw: the package comes back with its `refused` reason (broken JSON still throws).
+ * up to the folder of its outermost `node_modules`, or just its own `node_modules` when it lies in none. As Node, the lookup ends at the
+ * first folder `node_modules/<name>`: one without a package.json, or one it cannot look into, comes back as `shadowed`, never as a copy
+ * further out. With `lenient`, a package.json that Node refuses to load does not throw: the package comes back with its `refused` reason
+ * (broken JSON still throws).
  */
 export function lookupPackage(
   name: string,
@@ -578,9 +637,10 @@ export function lookupPackage(
   if (!PACKAGE_NAME.test(name)) return {};
   if (bound === undefined) {
     for (let dir = fromDir; ; dir = dirname(dir)) {
-      const candidate = join(dir, 'node_modules', name, 'package.json');
+      const slot = nodeModulesSlot(dir, name);
 
-      if (existsSync(candidate)) return { found: readPackage(name, candidate, options.lenient) };
+      if (slot.kind === 'package') return { found: readPackage(name, slot.file, options.lenient) };
+      if (slot.kind === 'shadowed') return { shadowed: { at: slot.at, ...(slot.code === undefined ? {} : { code: slot.code }) } };
       if (dirname(dir) === dir) return {};
     }
   }
@@ -618,17 +678,25 @@ export function lookupPackage(
         above: installedFrom(name, dir),
         ...(inside ? {} : { outside: true, installedAt: last }),
       };
-    const candidate = join(dir, 'node_modules', name, 'package.json');
+    const slot = nodeModulesSlot(dir, name);
 
-    if (existsSync(candidate)) return { found: readPackage(name, candidate, options.lenient, shown(candidate)) };
+    if (slot.kind === 'package') return { found: readPackage(name, slot.file, options.lenient, shown(slot.file)) };
+    if (slot.kind === 'shadowed') return { shadowed: { at: slot.at, ...(slot.code === undefined ? {} : { code: slot.code }) } };
     if (dir === last || dirname(dir) === dir)
       return { above: installedFrom(name, dirname(dir)), ...(inside ? {} : { outside: true, installedAt: last }) };
   }
 }
 
-/** {@link findPackage} with the digest of the `package.json` it parsed: discovery hashes those bytes, not a second read. Takes the `bound` of {@link lookupPackage}. */
-export function findFoundPackage(name: string, fromDir: string, bound?: LookupBound): FoundPackage | undefined {
-  return lookupPackage(name, fromDir, bound).found;
+/**
+ * {@link findPackage} with the digest of the `package.json` it parsed: discovery hashes those bytes, not a second read. Throws as
+ * {@link findPackage} does where the lookup ends at a folder that is no package.
+ */
+export function findFoundPackage(name: string, fromDir: string): FoundPackage | undefined {
+  const { found, shadowed } = lookupPackage(name, fromDir);
+
+  if (shadowed) throw new Error(shadowedMessage(name, shadowed));
+
+  return found;
 }
 
 /**
