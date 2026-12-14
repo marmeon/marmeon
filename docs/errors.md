@@ -593,7 +593,7 @@ included, gets the code alone.
 | R19 | layouts | A layout's `error` that is no component. |
 | R20 | `<Image priority>` | A warning in development: `priority` in an island cannot preload, because an island cannot reach the document head. |
 | R21 | `<Island href>` | An `href` that is no path of this site: another origin, `//host`, a scheme, a backslash or a control character. In production the island shows its error and sends no request. |
-| R22 | `<TestRouter>` | A test asked for what `<TestRouter>` does not answer (an action without an answer, a request that is no action, a reload without a `reload` prop, an answer no server sends, a `reload` that returns no props object or throws, a full page load, a `confirm` without a `confirm` prop) and the run fails; see [what fails](testing-pages.md#what-fails). |
+| R22 | `<TestRouter>` | A test asked for what `<TestRouter>` does not answer (an action without an answer, a request that is no action, a reload without a `reload` prop, an answer no server sends, a `reload` that returns no props object or throws, a full page load, a `confirm` without a `confirm` prop, a `confirm` function that throws or returns no answer) and the run fails; see [what fails](testing-pages.md#what-fails). |
 | R23 | `<TestRouter>` | A wrong setup, thrown while it renders: an answer for a route that `routes` lacks, a `catalog` without `page.locale`, or a `page.url` that is no path of this site. |
 
 Texts a user sees are never codes: the error pages, the questions before leaving a page. Neither are refusals a production log

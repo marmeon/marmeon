@@ -490,7 +490,8 @@ const actions = {
 ```
 
 A `confirm` of the component asks the `confirm` prop of `<TestRouter>`. It returns `true` or `false`, or the text a prompt
-wants typed. A component that confirms in a test that has no `confirm` fails it, and nothing is sent.
+wants typed. A component that confirms in a test that has no `confirm`, or whose `confirm` throws or returns no answer (`true`, `false` or a text), fails it, and nothing is sent. A failed
+`expect` inside `confirm` fails the test, so it is not read as a no.
 
 An action's `reload` (`submit({ reload: router.reloading(…) })`, see [actions](actions.md#reloading-after-an-action)) and `router.reload()`
 ask the server for the page's props again. `reload` of `<TestRouter>` answers them: it gets `{ only, except }` of the reload and
@@ -544,7 +545,7 @@ A refusal is one of these:
   `message`; an answer function or a `reload` that throws also fails the run, and is never read as offline or cancelled; a
   `reload` that returns no props object is refused too;
 - a full page load and a step back in the history;
-- a `confirm` without a `confirm` prop.
+- a `confirm` without a `confirm` prop, and a `confirm` function that throws or returns no answer.
 
 An error a component throws while rendering reaches the test as it is: there is no error page, and no request for a fresh copy of
 the props.

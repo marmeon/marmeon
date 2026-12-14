@@ -118,7 +118,7 @@ export type TestReload = (
 
 interface TestRouterBase {
   readonly children?: ReactNode;
-  /** What the user answers a `confirm`; without it, a component that confirms fails the test. */
+  /** What the user answers a `confirm`; without it, or when it throws, a component that confirms fails the test. */
   readonly confirm?: (request: ConfirmRequest) => ConfirmAnswer | Promise<ConfirmAnswer>;
   /** What the server sends for a reload of the page on screen, read on each request; without it, a component that reloads fails the test. */
   readonly reload?: TestReload;
@@ -317,7 +317,33 @@ export function TestRouter(props: TestRouterProps): ReactElement {
     const ask = async (request: ConfirmRequest): Promise<ConfirmAnswer> => {
       const handler = latest.current.confirm;
 
-      if (handler) return handler(request);
+      if (handler) {
+        try {
+          const answer: unknown = await handler(request);
+
+          if (typeof answer === 'boolean' || typeof answer === 'string') return answer;
+          fail(
+            refusal(
+              'R22',
+              `The confirm function returned no answer (${answer === null ? 'null' : typeof answer}): return true, false or the text to type. See docs/testing-pages.md#what-fails.`,
+            ),
+          );
+
+          return false;
+        } catch (error) {
+          // The core reads a rejected `confirm` as a no: a test whose own assertion failed in it would stay green.
+          fail(
+            refusal(
+              'R22',
+              `The confirm function threw: ${error instanceof Error ? error.message : String(error)}. See docs/testing-pages.md#what-fails.`,
+              error,
+            ),
+          );
+
+          return false;
+        }
+      }
+
       fail(
         refusal(
           'R22',

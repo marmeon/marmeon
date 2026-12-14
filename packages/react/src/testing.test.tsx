@@ -318,6 +318,90 @@ describe('TestRouter', () => {
     expect(calls).toBe(0);
   });
 
+  const boom = new Error('unexpected message');
+
+  it.each([
+    [
+      'throws',
+      () => {
+        throw boom;
+      },
+      'unexpected message',
+      boom,
+    ],
+    [
+      'rejects',
+      async () => {
+        throw boom;
+      },
+      'unexpected message',
+      boom,
+    ],
+    [
+      'throws a text',
+      () => {
+        // eslint-disable-next-line no-throw-literal -- a thrown non-Error is the case
+        throw 'no';
+      },
+      'no',
+      'no',
+    ],
+  ])(
+    'a confirm function that %s fails with R22 with its message and its cause, and sends nothing — never a silent no',
+    async (_how, confirm, message, cause) => {
+      let calls = 0;
+
+      await router({
+        confirm: confirm as never,
+        actions: {
+          'links.destroy': () => {
+            calls++;
+
+            return { kind: 'data', data: { removed: 1 } };
+          },
+        },
+      });
+      const failure = await quietly(async () => {
+        try {
+          await click('remove-sure');
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      });
+
+      expect((failure as Error).message).toMatch(new RegExp(`\\[marmeon:R22\\] The confirm function threw: ${message}\\.`));
+      expect((failure as Error).cause).toBe(cause);
+      expect(calls).toBe(0);
+    },
+  );
+
+  it.each([
+    ['undefined', undefined, 'undefined'],
+    ['null', null, 'null'],
+    ['a number', 1, 'number'],
+  ])('a confirm function that returns %s fails with R22 and sends nothing', async (_what, answer, shown) => {
+    let calls = 0;
+
+    await router({
+      confirm: (() => answer) as never,
+      actions: {
+        'links.destroy': () => {
+          calls++;
+
+          return { kind: 'data', data: { removed: 1 } };
+        },
+      },
+    });
+    await quietly(() =>
+      expect(click('remove-sure')).rejects.toThrow(
+        new RegExp(`\\[marmeon:R22\\] The confirm function returned no answer \\(${shown}\\)`),
+      ),
+    );
+    expect(calls).toBe(0);
+  });
+
   it('a request that is no action fails with R22: a link’s visit, and an action’s onRedirect: visit', async () => {
     await router({ actions: { 'links.store': { kind: 'data', data: {} } } });
     await quietly(() => expect(click('to-people')).rejects.toThrow(/\[marmeon:R22\].*a visit/));
