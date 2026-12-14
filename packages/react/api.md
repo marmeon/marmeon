@@ -58,7 +58,7 @@ export type ActionSubmitOptions<N extends string, RequiresParams extends boolean
     confirm?: Confirm;
 };
 // ActiveMatch
-export type ActiveMatch = '*' | BrowserRouteName | NamePrefixes<BrowserRouteName>;
+export type ActiveMatch = ActiveMatchName | ActiveMatchWithParams;
 // CheckFormElementRoute
 export type CheckFormElementRoute<N extends string> = CheckBrowserRouteName<N> extends N ? N extends keyof Routes ? [MethodOf<N>] extends ['get'] ? [RouteQueryOf<N>] extends [never] ? `'${N}' is a GET route without a query schema — a form's fields would go into its URL; give its controller \`static request = defineRequest({ query })\`, or send it with a <Link>` : N : N : N : CheckBrowserRouteName<N>;
 // CheckedPatch
@@ -672,6 +672,23 @@ export declare function useUpload(field: FormField): (file: File) => Promise<voi
 ### Referenced, not exported
 
 ```ts
+// ActiveMatchName
+type ActiveMatchName = '*' | BrowserRouteName | NamePrefixes<BrowserRouteName>;
+// ActiveMatchWithParams
+type ActiveMatchWithParams = string extends BrowserRouteName ? {
+    readonly name: string;
+    readonly params?: Readonly<Record<string, Param>>;
+} : {
+    [P in ActiveMatchName]: {
+        readonly name: P;
+        readonly params?: [CoveredParams<CoveredNames<P>>] extends [never] ? undefined : {
+            readonly [K in CoveredParams<CoveredNames<P>>]?: Param;
+        };
+    };
+}[ActiveMatchName] | {
+    readonly name: ActiveMatchName;
+    readonly params?: undefined;
+};
 // AnchorAttributes
 type AnchorAttributes = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'>;
 // AnchorOnlyAttributes
@@ -704,6 +721,10 @@ type CheckQueryRoute<N extends string> = CheckBrowserRouteName<N> extends N ? N 
 type ControllerConflictOf<T> = T extends {
     handle: (...args: never[]) => infer R;
 } ? ConflictOf<Awaited<R>> : unknown;
+// CoveredNames
+type CoveredNames<P extends string> = P extends '*' ? BrowserRouteName : P extends `${infer Head}.*` ? Extract<BrowserRouteName, `${Head}.${string}`> : P;
+// CoveredParams
+type CoveredParams<N> = N extends string ? Extract<keyof BrowserParamsOf<N>, string> : never;
 // CurrentProps
 interface CurrentProps {
     activeMatch?: ActiveMatch | readonly ActiveMatch[];

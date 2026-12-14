@@ -77,6 +77,25 @@ describe('a search on a route with a path parameter, rendered on the server', ()
   });
 });
 
+describe('the profile navigation, rendered on the server', () => {
+  it('marks the links entry current on a search of this profile — whatever it is searched for — and the profile entry not', async () => {
+    const response = await app.actingAs(ada).get(`/users/${ada.public_id}/links?q=x`, page).assertOk().assertServerRendered();
+    const nav = /<nav aria-label="Profile pages">(.*?)<\/nav>/s.exec(response.body)?.[1] ?? '';
+
+    expect(nav).toMatch(/<a [^>]*aria-current="page"[^>]*>Links<\/a>/);
+    expect(nav).not.toMatch(/<a [^>]*aria-current="page"[^>]*>Profile<\/a>/);
+    expect(nav).toContain('>Profile</a>');
+  });
+
+  it('marks the profile entry current on the profile page, and the links entry not', async () => {
+    const response = await app.actingAs(ada).get(`/users/${ada.public_id}`, page).assertOk().assertServerRendered();
+    const nav = /<nav aria-label="Profile pages">(.*?)<\/nav>/s.exec(response.body)?.[1] ?? '';
+
+    expect(nav).toMatch(/<a [^>]*aria-current="page"[^>]*>Profile<\/a>/);
+    expect(nav).not.toMatch(/<a [^>]*aria-current="page"[^>]*>Links<\/a>/);
+  });
+});
+
 describe('view transitions: the avatars the list and the profile share, rendered on the server', () => {
   it('without inline styles — view-transition-name only through the CSSOM (React, during a transition): a strict style-src blocks none', async () => {
     await app.make(UserRepository).update(ada.id, { avatar_path: 'avatars/ada.png' });

@@ -107,10 +107,20 @@ current for more pages:
 ```tsx
 <Link route="notes.index" activeMatch="notes.*">Notes</Link>
 <Link route="auth.security" activeMatch={['auth.security', 'auth.tokens']}>Settings</Link>
+<Link route="entries.index" params={{ collection: 'posts' }} activeMatch={{ name: 'entries.*', params: { collection: 'posts' } }}>
+  Posts
+</Link>
 ```
 
-`activeMatch` takes a route name, a prefix with `*`, `*` alone, or a list of them, checked against your routes. A link whose visit
-is under way gets `data-pending`.
+`activeMatch` takes a route name, a prefix with `*`, `*` alone, or a list of them, checked against your routes. To mark a link only
+for one record or section, pass `{ name, params }` instead of the name: the link is current when the name matches and every
+named path parameter equals the page's. The last link above stays current on every entry route of the `posts` collection, and on none
+of another collection's. Values compare as text against what the URL holds, so `7` matches `/users/7`. A bound parameter compares the
+URL's route key, not the record. A parameter whose value is `undefined` is left out of the comparison, so a pattern built from a
+missing id is current on every page of the name. A localized route's parameters include `locale`, so `params: { locale: 'de' }`
+works. For an address without the locale prefix, `locale` is the default locale. TypeScript checks `params` against the routes the
+pattern covers: a name or key they lack is an error.
+A link whose visit is under way gets `data-pending`.
 
 Tabs are links too: make each one a route of its own when it is a page with its own address and checks, marked by `activeMatch`.
 Make them a field of the page's query, declared in the route's request as `query: r.query({ tab: r.in(['summary', 'activity']).default('summary') })`,

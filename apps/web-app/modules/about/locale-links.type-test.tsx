@@ -13,6 +13,10 @@ export function Links() {
       <Link route="about.features.show" params={{ feature: 'typed-routes' }}>
         One
       </Link>
+      {/* The `locale` of a localized route may be named in an `activeMatch` pattern, as it is in `params`. */}
+      <Link route="about.index" activeMatch={{ name: 'about.*', params: { locale: 'de' } }}>
+        About
+      </Link>
       {/* @ts-expect-error — the other parameters of a localized route stay required. */}
       <Link route="about.features.show">One</Link>
       {/* @ts-expect-error — a parameter the path lacks. */}

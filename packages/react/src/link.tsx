@@ -27,6 +27,7 @@ import type {
   ControllerOf,
   InstantProp,
   MethodOf,
+  Param,
   Query,
   QueryParams,
 } from '@marmeon/http/page';
@@ -71,14 +72,45 @@ type NamePrefixes<N extends string> = N extends `${infer Head}.${infer Tail}`
   ? `${Head}.*` | `${Head}.${NamePrefixes<Tail>}`
   : never;
 
-/** What `activeMatch` takes: a route name the browser knows, a prefix of names (`user-profile.*`), or `*`. */
-export type ActiveMatch = '*' | BrowserRouteName | NamePrefixes<BrowserRouteName>;
+/** The names a pattern covers: `*` every name, `user-profile.*` every name below it, a name itself. */
+type CoveredNames<P extends string> = P extends '*'
+  ? BrowserRouteName
+  : P extends `${infer Head}.*`
+    ? Extract<BrowserRouteName, `${Head}.${string}`>
+    : P;
+
+/** Every path parameter that at least one of the names has. */
+type CoveredParams<N> = N extends string ? Extract<keyof BrowserParamsOf<N>, string> : never;
+
+type ActiveMatchName = '*' | BrowserRouteName | NamePrefixes<BrowserRouteName>;
+
+/** A pattern with the path parameters the page's route must carry; `params` names parameters of the routes the pattern covers. */
+type ActiveMatchWithParams = string extends BrowserRouteName
+  ? { readonly name: string; readonly params?: Readonly<Record<string, Param>> }
+  : | {
+        [P in ActiveMatchName]: {
+          readonly name: P;
+          readonly params?: [CoveredParams<CoveredNames<P>>] extends [never]
+            ? undefined
+            : { readonly [K in CoveredParams<CoveredNames<P>>]?: Param };
+        };
+      }[ActiveMatchName]
+    // A name held in a wide variable (`BrowserRouteName`): too many names for the union above to be told apart by `name`.
+    | { readonly name: ActiveMatchName; readonly params?: undefined };
+
+/**
+ * What `activeMatch` takes: a route name the browser knows, a prefix of names (`user-profile.*`), `*` — or `{ name, params }`,
+ * a pattern whose route also has to carry these path parameters (a parameter set to `undefined` is left out of the
+ * comparison). See docs/navigation.md#the-current-link.
+ */
+export type ActiveMatch = ActiveMatchName | ActiveMatchWithParams;
 
 /** Marking the link to the page on screen. */
 interface CurrentProps {
   /**
    * The link is current (`aria-current="page"`, `data-current`) for its own URL — and, with this, for every page whose route
-   * matches: `activeMatch="user-profile.*"` (a section of the menu), a name, or several. Checked against the app's routes.
+   * matches: `activeMatch="user-profile.*"` (a section of the menu), a name, or several. With path parameters — `activeMatch={{
+   * name: 'user-profile.links.index', params: { user: id } }}` — only the pages of that parameter. Checked against the app's routes.
    */
   activeMatch?: ActiveMatch | readonly ActiveMatch[];
 }

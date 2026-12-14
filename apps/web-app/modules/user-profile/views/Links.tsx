@@ -4,6 +4,7 @@ import { useState } from 'react';
 
 type EditedLink = { id: string; label: string; version: string };
 import type { SearchProfileLinksController } from '../controllers/SearchProfileLinksController.ts';
+import { ProfileNav } from '../ProfileNav.tsx';
 
 type Props = PageProps<SearchProfileLinksController>;
 
@@ -19,6 +20,7 @@ export default function Links({ owner, abilities, links }: Props) {
   return (
     <main>
       <Head title={t('links_page.title', { name: owner.name })} />
+      <ProfileNav user={owner.public_id} />
       <h1>{t('links_page.title', { name: owner.name })}</h1>
       {/* Without JavaScript an ordinary GET form — the same URL the state writes. */}
       <form method="get" role="search" onSubmit={(event) => event.preventDefault()}>

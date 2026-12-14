@@ -399,6 +399,7 @@ export interface PageObject {
     layers?: PageObject[];
     flash?: FlashMessage[];
     route?: string;
+    routeParams?: Record<string, string>;
     onceProps?: Record<string, OnceInfo>;
     onceScope?: string;
     csrf?: string;
@@ -2244,7 +2245,8 @@ export declare const instant: import("../feature.ts").Feature<InstantVisits>;
 export declare function isCurrentLink(page: {
     readonly url: string;
     readonly route?: string | undefined;
-}, href: string, activeMatch?: string | readonly string[]): boolean;
+    readonly routeParams?: Readonly<Record<string, string>> | undefined;
+}, href: string, activeMatch?: ActiveMatchPattern | readonly ActiveMatchPattern[]): boolean;
 // isDevelopment
 export declare function isDevelopment(): boolean;
 // isDirtyPath
@@ -2382,6 +2384,11 @@ export declare function xsrfToken(): string | undefined;
 ### Referenced, not exported
 
 ```ts
+// ActiveMatchPattern
+type ActiveMatchPattern = string | {
+    readonly name: string;
+    readonly params?: Readonly<Record<string, string | number>> | undefined;
+};
 // Boundary
 type Boundary = `${string}${'_' | '-' | '.'}`;
 // CODE_PREFIXES
@@ -2477,6 +2484,7 @@ export interface PageObject {
     layers?: PageObject[];
     flash?: FlashMessage[];
     route?: string;
+    routeParams?: Record<string, string>;
     onceProps?: Record<string, OnceInfo>;
     onceScope?: string;
     csrf?: string;
@@ -2998,6 +3006,7 @@ export interface PageObject {
     layers?: PageObject[];
     flash?: FlashMessage[];
     route?: string;
+    routeParams?: Record<string, string>;
     onceProps?: Record<string, OnceInfo>;
     onceScope?: string;
     csrf?: string;
@@ -3164,6 +3173,7 @@ export interface PageObject {
     layers?: PageObject[];
     flash?: FlashMessage[];
     route?: string;
+    routeParams?: Record<string, string>;
     onceProps?: Record<string, OnceInfo>;
     onceScope?: string;
     csrf?: string;

@@ -18,6 +18,7 @@ import {
 import { useState, ViewTransition } from 'react';
 import { ActionFailure } from '../../../layouts/ActionFailure.tsx';
 import type { ShowUserProfileController } from '../controllers/ShowUserProfileController.ts';
+import { ProfileNav } from '../ProfileNav.tsx';
 
 /** How often the recent activity is refreshed while the page is open (ms). */
 const ACTIVITY_POLL = 15_000;
@@ -54,6 +55,7 @@ export default function Show({ profile, email, isOwnProfile, abilities, lastLogi
       <Head title={profile.name}>
         <meta name="description" content={profile.bio} />
       </Head>
+      <ProfileNav user={profile.public_id} />
       {/* The avatar the list showed small: it moves here and grows — and back to the list with Back. */}
       {profile.avatar && (
         <ViewTransition name={`avatar-${profile.public_id}`} share="avatar">

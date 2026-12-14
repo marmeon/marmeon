@@ -90,6 +90,8 @@ export interface PageQuery {
 export interface ResponseContext {
   readonly request: Request;
   readonly pageQuery?: PageQuery | undefined;
+  /** The path values the router matched for `route`, before middleware and bindings — present for a result a route made. */
+  readonly routeParams?: Readonly<Record<string, string>> | undefined;
   /** The route's parsed body (`ctx.input()`) — present for a result a route made, absent for an error or a result outside a route. */
   readonly input?: (() => Promise<Record<string, unknown>>) | undefined;
   /** The route the request was dispatched to — present for a result a route made, and for a redirect the exception handler returns for a matched request; absent otherwise (any other error page, a 404, a request refused before it matched). */
@@ -992,6 +994,12 @@ export class Router {
       params: Object.freeze({ ...input.params }),
       route,
     });
+    // Security invariant: the values come from the URL path only (`input.params`, the router's own match) — never `finalCtx.params`,
+    // which holds the bound records after `bindParams`, and never a value a middleware added.
+    const paramNames = new Set(tokenizePattern(route.path).flatMap((token) => ('name' in token ? [token.name] : [])));
+    const routeParams = Object.freeze(
+      Object.fromEntries(Object.entries(input.params).filter(([key, value]) => paramNames.has(key) && typeof value === 'string')),
+    );
     // Before any middleware: the CSRF check reads a form's body, so the limit has to hold already.
     const tooLarge = route.bodyLimit === undefined ? undefined : lowerBodyLimit(input.request, route.bodyLimit);
     const toResponse = options.toResponse ?? defaultToResponse;
@@ -1102,7 +1110,7 @@ export class Router {
             result = await action(finalCtx);
           }
 
-          return toResponse(result, pageQuery ? Object.freeze({ ...finalCtx, pageQuery }) : finalCtx);
+          return toResponse(result, Object.freeze({ ...finalCtx, routeParams, ...(pageQuery ? { pageQuery } : {}) }));
         },
         { resolve, onTerminable: options.onTerminable, onError: options.onError },
       );
