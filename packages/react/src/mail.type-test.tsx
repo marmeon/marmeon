@@ -1,6 +1,6 @@
 // Type guarantees of `@marmeon/react/mail` — checked by `tsc` (pnpm build / typecheck), never run.
-import type { Mailable } from '@marmeon/mail';
-import { MjmlBody, MjmlRaw, MjmlDocument, MjmlSection, MjmlStyle, MjmlText, toMjml } from './mail.ts';
+import { html, mjml, type Mailable } from '@marmeon/mail';
+import { embedMjml, MjmlBody, MjmlRaw, MjmlDocument, MjmlSection, MjmlStyle, MjmlText, toMjml } from './mail.ts';
 // @ts-expect-error — mj-include reads a file of the server: no component
 import { MjmlInclude } from './mail.ts';
 // @ts-expect-error — a raw HTML tag of any name: no component
@@ -66,4 +66,13 @@ export const views = [
   toMjml(View, { items: [] }),
   // @ts-expect-error — a number is no name
   toMjml(View, { name: 1, items: [] }),
+];
+
+export const embeds = [
+  // @ts-expect-error — a string is no Mjml: embedMjml takes the result of a template or of toMjml
+  embedMjml('x'),
+  // @ts-expect-error — an Html is no Mjml
+  embedMjml(html`<p/>`),
+  // an element, so it is usable as `children`
+  <MjmlSection>{embedMjml(mjml`<mj-text>x</mj-text>`)}</MjmlSection>,
 ];

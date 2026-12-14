@@ -67,6 +67,12 @@ describe('the back office package, in the production build of the app', () => {
         expect(manifest[key], key).toBeDefined();
       expect(existsSync(join(app, 'dist/server/ssr-office.js'))).toBe(true);
 
+      // The package's mail views are compiled for the server, next to the app's own.
+      const views = JSON.parse(readFileSync(join(app, '.marmeon/mail-views.json'), 'utf8')) as {
+        files: Record<string, { sha256: string; code: string }>;
+      };
+      expect(views.files['@fixtures/back-office:src/mail/OfficeSecurityBody.tsx']?.code).toMatch(/\S/);
+
       /** The files of the chunks `key` loads, through every import. */
       const reach = (key: string): Set<string> => {
         const files = new Set<string>();

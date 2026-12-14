@@ -11,7 +11,9 @@ import {
 import { Limit } from '@marmeon/cache';
 import type { Application, Container, ServiceProvider } from '@marmeon/core';
 import { LocalePreference } from '@marmeon/i18n';
+import { MailLayout } from '@marmeon/mail';
 import { QueueConnections } from '@marmeon/queue';
+import { AppMailLayout } from './mail/AppMailLayout.ts';
 import { UserRepository } from './UserRepository.ts';
 
 // The limits of this module's routes (`throttle('auth.login')` …) are defined by @marmeon/auth. To change one, define the limiter of that
@@ -28,6 +30,8 @@ export class AuthServiceProvider implements ServiceProvider {
     // A change of address waits in the table `email_changes` (this module's migrations) until its link is used; `EmailChange` decides
     // the rest. Removing this binding switches the change of address off.
     container.singleton(EmailChangeStore, DatabaseEmailChanges);
+    // The frame packages put their mail bodies in: the same layout as the mails of this app (docs/mail.md#mails-of-a-package).
+    container.singleton(MailLayout, AppMailLayout);
     // The signed-in user's language — after the session's choice, before the browser's (SetLocale of @marmeon/i18n).
     container.scoped(LocalePreference, (c) => ({ preferredLocale: async () => (await c.make(Auth).user())?.locale }));
   }

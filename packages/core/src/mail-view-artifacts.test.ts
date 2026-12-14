@@ -3,9 +3,15 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { DiscoveryError } from './discovery/discover.ts';
 import { ConfigError } from './environment.ts';
-import { MAIL_VIEWS_FILE, PrecomputedMailViews, writeMailViewArtifacts } from './mail-view-artifacts.ts';
-import { tempDir } from '../../../scripts/test/temp-dir.js';
+import {
+  computeMailViewArtifacts,
+  MAIL_VIEWS_FILE,
+  PrecomputedMailViews,
+  writeMailViewArtifacts,
+} from './mail-view-artifacts.ts';
+import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 
 const register = fileURLToPath(new URL('./register.ts', import.meta.url));
 const artifacts = fileURLToPath(new URL('./injection/artifacts.ts', import.meta.url));
@@ -205,6 +211,134 @@ describe('mail views precompiled by marmeon build', () => {
     write(MAIL_VIEWS_FILE, 'not json');
     write(VIEW, 'export default <p>Dev</p>;\n');
     expect(start({ env: 'development' }).stdout).toBe(JSON.stringify({ type: 'p', props: { children: 'Dev' } }));
+  });
+
+  describe('the mail views of a package the app lists', () => {
+    const KEY = 'pkg:src/mail/Body.tsx';
+    const BODY = '../packages/pkg/src/mail/Body.tsx';
+    let pkg: string;
+    const artifactsOf = (path: string) => (JSON.parse(readFileSync(path, 'utf8')) as { files: Record<string, unknown> }).files;
+
+    beforeEach(() => {
+      const base = realpathSync(workspaceTempDir('marmeon-mail-view-artifacts-pkg-'));
+
+      root = join(base, 'app');
+      pkg = join(base, 'packages/pkg');
+      write('package.json', JSON.stringify({ type: 'module', dependencies: { pkg: '1.0.0' } }));
+      mkdirSync(join(pkg, 'src/mail'), { recursive: true });
+      writeFileSync(
+        join(pkg, 'package.json'),
+        JSON.stringify({ name: 'pkg', version: '1.0.0', type: 'module', marmeon: { mailViews: ['src/mail'] } }),
+      );
+      writeFileSync(join(pkg, 'src/mail/Body.tsx'), 'export default <p>Pkg</p>;\n');
+      mkdirSync(join(root, 'node_modules'), { recursive: true });
+      symlinkSync(pkg, join(root, 'node_modules/pkg'), 'dir');
+      mkdirSync(join(base, 'node_modules/react'), { recursive: true });
+      writeFileSync(
+        join(base, 'node_modules/react/package.json'),
+        JSON.stringify({ name: 'react', type: 'module', exports: { './jsx-runtime': './jsx-runtime.js' } }),
+      );
+      writeFileSync(
+        join(base, 'node_modules/react/jsx-runtime.js'),
+        "export const jsx = (type, props) => ({ type, props });\nexport const jsxs = jsx;\nexport const Fragment = 'fragment';\n",
+      );
+    });
+
+    it('keys the view by package name and path in the package, with no path of the build machine', () => {
+      expect(writeMailViewArtifacts({ root }).views).toBe(1);
+      expect(Object.keys(artifact().files)).toEqual([KEY]);
+      expect(artifact().files[KEY]!.code).not.toContain(pkg);
+    });
+
+    it('starts in production and renders it without ever loading oxc-transform', () => {
+      writeMailViewArtifacts({ root });
+      const { stdout, warning } = start({ hide: true, view: BODY });
+
+      expect(stdout).toBe(JSON.stringify({ type: 'p', props: { children: 'Pkg' } }));
+      expect(warning).toBe('none');
+    });
+
+    it('refuses a changed source without oxc-transform, and a file the build did not know', () => {
+      writeMailViewArtifacts({ root });
+      writeFileSync(join(pkg, 'src/mail/Body.tsx'), "console.log('RAN'); export default <p>Changed</p>;\n");
+      writeFileSync(join(pkg, 'src/mail/Other.tsx'), "console.log('RAN'); export default <p />;\n");
+      for (const view of [BODY, '../packages/pkg/src/mail/Other.tsx']) {
+        const { stdout } = start({ hide: true, view });
+
+        expect(stdout).toContain('ERROR ConfigError: pkg:src/mail/');
+        expect(stdout).toContain('changed since marmeon build');
+        expect(stdout).not.toContain('RAN');
+      }
+    });
+
+    it('stops the build at a link in a declared folder that leads out of it', () => {
+      const outside = join(pkg, '..', 'elsewhere.tsx');
+
+      writeFileSync(outside, 'export default <p />;\n');
+      symlinkSync(outside, join(pkg, 'src/mail/Link.tsx'));
+      expect(() => computeMailViewArtifacts(root)).toThrow(/is TSX outside modules/);
+      expect(() => writeMailViewArtifacts({ root })).toThrow(/is TSX outside modules/);
+      expect(existsSync(join(root, MAIL_VIEWS_FILE))).toBe(false);
+    });
+
+    it('compiles only the declared folder of a listed package: not the rest of it, not an unlisted package', () => {
+      mkdirSync(join(pkg, 'src/views'), { recursive: true });
+      writeFileSync(join(pkg, 'src/views/Page.tsx'), 'export default <p />;\n');
+      const unlisted = join(pkg, '../unlisted');
+
+      mkdirSync(join(unlisted, 'src/mail'), { recursive: true });
+      writeFileSync(
+        join(unlisted, 'package.json'),
+        JSON.stringify({ name: 'unlisted', type: 'module', marmeon: { mailViews: ['src/mail'] } }),
+      );
+      writeFileSync(join(unlisted, 'src/mail/Body.tsx'), 'export default <p />;\n');
+      symlinkSync(unlisted, join(root, 'node_modules/unlisted'), 'dir');
+      expect(Object.keys(computeMailViewArtifacts(root).files)).toEqual([KEY]);
+      expect(Object.keys(artifactsOf(writeMailViewArtifacts({ root }).path))).toEqual([KEY]);
+    });
+
+    it('builds a folder that holds a browser file, and a name with a backslash, and does not follow a link to a folder', () => {
+      const other = join(pkg, '../elsewhere');
+
+      mkdirSync(other);
+      writeFileSync(join(other, 'X.tsx'), 'export default <p />;\n');
+      writeFileSync(
+        join(pkg, 'package.json'),
+        JSON.stringify({
+          name: 'pkg',
+          version: '1.0.0',
+          type: 'module',
+          marmeon: { mailViews: ['src'], browser: ['src/client/**'] },
+        }),
+      );
+      mkdirSync(join(pkg, 'src/client'), { recursive: true });
+      writeFileSync(join(pkg, 'src/client/Page.tsx'), 'export default <p />;\n');
+      if (process.platform !== 'win32') writeFileSync(join(pkg, 'src/a\\b.tsx'), 'export default <p />;\n');
+      symlinkSync(other, join(pkg, 'src/mail/sub'), 'dir');
+      expect(Object.keys(computeMailViewArtifacts(root).files)).toEqual([KEY]);
+    });
+
+    it('stops the build for a malformed declaration of a listed package', () => {
+      writeFileSync(
+        join(pkg, 'package.json'),
+        JSON.stringify({ name: 'pkg', version: '1.0.0', type: 'module', marmeon: { mailViews: ['../x'] } }),
+      );
+      expect(() => computeMailViewArtifacts(root)).toThrow(DiscoveryError);
+      expect(() => writeMailViewArtifacts({ root })).toThrow(/\[marmeon:K7\]/);
+      expect(existsSync(join(root, MAIL_VIEWS_FILE))).toBe(false);
+    });
+
+    it('stops the build for an app package.json it cannot read, and writes no file', () => {
+      writeFileSync(join(root, 'package.json'), '{ not json');
+      expect(() => writeMailViewArtifacts({ root })).toThrow(/the packages the app lists cannot be read/);
+      expect(existsSync(join(root, MAIL_VIEWS_FILE))).toBe(false);
+    });
+
+    it('takes in neither a file below node_modules or a dot-folder of the folder, nor a test', () => {
+      for (const path of ['src/mail/node_modules/lib/V.tsx', 'src/mail/.hidden/V.tsx', 'src/mail/Body.test.tsx'])
+        (mkdirSync(dirname(join(pkg, path)), { recursive: true }), writeFileSync(join(pkg, path), 'export default 1;\n'));
+      expect(Object.keys(computeMailViewArtifacts(root).files)).toEqual([KEY]);
+    });
   });
 
   describe('fails closed on an artifact it cannot trust', () => {

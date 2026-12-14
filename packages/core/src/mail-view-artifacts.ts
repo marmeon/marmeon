@@ -1,15 +1,15 @@
 import { hash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, relative, sep } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { ConfigError } from './environment.ts';
 import { injectConstructorDependencies } from './injection/analyze.ts';
 import { mailViewFiles } from './injection/artifacts.ts';
-import { compileMailView, jsxOptions, mailViewPath } from './mail-views.ts';
+import { compileMailView, jsxOptions, mailViewOf } from './mail-views.ts';
 import { unreadableGeneratedPath, unsafeGeneratedPath } from './paths.ts';
 
 /**
- * The app's mail views, compiled by `marmeon build` — so a production start never loads oxc-transform. Per mail view
- * (`modules/<module>/mail/**.tsx`, keyed by the path after symlinks, relative to the app) the file keeps the SHA-256 of the source
+ * The mail views of the app and of the packages it lists (the folders they declare in `mailViews`), compiled by `marmeon build` — so a production start never loads oxc-transform. Per mail view
+ * (`modules/<module>/mail/**.tsx`, keyed by the path after symlinks, relative to the app; a package's view by `<package>:<path in the package>`) the file keeps the SHA-256 of the source
  * and the JavaScript the load hook would produce: injection lists applied, JSX compiled. Its own file, so `injections.json` keeps its format.
  * The code of an entry is only ever handed out for the bytes it was compiled from; any other source is compiled at start (when
  * oxc-transform is installed) or refused — never loaded as written.
@@ -27,11 +27,6 @@ export interface MailViewsFile {
 
 const sha256 = (source: Uint8Array) => hash('sha256', source, 'hex');
 
-/** A mail view's key: its real path relative to the app's real path, with `/` separators. The same at build time and at start. */
-export function mailViewName(realRoot: string, realFile: string): string {
-  return relative(realRoot, realFile).split(sep).join('/');
-}
-
 /**
  * Compiles every mail view of the app in `root` (what {@link writeMailViewArtifacts} writes, without writing). The JSX settings are read only when
  * there is a view, so only then a `ConfigError` of an unusable tsconfig.json or a missing oxc-transform; without views `jsxImportSource` is `''`.
@@ -43,9 +38,8 @@ export function computeMailViewArtifacts(root: string): MailViewsFile {
 
   for (const file of mailViewFiles(root)) {
     jsx ??= jsxOptions(realRoot);
-    const real = mailViewPath(root, file);
+    const { real, key: name } = mailViewOf(root, file);
     const bytes = readFileSync(real);
-    const name = mailViewName(realRoot, real);
     const source = bytes.toString('utf8');
     const injected = source.includes('constructor') ? injectConstructorDependencies(source, name) : source;
 
@@ -154,7 +148,7 @@ export class PrecomputedMailViews {
     return new PrecomputedMailViews(files as MailViewsFile['files'], jsxImportSource);
   }
 
-  /** The compiled code of the mail view `name` (see {@link mailViewName}) when `bytes` are the source it was compiled from and the app's `jsxImportSource` is the one it was compiled with, otherwise `undefined`. */
+  /** The compiled code of the mail view `name` (see `mailViewOf`) when `bytes` are the source it was compiled from and the app's `jsxImportSource` is the one it was compiled with, otherwise `undefined`. */
   code(name: string, bytes: Uint8Array, jsxImportSource: string): string | undefined {
     if (this.#jsxImportSource !== jsxImportSource) return undefined;
     const entry = Object.hasOwn(this.#files, name) ? this.#files[name] : undefined;

@@ -7,7 +7,7 @@ events, the clock, the context of a request or job, results for expected failure
 
 Part of every new Marmeon app: `pnpm create marmeon` installs it.
 
-Mail views (`.tsx` files under `modules/*/mail/`) are compiled by `oxc-transform`, an optional peer:
+Mail views (`.tsx` files under `modules/*/mail/` and the `mailViews` folders of the packages the app lists) are compiled by `oxc-transform`, an optional peer:
 `pnpm add -D "oxc-transform@>=0.157.0 <1.0.0"`. Without it, the first mail view names that command.
 
 ## A module and its configuration

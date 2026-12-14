@@ -110,6 +110,17 @@ export type MailDriverFactory = (context: MailDriverContext) => MailTransport;
 export declare class MailError extends Error {
     name: string;
 }
+// MailFrame
+export interface MailFrame {
+    readonly locale: string;
+    readonly preview: string;
+    readonly body: Mjml;
+}
+// MailLayout
+export interface MailLayout {
+    readonly frame: (frame: MailFrame) => Mjml | Promise<Mjml>;
+}
+export declare const MailLayout: import("@marmeon/core").Token<MailLayout>;
 // MailMessage
 export interface MailMessage {
     readonly from: {

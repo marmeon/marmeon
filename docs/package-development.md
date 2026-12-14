@@ -76,6 +76,7 @@ The tables below list every part.
 | `entry` | `{ "client": "./area/client", "ssr": "./area/ssr" }`: two subpaths of the package's `exports` that start its own document. Only with `views`. |
 | `views` | The subpath of the package's pages, such as `"./views"`. Its `exports` holds the pattern `"./views/*"`. Only with `entry`. |
 | `lang` | The subpath of the package's texts, such as `"./lang"`, with the pattern `"./lang/*"` in `exports`. |
+| `mailViews` | Folders of the package, relative to it, that hold the package's mail views, such as `["src/mail"]`. The server compiles their `.tsx` files when the package runs from its sources: [mail views of a package](mail.md#mail-views-of-a-package). |
 | `serverModules` | Only in the app's own package.json: globs of server code beyond the conventions. Ignored in a dependency. See [Server folders of your own](vite.md#server-folders-of-your-own). |
 
 The field is an object with these keys and no others. The app reads the field of the packages it lists, the dev dependencies
@@ -84,11 +85,15 @@ is someone else's file and a key that is silently skipped hides a mistake. A bad
 A field of a package the app lists stops the app when it breaks one of these rules:
 
 - A key that is not listed, such as `provider` for `providers`, ends discovery with `K7`: `@acme/marmeon-request-log has an unknown key
-  "provider" in its "marmeon" field (known: providers, browser, experimental, serverModules, namespace, entry, views, lang) — a misspelt key would leave its providers out.`
+  "provider" in its "marmeon" field (known: providers, browser, experimental, serverModules, namespace, entry, views, lang, mailViews) — a misspelt key would leave its providers out.`
   The message names the package and the key, and the key only if it is a plain identifier; it never repeats a value of the field.
   The same holds for a `migrations` key, since migrations are a static of the provider (below).
 - A field that is not an object (an array, a string, `null`), a `providers` that is not a list of class names, or a `browser` that
   is not a list of strings also ends discovery with `K7`.
+- A `mailViews` that is not a list of 1 to 16 folders ends discovery with `K7`. Each entry is a relative path of at most 256 characters, in segments of ASCII letters, digits, `.`, `_` and `-` joined by single slashes. A segment starts with a letter, a digit or `_`, and none is `node_modules`. No entry has `..`, a leading `/` or `./`, a backslash, a glob or an empty segment.
+- For a package that runs from its sources (its real folder is outside `node_modules`), a folder that does not exist is skipped, because a package may ship only its build and still name `src/mail`. A `.tsx` file there is refused as before.
+- A folder that is no directory, cannot be listed, leads out of the package through a symlink, is, contains or lies inside your app, or lies in or contains the `modules` folder of your app outside `modules/<module>/mail/` ends discovery with `K7`.
+- An installed package ships its views compiled, so discovery checks only the shape of its list.
 
 - A `namespace` that is not valid, `entry`, `views` or `lang` without a `namespace`, an `entry` without exactly `client` and `ssr`, `entry`
   without `views` or the reverse, or two packages with one namespace also end discovery with `K7`, naming both packages in the last case.
@@ -252,6 +257,12 @@ module's own imports, which Node resolves like any import. A class in a `browser
 glob gets no list, so no injection code reaches a client bundle. `marmeon package:build` also marks a controller that answers with an
 [island](deferred-props.md#the-islands-route); a package built before that mark existed answers an island's request with a 404 until
 it is built again, because the app's loader leaves `node_modules` alone.
+
+## Mails
+
+A package that sends mail does not know the app's frame. A service of the package injects `MailLayout` of `@marmeon/mail` and passes
+it to the mail it constructs with `new`; the mail returns `layout.frame({ locale, preview, body })` from `content()`. The app's frame
+then surrounds the package's mails, and an app that binds none gets a plain one. See [Mails of a package](mail.md#mails-of-a-package). A body written in React ships compiled in `dist/`, with `@marmeon/mail`, `@marmeon/react`, `react` and `react-dom` as peers: [A body in React](mail.md#a-body-in-react).
 
 ## Drivers
 

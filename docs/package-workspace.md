@@ -165,7 +165,8 @@ substitute: the flag reaches that one process and none of its children, and `mar
 - **Vite and Node can disagree.** The Vite plugin adds `@marmeon/source` to its own resolution in development and in tests, with or
   without the variable. Node adds it only through `NODE_OPTIONS`. Code that Vite bundles can then come from `src/` while Node loads `dist/`.
 - **The sources run under Node's type stripping.** Write only syntax that `erasableSyntaxOnly` allows. An `enum` stops the app, and
-  `marmeon check` reports it once your app imports the package, because the starter's `tsconfig.json` sets `erasableSyntaxOnly`.
+  `marmeon check` reports it once your app imports the package, because the starter's `tsconfig.json` sets `erasableSyntaxOnly`. TSX runs only in a `mailViews` folder the package
+  declares ([mail views of a package](mail.md#mail-views-of-a-package)); any other `.tsx` is refused.
 - **`marmeon add` and `marmeon upgrade` stop.** The setup puts `packages` into your `pnpm-workspace.yaml`, and both commands refuse an
   app whose workspace lists packages: they say the directory is the root of a workspace. Install a framework package yourself, at
   the version of your app: `pnpm add -E @marmeon/<name>@<version of your app>`.

@@ -1,14 +1,17 @@
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { isAbsolute, join, matchesGlob, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type * as OxcTransform from 'oxc-transform';
+import { isInside } from './discovery/contain.ts';
+import { DiscoveryError, knownMailViews, packageMailViews, type PackageMailViews } from './discovery/discover.ts';
 import { ConfigError } from './environment.ts';
+import { matchesBrowserSource } from './injection/browser.ts';
 
 /**
- * The only TSX the server loads: the mail views of an app's modules. The same folder `SERVER_MODULES` (./server-modules.ts) treats as
- * server code (`modules/<module>/mail/`), so nothing that is compiled here can be imported by client code, and no page view ever
- * runs in Node.
+ * The only TSX the server loads: the mail views of an app's modules and the folders a package the app lists declares in `mailViews`.
+ * The app's folder is the one `SERVER_MODULES` (./server-modules.ts) treats as server code (`modules/<module>/mail/`), so nothing that
+ * is compiled there can be imported by client code, and no page view ever runs in Node.
  */
 const MAIL_VIEW = 'modules/*/mail/**/*.tsx';
 
@@ -42,16 +45,98 @@ function candidate(rel: string): boolean {
 }
 
 /**
- * Why `file` is not a mail view of the app in `root`, or `undefined` when it is. Fails closed: the path as written and the
+ * Why `file` is not a mail view of the app in `root`, or `undefined` when it is (the app's modules only, not a package's folders: see
+ * {@link mailViewOf}). Fails closed: the path as written and the
  * path after symlinks are resolved must both lie in `modules/<module>/mail/` of the app, so a link in the folder cannot pull in a
  * file from elsewhere, and a link from elsewhere cannot borrow the folder; a path that cannot be resolved is refused.
  */
 export function mailViewRefusal(root: string, file: string): string | undefined {
-  return judge(root, file).refusal;
+  return judge(root, file, false).refusal;
 }
 
-/** The verdict on `file`: its refusal, or the real path that was judged — the one to read. */
-function judge(root: string, file: string): { refusal: string; real?: undefined } | { refusal?: undefined; real: string } {
+type Verdict = { refusal: string; real?: undefined; key?: undefined } | { refusal?: undefined; real: string; key: string };
+
+/** The mail-view folders of the packages the app in `root` lists, for a load before any start: read once per process and root, a failure included. */
+const packagesOfRoot = new Map<string, readonly PackageMailViews[] | Error>();
+
+function packagesOf(root: string): readonly PackageMailViews[] {
+  // What the app's start judged is the answer; only a load before any start (a tool, a bare import) walks the packages itself.
+  const judged = knownMailViews(root);
+
+  if (judged !== undefined) return judged;
+  const key = resolve(root);
+  let found = packagesOfRoot.get(key);
+
+  if (found === undefined) {
+    try {
+      found = packageMailViews({ root });
+    } catch (error) {
+      // An app without a package.json lists no package: nothing a package declares can count.
+      found =
+        (error as NodeJS.ErrnoException).code === 'ENOENT' && !existsSync(join(root, 'package.json')) ? [] : (error as Error);
+    }
+
+    packagesOfRoot.set(key, found);
+  }
+
+  if (found instanceof Error) {
+    // A malformed declaration stops the load with its message; anything else cannot be judged, which refuses below.
+    if (found instanceof DiscoveryError) throw found;
+    throw new PackagesUnreadable(`the packages the app lists cannot be read (${found.message})`);
+  }
+
+  return found;
+}
+
+class PackagesUnreadable extends Error {}
+
+/**
+ * Whether `path` is a mail view of the package `p` by its place: in a declared folder, below no `node_modules` or dot-folder, not a
+ * test (`*.test.tsx`, `*.spec.tsx`), no `\` or NUL in the part below the folder, and no `browser` glob of `p` names it. The one
+ * predicate of the load hook and of `marmeon build` (which walks the folders with it), so what the build compiles is what the hook accepts.
+ */
+export function inMailViewFolder(p: PackageMailViews, path: string): boolean {
+  for (const folder of p.folders) {
+    if (!isInside(folder, path)) continue;
+    const below = relative(folder, path);
+
+    if (below.includes('\\') || below.includes('\0')) continue;
+    if (below.split(sep).some((segment) => segment.startsWith('.') || segment.toLowerCase() === 'node_modules')) continue;
+    if (/\.(?:test|spec)\.tsx$/.test(below)) continue;
+
+    return !matchesBrowserSource(relative(p.dir, path), p.browser);
+  }
+
+  return false;
+}
+
+/** The verdict on a `.tsx` file against the packages the app lists: both its written and its real path in a declared folder of the same package. */
+function judgePackages(root: string, realRoot: string, absolute: string, real: string): Verdict | undefined {
+  let packages: readonly PackageMailViews[];
+
+  try {
+    packages = packagesOf(root);
+  } catch (error) {
+    if (error instanceof PackagesUnreadable) return { refusal: `${absolute} cannot be judged: ${error.message}` };
+    throw error;
+  }
+
+  const inRoot = relative(resolve(root), absolute);
+  const written = [absolute];
+
+  if (inRoot !== '' && !inRoot.startsWith('..') && !isAbsolute(inRoot)) written.push(join(realRoot, inRoot));
+
+  for (const p of packages) {
+    if (!inMailViewFolder(p, real) || !written.some((path) => inMailViewFolder(p, path))) continue;
+
+    return { real, key: `${p.package}:${relative(p.dir, real).split(sep).join('/')}` };
+  }
+
+  return undefined;
+}
+
+/** The verdict on `file`: its refusal, or the real path that was judged (the one to read) with the key of its artifact. */
+function judge(root: string, file: string, withPackages: boolean): Verdict {
   let realRoot: string;
   let real: string;
 
@@ -64,18 +149,31 @@ function judge(root: string, file: string): { refusal: string; real?: undefined 
 
   const absolute = resolve(file);
   const written = candidate(relative(realRoot, absolute)) || candidate(relative(resolve(root), absolute));
+  const own = relative(realRoot, real);
 
-  if (written && candidate(relative(realRoot, real))) return { real };
+  if (written && candidate(own)) return { real, key: own.split(sep).join('/') };
+
+  if (withPackages && absolute.endsWith('.tsx')) {
+    const verdict = judgePackages(root, realRoot, absolute, real);
+
+    if (verdict !== undefined) return verdict;
+  }
+
   const shown = relative(realRoot, absolute);
 
   return {
-    refusal: `${shown.startsWith('..') || isAbsolute(shown) ? file : shown.split(sep).join('/')} is TSX outside modules/<module>/mail/. On the server, TSX is loaded only for mail views; a page's view is rendered by Vite: name it, do not import it.`,
+    refusal: `${shown.startsWith('..') || isAbsolute(shown) ? file : shown.split(sep).join('/')} is TSX outside modules/<module>/mail/${withPackages ? ' and outside the mail-view folders a package declares ("mailViews" in its package.json)' : ''}. On the server, TSX is loaded only for mail views; a page's view is rendered by Vite: name it, do not import it.`,
   };
 }
 
 /** Whether `file` is a mail view of the app in `root` (see {@link mailViewRefusal}). */
 export function isMailView(root: string, file: string): boolean {
   return mailViewRefusal(root, file) === undefined;
+}
+
+/** The mail-view folders of the packages the app lists (resolved once per process); throws the `K7` error of a malformed declaration. */
+export function listedMailViews(root: string): readonly PackageMailViews[] {
+  return packagesOf(root);
 }
 
 /** The module `jsxImportSource` may name: a package, optionally scoped, with subpaths — nothing that could end the string it is written into. */
@@ -235,11 +333,15 @@ function compileError(file: string, source: string, failure: OxcTransform.OxcErr
   return error;
 }
 
-/** What the load hook does with a `.tsx` file outside `node_modules`: refuse it, or return its path after symlinks (the file that was judged) — read that one. */
-export function mailViewPath(root: string, file: string): string {
-  const verdict = judge(root, file);
+/**
+ * What the load hook and the build do with a `.tsx` file outside `node_modules`: refuse it (throws), or return its path after symlinks
+ * (the file that was judged: read that one) and its artifact key — the path relative to the app for an app's view, `<package>:<path in the
+ * package>` for one in a folder a listed package declares in `mailViews`.
+ */
+export function mailViewOf(root: string, file: string): { real: string; key: string } {
+  const verdict = judge(root, file, true);
 
   if (verdict.refusal !== undefined) throw new Error(verdict.refusal);
 
-  return verdict.real;
+  return { real: verdict.real, key: verdict.key };
 }

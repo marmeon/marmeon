@@ -22,6 +22,7 @@ import {
 import { MailError, Mailer, MailSetupError, TransportMailer, type MailQueue } from './mailer.ts';
 import { importFetch, type FetchModule } from './drivers/api.ts';
 import { mailSentReporter } from './events.ts';
+import { MailLayout, plainMailLayout } from './layout.ts';
 import { MailPreviews } from './preview.ts';
 import { SendQueuedMail } from './queued.ts';
 import { PostmarkTransport } from './drivers/postmark.ts';
@@ -31,6 +32,8 @@ import { importQueue } from './optional.ts';
 
 export { fromHtml, Html, html, raw } from './html.ts';
 export { fromMjml, Mjml, mjml, MjmlError } from './mjml.ts';
+export { MailLayout } from './layout.ts';
+export type { MailFrame } from './layout.ts';
 export type { Address, Attachment, Envelope, Mailable, MailContent, MailMessage } from './message.ts';
 export { MailConfig } from './config.ts';
 export { MailSent } from './events.ts';
@@ -129,6 +132,8 @@ export class MailServiceProvider implements ServiceProvider {
       Mailer,
       (c) => new TransportMailer(() => c.make(MailTransport), config.from, queue, c.make(Application), reporter),
     );
+    // The app's frame replaces this one: a module provider registers after the packages.
+    container.instance(MailLayout, plainMailLayout);
     container.bind(SendQueuedMail, (c) => new SendQueuedMail(c.make(MailTransport), c.make(Application), reporter));
   }
 

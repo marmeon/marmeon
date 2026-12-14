@@ -1,5 +1,7 @@
 import type { Translator } from '@marmeon/i18n';
-import { html, type Mailable } from '@marmeon/mail';
+import type { MailLayout, Mailable } from '@marmeon/mail';
+import { toMjml } from '@marmeon/react/mail';
+import { OfficeSecurityBody } from './mail/OfficeSecurityBody.tsx';
 
 /** What happened to an editor's sign-ins or second factors. */
 export type OfficeSecurityNotice =
@@ -13,18 +15,25 @@ export type OfficeSecurityNotice =
 
 /**
  * To the editor's own address, the one in `office_users`, when a sign-in happens or a second factor changes: if it was not them, they learn about it.
- * Invariant: the editor's name, which whoever invited them chose, goes through the `html` tag, which escapes it; no value of a request reaches the text
+ * Invariant: the editor's name, which whoever invited them chose, goes through a React view, which escapes it; no value of a request reaches the text
  * except the time of the sign-in, which the server wrote.
  */
 export class OfficeSecurityMail implements Mailable {
   readonly #editor: { readonly name: string; readonly email: string };
   readonly #notice: OfficeSecurityNotice;
   readonly #t: Translator;
+  readonly #layout: MailLayout;
 
-  constructor(editor: { readonly name: string; readonly email: string }, notice: OfficeSecurityNotice, t: Translator) {
+  constructor(
+    editor: { readonly name: string; readonly email: string },
+    notice: OfficeSecurityNotice,
+    t: Translator,
+    layout: MailLayout,
+  ) {
     this.#editor = editor;
     this.#notice = notice;
     this.#t = t;
+    this.#layout = layout;
   }
 
   envelope() {
@@ -35,11 +44,10 @@ export class OfficeSecurityMail implements Mailable {
   }
 
   content() {
-    const body =
-      this.#notice.kind === 'signedIn'
-        ? this.#t.get('office.mail.signedIn.body', { at: this.#notice.at })
-        : this.#t.get(`office.mail.${this.#notice.kind}.body`);
-
-    return html`<p>${this.#t.get('office.mail.hello', { name: this.#editor.name })}</p><p>${body}</p><p>${this.#t.get('office.mail.ignore')}</p>`;
+    return this.#layout.frame({
+      locale: this.#t.locale,
+      preview: this.#t.get(`office.mail.${this.#notice.kind}.subject`),
+      body: toMjml(OfficeSecurityBody, { t: this.#t, name: this.#editor.name, notice: this.#notice }),
+    });
   }
 }

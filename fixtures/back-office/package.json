@@ -91,6 +91,9 @@
     },
     "views": "./views",
     "lang": "./lang",
+    "mailViews": [
+      "src/mail"
+    ],
     "browser": [
       "src/area/**",
       "src/views/**"
