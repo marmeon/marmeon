@@ -373,5 +373,182 @@ it('marks a pinned note', () => {
 ```
 
 Effects do not run in a server render, and nothing is clicked. A component that translates needs the translation context
-around it, as the starter kit's own dialog test shows. Behaviour that needs a browser, such as a click, a focus or a view
-transition, is best checked in the running app.
+around it, as the starter kit's own dialog test shows. A component that uses the router, an action or `usePage()` needs the app
+around it: [`<TestRouter>`](#components-that-use-the-router) provides it. Behaviour that needs a real browser, such as a focus
+or a view transition, is best checked in the running app.
+
+### Components that use the router
+
+`<TestRouter>` of `@marmeon/react/testing` is the app around a component under test. It renders the real app with the real
+navigator, over a server that lives in the test. It is [experimental](releases.md#experimental): it can change in any minor
+version. It gives the component:
+
+- the page: `usePage()`, `useRoute()` and `<Link route>` work, and `useAction()` sends its requests;
+- the messages of the page's locale, for `useTranslation()`;
+- the answers you write for each action, and for the reloads of the page (see [below](#actions-in-a-component-test)).
+
+```tsx title="modules/notes/note-title.test.tsx"
+import { TestRouter } from '@marmeon/react/testing';
+import { routes } from 'virtual:marmeon/routes';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { expect, it } from 'vitest';
+import { NoteTitle } from './components/NoteTitle.tsx';
+
+it('shows the title of the page it is on', () => {
+  const markup = renderToStaticMarkup(
+    <TestRouter page={{ url: '/notes/1', props: { title: 'Groceries' } }} routes={routes}>
+      <NoteTitle />
+    </TestRouter>,
+  );
+  expect(markup).toContain('Groceries');
+});
+```
+
+`page` is what `usePage()` returns: `url` (a path of this site, default `/`), `component` (default `test/Page`), `props`, `route`,
+`locale`, `timeZone`, `query` and `flash`. It is read once, when `<TestRouter>` mounts. A component reads the page's props with
+`usePage()`, as it does in the app: a prop you pass to the component directly does not change when an
+[optimistic update](actions.md#optimistic-updates) patches the page.
+
+`routes` is the list of routes the browser knows. Pass `routes` of `virtual:marmeon/routes` (the [Vite plugin](vite.md) provides
+it, and `marmeon route:types` writes its types) or a literal such as `{ 'notes.store': { method: 'post', path: '/notes' } }`.
+`catalog` holds the messages of `page.locale`:
+
+```ts title="modules/notes/lang.test.ts"
+import { Catalog } from '@marmeon/i18n/messages';
+import en from './lang/en.ts';
+
+const catalog = new Catalog({ fallback: 'en' }).add('en', 'notes', en);
+```
+
+Rendered with `renderToStaticMarkup` in the Node environment, `<TestRouter>` renders as on the server: `usePage`, `useRoute`,
+`<Link route>`, `useTranslation` and `useAction` render, and `submit()` throws `[marmeon:R7]`.
+
+A wrong setup throws `[marmeon:R23]` while it renders: an answer for a route that `routes` lacks, a `catalog` without
+`page.locale`, a `page.url` that is no path of this site.
+
+### Actions in a component test
+
+To click and wait, use `happy-dom` (`pnpm add -D happy-dom`), put `// @vitest-environment happy-dom` on the first line of the
+file and wrap each click in React's `act`. `actions` holds the server's answer for each action by route name. The component
+sends the action through the shipped transport, so the pending state, the optimistic patch and its rollback, `confirm`,
+`cancel()`, flash messages and `usePendingSubmissions()` behave as in the app:
+
+```tsx title="modules/notes/notes.test.tsx"
+// @vitest-environment happy-dom
+import { TestRouter } from '@marmeon/react/testing';
+import { routes } from 'virtual:marmeon/routes';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { expect, it } from 'vitest';
+import { NoteList } from './components/NoteList.tsx';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+it('removes a note at once and keeps it removed', async () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+
+  await act(async () =>
+    root.render(
+      <TestRouter
+        page={{ url: '/notes', props: { notes: [{ id: 1, title: 'Groceries' }] } }}
+        routes={routes}
+        actions={{ 'notes.destroy': { kind: 'data', data: { removed: 1 } } }}
+      >
+        <NoteList />
+      </TestRouter>,
+    ),
+  );
+  await act(async () => container.querySelector('button')!.click());
+  expect(container.textContent).not.toContain('Groceries');
+});
+```
+
+An answer is one of these kinds. It is typed by the route's controller: a kind its controller cannot answer does not compile.
+
+| Kind | The server answers | The component's `result` |
+| --- | --- | --- |
+| `{ kind: 'data', data }` | `200` with `data` as JSON; `status` may be another 2xx except 204 and 205, and without `data` the answer is a `204` | `kind: 'data'` |
+| `{ kind: 'redirect', redirect }` | `204` that points to `redirect` | `kind: 'redirect'`, never followed |
+| `{ kind: 'invalid', errors }` | `422` with the errors by field | `kind: 'invalid'`, the first message per field |
+| `{ kind: 'conflict', current, message }` | `409` with the conflict marker | `kind: 'conflict'` |
+| `{ kind: 'exception', exception }` | a failure status, or no answer at all (`{ type: 'network' }`) | `kind: 'exception'` |
+
+An answer may be a function of the call. It gets `{ url, method, body }`, and a promise it returns holds the call pending until it
+settles. That is how you test a pending state, a ghost row or `cancel()`:
+
+```tsx title="modules/notes/slow.test.tsx"
+const gate = Promise.withResolvers<void>();
+
+const actions = {
+  'notes.store': async (call: { body: unknown }) => {
+    await gate.promise;
+    return { kind: 'data' as const, data: { id: 3, title: (call.body as { title: string }).title } };
+  },
+};
+// … click, assert the pending state, then `gate.resolve()` inside `act`.
+```
+
+A `confirm` of the component asks the `confirm` prop of `<TestRouter>`. It returns `true` or `false`, or the text a prompt
+wants typed. A component that confirms in a test that has no `confirm`, or whose `confirm` throws or returns no answer (`true`, `false` or a text), fails it, and nothing is sent. A failed
+`expect` inside `confirm` fails the test, so it is not read as a no.
+
+An action's `reload` (`submit({ reload: router.reloading(…) })`, see [actions](actions.md#reloading-after-an-action)) and `router.reload()`
+ask the server for the page's props again. `reload` of `<TestRouter>` answers them: it gets `{ only, except }` of the reload and
+returns the props the server sends, or a promise of them. The page keeps its other fields, except its `flash`, which the server
+sends once. Only the props a partial reload names land, so a function may return all of them. Not modelled are `always()` props
+and the shared `errors`, which the server sends anyway, and `optional` and `defer` props, which it leaves out of a plain reload.
+A promise holds the reload pending, and a ghost row stays until the props land:
+
+```tsx title="modules/notes/reload.test.tsx"
+const gate = Promise.withResolvers<void>();
+
+const reload = async () => {
+  await gate.promise;
+  return { notes: [{ id: 1, title: 'Groceries' }], total: 1 };
+};
+
+// … render, with the `routes` of the earlier example:
+<TestRouter
+  page={{ url: '/notes', props: { notes: [], total: 0 } }}
+  routes={routes}
+  actions={{ 'notes.store': { kind: 'data', data: { id: 1 } } }}
+  reload={reload}
+>
+  <NoteList />
+</TestRouter>;
+// … click, assert the ghost row, then `gate.resolve()` inside `act`.
+```
+
+A `reload` answer applies to the page on screen as it is: its own URL, with no other data. A visit to that URL, such as a `<Link>`
+to the page you are on, is answered by `reload` too, as the server answers it with the page. A `reload` that throws, or that
+returns no props object, fails the test.
+
+#### What fails
+
+`<TestRouter>` answers actions, and the reloads of its page when you pass `reload`. Everything else it has no answer for fails your test run with `[marmeon:R22]` and a message
+that names it, so a missing answer is never a silent success. Inside `act()` the `act` call rejects with it. A refusal that
+happens after `act()` returned (a timer, a debounce, a request from a mount effect that settles later) fails the run as an
+unhandled rejection. Vitest then lists the test as passed, but the run ends red with the error under "Unhandled Errors". Wrap
+your interactions in `act()`, so the error points to the line that caused it.
+
+This relies on React's own report of an uncaught error. A root that you create with your own `onUncaughtError`, or an error
+boundary that you put around `<TestRouter>`, receives the R22 instead. Vitest's `dangerouslyIgnoreUnhandledErrors` hides it.
+
+A refusal is one of these:
+
+- an action without an answer in `actions`, or one whose answer matches two routes;
+- a request that matches no route of `routes` (also when you passed no `routes`), and a request to another site;
+- a request that is no action: a visit to another URL (a `<Link>` click, `onRedirect: 'visit'`; for the page's own URL, see [above](#actions-in-a-component-test)), a reload of an island, of another page, or with other data (a query, as in a "load more" link), a reload of the page without a `reload` prop, a prefetch, a live
+  validation, an upload ahead of a form (`<FileInput>`) and a stream; an action with files is answered like any other;
+- an answer no server sends: a `kind` that does not exist, a status outside its range, or a missing `errors`, `redirect` or
+  `message`; an answer function or a `reload` that throws also fails the run, and is never read as offline or cancelled; a
+  `reload` that returns no props object is refused too;
+- a full page load and a step back in the history;
+- a `confirm` without a `confirm` prop, and a `confirm` function that throws or returns no answer.
+
+An error a component throws while rendering reaches the test as it is: there is no error page, and no request for a fresh copy of
+the props.
+
+Three limits: `prefetch="viewport"` does nothing, because the test has no `IntersectionObserver`, a URL without the locale
+prefix of `urlLocales` is not modelled, and Vitest's browser mode is not covered by this (it has not been checked).

@@ -274,7 +274,9 @@ process](deployment.md#the-upgrade-that-stops-every-process) lists what to do an
 
 Experimental means: it can change or go away in any minor version, without an entry in the [upgrade guide](../UPGRADING.md). It
 is still listed in the package's `api.md`, under **Experimental**, so a change shows in the pull request's diff, but the
-`breaking` label is not required for it. Build on it only when you can follow the releases. Nothing in this release is experimental.
+`breaking` label is not required for it. Build on it only when you can follow the releases. In this release, these are experimental:
+
+- `@marmeon/react/testing`: the provider for component tests ([testing pages](testing-pages.md#components-that-use-the-router)).
 
 ### When a union grows
 

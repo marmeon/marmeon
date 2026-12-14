@@ -70,6 +70,30 @@ describe('@marmeon/react in the browser', () => {
     expect(modules.filter((id) => id.startsWith('react/src/mail'))).toEqual([]);
   }, 30_000);
 
+  it('the testing subpath stays out of an app’s bundle, and is itself only React sources, the client core and the protocol', async () => {
+    const main = await bundled(fileURLToPath(new URL('./index.ts', import.meta.url)));
+
+    expect(main.modules.filter((id) => id.startsWith('react/src/testing'))).toEqual([]);
+    const testing = await bundled(fileURLToPath(new URL('./testing.tsx', import.meta.url)));
+    const allowed = (id: string) =>
+      id.startsWith('react/src/') ||
+      id.startsWith('http/src/client/') ||
+      id === 'http/src/page.ts' ||
+      id === 'http/src/page-support.ts' ||
+      id === 'http/src/protocol.ts' ||
+      id === 'http/src/sensitive-fields.ts' ||
+      id === 'http/src/upload-header.ts' ||
+      id === 'http/src/form-name.ts' ||
+      id === 'http/src/live-protocol.ts' ||
+      id === 'http/src/tab-sync-protocol.ts' ||
+      id === 'router/src/url.ts' ||
+      id === 'router/src/pattern.ts';
+
+    expect(testing.modules.filter((id) => !allowed(id))).toEqual([]);
+    expect(testing.modules).toEqual(expect.arrayContaining(['react/src/testing.tsx', 'react/src/testing-server.ts']));
+    expect(testing.externals.filter((id) => !/^react(-dom)?(\/|$)/.test(id))).toEqual([]);
+  }, 30_000);
+
   it('the table subpaths: the table’s browser half and the client core, no server code — TanStack only in the bridge, and only as an import', async () => {
     const core = (id: string) =>
       id.startsWith('http/src/client/') ||

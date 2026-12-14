@@ -47,6 +47,11 @@
       "types": "./dist/table-tanstack.d.ts",
       "default": "./dist/table-tanstack.js"
     },
+    "./testing": {
+      "@marmeon/source": "./src/testing.tsx",
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
+    },
     "./mail": {
       "@marmeon/source": "./src/mail.ts",
       "types": "./dist/mail.d.ts",
@@ -73,6 +78,10 @@
       "./table-tanstack": {
         "types": "./dist/table-tanstack.d.ts",
         "default": "./dist/table-tanstack.js"
+      },
+      "./testing": {
+        "types": "./dist/testing.d.ts",
+        "default": "./dist/testing.js"
       },
       "./mail": {
         "types": "./dist/mail.d.ts",
@@ -137,6 +146,9 @@
     }
   },
   "marmeon": {
+    "experimental": [
+      "./testing"
+    ],
     "browser": [
       "src/**"
     ]

@@ -406,4 +406,4 @@ calls it right after `goto()`.
 - [Database testing](database-testing.md): the refreshed database, factories and database assertions.
 - [Fakes](fakes.md): mail, the queue, notifications, chat messages, search, outgoing requests, storage, events, live hints and the schedule.
 - [Time](time.md): moving the app's clock.
-- [Testing pages](testing-pages.md): pages, islands, layers and server rendering.
+- [Testing pages](testing-pages.md): pages, islands, layers, server rendering and components.
