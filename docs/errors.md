@@ -193,6 +193,7 @@ a transaction, an `err` rolls the transaction back, as the [transactions](transa
 | `SignInStore.consume()` | `invalid`, `stolen` | [Authentication](authentication.md#remember-me) |
 | `AccountSessions.end()` | `missing` | [Authentication](authentication.md#ending-every-session-of-a-user) |
 | `PasswordBroker.createToken()` | `unavailable` | [Password reset](passwords.md#asking-for-a-link) |
+| `PasswordBroker.createTokenForTrustedCaller()` | `not-found`, `throttled` | [Password reset](passwords.md#from-a-trusted-caller) |
 | `PasswordBroker.reset()` | `invalid-token` | [Password reset](passwords.md#resetting-the-password) |
 | `PasswordResetTokenStore.create()` | `throttled` | [Password reset](passwords.md#a-store-of-your-own) |
 | `PasswordResetTokenStore.consume()` | `invalid-token` | [Password reset](passwords.md#a-store-of-your-own) |
@@ -221,7 +222,7 @@ Where a kind would tell whether an account exists, it is left out on purpose. `a
 unknown identifier, a wrong password and an account without a password alike; `two-factor-required` is answered only after the
 password was right. `reset()` answers `invalid-token` for an unknown
 address and for a wrong, used or expired token. `createToken()` answers `unavailable` for an address without an account and for one
-whose last link went out moments ago. Do not add kinds of your own that tell these apart.
+whose last link went out moments ago; `createTokenForTrustedCaller()` tells them apart, for trusted callers only. Do not add kinds of your own that tell these apart.
 
 Two calls are not `Result`s because nothing failed: a unique job that is already queued or running makes `dispatch()` return `undefined`, and
 `job.once()` returns `false` when the work already ran. Yes-or-no questions, such as `lock.get()` without a callback

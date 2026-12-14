@@ -513,12 +513,20 @@ export interface GuardPasskeysDefinition<U, P extends {
     readonly Passkeys: Token<GuardPasskeys<U, P>>;
 }
 // GuardPasswordBroker
-export type GuardPasswordBroker<U> = Omit<PasswordBroker, 'createToken' | 'deviceCookie' | 'reset'> & {
+export type GuardPasswordBroker<U> = Omit<PasswordBroker, 'createToken' | 'createTokenForTrustedCaller' | 'deviceCookie' | 'reset'> & {
     createToken(email: string): Promise<Result<{
         user: U;
         token: string;
     }, {
         readonly kind: 'unavailable';
+    }>>;
+    createTokenForTrustedCaller(email: string): Promise<Result<{
+        user: U;
+        token: string;
+    }, {
+        readonly kind: 'not-found';
+    } | {
+        readonly kind: 'throttled';
     }>>;
     deviceCookie(user: U): ReturnType<PasswordBroker['deviceCookie']>;
     reset(email: string, value: string, password: string): Promise<Result<U, {
@@ -696,6 +704,14 @@ export declare class PasswordBroker {
         token: string;
     }, {
         readonly kind: 'unavailable';
+    }>>;
+    createTokenForTrustedCaller(email: string): Promise<Result<{
+        user: AuthUser;
+        token: string;
+    }, {
+        readonly kind: 'not-found';
+    } | {
+        readonly kind: 'throttled';
     }>>;
     deviceCookie(user: AuthUser): Promise<DeviceCookie | undefined>;
     reset(email: string, value: string, password: string): Promise<Result<AuthUser, {
@@ -2129,12 +2145,20 @@ type GuardParameters<P extends readonly unknown[], U> = {
     [I in keyof P]: [P[I]] extends [AuthUser] ? U : [P[I]] extends [AuthUser | undefined] ? [P[I]] extends [undefined] ? P[I] : U | undefined : P[I];
 };
 // GuardPasswordBroker
-export type GuardPasswordBroker<U> = Omit<PasswordBroker, 'createToken' | 'deviceCookie' | 'reset'> & {
+export type GuardPasswordBroker<U> = Omit<PasswordBroker, 'createToken' | 'createTokenForTrustedCaller' | 'deviceCookie' | 'reset'> & {
     createToken(email: string): Promise<Result<{
         user: U;
         token: string;
     }, {
         readonly kind: 'unavailable';
+    }>>;
+    createTokenForTrustedCaller(email: string): Promise<Result<{
+        user: U;
+        token: string;
+    }, {
+        readonly kind: 'not-found';
+    } | {
+        readonly kind: 'throttled';
     }>>;
     deviceCookie(user: U): ReturnType<PasswordBroker['deviceCookie']>;
     reset(email: string, value: string, password: string): Promise<Result<U, {
@@ -2282,6 +2306,14 @@ export declare class PasswordBroker {
         token: string;
     }, {
         readonly kind: 'unavailable';
+    }>>;
+    createTokenForTrustedCaller(email: string): Promise<Result<{
+        user: AuthUser;
+        token: string;
+    }, {
+        readonly kind: 'not-found';
+    } | {
+        readonly kind: 'throttled';
     }>>;
     deviceCookie(user: AuthUser): Promise<DeviceCookie | undefined>;
     reset(email: string, value: string, password: string): Promise<Result<AuthUser, {

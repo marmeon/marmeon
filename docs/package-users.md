@@ -433,7 +433,7 @@ export class RecordEditorSignIn {
 
 `end()` needs the row, so it cannot come after the delete: it answers `missing` for an id that is gone, and writes nothing. For the guard of a package it deletes the account's sign-ins with their remember-me tokens, replaces the session key, and forgets the reset link. The row's delete takes the sign-ins with it anyway, so what `end()` buys is that the account is signed out and its reset link is forgotten even when the delete then fails. It announces the guard's account scope to the live package, but the streams of a package guard are not part of its audience ([what a package guard does not have](authentication.md#what-a-package-guard-does-not-have)), so no stream closes: a package that streams to its editors refuses them with its own `LiveAuthorizer` at their next connection, and a stream that is open runs until `LIVE_MAX_STREAM_SECONDS` ([realtime](realtime.md)). It has no API tokens, changes of address or stored sessions to end, so `removed` is always `0` ([what a package guard does not have](authentication.md#what-a-package-guard-does-not-have)).
 
-A reset link is keyed by the address, not by the account, and opens whichever account holds the address when the link is used. It must go with the row: a link that outlives it would let the next editor invited under the same address be taken over, and it would block a new invitation within the resend lock (the guard's `resetThrottleSeconds`, `AUTH_RESET_THROTTLE_SECONDS`, 60 seconds by default). So the delete removes the links of the address in the transaction of the row, in the two forms a stored address and `createToken()` can have.
+A reset link is keyed by the address, not by the account, and opens whichever account holds the address when the link is used. It must go with the row: a link that outlives it would let the next editor invited under the same address be taken over, and it would block a new invitation within the resend lock (the guard's `resetThrottleSeconds`, `AUTH_RESET_THROTTLE_SECONDS`, 60 seconds by default). So the delete removes the links of the address in the transaction of the row, in the two forms a stored address and the broker's token methods (`createToken()`, `createTokenForTrustedCaller()`) can have.
 
 ```ts title="src/DeleteEditorAccount.ts"
 import { err, ok, type Result } from '@marmeon/core';
@@ -472,7 +472,7 @@ export class DeleteEditorAccount {
 
       if (row === undefined) return false;
       // A link is keyed by the address and opens whichever account holds it: it must not outlive the row, or the next editor invited under
-      // the address could be taken over. `createToken()` is called with the trimmed lower-case form.
+      // the address could be taken over. The broker's token methods are called with the trimmed lower-case form.
       const addresses = [...new Set([row.email, row.email.trim().toLowerCase()])];
 
       await db().deleteFrom('office_users').where('id', '=', id).execute(); // the sign-ins of the row go with it (`office_sign_ins.user_id` cascades)

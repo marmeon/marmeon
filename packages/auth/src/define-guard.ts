@@ -165,8 +165,14 @@ export type GuardAccountSessions<U> = Omit<AccountSessions, 'end' | 'endEveryone
 };
 
 /** What the type `PasswordBroker` has, for the users of a guard. */
-export type GuardPasswordBroker<U> = Omit<PasswordBroker, 'createToken' | 'deviceCookie' | 'reset'> & {
+export type GuardPasswordBroker<U> = Omit<
+  PasswordBroker,
+  'createToken' | 'createTokenForTrustedCaller' | 'deviceCookie' | 'reset'
+> & {
   createToken(email: string): Promise<Result<{ user: U; token: string }, { readonly kind: 'unavailable' }>>;
+  createTokenForTrustedCaller(
+    email: string,
+  ): Promise<Result<{ user: U; token: string }, { readonly kind: 'not-found' } | { readonly kind: 'throttled' }>>;
   deviceCookie(user: U): ReturnType<PasswordBroker['deviceCookie']>;
   reset(email: string, value: string, password: string): Promise<Result<U, { readonly kind: 'invalid-token' }>>;
 };

@@ -382,6 +382,48 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
     expect((await broker().createToken('ada@example.com')).ok).toBe(true);
   });
 
+  it('tells a trusted caller an unknown address from a throttled one', async () => {
+    expect(await broker().createTokenForTrustedCaller('nobody@example.com')).toStrictEqual(err({ kind: 'not-found' }));
+    const first = must(await broker().createTokenForTrustedCaller('ada@example.com'));
+    const throttled = await broker().createTokenForTrustedCaller('ada@example.com'); // within 60 s
+
+    expect(throttled).toStrictEqual(err({ kind: 'throttled' }));
+    expect(Object.keys((throttled as { error: object }).error)).toEqual(['kind']);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
+    const second = must(await broker().createTokenForTrustedCaller('ada@example.com'));
+
+    expect(first.user).toBe(ada);
+    expect(first.token).not.toBe(second.token);
+    expect((await broker().reset('ada@example.com', second.token, 'a new password')).ok).toBe(true);
+  });
+
+  it('shares one throttle with createToken(), and createToken() still answers unavailable for both', async () => {
+    const unavailable = err({ kind: 'unavailable' });
+
+    must(await broker().createToken('ada@example.com'));
+    expect(await broker().createTokenForTrustedCaller('ada@example.com')).toStrictEqual(err({ kind: 'throttled' }));
+    await connections.get<any>().deleteFrom(own.passwordResets).execute();
+    must(await broker().createTokenForTrustedCaller('ada@example.com'));
+    const publicAnswer = await broker().createToken('ada@example.com');
+
+    expect(publicAnswer).toStrictEqual(unavailable);
+    expect(Object.keys((publicAnswer as { error: object }).error)).toEqual(['kind']);
+    expect(await broker().createToken('nobody@example.com')).toStrictEqual(unavailable);
+  });
+
+  it('an unknown address writes no row and never reaches the store, on either path', async () => {
+    const create = vi.spyOn(tokens, 'create');
+
+    try {
+      await broker().createToken('nobody@example.com');
+      await broker().createTokenForTrustedCaller('nobody@example.com');
+      expect(create).not.toHaveBeenCalled();
+      expect(await rows()).toEqual([]);
+    } finally {
+      create.mockRestore();
+    }
+  });
+
   it('keeps the used-up token gone when the account vanished, inside a transaction that returns the err', async () => {
     const created = must(await broker().createToken('ada@example.com'));
 
@@ -396,9 +438,11 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
     const consumed = await tokens.consume('ada@example.com', 'A'.repeat(43), 3600);
     const reset = await broker().reset('ada@example.com', 'A'.repeat(43), 'x'.repeat(8));
     const asked = await broker().createToken('nobody@example.com');
+    const unknown = await broker().createTokenForTrustedCaller('nobody@example.com');
 
     await tokens.create('ada@example.com', 0);
     const created = await tokens.create('ada@example.com', 60);
+    const soon = await broker().createTokenForTrustedCaller('ada@example.com');
     const seen: string[] = [];
 
     if (!consumed.ok) {
@@ -431,6 +475,19 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
       }
     }
 
+    for (const trusted of [unknown, soon]) {
+      if (!trusted.ok) {
+        switch (trusted.error.kind) {
+          case 'not-found':
+          case 'throttled':
+            seen.push(`trusted:${trusted.error.kind}`);
+            break;
+          default:
+            trusted.error satisfies never;
+        }
+      }
+    }
+
     if (!created.ok) {
       switch (created.error.kind) {
         case 'throttled':
@@ -441,7 +498,7 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
       }
     }
 
-    expect(seen).toEqual(['consume', 'reset', 'createToken', 'create']);
+    expect(seen).toEqual(['consume', 'reset', 'createToken', 'trusted:not-found', 'trusted:throttled', 'create']);
   });
 
   it('uses a token only once even when two resets race', async () => {
