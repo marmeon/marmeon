@@ -380,7 +380,8 @@ until they expire. The [encryption](encryption.md#rotating-the-key) page explain
   cache: the app warns when a publicly cached page carries one. The [Content Security Policy](csp.md) page explains the policy.
 - **Styles without `'unsafe-inline'`.** The framework renders no `style` attribute, so `styleSrc: ["'self'"]` blocks nothing of
   its own in a built app. Your own `style` props need classes then, and `@marmeon/react/styles.css` is imported in the client
-  entry. The [styling](styling.md#no-style-attributes) page shows how.
+  entry. The [styling](styling.md#no-style-attributes) page shows how, also for a
+  [component library](styling.md#component-libraries) that renders `style` attributes itself.
 - **Escaping.** React escapes what pages render. HTML you write by hand goes through the `html` template of `@marmeon/core`, as
   the [responses](responses.md#html-you-write-yourself) page shows. Page data travels as JSON in an inert
   `<script type="application/json">`. The browser reads an island's or a deferred group's streamed data only from such a script

@@ -8,6 +8,7 @@ import docsConfig, { type DocsPageEntry } from '../../docs.config.ts';
 import { DocsError, DocsRepository } from './DocsRepository.ts';
 import { ENTRIES, fileOf, repo } from './docs.test-support.ts';
 import { PENDING_MARKER } from './markdown.ts';
+import type { DocNode } from './types.ts';
 
 let server: SsrServer;
 beforeAll(async () => {
@@ -167,7 +168,23 @@ describe('the repository and docs.config.ts', () => {
   it('highlights every code block of every page with the stylesheet’s token classes (no inline colours left)', async () => {
     const docs = await new DocsRepository({ source: repo }).load();
     expect(docs.pages().length).toBe(101);
-    // Every colour of every page's code is one of TOKEN_CLASSES (styles/code.css has both themes for them).
-    expect(JSON.stringify(docs.pages().map((page) => page.body))).not.toContain('style=');
+    // Every colour of every page's code is one of TOKEN_CLASSES (styles/code.css has both themes for them). A page may write
+    // `style="` as text (styling.md does); the highlighter escapes the `<` of text, so a match inside a tag is a real attribute.
+    const styled: string[] = [];
+    let blocks = 0;
+    const visit = (nodes: readonly DocNode[], page: string) => {
+      for (const node of nodes) {
+        if (typeof node === 'string') continue;
+        if ('html' in node) {
+          blocks += 1;
+          if (/<[^>]*\sstyle=/.test(node.html)) styled.push(page);
+        } else {
+          visit(node.c ?? [], page);
+        }
+      }
+    };
+    for (const page of docs.pages()) visit(page.body, page.file);
+    expect(blocks).toBeGreaterThan(0);
+    expect(styled).toEqual([]);
   });
 });
