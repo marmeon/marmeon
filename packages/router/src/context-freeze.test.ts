@@ -235,3 +235,24 @@ describe('a route cannot be changed once it is loaded', () => {
     expect(route.routeName).toBe('home');
   });
 });
+
+describe('the path values a response factory gets', () => {
+  it('are the pattern’s own string params of the match — no extra key, no non-string value', async () => {
+    let seen: ResponseContext | undefined;
+    const router = new Router().load(checkedRoutes((Route) => Route.get('/teams/:team/:opt?', () => 'ok').name('team')));
+
+    await router.dispatch(
+      router.findByName('team')!,
+      { request: request('/teams/7'), params: { team: '7', opt: undefined, extra: 'x', locale: 'en', gone: undefined } as never },
+      {
+        toResponse: (_result, ctx) => {
+          seen = ctx;
+
+          return new Response('ok');
+        },
+      },
+    );
+
+    expect(seen!.routeParams).toStrictEqual({ team: '7' });
+  });
+});

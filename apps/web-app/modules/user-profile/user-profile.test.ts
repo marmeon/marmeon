@@ -96,6 +96,17 @@ describe('user-profile module', () => {
       });
   });
 
+  it('names the route and its path values on a bound route — the URL segment, never the record it resolved to', async () => {
+    const page = (
+      await as(ada)
+        .get(`${profile(alan)}/links`)
+        .assertOk()
+    ).page()!;
+    expect(page.route).toBe('user-profile.links.index');
+    expect(page.routeParams).toEqual({ user: alan.public_id });
+    expect(JSON.stringify(page.routeParams)).not.toContain(alan.email);
+  });
+
   it("hides another user's e-mail", async () => {
     await as(ada)
       .get(profile(alan))

@@ -955,9 +955,17 @@ export function createResponseFactory(
     // The page of a localized route in each locale (set by `SetLocale`), for the language switcher and `hreflang`.
     const alternates = scope?.has(PageAlternates) ? scope.make(PageAlternates).paths : undefined;
     const layer = isLayerResult(result) ? layerInfo(result, ctx.request) : undefined;
-    // The route that answered (`<Link activeMatch>`): its name — never an internal one's, and none for an error page.
+    // The route that answered (`<Link activeMatch>`): its name and the path values of its match — never an internal one's, and none
+    // for an error page (the params hold for that too: they are read only here).
     const matched = (ctx as { route?: { routeName?: string | undefined; isInternal?: boolean } }).route;
-    const route = matched?.routeName !== undefined && !matched.isInternal ? { route: matched.routeName } : {};
+    const matchedParams = ctx.routeParams;
+    const route =
+      matched?.routeName !== undefined && !matched.isInternal
+        ? {
+            route: matched.routeName,
+            ...(matchedParams && Object.keys(matchedParams).length > 0 ? { routeParams: { ...matchedParams } } : {}),
+          }
+        : {};
     // The channels it follows: its own and — a page, which shows the layout — the shared ones, signed for this session.
     const live = await liveSubscriptions(
       [...(layer ? [] : (shared?.liveChannels() ?? [])), ...liveOf(result)],

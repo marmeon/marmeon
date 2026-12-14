@@ -108,8 +108,15 @@ export interface PageObject {
   /**
    * The name of the route that answered — what `<Link activeMatch="user-profile.*">` compares against. Only for a named
    * route the browser may know (never an `.internal()` one), and only on its own answer (an error page names none).
+   * Its path parameters are in `routeParams`.
    */
   route?: string;
+  /**
+   * The path parameters of `route` as its URL holds them (decoded) — what `<Link activeMatch={{ name, params }}>` compares
+   * against. Only next to `route`, and never a bound record. Absent when the URL fills none of the route's path parameters
+   * (a route without any, or only optional ones the URL leaves out); an optional parameter the URL leaves out is missing, not `''`.
+   */
+  routeParams?: Record<string, string>;
   /**
    * The page's once props (`once()`), by prop name: under which `key` the browser keeps the value, and until when
    * (`expiresAt`, ms since the epoch, by the server's clock). A prop listed here but missing from `props` is one the browser

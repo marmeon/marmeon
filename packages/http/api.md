@@ -396,6 +396,7 @@ export interface PageObject {
     layers?: PageObject[];
     flash?: FlashMessage[];
     route?: string;
+    routeParams?: Record<string, string>;
     onceProps?: Record<string, OnceInfo>;
     onceScope?: string;
     csrf?: string;
@@ -2462,6 +2463,7 @@ export interface PageObject {
     layers?: PageObject[];
     flash?: FlashMessage[];
     route?: string;
+    routeParams?: Record<string, string>;
     onceProps?: Record<string, OnceInfo>;
     onceScope?: string;
     csrf?: string;
@@ -2978,6 +2980,7 @@ export interface PageObject {
     layers?: PageObject[];
     flash?: FlashMessage[];
     route?: string;
+    routeParams?: Record<string, string>;
     onceProps?: Record<string, OnceInfo>;
     onceScope?: string;
     csrf?: string;
@@ -3144,6 +3147,7 @@ export interface PageObject {
     layers?: PageObject[];
     flash?: FlashMessage[];
     route?: string;
+    routeParams?: Record<string, string>;
     onceProps?: Record<string, OnceInfo>;
     onceScope?: string;
     csrf?: string;
