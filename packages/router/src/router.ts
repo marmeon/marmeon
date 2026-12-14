@@ -9,6 +9,7 @@ import {
   routeAccess,
   type AccessProblem,
 } from './access.ts';
+import { ANSWER_SLOT, AnswerSlot, closeAnswerSlot } from './after-authorize-answer.ts';
 import { buildWithNew } from './default-resolver.ts';
 import { HttpError } from './errors.ts';
 import { addsConflicts, addsOf, runPipeline, type AddsConflict } from './middleware.ts';
@@ -993,6 +994,7 @@ export class Router {
       request: input.request,
       params: Object.freeze({ ...input.params }),
       route,
+      [ANSWER_SLOT]: new AnswerSlot(),
     });
     // Security invariant: the values come from the URL path only (`input.params`, the router's own match) — never `finalCtx.params`,
     // which holds the bound records after `bindParams`, and never a value a middleware added.
@@ -1010,107 +1012,117 @@ export class Router {
         ctx,
         this.middlewareFor(route),
         async (afterMiddleware) => {
-          // No bindings, checks or interceptor for the route without its locale: it answers with the redirect and nothing else.
-          if (route.generatedFrom) return redirectToLocale(route.generatedFrom, afterMiddleware, options.urlLocales);
-          // Bindings after the middleware (authentication answers before a 404 could tell what exists),
-          // before `authorize` (which may look at the bound record).
-          const finalCtx: HttpContext = route.bindings.length
-            ? Object.freeze({ ...afterMiddleware, params: Object.freeze(await bindParams(route, afterMiddleware, resolve)) })
-            : afterMiddleware;
-          const { action } = route;
+          try {
+            // No bindings, checks or interceptor for the route without its locale: it answers with the redirect and nothing else.
+            if (route.generatedFrom) return redirectToLocale(route.generatedFrom, afterMiddleware, options.urlLocales);
+            // Bindings after the middleware (authentication answers before a 404 could tell what exists),
+            // before `authorize` (which may look at the bound record).
+            const finalCtx: HttpContext = route.bindings.length
+              ? Object.freeze({ ...afterMiddleware, params: Object.freeze(await bindParams(route, afterMiddleware, resolve)) })
+              : afterMiddleware;
+            const { action } = route;
 
-          // The registrar's checks come first and answer before anything else does — interceptor, live validation and handler
-          // alike — so there is no second way into a route that skips them.
-          for (const check of route.checks) {
-            if ((await check(finalCtx, resolve)) !== true) throw unauthorized();
-          }
+            // The registrar's checks come first and answer before anything else does — interceptor, live validation and handler
+            // alike — so there is no second way into a route that skips them.
+            for (const check of route.checks) {
+              if ((await check(finalCtx, resolve)) !== true) throw unauthorized();
+            }
 
-          // The request's own `authorize` is the last decision. Only then do the hooks run: what they share about a bound record
-          // never reaches an answer to somebody who may not see it, whichever of the paths below answers.
-          const request = isControllerClass(action) ? action.request : undefined;
+            // The request's own `authorize` is the last decision. Only then do the hooks run: what they share about a bound record
+            // never reaches an answer to somebody who may not see it, whichever of the paths below answers.
+            const request = isControllerClass(action) ? action.request : undefined;
 
-          if (request) await authorizeRequest(request, finalCtx, resolve);
-          for (const hook of route.afterAuthorize) await hook(finalCtx, resolve);
-          // An interceptor or a live validation: the controller is never built, `handle` never runs.
-          const interceptor = this.#interceptors.find((candidate) => candidate.claims(finalCtx.request));
+            if (request) await authorizeRequest(request, finalCtx, resolve);
+            // A middleware's deferred answer (see answerAfterAuthorize) goes out here: after the last decision, before anything that
+            // acts or shares — hooks, interceptor, live validation, handler. Nothing below runs while one is pending.
+            const deferred = closeAnswerSlot(finalCtx);
 
-          if (interceptor) {
-            // The middleware took this request for a live validation — `throttle()` holds one to the route's limit without
-            // counting it — so no interceptor may answer it: an upload target would get past the route's limit.
-            if (isLiveValidation(finalCtx.request))
-              throw new HttpError(
-                400,
-                'A live validation (x-marmeon-validate) is answered by its route’s validation, never by an interceptor such as an upload target.',
-              );
+            if (deferred) return deferred();
+            for (const hook of route.afterAuthorize) await hook(finalCtx, resolve);
+            // An interceptor or a live validation: the controller is never built, `handle` never runs.
+            const interceptor = this.#interceptors.find((candidate) => candidate.claims(finalCtx.request));
 
-            return interceptor.answer(finalCtx, request, resolve);
-          }
+            if (interceptor) {
+              // The middleware took this request for a live validation — `throttle()` holds one to the route's limit without
+              // counting it — so no interceptor may answer it: an upload target would get past the route's limit.
+              if (isLiveValidation(finalCtx.request))
+                throw new HttpError(
+                  400,
+                  'A live validation (x-marmeon-validate) is answered by its route’s validation, never by an interceptor such as an upload target.',
+                );
 
-          const live = liveValidationFields(finalCtx.request);
+              return interceptor.answer(finalCtx, request, resolve);
+            }
 
-          if (live) {
-            const method = finalCtx.request.method;
+            const live = liveValidationFields(finalCtx.request);
 
-            if (!isControllerClass(action) || !action.request || method === 'GET' || method === 'HEAD' || live.length === 0)
-              throw nothingToValidate();
-            await validateRequest(action.request, finalCtx, resolve, {
-              only: live,
-              hooks: this.#validationHooks,
-              authorized: true,
-            });
+            if (live) {
+              const method = finalCtx.request.method;
 
-            return new Response(null, {
-              status: 204,
-              headers: { [VALIDATED_HEADER]: live.join(','), 'cache-control': 'no-store' },
-            });
-          }
-
-          let result: unknown;
-          let pageQuery: PageQuery | undefined;
-
-          if (isControllerClass(action)) {
-            // REPR: authorize and validate before the controller is even built.
-            let handlerCtx: HttpContext = finalCtx;
-
-            if (action.request) {
-              const { body, query } = await validateRequest(action.request, finalCtx, resolve, {
+              if (!isControllerClass(action) || !action.request || method === 'GET' || method === 'HEAD' || live.length === 0)
+                throw nothingToValidate();
+              await validateRequest(action.request, finalCtx, resolve, {
+                only: live,
                 hooks: this.#validationHooks,
                 authorized: true,
               });
 
-              if (query) {
-                const method = finalCtx.request.method;
-
-                // A URL with an invalid or unknown field may go to its canonical form instead (GET only).
-                if (
-                  query.dropped.length > 0 &&
-                  action.request.queryOptions?.onInvalid === 'redirect' &&
-                  (method === 'GET' || method === 'HEAD')
-                ) {
-                  return canonicalRedirect(finalCtx.request, query.canonical);
-                }
-
-                pageQuery = { values: query.canonical, defaults: query.defaults };
-              }
-
-              handlerCtx = Object.freeze({
-                ...finalCtx,
-                ...(action.request.schema ? { body } : {}),
-                ...(query ? { query: query.value as unknown as URLSearchParams } : {}),
+              return new Response(null, {
+                status: 204,
+                headers: { [VALIDATED_HEADER]: live.join(','), 'cache-control': 'no-store' },
               });
             }
 
-            try {
-              result = await (resolve(action) as unknown as { handle: (ctx: HttpContext) => unknown }).handle(handlerCtx);
-            } catch (error) {
-              // A ValidationError of the handler (`failOnDuplicate()`'s 422) gets the request's `messages` and `attributes` too.
-              throw action.request ? withRequestLabels(error, action.request) : error;
-            }
-          } else {
-            result = await action(finalCtx);
-          }
+            let result: unknown;
+            let pageQuery: PageQuery | undefined;
 
-          return toResponse(result, Object.freeze({ ...finalCtx, routeParams, ...(pageQuery ? { pageQuery } : {}) }));
+            if (isControllerClass(action)) {
+              // REPR: authorize and validate before the controller is even built.
+              let handlerCtx: HttpContext = finalCtx;
+
+              if (action.request) {
+                const { body, query } = await validateRequest(action.request, finalCtx, resolve, {
+                  hooks: this.#validationHooks,
+                  authorized: true,
+                });
+
+                if (query) {
+                  const method = finalCtx.request.method;
+
+                  // A URL with an invalid or unknown field may go to its canonical form instead (GET only).
+                  if (
+                    query.dropped.length > 0 &&
+                    action.request.queryOptions?.onInvalid === 'redirect' &&
+                    (method === 'GET' || method === 'HEAD')
+                  ) {
+                    return canonicalRedirect(finalCtx.request, query.canonical);
+                  }
+
+                  pageQuery = { values: query.canonical, defaults: query.defaults };
+                }
+
+                handlerCtx = Object.freeze({
+                  ...finalCtx,
+                  ...(action.request.schema ? { body } : {}),
+                  ...(query ? { query: query.value as unknown as URLSearchParams } : {}),
+                });
+              }
+
+              try {
+                result = await (resolve(action) as unknown as { handle: (ctx: HttpContext) => unknown }).handle(handlerCtx);
+              } catch (error) {
+                // A ValidationError of the handler (`failOnDuplicate()`'s 422) gets the request's `messages` and `attributes` too.
+                throw action.request ? withRequestLabels(error, action.request) : error;
+              }
+            } else {
+              result = await action(finalCtx);
+            }
+
+            return toResponse(result, Object.freeze({ ...finalCtx, routeParams, ...(pageQuery ? { pageQuery } : {}) }));
+          } finally {
+            // Every other way out closes the slot too, so a late offer gets `false` and its middleware answers at once.
+            closeAnswerSlot(afterMiddleware);
+          }
         },
         { resolve, onTerminable: options.onTerminable, onError: options.onError },
       );

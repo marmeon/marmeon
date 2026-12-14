@@ -26,4 +26,13 @@ describe('confirmedPassword() options', () => {
     // @ts-expect-error a string is no boolean
     expect(() => confirmedPassword({ returnToReferer: 'yes' })).toThrow(TypeError);
   });
+
+  it('takes afterAuthorize as true or false and refuses anything else, as an untyped caller would pass it', () => {
+    for (const afterAuthorize of ['yes', 1, null, {}])
+      expect(() => confirmedPassword({ afterAuthorize: afterAuthorize as never }), String(afterAuthorize)).toThrow(
+        new TypeError('confirmedPassword({ afterAuthorize }) takes true or false.'),
+      );
+    expect(() => confirmedPassword({ afterAuthorize: true })).not.toThrow();
+    expect(() => confirmedPassword({ afterAuthorize: false })).not.toThrow();
+  });
 });

@@ -159,6 +159,8 @@ error TS2554: Expected 3 arguments, but got 2.
 
 A refusal stops the request before the body is validated, so a user who may not edit gets a 403 rather than field errors. The
 [controllers](controllers.md#the-order-of-a-request) page shows the whole order.
+[Sudo mode](authentication.md#sudo-mode) answers before `authorize`, so a user who may not edit is asked for the password first, unless the route sets
+`confirmedPassword({ afterAuthorize: true })` ([after the checks](authentication.md#sudo-mode-after-the-checks)).
 
 To decide for a whole group of routes, put the check on the registrar. It runs after the bindings and before the request's own
 `authorize`, and every route registered through it has to pass:

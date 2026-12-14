@@ -10,6 +10,7 @@ import {
   type Next,
   type RouteNameInput,
 } from '@marmeon/router';
+import { answerAfterAuthorize } from '@marmeon/router/internal';
 import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from './guard-context.ts';
@@ -178,6 +179,12 @@ export interface ConfirmedPasswordOptions<N extends string = string> {
    * `docs/authentication.md#back-to-a-forms-page`.
    */
   readonly returnToReferer?: boolean;
+  /**
+   * Ask only once the route's bindings and checks let the request through: an account without the right gets the 403 (or 404)
+   * instead of the confirmation page. Default `false`: the password is asked before the bindings and checks. Anything but a boolean
+   * throws a TypeError. See docs/authentication.md#sudo-mode-after-the-checks.
+   */
+  readonly afterAuthorize?: boolean;
 }
 
 const FORM_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -197,7 +204,7 @@ export function confirmedPassword<const N extends RouteNameInput = never>(
 export function confirmedPasswordFor(
   whose: MiddlewareGuard,
   confirmRoute: string,
-  options: { readonly maxAge?: Duration; readonly returnToReferer?: boolean },
+  options: { readonly maxAge?: Duration; readonly returnToReferer?: boolean; readonly afterAuthorize?: boolean },
 ): MiddlewareClass<Authenticated, {}> {
   // An untyped caller passing `seconds` would silently get the default window.
   if (Object.hasOwn(options, 'seconds'))
@@ -212,6 +219,11 @@ export function confirmedPasswordFor(
   if (options.returnToReferer !== undefined && typeof options.returnToReferer !== 'boolean')
     throw new TypeError('confirmedPassword({ returnToReferer }) takes true or false.');
   const returnToReferer = options.returnToReferer === true;
+
+  // An untyped `'yes'` must not silently pick an order.
+  if (options.afterAuthorize !== undefined && typeof options.afterAuthorize !== 'boolean')
+    throw new TypeError('confirmedPassword({ afterAuthorize }) takes true or false.');
+  const afterAuthorize = options.afterAuthorize === true;
   const RequirePassword = class {
     static readonly inject = [whose.context, Session, Router, RequestGuard] as const;
 
@@ -244,27 +256,41 @@ export function confirmedPasswordFor(
       if (whose.name === undefined) this.#request.requireApp('confirmedPassword()');
       else this.#request.requireGuard(whose.name, 'confirmedPassword()');
       if (this.#guard.auth().passwordRecentlyConfirmed(maxAgeSeconds)) return next();
-      if (ctx.expectsJson()) return Response.json({ message: 'Password confirmation required.' }, { status: 423, headers: VARY });
-      if (ctx.request.method === 'GET' && !this.#session.readOnly && !isPrefetch(ctx.request)) {
-        const url = new URL(ctx.request.url);
 
-        this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
-      } else if (returnToReferer && FORM_METHODS.has(ctx.request.method) && this.#session.started && !this.#session.readOnly) {
-        const key = this.#guard.names.session.intended;
-        const page = refererPage(ctx.request);
+      // What the refusal does (the 423, or the `intended` write and the redirect) happens only when this is the answer.
+      const answer = (): Response => {
+        if (ctx.expectsJson())
+          return Response.json({ message: 'Password confirmation required.' }, { status: 423, headers: VARY });
+        if (ctx.request.method === 'GET' && !this.#session.readOnly && !isPrefetch(ctx.request)) {
+          const url = new URL(ctx.request.url);
 
-        // Without a usable Referer an older wish (an abandoned GET) must not steer where this form's confirmation ends. The
-        // confirmation page itself is none: a form sent from it would send the user back to it.
-        if (page === undefined || this.#isConfirmPage(page)) this.#session.forget(key);
-        else this.#session.put(key, page);
-      }
+          this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
+        } else if (returnToReferer && FORM_METHODS.has(ctx.request.method) && this.#session.started && !this.#session.readOnly) {
+          const key = this.#guard.names.session.intended;
+          const page = refererPage(ctx.request);
 
-      return new Response(null, { status: 302, headers: { location: urlFor(this.#router, confirmRoute), ...VARY } });
+          // Without a usable Referer an older wish (an abandoned GET) must not steer where this form's confirmation ends. The
+          // confirmation page itself is none: a form sent from it would send the user back to it.
+          if (page === undefined || this.#isConfirmPage(page)) this.#session.forget(key);
+          else this.#session.put(key, page);
+        }
+
+        return new Response(null, { status: 302, headers: { location: urlFor(this.#router, confirmRoute), ...VARY } });
+      };
+
+      // The router answers it after the route's bindings and checks, or `false`: then it is answered at once. Only for a signed-in
+      // account: the app's guard does not need `authenticate()` before this, and bindings and checks of a guest must not run
+      // ahead of the answer (a missing record would tell a 404 from the redirect).
+      if (afterAuthorize && (await this.#guard.auth().check()) && answerAfterAuthorize(ctx, answer)) return next();
+
+      return answer();
     }
   };
 
   Object.defineProperty(RequirePassword, 'name', {
-    value: whose.name === undefined ? 'confirmedPassword' : `confirmedPassword:${whose.name}`,
+    value:
+      (whose.name === undefined ? 'confirmedPassword' : `confirmedPassword:${whose.name}`) +
+      (afterAuthorize ? ':afterAuthorize' : ''),
   });
 
   return RequirePassword as unknown as MiddlewareClass<Authenticated, {}>;

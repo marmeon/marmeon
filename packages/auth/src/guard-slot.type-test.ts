@@ -103,6 +103,9 @@ export async function slotTypes(gate: Gate) {
   EditorSlot.confirmedPassword({ confirmRoute: 'editor.confirm', returnToReferer: true });
   // @ts-expect-error the option is a boolean
   EditorSlot.confirmedPassword({ confirmRoute: 'editor.confirm', returnToReferer: 'yes' });
+  // @ts-expect-error afterAuthorize is true or false
+  EditorSlot.confirmedPassword({ confirmRoute: 'editor.confirm', afterAuthorize: 'yes' });
+  EditorSlot.confirmedPassword({ confirmRoute: 'editor.confirm', afterAuthorize: true });
   // The methods of a policy of the slot take the slot's user.
   expectTypeOf<PolicyUser<typeof PagePolicy>>().toEqualTypeOf<EditorUser>();
   await gate.allows(PagePolicy, 'edit', { id: 'a' });

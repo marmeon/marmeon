@@ -215,6 +215,14 @@ function ownOptions(name: string, kind: Kind, given: unknown): Readonly<Record<s
     throw new TypeError(
       `Guard slot '${name}'.confirmedPassword(): \`seconds\` was renamed \`maxAge\`, a Duration where a number is seconds.`,
     );
+  if (kind === 'confirmedPassword') {
+    const afterAuthorize = (given as Record<string, unknown>).afterAuthorize;
+
+    if (typeof afterAuthorize === 'boolean') options.afterAuthorize = afterAuthorize;
+    else if (afterAuthorize !== undefined)
+      throw new TypeError(`Guard slot '${name}'.confirmedPassword({ afterAuthorize }) takes true or false.`);
+  }
+
   const window = WINDOWS[kind];
   const maxAge = window === undefined ? undefined : (given as Record<string, unknown>)[window];
 
@@ -288,7 +296,9 @@ function slotMiddleware(slot: object, name: string, kind: Kind, given: unknown):
     }
   };
 
-  Object.defineProperty(SlotMiddleware, 'name', { value: `${kind}:slot:${name}` });
+  Object.defineProperty(SlotMiddleware, 'name', {
+    value: `${kind}:slot:${name}` + (kind === 'confirmedPassword' && options.afterAuthorize === true ? ':afterAuthorize' : ''),
+  });
   if (kind === 'authenticate') {
     Object.defineProperty(SlotMiddleware, 'ensures', { value: ['authenticated'] as const });
     Object.defineProperty(SlotMiddleware, 'adds', { value: ['user'] as const });

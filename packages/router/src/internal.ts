@@ -6,6 +6,7 @@
 export { asciiLower, fillPath, localeAddress, namesLocaleSegment, withoutLocale } from './url.ts';
 export type { RouteLookup } from './url.ts';
 export { accessLabel, formatAccessProblems, isEveryone, routeAccess } from './access.ts';
+export { answerAfterAuthorize } from './after-authorize-answer.ts';
 export { ensuresOf } from './ensures.ts';
 export type { DispatchOptions, ResponseFactory } from './router.ts';
 export {

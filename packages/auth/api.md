@@ -224,6 +224,7 @@ export interface ConfirmedPasswordOptions<N extends string = string> {
     readonly confirmRoute?: CheckRouteName<N>;
     readonly maxAge?: Duration;
     readonly returnToReferer?: boolean;
+    readonly afterAuthorize?: boolean;
 }
 // CredentialWriter
 export type CredentialWriter<U = AuthUser> = Pick<UserProvider<U>, 'updatePasswordHash' | 'updateSessionKey' | 'updateEverySessionKey'>;
@@ -460,6 +461,7 @@ export interface GuardConfirmedPasswordOptions<N extends string = string> {
     readonly confirmRoute: CheckRouteName<N>;
     readonly maxAge?: Duration;
     readonly returnToReferer?: boolean;
+    readonly afterAuthorize?: boolean;
 }
 // GuardConfirmedSecondFactorOptions
 export interface GuardConfirmedSecondFactorOptions<V extends string = string> {
@@ -2085,6 +2087,7 @@ export interface GuardConfirmedPasswordOptions<N extends string = string> {
     readonly confirmRoute: CheckRouteName<N>;
     readonly maxAge?: Duration;
     readonly returnToReferer?: boolean;
+    readonly afterAuthorize?: boolean;
 }
 // GuardConfirmedSecondFactorOptions
 export interface GuardConfirmedSecondFactorOptions<V extends string = string> {

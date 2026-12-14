@@ -502,6 +502,7 @@ A route runs its hooks in the order of their declaration, after the bindings, th
 `authorize`, and before an interceptor, the validation and the handler. A request that a binder answers with 404, a check refuses
 or the request's `authorize` refuses never reaches them, so the page that tells a stranger "not found" or "forbidden" carries
 nothing the hook shares. The redirect of a [localized](#routes-under-a-locale) route to its locale runs no hook either.
+A pending password confirmation of [`confirmedPassword({ afterAuthorize: true })`](authentication.md#sudo-mode-after-the-checks) answers before the hooks run.
 
 A check inside the handler runs after the hooks: the `authorize` of a table's routes, or a `Gate` call in `handle`. A hook
 therefore shares nothing that the registrar's checks and the request's `authorize` do not already allow.
