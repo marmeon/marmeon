@@ -215,6 +215,20 @@ export interface Manifest {
    * folder outside `node_modules`); only the declaration, as the package says it. The app judges the folders again at every start.
    */
   readonly mailViews: readonly DeclaredMailViews[];
+  /**
+   * Every package the app lists (with or without a `marmeon` field) that runs from its sources outside the app's workspace and declares no
+   * `mailViews`, each with the digest of its `package.json`: neither `sources` nor `mailViews` watches it, so this notices a declaration added
+   * later. Installed packages, workspace packages and packages the app does not list are not in it.
+   */
+  readonly watched: readonly WatchedPackage[];
+}
+
+/** A package whose `package.json` the manifest watches although it declares no mail views. */
+export interface WatchedPackage {
+  /** The package's real folder, relative to the app's real path, `/`-separated. */
+  readonly dir: string;
+  /** Digest of the bytes of the package's `package.json` the walk parsed. */
+  readonly digest: string;
 }
 
 /** What one package declares in `mailViews`, before its folders are looked at. */
@@ -249,7 +263,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   // Before the walk reads anything: an edit while it runs leaves a hash of older bytes, so the manifest is stale at the next start, never fresh.
   const hash = manifestHash(root, conditions);
   const judged = new Map<string, Distrust | undefined>();
-  const { ordered, visited, dropped } = walk(root, judged);
+  const { ordered, listedPackages, visited, dropped } = walk(root, judged);
   const reached = new Map<string, FoundPackage>();
   const nearer = new Map<string, string | undefined>();
   const bound = { app: realRoot(root), limit: workspaceRoot(root), judged };
@@ -474,6 +488,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     injections,
     providers,
     mailViews: declaredMailViews(root, ordered),
+    watched: watchedPackages(root, listedPackages),
     ...(dropped.length > 0 ? { dropped } : {}),
     ...workspaceSources(
       root,
@@ -852,6 +867,28 @@ function declaredMailViews(root: string, ordered: readonly FoundPackage[]): Decl
   return declared;
 }
 
+/**
+ * The packages the app lists (each once, with or without a `marmeon` field) that run from their sources, lie outside the workspace and
+ * declare no `mailViews`. A workspace package is in `sources`, one with `mailViews` in `mailViews`; the rest could add a declaration
+ * unseen. Packages the app does not list, and installed ones (below `node_modules`), are not watched.
+ */
+function watchedPackages(root: string, listed: readonly FoundPackage[]): WatchedPackage[] {
+  const app = realRoot(root);
+  const watched: WatchedPackage[] = [];
+  let boundary: string | undefined;
+
+  for (const pkg of listed) {
+    // `pkg.dir` is a real path already; only a listed package's `marmeon` field is read.
+    if (marmeonField(pkg)?.mailViews !== undefined) continue;
+    if (pkg.dir.split(sep).some((segment) => segment.toLowerCase() === 'node_modules')) continue;
+    boundary ??= workspaceRoot(root);
+    if (isWorkspaceFile(boundary, join(pkg.dir, 'package.json'))) continue;
+    watched.push({ dir: relative(app, pkg.dir).split(sep).join('/'), digest: pkg.digest });
+  }
+
+  return watched;
+}
+
 /** The declared folders looked at again: real paths, confined to their package and clear of the app. See {@link packageMailViews}. */
 export function judgeMailViews(root: string, declared: readonly DeclaredMailViews[]): readonly PackageMailViews[] {
   const found: PackageMailViews[] = [];
@@ -975,20 +1012,22 @@ function walkDependencies(root: string): FoundPackage[] {
 }
 
 /**
- * The walk: `ordered` are the packages the app lists that have a `marmeon` field; `visited` every package it reached, listed or not; `dropped` one line
+ * The walk: `ordered` are the packages the app lists that have a `marmeon` field; `listedPackages` every package the app lists, with or without
+ * one (each once); `visited` every package it reached, listed or not; `dropped` one line
  * per package with a dependency that is installed but out of reach of the lookup (above the app's workspace, behind a folder it refuses, or
  * beyond the install tree of a package linked from outside it), then one per unlisted package with service providers that a package lists in its `dependencies`.
  */
 function walk(
   root: string,
   judged?: Map<string, Distrust | undefined>,
-): { ordered: FoundPackage[]; visited: FoundPackage[]; dropped: string[] } {
+): { ordered: FoundPackage[]; listedPackages: FoundPackage[]; visited: FoundPackage[]; dropped: string[] } {
   const rootJson = JSON.parse(packageJsonText(readFileSync(join(root, 'package.json'))));
   // Nothing is looked up above the app's workspace: a name that is not installed nearer stays absent.
   const { limit, refused } = workspaceLookup(root);
   const bound = { app: realRoot(root), limit, ...(judged ? { judged } : {}) };
   const seen = new Set<string>();
   const ordered: FoundPackage[] = [];
+  const listedPackages: FoundPackage[] = [];
   const visited: FoundPackage[] = [];
   const dropped: string[] = [];
   /** The `dependencies` and `optionalDependencies` edges of every package the walk visited, resolved: what the notice about unregistered providers follows. */
@@ -1070,6 +1109,8 @@ function walk(
     // home of a class or token that an injected class of a listed package names, and only when that owner lists the package in
     // `dependencies`, `peerDependencies` or `optionalDependencies`, or the package is the owner itself with `exports` (resolveDependency). Keep `listed.has` first.
     if (listed.has(pkg.dir) && marmeonField(pkg)) ordered.push(pkg);
+    // The object the walk judged: a second read of the same package.json could miss a `mailViews` that `ordered` saw, or the reverse.
+    if (listed.has(pkg.dir)) listedPackages.push(pkg);
   };
 
   // The app's dev dependencies count too — they are simply absent in production installs.
@@ -1112,7 +1153,7 @@ function walk(
     }
   }
 
-  return { ordered, visited, dropped };
+  return { ordered, listedPackages, visited, dropped };
 }
 
 /**
@@ -1954,7 +1995,7 @@ function currentFoldersHash(root: string, folders: unknown): string | undefined 
   return verdictsHash(verdicts);
 }
 
-/** Whether every package that declares `mailViews` still has the `package.json` it had; one that cannot be read counts as changed. */
+/** Whether every listed package that runs from its sources and declares `mailViews` still has the `package.json` it had; one that cannot be read counts as changed. {@link watchedFresh} covers those that declare none. */
 function mailViewsFresh(root: string, manifest: Manifest): boolean {
   const app = realRoot(root);
 
@@ -1963,6 +2004,26 @@ function mailViewsFresh(root: string, manifest: Manifest): boolean {
       return (
         typeof entry.digest === 'string' &&
         fileDigest(readFileSync(join(app, ...entry.dir.split('/'), 'package.json'))) === entry.digest
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Whether every watched package still has the `package.json` it had; a malformed entry, or one that cannot be read, counts as changed. */
+function watchedFresh(root: string, manifest: Manifest): boolean {
+  if (!Array.isArray(manifest.watched)) return false;
+  const app = realRoot(root);
+
+  return manifest.watched.every((entry: unknown) => {
+    try {
+      const { dir, digest } = entry as Partial<WatchedPackage>;
+
+      return (
+        typeof dir === 'string' &&
+        typeof digest === 'string' &&
+        fileDigest(readFileSync(join(app, ...dir.split('/'), 'package.json'))) === digest
       );
     } catch {
       return false;
@@ -2093,6 +2154,7 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     manifest.version !== MANIFEST_VERSION ||
     !Array.isArray(manifest.mailViews) ||
     !mailViewsFresh(options.root, manifest) ||
+    !watchedFresh(options.root, manifest) ||
     !sourcesFresh(options.root, manifest) ||
     !foldersFresh(options.root, manifest);
 

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { tempDir, workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 import { mailViewOf } from '../mail-views.ts';
-import { DiscoveryError, loadDiscoveredPackages, manifestPath, marmeonField, packageMailViews } from './discover.ts';
+import { DiscoveryError, fileDigest, loadDiscoveredPackages, manifestPath, marmeonField, packageMailViews } from './discover.ts';
 import type { PackageInfo } from './resolve.ts';
 
 const NAME = '@acme/board';
@@ -368,6 +368,100 @@ describe('"marmeon"."mailViews" of a package', () => {
 
       writeFileSync(join(pkg, 'package.json'), '{');
       await expect(loadDiscoveredPackages({ root })).rejects.toThrow();
+    });
+
+    const watchedOf = (root: string) => (JSON.parse(readFileSync(manifestPath(root), 'utf8')) as { watched: unknown }).watched;
+
+    it('notices mailViews added to, and removed from, a linked package that had no `marmeon` field', async () => {
+      const base = realpathSync(tempDir('marmeon-mail-views-added-'));
+      const root = join(base, 'app');
+      const pkg = join(base, 'outside', 'board');
+      const file = join(pkg, 'package.json');
+
+      mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+      mkdirSync(join(pkg, 'src/mail/client'), { recursive: true });
+      writeFileSync(join(pkg, MAIL), '');
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'app', type: 'module', dependencies: { [NAME]: '1.0.0' } }),
+      );
+      const declare = (marmeon?: unknown) =>
+        writeFileSync(
+          file,
+          JSON.stringify({ name: NAME, version: '1.0.0', type: 'module', ...(marmeon === undefined ? {} : { marmeon }) }),
+        );
+
+      declare();
+      symlinkSync(pkg, join(root, 'node_modules', NAME), 'dir');
+
+      expect((await loadDiscoveredPackages({ root })).regenerated).toBe(true);
+      expect(watchedOf(root)).toEqual([{ dir: '../outside/board', digest: fileDigest(readFileSync(file)) }]);
+      expect((await loadDiscoveredPackages({ root })).regenerated).toBe(false);
+      expect(() => mailViewOf(root, join(pkg, MAIL))).toThrow(/is TSX outside modules/);
+
+      declare({ mailViews: ['src/mail'] });
+
+      expect((await loadDiscoveredPackages({ root })).regenerated).toBe(true);
+      expect(watchedOf(root)).toEqual([]);
+      expect(mailViewOf(root, join(pkg, MAIL)).key).toBe(`${NAME}:${MAIL}`);
+
+      declare({});
+
+      expect((await loadDiscoveredPackages({ root })).regenerated).toBe(true);
+      expect(watchedOf(root)).toEqual([{ dir: '../outside/board', digest: fileDigest(readFileSync(file)) }]);
+      expect(() => mailViewOf(root, join(pkg, MAIL))).toThrow(/is TSX outside modules/);
+
+      // A watched package.json that cannot be parsed is never fresh: the start regenerates, and the walk refuses it.
+      writeFileSync(file, '{');
+      await expect(loadDiscoveredPackages({ root })).rejects.toThrow();
+      // One that is gone is never fresh either: the start regenerates and finds no package there to watch.
+      rmSync(file);
+      expect((await loadDiscoveredPackages({ root })).regenerated).toBe(true);
+      expect(watchedOf(root)).toEqual([]);
+    });
+
+    it('watches neither a workspace package, an installed one nor one that declares mailViews', async () => {
+      const inside = workspace({});
+
+      await loadDiscoveredPackages({ root: inside.root });
+      expect(watchedOf(inside.root)).toEqual([]);
+
+      const base = realpathSync(tempDir('marmeon-mail-views-unwatched-'));
+      const root = join(base, 'app');
+      const linked = join(base, 'outside', 'board');
+      const installed = join(root, 'node_modules', '@acme', 'dep');
+
+      mkdirSync(linked, { recursive: true });
+      mkdirSync(installed, { recursive: true });
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'app', type: 'module', dependencies: { [NAME]: '1.0.0', '@acme/dep': '1.0.0' } }),
+      );
+      writeFileSync(
+        join(linked, 'package.json'),
+        JSON.stringify({ name: NAME, version: '1.0.0', type: 'module', marmeon: { mailViews: ['src/mail'] } }),
+      );
+      writeFileSync(join(installed, 'package.json'), JSON.stringify({ name: '@acme/dep', version: '1.0.0', type: 'module' }));
+      symlinkSync(linked, join(root, 'node_modules', NAME), 'dir');
+
+      await loadDiscoveredPackages({ root });
+      expect(watchedOf(root)).toEqual([]);
+    });
+
+    it('regenerates a manifest of this version whose `watched` is not a list of folders with digests', async () => {
+      const { root } = workspace({});
+
+      await loadDiscoveredPackages({ root });
+      const file = manifestPath(root);
+      const manifest = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+
+      writeFileSync(file, JSON.stringify(manifest));
+      expect((await loadDiscoveredPackages({ root })).regenerated).toBe(false);
+
+      for (const damaged of [undefined, 'x', [null], [{ dir: 1, digest: 'x' }], [{ dir: 'x', digest: 1 }]]) {
+        writeFileSync(file, JSON.stringify({ ...manifest, watched: damaged }));
+        expect((await loadDiscoveredPackages({ root })).regenerated).toBe(true);
+      }
     });
 
     it('lets the load hook use the start’s judgement, not a new walk', async () => {
