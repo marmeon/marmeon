@@ -577,6 +577,74 @@ describe('ChatServiceProvider: the notifier', () => {
     http.assertSentCount(1);
   });
 
+  it('ends the request in flight when the signal of send() aborts: unavailable, the address never named', async () => {
+    const started = Promise.withResolvers<void>();
+    const http = new HttpClientFake().respond(slackUrl, () => {
+      started.resolve();
+
+      // the webhook never answers: only the signal ends the wait
+      return new Promise<Response>(() => {});
+    });
+    const app = await boot({ env: { CHAT_DRIVER: 'slack', CHAT_WEBHOOKS: `ops=${slackUrl}` }, http });
+    const controller = new AbortController();
+    const sending = app.container.make(ChatNotifier).send({ to: 'ops', text: 'Deploy done' }, { signal: controller.signal });
+    const settled = sending.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    await started.promise;
+    controller.abort(new Error('job timed out'));
+    const error = await settled;
+
+    expect(error).toBeInstanceOf(ChatDeliveryError);
+    expect(error).toMatchObject({ reason: 'unavailable', permanent: false });
+    expect((error as Error).message).toBe('The chat message to destination "ops" was not delivered: the request was aborted.');
+    expect((error as Error).cause).toBeUndefined();
+    http.assertSentCount(1);
+  });
+
+  it('posts as before with a signal that does not abort', async () => {
+    const http = new HttpClientFake().respond(slackUrl, new Response('ok'));
+    const app = await boot({ env: { CHAT_DRIVER: 'slack', CHAT_WEBHOOKS: `ops=${slackUrl}` }, http });
+
+    await app.container.make(ChatNotifier).send({ to: 'ops', text: 'Deploy done' }, { signal: new AbortController().signal });
+    await app.container.make(ChatNotifier).send({ to: 'ops', text: 'Deploy done' }, {});
+    http.assertSentCount(2);
+  });
+
+  it('throws a TypeError before any request for options or a signal of the wrong kind, not a delivery error', async () => {
+    const http = new HttpClientFake().respond(/./, new Response('ok'));
+    const app = await boot({ env: { CHAT_DRIVER: 'slack', CHAT_WEBHOOKS: `ops=${slackUrl}` }, http });
+    const chat = app.container.make(ChatNotifier);
+    const message = { to: 'ops', text: 'x' };
+
+    await expect(chat.send(message, { signal: { aborted: false } as never })).rejects.toThrow(
+      new TypeError('The signal of chat.send() must be an AbortSignal.'),
+    );
+    await expect(chat.send(message, null as never)).rejects.toThrow(
+      new TypeError('chat.send() takes its options as an object: { signal? }.'),
+    );
+    await expect(chat.send(message, 'x' as never)).rejects.toThrow(TypeError);
+    await expect(chat.send(message, AbortSignal.abort() as never)).rejects.toThrow(
+      new TypeError('chat.send() takes the signal in its options: { signal }.'),
+    );
+    await expect(chat.send(message, [] as never)).rejects.toThrow(
+      new TypeError('chat.send() takes its options as an object: { signal? }.'),
+    );
+    await expect(chat.send(message, { delay: 60 } as never)).rejects.toThrow(
+      new TypeError(
+        'chat.send() takes no option "delay": the only option is { signal }; delay, queue and connection belong to chat.queue().',
+      ),
+    );
+    await expect(chat.send(message, { [`https://evil.example/${'k'.repeat(8)}`]: 1 } as never)).rejects.toThrow(
+      new TypeError(
+        'chat.send() takes an unknown option: the only option is { signal }; delay, queue and connection belong to chat.queue().',
+      ),
+    );
+    http.assertNothingSent();
+  });
+
   it('sends nothing by default: the log sink', async () => {
     const http = new HttpClientFake();
     const app = await boot({ env: { CHAT_WEBHOOKS: `ops=${slackUrl}` }, http });

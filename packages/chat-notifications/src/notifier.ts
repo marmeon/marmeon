@@ -16,6 +16,43 @@ export interface QueueChatOptions {
   readonly delay?: Duration;
 }
 
+/** How `chat.send(message, options)` posts. See `docs/chat-notifications.md#sending-without-notifications`. */
+export interface SendChatOptions {
+  /**
+   * Ends the request when it aborts — pass `job.signal` in a job. Aborting while the request is in flight throws
+   * `ChatDeliveryError` (`unavailable`); an answer that already arrived is handled as usual, and a request the provider already
+   * received may still deliver the message.
+   */
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * The signal of `send()`'s options, checked: a JS caller's options that are no object, have a key other than `signal`, or a
+ * `signal` that is no `AbortSignal`, throw `TypeError` before any request instead of failing as a delivery a retry could fix.
+ * @internal
+ */
+export function sendSignal(options: SendChatOptions | undefined): AbortSignal | undefined {
+  if (options === undefined) return undefined;
+  if (typeof options !== 'object' || options === null || Array.isArray(options))
+    throw new TypeError('chat.send() takes its options as an object: { signal? }.');
+  // the likeliest slip of a JS caller: a signal has no own keys and no `signal`, so it would pass as empty options
+  if (options instanceof AbortSignal) throw new TypeError('chat.send() takes the signal in its options: { signal }.');
+  // `send()` posts now: a `delay`, `queue` or `connection` meant for `queue()` would be dropped without a word
+  for (const key of Object.keys(options)) {
+    if (key !== 'signal')
+      throw new TypeError(
+        `chat.send() takes ${/^[A-Za-z_$][\w$]{0,39}$/.test(key) ? `no option "${key}"` : 'an unknown option'}: the only option is { signal }; delay, queue and connection belong to chat.queue().`,
+      );
+  }
+
+  const { signal } = options;
+
+  if (signal !== undefined && !(signal instanceof AbortSignal))
+    throw new TypeError('The signal of chat.send() must be an AbortSignal.');
+
+  return signal;
+}
+
 /**
  * Posts chat messages to Slack, Discord or Microsoft Teams through incoming webhooks. See `docs/chat-notifications.md#sending-without-notifications`.
  */
@@ -24,10 +61,12 @@ export interface ChatNotifier {
    * Posts the message now and resolves when the webhook took it. A message to an address its driver does not accept throws a
    * `ChatDeliveryError` (`refused`) before any request; one the provider does not take throws one with the reason. A mistake in the
    * message, a destination `CHAT_WEBHOOKS` does not list, a driver nobody brought or a raw format the driver refuses throws
-   * `ChatError`, also before any request. Inside a
-   * transaction the message goes out before the commit and a rollback does not take it back: use `queue()` there.
+   * `ChatError`, also before any request; options that are no object, an option other than `signal` or a `signal` that is no
+   * `AbortSignal` throw `TypeError`. `signal` ends the request: aborted in flight, the send throws `ChatDeliveryError`
+   * (`unavailable`). Inside a transaction the message goes out before the commit and a rollback does not take it back: use
+   * `queue()` there.
    */
-  send(message: ChatMessage): Promise<void>;
+  send(message: ChatMessage, options?: SendChatOptions): Promise<void>;
   /**
    * Checks the message and the destination at once, then queues it as the encrypted job `marmeon.chat`, which posts it with
    * retries of its own. A mistake in the message, a destination `CHAT_WEBHOOKS` does not list, or an address its driver does not
@@ -106,11 +145,12 @@ export class WebhookChatNotifier implements ChatNotifier {
     this.#queue = queue;
   }
 
-  async send(message: ChatMessage): Promise<void> {
+  async send(message: ChatMessage, options?: SendChatOptions): Promise<void> {
+    const signal = sendSignal(options);
     const { to, content } = normalizeMessage(message);
     const prepared = this.#targets.prepare(to, content);
 
-    await this.#poster.deliver(prepared);
+    await this.#poster.deliver(prepared, signal);
   }
 
   async queue(message: ChatMessage, options: QueueChatOptions = {}): Promise<void> {

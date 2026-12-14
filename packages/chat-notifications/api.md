@@ -96,7 +96,7 @@ export interface ChatMessage {
 }
 // ChatNotifier
 export interface ChatNotifier {
-    send(message: ChatMessage): Promise<void>;
+    send(message: ChatMessage, options?: SendChatOptions): Promise<void>;
     queue(message: ChatMessage, options?: QueueChatOptions): Promise<void>;
     check(to: ChatDestination): string | undefined;
 }
@@ -167,6 +167,10 @@ export interface QueuedChatPayload {
         }[];
         raw?: Record<string, ChatJson> | undefined;
     };
+}
+// SendChatOptions
+export interface SendChatOptions {
+    readonly signal?: AbortSignal;
 }
 // SendQueuedChatMessage
 export declare class SendQueuedChatMessage {
@@ -251,7 +255,7 @@ Types from other packages: none
 // ChatFake
 export declare class ChatFake implements ChatNotifier {
     #private;
-    send(message: ChatMessage): Promise<void>;
+    send(message: ChatMessage, options?: SendChatOptions): Promise<void>;
     queue(message: ChatMessage, options?: QueueChatOptions): Promise<void>;
     check(to: ChatDestination): string | undefined;
     get sent(): readonly RecordedChatMessage[];
@@ -325,7 +329,7 @@ export interface ChatMessage {
 }
 // ChatNotifier
 export interface ChatNotifier {
-    send(message: ChatMessage): Promise<void>;
+    send(message: ChatMessage, options?: SendChatOptions): Promise<void>;
     queue(message: ChatMessage, options?: QueueChatOptions): Promise<void>;
     check(to: ChatDestination): string | undefined;
 }
@@ -370,6 +374,10 @@ export interface QueueChatOptions {
     readonly queue?: string;
     readonly connection?: string;
     readonly delay?: Duration;
+}
+// SendChatOptions
+export interface SendChatOptions {
+    readonly signal?: AbortSignal;
 }
 // SlackRaw
 export type SlackRaw = {

@@ -1,6 +1,6 @@
 import { Connections } from '@marmeon/database';
 import type { PageProps } from '@marmeon/http';
-import { Queue } from '@marmeon/queue';
+import { Queue, type JobContext } from '@marmeon/queue';
 import { createTestApp, type TestApp } from '@marmeon/testing';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import application from '../../bootstrap/app.ts';
@@ -100,6 +100,59 @@ describe('a batch', () => {
     expect(done.progress).toMatchObject({ processedJobs: 3, progress: 100, finished: true });
     // The other run was marked by its own `then`.
     expect(await read(ada, otherPath)).toMatchObject({ notified: true, counts: [1, 1] });
+    // Each `then` posted once to `ops`, now and not queued: with `job.signal`, so a timed-out job does not leave the post running.
+    app.chat.assertSentCount(2).assertSent({ to: 'ops', title: 'A lab batch is done' }).assertNothingQueued();
+  });
+
+  it('posts the end of a batch with the signal of its job: an aborted attempt leaves the run for the retry, a marked run posts nothing', async () => {
+    const ada = await newUser();
+    const run = await app.container.make(QueueRunRepository).start(ada.id, 'batch');
+    const then = app.container.make(NotifyBatchDoneJob);
+    const attempt = (signal: AbortSignal) => ({ signal }) as JobContext;
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(then.handle({ run: run.id }, attempt(controller.signal))).rejects.toMatchObject({
+      reason: 'unavailable',
+      message: 'The chat message to destination "ops" was not delivered: the request was aborted.',
+    });
+    app.chat.assertNothingSent();
+    expect((await app.container.make(QueueRunRepository).find(run.id))?.notified_at).toBeNull();
+
+    await then.handle({ run: run.id }, attempt(new AbortController().signal));
+    await then.handle({ run: run.id }, attempt(new AbortController().signal));
+    app.chat.assertSentCount(1);
+    expect((await app.container.make(QueueRunRepository).find(run.id))?.notified_at).not.toBeNull();
+  });
+
+  it('discards the end of a batch whose run is gone, and posts nothing', async () => {
+    const ada = await newUser();
+    const runs = app.container.make(QueueRunRepository);
+    const run = await runs.start(ada.id, 'batch');
+    await runs.delete(run.id);
+    const discarded: string[] = [];
+    const attempt = {
+      signal: new AbortController().signal,
+      discard: (reason: string) => void discarded.push(reason),
+    } as unknown as JobContext;
+
+    await app.container.make(NotifyBatchDoneJob).handle({ run: run.id }, attempt);
+    expect(discarded).toEqual(['the run no longer exists']);
+    app.chat.assertNothingSent();
+  });
+
+  it('marks the run and posts nothing when CHAT_WEBHOOKS has no ops entry', async () => {
+    await app.close();
+    app = await createTestApp(application, {
+      database: 'refresh',
+      env: { LAB_PAGES: 'true', CHAT_WEBHOOKS: 'alerts=https://chat.invalid/alerts' },
+    });
+    const ada = await newUser();
+    const run = await app.container.make(QueueRunRepository).start(ada.id, 'batch');
+
+    await app.container.make(NotifyBatchDoneJob).handle({ run: run.id }, { signal: new AbortController().signal } as JobContext);
+    app.chat.assertNothingSent();
+    expect((await app.container.make(QueueRunRepository).find(run.id))?.notified_at).not.toBeNull();
   });
 
   it.each(['batches', 'flows'] as const)(

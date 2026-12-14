@@ -185,6 +185,56 @@ describe('ChatFake: recording', () => {
   });
 });
 
+describe('ChatFake: the signal of send()', () => {
+  it('throws what the real notifier throws for an aborted signal, records nothing and keeps failNext() for the next send', async () => {
+    const { chat, real } = await boot();
+    const controller = new AbortController();
+    const boom = new Error('boom');
+
+    controller.abort();
+    const fake = await rejection(chat.failNext(boom).send({ to: 'ops', text: 'x' }, { signal: controller.signal }));
+    const posted = await rejection(real.send({ to: 'ops', text: 'x' }, { signal: controller.signal }));
+
+    expect(fake).toBeInstanceOf(ChatDeliveryError);
+    expect(posted).toBeInstanceOf(ChatDeliveryError);
+    expect(fake.message).toBe(posted.message);
+    expect((fake as ChatDeliveryError).reason).toBe('unavailable');
+    chat.assertNothingSent();
+    expect(await rejection(chat.send({ to: 'ops', text: 'next' }))).toBe(boom);
+  });
+
+  it('records a send whose signal has not aborted, and checks the address before the signal', async () => {
+    const { chat } = await boot();
+    const controller = new AbortController();
+
+    await chat.send({ to: 'ops', text: 'x' }, { signal: controller.signal });
+    chat.assertSentCount(1);
+    controller.abort();
+    const refused = await rejection(
+      chat.send({ to: { url: 'https://evil.example/hooks/abc123' }, text: 'x' }, { signal: controller.signal }),
+    );
+
+    expect(refused).toMatchObject({ reason: 'refused' });
+  });
+
+  it('refuses a signal of the wrong kind, an option of queue() and a bare signal with the TypeError of the real notifier', async () => {
+    const { chat, real } = await boot();
+    const options = { signal: 'x' } as never;
+    const fake = await rejection(chat.send({ to: 'ops', text: 'x' }, options));
+
+    expect(fake).toBeInstanceOf(TypeError);
+    expect(fake.message).toBe((await rejection(real.send({ to: 'ops', text: 'x' }, options))).message);
+    for (const wrong of [{ delay: 60 }, new AbortController().signal] as never[]) {
+      const refused = await rejection(chat.send({ to: 'ops', text: 'x' }, wrong));
+
+      expect(refused).toBeInstanceOf(TypeError);
+      expect(refused.message).toBe((await rejection(real.send({ to: 'ops', text: 'x' }, wrong))).message);
+    }
+
+    chat.assertNothingSent();
+  });
+});
+
 describe('ChatFake: assertions', () => {
   it('assertSent passes for a match and fails with the destination, never the address', async () => {
     const { chat } = await boot();
