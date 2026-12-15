@@ -74,7 +74,7 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
       ).handle({ args, options, output, root: '/', spawn: async () => 0 } as never);
     const rows = async (table: string) => (await db.selectFrom(table).selectAll().execute()).length as number;
 
-    return { users, run, lines, rows, access, token, info };
+    return { users, run, lines, rows, access, token, info, accounts };
   }
 
   it('exits 0 with its output when the log cannot be written', async () => {
@@ -110,7 +110,7 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
     expect(await access.find(token.plainText)).toBeUndefined();
     expect(lines).toEqual([
       `Environment: ${environment.describe()}`,
-      `Ended every session of 1 account: 1 sign-in deleted (remember-me tokens with them), 1 password-reset token deleted, 1 API token revoked. Sessions of every driver end at their next request (environment: ${environment.describe()}).`,
+      `Ended every session of 1 account: 1 sign-in deleted (remember-me tokens with them), 1 password-reset token deleted, 1 API token of the app revoked. Sessions of every driver end at their next request (environment: ${environment.describe()}).`,
       expect.stringMatching(
         /^Not touched: passkeys, second factors .*PasskeyRegistered, TwoFactorEnabled, RecoveryCodesGenerated.*auth:reset-two-factor/,
       ),
@@ -119,6 +119,41 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
       expect.any(String),
       expect.objectContaining({ operator: userInfo().username, host: hostname(), accounts: 1, signIns: 1 }),
     );
+  });
+
+  it("names each guard that keeps API tokens as not revoked, with the remedy, and not a guard without them; the app's count is unchanged", async () => {
+    const lineFor = async (tokenGuards: string[]) => {
+      const { accounts, access, token } = await setup();
+      const lines: string[] = [];
+      const output = {
+        line: (l: string) => lines.push(l),
+        success: (l: string) => lines.push(l),
+        error: (l: string) => lines.push(`✗ ${l}`),
+      };
+      const guards = Object.assign(commandGuards(guardContext()), { tokenGuards: () => tokenGuards });
+
+      await new EndAllSessionsCommand(accounts, { info() {} } as unknown as Logger, new Redactor(), guards).handle({
+        args: [],
+        options: { force: true },
+        output,
+        root: '/',
+        spawn: async () => 0,
+      } as never);
+      expect(await access.find(token.plainText), "the app's token is revoked").toBeUndefined();
+
+      return lines;
+    };
+    const without = await lineFor([]);
+
+    expect(without[1]).toContain('1 API token of the app revoked');
+    expect(without.at(-1)).not.toContain("guard '");
+    const named = await lineFor(['office']);
+
+    expect(named[1]).toContain('1 API token of the app revoked');
+    expect(named.at(-1)).toContain(
+      ", and the API tokens of the guard 'office' (revoke them with its AccessTokens.revokeEveryone()). A thief may have added",
+    );
+    expect(named.at(-1)).not.toContain("guard 'desk'");
   });
 
   it('keeps the tokens it is told to keep, and names them', async () => {

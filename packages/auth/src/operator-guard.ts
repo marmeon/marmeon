@@ -42,6 +42,17 @@ export class OperatorGuards {
       : [];
   }
 
+  /** The names of the package guards that keep API tokens (defined with `accessTokens: true`): their tokens are no part of what the app's commands revoke. */
+  tokenGuards(): string[] {
+    return this.#registry.has(GuardRegistry)
+      ? this.#resolver
+          .make(GuardRegistry)
+          .all()
+          .filter((guard) => guard.tables.accessTokens !== undefined)
+          .map((guard) => guard.name)
+      : [];
+  }
+
   /**
    * No option or `web` is the app's guard; the name of a registered package guard is that guard, with its own tables. Anything else (an unknown name,
    * another spelling, a flag, two names) is refused with the list of names, never answered with the app's guard: a command meant for one circle of

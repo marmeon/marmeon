@@ -1,3 +1,4 @@
+import { crc32 } from 'node:zlib';
 import { DeleteEditorAccount, OfficeAccessTokens, OfficeGuard, type OfficeUser } from '@fixtures/back-office';
 import { AccessTokenStore } from '@marmeon/auth';
 import { Connections, SchemaRequirements } from '@marmeon/database';
@@ -126,6 +127,11 @@ describe('the back office with the app’s users', () => {
     await app.close();
     app = await createTestApp(application, { database: 'refresh', seed: true, env: { BACK_OFFICE_USERS: 'app' } });
 
-    (await bearer(await mint(eve)).get('/office/api/me')).assertNotFound();
+    // Well-formed (prefix, 40 characters, checksum) and never issued: the 404 comes before any lookup, and no row is written.
+    const body = `marmeon_${'a'.repeat(40)}`;
+    const neverIssued = `${body}${crc32(body).toString(16).padStart(8, '0')}`;
+
+    (await bearer(neverIssued).get('/office/api/me')).assertNotFound();
+    expect(await db().selectFrom('office_personal_access_tokens').select('id').execute()).toEqual([]);
   });
 });

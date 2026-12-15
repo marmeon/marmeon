@@ -76,6 +76,7 @@ const SETS = [
       ...AUTH_TABLES,
       'office_passkeys',
       'office_password_reset_tokens',
+      'office_personal_access_tokens',
       'office_sign_ins',
       'office_two_factor_authentications',
       'office_two_factor_recovery_codes',

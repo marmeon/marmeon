@@ -441,6 +441,10 @@ describe('the operator commands act on the guard they are told to', () => {
 
     expect(await web.run(EndAllSessionsCommand, [], { force: true, guard: 'web' })).toBe(0);
     expect(web.lines.at(-1)).toContain('Not touched: passkeys');
+    expect(web.lines.at(-1), 'the registry names the guard with a token table').toContain(
+      "the API tokens of the guard 'office' (revoke them with its AccessTokens.revokeEveryone())",
+    );
+    expect((await web.tables()).accessTokens, "the guard's token survives").toEqual([0, 1]);
     expect((await web.tables()).signIns).toEqual([0, 1]);
     expect(app.rows.get(1)!.key).not.toBe('app-key');
     expect(office.rows.get(1)!.key).toBe('office-key');
