@@ -361,13 +361,22 @@ export class RateLimiter {
  * fails the request with a `TypeError` before anything is counted; for no limit, it answers `Limit.none()`.
  */
 export function throttle(name: string): MiddlewareClass<{}, {}> {
+  return throttleFor(name);
+}
+
+/**
+ * `throttle(name)` with a default: the app's limiter `name` when it defines one (before or after this middleware was built), else
+ * `fallback`. Without a `fallback` it is `throttle(name)`. For framework packages that limit by default and let an app replace it.
+ * @internal
+ */
+export function throttleFor(name: string, fallback?: LimiterCallback): MiddlewareClass<{}, {}> {
   const Throttle = class {
     /** Read by `marmeon check`: a route with this middleware has a limit. See docs/middleware.md#declaring-what-a-middleware-ensures. */
     static readonly ensures = ['rate-limited'] as const;
 
     /** Asked once when the server starts (the kernel's start check, an internal symbol): the limiter must be defined by then. */
     static [START_CHECK](container: Resolver, route: string): void {
-      if (container.make(RateLimiter).limiter(name)) return;
+      if (fallback || container.make(RateLimiter).limiter(name)) return;
       throw new Error(
         `Rate limiter [${name}] is not defined, but ${route} uses throttle('${name}'). Define it in a provider's boot(): app.container.make(RateLimiter).for('${name}', …).`,
       );
@@ -382,7 +391,7 @@ export function throttle(name: string): MiddlewareClass<{}, {}> {
     }
 
     async handle(ctx: HttpContext, next: Next<{}>): Promise<Response> {
-      const callback = this.#limiter.limiter(name);
+      const callback = this.#limiter.limiter(name) ?? fallback;
 
       if (!callback) throw new Error(`Rate limiter [${name}] is not defined. Define it with RateLimiter.for('${name}', …).`);
       const limits = limitsOf(

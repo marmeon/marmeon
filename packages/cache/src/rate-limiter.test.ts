@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreCache } from './cache.ts';
 import { CacheServiceProvider } from './index.ts';
 import { MemoryStore } from './stores/memory.ts';
-import { limitsOf } from './internal.ts';
+import { limitsOf, throttleFor } from './internal.ts';
 import { clientKey, Limit, limitOf, RateLimiter, throttle } from './rate-limiter.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
@@ -505,5 +505,72 @@ describe('limitOf', () => {
     expect(limitOf(Object.assign(Limit.perMinute(5), { decaySeconds: '60' as never }))).toBeUndefined();
     expect(limitOf(Object.assign(Limit.perMinute(5), { key: 1 as never }))).toBeUndefined();
     expect(limitOf(Object.assign(Limit.none(), { decaySeconds: Number.NaN }))).toBeUndefined();
+  });
+});
+
+describe('throttleFor()', () => {
+  class FallbackedLimits {
+    boot(app: { container: { make(key: typeof RateLimiter): RateLimiter } }) {
+      app.container.make(RateLimiter).for('fallbacked', () => Limit.perMinute(2).by('all'));
+    }
+  }
+
+  async function bootFor(withFallback: boolean, atBoot = false) {
+    const application = await createApplication(
+      {
+        root: import.meta.dirname,
+        discover: false,
+        providers: [EncryptionServiceProvider, HttpServiceProvider, CacheServiceProvider, ...(atBoot ? [FallbackedLimits] : [])],
+        modules: [
+          defineModule({
+            name: 'limits-for',
+            apiRoutes: openRoutes((Route) => {
+              Route.middleware(throttleFor('fallbacked', withFallback ? () => Limit.perMinute(10).by('all') : undefined)).get(
+                '/items',
+                () => ({ ok: true }),
+              );
+            }),
+          }),
+        ],
+      },
+      { env: { APP_KEY: generateKey(), CACHE_DRIVER: 'memory' } },
+    );
+
+    return { application, app: await createHttpKernel(application) };
+  }
+
+  it('limits by the fallback while the app defines no limiter: the 11th request in a minute answers 429', async () => {
+    const { app } = await bootFor(true);
+    const statuses: number[] = [];
+
+    for (let i = 0; i < 11; i++) statuses.push((await app.request('/api/items')).status);
+
+    expect(statuses).toEqual([...Array<number>(10).fill(200), 429]);
+  });
+
+  it('lets a limiter the app defines after the middleware was built replace the fallback', async () => {
+    const { application, app } = await bootFor(true);
+
+    application.container.make(RateLimiter).for('fallbacked', () => Limit.perMinute(2).by('all'));
+    const statuses: number[] = [];
+
+    for (let i = 0; i < 3; i++) statuses.push((await app.request('/api/items')).status);
+
+    expect(statuses).toEqual([200, 200, 429]);
+  });
+
+  it('lets a limiter the app defines at boot replace the fallback', async () => {
+    const { app } = await bootFor(true, true);
+    const statuses: number[] = [];
+
+    for (let i = 0; i < 3; i++) statuses.push((await app.request('/api/items')).status);
+
+    expect(statuses).toEqual([200, 200, 429]);
+  });
+
+  it('fails the start without a fallback and without a limiter, as throttle() does', async () => {
+    await expect(bootFor(false)).rejects.toThrow(
+      "Rate limiter [fallbacked] is not defined, but GET /api/items uses throttle('fallbacked').",
+    );
   });
 });

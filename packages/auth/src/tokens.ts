@@ -427,6 +427,17 @@ export function isGuardToken(token: unknown): boolean {
   return typeof token === 'object' && token !== null && GUARD_TOKENS.has(token);
 }
 
+/**
+ * Whether `token` belongs to `guard`: a token a package guard's store made (by its brand, not by a `guard` key) with that guard's name,
+ * or, for `guard === undefined`, a token of the app's own store.
+ * @internal
+ */
+export function tokenOfGuard(token: unknown, guard: string | undefined): boolean {
+  if (guard === undefined) return typeof token === 'object' && token !== null && !isGuardToken(token);
+
+  return isGuardToken(token) && (token as { guard?: unknown }).guard === guard;
+}
+
 /** Whether `token` grants `ability` — `*` grants everything. */
 export function tokenCan(token: Pick<AccessToken, 'abilities'>, ability: string): boolean {
   if (!Array.isArray(token.abilities)) throw new TypeError('tokenCan(): token.abilities must be a list of strings.');
