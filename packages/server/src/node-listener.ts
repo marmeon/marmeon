@@ -4,8 +4,12 @@ import type { KernelConnection } from './kernel.ts';
 
 /** Hosts and targets that `new URL` leaves as they are: the rest goes through it, whose result is what the kernel reads. */
 const PLAIN_HOST = /^[a-z0-9._-]+(?::(?:[1-5]\d{3,4}|[6-9]\d{3}))?$/;
+/** A last label `new URL` reads as a number (`2130706433`, `127.1`, `0x7f`) turns the host into an address: it never takes the plain path. */
+const NUMERIC_HOST = /(?:^|\.)(?:\d+|0x[0-9a-f]*)\.?(?::\d+)?$/i;
 const PLAIN_TARGET = /^\/[!#$&-;=?-[\]_a-z~]*$/;
 const DOT_SEGMENT = /\/\.\.?(?:[/?#]|$)/;
+/** The mark the kernel and the file bodies share. */
+const RELEASABLE = Symbol.for('marmeon.body.release');
 const DEFAULT_CONTENT_TYPE = 'text/plain; charset=UTF-8';
 /** What is left of a request body nobody read is drained after the response, up to this long and this many bytes, so the connection can be reused. */
 const DRAIN_MILLISECONDS = 500;
@@ -22,7 +26,7 @@ class Refused extends Error {}
  * The listener that turns a Node request into a `Request` for `answer` and writes the `Response` back — the one place that reads
  * the Node connection. The target is read the way `new URL` reads it (dot segments, escapes), so the kernel sees the path a
  * browser's address names. A request is answered `400`, and never reaches `answer`, when its target has a backslash in the path,
- * when it names no host or its host holds `/ \ ? # @`, or when it has more than one Host line. The peer address comes from the
+ * when it names no host or its host holds `/ \ ? # @`, when `new URL` reads another host than the Host line names for a target that is a path (`2130706433` for `127.0.0.1`), or when it has more than one Host line. The peer address comes from the
  * socket only, and the text of an error of a body is never sent to the client.
  * A rejection of `answer` or of the body is for the caller to answer: wrap the listener in `guarded`.
  */
@@ -44,11 +48,19 @@ export function nodeListener(answer: Answer): RequestListener {
       if (!outgoing.writableEnded)
         aborter.abort(incoming.errored ?? new Error('The client closed the connection before the answer.'));
     });
+    // A body the kernel cancelled destroys `incoming` and takes `incoming.socket` with it, so the socket is kept here.
+    const socket = incoming.socket;
+
     outgoing.once('finish', () => {
-      if (request.method !== 'GET' && request.method !== 'HEAD' && !incoming.readableEnded) drain(incoming);
+      if (request.method === 'GET' || request.method === 'HEAD' || incoming.readableEnded) return;
+      // A body that was cut off cannot be drained, and the rest of it is still on the wire: the connection ends.
+      if (incoming.destroyed && !incoming.complete) socket?.destroySoon();
+      else drain(incoming, socket);
     });
     const response = await answer(request, { remoteAddress: incoming.socket?.remoteAddress }, incoming.rawHeaders);
 
+    // The rest of a body that was cut off is still on the wire: the answer says the connection ends.
+    if (incoming.destroyed && !incoming.complete) outgoing.shouldKeepAlive = false;
     await send(outgoing, response, incoming.method ?? 'GET');
   };
 }
@@ -122,12 +134,12 @@ function refuseBackslash(target: string): void {
 function urlOf(scheme: string, host: string, target: string): string {
   const url = `${scheme}://${host}${target}`;
 
-  if (!PLAIN_HOST.test(host)) {
+  if (!PLAIN_HOST.test(host) || NUMERIC_HOST.test(host)) {
     refuseBackslash(target);
     const parsed = new URL(url);
     const named = (host.includes(':') ? host.replace(/:\d+$/, '') : host).toLowerCase();
 
-    if (parsed.hostname.length !== host.length && parsed.hostname !== named) throw new Refused('The host is not a host.');
+    if (parsed.hostname !== named) throw new Refused('The host is not a host.');
 
     return parsed.href;
   }
@@ -146,35 +158,42 @@ function urlOf(scheme: string, host: string, target: string): string {
 function bodyOf(incoming: IncomingMessage): ReadableStream<Uint8Array> {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        reader ??= Readable.toWeb(incoming).getReader() as ReadableStreamDefaultReader<Uint8Array>;
-        const { done, value } = await reader.read();
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          reader ??= Readable.toWeb(incoming).getReader() as ReadableStreamDefaultReader<Uint8Array>;
+          const { done, value } = await reader.read();
 
-        if (done) controller.close();
-        else controller.enqueue(value);
-      } catch (error) {
-        controller.error(error);
-      }
+          if (done) controller.close();
+          else controller.enqueue(value);
+        } catch (error) {
+          controller.error(error);
+        }
+      },
+      cancel: (reason) => reader?.cancel(reason),
     },
-    cancel: (reason) => reader?.cancel(reason),
-  });
+    { highWaterMark: 0 },
+  );
 }
 
-/** Reads what is left of a request body and drops it, for a limited time and size, then closes the connection. */
-export function drain(incoming: IncomingMessage): void {
+/**
+ * Reads what is left of a request body and drops it, for a limited time and size, then closes the connection `socket`; so does a
+ * body that fails or is cut off while it is drained.
+ */
+export function drain(incoming: IncomingMessage, socket: IncomingMessage['socket'] | undefined = incoming.socket): void {
   if (incoming.destroyed) return;
   let read = 0;
   const done = () => {
     clearTimeout(timer);
     incoming.off('data', onData);
     incoming.off('end', done);
-    incoming.off('error', done);
+    incoming.off('error', giveUp);
+    incoming.off('close', giveUp);
   };
   const giveUp = () => {
     done();
-    incoming.socket?.destroySoon();
+    socket?.destroySoon();
   };
   const timer = setTimeout(giveUp, DRAIN_MILLISECONDS);
   const onData = (chunk: Buffer) => {
@@ -185,7 +204,8 @@ export function drain(incoming: IncomingMessage): void {
   timer.unref();
   incoming.on('data', onData);
   incoming.on('end', done);
-  incoming.on('error', done);
+  incoming.on('error', giveUp);
+  incoming.on('close', giveUp);
   incoming.resume();
 }
 
@@ -208,10 +228,8 @@ async function lookAhead(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   chunks: Uint8Array[],
   state: { pending?: ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']> },
-  /** The reads already made: a first read waited for counts as the first look. */
-  made = 0,
 ): Promise<boolean> {
-  for (let attempt = made, attempts = 2; attempt < attempts; attempt++) {
+  for (let attempt = 0, attempts = 2; attempt < attempts; attempt++) {
     state.pending ??= reader.read();
     const read = await Promise.race([state.pending, Promise.resolve().then(() => Promise.resolve(undefined))]);
 
@@ -244,7 +262,10 @@ async function send(outgoing: ServerResponse, response: Response, method: string
   const text = statusTextOf(response.statusText);
 
   const head = (length?: number) => {
-    const sent = length === undefined || 'content-length' in headers ? headers : { ...headers, 'content-length': String(length) };
+    const sent =
+      length === undefined || 'content-length' in headers || 'transfer-encoding' in headers
+        ? headers
+        : { ...headers, 'content-length': String(length) };
 
     if (text === '') outgoing.writeHead(status, sent);
     else outgoing.writeHead(status, text, sent);
@@ -278,19 +299,26 @@ async function send(outgoing: ServerResponse, response: Response, method: string
   let finished = false;
 
   try {
-    // The first read comes before the head: a body that fails on it is a whole 500 that `send` writes, no head of a success out yet.
-    const first = await reader.read();
-
-    if (first.value) chunks.push(first.value);
-    finished = first.done;
+    // The first chunk is looked for before the head, for a short while only: a body that fails on it is a whole 500 that `send`
+    // writes, no head of a success out yet, and a body whose first chunk is late gets its head out without it.
     // A body that is whole at once is sent with its length; one that is not, chunked.
-    if (!finished && headers['transfer-encoding'] !== 'chunked') finished = await lookAhead(reader, chunks, state, 1);
+    // A body marked releasable holds a file: its first read is waited for, so a failing disk is a whole 500 and no 200 head.
+    if ((body as { [RELEASABLE]?: boolean })[RELEASABLE]) {
+      const first = await reader.read();
+
+      if (first.value) chunks.push(first.value);
+      finished = first.done;
+    }
+
+    if (!finished) finished = await lookAhead(reader, chunks, state);
 
     if (outgoing.destroyed) return void cancel();
 
     if (finished) head(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
     else head();
     for (const chunk of chunks) outgoing.write(chunk);
+    // A head with no chunk behind it is sent now: a stream whose first chunk is late must not hide it.
+    if (!finished) outgoing.flushHeaders();
 
     if (finished) return void outgoing.end();
 

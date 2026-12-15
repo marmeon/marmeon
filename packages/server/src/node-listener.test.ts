@@ -136,6 +136,39 @@ describe('the target of a request, over a socket', () => {
     },
   );
 
+  it.each([
+    ['an address as one number', '2130706433'],
+    ['an address with a missing part', '127.1'],
+    ['an address in hex', '0x7f.1'],
+    ['a latin1 letter that folds to another', '\xAAdmin.example.com'],
+    ['a latin1 character that folds to a digit', 'a\xB9.test'],
+  ])('answers 400 to a host that new URL reads as another: %s', async (_name, host) => {
+    seen.length = 0;
+
+    const client = open(await listen(answer));
+
+    client.socket.write(Buffer.from(get('/a', host), 'latin1'));
+    await client.closed;
+    expect(statusOf(client.received())).toBe(400);
+    expect(seen).toEqual([]);
+  });
+
+  it('accepts the hosts a browser sends', async () => {
+    const port = await listen(answer);
+
+    for (const [host, url] of [
+      ['Example.COM', 'http://example.com/a'],
+      ['[::1]:' + port, `http://[::1]:${port}/a`],
+      ['localhost:' + port, `http://localhost:${port}/a`],
+      ['127.0.0.1:' + port, `http://127.0.0.1:${port}/a`],
+      ['example.com.', 'http://example.com./a'],
+    ] as const) {
+      seen.length = 0;
+      expect(statusOf(await raw(port, get('/a', host))), host).toBe(200);
+      expect(seen, host).toEqual([url]);
+    }
+  });
+
   it('answers 400 to a request that names its host twice', async () => {
     seen.length = 0;
     const text = await raw(
@@ -441,6 +474,73 @@ describe('the response', () => {
     expect(reported).toHaveLength(1);
   });
 
+  it('sends no length with a transfer encoding of its own', async () => {
+    const server = createServer(nodeListener(() => new Response('whole', { headers: { 'transfer-encoding': 'chunked' } })));
+
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const text = (await raw((server.address() as AddressInfo).port, get('/'))).toLowerCase();
+
+    expect(text).toContain('transfer-encoding: chunked');
+    expect(text).not.toContain('content-length');
+  });
+
+  it('waits for the first read of a releasable body, so a failing disk is a whole 500', async () => {
+    const port = await listen(
+      () =>
+        new Response(
+          Object.assign(
+            new ReadableStream(
+              {
+                async pull(controller) {
+                  // Later than the look-ahead of the listener.
+                  for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setTimeout(resolve));
+                  controller.error(new Error('DISK'));
+                },
+              },
+              { highWaterMark: 0 },
+            ),
+            { [Symbol.for('marmeon.body.release')]: true },
+          ),
+        ),
+      () => {},
+    );
+    const text = await raw(port, get('/'));
+
+    expect(statusOf(text)).toBe(500);
+    expect(text).not.toContain('DISK');
+  });
+
+  it('sends the head of a stream whose first chunk is late before that chunk', async () => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const port = await listen(
+      () =>
+        new Response(
+          new ReadableStream(
+            {
+              async pull(controller) {
+                await released;
+                controller.enqueue(new TextEncoder().encode('late'));
+                controller.close();
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+          { headers: { 'content-type': 'text/event-stream' } },
+        ),
+    );
+    const client = open(port);
+
+    client.socket.write(get('/'));
+    // The head is here while the first chunk still waits on `released`.
+    await client.reaches('\r\n\r\n');
+    expect(client.received()).not.toContain('late');
+    release();
+    await client.closed;
+    expect(client.received()).toContain('late');
+  });
+
   it('reads on only as fast as the client takes the bytes', async () => {
     const chunks = 400;
     const size = 256 * 1024;
@@ -550,6 +650,62 @@ describe('a request body nobody read', () => {
     client.socket.write(`POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 1000000\r\n\r\n0123456789`);
     await client.closed;
     expect(client.received()).toMatch(/^HTTP\/1\.1 200/);
+  });
+
+  it('closes the connection of a body the kernel cancelled, without waiting for the rest', async () => {
+    const seen: string[] = [];
+    const port = await listen(async (request) => {
+      seen.push(request.url);
+      const reader = request.body!.getReader();
+
+      await reader.read();
+      await reader.cancel();
+
+      return new Response('too large', { status: 413 });
+    });
+    const client = open(port);
+
+    // A chunked body that never ends, and a request behind it that must not be dispatched.
+    client.socket.write(`POST / HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n`);
+    await client.reaches('413');
+    client.socket.write(get('/smuggled', 'localhost', ''));
+    await client.closed;
+    expect(client.received()).toMatch(/^HTTP\/1\.1 413/);
+    expect(client.received().toLowerCase()).toContain('connection: close');
+    expect(seen).toEqual(['http://localhost/']);
+  });
+
+  it('closes the connection of a body the app cancels after it answered', async () => {
+    let cancelLater!: () => void;
+    const answered = new Promise<void>((resolve) => (cancelLater = resolve));
+    const port = await listen(async (request) => {
+      const reader = request.body!.getReader();
+
+      await reader.read();
+      void answered.then(() => reader.cancel());
+
+      return new Response('accepted', { status: 202 });
+    });
+    const client = open(port);
+
+    client.socket.write(`POST / HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n`);
+    await client.reaches('202');
+    cancelLater();
+    client.socket.write('5\r\nworld\r\n');
+    await client.closed;
+  });
+
+  it('keeps the connection of a body above the stream buffers that nobody read', async () => {
+    let calls = 0;
+    const port = await listen(() => new Response(`call ${++calls}`));
+    const client = open(port);
+    const body = Buffer.alloc(4 * 1024 * 1024, 'a');
+
+    client.socket.write(`POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: ${body.length}\r\n\r\n`);
+    client.socket.write(body);
+    client.socket.write(get('/second').replace('connection: close\r\n', ''));
+    await client.reaches('call 2');
+    expect(client.received().match(/HTTP\/1\.1 200/g)).toHaveLength(2);
   });
 
   it('keeps the connection of a body that arrived whole', async () => {
@@ -695,6 +851,15 @@ describe('draining a request body nobody read', () => {
     incoming.emit('data', { length: DRAIN_BYTES });
     expect(incoming.closed).toBe(0);
     incoming.emit('data', { length: 1 });
+    expect(incoming.closed).toBe(1);
+    expect(incoming.listenerCount('data')).toBe(0);
+  });
+
+  it.each(['close', 'error'])('closes the connection when the body is cut off by %s before its end', (event) => {
+    const incoming = fake();
+
+    drain(incoming as never);
+    incoming.emit(event);
     expect(incoming.closed).toBe(1);
     expect(incoming.listenerCount('data')).toBe(0);
   });
