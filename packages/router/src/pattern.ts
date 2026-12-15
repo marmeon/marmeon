@@ -98,8 +98,9 @@ export function isParameterName(name: string): boolean {
  * What keeps `pattern` from being read the same way by the server, `fillPath`, the browser and the sitemap — or `undefined`
  * when it is fine. The server's router reads a parameter followed by text in its segment (`/:x.json`) or an optional parameter
  * before more path (`/:x?/b`) differently, and a repeated name or a named group in a constraint breaks the browser's matching.
- * A constraint that is no regular expression on its own (`x)|(y`) is refused too: Hono's router wraps a constraint in a group,
- * which would hide such a split and match the route by a prefix or a suffix.
+ * A constraint that is no regular expression on its own (`x)|(y`) is refused too: the router wraps a constraint in a group,
+ * which would hide such a split and match the route by a prefix or a suffix. So is a back reference (`(a|b)\1`): the
+ * constraints of a pattern are numbered together in one expression, and the number would not mean what it does alone.
  */
 export function patternProblem(pattern: string): string | undefined {
   const tokens = tokenizePattern(pattern);
@@ -127,6 +128,10 @@ export function patternProblem(pattern: string): string | undefined {
       return `The constraint of parameter [${token.name}] in ${pattern} is no regular expression on its own, for example because of an unbalanced group or bracket, a repeat with nothing before it, a range out of order or a \`\\k\` escape.`;
     }
 
+    if (token.constraint !== undefined && hasBackReference(token.constraint)) {
+      return `The constraint of parameter [${token.name}] in ${pattern} has a back reference (\\1 to \\9): the groups of every constraint are numbered together in the whole pattern, so the number would point at another group. Write the alternatives out instead, (?:aa|bb) for (a|b)\\1.`;
+    }
+
     const next = tokens[index + 1];
 
     if (token.rest) {
@@ -146,8 +151,8 @@ export function patternProblem(pattern: string): string | undefined {
 }
 
 /**
- * Whether `source` is a regular expression on its own and holds no `\k` escape. Named groups are refused, so Hono reads `\k`
- * as the letter `k`, while `matchParams` reads it as a reference to a group or throws.
+ * Whether `source` is a regular expression on its own and holds no `\k` escape. Named groups are refused, so a `\k` would be
+ * the letter `k` for the server's router, while `matchParams` reads it as a reference to a group or throws.
  */
 function isRegExp(source: string): boolean {
   for (let i = 0; i < source.length; i++) if (source[i] === '\\' && source[++i] === 'k') return false;
@@ -158,6 +163,26 @@ function isRegExp(source: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Whether `source` holds a back reference, `\1` to `\9`, outside a character class. `\0` and a class (`[\1]`) are no
+ * reference, and an escaped backslash followed by a digit (`\\1`) is a literal one.
+ */
+function hasBackReference(source: string): boolean {
+  let inClass = false;
+
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i];
+
+    if (char === '\\') {
+      if (!inClass && /[1-9]/.test(source[i + 1] ?? '')) return true;
+      i++;
+    } else if (inClass) inClass = char !== ']';
+    else if (char === '[') inClass = true;
+  }
+
+  return false;
 }
 
 /**

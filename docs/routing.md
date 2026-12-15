@@ -223,6 +223,7 @@ The router refuses a pattern it could not read the same way everywhere, and the 
 - a name that is not a valid one (`/users/:user-id`);
 - a name used twice in a pattern (`/a/:id/b/:id`);
 - a constraint that is never closed (`/a/:year{[0-9]`), one that names a group (`(?<year>…)`), or one that is no regular expression on its own (`/b/:id{x)|(y}`);
+- a back reference in a constraint (`/b/:id{(a|b)\1}`): the groups of all constraints are numbered together in one expression, so the number would point at another group. Write `(?:aa|bb)` instead;
 - text right after a parameter in its segment (`/a/:x.json`);
 - an optional parameter followed by more path (`/a/:x?/b`).
 
