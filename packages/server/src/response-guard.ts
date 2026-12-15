@@ -9,10 +9,9 @@ interface Announced {
 const FRAMING = new Set(['content-length', 'transfer-encoding', 'trailer']);
 
 /**
- * The adapter's listener with what it leaves open when a body fails or runs past its length: a response queued behind another
- * takes its connection along, as does one that ends short of its length, no byte follows the announced length, and a response the
- * adapter gave up on is answered. The text of an error is never sent for the bodies the kernel hands the adapter. A response that
- * can be read correctly is not touched.
+ * A listener with what a body that fails or runs past its length leaves open: a response queued behind another takes its
+ * connection along, as does one that ends short of its length, no byte follows the announced length, and a request the listener
+ * gave up on is answered. A response that can be read correctly is not touched.
  * `report` is given the error of a listener that rejected.
  */
 export function guarded(listener: RequestListener, report?: (error: unknown) => void): RequestListener {
@@ -32,7 +31,7 @@ export function guarded(listener: RequestListener, report?: (error: unknown) => 
       return;
     }
 
-    // Every answer of the adapter has its head by now. For some errors of a body it writes none and leaves the request open.
+    // Every answer has its head by now; a listener that ended without one leaves the request open.
     if (!response.headersSent && !response.destroyed) refuse(response, false);
   };
 }
@@ -90,23 +89,33 @@ function framed(headers: Record<string, unknown>): { headers: Record<string, unk
   return { headers: copy, length: held };
 }
 
+/** The headers of a flat list (`[name, value, …]`) or a list of pairs, as a record; a name given twice keeps its values in order. */
+function recordOf(list: readonly unknown[]): Record<string, unknown> {
+  const record: Record<string, unknown> = {};
+  const pairs = list.every(Array.isArray)
+    ? (list as unknown[][])
+    : list.flatMap((_, index) => (index % 2 === 0 ? [[list[index], list[index + 1]]] : []));
+
+  for (const [name, value] of pairs) {
+    const key = String(name);
+    const seen = Object.keys(record).find((known) => known.toLowerCase() === key.toLowerCase());
+
+    if (seen === undefined) record[key] = value;
+    else record[seen] = [record[seen], value].flat();
+  }
+
+  return record;
+}
+
 function guardResponse(response: ServerResponse): void {
   const { write, end, writeHead, flushHeaders } = response;
   // What the guard knows from the head it let through, not from fields of Node: the length it sent, and whether the response has a body.
   let announcedLength: number | null = null;
   let hasBody = true;
   /** The length the body is held to: only for a response that has a body and names a length. */
-  const heldTo = (): number | null => {
-    if (!hasBody) return null;
-    if (announcedLength !== null) return announcedLength;
-    // A length Node sends from its own field when the guard found none: it can only tighten the hold, and a missing field drops this alone.
-    const own = (response as { _contentLength?: unknown })._contentLength;
-
-    return typeof own === 'number' && Number.isSafeInteger(own) && own >= 0 ? own : null;
-  };
+  const heldTo = (): number | null => (hasBody ? announcedLength : null);
   let started = false;
   let written = 0;
-  let errorHead = false;
   let cut = false;
   let ended = false;
 
@@ -121,14 +130,15 @@ function guardResponse(response: ServerResponse): void {
     const status = args[0];
 
     if (typeof status === 'number' && status < 200) throw new RangeError(`A response cannot be sent with the status ${status}.`);
-    const headers = args.at(-1);
+    const list = args.at(-1);
+    const headers = Array.isArray(list) ? recordOf(list) : list;
 
     hasBody = response.req?.method !== 'HEAD' && status !== 204 && status !== 304;
     const record =
       typeof headers === 'object' && headers !== null && !Array.isArray(headers)
         ? (headers as Record<string, unknown>)
         : undefined;
-    // What was set before the head counts as well: the adapter sets headers on the response first when a layer above did.
+    // What was set before the head counts as well: a layer above may have set headers on the response first.
     const given = record ?? {};
     const givenNames = new Set(Object.keys(given).map((name) => name.toLowerCase()));
     const preset: Record<string, unknown> = {};
@@ -141,25 +151,34 @@ function guardResponse(response: ServerResponse): void {
 
     const all = { ...preset, ...given };
 
-    // The adapter's head for a failed body: a 500 without a length. A 500 that carries a Content-Length is the app's own answer. Judged before framed(), which can take a length off.
-    // The adapter marks its error head with `_contentLength = null` before it writes it, and sets the length of a whole string body itself: nothing else tells the two apart.
-    errorHead =
-      status === 500 &&
-      (response as { _contentLength?: unknown })._contentLength === null &&
-      !Object.keys(all).some((name) => name.toLowerCase() === 'content-length');
     announcedLength = null;
-    // A list of headers is Node's own business: no length is held for it.
-    if (Array.isArray(headers) || (record === undefined && Object.keys(preset).length === 0))
-      return Reflect.apply(writeHead, response, args);
-    const framing = framed(all);
+    if (record === undefined && Object.keys(preset).length === 0) return Reflect.apply(writeHead, response, args);
+    let framing = framed(all);
+    const before = response.getHeader('content-length');
 
+    // A length the head names badly stands as the one set before it, when that one is whole.
+    if (framing.length === null && before !== undefined && givenNames.has('content-length')) {
+      const rest = Object.fromEntries(Object.entries(all).filter(([name]) => name.toLowerCase() !== 'content-length'));
+
+      framing = framed({ ...rest, 'content-length': before });
+    }
+
+    // Node sends a length only when the guard judged it.
+    if (framing.length === null) response.removeHeader('content-length');
     announcedLength = framing.length;
     for (const name of Object.keys(preset)) response.removeHeader(name);
     const rest = record === undefined ? (typeof args[1] === 'string' ? args : args.slice(0, 1)) : args.slice(0, -1);
 
     return Reflect.apply(writeHead, response, [...rest, framing.headers]);
   }) as typeof writeHead;
+  /** A length set on the response before a head Node writes by itself is judged as one a head names: the head is written here, with it. */
+  const settleHead = () => {
+    if (response.headersSent || response.destroyed) return;
+    if ([...FRAMING].some((name) => response.hasHeader(name))) response.writeHead(response.statusCode);
+  };
+
   response.flushHeaders = () => {
+    settleHead();
     started = true;
     flushHeaders.call(response);
   };
@@ -176,6 +195,7 @@ function guardResponse(response: ServerResponse): void {
 
   response.write = ((...args: unknown[]) => {
     if (cut) return false;
+    settleHead();
     started = true;
     const chunk = args[0] as string | Uint8Array;
     const encoding = typeof args[1] === 'string' ? (args[1] as BufferEncoding) : undefined;
@@ -196,16 +216,12 @@ function guardResponse(response: ServerResponse): void {
     if (cut) return response;
     const chunk = args[0] && typeof args[0] !== 'function' ? (args[0] as string | Uint8Array) : undefined;
 
-    // The adapter ends a streamed body without a chunk: a chunk it gives then is the text of the error.
+    // A streamed body ends without a chunk: a chunk after its start is no part of it.
     if (chunk !== undefined && started) return response.destroy();
-    // The adapter's error head carries no body of its own either.
-    if (chunk !== undefined && errorHead) {
-      if (!response.destroyed) ended = true;
-
-      return Reflect.apply(end, response, []);
-    }
 
     const encoding = typeof args[1] === 'string' ? (args[1] as BufferEncoding) : undefined;
+
+    settleHead();
     const length = heldTo();
 
     if (length !== null && !response.destroyed) {

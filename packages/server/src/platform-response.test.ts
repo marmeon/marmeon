@@ -1,4 +1,3 @@
-import { getRequestListener } from '@hono/node-server';
 import { createApplication, ErrorSolutions, Logger, type Container, type LogContext } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { ExceptionHandler, HttpServiceProvider, Router } from '@marmeon/http';
@@ -11,9 +10,6 @@ import { createHttpKernel } from './kernel.ts';
 import { ServerServiceProvider } from './provider.ts';
 import { islandRoute } from './test-helpers/island-route.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
-
-// Installs the adapter's global Response, as startServer does: a clone is then one of the platform, like what fetch() gives.
-getRequestListener(() => new Response());
 
 const errors: { message: string; context: LogContext }[] = [];
 
@@ -226,7 +222,7 @@ describe("an island's error", () => {
 
 describe('HEAD after a GET that read the body of a Response a module made once', () => {
   it('answers 403 to the HEAD', async () => {
-    // The platform's own class, so the constant is native whatever the adapter did to the global.
+    // The platform's own class, so the constant is native whatever a library did to the global.
     let Platform: typeof Response = Response;
 
     while (Object.getPrototypeOf(Platform) !== Function.prototype) Platform = Object.getPrototypeOf(Platform);

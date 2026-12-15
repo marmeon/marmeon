@@ -86,7 +86,7 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void) {
     return new Promise((resolve) => upstream.close(resolve));
   });
   const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/`;
-  // Made before startServer, so before the adapter's own Response is the global one.
+  // Made before startServer, so before anything could replace the global one.
   const early = new Response('EARLY', { status: 403 });
 
   class Mine extends Response {}
@@ -297,7 +297,7 @@ describe.each(['production', 'development'] as const)('startServer in %s', (mode
     const client = await serve(mode);
 
     client.socket.write(get('/gate'));
-    while (!client.received().endsWith('no\r\n0\r\n\r\n')) await new Promise((resolve) => client.socket.once('data', resolve));
+    while (!client.received().includes('\r\n\r\nno')) await new Promise((resolve) => client.socket.once('data', resolve));
     client.socket.write(get('/gate', 'HEAD') + get('/second'));
     while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
     expect(client.received().match(/HTTP\/1\.1 403 /g)).toHaveLength(2);
@@ -305,7 +305,7 @@ describe.each(['production', 'development'] as const)('startServer in %s', (mode
 
   it('a listener that rejects ends the connection, and startServer logs it', async () => {
     logged.length = 0;
-    // Its own answer fails too, so the adapter's listener rejects.
+    // Its own answer fails too, so the listener rejects.
     const client = await serve(mode, (response) => {
       response.writeHead = () => {
         throw new Error('WRITE-HEAD-FAILED');

@@ -1,0 +1,650 @@
+import { EventEmitter } from 'node:events';
+import { createServer, type Server } from 'node:http';
+import { connect, type AddressInfo, type Socket } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { KernelConnection } from './kernel.ts';
+import { DRAIN_BYTES, drain, nodeListener } from './node-listener.ts';
+import { guarded } from './response-guard.ts';
+
+type Answer = (request: Request, connection: KernelConnection) => Promise<Response> | Response;
+
+const servers: Server[] = [];
+const sockets: Socket[] = [];
+
+afterEach(async () => {
+  for (const socket of sockets.splice(0)) socket.destroy();
+  for (const server of servers.splice(0)) {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+async function listen(answer: Answer, report?: (error: unknown) => void) {
+  const server = createServer(guarded(nodeListener(answer), report));
+
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  return (server.address() as AddressInfo).port;
+}
+
+/** A raw connection: what is written goes out as typed, what comes back is kept. */
+function open(port: number) {
+  const socket = connect(port, '127.0.0.1');
+  let received = '';
+
+  sockets.push(socket);
+  socket.on('error', () => {});
+  socket.on('data', (data) => (received += data.toString('latin1')));
+  const closed = new Promise<void>((resolve) => socket.on('close', () => resolve()));
+  /** Resolves when what was received holds `text`: by the data, not by a time. */
+  const reaches = (text: string) =>
+    new Promise<void>((resolve) => {
+      const check = () => received.includes(text) && (socket.off('data', check), resolve(), true);
+
+      if (!check()) socket.on('data', check);
+    });
+
+  return { socket, closed, reaches, received: () => received };
+}
+
+/** One request as typed, with `connection: close`; resolves with everything the server sent. */
+async function raw(port: number, request: string): Promise<string> {
+  const client = open(port);
+
+  client.socket.write(request);
+  await client.closed;
+
+  return client.received();
+}
+
+const get = (target: string, host = 'localhost', extra = '') =>
+  `GET ${target} HTTP/1.1\r\nhost: ${host}\r\nconnection: close\r\n${extra}\r\n`;
+const statusOf = (text: string) => Number(text.slice(9, 12));
+
+describe('the target of a request, over a socket', () => {
+  const seen: string[] = [];
+  const answer: Answer = (request) => {
+    seen.push(request.url);
+
+    return new Response('ok');
+  };
+
+  it.each([
+    ['/users/7', 'http://localhost/users/7'],
+    ['/users/7?x=1', 'http://localhost/users/7?x=1'],
+    ['/a/b/../c', 'http://localhost/a/c'],
+    ['/a/./b', 'http://localhost/a/b'],
+    ['/a/%2e%2e/b', 'http://localhost/b'],
+    ['/a/%2E/b', 'http://localhost/a/b'],
+  ])('reads %s as %s', async (target, url) => {
+    seen.length = 0;
+    expect(statusOf(await raw(await listen(answer), get(target)))).toBe(200);
+    expect(seen).toEqual([url]);
+  });
+
+  it('never lets a dot segment carry a request out of the path an app route holds', async () => {
+    for (const target of [
+      '/users/../_marmeon/session',
+      '/users/%2e%2e/_marmeon/session',
+      '/users/%2E%2e/_marmeon/session',
+      '/users/./../_marmeon/session',
+    ]) {
+      seen.length = 0;
+      await raw(await listen(answer), get(target));
+      expect(seen, target).toEqual(['http://localhost/_marmeon/session']);
+    }
+  });
+
+  it('answers 400, without the kernel, to a backslash in the path', async () => {
+    seen.length = 0;
+    const port = await listen(answer);
+
+    for (const target of ['/a\\b', '/\\evil.test', '/users/..\\_marmeon/session'])
+      expect(statusOf(await raw(port, get(target))), target).toBe(400);
+    expect(seen).toEqual([]);
+  });
+
+  it('keeps a backslash in the query', async () => {
+    seen.length = 0;
+    expect(statusOf(await raw(await listen(answer), get('/a?x=\\y')))).toBe(200);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('answers 400 to a missing host', async () => {
+    seen.length = 0;
+    expect(statusOf(await raw(await listen(answer), 'GET /a HTTP/1.0\r\nconnection: close\r\n\r\n'))).toBe(400);
+    expect(seen).toEqual([]);
+  });
+
+  it.each(['evil.test/x', 'a b', 'user@evil.test', 'evil.test\\x', 'x:99999', '/', '\\', '/////', '\\\\\\', 'a@b', 'a?b', 'a#b'])(
+    'answers 400 to the host %j',
+    async (host) => {
+      seen.length = 0;
+      const status = statusOf(await raw(await listen(answer), get('/a', host)));
+
+      expect(status).toBe(400);
+      expect(seen).toEqual([]);
+    },
+  );
+
+  it('answers 400 to a request that names its host twice', async () => {
+    seen.length = 0;
+    const text = await raw(
+      await listen(answer),
+      'GET /a HTTP/1.1\r\nhost: localhost\r\nhost: other.test\r\nconnection: close\r\n\r\n',
+    );
+
+    expect(statusOf(text)).toBe(400);
+    expect(seen).toEqual([]);
+  });
+
+  it('writes the host in lower case', async () => {
+    seen.length = 0;
+    await raw(await listen(answer), get('/a', 'Example.COM:8080'));
+    expect(seen).toEqual(['http://example.com:8080/a']);
+  });
+
+  it('reads an absolute-form target by its own URL', async () => {
+    seen.length = 0;
+    await raw(await listen(answer), get('http://other.test/p/../q', 'localhost'));
+    expect(seen).toEqual(['http://other.test/q']);
+  });
+
+  it('answers 400 to an asterisk target and to a target that is no path', async () => {
+    seen.length = 0;
+    const port = await listen(answer);
+
+    expect(statusOf(await raw(port, 'OPTIONS * HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n'))).toBe(400);
+    expect(statusOf(await raw(port, 'GET ftp://other.test/a HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n'))).toBe(
+      400,
+    );
+    expect(seen).toEqual([]);
+  });
+
+  it('reads the scheme https from an encrypted socket', async () => {
+    seen.length = 0;
+    const listener = nodeListener(answer);
+    const server = createServer((incoming, outgoing) => {
+      Object.defineProperty(incoming.socket, 'encrypted', { value: true });
+
+      return listener(incoming, outgoing);
+    });
+
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await raw((server.address() as AddressInfo).port, get('/a'));
+    expect(seen).toEqual(['https://localhost/a']);
+  });
+
+  it('never takes the scheme from a header', async () => {
+    seen.length = 0;
+    await raw(await listen(answer), get('/a', 'localhost', 'x-forwarded-proto: https\r\n'));
+    expect(seen).toEqual(['http://localhost/a']);
+  });
+});
+
+describe('the request the kernel gets', () => {
+  it('has the headers as sent, a repeated one in order', async () => {
+    let headers: Headers | undefined;
+    const port = await listen((request) => {
+      headers = request.headers;
+
+      return new Response('ok');
+    });
+
+    await raw(
+      port,
+      get('/', 'localhost', 'cookie: a=1\r\ncookie: b=2\r\nx-forwarded-for: 1.1.1.1\r\nx-forwarded-for: 2.2.2.2\r\n'),
+    );
+    expect(headers?.get('x-forwarded-for')).toBe('1.1.1.1, 2.2.2.2');
+    expect(headers?.get('cookie')).toBe('a=1; b=2');
+    expect(headers?.get('host')).toBe('localhost');
+  });
+
+  it('can be copied with new Request(request, init)', async () => {
+    const copies: [string, string][] = [];
+    const port = await listen(async (request) => {
+      const copy = new Request(request, { headers: { 'x-copy': 'yes' } });
+
+      copies.push([copy.url, await copy.text()]);
+
+      return new Response('ok');
+    });
+
+    await raw(port, `POST /p HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncontent-length: 5\r\n\r\nhello`);
+    expect(copies).toEqual([['http://localhost/p', 'hello']]);
+  });
+
+  it('leaves the global Request and Response as they are', async () => {
+    const [request, response] = [globalThis.Request, globalThis.Response];
+    const port = await listen(() => new Response('ok'));
+
+    await raw(port, get('/'));
+    expect(globalThis.Request).toBe(request);
+    expect(globalThis.Response).toBe(response);
+    expect(Object.getPrototypeOf(Response)).toBe(Function.prototype);
+  });
+
+  it('gets the peer of the socket as remoteAddress, whatever a header says', async () => {
+    const connections: KernelConnection[] = [];
+    const port = await listen((_request, connection) => {
+      connections.push(connection);
+
+      return new Response('ok');
+    });
+
+    await raw(port, get('/', 'localhost', 'x-forwarded-for: 9.9.9.9\r\nforwarded: for=8.8.8.8\r\n'));
+    expect(connections).toEqual([{ remoteAddress: '127.0.0.1' }]);
+  });
+
+  it('streams a large body to the kernel', async () => {
+    const size = 8 * 1024 * 1024;
+    let length = 0;
+    const port = await listen(async (request) => {
+      for await (const chunk of request.body!) length += (chunk as Uint8Array).byteLength;
+
+      return new Response(String(length));
+    });
+    const response = await fetch(`http://127.0.0.1:${port}/`, { method: 'POST', body: new Uint8Array(size) });
+
+    expect(await response.text()).toBe(String(size));
+  });
+
+  it('aborts the signal when the client leaves before the answer', async () => {
+    let aborted!: () => void;
+    let arrived!: () => void;
+    const done = new Promise<boolean>((resolve) => (aborted = () => resolve(true)));
+    const answering = new Promise<void>((resolve) => (arrived = resolve));
+    const port = await listen((request) => {
+      request.signal.addEventListener('abort', aborted);
+      arrived();
+
+      return new Promise<Response>(() => {});
+    });
+    const client = open(port);
+
+    client.socket.write(get('/').replace('connection: close\r\n', ''));
+    await answering;
+    client.socket.destroy();
+    expect(await done).toBe(true);
+  });
+
+  it('does not abort the signal of a request that was answered', async () => {
+    let signal: AbortSignal | undefined;
+    const port = await listen((request) => {
+      signal = request.signal;
+
+      return new Response('ok');
+    });
+
+    await raw(port, get('/'));
+    expect(signal?.aborted).toBe(false);
+  });
+});
+
+describe('the response', () => {
+  it('sends each Set-Cookie on a line of its own', async () => {
+    const port = await listen(() => {
+      const headers = new Headers();
+
+      headers.append('set-cookie', 'a=1; Path=/');
+      headers.append('set-cookie', 'b=2; Path=/; HttpOnly');
+
+      return new Response('ok', { headers });
+    });
+    const text = await raw(port, get('/'));
+
+    expect(text.match(/^set-cookie: .*$/gim)).toEqual(['set-cookie: a=1; Path=/', 'set-cookie: b=2; Path=/; HttpOnly']);
+  });
+
+  it('sends the status text without control characters', async () => {
+    const port = await listen(() => new Response(null, { status: 200, statusText: 'Fine' }));
+
+    expect(await raw(port, get('/'))).toMatch(/^HTTP\/1\.1 200 Fine\r\n/);
+    // A control character cannot be put in a status text of a Response, so the text is made one the way a head would get it.
+    const listener = guarded(
+      nodeListener(() => ({ status: 200, statusText: 'A\tB', headers: new Headers(), body: null }) as unknown as Response),
+    );
+    const server = createServer(listener);
+
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    expect(await raw((server.address() as AddressInfo).port, get('/'))).toMatch(/^HTTP\/1\.1 200 AB\r\n/);
+  });
+
+  it('sends a whole body with its length', async () => {
+    const port = await listen(() => new Response('hello', { headers: { 'content-type': 'text/plain' } }));
+    const text = await raw(port, get('/'));
+
+    expect(text).toMatch(/content-length: 5\r\n/i);
+    expect(text.endsWith('\r\n\r\nhello')).toBe(true);
+  });
+
+  it('sends a HEAD with its Content-Length and no body', async () => {
+    const port = await listen(() => new Response(null, { headers: { 'content-length': '5', 'content-type': 'text/plain' } }));
+    const text = await raw(port, 'HEAD / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n');
+
+    expect(text).toMatch(/content-length: 5\r\n/i);
+    expect(text.endsWith('\r\n\r\n')).toBe(true);
+  });
+
+  it('answers a whole 500 when the body fails on its first read, without its text', async () => {
+    const reported: unknown[] = [];
+    const port = await listen(
+      () => new Response(new ReadableStream({ pull: (controller) => controller.error(new Error('SECRET-TEXT')) })),
+      (error) => reported.push(error),
+    );
+    const text = await raw(port, get('/'));
+
+    expect(statusOf(text)).toBe(500);
+    expect(text).not.toContain('SECRET-TEXT');
+    expect(reported).toHaveLength(1);
+  });
+
+  it('ends the connection when the body fails after the head, without its text', async () => {
+    const reported: unknown[] = [];
+    let step = 0;
+    let headOut!: () => void;
+    const headSeen = new Promise<void>((resolve) => (headOut = resolve));
+    const port = await listen(
+      () =>
+        new Response(
+          new ReadableStream(
+            {
+              async pull(controller) {
+                if (step++ === 0) controller.enqueue(new TextEncoder().encode('first'));
+                else {
+                  // Only once the client has the head, so the failure is one after it.
+                  await headSeen;
+                  controller.error(new Error('SECRET-TEXT'));
+                }
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+        ),
+      (error) => reported.push(error),
+    );
+    const client = open(port);
+
+    void client.reaches('\r\n\r\n').then(headOut);
+    client.socket.write(get('/'));
+    await client.closed;
+    const text = client.received();
+
+    expect(statusOf(text)).toBe(200);
+    expect(text).toContain('first');
+    expect(text).not.toContain('SECRET-TEXT');
+    expect(text.endsWith('0\r\n\r\n')).toBe(false);
+    expect(reported).toHaveLength(1);
+  });
+
+  it('reads on only as fast as the client takes the bytes', async () => {
+    const chunks = 400;
+    const size = 256 * 1024;
+    let pulled = 0;
+    let full!: () => void;
+    const socketFull = new Promise<void>((resolve) => (full = resolve));
+    const listener = guarded(
+      nodeListener(
+        () =>
+          new Response(
+            new ReadableStream(
+              {
+                pull(controller) {
+                  if (pulled++ < chunks) controller.enqueue(new Uint8Array(size));
+                  else controller.close();
+                },
+              },
+              { highWaterMark: 0 },
+            ),
+          ),
+      ),
+    );
+    const server = createServer((incoming, outgoing) => {
+      const { write } = outgoing;
+
+      // The first write that Node does not take at once is the socket being full.
+      outgoing.write = ((...args: Parameters<typeof write>) => {
+        const taken = Reflect.apply(write, outgoing, args);
+
+        if (!taken) full();
+
+        return taken;
+      }) as typeof write;
+
+      return listener(incoming, outgoing);
+    });
+
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const client = open((server.address() as AddressInfo).port);
+
+    client.socket.pause();
+    client.socket.write(get('/'));
+    await socketFull;
+    // The count stops when the socket and its buffers are full: waited out by the count staying the same over many turns of the
+    // loop, and bounded, so a stream that never stops fails here with its message.
+    let steady = 0;
+    let last = -1;
+    let turns = 0;
+
+    while (steady < 300) {
+      if (++turns > 200_000) throw new Error(`The stream was still being read after ${turns} turns (${pulled} of ${chunks}).`);
+      await new Promise((resolve) => setImmediate(resolve));
+      steady = pulled === last ? steady + 1 : 0;
+      last = pulled;
+    }
+
+    expect(pulled).toBeGreaterThan(0);
+    expect(pulled).toBeLessThan(chunks);
+    let bytes = 0;
+
+    client.socket.removeAllListeners('data');
+    client.socket.on('data', (data) => (bytes += data.length));
+    client.socket.resume();
+    await client.closed;
+    expect(pulled).toBe(chunks + 1);
+    expect(bytes).toBeGreaterThan(chunks * size);
+  });
+
+  it('cancels the body when the client leaves in the middle of it', async () => {
+    let cancelled = 0;
+    let pulledAfterCancel = 0;
+    let cancelledOut!: () => void;
+    const cancelledSeen = new Promise<void>((resolve) => (cancelledOut = resolve));
+    const port = await listen(
+      () =>
+        new Response(
+          new ReadableStream(
+            {
+              pull(controller) {
+                if (cancelled > 0) pulledAfterCancel++;
+                controller.enqueue(new Uint8Array(64 * 1024));
+              },
+              cancel: () => (cancelled++, cancelledOut()),
+            },
+            { highWaterMark: 0 },
+          ),
+        ),
+    );
+    const client = open(port);
+
+    client.socket.write(get('/'));
+    await client.reaches('\r\n\r\n');
+    client.socket.destroy();
+    await cancelledSeen;
+    expect(cancelled).toBe(1);
+    expect(pulledAfterCancel).toBe(0);
+  });
+});
+
+describe('a request body nobody read', () => {
+  it('lets the connection go when the client does not send the rest', async () => {
+    const port = await listen(() => new Response('early'));
+    const client = open(port);
+
+    // Announces 1,000,000 bytes, sends ten, and waits.
+    client.socket.write(`POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 1000000\r\n\r\n0123456789`);
+    await client.closed;
+    expect(client.received()).toMatch(/^HTTP\/1\.1 200/);
+  });
+
+  it('keeps the connection of a body that arrived whole', async () => {
+    const port = await listen(() => new Response('early'));
+    const client = open(port);
+
+    client.socket.write(`POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 4\r\n\r\nabcd` + get('/second'));
+    await client.closed;
+    expect(client.received().match(/HTTP\/1\.1 200/g)).toHaveLength(2);
+  });
+});
+
+describe('a response with no body to send', () => {
+  const head = (target = '/') => `HEAD ${target} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n`;
+
+  it.each([
+    ['a HEAD', 'HEAD', 200],
+    ['a 204', 'GET', 204],
+    ['a 304', 'GET', 304],
+  ])('lets go of a live stream it is given for %s, and sends no body byte', async (_name, method, status) => {
+    let cancelled = 0;
+    // A Response of a 204 or 304 cannot hold a body: the listener is handed what a layer above could still make.
+    const live = {
+      status,
+      statusText: '',
+      headers: new Headers(),
+      body: new ReadableStream({ pull: () => new Promise(() => {}), cancel: () => void cancelled++ }, { highWaterMark: 0 }),
+    } as unknown as Response;
+    const port = await listen(() => live);
+    const text = await raw(port, `${method} / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n`);
+
+    expect(statusOf(text)).toBe(status);
+    expect(text.endsWith('\r\n\r\n')).toBe(true);
+    expect(cancelled).toBe(1);
+  });
+
+  it('gets no length of its own for a 204 or a 304', async () => {
+    for (const status of [204, 304]) {
+      const port = await listen(() => new Response(null, { status }));
+
+      expect(await raw(port, head())).not.toMatch(/content-length/i);
+    }
+  });
+});
+
+describe('the body of a response', () => {
+  it('gets a default type when it is a stream with none', async () => {
+    let step = 0;
+    const port = await listen(
+      () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              if (step++ < 2) controller.enqueue(new TextEncoder().encode('x'));
+              else controller.close();
+            },
+          }),
+        ),
+    );
+
+    expect(await raw(port, get('/'))).toMatch(/content-type: text\/plain; charset=UTF-8\r\n/i);
+  });
+
+  it('is cancelled when the response reports an error, and the error does not end the process', async () => {
+    let cancelled = 0;
+    let pulls = 0;
+    let cancelledOut!: () => void;
+    const cancelledSeen = new Promise<void>((resolve) => (cancelledOut = resolve));
+    const listener = nodeListener(
+      () =>
+        new Response(
+          new ReadableStream(
+            {
+              pull(controller) {
+                if (pulls++ === 0) controller.enqueue(new Uint8Array(1));
+                else return new Promise(() => {});
+              },
+              cancel: () => (cancelled++, cancelledOut()),
+            },
+            { highWaterMark: 0 },
+          ),
+        ),
+    );
+    const server = createServer((incoming, outgoing) => {
+      void listener(incoming, outgoing);
+      outgoing.on('pipe', () => {});
+      const poll = () => (pulls >= 2 ? outgoing.emit('error', new Error('socket trouble')) : setImmediate(poll));
+
+      setImmediate(poll);
+    });
+
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const client = open((server.address() as AddressInfo).port);
+
+    client.socket.write(get('/'));
+    await cancelledSeen;
+    expect(cancelled).toBe(1);
+  });
+
+  it('ends the connection after a 500 for a body that fails before its head, with no guard around the listener', async () => {
+    const listener = nodeListener(
+      () => new Response(new ReadableStream({ pull: (controller) => controller.error(new Error('x')) })),
+    );
+    const server = createServer((incoming, outgoing) => void Promise.resolve(listener(incoming, outgoing)).catch(() => {}));
+
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const client = open((server.address() as AddressInfo).port);
+
+    client.socket.write(get('/').replace('connection: close\r\n', ''));
+    await client.closed;
+    expect(statusOf(client.received())).toBe(500);
+    expect(client.received()).toMatch(/connection: close/i);
+  });
+});
+
+describe('draining a request body nobody read', () => {
+  /** What `drain` uses of a request: its events, `resume` and the socket it closes. */
+  const fake = () => {
+    const incoming = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      resumed: 0,
+      closed: 0,
+      resume() {
+        this.resumed++;
+      },
+      socket: {
+        destroySoon() {
+          incoming.closed++;
+        },
+      },
+    });
+
+    return incoming;
+  };
+
+  it('closes the connection once more than the limit was dropped', () => {
+    const incoming = fake();
+
+    drain(incoming as never);
+    expect(incoming.resumed).toBe(1);
+    incoming.emit('data', { length: DRAIN_BYTES });
+    expect(incoming.closed).toBe(0);
+    incoming.emit('data', { length: 1 });
+    expect(incoming.closed).toBe(1);
+    expect(incoming.listenerCount('data')).toBe(0);
+  });
+
+  it('lets the connection be when the body ends within the limit', () => {
+    const incoming = fake();
+
+    drain(incoming as never);
+    incoming.emit('data', { length: 1024 });
+    incoming.emit('end');
+    expect(incoming.closed).toBe(0);
+    expect(incoming.listenerCount('data')).toBe(0);
+  });
+});

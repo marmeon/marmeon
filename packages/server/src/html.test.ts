@@ -128,7 +128,7 @@ describe('documentOf — streamed markup', () => {
       start: (controller) => controller.enqueue(encoder.encode('<p>shell</p>')),
     });
     const reader = ((await documentOf(template, page, { html: streaming })) as ReadableStream<Uint8Array>).getReader();
-    // What the Node adapter does before it writes the headers: a read, without waiting longer than a microtask.
+    // What the server's listener does before it writes the headers: a read, without waiting longer than a microtask.
     const ready = async () => (await Promise.race([reader.read(), Promise.resolve().then(() => undefined)]))?.value;
     const decoder = new TextDecoder();
 

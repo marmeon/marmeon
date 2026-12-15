@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { heldOnLoopback, shadowedLocalhost } from './loopback.ts';
 import { checkLocalizedRoutes, localizedPath } from './localized-routes.ts';
 import { createSitemapEndpoints, sitemapRoutes } from './sitemap.ts';
-import { getRequestListener } from '@hono/node-server';
 import { randomUUID } from 'node:crypto';
 import {
   currentRequest,
@@ -71,6 +70,7 @@ import { sitePath, UPLOAD_HEADER } from '@marmeon/http/protocol';
 import {
   CookieJar,
   editableResponse,
+  ownResponse,
   RouteAccessError,
   RequestNonce,
   Router,
@@ -126,6 +126,7 @@ import { checkHealthPaths, createHealthEndpoints, healthPathsOf } from './health
 import { ServerConfig } from './provider.ts';
 import { forwardedRequest, proxyMatcher } from './proxies.ts';
 import { serveAssets } from './assets.ts';
+import { nodeListener } from './node-listener.ts';
 import { guarded } from './response-guard.ts';
 import { ServerTiming } from './server-timing.ts';
 import { createViteDevRenderer } from './vite.ts';
@@ -234,7 +235,7 @@ export interface HttpKernel {
 }
 
 /**
- * The connection a request arrived on, for adapters of other runtimes and for tests. `remoteAddress` is the socket's peer —
+ * The connection a request arrived on, for the listeners of other runtimes and for tests. `remoteAddress` is the socket's peer —
  * it must come from the socket, never from a header — and goes through SERVER_TRUSTED_PROXIES and `X-Forwarded-*` like the server's own. See docs/deployment.md#trusted-proxies.
  */
 export interface KernelConnection {
@@ -242,7 +243,7 @@ export interface KernelConnection {
 }
 
 /**
- * What a request brings that its URL and headers do not. `remoteAddress` is the socket's peer, given by the adapter; `parent`
+ * What a request brings that its URL and headers do not. `remoteAddress` is the socket's peer, given by the server's listener; `parent`
  * is the page that asked, set only by the kernel's own in-process dispatch (an island, a layer's base) — never read from a caller.
  * `rawHeaders` is the header list as the socket carried it, set only by the kernel's own Node listener (undefined everywhere else).
  */
@@ -1045,12 +1046,8 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
 
     // In place when the request owns the response (the framework made it, or a middleware copied it already) — else one copy
     // (a response an app may hand out twice, immutable headers).
-    // HEAD runs as GET and the body is dropped. Only one that says it can be released is cancelled: a disk's. Read before the
-    // copy below, which takes the body over.
-    const dropped = request.method === 'HEAD' ? (answer.body as (ReadableStream & { [RELEASABLE]?: boolean }) | null) : null;
-    const response = editableResponse(answer);
+    const response = request.method === 'HEAD' ? headAnswer(answer) : editableResponse(answer);
 
-    if (dropped?.[RELEASABLE]) void dropped.cancel().catch(() => {});
     response.headers.set('x-request-id', requestId);
     const serverTiming = timing?.header(info, performance.now() - started);
 
@@ -1636,6 +1633,18 @@ function pageSummary(
   };
 }
 
+/**
+ * The answer to a HEAD, which runs as GET, without its body: a copy that has none, so a body that was read already is no matter.
+ * Only one that says it can be released is cancelled: a disk's. An app's stream is left alone.
+ */
+function headAnswer(answer: Response): Response {
+  const body = answer.body as (ReadableStream & { [RELEASABLE]?: boolean }) | null;
+
+  if (body?.[RELEASABLE]) void body.cancel().catch(() => {});
+
+  return ownResponse(new Response(null, answer));
+}
+
 /** The peer of a request handed to `fetch`: only the socket's address, and only as a string — nothing else a caller passes counts. */
 function peerOf(connection: KernelConnection | undefined): Peer {
   const address = connection?.remoteAddress;
@@ -1809,12 +1818,10 @@ export async function startServer({
   };
   let closeVite: (() => Promise<void>) | undefined;
   let kernel: HttpKernel;
-  // The one place that still reads the Node connection: the socket's peer goes to the kernel as its `remoteAddress`.
-  // Its header lines (name, value, name, …) go along, as the socket carried them: `Headers` joins a header sent twice.
-  const requestListener = getRequestListener((request, env) => {
-    const connection: KernelConnection = { remoteAddress: env.incoming.socket?.remoteAddress };
-
-    nodeRawHeaders.set(connection, env.incoming.rawHeaders);
+  // The one place that reads the Node connection: the socket's peer goes to the kernel as its `remoteAddress`, and its header
+  // lines (name, value, name, …) go along as the socket carried them.
+  const requestListener = nodeListener((request, connection, rawHeaders) => {
+    nodeRawHeaders.set(connection, rawHeaders);
 
     return kernel.fetch(request, connection);
   });
