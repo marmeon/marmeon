@@ -1,4 +1,5 @@
 import {
+  ALL_VERSIONS,
   HEADER_METHOD,
   HEADER_NAME,
   HEADER_PROTOCOL_VERSION,
@@ -37,15 +38,57 @@ function reject(failure: RpcFailure): Classified {
   return { kind: 'reject', ...failure };
 }
 
-function unsupported(id: RpcId, requested: unknown): Classified {
+function unsupported(id: RpcId, requested: unknown, supported: readonly string[] = MODERN_VERSIONS, note = ''): Classified {
   return reject(
     rpcError(
       id,
       UNSUPPORTED_PROTOCOL_VERSION,
-      `Unsupported protocol version${requested === undefined ? '' : ` ${quoted(requested)}`}. Supported: ${MODERN_VERSIONS.join(', ')}.`,
-      requested === undefined ? { supported: [...MODERN_VERSIONS] } : { supported: [...MODERN_VERSIONS], requested },
+      `Unsupported protocol version${requested === undefined ? '' : ` ${quoted(requested)}`}. Supported: ${supported.join(', ')}.${note}`,
+      requested === undefined ? { supported: [...supported] } : { supported: [...supported], requested },
     ),
   );
+}
+
+/**
+ * The agreement of `Mcp-Method` and `Mcp-Name` with the body, for both eras. A modern request must send them; a legacy one may leave
+ * them out, but one it sends must agree, so a header cannot name one call while the body makes another. Repetition counts as a
+ * disagreement.
+ */
+function headerDisagreement(
+  headers: Headers,
+  id: RpcId,
+  method: string,
+  params: Record<string, unknown>,
+  repeated: (name: string) => boolean,
+  rawHeaders: readonly string[] | undefined,
+  required: boolean,
+): Classified | undefined {
+  const sentMethod = headers.get(HEADER_METHOD);
+
+  if (sentMethod !== null ? sentMethod !== method : required) {
+    return reject(rpcError(id, HEADER_MISMATCH, `The ${HEADER_METHOD} header must equal the method (${quoted(method)}).`));
+  }
+
+  if (method !== 'tools/call' && method !== 'resources/read') return undefined;
+
+  const named = method === 'tools/call' ? params.name : params.uri;
+  const sentName = headers.get(HEADER_NAME);
+
+  if (sentName === null && !required) return undefined;
+
+  const repeatedName = repeated(HEADER_NAME) || (rawHeaders === undefined && sentName?.includes(',') === true);
+
+  if (repeatedName || typeof named !== 'string' || decodeHeaderValue(sentName) !== named) {
+    return reject(
+      rpcError(
+        id,
+        HEADER_MISMATCH,
+        `The ${HEADER_NAME} header must be sent once and equal the name or URI in params${typeof named === 'string' ? ` (${quoted(named)})` : ''}.`,
+      ),
+    );
+  }
+
+  return undefined;
 }
 
 /**
@@ -113,10 +156,23 @@ export function classify(
       const version =
         [headerVersion, initializeVersion].find((v) => v != null && LEGACY_VERSIONS.includes(v)) ?? LEGACY_VERSIONS[0]!;
 
-      return { kind: 'legacy', id, method, params, version };
+      return (
+        headerDisagreement(headers, id, method, params, repeated, rawHeaders, false) ?? {
+          kind: 'legacy',
+          id,
+          method,
+          params,
+          version,
+        }
+      );
     }
 
-    return unsupported(id, requested === undefined ? undefined : requested.slice(0, 200));
+    // A request without `_meta` may come from either era: with legacy on, the answer names the versions of both.
+    return unsupported(
+      id,
+      requested === undefined ? undefined : requested.slice(0, 200),
+      legacyEnabled ? ALL_VERSIONS : MODERN_VERSIONS,
+    );
   }
 
   if (typeof metaVersion !== 'string') {
@@ -133,31 +189,23 @@ export function classify(
     );
   }
 
-  if (!MODERN_VERSIONS.includes(metaVersion)) return unsupported(id, metaVersion.slice(0, 200));
+  if (!MODERN_VERSIONS.includes(metaVersion)) {
+    // The 2025 revisions send no `_meta` version; `supported` stays the list of the era that does.
+    const note =
+      legacyEnabled && LEGACY_VERSIONS.includes(metaVersion)
+        ? ' The 2025 revisions are sent without a protocol version in _meta.'
+        : '';
+
+    return unsupported(id, metaVersion.slice(0, 200), MODERN_VERSIONS, note);
+  }
 
   if (!isRecord((meta as Record<string, unknown>)[META_CLIENT_CAPABILITIES])) {
     return reject(rpcError(id, INVALID_PARAMS, 'The client capabilities are missing from _meta.'));
   }
 
-  if (headers.get(HEADER_METHOD) !== method) {
-    return reject(rpcError(id, HEADER_MISMATCH, `The ${HEADER_METHOD} header must equal the method (${quoted(method)}).`));
-  }
+  const disagreement = headerDisagreement(headers, id, method, params, repeated, rawHeaders, true);
 
-  const named = method === 'tools/call' ? params.name : method === 'resources/read' ? params.uri : undefined;
-
-  if (method === 'tools/call' || method === 'resources/read') {
-    const repeatedName = repeated(HEADER_NAME) || (rawHeaders === undefined && headers.get(HEADER_NAME)?.includes(',') === true);
-
-    if (repeatedName || typeof named !== 'string' || decodeHeaderValue(headers.get(HEADER_NAME)) !== named) {
-      return reject(
-        rpcError(
-          id,
-          HEADER_MISMATCH,
-          `The ${HEADER_NAME} header must be sent once and equal the name or URI in params${typeof named === 'string' ? ` (${quoted(named)})` : ''}.`,
-        ),
-      );
-    }
-  }
+  if (disagreement !== undefined) return disagreement;
 
   if (!MODERN_METHODS.includes(method)) return reject(rpcError(id, METHOD_NOT_FOUND, `Unknown method: ${quoted(method)}.`));
 

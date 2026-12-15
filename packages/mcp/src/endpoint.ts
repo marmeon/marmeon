@@ -5,16 +5,10 @@ import { IncomingRawHeaders } from '@marmeon/http/internal';
 import { dropProtoKeys, requestBytes } from '@marmeon/router/internal';
 import { callOf, callerOf, type RequestToken } from './caller.ts';
 import { methodOf } from './dispatch.ts';
+import { legacyMethodOf, shapeLegacy } from './legacy.ts';
 import type { McpRegistry, ServerSettings } from './define-server.ts';
 import { mcpError } from './errors.ts';
-import {
-  INVALID_REQUEST,
-  META_SERVER_INFO,
-  METHOD_NOT_FOUND,
-  PARSE_ERROR,
-  UNSUPPORTED_PROTOCOL_VERSION,
-  MODERN_VERSIONS,
-} from './protocol/constants.ts';
+import { INVALID_REQUEST, META_SERVER_INFO, METHOD_NOT_FOUND, PARSE_ERROR } from './protocol/constants.ts';
 import { classify } from './protocol/envelope.ts';
 import { quoted, rpcError, type RpcFailure, type RpcId } from './protocol/errors.ts';
 import { acceptedResponse, rpcResponse } from './response.ts';
@@ -117,30 +111,25 @@ export function makeEndpoint(settings: ServerSettings): McpEndpointClass {
           return rpcResponse(classified.status, classified.body);
         case 'notification':
           return acceptedResponse();
-        case 'legacy': {
-          const failure = rpcError(
-            classified.id,
-            UNSUPPORTED_PROTOCOL_VERSION,
-            `Unsupported protocol version. Supported: ${MODERN_VERSIONS.join(', ')}.`,
-            {
-              supported: [...MODERN_VERSIONS],
-              requested: classified.version,
-            },
-          );
-
-          return rpcResponse(failure.status, failure.body);
-        }
-
+        case 'legacy':
+          return this.#answer(ctx, classified.id, classified.method, classified.params, true);
         case 'modern':
-          return this.#answer(ctx, classified.id, classified.method, classified.params);
+          return this.#answer(ctx, classified.id, classified.method, classified.params, false);
       }
     }
 
-    async #answer(ctx: TokenContext, id: RpcId, method: string, params: Record<string, unknown>): Promise<Response> {
-      const run = methodOf(method);
+    async #answer(
+      ctx: TokenContext,
+      id: RpcId,
+      method: string,
+      params: Record<string, unknown>,
+      legacy: boolean,
+    ): Promise<Response> {
+      const run = legacy ? legacyMethodOf(method) : methodOf(method);
 
       if (run === undefined) {
-        const failure = rpcError(id, METHOD_NOT_FOUND, `Unknown method: ${quoted(method)}.`);
+        // A 2025 client takes every error as a JSON-RPC answer; a 404 would read as a lost session to it.
+        const failure = rpcError(id, METHOD_NOT_FOUND, `Unknown method: ${quoted(method)}.`, undefined, { inBand: legacy });
 
         return rpcResponse(failure.status, failure.body);
       }
@@ -154,10 +143,13 @@ export function makeEndpoint(settings: ServerSettings): McpEndpointClass {
         caller,
         call: callOf(caller, ctx.request.signal, this.#resolver),
         id,
+        legacy,
         params,
       });
 
-      if (!outcome.ok) return rpcResponse(outcome.failure.status, outcome.failure.body);
+      if (!outcome.ok) return rpcResponse(legacy ? 200 : outcome.failure.status, outcome.failure.body);
+
+      if (legacy) return rpcResponse(200, { jsonrpc: '2.0', id, result: shapeLegacy(outcome.result) });
 
       return rpcResponse(200, {
         jsonrpc: '2.0',

@@ -129,6 +129,7 @@ describe('the request ladder of an MCP endpoint', () => {
     const wrongMethod = await ask('server/discover', {}, { 'mcp-method': 'tools/list' });
     const unknown = await ask('nothing/here', {});
     const legacy = await ask('initialize', { protocolVersion: '2025-11-25' }, { 'mcp-protocol-version': '2025-11-25' }, {});
+    const eraless = await ask('tools/list', {}, { 'mcp-protocol-version': '' }, {});
     const nameless = await ask('tools/call', { name: 'a' });
     const named = await ask('tools/call', { name: 'a' }, { 'mcp-name': 'b' });
 
@@ -141,7 +142,11 @@ describe('the request ladder of an MCP endpoint', () => {
     expect([noCapabilities.status, (await rpc(noCapabilities)).error?.code]).toEqual([400, -32602]);
     expect([wrongMethod.status, (await rpc(wrongMethod)).error?.code]).toEqual([400, -32020]);
     expect([unknown.status, (await rpc(unknown)).error?.code]).toEqual([404, -32601]);
-    expect([legacy.status, (await rpc(legacy)).error?.code], 'a legacy initialize is not served yet').toEqual([400, -32022]);
+    expect([legacy.status, (await rpc(legacy)).error], 'a legacy initialize is served').toEqual([200, undefined]);
+    const erelessBody = await rpc(eraless);
+
+    expect([eraless.status, erelessBody.error?.code]).toEqual([400, -32022]);
+    expect(erelessBody.error?.data.supported).toEqual(['2026-07-28', '2025-11-25', '2025-06-18']);
     expect([nameless.status, (await rpc(nameless)).error?.code]).toEqual([400, -32020]);
     expect([named.status, (await rpc(named)).error?.code]).toEqual([400, -32020]);
   });
@@ -169,7 +174,7 @@ describe('the request ladder of an MCP endpoint', () => {
       id: 'abc',
       result: {
         resultType: 'complete',
-        supportedVersions: ['2026-07-28'],
+        supportedVersions: ['2026-07-28', '2025-11-25', '2025-06-18'],
         capabilities: { tools: {}, resources: {} },
         instructions: `Use it for office work.\n\n${MCP_DATA_NOTICE}`,
         ttlMs: 0,

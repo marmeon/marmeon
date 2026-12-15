@@ -14,10 +14,15 @@ export interface MethodInput {
   readonly caller: McpCaller<unknown>;
   readonly call: McpCall<unknown>;
   readonly id: RpcId;
+  /** Whether a 2025-era client asked: only the code of "resource not found" differs between the eras. */
+  readonly legacy: boolean;
   readonly params: Readonly<Record<string, unknown>>;
 }
 
-/** A method's answer: the `result` object (the endpoint adds `resultType` and the server info), or the error and its HTTP status. */
+/**
+ * A method's answer: the `result` object, or the error and its HTTP status. For a 2026-07-28 request the endpoint adds `resultType` and
+ * the server info; a 2025 call gets the plain result, and its errors always travel with status 200.
+ */
 export type MethodOutcome =
   | { readonly ok: true; readonly result: JsonObject }
   | { readonly ok: false; readonly failure: RpcFailure };
@@ -28,7 +33,7 @@ export const answered = (result: JsonObject): MethodOutcome => ({ ok: true, resu
 
 export const refused = (failure: RpcFailure): MethodOutcome => ({ ok: false, failure });
 
-/** A method of the table that has no code yet: answered as an unknown method (404). */
+/** A method of the table that has no code yet: answered as an unknown method (404 in the 2026-07-28 era, 200 in the 2025 one). */
 export const notYet =
   (method: string): Method =>
   ({ id }) =>

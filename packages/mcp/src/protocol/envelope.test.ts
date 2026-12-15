@@ -3,9 +3,9 @@ import { classify as classifyWith } from './envelope.ts';
 
 const VERSION = '2026-07-28';
 
-/** Without raw headers, as most tests have none to give. */
+/** Without raw headers, as most tests have none to give; legacy support off unless a test turns it on. */
 function classify(headers: Headers, body: unknown, options?: { legacy?: boolean }) {
-  return classifyWith(headers, body, undefined, options);
+  return classifyWith(headers, body, undefined, { legacy: false, ...options });
 }
 
 const meta = () => ({
@@ -168,10 +168,90 @@ describe('classify: the protocol version', () => {
     ).toMatchObject({ kind: 'legacy', id: 2, version: '2025-06-18' });
   });
 
-  it('still refuses an unknown era with the flag on', () => {
+  it('still refuses an unknown era with the flag on, naming the versions of both eras', () => {
     const result = rejected(classify(new Headers(), { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { legacy: true }));
 
     expect(result.body.error.code).toBe(-32022);
+    expect(result.body.error.data).toEqual({ supported: ['2026-07-28', '2025-11-25', '2025-06-18'] });
+    expect(result.body.error.message).toContain('2025-06-18');
+  });
+
+  it('names the versions of both eras for a header-only call with the default flag', () => {
+    const result = rejected(
+      classifyWith(
+        new Headers({ 'MCP-Protocol-Version': '2024-11-05' }),
+        { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+        undefined,
+      ),
+    );
+
+    expect(result.body.error.data).toEqual({ supported: ['2026-07-28', '2025-11-25', '2025-06-18'], requested: '2024-11-05' });
+  });
+
+  it('serves a header-only 2025 call by default', () => {
+    expect(
+      classifyWith(
+        new Headers({ 'MCP-Protocol-Version': '2025-11-25' }),
+        { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+        undefined,
+      ),
+    ).toMatchObject({ kind: 'legacy', version: '2025-11-25' });
+  });
+
+  it('says a 2025 version in _meta is not how those revisions are sent, and lists the modern versions', () => {
+    const body = call();
+
+    (body.params._meta as Record<string, unknown>)['io.modelcontextprotocol/protocolVersion'] = '2025-11-25';
+    const result = rejected(classify(headers({ 'MCP-Protocol-Version': '2025-11-25' }), body, { legacy: true }));
+
+    expect(result.body.error.code).toBe(-32022);
+    expect(result.body.error.data).toEqual({ supported: ['2026-07-28'], requested: '2025-11-25' });
+    expect(result.body.error.message).toContain('2025 revisions are sent without');
+  });
+
+  describe('in the legacy era', () => {
+    const legacyCall = (method: string, params: Record<string, unknown> = {}) => ({ jsonrpc: '2.0', id: 3, method, params });
+    const withRaw = (hs: Headers, body: unknown, raw: string[]) => classifyWith(hs, body, raw, { legacy: true });
+    const legacyHeaders = (entries: Record<string, string> = {}) =>
+      new Headers({ 'MCP-Protocol-Version': '2025-11-25', ...entries });
+
+    it('refuses an Mcp-Method that is not the method of the body', () => {
+      const result = rejected(
+        classify(legacyHeaders({ 'Mcp-Method': 'tools/list' }), legacyCall('tools/call', { name: 'a' }), { legacy: true }),
+      );
+
+      expect([result.status, result.body.error.code]).toEqual([400, -32020]);
+    });
+
+    it('refuses an Mcp-Name that is not the name or URI in the body, and one that is repeated', () => {
+      const named = legacyCall('tools/call', { name: 'danger' });
+
+      expect(rejected(classify(legacyHeaders({ 'Mcp-Name': 'about' }), named, { legacy: true })).body.error.code).toBe(-32020);
+      expect(
+        rejected(withRaw(legacyHeaders({ 'Mcp-Name': 'danger, danger' }), named, ['Mcp-Name', 'danger', 'mcp-name', 'danger']))
+          .body.error.code,
+      ).toBe(-32020);
+      expect(
+        rejected(
+          classify(legacyHeaders({ 'Mcp-Name': 'app://a' }), legacyCall('resources/read', { uri: 'app://b' }), { legacy: true }),
+        ).body.error.code,
+      ).toBe(-32020);
+    });
+
+    it('serves a call whose headers agree, or that sends none of them', () => {
+      const named = legacyCall('tools/call', { name: 'danger' });
+
+      expect(classify(legacyHeaders({ 'Mcp-Method': 'tools/call', 'Mcp-Name': 'danger' }), named, { legacy: true }).kind).toBe(
+        'legacy',
+      );
+      expect(classify(legacyHeaders(), named, { legacy: true }).kind).toBe('legacy');
+    });
+  });
+
+  it('serves legacy calls by default', () => {
+    const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } };
+
+    expect(classifyWith(new Headers(), init, undefined)).toMatchObject({ kind: 'legacy', version: '2025-06-18' });
   });
 
   it('cuts a requested header version to 200 characters in the data', () => {

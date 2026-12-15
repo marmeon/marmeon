@@ -157,10 +157,11 @@ step with it is up to you.
 A resource is visible to a token by the same rule as a tool: the token holds every scope in `scopes`, or `scopes` is `everyToken`.
 `resources/list` shows the visible resources in registration order (`uri`, `name`, `title`, `description`, `mimeType`),
 `resources/templates/list` answers an empty list, and both answer `ttlMs: 0` and `cacheScope: "private"`, as does `resources/read`, so no client cache hands the contents a token read to another token. A cursor gets `-32602`.
-A server registered without `resources` answers all three methods as unknown (`-32601`, HTTP 404), and `server/discover` announces no `resources` capability.
+A server registered without `resources` answers all three methods as unknown (`-32601`, HTTP 404; `200` for a client of the
+[2025 revisions](#clients-of-the-2025-revisions)), and `server/discover` announces no `resources` capability.
 
 `resources/read` finds the resource among the visible ones only. A resource the token cannot see gets the same answer, byte for
-byte, as a URI that does not exist: an error in the body of a `200` response, `-32602`, with the message `Resource not found` and `data: { "uri": "<uri>" }`.
+byte, as a URI that does not exist: an error in the body of a `200` response, `-32602` (`-32002` for a client of the [2025 revisions](#clients-of-the-2025-revisions)), with the message `Resource not found` and `data: { "uri": "<uri>" }`.
 Its `read()` does not run. A `uri` with a comma needs the base64 form of `Mcp-Name` when the request carries no raw header lines (an in-process request, `TestApp`), see
 [protocol versions](#protocol-versions).
 
@@ -293,13 +294,36 @@ through a browser cannot use it.
 
 ## Protocol versions
 
-The endpoint speaks the revision `2026-07-28` of the protocol. Each request is one JSON message in a POST, with
-`Content-Type: application/json`, and each answer is JSON, never an event stream. The request names its version in
-`params._meta['io.modelcontextprotocol/protocolVersion']` and in the `MCP-Protocol-Version` header, and the two must agree. It
-sends its capabilities in `params._meta['io.modelcontextprotocol/clientCapabilities']`, an object that may be empty. It also sends `Mcp-Method`, and for `tools/call` and
-`resources/read` the `Mcp-Name` of the tool or the URI. A header that is missing or differs from the body is `400` with the code
-`-32020`; a version that is missing from `_meta` or that the endpoint does not speak is `400` with `-32022`, and the answer lists
-the versions it does speak (`supported`); missing capabilities are `400` with `-32602`. A message without `id` is a notification and gets `202` and no body.
+The endpoint speaks the revision `2026-07-28` of the protocol, and the revisions `2025-11-25` and `2025-06-18` without sessions
+([below](#clients-of-the-2025-revisions)). Each request is one JSON message in a POST, with `Content-Type: application/json`, and
+each answer is JSON, never an event stream.
+
+A request of the `2026-07-28` revision names its version in `params._meta['io.modelcontextprotocol/protocolVersion']` and in the
+`MCP-Protocol-Version` header, and the two must agree. It sends its capabilities in
+`params._meta['io.modelcontextprotocol/clientCapabilities']`, an object that may be empty. It also sends `Mcp-Method`, and for
+`tools/call` and `resources/read` the `Mcp-Name` of the tool or the URI. A header that is missing or differs from the body is `400`
+with the code `-32020`. A version in `_meta` that the endpoint does not speak is `400` with `-32022`, and the answer lists the
+versions of this revision (`supported`). A call without a version in `_meta` is `400` with `-32022` too, unless the method is
+`initialize` or its header names a 2025 revision. The `-32022` answer to such a call names the versions of both eras in
+`supported`, as the call may come from either. Missing capabilities are `400`
+with `-32602`. A message without `id` is a notification and gets `202` and no body.
+
+### Clients of the 2025 revisions
+
+A client that starts with `initialize` is served too, and it needs no session. `initialize` answers the version the client asked
+for when it is `2025-11-25` or `2025-06-18`, and `2025-11-25` for any other. The answer carries no `Mcp-Session-Id`, and
+the endpoint keeps nothing between two requests. Every later request sends `MCP-Protocol-Version` with one of those two versions;
+without it, or with another, the answer is `400` with `-32022` and lists the versions of both eras. Such a client may call `ping`,
+`tools/list`, `tools/call`, `resources/list`, `resources/read` and `resources/templates/list`, with the same scopes, the same
+results as in the `2026-07-28` era. A hidden tool or resource answers exactly like one that does not exist, as there: `-32602` for a
+tool and `-32002` for a resource in these revisions. The answers have no `resultType` and no cache hints, as those revisions define
+them. Every error a method returns, an unknown method included, comes with HTTP status `200`; the `500` for a `tools` or `resources`
+function that returns the wrong thing stays a `500`. `Mcp-Method` and `Mcp-Name` may be left out, but one that is sent must agree
+with the body, as in the `2026-07-28` era, or the answer is `400` with `-32020`.
+
+The token, the `Origin` check and the rate limit apply before the endpoint looks at the version, so a request of either era
+needs the same token. A `GET` or `DELETE` is `405` with `Allow: POST`: the endpoint sends no events and keeps no sessions, which
+the 2025 revisions allow. `server/discover` lists the versions of both eras in `supportedVersions`.
 
 A header must be sent once. Where the server sees the header lines of the connection, a repeated `MCP-Protocol-Version`,
 `Mcp-Method` or `Mcp-Name` is refused. Where it does not, for example in a test that calls the app in-process, a comma in

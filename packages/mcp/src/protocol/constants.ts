@@ -1,11 +1,14 @@
 /** Protocol revisions served with per-request metadata and no initialization handshake. */
 export const MODERN_VERSIONS: readonly string[] = Object.freeze(['2026-07-28']);
 
-/** Revisions that start with `initialize`; this endpoint serves them without sessions once legacy support is switched on. */
+/** Revisions that start with `initialize`; this endpoint serves them without sessions. */
 export const LEGACY_VERSIONS: readonly string[] = Object.freeze(['2025-11-25', '2025-06-18']);
 
 /** Whether `classify` hands legacy calls on instead of rejecting them. */
-export const LEGACY_ENABLED = false;
+export const LEGACY_ENABLED = true;
+
+/** Every revision the endpoint speaks, the modern one first. */
+export const ALL_VERSIONS: readonly string[] = Object.freeze([...MODERN_VERSIONS, ...LEGACY_VERSIONS]);
 
 export const META_PROTOCOL_VERSION = 'io.modelcontextprotocol/protocolVersion';
 export const META_CLIENT_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities';

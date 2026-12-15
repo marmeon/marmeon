@@ -1,5 +1,5 @@
 import { Logger } from '@marmeon/core';
-import { INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND } from '../protocol/constants.ts';
+import { INTERNAL_ERROR, INVALID_PARAMS, LEGACY_RESOURCE_NOT_FOUND, METHOD_NOT_FOUND } from '../protocol/constants.ts';
 import { quoted, rpcError } from '../protocol/errors.ts';
 import { isJson, type JsonObject } from '../json.ts';
 import { isMimeType, type StoredResource } from '../resources.ts';
@@ -112,7 +112,17 @@ const readResource: Method = async (input) => {
   // Only the resources this token sees are looked at: a hidden resource answers as a URI that does not exist, byte for byte.
   const resource = visible(registered, input.caller).find((candidate) => candidate.uri === uri);
 
-  if (resource === undefined) return invalidParams(input, 'Resource not found', { uri });
+  if (resource === undefined) {
+    return refused(
+      rpcError(
+        input.id,
+        input.legacy ? LEGACY_RESOURCE_NOT_FOUND : INVALID_PARAMS,
+        'Resource not found',
+        { uri },
+        { inBand: true },
+      ),
+    );
+  }
 
   let outcome: unknown;
 
