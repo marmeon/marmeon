@@ -62,7 +62,7 @@ import { AssertionError } from 'node:assert';
 import { isIP } from 'node:net';
 import { stripVTControlCharacters } from 'node:util';
 import type { ActingAsGuard, ActingAsProofs } from '@marmeon/auth/testing';
-import type { AuthUser } from '@marmeon/auth';
+import type { AuthUser, GuardAccessTokensDefinition, GuardDefinition } from '@marmeon/auth';
 import type { HttpClientFake } from '@marmeon/fetch/testing';
 import type { ChatFake } from '@marmeon/chat-notifications/testing';
 import type { SearchFake } from '@marmeon/search/testing';
@@ -636,7 +636,7 @@ interface Defaults {
   /** The guard of a package (or a slot) the user signs in to, and what its session proved; none for the app's guard. */
   readonly guard?: { readonly guard: unknown; readonly proofs: { readonly twoFactorAt?: Date; readonly confirmedAt?: Date } };
   /** Signed in through an API token with these abilities instead of the session (`actingAs(user, { guard: 'api' })`). */
-  readonly token?: { readonly user: AuthUser; readonly abilities: readonly string[] };
+  readonly token?: { readonly user: AuthUser; readonly abilities: readonly string[]; readonly guard?: unknown };
   /**
    * The id of the session `withSession`/`actingAs` start — the same for every request of this view (and the views made from it),
    * written afresh with their data before each: like one browser, so what binds to a session (an upload) carries over.
@@ -1328,19 +1328,52 @@ export class TestApp {
    * Signed in as `user` — the session holds exactly what a login leaves: `app.actingAs(ada).get('/users/me')`. With
    * `{ guard: 'api' }`, through a real API token instead (`Authorization: Bearer …`). With `{ guard: OfficeGuard }`, as a user of
    * a guard of a package: the session holds that guard's sign-in and nothing of the app's, so the app's routes see nobody.
-   * `twoFactorAt` and `confirmedAt` date what the guard's session proved. A later session `actingAs()` replaces the earlier session sign-in; a token set with `{ guard: 'api' }` stays beside it. An untyped `{ guard: undefined }` without dates is the app's, and with dates it throws. Needs
+   * `{ guard: OfficeGuard, token: { abilities } }` sends a real token of a guard defined with `accessTokens: true` instead: only that guard's
+   * `authenticateToken()` accepts it, `abilities` default to `['*']`, and `twoFactorAt` and `confirmedAt` are not allowed beside it.
+   * The request fails for a slot, a guard without `accessTokens: true` and a guard no provider registered.
+   * `twoFactorAt` and `confirmedAt` date what the guard's session proved. A later session `actingAs()` replaces the earlier session sign-in; a token stays beside it. An untyped `{ guard: undefined }` without dates is the app's, and with dates it throws. Needs
    * @marmeon/auth; the user must exist (in the guard's own table, for a guard).
    * See `docs/authentication.md#testing-as-a-guard-of-a-package`.
    */
   actingAs<U extends { readonly id: string | number }>(
     user: NoInfer<U>,
-    options: { guard: ActingAsGuard<U> } & ActingAsProofs,
+    options: {
+      guard: GuardDefinition<U> & GuardAccessTokensDefinition<U>;
+      token: { abilities?: readonly string[] };
+      twoFactorAt?: never;
+      confirmedAt?: never;
+    },
+  ): TestApp;
+  actingAs<U extends { readonly id: string | number }>(
+    user: NoInfer<U>,
+    options: { guard: ActingAsGuard<U>; token?: never } & ActingAsProofs,
   ): TestApp;
   actingAs(user: AuthUser, options?: { guard?: 'web' } | { guard: 'api'; abilities?: readonly string[] }): TestApp;
   actingAs(
     user: AuthUser | { readonly id: string | number },
-    options: { guard?: unknown; abilities?: readonly string[]; twoFactorAt?: Date; confirmedAt?: Date } = {},
+    options: {
+      guard?: unknown;
+      abilities?: readonly string[];
+      token?: { abilities?: readonly string[] };
+      twoFactorAt?: Date;
+      confirmedAt?: Date;
+    } = {},
   ): TestApp {
+    if (options.token !== undefined) {
+      if (typeof options.token !== 'object' || options.token === null)
+        throw new TypeError('actingAs(): `token` is an object, `{ abilities?: string[] }`.');
+      if (options.abilities !== undefined)
+        throw new TypeError('actingAs(): the abilities of a guard token go in `token: { abilities }`, not beside it.');
+      if (options.twoFactorAt !== undefined || options.confirmedAt !== undefined)
+        throw new TypeError(
+          'actingAs(): `token` sends a token, which proves no session: it takes no `twoFactorAt` or `confirmedAt`.',
+        );
+      if (options.guard === undefined || typeof options.guard === 'string')
+        throw new TypeError('actingAs(): `token` needs `guard`, a guard made by defineGuard() with `accessTokens: true`.');
+
+      return this.#with({ token: { user: user as AuthUser, abilities: options.token.abilities ?? ['*'], guard: options.guard } });
+    }
+
     if (options.guard === 'api') return this.#with({ token: { user: user as AuthUser, abilities: options.abilities ?? ['*'] } });
     if (options.guard === undefined || options.guard === 'web') {
       // Only the guard overload has the dates: an untyped caller whose guard came up empty must not get the app's user with them.
@@ -1690,9 +1723,11 @@ export class TestApp {
     if (this.#defaults.token) {
       const auth = this.#shared.auth;
 
-      if (!auth) throw new Error("actingAs(…, { guard: 'api' }) needs @marmeon/auth in the app.");
+      if (!auth) throw new Error('actingAs() with a token needs @marmeon/auth in the app.');
       const { user, abilities } = this.#defaults.token;
-      const token = await auth.authenticatedToken(this.application.container, user, abilities);
+      const token = await ('guard' in this.#defaults.token
+        ? auth.authenticatedToken(this.application.container, user, abilities, this.#defaults.token.guard as never)
+        : auth.authenticatedToken(this.application.container, user, abilities));
 
       tokenHeader.authorization = `Bearer ${token}`;
     }

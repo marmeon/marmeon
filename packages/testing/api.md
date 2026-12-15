@@ -150,7 +150,18 @@ export declare class TestApp {
     actingAs<U extends {
         readonly id: string | number;
     }>(user: NoInfer<U>, options: {
+        guard: GuardDefinition<U> & GuardAccessTokensDefinition<U>;
+        token: {
+            abilities?: readonly string[];
+        };
+        twoFactorAt?: never;
+        confirmedAt?: never;
+    }): TestApp;
+    actingAs<U extends {
+        readonly id: string | number;
+    }>(user: NoInfer<U>, options: {
         guard: ActingAsGuard<U>;
+        token?: never;
     } & ActingAsProofs): TestApp;
     actingAs(user: AuthUser, options?: {
         guard?: 'web';

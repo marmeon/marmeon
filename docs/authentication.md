@@ -1935,7 +1935,7 @@ The session holds the guard's keys and nothing of the app's, so the routes of th
 open the guard's routes. Without `guard`, `actingAs()` signs in the app's user, and a user of the guard needs the option. The user must exist in
 the guard's own table, or the request fails. A guard that no provider registered, and a value that is not a guard, fail the request too.
 The user's type has to be the guard's user type, which the compiler checks. A later session `actingAs()` on a view replaces the earlier session sign-in, so one view
-signs in to one guard; a token set with `{ guard: 'api' }` stays beside it.
+signs in to one guard; a token (`{ guard: 'api' }` or `token`) stays beside it.
 
 A guard defined with `twoFactor` counts an account that has a factor in the guard's tables as having proven it, as the app's `actingAs()` does. An account without a factor has no
 proof: `confirmedSecondFactor()` lets it through and `twoFactor()` sends it to set one up. `twoFactorAt` and `confirmedAt` date what the session proved, in the app's time, so that a test can
@@ -1951,6 +1951,28 @@ await app.actingAs(ada, { guard: OfficeGuard, twoFactorAt: stale }).get('/office
 
 A guard slot works the same way: `actingAs(user, { guard: EditorSlot })` signs in as a user of the guard the package bound the slot to, or of the
 app when it bound `'web'`. A slot nobody bound fails the request, and `cookieNames()`, with error [A8](errors.md#server-error-codes).
+
+A guard defined with `accessTokens: true` takes `token` instead of a session: `actingAs(user, { guard, token })` sends a real token of the guard, made by
+the guard's own store, in the `Authorization` header. `abilities` lists what it grants and defaults to `['*']`.
+
+```ts
+// Routes of the app under test: `/office/api/me` needs no ability, `/office/api/write` needs `office:write`.
+const byToken = Route.authorize(everyone).middleware(OfficeGuard.authenticateToken());
+
+byToken.get('/office/api/me', Me);
+byToken.middleware(OfficeGuard.abilities('office:write')).post('/office/api/write', Write);
+```
+
+```ts
+const acting = app.actingAs(ada, { guard: OfficeGuard, token: { abilities: ['office:read'] } });
+await acting.get('/office/api/me').assertOk();
+await acting.post('/office/api/write').assertForbidden();
+await app.actingAs(ada, { guard: OfficeGuard, token: {} }).post('/office/api/write').assertOk();
+```
+
+Only that guard's `authenticateToken()` takes the token. The app's token routes (behind `authenticate('api')`) and another guard's answer 401, and the session routes of the guard
+see nobody. A guard defined without `accessTokens: true`, a slot and a guard that no provider registered fail the request. `token` needs `guard`, takes
+no `twoFactorAt` or `confirmedAt`, and a later `actingAs()` with a token replaces the earlier one.
 
 A guard has its own session keys, so the app's `assertAuthenticated()` and `assertGuest()` read the app's sign-in only: after a guard's sign-out,
 `assertGuest()` without options passes whether or not the guard's user is still signed in. Name the guard in the assertion:
