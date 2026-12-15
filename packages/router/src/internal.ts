@@ -24,7 +24,7 @@ export type { PageAlternatesSource } from './page-alternates.ts';
 export { UrlLocales } from './url-locales.ts';
 export { anonymousRestOf, matchParams, tokenizePattern } from './pattern.ts';
 export { localLocation } from './local-location.ts';
-export { addsOf, isMiddlewareClass } from './middleware.ts';
+export { addsOf, answersJsonOnly, isMiddlewareClass, markJsonAnswering } from './middleware.ts';
 export { withQueuedCookies } from './cookies.ts';
 export { isResponse } from './response.ts';
 export { keepFromSharedCaches, keptFromSharedCaches, SharedCacheWarnings } from './cache-control.ts';

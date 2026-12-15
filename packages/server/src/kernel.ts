@@ -81,6 +81,7 @@ import {
   ValidationError,
 } from '@marmeon/router';
 import {
+  answersJsonOnly,
   clientIp,
   compileRouteTable,
   createRequestState,
@@ -1193,7 +1194,10 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     // as the tab does: it reads the session to check who listens, never writes it — no cookie, no flash data taken. The live
     // stream's path is read-only by itself: a request without the header (a script, a proxy that drops it) must not
     // start, extend or save a session there either.
-    const stream = routePath === LIVE_PATH || request.headers.get('accept')?.includes('text/event-stream') === true;
+    // A route that declared it answers JSON only (the MCP endpoint) is no stream whatever the header lists.
+    const stream =
+      routePath === LIVE_PATH ||
+      (request.headers.get('accept')?.includes('text/event-stream') === true && !answersJsonOnly(matched.get(request)));
     // The tabs' question for the session's epoch: it reads the session, never writes it — it starts none, extends none
     // (a tab becoming visible is no activity), takes no flash data, sets no cookie.
     const epoch = routePath === SESSION_PATH;

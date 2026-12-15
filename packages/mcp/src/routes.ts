@@ -2,6 +2,7 @@ import { authenticate } from '@marmeon/auth';
 import { Limit } from '@marmeon/cache';
 import { throttleFor } from '@marmeon/cache/internal';
 import type { HttpContext, MiddlewareClass, Next } from '@marmeon/http';
+import { markJsonAnswering } from '@marmeon/router/internal';
 import { defineRoutes, everyone, type RouteDefinitions } from '@marmeon/router';
 import type { McpEndpointClass } from './endpoint.ts';
 import type { ServerSettings } from './define-server.ts';
@@ -38,6 +39,10 @@ class NoStore {
     }
   }
 }
+
+// A client of Streamable HTTP lists `text/event-stream` in `Accept` on every POST, yet gets one JSON answer: the server must not
+// run such a request read-only like an event stream.
+markJsonAnswering(NoStore);
 
 /** GET: a server that sends no events answers none, and says which method it takes. DELETE has no route: it is the router's 404, as a server without sessions has nothing to end. */
 class MethodNotAllowed {

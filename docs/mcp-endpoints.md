@@ -98,8 +98,7 @@ name is cut after 200 characters of its JSON text). Its input check and its hand
 run, so a token learns nothing about the tools it is not allowed to use.
 
 When `tools` is a function, it runs for every `tools/list` and `tools/call` and its result goes through the check that `register()` makes: every entry
-comes from this server's `tool()`, and every name appears once. A function that returns anything else answers that request with
-`500`, logs error [H17](errors.md#server-error-codes) and sends no list, not even the tools that were fine.
+comes from this server's `tool()`, and every name appears once. A function that returns anything else is a mistake in your code: [Registering](#registering) says what the endpoint answers.
 
 `tools/list` answers `ttlMs: 0` and `cacheScope: "private"`: the list differs from token to token, so no cache may share it. The
 endpoint sends no `nextCursor`, and a request with a `cursor` gets `-32602`.
@@ -191,7 +190,7 @@ replaced: `data: { "error": "result-too-large", "message": "The result is longer
 
 The answer never holds an empty `contents`.
 
-When `resources` is a function, it runs for every `resources/list`, `resources/templates/list` and `resources/read`, and its result goes through the check of `register()`. A function that returns anything else answers that request with `500` and logs error [H17](errors.md#server-error-codes), as for tools.
+When `resources` is a function, it runs for every `resources/list`, `resources/templates/list` and `resources/read`, and its result goes through the check of `register()`. A function that returns anything else is handled as for tools ([Registering](#registering)).
 
 ## Registering
 
@@ -210,7 +209,7 @@ export class OrdersServiceProvider implements ServiceProvider {
 
 `tools` and `resources` are lists, or functions that return one when a request comes in. Give `resources` only when the server has
 some. A list is checked when you register it: every entry must come from this server's `tool()` or `resource()`, and a name or URI
-may appear once. The result of a function is checked the same way on every list, call and read of tools and resources, as [Scopes and what a token sees](#scopes-and-what-a-token-sees) and [Resources](#resources) describe. Registering the same server twice in one container is error [H17](errors.md#server-error-codes) as well.
+may appear once. The result of a function is checked the same way on every list, call and read of tools and resources, as [Scopes and what a token sees](#scopes-and-what-a-token-sees) and [Resources](#resources) describe. A function that returns anything else answers that request with `500`, logs error [H17](errors.md#server-error-codes) and sends no list, not even the entries that were fine. Registering the same server twice in one container is error H17 as well.
 
 ## Putting it on a route
 
@@ -232,7 +231,7 @@ export class OrdersServiceProvider implements ServiceProvider {
 
 The endpoint answers `POST /desk/mcp`, limited to 120 requests a minute per token ([Rate limit](#rate-limit)). `path` changes `/mcp`, and `middleware` lists middleware classes that run before everything
 else on these routes, for example one that answers 404 where the endpoint is switched off. GET and HEAD on the path answer
-`405` with `Allow: POST`: the endpoint sends no events. DELETE has no route and gets the router's `404`: the endpoint keeps no sessions to end.
+`405` with `Allow: POST`: the endpoint sends no events. DELETE has no route and gets the router's `404`: the endpoint keeps no sessions, so it has none to end, and a client of the 2025 revisions needs none.
 
 The `api` group starts no session and sets no cookie, and it has no CSRF check, because a token in the `Authorization` header is not
 sent by the browser by itself. The endpoint sets no cookie and no `Mcp-Session-Id`, and every answer of the routes, the refusals of the token and the limit included, carries `Cache-Control: no-store`. Two answers have their own headers: a `500` raised outside the route's middleware, and the `413` for a request whose `Content-Length` is over `maxBodyBytes`, which the router refuses before any middleware runs.
@@ -306,7 +305,12 @@ expect(found.rpc.result?.structuredContent).toEqual({ number: 7, status: 'open' 
 The methods are `discover()`, `listTools()`, `callTool(name, arguments)`, `listResources()` and `readResource(uri)`. The client
 chooses the form of the `Mcp-Name` header itself, so a resource URI that a header cannot carry as it is still arrives. `send(body, headers)`
 posts a body and headers as you give them, to test a request the methods cannot build, such as a header that disagrees with the body.
-A request without `actingAs` has no token and gets `401`.
+A request without `actingAs` has no token and gets `401`. For a server of a package's guard, name the guard and its token, as in
+[Testing as a guard of a package](authentication.md#testing-as-a-guard-of-a-package):
+
+```ts title="modules/orders/mcp.test.ts"
+const client = app.actingAs(editor, { guard: OfficeGuard, token: { abilities: ['orders:read'] } }).mcp('/office/mcp');
+```
 
 ## Example: an app
 
@@ -480,12 +484,11 @@ without it, or with another, the answer is `400` with `-32022` and lists the ver
 results as in the `2026-07-28` era. A hidden tool or resource answers exactly like one that does not exist, as there: `-32602` for a
 tool and `-32002` for a resource in these revisions. The answers have no `resultType` and no cache hints, as those revisions define
 them. Every error a method returns, an unknown method included, comes with HTTP status `200`; the `500` for a `tools` or `resources`
-function that returns the wrong thing stays a `500`. `Mcp-Method` and `Mcp-Name` may be left out, but one that is sent must agree
+function that returns the wrong thing stays a `500` ([Registering](#registering)). `Mcp-Method` and `Mcp-Name` may be left out, but one that is sent must agree
 with the body, as in the `2026-07-28` era, or the answer is `400` with `-32020`.
 
 The token, the `Origin` check and the rate limit apply before the endpoint looks at the version, so a request of either era
-needs the same token. A `GET` is `405` with `Allow: POST` and a `DELETE` is `404`: the endpoint sends no events and keeps no sessions, which
-the 2025 revisions allow. `server/discover` lists the versions of both eras in `supportedVersions`.
+needs the same token. The methods other than POST answer as [Putting it on a route](#putting-it-on-a-route) says. `server/discover` lists the versions of both eras in `supportedVersions`.
 
 A header must be sent once. Where the server sees the header lines of the connection, a repeated `MCP-Protocol-Version`,
 `Mcp-Method` or `Mcp-Name` is refused. Where it does not, for example in a test that calls the app in-process, a comma in

@@ -241,7 +241,7 @@ export function modernRequest(
       body: JSON.stringify(body),
       headers: {
         'content-type': 'application/json',
-        accept: 'application/json',
+        accept: 'application/json, text/event-stream',
         'mcp-protocol-version': VERSION,
         'mcp-method': method,
         ...(options.token === undefined ? {} : { authorization: `Bearer ${options.token}` }),

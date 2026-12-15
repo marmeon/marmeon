@@ -48,7 +48,7 @@ export interface McpServerDefinition<U> {
   register(container: Container, registration: McpRegistration<U>): void;
   /**
    * The routes of the endpoint: POST `path` (`/mcp` by default) behind the `Origin` check, the token and a limit of 120 requests a
-   * minute per token, and 405 for GET. Load them into the `api` group. A `path` that does not begin with a single `/`,
+   * minute per token, and 405 for GET and HEAD (DELETE and other methods get the router's 404). Load them into the `api` group. A `path` that does not begin with a single `/`,
    * a `middleware` that is no list of middleware classes, options that are no object and an unknown option throw a `TypeError` with
    * error H17. See `docs/mcp-endpoints.md#putting-it-on-a-route`.
    */

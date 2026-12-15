@@ -105,7 +105,7 @@ export class McpTestClient {
    */
   send(body: unknown, headers: Record<string, string> = {}): PendingTestResponse<McpTestResponse> {
     const text = typeof body === 'string' ? body : JSON.stringify(body);
-    const sent: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json' };
+    const sent: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
     const replaced = new Set(Object.keys(headers).map((name) => name.toLowerCase()));
 
     for (const name of Object.keys(sent)) if (replaced.has(name)) delete sent[name];

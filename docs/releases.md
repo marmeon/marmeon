@@ -233,7 +233,7 @@ A reader never guesses and never falls back to a default.
 | [The server in `.mcp.json`](agents.md#what-the-command-owns) | `mcpServers.marmeon`: `command` and `args` | n/a: the entry is replaced, and the command says so | n/a |
 | [`--json` of a command](console.md) | `format`, the first key | n/a: the command prints its newest | n/a |
 | [Results of `marmeon mcp`'s tools](mcp.md#tools) | `format`, the first key of the document; the tool names and input schemas | n/a: the server answers in its newest | n/a |
-| [MCP endpoints](mcp-endpoints.md#protocol-versions) | the revision of the protocol: `MCP-Protocol-Version` and `_meta` of every request | `400` with `-32022` and the versions the endpoint speaks | the 2025 revisions are served without sessions; a request that names no version is `400` with `-32022`, unless it is `initialize` or its header names a 2025 revision |
+| [MCP endpoints](mcp-endpoints.md#protocol-versions) | the revision of the protocol: `MCP-Protocol-Version` and `_meta` of every request | `400` with `-32022`; `supported` lists the revision named in `_meta`, or both eras when `_meta` names none | the 2025 revisions are served without sessions; a request that names no version in `_meta` is `400` with `-32022`, unless it is `initialize` or its header names a 2025 revision |
 
 Some formats have no version of their own and are kept stable another way:
 
