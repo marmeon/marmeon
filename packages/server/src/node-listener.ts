@@ -6,7 +6,7 @@ import type { KernelConnection } from './kernel.ts';
 const PLAIN_HOST = /^[a-z0-9._-]+(?::(?:[1-5]\d{3,4}|[6-9]\d{3}))?$/;
 /** A last label `new URL` reads as a number (`2130706433`, `127.1`, `0x7f`) turns the host into an address: it never takes the plain path. */
 const NUMERIC_HOST = /(?:^|\.)(?:\d+|0x[0-9a-f]*)\.?(?::\d+)?$/i;
-const PLAIN_TARGET = /^\/[!#$&-;=?-[\]_a-z~]*$/;
+const PLAIN_TARGET = /^\/[!#$&'()*+,\-./0-9:;=?@A-Z[\]_a-z~]*$/;
 const DOT_SEGMENT = /\/\.\.?(?:[/?#]|$)/;
 /** The mark the kernel and the file bodies share. */
 const RELEASABLE = Symbol.for('marmeon.body.release');
