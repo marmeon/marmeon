@@ -35,10 +35,6 @@ export const FindOrder = Desk.tool({
 });
 ```
 
-> [!NOTE]
-> The package defines and registers servers. Serving one over HTTP, with the token check and the rate limit, is not part of this
-> page yet.
-
 ## Defining a server
 
 `defineMcpServer(name, options)` takes the name of the server and these options:
@@ -122,3 +118,98 @@ export class OrdersServiceProvider implements ServiceProvider {
 `tools` and `resources` are lists, or functions that return one when a request comes in. Give `resources` only when the server has
 some. A list is checked when you register it: every entry must come from this server's `tool()` or `resource()`, and a name or URI
 may appear once. Registering the same server twice in one container is error [H17](errors.md#server-error-codes) as well.
+
+## Putting it on a route
+
+`server.routes(options)` returns the routes of the endpoint. Load them into the `api` group, in the provider that registers the
+server:
+
+```ts title="modules/orders/OrdersServiceProvider.ts"
+import type { Container, ServiceProvider } from '@marmeon/core';
+import { Router } from '@marmeon/http';
+import { Desk, FindOrder } from './mcp.ts';
+
+export class OrdersServiceProvider implements ServiceProvider {
+  register(container: Container): void {
+    Desk.register(container, { tools: [FindOrder] });
+    container.make(Router).load({ group: 'api', prefix: '/desk' }, Desk.routes());
+  }
+}
+```
+
+The endpoint answers `POST /desk/mcp`, limited to 120 requests a minute per token ([Rate limit](#rate-limit)). `path` changes `/mcp`, and `middleware` lists middleware classes that run before everything
+else on these routes, for example one that answers 404 where the endpoint is switched off. GET and DELETE on the path answer
+`405` with `Allow: POST`: the endpoint sends no events and keeps no sessions.
+
+The `api` group starts no session and sets no cookie, and it has no CSRF check, because a token in the `Authorization` header is not
+sent by the browser by itself. The endpoint sets no cookie and no `Mcp-Session-Id`, and every answer of the routes, the refusals of the token and the limit included, carries `Cache-Control: no-store`. Two answers have their own headers: a `500` raised outside the route's middleware, and the `413` for a request whose `Content-Length` is over `maxBodyBytes`, which the router refuses before any middleware runs.
+Loading the routes of a server that no provider registered stops the start with error [H17](errors.md#server-error-codes).
+
+`server.tokenKey(ctx)` returns `<guard>:<token id>`, the key to count a token by. It throws for a request that does not come
+through this server's token middleware.
+
+## Who may call
+
+Every POST needs a personal token of the server's guard in `Authorization: Bearer <token>`. GET, DELETE and HEAD answer `405`
+without one. The routes run in this order: a header `Cache-Control: no-store` on every answer, your `middleware`, the `Origin`
+check, the token check, the [rate limit](#rate-limit), the endpoint. A request without a token, with a token that has expired or was
+revoked, or with a token of another guard (on a package guard's server, an API token of the app is another guard's token too) gets
+`401` with `WWW-Authenticate: Bearer`. The body is not read and your `tools` function does not run. `server/discover` needs a token too.
+
+A browser sends an `Origin` header, a native client does not. A request with an `Origin` that is neither the origin of `APP_URL` nor
+one of the server's `origins` gets `403` before the token is looked at, and the token is not marked as used. `null`, a value that is
+not an origin and an origin with a path or a different port are refused too. A request without `Origin` goes on to the token check.
+Bearer tokens are not sent by the browser on its own, so this is a second line of defence, and the protocol asks for it.
+
+Which tools and resources a token sees depends on its scopes, as [Tools](#tools) describes.
+
+## Rate limit
+
+Every token may send 120 requests a minute. The key is `<guard>:<token id>`, so two tokens never share a count, not even when their
+ids are alike in two guards' tables. The 121st request in a minute is `429` with `Retry-After`. A request that the `Origin` or the
+token check refused is not counted against any token.
+
+To change the limit, define the limiter the server names in its `limiter` property, in a provider's `boot()`, before or after the
+routes load. It replaces the default:
+
+```ts title="modules/orders/OrdersServiceProvider.ts"
+import { Limit, RateLimiter } from '@marmeon/cache';
+import type { Application, Container, ServiceProvider } from '@marmeon/core';
+import { Router } from '@marmeon/http';
+import { Desk, FindOrder } from './mcp.ts';
+
+export class OrdersServiceProvider implements ServiceProvider {
+  register(container: Container): void {
+    Desk.register(container, { tools: [FindOrder] });
+    container.make(Router).load({ group: 'api', prefix: '/desk' }, Desk.routes());
+  }
+
+  boot(app: Application): void {
+    app.container.make(RateLimiter).for(Desk.limiter, (ctx) => Limit.perMinute(30).by(Desk.tokenKey(ctx)));
+  }
+}
+```
+
+`Desk.tokenKey(ctx)` works where the token middleware has run, as in a limiter. It does not work in `routes({ middleware })`:
+that middleware runs before the token check and throws there. See [rate limiting](rate-limiting.md#applying-limits-to-routes).
+
+## Connecting a client
+
+Put the endpoint's URL and the token in the client's configuration, with the header `Authorization: Bearer <token>`. A user
+creates the token in your app, as for any [API token](api-tokens.md). The endpoint has no OAuth: a client that can only sign in
+through a browser cannot use it.
+
+## Protocol versions
+
+The endpoint speaks the revision `2026-07-28` of the protocol. Each request is one JSON message in a POST, with
+`Content-Type: application/json`, and each answer is JSON, never an event stream. The request names its version in
+`params._meta['io.modelcontextprotocol/protocolVersion']` and in the `MCP-Protocol-Version` header, and the two must agree. It
+sends its capabilities in `params._meta['io.modelcontextprotocol/clientCapabilities']`, an object that may be empty. It also sends `Mcp-Method`, and for `tools/call` and
+`resources/read` the `Mcp-Name` of the tool or the URI. A header that is missing or differs from the body is `400` with the code
+`-32020`; a version that is missing from `_meta` or that the endpoint does not speak is `400` with `-32022`, and the answer lists
+the versions it does speak (`supported`); missing capabilities are `400` with `-32602`. A message without `id` is a notification and gets `202` and no body.
+
+A header must be sent once. Where the server sees the header lines of the connection, a repeated `MCP-Protocol-Version`,
+`Mcp-Method` or `Mcp-Name` is refused. Where it does not, for example in a test that calls the app in-process, a comma in
+`Mcp-Name` counts as a repetition, so send a resource URI that contains a comma in the `=?base64?<base64 of the URI>?=` form. A comma in
+`MCP-Protocol-Version` or `Mcp-Method` is always refused.

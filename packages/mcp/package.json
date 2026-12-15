@@ -62,12 +62,17 @@
     "@marmeon/auth": "workspace:*",
     "@marmeon/cache": "workspace:*",
     "@marmeon/http": "workspace:*",
-    "@marmeon/router": "workspace:*"
+    "@marmeon/router": "workspace:*",
+    "@marmeon/server": "workspace:*"
   },
   "devDependencies": {
     "@marmeon/auth": "workspace:*",
     "@marmeon/cache": "workspace:*",
+    "@marmeon/database": "workspace:*",
+    "@marmeon/encryption": "workspace:*",
     "@marmeon/http": "workspace:*",
-    "@marmeon/router": "workspace:*"
+    "@marmeon/router": "workspace:*",
+    "@marmeon/server": "workspace:*",
+    "@marmeon/session": "workspace:*"
   }
 }

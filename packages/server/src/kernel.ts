@@ -42,6 +42,7 @@ import {
   ServerClosing,
   ServerServing,
   ENTRY_HEADER,
+  IncomingRawHeaders,
   IncomingRequest,
   isViewResult,
   LOCATION_HEADER,
@@ -242,10 +243,12 @@ export interface KernelConnection {
 /**
  * What a request brings that its URL and headers do not. `remoteAddress` is the socket's peer, given by the adapter; `parent`
  * is the page that asked, set only by the kernel's own in-process dispatch (an island, a layer's base) — never read from a caller.
+ * `rawHeaders` is the header list as the socket carried it, set only by the kernel's own Node listener (undefined everywhere else).
  */
 interface Peer {
   readonly remoteAddress?: string | undefined;
   readonly parent?: IslandParent | undefined;
+  readonly rawHeaders?: readonly string[] | undefined;
 }
 
 /** One request at one station: the request, its path as `requestPath` reads it (once), the values the entry matched and the peer. */
@@ -1144,6 +1147,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     remote: string | undefined,
     run: (scope: Container, state: RequestState, onTerminable: OnTerminable) => Promise<Response>,
     parent?: IslandParent,
+    rawHeaders?: readonly string[],
   ) => {
     const scope = container.createScope();
     // An island resolved in-process is from where its page's request is from.
@@ -1164,6 +1168,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     states.set(request, state);
     scope.instance(CookieJar, state.cookies); // injectable per request
     scope.instance(IncomingRequest, request); // which tab sent it (`x-marmeon-connection`), for the live Broadcaster
+    scope.instance(IncomingRawHeaders, { list: rawHeaders }); // what `Headers` joins: a header sent twice, for an endpoint that refuses it
     // Who sent it — for services without `ctx`: `Auth`'s SignedIn event. The header is read only when asked for.
     scope.instance(ClientInfo, {
       ip,
@@ -1375,6 +1380,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
           onError: (error) => renderError(error, request, scope),
         }),
       peer.parent,
+      peer.rawHeaders,
     );
 
   const register = (route: RouteDefinition) => {
@@ -1410,6 +1416,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
               },
             ),
           peer.parent,
+          peer.rawHeaders,
         );
       }
 
@@ -1433,6 +1440,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
             },
           ),
         peer.parent,
+        peer.rawHeaders,
       );
     };
 
@@ -1510,6 +1518,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
             });
           },
           peer.parent,
+          peer.rawHeaders,
         );
 
     entries.push(
@@ -1626,9 +1635,16 @@ function pageSummary(
 /** The peer of a request handed to `fetch`: only the socket's address, and only as a string — nothing else a caller passes counts. */
 function peerOf(connection: KernelConnection | undefined): Peer {
   const address = connection?.remoteAddress;
+  const raw = (connection as NodeConnection | undefined)?.[RAW_HEADERS];
+  const rawHeaders = Array.isArray(raw) ? { rawHeaders: raw as readonly string[] } : {};
 
-  return typeof address === 'string' ? { remoteAddress: address } : {};
+  return typeof address === 'string' ? { remoteAddress: address, ...rawHeaders } : rawHeaders;
 }
+
+/** The key only this module's Node listener sets on a connection: a caller of `fetch` cannot name it, so it cannot pass a header list. */
+const RAW_HEADERS = Symbol('marmeon.kernel.rawHeaders');
+
+type NodeConnection = KernelConnection & { readonly [RAW_HEADERS]?: readonly string[] };
 
 /** The URL `request()` asks for: an absolute `http(s)` URL as it is, else a path against `http://localhost`. */
 function absoluteUrl(input: string): string {
@@ -1792,9 +1808,15 @@ export async function startServer({
   let closeVite: (() => Promise<void>) | undefined;
   let kernel: HttpKernel;
   // The one place that still reads the Node connection: the socket's peer goes to the kernel as its `remoteAddress`.
-  const requestListener = getRequestListener((request, env) =>
-    kernel.fetch(request, { remoteAddress: env.incoming.socket?.remoteAddress }),
-  );
+  // Its header lines (name, value, name, …) go along, as the socket carried them: `Headers` joins a header sent twice.
+  const requestListener = getRequestListener((request, env) => {
+    const connection: NodeConnection = {
+      remoteAddress: env.incoming.socket?.remoteAddress,
+      [RAW_HEADERS]: env.incoming.rawHeaders,
+    };
+
+    return kernel.fetch(request, connection);
+  });
 
   if (mode === 'development') {
     const { vite, renderer } = await createViteDevRenderer({

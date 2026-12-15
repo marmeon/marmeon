@@ -173,7 +173,8 @@ export function expectsJson(request: Request): boolean {
 }
 
 /** Same rule as for form fields: a `__proto__` key never reaches the app, at any depth. Iterative, so depth cannot overflow the stack. */
-function dropProtoKeys(root: object): void {
+/** Drops every `__proto__` key at any depth and refuses a body nested deeper than 256 levels (`HttpError` 400). @internal */
+export function dropProtoKeys(root: object): void {
   // Parallel stacks instead of tuples: this runs over every node of a body up to the size limit.
   const nodes: object[] = [root];
   const depths: number[] = [1];

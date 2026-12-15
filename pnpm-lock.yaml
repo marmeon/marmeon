@@ -1005,12 +1005,24 @@ importers:
       '@marmeon/cache':
         specifier: workspace:*
         version: link:../cache
+      '@marmeon/database':
+        specifier: workspace:*
+        version: link:../database
+      '@marmeon/encryption':
+        specifier: workspace:*
+        version: link:../encryption
       '@marmeon/http':
         specifier: workspace:*
         version: link:../http
       '@marmeon/router':
         specifier: workspace:*
         version: link:../router
+      '@marmeon/server':
+        specifier: workspace:*
+        version: link:../server
+      '@marmeon/session':
+        specifier: workspace:*
+        version: link:../session
 
   packages/notifications:
     dependencies:

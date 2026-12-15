@@ -75,6 +75,11 @@ export interface McpResourceOptions<U, J = JsonValue> {
     readonly scopes: McpScopes;
     read(call: McpCall<U>): Result<McpResourceContents<J>, McpFailure> | Promise<Result<McpResourceContents<J>, McpFailure>>;
 }
+// McpRoutesOptions
+export interface McpRoutesOptions {
+    readonly path?: string;
+    readonly middleware?: readonly MiddlewareClass<{}, {}>[];
+}
 // McpScopes
 export type McpScopes = readonly [string, ...string[]] | typeof everyToken;
 // McpServerDefinition
@@ -84,6 +89,8 @@ export interface McpServerDefinition<U> {
     tool<I, R>(options: McpToolOptions<U, I, R>): McpTool<U>;
     resource<J = never>(options: McpResourceOptions<U, J>): McpResource<U>;
     register(container: Container, registration: McpRegistration<U>): void;
+    routes(options?: McpRoutesOptions): RouteDefinitions;
+    tokenKey(ctx: HttpContext): string;
 }
 // McpServerOptions
 export interface McpServerOptions<G> {

@@ -1,6 +1,7 @@
 // Type guarantees of `defineMcpServer()` and its tools — checked by `tsc` (typecheck), never run.
 import { defineGuard, type AuthUser, type Credentials, type UserProvider } from '@marmeon/auth';
 import { err, ok, type StandardSchemaV1 } from '@marmeon/core';
+import { defineMiddleware, type HttpContext, type Next } from '@marmeon/http';
 import { describe, expectTypeOf, it } from 'vitest';
 import { defineMcpServer, everyToken, type McpResource, type McpResourceContents, type McpTool } from './index.ts';
 
@@ -191,5 +192,35 @@ describe('defineMcpServer', () => {
 
     void both;
     void mime;
+  });
+});
+
+describe('the routes of a server', () => {
+  it('takes middleware classes that need nothing from the context, and a request context for the key', () => {
+    class Plain {
+      handle(_ctx: HttpContext, next: Next<{}>) {
+        return next();
+      }
+    }
+    class NeedsUser {
+      handle(ctx: HttpContext<{ readonly user: unknown }>, next: Next<{}>) {
+        void ctx.user;
+
+        return next();
+      }
+    }
+
+    Office.routes({ path: '/mcp', middleware: [Plain] });
+    // @ts-expect-error — it runs before the token: there is no `ctx.user` yet.
+    Office.routes({ middleware: [NeedsUser] });
+    // @ts-expect-error — a `defineMiddleware()` object is no class.
+    Office.routes({ middleware: [defineMiddleware('plain', (_ctx, next) => next())] });
+    // @ts-expect-error — an unknown option.
+    Office.routes({ middlewares: [Plain] });
+    // @ts-expect-error — the key is made from a request context, not from a token.
+    Office.tokenKey({ id: 1 });
+    // @ts-expect-error — nor from a string.
+    Office.tokenKey('office:1');
+    expectTypeOf(Office.tokenKey).parameter(0).toEqualTypeOf<HttpContext>();
   });
 });

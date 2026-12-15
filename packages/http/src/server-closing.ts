@@ -80,3 +80,10 @@ const SERVING_DEADLINE_MS = 5_000;
  * pipeline (the live `Broadcaster` reads which tab sent it, `x-marmeon-connection`); controllers and middleware have `ctx`.
  */
 export const IncomingRequest = token<Request>('IncomingRequest');
+
+/**
+ * The header lines of the request a container scope answers, as the socket carried them (`[name, value, name, value, …]`, what Node's
+ * `rawHeaders` is): `Headers` joins a header sent twice into one value, this list still shows it. `list` is undefined for a request
+ * that did not arrive on a socket (`kernel.request()`, an island resolved in-process). Bound per request by the kernel.
+ */
+export const IncomingRawHeaders = token<{ readonly list: readonly string[] | undefined }>('IncomingRawHeaders');

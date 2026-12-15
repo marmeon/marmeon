@@ -23,6 +23,18 @@
     },
     {
       "path": "../router"
+    },
+    {
+      "path": "../server"
+    },
+    {
+      "path": "../database"
+    },
+    {
+      "path": "../encryption"
+    },
+    {
+      "path": "../session"
     }
   ]
 }

@@ -1,7 +1,12 @@
 import type { AuthUser, GuardAccessTokensDefinition, GuardDefinition } from '@marmeon/auth';
-import { isTokenGuard } from '@marmeon/auth/internal';
+import { isTokenGuard, tokenOfGuard } from '@marmeon/auth/internal';
 import { token, type Container, type Resolver, type Token } from '@marmeon/core';
+import type { HttpContext } from '@marmeon/http';
+import type { RouteDefinitions } from '@marmeon/router';
+import { guardNameOf, makeEndpoint, type McpEndpointClass } from './endpoint.ts';
 import { mcpError } from './errors.ts';
+import { makeOrigin } from './origin.ts';
+import { routesOf, type McpRoutesOptions } from './routes.ts';
 import { makeResource, storedResource, type McpResource, type McpResourceOptions, type StoredResource } from './resources.ts';
 import { makeTool, storedTool, type McpTool, type McpToolOptions, type StoredTool } from './tools.ts';
 
@@ -40,6 +45,18 @@ export interface McpServerDefinition<U> {
   resource<J = never>(options: McpResourceOptions<U, J>): McpResource<U>;
   /** In the provider's `register()`: a second call in the same container is error H17. */
   register(container: Container, registration: McpRegistration<U>): void;
+  /**
+   * The routes of the endpoint: POST `path` (`/mcp` by default) behind the `Origin` check, the token and a limit of 120 requests a
+   * minute per token, and 405 for GET and DELETE. Load them into the `api` group. A `path` that does not begin with a single `/`,
+   * a `middleware` that is no list of middleware classes, options that are no object and an unknown option throw a `TypeError` with
+   * error H17. See `docs/mcp-endpoints.md#putting-it-on-a-route`.
+   */
+  routes(options?: McpRoutesOptions): RouteDefinitions;
+  /**
+   * The key a limit counts by, `<guard>:<token id>`: the limiter of your own (`limiter.for(server.limiter, …)`) uses it. Throws a
+   * `TypeError` with error H17 for a request without this server's token. See `docs/mcp-endpoints.md#rate-limit`.
+   */
+  tokenKey(ctx: HttpContext): string;
 }
 
 /** What a registration leaves in the container: frozen, the lists as given (a function is called per request). */
@@ -63,6 +80,12 @@ export interface ServerSettings {
 const SERVER_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const DEFAULT_BODY_BYTES = 1_048_576;
 const settings = new WeakMap<object, ServerSettings>();
+const endpoints = new WeakMap<object, () => McpEndpointClass>();
+
+/** The controller class that answers a server's POST, `undefined` for anything `defineMcpServer()` did not make. For tests that wire a route by hand. */
+export function endpointOf(server: unknown): McpEndpointClass | undefined {
+  return typeof server === 'object' && server !== null ? endpoints.get(server)?.() : undefined;
+}
 
 /** The settings of a server `defineMcpServer()` made, `undefined` for anything else. */
 export function serverSettings(server: unknown): ServerSettings | undefined {
@@ -116,6 +139,12 @@ export function defineMcpServer(name: string, options: McpServerOptions<any>): M
 
   const registry = token<McpRegistry>(`McpRegistry:${name}`);
 
+  const guardName = guardNameOf(guard as ServerSettings['guard']);
+  let parts: { readonly Origin: ReturnType<typeof makeOrigin>; readonly Endpoint: McpEndpointClass } | undefined;
+  // Made on first use: both classes read the settings, which are stored below.
+  const partsOf = () =>
+    (parts ??= { Origin: makeOrigin(serverSettings(server)!), Endpoint: makeEndpoint(serverSettings(server)!) });
+
   const server: McpServerDefinition<any> = Object.freeze({
     name,
     limiter: `mcp.${name}`,
@@ -147,9 +176,28 @@ export function defineMcpServer(name: string, options: McpServerOptions<any>): M
             );
 
       container.instance(registry, Object.freeze({ tools, resources }));
+      const { Endpoint } = partsOf();
+
+      container.scoped(Endpoint, (resolver) => new Endpoint(resolver));
+    },
+    routes: (routeOptions?: McpRoutesOptions) =>
+      routesOf(serverSettings(server)!, { ...partsOf(), tokenKey: (ctx) => server.tokenKey(ctx) }, routeOptions),
+    tokenKey(ctx: HttpContext) {
+      const found = (ctx as { token?: unknown }).token;
+
+      if (!tokenOfGuard(found, guardName)) {
+        throw mcpError(
+          where(
+            `tokenKey() needs a request that came through ${name}.routes(): its token is not one of ${guardName === undefined ? "the app's API tokens" : `the guard "${guardName}"`}.`,
+          ),
+        );
+      }
+
+      return `${guardName ?? 'api'}:${(found as { id: string | number }).id}`;
     },
   });
 
+  endpoints.set(server, () => partsOf().Endpoint);
   settings.set(
     server,
     Object.freeze({
