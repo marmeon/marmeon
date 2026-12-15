@@ -4,7 +4,7 @@ Marmeon is a TypeScript framework with [React pages](../../../../docs/pages.md#i
 
 ## What each is
 
-Marmeon is a framework for web apps and APIs. Your routes, controllers, policies and views are TypeScript that runs [directly on Node.js 26.10 or newer](../../../../docs/installation.md#requirements), and [types run from the database column to the form error](../../../../docs/why-marmeon.md#what-it-stands-for). A module keeps its [routes in a routes file](../../../../docs/routing.md#route-files), and the app runs as [a Node process](../../../../docs/deployment.md#roles-and-processes). Marmeon's own server uses Hono internally as its HTTP layer, but in a Marmeon app you write Marmeon's routes, controllers and middleware, never Hono code.
+Marmeon is a framework for web apps and APIs. Your routes, controllers, policies and views are TypeScript that runs [directly on Node.js 26.10 or newer](../../../../docs/installation.md#requirements), and [types run from the database column to the form error](../../../../docs/why-marmeon.md#what-it-stands-for). A module keeps its [routes in a routes file](../../../../docs/routing.md#route-files), and the app runs as [a Node process](../../../../docs/deployment.md#roles-and-processes). In a Marmeon app you write Marmeon's routes, controllers and middleware.
 
 Hono calls itself a small, simple web framework built on Web Standards, and says it works on any JavaScript runtime: Cloudflare Workers, Fastly Compute, Deno, Bun, Vercel, Netlify, AWS Lambda, Lambda@Edge and Node.js. It describes itself as similar to Express, without a frontend, and its documentation lists built-in middleware, third-party middleware and helpers. This page compares Hono 5.0.0, released in December 2026.
 
