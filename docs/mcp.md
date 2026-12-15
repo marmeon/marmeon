@@ -6,6 +6,8 @@
 that the agent starts itself and talks to over its standard input and output. It answers with the routes the app registers, the last
 error of the development server, the documentation of the installed version, the report of `marmeon check`, the schema the migrations describe, the migrations that ran and the ones that are pending, a database connection with its driver, server version and tables, the commands of `marmeon` with their options, an overview of what the app defines (modules, providers, events with their listeners, schedules) with the runtime and the names of its environment variables, the entries of the [devtools](devtools.md), and the rows of one read-only query on the development database, as data the agent can read. Where `.mcp.json` has the entry, the block of `AGENTS.md` lists the tools and when to reach for them ([coding agents](agents.md#skills-and-the-mcp-server)).
 
+`marmeon mcp` is for your coding agent. To offer tools to your users' agents, see [MCP endpoints](mcp-endpoints.md).
+
 It is a tool for development and nothing else:
 
 - It starts only with `NODE_ENV=development`, set in the environment or in the app's `.env`. With `production`, `test` or no

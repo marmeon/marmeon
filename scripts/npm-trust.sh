@@ -23,6 +23,7 @@ packages=(
   @marmeon/live
   @marmeon/log
   @marmeon/mail
+  @marmeon/mcp
   @marmeon/notifications
   @marmeon/oauth
   @marmeon/otel

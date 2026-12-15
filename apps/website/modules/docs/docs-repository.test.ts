@@ -167,7 +167,7 @@ describe('the repository and docs.config.ts', () => {
 
   it('highlights every code block of every page with the stylesheet’s token classes (no inline colours left)', async () => {
     const docs = await new DocsRepository({ source: repo }).load();
-    expect(docs.pages().length).toBe(101);
+    expect(docs.pages().length).toBe(102);
     // Every colour of every page's code is one of TOKEN_CLASSES (styles/code.css has both themes for them). A page may write
     // `style="` as text (styling.md does); the highlighter escapes the `<` of text, so a match inside a tag is a real attribute.
     const styled: string[] = [];

@@ -993,6 +993,25 @@ importers:
         specifier: ^5.4.1
         version: 5.4.1(svgo@4.1.0)(typescript@7.0.2)
 
+  packages/mcp:
+    dependencies:
+      '@marmeon/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@marmeon/auth':
+        specifier: workspace:*
+        version: link:../auth
+      '@marmeon/cache':
+        specifier: workspace:*
+        version: link:../cache
+      '@marmeon/http':
+        specifier: workspace:*
+        version: link:../http
+      '@marmeon/router':
+        specifier: workspace:*
+        version: link:../router
+
   packages/notifications:
     dependencies:
       '@marmeon/core':

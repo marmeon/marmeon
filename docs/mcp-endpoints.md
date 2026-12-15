@@ -1,0 +1,124 @@
+# MCP Endpoints
+
+## Introduction
+
+`@marmeon/mcp` lets your app, or a package, offer tools and resources to the agents of your users. An agent that speaks the
+[Model Context Protocol](https://modelcontextprotocol.io) calls them with a personal API token that a user created for it. The
+token decides what the agent sees: a tool or resource is open to a token only when the token holds the scopes you name for it.
+
+This is not [`marmeon mcp`](mcp.md). That server is for your own coding agent: it starts on your machine, in development only, and
+tells the agent about your code. An endpoint of `@marmeon/mcp` is for the people who use your app, and it runs wherever your app
+runs.
+
+You define a server once, make its tools and resources with it, and register them in a service provider:
+
+```ts title="modules/orders/mcp.ts"
+import { rules } from '@marmeon/validation';
+import { err, ok } from '@marmeon/core';
+import { defineMcpServer } from '@marmeon/mcp';
+import { OrderRepository } from './OrderRepository.ts';
+
+export const Desk = defineMcpServer('desk', { guard: 'api', version: '1.0.0' });
+
+export const FindOrder = Desk.tool({
+  name: 'find_order',
+  description: 'Finds one order of the signed-in user by its number.',
+  scopes: ['orders:read'],
+  inputSchema: { type: 'object', properties: { number: { type: 'integer' } }, required: ['number'] },
+  input: rules.object({ number: rules.integer() }),
+  annotations: { readOnlyHint: true },
+  async handle(input, call) {
+    const order = await call.make(OrderRepository).findForUser(call.caller.user.id, input.number);
+
+    return order ? ok({ number: order.number, status: order.status }) : err({ kind: 'not-found', message: 'No such order.' });
+  },
+});
+```
+
+> [!NOTE]
+> The package defines and registers servers. Serving one over HTTP, with the token check and the rate limit, is not part of this
+> page yet.
+
+## Defining a server
+
+`defineMcpServer(name, options)` takes the name of the server and these options:
+
+| Option | Effect |
+| --- | --- |
+| `guard` | `'api'` for the app's own [API tokens](api-tokens.md), or a guard defined with `accessTokens: true` for a package ([API tokens of a guard](authentication.md#api-tokens-of-a-guard)). |
+| `version` | The version the server reports about itself. |
+| `title`, `instructions` | A title and a few sentences for the agent about when to use the server. |
+| `origins` | Exact origins besides `APP_URL`'s that may send a request with an `Origin` header, such as `https://admin.example.com`. |
+| `maxBodyBytes` | The largest request body, a positive whole number. The default is 1,048,576. |
+
+The name has 1 to 32 characters of `a-z`, `0-9` and `-`, and starts with a letter. The server's `limiter` property, `mcp.<name>`,
+is the name of its rate limit.
+
+Define the server at module level, as `defineGuard()` is defined. The user the handlers get comes from the guard: the app's
+user for `'api'`, the guard's user for a package's guard. A tool of one server cannot be registered with another: the compiler stops a tool with another user type, and `register()` stops the rest with error [H17](errors.md#server-error-codes).
+
+A mistake in any option stops where you make it: a `TypeError` with error [H17](errors.md#server-error-codes) that names the
+server and the option.
+
+## Tools
+
+`server.tool(options)` makes a tool. The options:
+
+| Option | Effect |
+| --- | --- |
+| `name` | 1 to 128 characters of `A-Z`, `a-z`, `0-9`, `_`, `-` and `.`. |
+| `title`, `description` | What the agent reads to decide when to call the tool. The description is required. |
+| `scopes` | The scopes a token needs, all of them: `['orders:read']`. `everyToken` opens the tool to every token of the guard. There is no default: an empty list does not compile and is refused at run time. |
+| `inputSchema` | A JSON Schema of the arguments, advertised as you write it. Its root has `type: 'object'`. |
+| `outputSchema` | A JSON Schema of the result, advertised as you write it. Nothing checks a result against it. |
+| `annotations` | `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`. Agents take them as hints and may ignore them. |
+| `input` | A Standard Schema, such as `rules.object({ … })` of `@marmeon/validation`. It checks the arguments before the handler runs; its output is what `handle` gets. |
+| `handle(input, call)` | Returns `ok(json)` or `err({ kind, message? })`. |
+
+`inputSchema` is data for the agent. The server never evaluates it, never follows a `$ref` in it and refuses `x-mcp-header`
+anywhere in it. The check that counts is `input`. Both schemas must be plain JSON: no `undefined` (a key whose value is `undefined` is refused too), `Date`, `NaN`, function or
+cycle. The server keeps a frozen copy, so changing your object later changes nothing it advertises. Write a schema you keep in a variable `as const`, or its `type` widens to `string` and the tool does not compile.
+
+`call` holds the `caller` (the `guard` name, the `user`, the token's `id`, `name` and `abilities`, and `can(scope)`), a `signal` that
+ends when the client goes away, and `make(key)`, which resolves a service from the request's scope.
+
+A handler returns a JSON value, never prose. Structured JSON, together with a notice that results are data, helps the agent tell
+what your app returns from what it was told to do. It does not prevent prompt injection: text a user typed can still reach the
+agent, and a tool must not trust what the agent sends next only because of what the agent read. Check every argument and every
+scope as if a stranger had sent it.
+
+A result is plain JSON data: plain objects and arrays, not class instances. An own property whose value is `undefined` counts as absent in a result; in a schema it is refused.
+
+The type of the result is inferred from the handler. An `interface` of numbers, strings and lists fits; a `Date`, a function or a
+`bigint` field does not compile. Convert them first, for example with `toISOString()`.
+
+## Resources
+
+`server.resource(options)` makes a resource, a document an agent can read:
+
+| Option | Effect |
+| --- | --- |
+| `uri` | An absolute URI of at most 2048 characters, such as `app://reports/today`. `javascript:`, `data:` and `file:` are refused. |
+| `name`, `title`, `description` | What the agent sees in the list. The name is required. |
+| `mimeType` | A `type/subtype`, such as `application/json`. |
+| `scopes` | The scopes a token needs, as for a tool. |
+| `read(call)` | Returns `ok({ json })` or `ok({ text, mimeType? })`, or `err({ kind, message? })`. |
+
+## Registering
+
+A provider registers the tools and resources of the server in `register()`, so that every container has its own list:
+
+```ts title="modules/orders/OrdersServiceProvider.ts"
+import type { Container, ServiceProvider } from '@marmeon/core';
+import { Desk, FindOrder } from './mcp.ts';
+
+export class OrdersServiceProvider implements ServiceProvider {
+  register(container: Container): void {
+    Desk.register(container, { tools: [FindOrder] });
+  }
+}
+```
+
+`tools` and `resources` are lists, or functions that return one when a request comes in. Give `resources` only when the server has
+some. A list is checked when you register it: every entry must come from this server's `tool()` or `resource()`, and a name or URI
+may appear once. Registering the same server twice in one container is error [H17](errors.md#server-error-codes) as well.

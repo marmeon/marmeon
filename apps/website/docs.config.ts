@@ -125,6 +125,7 @@ export default defineDocs({
         { slug: 'realtime', label: 'Real-time Updates' },
         { slug: 'scheduling', label: 'Task Scheduling' },
         { slug: 'webhooks', label: 'Webhooks' },
+        { slug: 'mcp-endpoints', label: 'MCP Endpoints' },
         { slug: 'tables', label: 'Data Tables' },
         { slug: 'full-text-search', label: 'Search' },
         { slug: 'drivers', label: 'Drivers' },

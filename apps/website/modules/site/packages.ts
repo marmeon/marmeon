@@ -94,6 +94,12 @@ export const PACKAGES: readonly PackageEntry[] = [
     text: 'Full-text search in your database or Meilisearch, with a fake for tests.',
   },
   {
+    name: '@marmeon/mcp',
+    docs: 'mcp-endpoints',
+    group: 'add',
+    text: "An MCP endpoint for your users' agents: tools and resources behind a personal token.",
+  },
+  {
     name: '@marmeon/oauth',
     docs: 'oauth',
     group: 'add',

@@ -1,0 +1,73 @@
+{
+  "name": "@marmeon/mcp",
+  "version": "1.4.1",
+  "description": "An MCP endpoint for a Marmeon app or package: tools and resources your users' agents call with a personal token.",
+  "keywords": [
+    "marmeon",
+    "mcp",
+    "model context protocol",
+    "agents"
+  ],
+  "homepage": "https://marmeon.com/docs/mcp-endpoints",
+  "bugs": {
+    "url": "https://github.com/marmeon/marmeon/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/marmeon/marmeon.git",
+    "directory": "packages/mcp"
+  },
+  "engines": {
+    "node": ">=26.10"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "@marmeon/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md",
+    "!{dist,src}/**/*.test.*",
+    "!{dist,src}/**/*.type-test.*",
+    "!{dist,src}/**/__fixtures__/**",
+    "!{dist,src}/**/test-helpers/**",
+    "!**/*.tsbuildinfo"
+  ],
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@marmeon/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "@marmeon/auth": "workspace:*",
+    "@marmeon/cache": "workspace:*",
+    "@marmeon/http": "workspace:*",
+    "@marmeon/router": "workspace:*"
+  },
+  "devDependencies": {
+    "@marmeon/auth": "workspace:*",
+    "@marmeon/cache": "workspace:*",
+    "@marmeon/http": "workspace:*",
+    "@marmeon/router": "workspace:*"
+  }
+}
