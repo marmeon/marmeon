@@ -1116,7 +1116,9 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   if (clientDir) {
     // The build's hashed files: cached for a year, `immutable`; the `.br`/`.gz` that `marmeon build` wrote next to them by
     // `Accept-Encoding`. Never compressed here — documents least of all (BREACH): that is the proxy's business.
-    app.use('/assets/*', ...serveAssets(clientDir));
+    const assets = serveAssets(clientDir);
+
+    app.use('/assets/*', async (c, next) => (await assets(c.req.raw, c.req.path)) ?? next());
   }
 
   const pending = new Set<Promise<void>>();

@@ -2,15 +2,37 @@ import { createApplication, defineModule } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { HttpServiceProvider } from '@marmeon/http';
 import type { RouteDefinitions } from '@marmeon/router';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
-import { brotliCompressSync, gzipSync } from 'node:zlib';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { brotliCompressSync, gzipSync, zstdCompressSync } from 'node:zlib';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
-import { ASSET_CACHE_CONTROL } from './assets.ts';
+import { ASSET_CACHE_CONTROL, serveAssets } from './assets.ts';
 import { createHttpKernel } from './kernel.ts';
 import { ServerServiceProvider } from './provider.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
+
+// What the handler opened. Holding a handle does not hold the body that reads it.
+const opened = vi.hoisted(() => [] as FileHandle[]);
+
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>();
+
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+
+      opened.push(handle);
+
+      return handle;
+    },
+  };
+});
 
 const script = `export const greeting = ${JSON.stringify('hello '.repeat(200))};\n`;
 
@@ -40,6 +62,11 @@ describe('serveAssets — only a file of the build gets the year-long cache', ()
     writeFileSync(join(clientDir, 'assets/app.js.br'), brotliCompressSync(script));
     writeFileSync(join(clientDir, 'assets/app.js.gz'), gzipSync(script));
     writeFileSync(join(clientDir, 'assets/logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(join(clientDir, 'package.json'), '{"secret":true}');
+    writeFileSync(join(clientDir, 'assets/100%.txt'), 'percent');
+    writeFileSync(join(clientDir, 'assets/100%25.txt'), 'literal percent twenty-five');
+    writeFileSync(join(clientDir, 'assets/a.txt'), 'decoded once');
+    symlinkSync(join(clientDir, 'package.json'), join(clientDir, 'assets/link.json'));
   });
 
   async function boot(routes: RouteDefinitions) {
@@ -129,7 +156,7 @@ describe('serveAssets — only a file of the build gets the year-long cache', ()
     expect(gz.headers.get('cache-control')).toBe(ASSET_CACHE_CONTROL);
   });
 
-  it("answers an unsatisfiable range with the file server's 416, not the year", async () => {
+  it("answers an unsatisfiable range with the handler's 416, not the year", async () => {
     const kernel = await boot(wildcard);
     const response = await kernel.request('/assets/logo.png', { headers: { range: 'bytes=999999-' } });
 
@@ -154,6 +181,27 @@ describe('serveAssets — only a file of the build gets the year-long cache', ()
     expect(response.headers.get('cache-control')).toBeNull();
   });
 
+  it.each(['/assets/link.json', '/assets/..%2fpackage.json', '/assets/100%25.txt'])(
+    'leaves %s to the app: its own private answer, never the file',
+    async (path) => {
+      const kernel = await boot(wildcard);
+      const response = await kernel.request(path);
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('page');
+      expect(response.headers.get('cache-control')).toBe('private');
+      expect(response.headers.get('set-cookie')).toContain('sid=1');
+    },
+  );
+
+  it('serves a name the router decoded once: /assets/%61.txt is a.txt', async () => {
+    const kernel = await boot(wildcard);
+    const response = await kernel.request('/assets/%61.txt');
+
+    expect(await response.text()).toBe('decoded once');
+    expect(response.headers.get('cache-control')).toBe(ASSET_CACHE_CONTROL);
+  });
+
   it('decides per dispatch: the same Request, its file gone, is answered by the app with its own headers', async () => {
     const kernel = await boot(wildcard);
 
@@ -168,5 +216,239 @@ describe('serveAssets — only a file of the build gets the year-long cache', ()
     expect(second.headers.get('cache-control')).toBe('private');
     expect(second.headers.get('vary')).toBeNull();
     expect(second.headers.get('set-cookie')).toContain('sid=1');
+  });
+});
+
+describe('serveAssets — the handler itself', () => {
+  let clientDir: string;
+  let handle: (request: Request, path: string) => Promise<Response | undefined>;
+  const text = 'hello assets';
+  const binary = Buffer.from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+
+  beforeAll(() => {
+    clientDir = tempDir('marmeon-assets-handler-');
+    mkdirSync(join(clientDir, 'assets/.vite'), { recursive: true });
+    mkdirSync(join(clientDir, 'assets/dir'));
+    writeFileSync(join(clientDir, 'package.json'), '{"secret":true}');
+    writeFileSync(join(clientDir, 'secret.txt'), 'outside the assets');
+    writeFileSync(join(clientDir, 'assets/.vite/manifest.json'), '{}');
+    writeFileSync(join(clientDir, 'assets/dir/index.html'), '<p>index</p>');
+    writeFileSync(join(clientDir, 'assets/app.js'), script);
+    writeFileSync(join(clientDir, 'assets/app.js.br'), brotliCompressSync(script));
+    writeFileSync(join(clientDir, 'assets/app.js.gz'), gzipSync(script));
+    writeFileSync(join(clientDir, 'assets/app.js.zst'), zstdCompressSync(script));
+    writeFileSync(join(clientDir, 'assets/100%.txt'), 'percent');
+    writeFileSync(join(clientDir, 'assets/big.bin'), Buffer.alloc(200 * 1024, 7));
+    if (process.platform !== 'win32') execFileSync('mkfifo', [join(clientDir, 'assets/pipe.txt')]);
+    writeFileSync(join(clientDir, 'assets/closed.txt'), 'closed');
+    chmodSync(join(clientDir, 'assets/closed.txt'), 0o000);
+    writeFileSync(join(clientDir, 'assets/plain.css'), 'a{}');
+    writeFileSync(join(clientDir, 'assets/icon.svg'), '<svg/>');
+    writeFileSync(join(clientDir, 'assets/mod.wasm'), binary);
+    writeFileSync(join(clientDir, 'assets/font.woff2'), binary);
+    writeFileSync(join(clientDir, 'assets/clip.mp4'), binary);
+    writeFileSync(join(clientDir, 'assets/blob.zzz'), text);
+    writeFileSync(join(clientDir, 'assets/range.bin'), binary);
+    symlinkSync(join(clientDir, 'secret.txt'), join(clientDir, 'assets/link.txt'));
+    symlinkSync(join(clientDir, 'secret.txt'), join(clientDir, 'assets/linked.css.br'));
+    writeFileSync(join(clientDir, 'assets/linked.css'), 'a{}');
+    symlinkSync(join(clientDir, 'package.json'), join(clientDir, 'assets/linked-dir'));
+    handle = serveAssets(clientDir);
+  });
+
+  const get = (path: string, init?: RequestInit) => handle(new Request(`http://localhost${path}`, init), path);
+
+  it.each([
+    ['/assets/app.js', 'text/javascript; charset=utf-8'],
+    ['/assets/plain.css', 'text/css; charset=utf-8'],
+    ['/assets/icon.svg', 'image/svg+xml; charset=utf-8'],
+    ['/assets/mod.wasm', 'application/wasm'],
+    ['/assets/font.woff2', 'font/woff2'],
+    ['/assets/clip.mp4', 'video/mp4'],
+    ['/assets/blob.zzz', 'application/octet-stream'],
+  ])('sends %s as %s with the year-long cache and its length', async (path, type) => {
+    const response = (await get(path))!;
+    const size = String(Buffer.byteLength(await response.clone().arrayBuffer().then(Buffer.from)));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe(type);
+    expect(response.headers.get('cache-control')).toBe(ASSET_CACHE_CONTROL);
+    expect(response.headers.get('content-length')).toBe(size);
+    expect(response.headers.get('last-modified')).toMatch(/GMT$/);
+    expect(response.headers.get('content-encoding')).toBeNull();
+  });
+
+  it('sends the bytes of the file, and says Vary only for what is compressible', async () => {
+    expect(await (await get('/assets/app.js'))!.text()).toBe(script);
+    expect((await get('/assets/app.js'))!.headers.get('vary')).toBe('Accept-Encoding');
+    expect((await get('/assets/plain.css'))!.headers.get('vary')).toBe('Accept-Encoding');
+    expect((await get('/assets/mod.wasm'))!.headers.get('vary')).toBe('Accept-Encoding');
+    expect((await get('/assets/font.woff2'))!.headers.get('vary')).toBeNull();
+    expect((await get('/assets/clip.mp4'))!.headers.get('vary')).toBeNull();
+  });
+
+  it('chooses .br before .gz by Accept-Encoding, and the plain file when the build wrote none', async () => {
+    const both = (await get('/assets/app.js', { headers: { 'accept-encoding': 'gzip, br' } }))!;
+
+    expect(both.headers.get('content-encoding')).toBe('br');
+    expect(both.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+    expect(both.headers.get('vary')).toBe('Accept-Encoding');
+    expect(Buffer.from(await both.arrayBuffer())).toEqual(brotliCompressSync(script));
+
+    const gz = (await get('/assets/app.js', { headers: { 'accept-encoding': 'gzip' } }))!;
+
+    expect(gz.headers.get('content-encoding')).toBe('gzip');
+    expect(Buffer.from(await gz.arrayBuffer())).toEqual(gzipSync(script));
+
+    // a token that only contains a name is not that name
+    const near = (await get('/assets/app.js', { headers: { 'accept-encoding': 'xbr;q=1, gzipped' } }))!;
+
+    expect(near.headers.get('content-encoding')).toBeNull();
+    expect(await near.text()).toBe(script);
+    expect(
+      (await get('/assets/plain.css', { headers: { 'accept-encoding': 'br, gzip' } }))!.headers.get('content-encoding'),
+    ).toBeNull();
+    expect((await get('/assets/clip.mp4', { headers: { 'accept-encoding': 'br' } }))!.headers.get('content-encoding')).toBeNull();
+  });
+
+  it('answers HEAD with the length and no body', async () => {
+    const response = (await get('/assets/blob.zzz', { method: 'HEAD' }))!;
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-length')).toBe(String(text.length));
+    expect(response.headers.get('cache-control')).toBe(ASSET_CACHE_CONTROL);
+    expect(response.body).toBeNull();
+  });
+
+  it('answers a range with 206, an open end up to the last byte, and an unreadable header as the whole file', async () => {
+    const part = (await get('/assets/range.bin', { headers: { range: 'bytes=2-4' } }))!;
+
+    expect(part.status).toBe(206);
+    expect(part.headers.get('content-range')).toBe('bytes 2-4/10');
+    expect(part.headers.get('content-length')).toBe('3');
+    expect(part.headers.get('accept-ranges')).toBe('bytes');
+    expect(part.headers.get('cache-control')).toBe(ASSET_CACHE_CONTROL);
+    expect(Buffer.from(await part.arrayBuffer())).toEqual(binary.subarray(2, 5));
+
+    const open = (await get('/assets/range.bin', { headers: { range: 'bytes=7-' } }))!;
+
+    expect(open.headers.get('content-range')).toBe('bytes 7-9/10');
+    expect((await get('/assets/range.bin', { headers: { range: 'bytes=-3' } }))!.headers.get('content-range')).toBe(
+      'bytes 7-9/10',
+    );
+
+    const unreadable = (await get('/assets/range.bin', { headers: { range: 'lines=1,2' } }))!;
+
+    expect(unreadable.status).toBe(206);
+    expect(unreadable.headers.get('content-range')).toBe('bytes 0-9/10');
+  });
+
+  it('answers an unsatisfiable range with 416, Content-Range */size and no year', async () => {
+    const response = (await get('/assets/range.bin', { headers: { range: 'bytes=10-' } }))!;
+
+    expect(response.status).toBe(416);
+    expect(response.headers.get('content-range')).toBe('bytes */10');
+    expect(response.headers.get('cache-control')).toBeNull();
+    expect(response.body).toBeNull();
+  });
+
+  it('serves index.html of a directory', async () => {
+    const response = (await get('/assets/dir'))!;
+
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(await response.text()).toBe('<p>index</p>');
+  });
+
+  it.each(['POST', 'PUT', 'DELETE', 'PATCH'])('passes %s on', async (method) => {
+    expect(await get('/assets/app.js', { method })).toBeUndefined();
+  });
+
+  it('passes on a file that does not exist', async () => {
+    expect(await get('/assets/missing.js')).toBeUndefined();
+  });
+
+  it.each([
+    '/assets/..%2F..%2Fpackage.json',
+    '/assets/../x',
+    '/assets/a\\b',
+    '/assets/100%.txt',
+    '/assets/100%25.txt',
+    '/assets/a//b',
+    '/assets/../package.json',
+    '/assets/./app.js',
+    '/assets/dir/../../package.json',
+    '/assets/..\\package.json',
+    '/package.json',
+    '/assetsx/app.js',
+  ])('never serves %s', async (path) => {
+    expect(await get(path)).toBeUndefined();
+  });
+
+  it('serves a file of .vite only by its own name, never by way of ..', async () => {
+    expect(await get('/assets/dir/../.vite/manifest.json')).toBeUndefined();
+    expect((await get('/assets/.vite/manifest.json'))!.status).toBe(200);
+  });
+
+  it('never serves a link in assets/ that leads out of the folder', async () => {
+    expect(await get('/assets/link.txt')).toBeUndefined();
+    expect(await get('/assets/linked-dir')).toBeUndefined();
+  });
+
+  it('never sends a .br that is a link out of the folder', async () => {
+    const response = (await get('/assets/linked.css', { headers: { 'accept-encoding': 'br' } }))!;
+
+    expect(response.headers.get('content-encoding')).toBeNull();
+    expect(await response.text()).toBe('a{}');
+  });
+  it('prefers .br over .zst over .gz, whatever the order of the tokens', async () => {
+    const encodingOf = async (accept: string) =>
+      (await get('/assets/app.js', { headers: { 'accept-encoding': accept } }))!.headers.get('content-encoding');
+
+    expect(await encodingOf('br, zstd')).toBe('br');
+    expect(await encodingOf('zstd, br')).toBe('br');
+    expect(await encodingOf('zstd, gzip')).toBe('zstd');
+    expect(await encodingOf('gzip, zstd')).toBe('zstd');
+    expect(await encodingOf('gzip;q=1')).toBeNull();
+  });
+
+  it.skipIf(process.getuid?.() === 0)('passes on a file that cannot be opened', async () => {
+    expect(await get('/assets/closed.txt')).toBeUndefined();
+  });
+  it.skipIf(process.platform === 'win32')(
+    'passes on a FIFO without waiting for a writer',
+    async () => {
+      expect(await get('/assets/pipe.txt')).toBeUndefined();
+    },
+    2000,
+  );
+
+  it('closes the file of a response that was dropped unread', async () => {
+    opened.length = 0;
+    await (async () => void (await get('/assets/big.bin'))!.status)();
+    expect(opened).toHaveLength(1);
+    setFlagsFromString('--expose-gc');
+    const collect = runInNewContext('gc') as () => void;
+
+    await vi.waitFor(() => {
+      collect();
+      expect(opened.map((handle) => handle.fd)).toEqual([-1]);
+    });
+  });
+
+  it('closes the file when its body is read to the end and when it is cancelled', async () => {
+    opened.length = 0;
+    const whole = (await get('/assets/big.bin'))!;
+
+    expect(Buffer.from(await whole.arrayBuffer())).toEqual(Buffer.alloc(200 * 1024, 7));
+    await (await get('/assets/big.bin'))!.body!.cancel();
+    expect(opened.map((handle) => handle.fd)).toEqual([-1, -1]);
+  });
+  it('has closed every file right after a HEAD, a 416 and a chosen variant', async () => {
+    opened.length = 0;
+    await get('/assets/big.bin', { method: 'HEAD' });
+    await get('/assets/range.bin', { headers: { range: 'bytes=10-' } });
+    await (await get('/assets/app.js', { headers: { 'accept-encoding': 'br' } }))!.arrayBuffer();
+    expect(opened).toHaveLength(4);
+    expect(opened.map((handle) => handle.fd)).toEqual(opened.map(() => -1));
   });
 });
