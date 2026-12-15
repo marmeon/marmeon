@@ -1,7 +1,7 @@
-import { getRequestListener } from '@hono/node-server';
 import { createServer, type RequestListener, type Server, type ServerResponse } from 'node:http';
 import { connect, type AddressInfo, type Socket } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
+import { nodeListener } from './node-listener.ts';
 import { guarded } from './response-guard.ts';
 
 const shapes: readonly (readonly [string, (response: Response) => Response])[] = [
@@ -27,7 +27,7 @@ const failing = (chunks: readonly string[], reason: unknown) => {
     { highWaterMark: 0 },
   );
 };
-/** 128 KiB chunks with a stream that reads ahead: it fails while the adapter waits for the socket to drain. */
+/** 128 KiB chunks with a stream that reads ahead: it fails while the listener waits for the socket to drain. */
 const readsAhead = (reason: Error) => {
   let next = 0;
 
@@ -54,7 +54,7 @@ async function serve(file: () => Response, before?: (response: ServerResponse) =
   let release!: () => void;
   const fileClosed = new Promise<void>((resolve) => (release = resolve));
   const listener = guarded(
-    getRequestListener((request) => {
+    nodeListener((request) => {
       const path = new URL(request.url).pathname;
 
       // The response before the file's holds its place until the file's was ended or destroyed: so that is queued, whatever the timing.
@@ -96,7 +96,7 @@ async function serve(file: () => Response, before?: (response: ServerResponse) =
   return { socket, closed, settled: () => Promise.race([closed, answered]), received: () => received };
 }
 
-describe.each(shapes)('a failed body, for %s', (name, shape) => {
+describe.each(shapes)('a failed body, for %s', (_name, shape) => {
   const cases: readonly (readonly [string, () => Response])[] = [
     ['no byte', () => announced(failing([], new Error('early end')), 10)],
     ['5 of 10 bytes', () => announced(failing(['hello'], new Error('early end')), 10)],
@@ -112,8 +112,8 @@ describe.each(shapes)('a failed body, for %s', (name, shape) => {
 
     expect(client.received()).toContain('FIRST');
     expect(after).not.toContain('early end');
-    // Untouched, the headers of the file are out before it fails: the connection goes. Touched, a failure on the first read is a whole 500 that goes out.
-    const wholeError = name.includes('was read') && failed !== 'after the headers';
+    // A failure on the first read is a whole 500 that goes out, before any head.
+    const wholeError = failed !== 'after the headers';
 
     if (wholeError) expect(after).toMatch(/^HTTP\/1\.1 500 [^]*\r\n\r\n0\r\n\r\n$/);
     else expect(after).toBe('');
@@ -125,15 +125,10 @@ describe.each(shapes)('a failed body, for %s', (name, shape) => {
     );
 
     client.socket.write(get('/file') + get('/second'));
-    await (name.includes('was read') ? client.settled() : client.closed);
+    await client.settled();
     expect(client.received()).not.toContain('closed early');
-    // Untouched, the headers are out and the connection goes. Touched, none are, and the answer is a whole 500 that the next response follows.
-    if (name.includes('was read')) {
-      expect(client.received()).toMatch(/^HTTP\/1\.1 500 [^]*content-length: 0\r\n[^]*SECOND/);
-    } else {
-      await client.closed;
-      expect(client.received()).not.toContain('SECOND');
-    }
+    // No head is out, and the answer is a whole 500 that the next response follows.
+    expect(client.received()).toMatch(/^HTTP\/1\.1 500 [^]*content-length: 0\r\n[^]*SECOND/);
   });
 
   it.each(cases)('%s: the first response takes it along too', async (_case, make) => {
@@ -173,7 +168,7 @@ describe.each(shapes)('a failed body, for %s', (name, shape) => {
     ['announced', { 'content-length': '10' }],
     ['of no announced length', { 'content-type': 'text/csv' }],
   ] as const)('sends no text when a body %s fails on its first read', async (_case, headers) => {
-    // A header set before the adapter's, as a draining server and Vite set them: Node then takes the other way through writeHead().
+    // A header set before the listener's, as a draining server and Vite set them: Node then takes the other way through writeHead().
     for (const before of [undefined, (response: ServerResponse) => void response.setHeader('vary', 'Origin')]) {
       const client = await serve(() => shape(new Response(failing([], new Error('FAILURE-TEXT')), { headers })), before);
 
@@ -403,7 +398,7 @@ describe('direct writes of a listener', () => {
     return client.received();
   };
 
-  it("keeps the chunk of a 200 that names no length: only a 500 without one is the adapter's error head", async () => {
+  it('keeps the chunk of a 200 that names no length', async () => {
     const received = await twice((out) => {
       out.writeHead(200);
       out.end('WHOLE');
@@ -426,17 +421,6 @@ describe('direct writes of a listener', () => {
     const received = await twice((out) => {
       out.setHeader('content-length', '5');
       out.writeHead(200, { 'content-length': named });
-      out.end('helloSURPLUS');
-    });
-
-    expect(received.split('\r\n\r\n')[1]!.startsWith('helloHTTP/1.1 200')).toBe(true);
-  });
-
-  it('holds a body to the length the adapter sets itself, with no headers', async () => {
-    const received = await twice((out) => {
-      // As the adapter does for a whole string body: the length is Node's field, no header names it.
-      (out as unknown as { _contentLength: number })._contentLength = 5;
-      out.writeHead(200);
       out.end('helloSURPLUS');
     });
 

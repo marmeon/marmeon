@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { decodeParam, requestPath } from './internal.ts';
+import { COMBINATION_PATHS, COMBINATION_VALUES, DECODED_VALUES, PIECES, REQUEST_PATHS } from './__fixtures__/request-paths.ts';
+import { decodeParam, requestPath } from './request-path.ts';
+
+/** Every three-piece path of `PIECES`, in the order the fixture lists its answers. */
+const combinations = PIECES.flatMap((a) => PIECES.flatMap((b) => PIECES.map((c) => `/${a}${b}${c}`)));
 
 describe('requestPath()', () => {
   it.each<[string, string]>([
@@ -111,5 +115,36 @@ describe('decodeParam()', () => {
     expect(decodeParam('%FF')).toBe('%FF');
     expect(decodeParam('%E2%82')).toBe('%E2%82');
     expect(decodeParam('a%20b%FFc%20d')).toBe('a b%FFc d');
+  });
+});
+
+describe('the frozen answers', () => {
+  it('list one answer for every combination of the pieces', () => {
+    expect(combinations).toHaveLength(PIECES.length ** 3);
+    expect(COMBINATION_PATHS).toHaveLength(combinations.length);
+    expect(COMBINATION_VALUES).toHaveLength(combinations.length);
+  });
+
+  it.each(REQUEST_PATHS)('requestPath() reads %j as %j, as a path and after a host', (target, path) => {
+    expect(requestPath(target)).toBe(path);
+    // A target without a path has no absolute form.
+    if (target !== '') expect(requestPath(`http://localhost${target}`)).toBe(path);
+  });
+
+  it('requestPath() reads every combination of the pieces as the fixture says', () => {
+    combinations.forEach((target, index) => {
+      expect([target, requestPath(target)]).toEqual([target, COMBINATION_PATHS[index]]);
+      expect([target, requestPath(`http://localhost${target}`)]).toEqual([target, COMBINATION_PATHS[index]]);
+    });
+  });
+
+  it.each(DECODED_VALUES)('decodeParam() reads %j as %j', (value, decoded) => {
+    expect(decodeParam(value)).toBe(decoded);
+  });
+
+  it('decodeParam() reads every combination of the pieces as the fixture says', () => {
+    combinations.forEach((value, index) => {
+      expect([value, decodeParam(value)]).toEqual([value, COMBINATION_VALUES[index]]);
+    });
   });
 });

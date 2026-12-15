@@ -6,7 +6,6 @@
     "marmeon",
     "server",
     "http",
-    "hono",
     "ssr"
   ],
   "homepage": "https://marmeon.com/docs",
@@ -66,11 +65,9 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.11",
     "@marmeon/core": "workspace:*",
     "@marmeon/http": "workspace:*",
-    "@marmeon/router": "workspace:*",
-    "hono": "^4.13.23"
+    "@marmeon/router": "workspace:*"
   },
   "marmeon": {
     "providers": [

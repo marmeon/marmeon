@@ -20,7 +20,6 @@ afterEach(() => void vi.restoreAllMocks());
 
 async function afterStart<T>(act: (table: Awaited<ReturnType<typeof tableApp>>) => Promise<T>): Promise<T> {
   const table = await tableApp('sqlite', { root });
-  // For the adapter's global Response, which startServer installs.
   const running = await startServer({ app: table.application, host: '127.0.0.1', port: 0, mode: 'production' });
 
   try {

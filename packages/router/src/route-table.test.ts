@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ROUTE_PATTERNS } from './__fixtures__/route-patterns.ts';
-import { compileRouteTable, type TableEntry, type TableMethod } from './internal.ts';
+import { EXPECTED, METHODS, PATHS, ROUTE_SETS, type FixtureAnswer } from './__fixtures__/server-matching.ts';
+import { requestPath } from './request-path.ts';
+import { compileRouteTable, type TableEntry, type TableMethod } from './route-table.ts';
 
 const matched = <T>(entries: readonly TableEntry<T>[], path: string, method = 'GET') => [
   ...compileRouteTable(entries).match(method, path),
@@ -113,6 +115,13 @@ describe('compileRouteTable()', () => {
     expect(matched([entry('/c/:x{[a-z]{2}/.+}', 'x')], '/d/ab/cd')).toEqual([]);
   });
 
+  it('reads the characters of a regular expression in the fixed text of a pattern as text', () => {
+    const table = [entry('/a+b(c)/:id', 'x')];
+
+    expect(matched(table, '/a+b(c)/1')).toEqual([{ value: 'x', params: { id: '1' } }]);
+    for (const path of ['/aab(c)/1', '/aabc/1', '/ab(c)/1']) expect(matched(table, path)).toEqual([]);
+  });
+
   it('is lazy: a caller that stops after the first match leaves the later entries unread', () => {
     const read: string[] = [];
     const late = {
@@ -146,5 +155,82 @@ describe('compileRouteTable()', () => {
     const path = `/x${'/'.repeat(16_000)}\n`;
 
     expect(matched([entry('/:a{.+}/:path*', 'x')], path)).toHaveLength(1);
+  });
+});
+
+describe('the frozen answers of the table', () => {
+  /** The values of a hit, in the order of their names. */
+  const sorted = (params: Readonly<Record<string, string>>) =>
+    Object.fromEntries(Object.entries(params).sort(([a], [b]) => (a < b ? -1 : 1)));
+
+  it('list answers only for sets the fixture defines', () => {
+    expect(Object.keys(EXPECTED).filter((name) => !(name in ROUTE_SETS))).toEqual([]);
+  });
+
+  it.each(Object.entries(ROUTE_SETS))('answers every request to %s as the fixture says', (name, routes) => {
+    const table = compileRouteTable(routes.map((route, id): TableEntry<number> => ({ ...route, value: id })));
+    const answers: readonly FixtureAnswer[] = EXPECTED[name] ?? [];
+    const listed = new Set<FixtureAnswer>();
+    let asked = 0;
+
+    for (const raw of PATHS) {
+      const url = new Request(`http://localhost${raw}`).url;
+
+      for (const method of METHODS) {
+        const answer = answers.find((candidate) => candidate.path === raw && candidate.methods.includes(method));
+        // HEAD is dispatched as GET before the table is asked.
+        const hits = [...table.match(method === 'HEAD' ? 'GET' : method, requestPath(url))].map((found) => [
+          found.value,
+          sorted(found.params),
+        ]);
+
+        asked++;
+        if (answer !== undefined) listed.add(answer);
+        expect([method, raw, hits]).toEqual([method, raw, (answer?.hits ?? []).map(([id, params]) => [id, sorted(params)])]);
+      }
+    }
+
+    expect(asked).toBe(PATHS.length * METHODS.length);
+    // An answer no request reaches is stale.
+    expect(answers.filter((answer) => !listed.has(answer))).toEqual([]);
+  });
+
+  it('carry a reason for every answer that deviates, in words', () => {
+    for (const answers of Object.values(EXPECTED)) {
+      for (const answer of answers) expect(answer.reason === undefined || answer.reason.length > 20).toBe(true);
+    }
+  });
+});
+
+describe('a constraint with alternatives', () => {
+  it.each([
+    ['/b/:id{new|edit}', ['/b/new', '/b/edit'], ['/b/newevil', '/b/xedit', '/b/new/x', '/b/evilnew', '/b/']],
+    ['/b/:id{new|edit}/x', ['/b/edit/x', '/b/new/x'], ['/b/newevil/x', '/b/edit', '/b/xedit/x']],
+    ['/b/:id{new|edit}?', ['/b/new', '/b/edit', '/b'], ['/b/newevil', '/b/xedit', '/b/new/x']],
+  ])('in %s is matched as a whole', (pattern, hits, misses) => {
+    for (const path of hits) expect(matched([entry(pattern, 'x')], path)).toHaveLength(1);
+    for (const path of misses) expect(matched([entry(pattern, 'x')], path)).toEqual([]);
+    expect(matched([entry(pattern, 'x')], hits[0]!)[0]?.params).toEqual({ id: hits[0]!.split('/')[2] });
+  });
+
+  it('leaves the other constraints of the repository working beside it', () => {
+    const table = [entry('/b/:id{new|edit}', 'alt'), entry('/b/:id{[0-9]+}', 'digits'), entry('/:page{.+}', 'rest')];
+
+    expect(matched(table, '/b/7').map((found) => found.value)).toEqual(['digits', 'rest']);
+    expect(matched(table, '/b/new').map((found) => found.value)).toEqual(['alt', 'rest']);
+    expect(matched([entry('/:path{.*\\.md}', 'x')], '/a.md')[0]?.params).toEqual({ path: 'a.md' });
+    expect(matched([entry('/:path{.*\\.md}', 'x')], '/a.mdx')).toEqual([]);
+  });
+});
+
+describe('a constraint that is only a modifier group or a lookahead', () => {
+  it('is compiled and matched', () => {
+    const modifier = [entry('/:x{(?i:abc)}', 'x')];
+    const lookahead = [entry('/:y{(?=a)[a-z]+}', 'x')];
+
+    expect(matched(modifier, '/ABC').map((found) => found.params)).toEqual([{ x: 'ABC' }]);
+    expect(matched(modifier, '/abd')).toEqual([]);
+    expect(matched(lookahead, '/ab').map((found) => found.params)).toEqual([{ y: 'ab' }]);
+    expect(matched(lookahead, '/b')).toEqual([]);
   });
 });

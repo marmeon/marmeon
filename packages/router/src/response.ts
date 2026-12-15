@@ -15,7 +15,7 @@ export function ownResponse<R extends Response>(response: R): R {
   return response;
 }
 
-/** The platform's own `Response`: what `Response` is when no adapter has put a class of its own in front of it. */
+/** The platform's own `Response`: what `Response` is when a realm or a library has not put a class of its own in front of it. */
 const platformResponse = (() => {
   let platform: { prototype: object } = Response;
 
@@ -34,8 +34,8 @@ const platformResponse = (() => {
 /**
  * Whether `value` is a `Response` that a route may return: one that is not from `fetch()`, also a subclass or a clone of one. Throws a
  * `TypeError` for one it must not pass on: from `fetch()` or its clone, `Response.error()`, and one whose body is used or locked.
- * `false` means `value` is no `Response` of the platform at all. Never `instanceof`: Node's adapter makes that true for every
- * platform `Response`.
+ * `false` means `value` is no `Response` of the platform at all. Never `instanceof`: a class that wraps `Response` (a
+ * realm's, a library's) would make that true for a `Response` that is not the platform's.
  * @internal
  */
 export function isResponse(value: unknown): value is Response {

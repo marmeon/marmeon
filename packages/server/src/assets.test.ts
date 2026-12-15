@@ -12,6 +12,7 @@ import { runInNewContext } from 'node:vm';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { ASSET_CACHE_CONTROL, serveAssets } from './assets.ts';
+import { MIME_TYPES, mimeTypeOf } from './mime.ts';
 import { createHttpKernel } from './kernel.ts';
 import { ServerServiceProvider } from './provider.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
@@ -33,6 +34,66 @@ vi.mock('node:fs/promises', async (original) => {
     },
   };
 });
+
+/** Every extension the handler knows and its content type, written out: a new extension needs a new line. */
+const CONTENT_TYPES: readonly (readonly [extension: string, type: string])[] = [
+  ['aac', 'audio/aac'],
+  ['avi', 'video/x-msvideo'],
+  ['avif', 'image/avif'],
+  ['av1', 'video/av1'],
+  ['bin', 'application/octet-stream'],
+  ['bmp', 'image/bmp'],
+  ['css', 'text/css; charset=utf-8'],
+  ['csv', 'text/csv; charset=utf-8'],
+  ['eot', 'application/vnd.ms-fontobject'],
+  ['epub', 'application/epub+zip'],
+  ['gif', 'image/gif'],
+  ['gz', 'application/gzip'],
+  ['htm', 'text/html; charset=utf-8'],
+  ['html', 'text/html; charset=utf-8'],
+  ['ico', 'image/x-icon'],
+  ['ics', 'text/calendar; charset=utf-8'],
+  ['jpeg', 'image/jpeg'],
+  ['jpg', 'image/jpeg'],
+  ['js', 'text/javascript; charset=utf-8'],
+  ['json', 'application/json'],
+  ['jsonld', 'application/ld+json'],
+  ['map', 'application/json'],
+  ['mid', 'audio/x-midi'],
+  ['midi', 'audio/x-midi'],
+  ['mjs', 'text/javascript; charset=utf-8'],
+  ['mp3', 'audio/mpeg'],
+  ['mp4', 'video/mp4'],
+  ['mpeg', 'video/mpeg'],
+  ['oga', 'audio/ogg'],
+  ['ogv', 'video/ogg'],
+  ['ogx', 'application/ogg'],
+  ['opus', 'audio/opus'],
+  ['otf', 'font/otf'],
+  ['pdf', 'application/pdf'],
+  ['png', 'image/png'],
+  ['rtf', 'application/rtf'],
+  ['svg', 'image/svg+xml; charset=utf-8'],
+  ['tif', 'image/tiff'],
+  ['tiff', 'image/tiff'],
+  ['ts', 'video/mp2t'],
+  ['ttf', 'font/ttf'],
+  ['txt', 'text/plain; charset=utf-8'],
+  ['wasm', 'application/wasm'],
+  ['webm', 'video/webm'],
+  ['weba', 'audio/webm'],
+  ['webmanifest', 'application/manifest+json'],
+  ['webp', 'image/webp'],
+  ['woff', 'font/woff'],
+  ['woff2', 'font/woff2'],
+  ['xhtml', 'application/xhtml+xml; charset=utf-8'],
+  ['xml', 'application/xml; charset=utf-8'],
+  ['zip', 'application/zip'],
+  ['3gp', 'video/3gpp'],
+  ['3g2', 'video/3gpp2'],
+  ['gltf', 'model/gltf+json'],
+  ['glb', 'model/gltf-binary'],
+];
 
 const script = `export const greeting = ${JSON.stringify('hello '.repeat(200))};\n`;
 
@@ -249,6 +310,12 @@ describe('serveAssets — the handler itself', () => {
     writeFileSync(join(clientDir, 'assets/clip.mp4'), binary);
     writeFileSync(join(clientDir, 'assets/blob.zzz'), text);
     writeFileSync(join(clientDir, 'assets/range.bin'), binary);
+    writeFileSync(join(clientDir, 'assets/empty.txt'), '');
+    for (const name of ['font.otf', 'noext']) {
+      writeFileSync(join(clientDir, 'assets', name), binary);
+      writeFileSync(join(clientDir, 'assets', `${name}.gz`), gzipSync(text));
+    }
+
     symlinkSync(join(clientDir, 'secret.txt'), join(clientDir, 'assets/link.txt'));
     symlinkSync(join(clientDir, 'secret.txt'), join(clientDir, 'assets/linked.css.br'));
     writeFileSync(join(clientDir, 'assets/linked.css'), 'a{}');
@@ -409,6 +476,103 @@ describe('serveAssets — the handler itself', () => {
     expect(await encodingOf('zstd, gzip')).toBe('zstd');
     expect(await encodingOf('gzip, zstd')).toBe('zstd');
     expect(await encodingOf('gzip;q=1')).toBeNull();
+  });
+
+  it.each<[string, number, string | null]>([
+    ['bytes=-0', 416, 'bytes */10'],
+    ['bytes=7-3', 416, 'bytes */10'],
+    ['bytes=999-', 416, 'bytes */10'],
+    ['bytes=0-9999', 206, 'bytes 0-9/10'],
+    ['5-9', 206, 'bytes 5-9/10'],
+    ['bytes=-', 206, 'bytes 0-9/10'],
+    ['bytes=0-1,3-4', 206, 'bytes 0-9/10'],
+    ['nonsense', 206, 'bytes 0-9/10'],
+  ])('answers the range %j with %i and Content-Range %j', async (range, status, contentRange) => {
+    const response = (await get('/assets/range.bin', { headers: { range } }))!;
+
+    expect(response.status).toBe(status);
+    expect(response.headers.get('content-range')).toBe(contentRange);
+    expect(response.headers.get('cache-control')).toBe(status === 206 ? ASSET_CACHE_CONTROL : null);
+  });
+
+  it('answers a range of a HEAD request with the whole length and no range', async () => {
+    const response = (await get('/assets/range.bin', { method: 'HEAD', headers: { range: 'bytes=0-4' } }))!;
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-length')).toBe('10');
+    expect(response.headers.get('content-range')).toBeNull();
+    expect(response.body).toBeNull();
+  });
+
+  it('serves an empty file whole and refuses every range of it with 416 */0', async () => {
+    const whole = (await get('/assets/empty.txt'))!;
+
+    expect(whole.status).toBe(200);
+    expect(whole.headers.get('content-length')).toBe('0');
+
+    const ranged = (await get('/assets/empty.txt', { headers: { range: 'bytes=0-' } }))!;
+
+    expect(ranged.status).toBe(416);
+    expect(ranged.headers.get('content-range')).toBe('bytes */0');
+  });
+
+  it('answers a range of a chosen variant by the size of the variant', async () => {
+    const response = (await get('/assets/app.js', { headers: { 'accept-encoding': 'br', range: 'bytes=0-9' } }))!;
+    const size = brotliCompressSync(script).length;
+
+    expect(response.status).toBe(206);
+    expect(response.headers.get('content-encoding')).toBe('br');
+    expect(response.headers.get('content-range')).toBe(`bytes 0-9/${size}`);
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(brotliCompressSync(script).subarray(0, 10));
+  });
+
+  it('answers HEAD for a chosen variant with the length of the variant and no body', async () => {
+    const response = (await get('/assets/app.js', { method: 'HEAD', headers: { 'accept-encoding': 'br' } }))!;
+
+    expect(response.headers.get('content-encoding')).toBe('br');
+    expect(response.headers.get('content-length')).toBe(String(brotliCompressSync(script).length));
+    expect(response.body).toBeNull();
+  });
+
+  it.each(['/assets/font.otf', '/assets/noext'])('sends the .gz variant of %s, whatever its type', async (path) => {
+    const response = (await get(path, { headers: { 'accept-encoding': 'gzip' } }))!;
+
+    expect(response.headers.get('content-encoding')).toBe('gzip');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(gzipSync(text));
+  });
+
+  it('sends no variant for a token with q=0 or one that only contains a name', async () => {
+    const response = (await get('/assets/app.js', { headers: { 'accept-encoding': 'brotli, xgzip, br;q=0' } }))!;
+
+    expect(response.headers.get('content-encoding')).toBeNull();
+    expect(await response.text()).toBe(script);
+  });
+
+  it('knows exactly the extensions of the list', () => {
+    expect(Object.keys(MIME_TYPES).sort()).toEqual(CONTENT_TYPES.map(([extension]) => extension).sort());
+  });
+
+  it.each(CONTENT_TYPES)('sends .%s as %s', (extension, type) => {
+    expect(mimeTypeOf(`file.${extension}`)).toBe(type);
+    expect(MIME_TYPES[extension]).toBe(type);
+  });
+
+  it('serves index.html for GET of a directory with or without the slash', async () => {
+    for (const path of ['/assets/dir', '/assets/dir/']) {
+      const response = (await get(path))!;
+
+      expect(response.status, path).toBe(200);
+      expect(response.headers.get('content-length'), path).toBe(String('<p>index</p>'.length));
+      expect(await response.text(), path).toBe('<p>index</p>');
+    }
+  });
+
+  it('answers HEAD of a directory with the length of its index.html and no body', async () => {
+    const response = (await get('/assets/dir', { method: 'HEAD' }))!;
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-length')).toBe(String('<p>index</p>'.length));
+    expect(response.body).toBeNull();
   });
 
   it.skipIf(process.getuid?.() === 0)('passes on a file that cannot be opened', async () => {
