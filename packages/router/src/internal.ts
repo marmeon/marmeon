@@ -22,7 +22,7 @@ export type { LabeledRoute } from './route-label.ts';
 export { PageAlternates } from './page-alternates.ts';
 export type { PageAlternatesSource } from './page-alternates.ts';
 export { UrlLocales } from './url-locales.ts';
-export { matchParams, tokenizePattern } from './pattern.ts';
+export { anonymousRestOf, matchParams, tokenizePattern } from './pattern.ts';
 export { localLocation } from './local-location.ts';
 export { addsOf, isMiddlewareClass } from './middleware.ts';
 export { withQueuedCookies } from './cookies.ts';

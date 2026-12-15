@@ -40,7 +40,7 @@ import type {
   MiddlewareHandler,
 } from './types.ts';
 import { localLocation } from './local-location.ts';
-import { ANONYMOUS_REST, matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
+import { ANONYMOUS_REST, anonymousRestOf, matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
 import { requestPath } from './request-path.ts';
 import { restParam, restShape } from './rest-path.ts';
 import { fillPath, namesLocaleSegment, toSearchParams, urlFor, withoutLocale, type Query } from './url.ts';
@@ -991,6 +991,10 @@ export class Router {
 
     if (problems === undefined) this.#judged.set(route, (problems = this.#problemsOf(route)));
     if (problems.length > 0) return Promise.reject(new RouteAccessError(formatAccessProblems(problems, { path: showPath })));
+    const anonymousRest = input.params[ANONYMOUS_REST];
+
+    if (anonymousRest === undefined) anonymousRestOf.delete(input.request);
+    else anonymousRestOf.set(input.request, anonymousRest);
     // Frozen, flat: a layer extends the context with next({…}) and cannot assign to it (deep values stay as they are).
     const ctx: HttpContext = Object.freeze({
       ...state,

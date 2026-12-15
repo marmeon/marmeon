@@ -24,6 +24,12 @@ export type PatternToken = LiteralToken | ParameterToken;
 export const ANONYMOUS_REST = '*';
 
 /**
+ * What the anonymous rest of the matched path held, by request: `ctx.params` leaves it out, and the page alternates of a
+ * localized route need it to name the same page in every language. @internal
+ */
+export const anonymousRestOf = new WeakMap<Request, string>();
+
+/**
  * Reads a route pattern (`/users/:user/links/:link?`, `/archive/:year{[0-9]{4}}`) into literals and parameters — the one reading
  * of a pattern for URLs, the browser, the bind check, the server and the tables. A constraint runs to the `}` that closes its
  * `{`: braces nest, a character class (`[}]`) and a backslash escape are skipped. A constraint that is never closed is text ({@link patternProblem} refuses it).

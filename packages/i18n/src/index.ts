@@ -22,7 +22,7 @@ import {
   type HttpContext,
   type Next,
 } from '@marmeon/router';
-import { localeAddress, PageAlternates, UrlLocales, type PageAlternatesSource } from '@marmeon/router/internal';
+import { anonymousRestOf, localeAddress, PageAlternates, UrlLocales, type PageAlternatesSource } from '@marmeon/router/internal';
 import { Session } from '@marmeon/session';
 import { Catalog, MessageError } from './catalog.ts';
 import frameworkDe from './lang/de.ts';
@@ -419,7 +419,9 @@ export class RequestLocale {
 function alternatesOf(ctx: HttpContext, locales: Locales): Record<string, string> | undefined {
   const search = new URL(ctx.request.url).search;
   const name = ctx.route.routeName ?? ctx.route.path;
-  const params = ctx.params as Record<string, string>;
+  const rest = anonymousRestOf.get(ctx.request);
+  // `*` is the anonymous rest's name in a pattern; `ctx.params` does not carry it.
+  const params = { ...(ctx.params as Record<string, string>), ...(rest === undefined ? {} : { '*': rest }) };
 
   try {
     const alternates: Record<string, string> = {};
