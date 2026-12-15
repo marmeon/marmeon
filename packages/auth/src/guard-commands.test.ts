@@ -20,7 +20,15 @@ import { defineGuard, type Guard, type GuardSettings } from './define-guard.ts';
 import { EndAllSessionsCommand } from './end-all-sessions.ts';
 import { EndSessionsCommand } from './end-sessions.ts';
 import { TwoFactorDisabled } from './events.ts';
-import { AuthServiceProvider, combineFactors, TwoFactorState, TwoFactorStore, UserProvider, type AuthUser } from './index.ts';
+import {
+  AccessTokenStore,
+  AuthServiceProvider,
+  combineFactors,
+  TwoFactorState,
+  TwoFactorStore,
+  UserProvider,
+  type AuthUser,
+} from './index.ts';
 import { PasskeyConfig, PasskeyServiceProvider, PasskeyStore } from './passkeys/index.ts';
 import { Passkeys } from './passkeys/passkeys.ts';
 import { PasswordResetTokenStore } from './password-reset.ts';
@@ -56,6 +64,7 @@ const OfficeGuard = defineGuard('office', {
   tablePrefix: 'office_',
   twoFactor: TwoFactor,
   passkeys: Passkeys,
+  accessTokens: true,
   settings: () => officeSettings,
 });
 const guard = OfficeGuard as unknown as Guard;
@@ -181,6 +190,10 @@ async function boot({
     await stores.resets.create('ada@example.com', 0);
   }
 
+  // A token of user 1 in each table that is over by the time the command runs.
+  await container.make(AccessTokenStore).create(1, 'app', { abilities: ['*'], expiresIn: { hours: 1 } });
+  await container.make(guard.AccessTokens).create(1, 'office', { abilities: ['*'], expiresIn: { hours: 1 } });
+
   const now = new Date(clock.now()).toISOString();
 
   for (const prefix of ['', 'office_']) {
@@ -235,6 +248,7 @@ async function boot({
     factors: [await count('two_factor_authentications'), await count('office_two_factor_authentications')],
     recoveryCodes: [await count('two_factor_recovery_codes'), await count('office_two_factor_recovery_codes')],
     passkeys: [await count('passkeys'), await count('office_passkeys')],
+    accessTokens: [await count('personal_access_tokens'), await count('office_personal_access_tokens')],
   });
 
   return { run, lines, tables, container, infos };
@@ -279,7 +293,7 @@ async function bootWithoutGuards() {
 }
 
 const UNKNOWN = '✗ No guard is named "nope". The guards are: web, office.';
-const KEPT = { signIns: [1, 1], resets: [1, 1], factors: [1, 1], recoveryCodes: [1, 1], passkeys: [1, 1] };
+const KEPT = { signIns: [1, 1], resets: [1, 1], factors: [1, 1], recoveryCodes: [1, 1], passkeys: [1, 1], accessTokens: [1, 1] };
 
 describe('the operator commands act on the guard they are told to', () => {
   it('auth:end-sessions --guard=office ends the office account and leaves the app account with the same address', async () => {
@@ -289,9 +303,21 @@ describe('the operator commands act on the guard they are told to', () => {
     expect(office.rows.get(1)!.key).not.toBe('office-key');
     expect(app.rows.get(1)!.key).toBe('app-key');
     expect((await tables()).signIns).toEqual([1, 0]);
+    expect((await tables()).accessTokens, "the guard's token is revoked, the app's stays").toEqual([1, 0]);
     expect(lines).toEqual([
-      'Ended every session and remember-me cookie of ada@example.com; 0 stored sessions were deleted at once, the others end at their next request. Deleted the password-reset link, if there was one.',
+      'Ended every session and remember-me cookie of ada@example.com; 0 stored sessions were deleted at once, the others end at their next request. Revoked 1 API tokens and deleted the password-reset link, if there was one.',
       'Kept: second factors, passkeys',
+    ]);
+  });
+
+  it('auth:end-sessions --guard=office --keep-api-tokens keeps the guard tokens and lists them as kept; the app token stays in every case', async () => {
+    const { run, lines, tables } = await boot();
+
+    expect(await run(EndSessionsCommand, ['ada@example.com'], { force: true, guard: 'office', 'keep-api-tokens': true })).toBe(0);
+    expect((await tables()).accessTokens).toEqual([1, 1]);
+    expect(lines).toEqual([
+      'Ended every session and remember-me cookie of ada@example.com; 0 stored sessions were deleted at once, the others end at their next request. Revoked 0 API tokens and deleted the password-reset link, if there was one.',
+      'Kept: second factors, passkeys, API tokens',
     ]);
   });
 
@@ -302,8 +328,9 @@ describe('the operator commands act on the guard they are told to', () => {
     expect(app.rows.get(1)!.key).not.toBe('app-key');
     expect(office.rows.get(1)!.key).toBe('office-key');
     expect((await tables()).signIns).toEqual([0, 1]);
+    expect((await tables()).accessTokens, "the app's token is revoked, the guard's stays").toEqual([0, 1]);
     expect(lines).toEqual([
-      'Ended every session and remember-me cookie of ada@example.com; 0 stored sessions were deleted at once, the others end at their next request. Revoked 0 API tokens and deleted the password-reset link, if there was one.',
+      'Ended every session and remember-me cookie of ada@example.com; 0 stored sessions were deleted at once, the others end at their next request. Revoked 1 API tokens and deleted the password-reset link, if there was one.',
       'Kept: second factors, passkeys',
     ]);
   });
@@ -380,20 +407,23 @@ describe('the operator commands act on the guard they are told to', () => {
     expect(await both.run(PruneTokensCommand, [], {})).toBe(0);
     expect((await both.tables()).resets).toEqual([0, 0]);
     expect(both.lines).toEqual([
-      'Pruned 1 password reset token, 0 API tokens and 1 sign-in.',
-      "Pruned 1 password reset token and 1 sign-in of the guard 'office'.",
+      'Pruned 1 password reset token, 1 API token and 1 sign-in.',
+      "Pruned 1 password reset token, 1 API token and 1 sign-in of the guard 'office'.",
     ]);
+    expect((await both.tables()).accessTokens).toEqual([0, 0]);
 
     const web = await boot();
 
     expect(await web.run(PruneTokensCommand, [], { guard: 'web' })).toBe(0);
-    expect(web.lines).toEqual(['Pruned 1 password reset token, 0 API tokens and 1 sign-in.']);
+    expect(web.lines).toEqual(['Pruned 1 password reset token, 1 API token and 1 sign-in.']);
+    expect((await web.tables()).accessTokens, "the app's expired token only").toEqual([0, 1]);
     expect((await web.tables()).resets).toEqual([0, 1]);
 
     const only = await boot();
 
     expect(await only.run(PruneTokensCommand, [], { guard: 'office' })).toBe(0);
-    expect(only.lines).toEqual(["Pruned 1 password reset token and 1 sign-in of the guard 'office'."]);
+    expect(only.lines).toEqual(["Pruned 1 password reset token, 1 API token and 1 sign-in of the guard 'office'."]);
+    expect((await only.tables()).accessTokens, "the guard's expired token only").toEqual([1, 0]);
     expect((await only.tables()).resets).toEqual([1, 0]);
     expect((await only.tables()).signIns).toEqual([1, 0]);
   });
@@ -411,6 +441,10 @@ describe('the operator commands act on the guard they are told to', () => {
 
     expect(await web.run(EndAllSessionsCommand, [], { force: true, guard: 'web' })).toBe(0);
     expect(web.lines.at(-1)).toContain('Not touched: passkeys');
+    expect(web.lines.at(-1), 'the registry names the guard with a token table').toContain(
+      "the API tokens of the guard 'office' (revoke them in code with make(<the guard>.AccessTokens).revokeEveryone())",
+    );
+    expect((await web.tables()).accessTokens, "the guard's token survives").toEqual([0, 1]);
     expect((await web.tables()).signIns).toEqual([0, 1]);
     expect(app.rows.get(1)!.key).not.toBe('app-key');
     expect(office.rows.get(1)!.key).toBe('office-key');
@@ -549,7 +583,7 @@ describe('the operator commands act on the guard they are told to', () => {
     expect(await run(PruneTokensCommand, [], {})).toBe(0);
     expect(lines).toEqual([
       'Skipped the app: it has no users of its own (no UserProvider is bound).',
-      "Pruned 1 password reset token and 1 sign-in of the guard 'office'.",
+      "Pruned 1 password reset token, 1 API token and 1 sign-in of the guard 'office'.",
     ]);
     expect((await tables()).resets).toEqual([1, 0]);
   });
@@ -563,7 +597,7 @@ describe('the operator commands act on the guard they are told to', () => {
     });
 
     expect(await longGuard.run(PruneTokensCommand, [], {})).toBe(0);
-    expect(await longGuard.tables()).toEqual({ ...KEPT, resets: [0, 1], signIns: [0, 1] });
+    expect(await longGuard.tables()).toEqual({ ...KEPT, resets: [0, 1], signIns: [0, 1], accessTokens: [0, 0] });
 
     const shortGuard = await boot({
       appEnv: { AUTH_RESET_MINUTES: '1440', AUTH_SESSION_MAX_HOURS: '24' },
@@ -572,7 +606,7 @@ describe('the operator commands act on the guard they are told to', () => {
     });
 
     expect(await shortGuard.run(PruneTokensCommand, [], {})).toBe(0);
-    expect(await shortGuard.tables()).toEqual({ ...KEPT, resets: [1, 0], signIns: [1, 0] });
+    expect(await shortGuard.tables()).toEqual({ ...KEPT, resets: [1, 0], signIns: [1, 0], accessTokens: [0, 0] });
   });
 
   it("auth:prune-tokens judges a guard's remember-me tokens by the guard's rememberDays, and the app's by the app's", async () => {

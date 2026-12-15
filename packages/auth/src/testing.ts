@@ -4,15 +4,16 @@
  */
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import { cbor } from './cbor.ts';
-import { Clock, type Container, type Key } from '@marmeon/core';
+import { Clock, type Container } from '@marmeon/core';
 import { SessionConfig, sessionCookieName } from '@marmeon/session';
-import { Guard, GuardRegistry, type GuardDefinition } from './define-guard.ts';
-import { isGuardSlot, slotBindings, slotTarget, type GuardSlot, type TwoFactorGuardSlot } from './guard-slot.ts';
+import type { GuardDefinition } from './define-guard.ts';
+import type { GuardSlot, TwoFactorGuardSlot } from './guard-slot.ts';
 import { APP_GUARD_NAMES, type GuardNames } from './guard-names.ts';
 import { SessionFingerprints } from './fingerprint.ts';
 import { AuthConfig, rememberCookieName } from './config.ts';
 import { TwoFactorState } from './two-factor/state.ts';
 import { hotp, base32Decode, totpStep } from './two-factor/totp.ts';
+import { targetOf } from './test-token.ts';
 import { idOf, UserProvider, type AuthUser } from './user.ts';
 
 /** The guard a test signs in to: the one `defineGuard()` made, or a slot (`defineGuardSlot()`) the package bound. */
@@ -34,30 +35,6 @@ interface SignInTarget {
   readonly fingerprints: SessionFingerprints;
   readonly clock: Clock;
   readonly label: string;
-}
-
-/**
- * The guard `guard` stands for in `container`: the guard itself, or what a slot is bound to (`'web'` for the app's users).
- * Anything else, `undefined` included, a guard no provider registered and a slot nobody bound, throws: a test never signs in as another guard's user.
- */
-function targetOf(container: Container, guard: unknown): 'web' | Guard {
-  if (isGuardSlot(guard)) {
-    slotBindings(container);
-
-    return slotTarget(guard, (key) => container.make(key as Key) as never);
-  }
-
-  if (!(guard instanceof Guard))
-    throw new TypeError(
-      "actingAs(): `guard` is a guard made by defineGuard() or a guard slot made by defineGuardSlot(); leave `guard` out for the app's own users.",
-    );
-  if (!container.has(GuardRegistry) || !container.make(GuardRegistry).all().includes(guard)) {
-    throw new TypeError(
-      `actingAs(): the guard '${guard.name}' is not registered in this app: its package's provider calls register() on it.`,
-    );
-  }
-
-  return guard;
 }
 
 function unixSeconds(name: string, at: unknown): number {

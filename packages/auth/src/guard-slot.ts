@@ -17,7 +17,7 @@ import {
 } from './define-guard.ts';
 import { isGuardName } from './guard-names.ts';
 import { authenticate, confirmedPassword, guest } from './middleware.ts';
-import { markNamingMiddleware } from './request-guard.ts';
+import { markNamingMiddleware, markSessionProof } from './request-guard.ts';
 import { GuardSlotError, SlotBindings } from './slot-bindings.ts';
 import type { SlotEvents } from './guard-events.ts';
 import { registerSlotEvents, slotEventSet } from './slot-events.ts';
@@ -309,6 +309,15 @@ function slotMiddleware(slot: object, name: string, kind: Kind, given: unknown):
       const target = slotTarget(slot, resolve);
 
       return target === 'web' ? 'web' : target.name;
+    });
+  }
+
+  // The guard the slot is bound to: a session proof there is refused next to that guard's `authenticateToken()`, as the guard's own is.
+  if (kind === 'confirmedPassword' || kind === 'twoFactor' || kind === 'confirmedSecondFactor') {
+    markSessionProof(SlotMiddleware, (resolve) => {
+      const target = slotTarget(slot, resolve);
+
+      return target === 'web' ? undefined : target.name;
     });
   }
 

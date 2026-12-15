@@ -9,6 +9,7 @@ export { EditorSignInLog, type EditorSignIn } from './EditorSignInLog.ts';
 export { EndSessionController } from './EndSessionController.ts';
 export {
   EditorSlot,
+  OfficeAccessTokens,
   OfficeAccountSessions,
   OfficeAuth,
   OfficeGuard,
@@ -46,6 +47,7 @@ export { RedirectToOfficeSecurityController } from './RedirectToOfficeSecurityCo
 export { RegenerateOfficeRecoveryCodesController } from './RegenerateOfficeRecoveryCodesController.ts';
 export { RegisterOfficePasskeyController } from './RegisterOfficePasskeyController.ts';
 export { RemoveOfficePasskeyController } from './RemoveOfficePasskeyController.ts';
+export { ShowEditorTokenController } from './ShowEditorTokenController.ts';
 export { ShowConfirmController } from './ShowConfirmController.ts';
 export { ShowOfficeLoginController } from './ShowOfficeLoginController.ts';
 export { ShowOfficeTwoFactorChallengeController } from './ShowOfficeTwoFactorChallengeController.ts';

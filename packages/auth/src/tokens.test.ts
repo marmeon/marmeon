@@ -318,6 +318,9 @@ describe.each(drivers)('API tokens on %s', (driver) => {
 // --- Type guarantees (never called) -----------------------------------------------------------
 
 export function tokenTypes() {
+  const can: boolean = tokenCan({ abilities: ['a'] }, 'a'); // a bare list of abilities is enough
+
+  void can;
   openRoutes((Route) => {
     Route.middleware(authenticate('api'))
       .middleware(abilities('users:read'))

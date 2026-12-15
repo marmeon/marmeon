@@ -5,7 +5,9 @@ import { Connections, secretEquals, type Generated, type JsonColumn, type Secret
 import { mysqlTransaction, onMysql } from './mysql.ts';
 import { storeDatabase } from './store-drivers.ts';
 import { AuthConfig } from './config.ts';
-import type { AuthUserId } from './user.ts';
+import type { AuthUserId, IdOf } from './user.ts';
+import { assertTableName } from './table-names.ts';
+import { guardNames } from './guard-names.ts';
 import { withCode } from '@marmeon/core/internal';
 
 /** The table the app's migration creates (`make:auth` writes it) — see {@link AccessTokenTable}. */
@@ -124,9 +126,17 @@ const HASH_DOMAIN = 'marmeon-access-token:v2:';
 /** The domain of a presented string that is no token: it costs the same lookup and can match no stored hash. */
 const MALFORMED_DOMAIN = 'marmeon-access-token:malformed:';
 
+/** The start of the domain of a package guard's tokens; the guard's name and a `:` follow. Guard names and token secrets contain no `:`, so one domain's input is never another's. */
+const GUARD_HASH_DOMAIN = 'marmeon-access-token:v2:guard:';
+
 /** What is stored for a token — and what is looked up for the one presented. */
 export function hashToken(value: string): string {
-  return sha256(`${HASH_DOMAIN}${value}`);
+  return hashTokenIn(HASH_DOMAIN, value);
+}
+
+/** @internal The hash of a secret in the domain of a store (the app's, or a package guard's). */
+export function hashTokenIn(domain: string, value: string): string {
+  return sha256(`${domain}${value}`);
 }
 
 /** Checks the shape and the checksum of a presented token — without the database. */
@@ -143,18 +153,72 @@ export function parseAccessToken(plainText: string, prefix: string): { secret: s
   return { secret };
 }
 
-/** The default {@link AccessTokenStore}, on the app's `personal_access_tokens` table. */
+/** A token of a package guard: `userId` is the guard's user id, `guard` the guard's name. See `docs/authentication.md#api-tokens-of-a-guard`. */
+export interface GuardAccessToken<U extends { readonly id: string | number }> extends Omit<AccessToken, 'userId'> {
+  readonly userId: IdOf<U>;
+  readonly guard: string;
+}
+
+/**
+ * The token store of a package guard, typed by the guard's user. `touch` is left out on purpose: the guard's `authenticateToken()` notes a use
+ * when it authenticates a request with the token. So is `prune`: `auth:prune-tokens` prunes the guard's store. See `docs/authentication.md#api-tokens-of-a-guard`.
+ */
+export type GuardAccessTokens<U extends { readonly id: string | number }> = Omit<
+  AccessTokenStore,
+  'create' | 'find' | 'list' | 'revoke' | 'revokeAll' | 'touch' | 'prune'
+> & {
+  create(userId: IdOf<U>, name: string, options: AccessTokenOptions): Promise<{ plainText: string; token: GuardAccessToken<U> }>;
+  find(plainText: string): Promise<GuardAccessToken<U> | undefined>;
+  list(userId: IdOf<U>): Promise<GuardAccessToken<U>[]>;
+  revoke(userId: IdOf<U>, id: AccessTokenId): Promise<boolean>;
+  revokeAll(userId: IdOf<U>): Promise<number>;
+};
+
+/**
+ * The default {@link AccessTokenStore}, on the app's `personal_access_tokens` table. `table` names another table; a package guard's store
+ * also gets its `guard`, hashes under a domain of that guard, and its tokens carry a `guard` key.
+ */
 export class DatabaseAccessTokens extends AccessTokenStore {
   readonly #connections: Connections;
   readonly #prefix: string;
   readonly #clock: Clock;
+  readonly #table: typeof ACCESS_TOKEN_TABLE;
+  readonly #guard: string | undefined;
+  readonly #domain: string;
 
-  /** @internal Built by the container. */
-  constructor(connections: Connections, config: AuthConfig, clock: Clock) {
+  /**
+   * @internal Built by the container. `table`: the table of the tokens (default `personal_access_tokens`, a plain lower-case name);
+   * `guard`: the name of the package guard whose tokens these are — they are hashed under a domain of that guard.
+   */
+  constructor(
+    connections: Connections,
+    config: AuthConfig,
+    clock: Clock,
+    options: { readonly table?: string; readonly guard?: string } = {},
+  ) {
     super();
     this.#connections = connections;
     this.#prefix = config.tokenPrefix;
     this.#clock = clock;
+    // The statements are typed on the default name; the name given here is checked and reaches them as an identifier only.
+    this.#table = assertTableName('DatabaseAccessTokens', options.table ?? ACCESS_TOKEN_TABLE) as typeof ACCESS_TOKEN_TABLE;
+
+    if (options.guard !== undefined) {
+      guardNames(options.guard); // throws the TypeError for a name that is none
+      // A guard's rows stay apart by the table alone for list, revoke, revokeAll, prune and touch: they filter by user or id only.
+      if (this.#table === ACCESS_TOKEN_TABLE)
+        throw new TypeError(
+          `DatabaseAccessTokens: the store of guard "${options.guard}" needs a table of its own, not ${ACCESS_TOKEN_TABLE}.`,
+        );
+    }
+
+    this.#guard = options.guard;
+    this.#domain = options.guard === undefined ? HASH_DOMAIN : `${GUARD_HASH_DOMAIN}${options.guard}:`;
+  }
+
+  /** @internal The table the tokens are in; the readiness check waits for it. */
+  get table(): string {
+    return this.#table;
   }
 
   async create(userId: AuthUserId, name: string, options: AccessTokenOptions) {
@@ -165,7 +229,7 @@ export class DatabaseAccessTokens extends AccessTokenStore {
     const values = {
       user_id: userId,
       name,
-      token_hash: hashToken(secret),
+      token_hash: hashTokenIn(this.#domain, secret),
       abilities: JSON.stringify(abilities),
       last_used_at: null,
       expires_at: expiresIn === null ? null : new Date(now.getTime() + Math.floor(durationToSeconds(expiresIn)) * 1000),
@@ -176,9 +240,9 @@ export class DatabaseAccessTokens extends AccessTokenStore {
     // (that would depend on the migration metadata of the connection and on how the key is generated).
     const row = onMysql(this.#connections)
       ? await mysqlTransaction(this.#connections, async () => {
-          await db.insertInto(ACCESS_TOKEN_TABLE).values(values).execute();
+          await db.insertInto(this.#table).values(values).execute();
           const found = await db
-            .selectFrom(ACCESS_TOKEN_TABLE)
+            .selectFrom(this.#table)
             .select(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at'])
             .where((eb) => secretEquals(eb, 'token_hash', values.token_hash))
             .execute();
@@ -191,13 +255,13 @@ export class DatabaseAccessTokens extends AccessTokenStore {
           return found[0]!;
         })
       : await db
-          .insertInto(ACCESS_TOKEN_TABLE)
+          .insertInto(this.#table)
           .values(values)
           .returning(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at'])
           .executeTakeFirstOrThrow();
     const body = `${this.#prefix}${secret}`;
 
-    return { plainText: `${body}${checksum(body)}`, token: toToken(row) };
+    return { plainText: `${body}${checksum(body)}`, token: toToken(row, this.#guard) };
   }
 
   async find(plainText: string): Promise<AccessToken | undefined> {
@@ -208,23 +272,27 @@ export class DatabaseAccessTokens extends AccessTokenStore {
     // tells nothing about it.
     const parsed = parseAccessToken(plainText, this.#prefix);
     const row = await this.#db()
-      .selectFrom(ACCESS_TOKEN_TABLE)
+      .selectFrom(this.#table)
       .select(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at'])
       .where((eb) =>
-        secretEquals(eb, 'token_hash', parsed ? hashToken(parsed.secret) : sha256(`${MALFORMED_DOMAIN}${plainText}`)),
+        secretEquals(
+          eb,
+          'token_hash',
+          parsed ? hashTokenIn(this.#domain, parsed.secret) : sha256(`${MALFORMED_DOMAIN}${plainText}`),
+        ),
       )
       .executeTakeFirst();
 
     if (!row) return undefined;
     if (row.expires_at !== null && new Date(row.expires_at).getTime() <= this.#clock.now()) return undefined;
 
-    return toToken(row);
+    return toToken(row, this.#guard);
   }
 
   async touch(token: AccessToken): Promise<void> {
     if (token.lastUsedAt !== null && this.#clock.now() - new Date(token.lastUsedAt).getTime() < 60_000) return;
     await this.#db()
-      .updateTable(ACCESS_TOKEN_TABLE)
+      .updateTable(this.#table)
       .set({ last_used_at: new Date(this.#clock.now()) })
       .where('id', '=', token.id)
       .execute();
@@ -232,21 +300,17 @@ export class DatabaseAccessTokens extends AccessTokenStore {
 
   async list(userId: AuthUserId): Promise<AccessToken[]> {
     const rows = await this.#db()
-      .selectFrom(ACCESS_TOKEN_TABLE)
+      .selectFrom(this.#table)
       .select(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at'])
       .where('user_id', '=', userId)
       .orderBy('id')
       .execute();
 
-    return rows.map(toToken);
+    return rows.map((row) => toToken(row, this.#guard));
   }
 
   async revoke(userId: AuthUserId, id: AccessTokenId): Promise<boolean> {
-    const result = await this.#db()
-      .deleteFrom(ACCESS_TOKEN_TABLE)
-      .where('id', '=', id)
-      .where('user_id', '=', userId)
-      .executeTakeFirst();
+    const result = await this.#db().deleteFrom(this.#table).where('id', '=', id).where('user_id', '=', userId).executeTakeFirst();
 
     return result.numDeletedRows > 0n;
   }
@@ -260,18 +324,12 @@ export class DatabaseAccessTokens extends AccessTokenStore {
     if (onMysql(this.#connections))
       return mysqlTransaction(this.#connections, async () => {
         const ids = (
-          await db
-            .selectFrom(ACCESS_TOKEN_TABLE)
-            .select('id')
-            .where('user_id', '=', userId)
-            .orderBy('id', 'asc')
-            .forUpdate()
-            .execute()
+          await db.selectFrom(this.#table).select('id').where('user_id', '=', userId).orderBy('id', 'asc').forUpdate().execute()
         ).map((token) => token.id);
         let deleted = 0;
 
         for (const id of ids)
-          for (const result of await db.deleteFrom(ACCESS_TOKEN_TABLE).where('id', '=', id).execute())
+          for (const result of await db.deleteFrom(this.#table).where('id', '=', id).execute())
             deleted += Number(result.numDeletedRows);
 
         return deleted;
@@ -280,18 +338,18 @@ export class DatabaseAccessTokens extends AccessTokenStore {
     // Other drivers: one delete. SQLite has one writer and no row locks. Postgres locks in the order of its plan, as do the foreign key cascade of a deleted account,
     // `prune()` and `revokeEveryone()`; without an index on `user_id` they all scan the table in the same order. An id order for this statement alone would differ from the
     // cascade's order and could deadlock with it.
-    const result = await db.deleteFrom(ACCESS_TOKEN_TABLE).where('user_id', '=', userId).executeTakeFirst();
+    const result = await db.deleteFrom(this.#table).where('user_id', '=', userId).executeTakeFirst();
 
     return Number(result.numDeletedRows);
   }
 
   async revokeEveryone(): Promise<number> {
-    return Number((await this.#db().deleteFrom(ACCESS_TOKEN_TABLE).executeTakeFirst()).numDeletedRows);
+    return Number((await this.#db().deleteFrom(this.#table).executeTakeFirst()).numDeletedRows);
   }
 
   async prune(graceSeconds = 0): Promise<number> {
     const result = await this.#db()
-      .deleteFrom(ACCESS_TOKEN_TABLE)
+      .deleteFrom(this.#table)
       .where('expires_at', 'is not', null)
       .where('expires_at', '<=', new Date(this.#clock.now() - graceSeconds * 1000))
       .executeTakeFirst();
@@ -324,18 +382,20 @@ function checkOptions(options: unknown): AccessTokenOptions {
   return given as unknown as AccessTokenOptions;
 }
 
-function toToken(row: {
-  id: AccessTokenId;
-  user_id: number | string;
-  name: string;
-  abilities: unknown;
-  last_used_at: string | Date | null;
-  expires_at: string | Date | null;
-  created_at: string | Date;
-}): AccessToken {
+function toToken(
+  row: {
+    id: AccessTokenId;
+    user_id: number | string;
+    name: string;
+    abilities: unknown;
+    last_used_at: string | Date | null;
+    expires_at: string | Date | null;
+    created_at: string | Date;
+  },
+  guard?: string,
+): AccessToken {
   const iso = (value: string | Date | null) => (value === null ? null : new Date(value).toISOString());
-
-  return {
+  const token: AccessToken & { guard?: string } = {
     id: row.id,
     userId: row.user_id as AuthUserId,
     name: row.name,
@@ -343,11 +403,34 @@ function toToken(row: {
     lastUsedAt: iso(row.last_used_at),
     expiresAt: iso(row.expires_at),
     createdAt: iso(row.created_at)!,
+    ...(guard === undefined ? {} : { guard }),
   };
+
+  return guard === undefined ? token : brandGuardToken(token);
+}
+
+/** The tokens a package guard's store made: the object itself says so, whatever `guard` key a token of another store carries. */
+const GUARD_TOKENS = new WeakSet<object>();
+
+/**
+ * Marks `token` as one made by a package guard's store, and returns it. The guard's `abilities()` accepts only these (with its own
+ * `guard`), and the app's `abilities()` refuses them; a `guard` key alone proves nothing, since a store of the app's own may set one.
+ */
+function brandGuardToken<T extends object>(token: T): T {
+  GUARD_TOKENS.add(token);
+
+  return token;
+}
+
+/** Whether a package guard's store made `token`. @internal */
+export function isGuardToken(token: unknown): boolean {
+  return typeof token === 'object' && token !== null && GUARD_TOKENS.has(token);
 }
 
 /** Whether `token` grants `ability` — `*` grants everything. */
-export function tokenCan(token: AccessToken, ability: string): boolean {
+export function tokenCan(token: Pick<AccessToken, 'abilities'>, ability: string): boolean {
+  if (!Array.isArray(token.abilities)) throw new TypeError('tokenCan(): token.abilities must be a list of strings.');
+
   return token.abilities.includes('*') || token.abilities.includes(ability);
 }
 

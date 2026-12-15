@@ -194,6 +194,7 @@ declare module '@marmeon/router' {
     'oauth.redirect': { method: 'post'; path: '/auth/:provider{[a-z][a-z0-9-]*}/redirect'; controller: typeof OAuthRedirectController };
     'oauth.sign-in': { method: 'get'; path: '/oauth/sign-in'; controller: typeof ShowSignInButtonsController };
     'oauth.unlink': { method: 'post'; path: '/oauth/accounts/:provider{[a-z][a-z0-9-]*}/remove'; controller: typeof UnlinkSocialAccountController };
+    'office.api.me': { method: 'get'; path: '/office/api/me'; browser: false };
     'office.confirm': { method: 'get'; path: '/office/confirm-password' };
     'office.confirm.passkey': { method: 'post'; path: '/office/confirm-password/passkey' };
     'office.confirm.passkey.options': { method: 'post'; path: '/office/confirm-password/passkey/options' };

@@ -41,6 +41,12 @@ export class RequestGuard {
   #name: string | undefined;
   /** The guard whose `authenticate()` has actually run on this request: the stamp is known before it, so it cannot say. */
   #authenticated: string | undefined;
+  /** The guard whose `authenticateToken()` has run: a token proves no password and no second factor of a session. */
+  #tokenAuthenticated: string | undefined;
+  /** The guard whose `authenticateToken()` is on the route's list: known before any middleware runs. */
+  #tokenRoute: string | undefined;
+  /** The guards whose policies judged the session's user on this request. */
+  readonly #sessionJudged = new Set<string>();
   /** The guards whose policies decided on this request while the route had no stamp. */
   readonly #judged = new Set<string>();
   #served: ServedRoute | undefined;
@@ -150,10 +156,39 @@ export class RequestGuard {
     this.#authenticated = guard;
   }
 
-  /** A package guard's middleware that needs a user already checked: A9 unless that guard's own `authenticate()` has run before it: the stamp alone is set ahead of every middleware. */
+  /** The route's list has `guard`'s `authenticateToken()`: until it has run, a policy of that guard has no user to judge. */
+  tokenRoute(guard: string): void {
+    this.#tokenRoute = guard;
+  }
+
+  /** The guard whose token route this is, or `undefined`. */
+  get tokenRouteGuard(): string | undefined {
+    return this.#tokenRoute;
+  }
+
+  /** A policy of `guard` judged that guard's session user on this request: a token that authenticates afterwards would act as someone else. */
+  sessionJudged(guard: string): void {
+    this.#sessionJudged.add(guard);
+  }
+
+  /** `guard`'s `authenticateToken()` runs now. A9 when a policy of the guard has judged the session's user before it. It does not count as {@link RequestGuard.authenticated}: the session's proofs are not the token's. */
+  tokenAuthenticated(guard: string): void {
+    if (this.#sessionJudged.has(guard))
+      refuse(
+        `authenticateToken() of the guard '${guard}' runs after a policy of '${guard}' judged the session's user on this request: the token's user may be someone else.`,
+      );
+    this.#tokenAuthenticated = guard;
+  }
+
+  /** A package guard's middleware that needs a user already checked: A9 unless that guard's own `authenticate()` has run before it (the stamp alone is set ahead of every middleware), and always after its `authenticateToken()`. */
   requireGuard(guard: string, by: string): void {
     const current = this.#name;
 
+    // First: whatever else ran, a request a token authenticated never reads the browser session's window or factor.
+    if (this.#tokenAuthenticated === guard)
+      refuse(
+        `${by} of the guard '${guard}' runs after its authenticateToken(): a token proves no password or second factor of a session.`,
+      );
     if (current === guard && this.#authenticated === guard) return;
     if (current === guard)
       refuse(`${by} of the guard '${guard}' needs the guard's authenticate() before it: it has not run on this request yet.`);

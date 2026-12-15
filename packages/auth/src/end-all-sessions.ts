@@ -7,9 +7,9 @@ import { logQuietly } from './quiet-log.ts';
 
 /**
  * `marmeon auth:end-all-sessions --force [--guard=web] [--keep-api-tokens] [--keep-reset-tokens]`: signs every account out of every browser and
- * device at once, remember-me cookies included, for the moment after a leak. It also revokes every API token and deletes every
+ * device at once, remember-me cookies included, for the moment after a leak. It also revokes every API token of the app and deletes every
  * password-reset token, since a thief may hold either; the `--keep-…` options leave them. Passkeys, second factors, passwords and
- * addresses are not touched, and the output says so. `--guard=web` is the app's own; a package guard has no such command and is refused. `--force` in every environment, since it cannot be undone. Through
+ * addresses are not touched, and the output says so. `--guard=web` is the app's own; a package guard has no such command and is refused, and the tokens of a guard defined with `accessTokens: true` are not revoked (the output names those guards). `--force` in every environment, since it cannot be undone. Through
  * `AccountSessions.endEveryone()`, see `docs/authentication.md#ending-every-session-of-every-account`.
  */
 export class EndAllSessionsCommand {
@@ -78,7 +78,7 @@ export class EndAllSessionsCommand {
     if (options.force !== true) {
       output.error(
         'This signs every account out of every browser and device at once: every session, every remember-me cookie and every sign-in. ' +
-          'It also revokes every API token and deletes every password-reset token (--keep-api-tokens and --keep-reset-tokens leave them). ' +
+          'It also revokes every API token of the app and deletes every password-reset token (--keep-api-tokens and --keep-reset-tokens leave them). ' +
           'Passkeys, second factors, passwords and e-mail addresses are not touched. Be sure you mean it, then pass --force.',
       );
 
@@ -108,14 +108,23 @@ export class EndAllSessionsCommand {
 
     output.success(
       `Ended every session of ${count(ended.accounts, 'account')}: ${count(ended.signIns, 'sign-in')} deleted (remember-me tokens with them)` +
-        `${resetTokens ? `, ${count(ended.resetTokens, 'password-reset token')} deleted` : ''}${accessTokens ? `, ${count(ended.accessTokens, 'API token')} revoked` : ''}. ` +
+        `${resetTokens ? `, ${count(ended.resetTokens, 'password-reset token')} deleted` : ''}${accessTokens ? `, ${count(ended.accessTokens, 'API token')} of the app revoked` : ''}. ` +
         'Sessions of every driver end at their next request (environment: ' +
         environment.describe() +
         ').',
     );
     if (kept.length > 0) output.line(`Kept as asked: ${kept.join(' and ')}.`);
+    // Exact: the guards whose tables include one for tokens. Their tokens stay valid, and only the guard's own store can revoke them.
+    const guardTokens = this.#guards
+      .tokenGuards()
+      .map(
+        (name) =>
+          `the API tokens of the guard '${name}' (revoke them in code with make(<the guard>.AccessTokens).revokeEveryone())`,
+      );
+
     output.line(
-      'Not touched: passkeys, second factors (TOTP, recovery codes), passwords, e-mail addresses (pending changes too) and accounts of other user providers. A thief may have added a passkey or a second factor ' +
+      'Not touched: passkeys, second factors (TOTP, recovery codes), passwords, e-mail addresses (pending changes too) and accounts of other user providers' +
+        `${guardTokens.length > 0 ? `, and ${guardTokens.join(', ')}` : ''}. A thief may have added a passkey or a second factor ` +
         'to an account: check PasskeyRegistered, TwoFactorEnabled, RecoveryCodesGenerated and e-mail changes since the leak, and run auth:reset-two-factor for suspect accounts.',
     );
 

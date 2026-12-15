@@ -86,6 +86,7 @@ its database and its fakes, so you can keep one per user:
 | `withSession(data)` | A session that holds `data` before the request. |
 | `actingAs(user)` | A session signed in as `user`, as a sign-in leaves it. |
 | `actingAs(user, { guard: 'api', abilities })` | A real API token of `user` in the `Authorization` header. |
+| `actingAs(user, { guard: OfficeGuard, token: { abilities } })` | A real API token of a [guard of a package](authentication.md#testing-as-a-guard-of-a-package), accepted by that guard's `authenticateToken()` only. |
 | `actingAs(user, { guard: OfficeGuard })` | A session signed in as a user of a [guard of a package](authentication.md#testing-as-a-guard-of-a-package), and in nothing of the app's. |
 
 `expectingJson()` changes what a failure looks like: a guest gets `401` instead of a redirect to the sign-in page, and invalid

@@ -275,6 +275,24 @@ declare module '@marmeon/database' {
      * Owned by `back-office`.
      * Timestamps.
      * Primary key: id.
+     * Unique: token_hash.
+     * Foreign key: user_id -> office_users.id (on delete cascade).
+     */
+    office_personal_access_tokens: {
+      id: Generated<number>;
+      user_id: number;
+      name: string;
+      token_hash: Secret<string>;
+      abilities: JsonColumn<'office_personal_access_tokens.abilities'>;
+      last_used_at: Timestamp | null;
+      expires_at: Timestamp | null;
+      created_at: Generated<Timestamp>;
+      updated_at: Generated<Timestamp>;
+    };
+    /**
+     * Owned by `back-office`.
+     * Timestamps.
+     * Primary key: id.
      * Unique: remember_selector.
      * Foreign key: user_id -> office_users.id (on delete cascade).
      */
@@ -590,6 +608,9 @@ declare module '@marmeon/database' {
     office_passkeys: {
       user: { kind: 'belongsTo'; table: 'office_users'; foreignKey: 'user_id'; localKey: 'user_id'; targetKey: 'id'; nullable: false };
     };
+    office_personal_access_tokens: {
+      user: { kind: 'belongsTo'; table: 'office_users'; foreignKey: 'user_id'; localKey: 'user_id'; targetKey: 'id'; nullable: false };
+    };
     office_sign_ins: {
       user: { kind: 'belongsTo'; table: 'office_users'; foreignKey: 'user_id'; localKey: 'user_id'; targetKey: 'id'; nullable: false };
     };
@@ -601,6 +622,7 @@ declare module '@marmeon/database' {
     };
     office_users: {
       office_passkeys: { kind: 'hasMany'; table: 'office_passkeys'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id' };
+      office_personal_access_tokens: { kind: 'hasMany'; table: 'office_personal_access_tokens'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id' };
       office_sign_ins: { kind: 'hasMany'; table: 'office_sign_ins'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id' };
       office_two_factor_authentications: { kind: 'hasOne'; table: 'office_two_factor_authentications'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id'; nullable: true };
       office_two_factor_recovery_codes: { kind: 'hasMany'; table: 'office_two_factor_recovery_codes'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id' };
@@ -661,6 +683,7 @@ declare module '@marmeon/database' {
     notifications: 'id';
     office_passkeys: 'id';
     office_password_reset_tokens: 'email';
+    office_personal_access_tokens: 'id';
     office_sign_ins: 'id';
     office_two_factor_authentications: 'id';
     office_two_factor_recovery_codes: 'id';
@@ -700,6 +723,7 @@ declare module '@marmeon/database' {
     notifications: 'system';
     office_passkeys: 'back-office';
     office_password_reset_tokens: 'back-office';
+    office_personal_access_tokens: 'back-office';
     office_sign_ins: 'back-office';
     office_two_factor_authentications: 'back-office';
     office_two_factor_recovery_codes: 'back-office';

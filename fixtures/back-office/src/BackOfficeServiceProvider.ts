@@ -34,6 +34,7 @@ import { RedirectToOfficeSecurityController } from './RedirectToOfficeSecurityCo
 import { RegenerateOfficeRecoveryCodesController } from './RegenerateOfficeRecoveryCodesController.ts';
 import { RegisterOfficePasskeyController } from './RegisterOfficePasskeyController.ts';
 import { RemoveOfficePasskeyController } from './RemoveOfficePasskeyController.ts';
+import { ShowEditorTokenController } from './ShowEditorTokenController.ts';
 import { ShowConfirmController } from './ShowConfirmController.ts';
 import { ShowOfficeLoginController } from './ShowOfficeLoginController.ts';
 import { ShowOfficeTwoFactorChallengeController } from './ShowOfficeTwoFactorChallengeController.ts';
@@ -179,6 +180,19 @@ export class BackOfficeServiceProvider implements ServiceProvider {
         factors.post('/security/passkeys/options', OfficePasskeyRegistrationOptionsController).name('office.passkeys.options');
         factors.post('/security/passkeys', RegisterOfficePasskeyController).name('office.passkeys.store').block();
         factors.post('/security/passkeys/:passkey/remove', RemoveOfficePasskeyController).name('office.passkeys.destroy').block();
+      }),
+    );
+
+    // The token routes of the guard sit in the `api` group: no session and no CSRF, the bearer token is the whole sign-in. The mode `app` answers 404, as for the other routes.
+    container.make(Router).load(
+      { group: 'api', prefix: `${path}/api` },
+      defineRoutes((Route) => {
+        Route.middleware(OwnUsersOnly)
+          .middleware(OfficeGuard.authenticateToken())
+          .middleware(OfficeGuard.abilities('office:read'))
+          .authorize(can(OfficePolicy, 'open'))
+          .get('/me', ShowEditorTokenController)
+          .name('office.api.me');
       }),
     );
   }

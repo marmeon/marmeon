@@ -176,6 +176,10 @@ first. Add yours there, with a description in the module's language file, so use
 export const TOKEN_ABILITIES = ['users:read', 'notes:read', 'notes:write'] as const;
 ```
 
+## Tokens of a guard of a package
+
+A [guard of a package](authentication.md#guards-of-a-package) defined with `accessTokens: true` has tokens of its own, in a table of its own, for its own users. They have the format described here. The app's `authenticate('api')` never accepts one, and the guard's `authenticateToken()` never accepts the app's. See [API tokens of a guard](authentication.md#api-tokens-of-a-guard). `tokenCan()` takes any object with `abilities`, so `tokenCan(ctx.token, …)` works on a guard's token too.
+
 ## Listing and revoking tokens
 
 | Method | What it does |
@@ -221,7 +225,7 @@ pnpm marmeon auth:prune-tokens --hours=48
 
 The command deletes the password reset tokens older than `AUTH_RESET_MINUTES`, takes the remember-me tokens that expired or are older
 than `AUTH_REMEMBER_DAYS` (every one with `0`, see [remember me](authentication.md#remember-me)) off their sign-ins, deletes the sign-ins that are over, and deletes the API tokens that expired
-more than `--hours` hours ago, `0` by default. Valid reset and API tokens stay. It reports how many of each it deleted. The starter
+more than `--hours` hours ago, `0` by default. Valid reset and API tokens stay. It prunes the expired API tokens of every [guard of a package](authentication.md#api-tokens-of-a-guard) defined with `accessTokens: true` as well, from the guard's own table. It reports how many of each it deleted. The starter
 kit runs it every night at 03:10 on one server:
 
 ```ts title="modules/auth/schedule.ts"

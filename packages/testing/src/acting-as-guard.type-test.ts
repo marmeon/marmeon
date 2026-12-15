@@ -47,6 +47,7 @@ declare class OfficeUsers implements UserProvider<OfficeUser> {
 }
 
 const OfficeGuard = defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_' });
+const TokenGuard = defineGuard('token', { users: OfficeUsers, tablePrefix: 'token_', accessTokens: true });
 const FactorGuard = defineGuard('factor', { users: OfficeUsers, tablePrefix: 'factor_', twoFactor: TwoFactor });
 const DepotSlot = defineGuardSlot<DepotUser>('depot');
 const StaffSlot = defineGuardSlot<OfficeUser>('staff', { twoFactor: true });
@@ -65,6 +66,28 @@ export function actingAsTypes(): void {
   app.actingAs(officeUser, { guard: OfficeGuard });
   app.actingAs(officeUser, { guard: OfficeGuard, twoFactorAt: new Date(), confirmedAt: new Date() });
   app.actingAs(officeUser, { guard: FactorGuard, twoFactorAt: new Date() });
+  app.actingAs(officeUser, { guard: TokenGuard, token: {} });
+  app.actingAs(officeUser, { guard: TokenGuard, token: { abilities: ['office:read'] } });
+  // @ts-expect-error a guard defined without accessTokens has no token to send
+  app.actingAs(officeUser, { guard: OfficeGuard, token: {} });
+  // Options from a variable skip the excess-property check, so only the field under test can fail.
+  const slotAndToken = { guard: StaffSlot, token: {} };
+  const plainAndToken = { guard: OfficeGuard, token: {} };
+  const datedToken = { guard: TokenGuard, token: {}, twoFactorAt: new Date() };
+  const datedToken2 = { guard: TokenGuard, token: {}, confirmedAt: new Date() };
+
+  // @ts-expect-error a slot is not a guard of tokens
+  app.actingAs(officeUser, slotAndToken);
+  // @ts-expect-error a guard defined without accessTokens has no token to send
+  app.actingAs(officeUser, plainAndToken);
+  // @ts-expect-error a token proves no session: no twoFactorAt beside it
+  app.actingAs(officeUser, datedToken);
+  // @ts-expect-error a token proves no session: no confirmedAt beside it
+  app.actingAs(officeUser, datedToken2);
+  // @ts-expect-error a slot is not a guard of tokens
+  app.actingAs(officeUser, { guard: StaffSlot, token: {} });
+  // @ts-expect-error the user is the guard's, not the app's
+  app.actingAs(appUser, { guard: TokenGuard, token: {} });
   app.actingAs(depotUser, { guard: DepotSlot });
   app.actingAs(officeUser, { guard: StaffSlot });
 

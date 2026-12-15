@@ -29,6 +29,53 @@ export function markNamingMiddleware(Class: object, guard: (resolve: ClassResolv
   NAMING.set(Class, guard);
 }
 
+/** The token middleware of a package guard (`authenticateToken()`), by class, with the guard's name. */
+const TOKEN_MIDDLEWARE = new WeakMap<object, string>();
+
+/** The session proofs (`confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()`), by class: the package guard whose session they read, `undefined` for the app's. */
+const SESSION_PROOFS = new WeakMap<object, (resolve: ClassResolver) => string | undefined>();
+
+/** Marks `Class` as the `authenticateToken()` of the package guard `guard`: its route is a token route from the start, before any middleware runs. @internal */
+export function markTokenMiddleware(Class: object, guard: string): void {
+  TOKEN_MIDDLEWARE.set(Class, guard);
+}
+
+/**
+ * Marks `Class` as a middleware that reads the browser session's password window or second factor. `guard` is the package guard it acts for,
+ * or a function that tells it when the route is judged (a slot's target, `undefined` for the app's). @internal
+ */
+export function markSessionProof(Class: object, guard: string | ((resolve: ClassResolver) => string | undefined)): void {
+  SESSION_PROOFS.set(Class, typeof guard === 'string' ? () => guard : guard);
+}
+
+/** A refusal for a route whose list has a guard's session proof and the same guard's `authenticateToken()`: a token proves neither. */
+function sessionProofOnTokenRoute(pipeline: readonly object[], resolve: ClassResolver): string | undefined {
+  for (const proof of pipeline) {
+    const named = SESSION_PROOFS.get(proof);
+
+    if (named === undefined) continue;
+    let guard: string | undefined;
+
+    try {
+      guard = named(resolve);
+    } catch (error) {
+      // A slot nobody bound yet: the slot's own check says so; here nothing can be judged.
+      if (error instanceof GuardSlotError) continue;
+      throw error;
+    }
+
+    if (guard === undefined) continue;
+    const token = pipeline.find((middleware) => TOKEN_MIDDLEWARE.get(middleware) === guard);
+
+    if (token === undefined) continue;
+    const name = (proof as { name?: unknown }).name;
+
+    return `${typeof name === 'string' && name !== '' ? name : 'A session proof'} reads the session of the guard '${guard}', but this route is authenticated by its token (authenticateToken:${guard}): a token proves no password or second factor of a session.`;
+  }
+
+  return undefined;
+}
+
 /** What the middleware list of a route says about its guard: the one it names, or two that cannot share a route. */
 export type RouteGuard = { readonly guard: string } | { readonly conflict: string };
 
@@ -138,6 +185,9 @@ export function stampRoutes(router: Router, start: ClassResolver = NO_RESOLVER):
     if (found === undefined) return;
     if ('conflict' in found) return refuse(found.conflict);
     resolve(RequestGuard).stamp(found.guard);
+    // Before the first middleware: a policy of the guard that runs ahead of `authenticateToken()` has no token user yet and must say no.
+    if (pipeline.some((middleware) => TOKEN_MIDDLEWARE.get(middleware) === found.guard))
+      resolve(RequestGuard).tokenRoute(found.guard);
   });
   router.checkPipelines((_route, pipeline) => {
     let found: RouteGuard | undefined;
@@ -159,8 +209,10 @@ export function stampRoutes(router: Router, start: ClassResolver = NO_RESOLVER):
 
     if (refused !== undefined) return { message: refused, code: 'A8', docs: 'docs/errors.md#server-error-codes' };
 
-    return found !== undefined && 'conflict' in found
-      ? { message: found.conflict, code: 'A9', docs: 'docs/errors.md#server-error-codes' }
-      : undefined;
+    if (found !== undefined && 'conflict' in found)
+      return { message: found.conflict, code: 'A9', docs: 'docs/errors.md#server-error-codes' };
+    const proof = sessionProofOnTokenRoute(pipeline, start);
+
+    return proof === undefined ? undefined : { message: proof, code: 'A9', docs: 'docs/errors.md#server-error-codes' };
   });
 }

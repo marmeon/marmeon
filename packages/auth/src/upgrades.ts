@@ -3,7 +3,7 @@ import { Connections, type SchemaRequirements } from '@marmeon/database';
 import { DatabaseEmailChanges, EMAIL_CHANGE_COLUMNS, EMAIL_CHANGES_TABLE, EmailChangeStore } from './email-changes.ts';
 import { DatabasePasswordResetTokens, PASSWORD_RESET_COLUMNS, PasswordResetTokenStore } from './password-reset.ts';
 import { DatabaseSignIns, SIGN_INS_COLUMNS, SignInStore } from './sign-ins.ts';
-import { ACCESS_TOKEN_COLUMNS, ACCESS_TOKEN_TABLE, AccessTokenStore, DatabaseAccessTokens } from './tokens.ts';
+import { ACCESS_TOKEN_COLUMNS, AccessTokenStore, DatabaseAccessTokens } from './tokens.ts';
 import { factorSources, TwoFactorState } from './two-factor/state.ts';
 import { RECOVERY_CODE_COLUMNS, TWO_FACTOR_COLUMNS, TwoFactorStore } from './two-factor/store.ts';
 import { assertSignInFinder, UserProvider } from './user.ts';
@@ -94,11 +94,12 @@ export async function requireAuthTables(container: Container): Promise<void> {
       : factorSources(state).find((source): source is TwoFactorStore => source instanceof TwoFactorStore);
   const passwordResets = bound(PasswordResetTokenStore);
   const signIns = bound(SignInStore);
+  const accessTokens = bound(AccessTokenStore);
   // The tables the bound stores were given, not the defaults: a store on other tables is waited for there.
   const tables: StoreTables = {
     passwordResets: passwordResets instanceof DatabasePasswordResetTokens ? passwordResets.table : undefined,
     emailChanges: bound(EmailChangeStore) instanceof DatabaseEmailChanges ? EMAIL_CHANGES_TABLE : undefined,
-    accessTokens: bound(AccessTokenStore) instanceof DatabaseAccessTokens ? ACCESS_TOKEN_TABLE : undefined,
+    accessTokens: accessTokens instanceof DatabaseAccessTokens ? accessTokens.table : undefined,
     signIns: signIns instanceof DatabaseSignIns ? signIns.table : undefined,
     twoFactor: totp?.tables,
   };

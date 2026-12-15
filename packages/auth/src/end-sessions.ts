@@ -93,8 +93,8 @@ export class EndSessionsCommand {
       target.value.name === undefined ? { userId: id } : { userId: id, guard: target.value.name },
     );
     const { removed, accessTokens } = ended.value;
-    // A package guard has no API tokens: nothing is said of them.
-    const tokens = target.value.name === undefined;
+    // Said of the tokens where there is a store to speak of: the app's, or the one of a guard defined with `accessTokens: true`.
+    const tokens = target.value.name === undefined || guard.accessTokens() !== undefined;
 
     output.success(
       `Ended every session and remember-me cookie of ${identifier}; ${removed} stored sessions were deleted at once, the others end at their next request. ` +

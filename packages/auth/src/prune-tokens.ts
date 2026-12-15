@@ -15,7 +15,7 @@ import { authenticationIsSetUp } from './upgrades.ts';
  * remember-me tokens that expired or are older than `AUTH_REMEMBER_DAYS` (all of them with `0`), API tokens expired more than
  * `--hours` ago (a lookup drops only the one it finds), changes of address that expired (when the app bound an `EmailChangeStore`), and sign-ins that are over. Valid reset and API tokens and changes of address stay. For the scheduler:
  * `s.command('auth:prune-tokens').daily().at('03:10').onOneServer()`. It also prunes the reset tokens and sign-ins of every package guard, each with the
- * settings of that guard; `--guard=<name>` prunes that guard alone, and `--guard=web` the app alone. Without the option, an app that binds
+ * settings of that guard, and the expired API tokens of a guard defined with `accessTokens: true` (the same `--hours`, on the guard's own table); `--guard=<name>` prunes that guard alone, and `--guard=web` the app alone. Without the option, an app that binds
  * no `UserProvider` of its own is skipped, with a line saying so.
  */
 export class PruneTokensCommand {
@@ -136,7 +136,16 @@ export class PruneTokensCommand {
           context.settings.rememberDays,
         );
 
-      output.success(`Pruned ${count(resets, 'password reset token')} and ${count(signIns, 'sign-in')} of the guard '${name}'.`);
+      // The guard's own store, never the app's; a guard without the option keeps its line as it was.
+      const tokens = context.accessTokens();
+      const access = tokens === undefined ? undefined : await tokens.prune(hours * 3600);
+      const parts = [
+        count(resets, 'password reset token'),
+        ...(access === undefined ? [] : [count(access, 'API token')]),
+        count(signIns, 'sign-in'),
+      ];
+
+      output.success(`Pruned ${parts.slice(0, -1).join(', ')} and ${parts.at(-1)} of the guard '${name}'.`);
     }
 
     return 0;

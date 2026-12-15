@@ -2,13 +2,13 @@
 
 ## Introduction
 
-A package whose users are not the app's, such as a back office for editors, brings a guard of its own: its own table, its own sign-ins, its own second factors and passkeys, its own sudo mode and its own limits. The back office of the web app is such a package. Its source is `fixtures/back-office` in the framework's repository, and the code below is taken from it with the package's name written as `@acme/back-office`. It shows the case of a website with a customer portal in one app: the app's users are the customers of the portal, and the back office is for the editors, who are other people with a table of their own. [When to use a second guard](authentication.md#when-to-use-a-second-guard) says when a package should go this way.
+A package whose users are not the app's, such as a back office for editors, brings a guard of its own: its own table, its own sign-ins, its own second factors, passkeys and API tokens, its own sudo mode and its own limits. The back office of the web app is such a package. Its source is `fixtures/back-office` in the framework's repository, and the code below is taken from it with the package's name written as `@acme/back-office`. It shows the case of a website with a customer portal in one app: the app's users are the customers of the portal, and the back office is for the editors, who are other people with a table of their own. [When to use a second guard](authentication.md#when-to-use-a-second-guard) says when a package should go this way.
 
 The package runs in one of two modes, which the app chooses at boot with `BACK_OFFICE_USERS`:
 
 | Mode | The back office's users | What the package brings |
 |---|---|---|
-| `own` (the default) | The editors in the table `office_users`. | The guard `office`, its sign-in with an authenticator app, recovery codes and passkeys, sign-out, list of sign-ins and sudo mode, and its limits. |
+| `own` (the default) | The editors in the table `office_users`. | The guard `office`, its sign-in with an authenticator app, recovery codes and passkeys, sign-out, list of sign-ins and sudo mode, its limits, and its [API tokens of a guard](authentication.md#api-tokens-of-a-guard) on `GET {path}/api/me`. |
 | `app` | The app's users, the customers of the portal. | Nothing to sign in to: the routes of the guard answer 404, people sign in to the app with the app's own second factors, and the app says which of them are editors. |
 
 The package writes its policy, its overview and its routes once. A guard slot makes them follow the mode ([using the app's users instead](authentication.md#using-the-apps-users-instead)). The routes, the guard and its tables are the same in both modes, so the app's route list and its readiness never depend on `BACK_OFFICE_USERS`. An installation that has data does not switch from one mode to the other: the two modes are two sets of accounts, and an id means another person in each.
@@ -18,7 +18,7 @@ The package writes its policy, its overview and its routes once. A guard slot ma
 The guard is defined once, and the slot beside it names "the editors, whoever they are":
 
 ```ts title="src/guard.ts"
-import { defineGuard, defineGuardSlot, type GuardAccountSessions, type GuardAuth, type GuardPasskeys, type GuardTwoFactor } from '@marmeon/auth';
+import { defineGuard, defineGuardSlot, type GuardAccessTokens, type GuardAccountSessions, type GuardAuth, type GuardPasskeys, type GuardTwoFactor } from '@marmeon/auth';
 import { Passkeys } from '@marmeon/auth/passkeys';
 import { TwoFactor } from '@marmeon/auth/two-factor';
 import { OfficeUserRepository } from './OfficeUserRepository.ts';
@@ -26,13 +26,14 @@ import type { EditorUser, OfficeUser } from './OfficeUser.ts';
 
 /**
  * The guard of the back office's own editors: their table `office_users`, their sign-ins in `office_sign_ins`, an authenticator app with recovery codes
- * (`office_two_factor_*`) and passkeys (`office_passkeys`), a working day of eight hours and no "keep me signed in".
+ * (`office_two_factor_*`), passkeys (`office_passkeys`) and API tokens (`office_personal_access_tokens`), a working day of eight hours and no "keep me signed in".
  */
 export const OfficeGuard = defineGuard('office', {
   users: OfficeUserRepository,
   tablePrefix: 'office_',
   twoFactor: TwoFactor,
   passkeys: Passkeys,
+  accessTokens: true,
   settings: { sessionMaxHours: 8, rememberDays: 0, twoFactorIssuer: 'Back Office' },
 });
 
@@ -45,6 +46,8 @@ export type OfficeTwoFactor = GuardTwoFactor<OfficeUser>;
 export const OfficeTwoFactor = OfficeGuard.TwoFactor;
 export type OfficePasskeys = GuardPasskeys<OfficeUser, Passkeys>;
 export const OfficePasskeys = OfficeGuard.Passkeys;
+export type OfficeAccessTokens = GuardAccessTokens<OfficeUser>;
+export const OfficeAccessTokens = OfficeGuard.AccessTokens;
 
 /**
  * The editors, whoever they are: the guard's users in the own mode, the app's users in the other. The back office's policy and overview name the slot.
@@ -59,14 +62,14 @@ The guard has `twoFactor: TwoFactor` and `passkeys: Passkeys`, so its editors ca
 
 The class `OfficeUserRepository` implements `UserProvider` on the table `office_users`: it takes `Connections`, reads the password hash and the session key with `secret()` next to the user, and leaves the writes of the hash and the key to `credentialWriter()` with `{ table: 'office_users' }` ([for your own user provider](authentication.md#for-your-own-user-provider)). A package names its user type, `credentialWriter<OfficeUser>(db, { table: 'office_users' })`, because the writer is otherwise typed by the app's user. It never reads the app's `users`.
 
-The package ships five migrations as stubs in `stubs/migrations`: `office_users` (the editors, with the `password` and `session_key` as `secret()` columns, and a `role` that is `viewer` unless set), the two tables of the guard, `office_sign_ins` and `office_password_reset_tokens`, with the columns [the tables of a guard](authentication.md#the-tables) list, and the tables of the second factors and passkeys, `office_two_factor_authentications`, `office_two_factor_recovery_codes` and `office_passkeys`, with the shape of [the app's tables](two-factor-authentication.md#for-a-guard-of-a-package) under the guard's prefix. A stub that has shipped is never changed: a package adds a stub that sorts after the last one. The provider declares them with `static migrations` (the module it proposes is `back-office`), and the app takes them over:
+The package ships six migrations as stubs in `stubs/migrations`: `office_users` (the editors, with the `password` and `session_key` as `secret()` columns, and a `role` that is `viewer` unless set), the two tables of the guard, `office_sign_ins` and `office_password_reset_tokens`, with the columns [the tables of a guard](authentication.md#the-tables) list, and the tables of the second factors and passkeys, `office_two_factor_authentications`, `office_two_factor_recovery_codes` and `office_passkeys`, with the shape of [the app's tables](two-factor-authentication.md#for-a-guard-of-a-package) under the guard's prefix, and `office_personal_access_tokens` for the guard's [API tokens](authentication.md#api-tokens-of-a-guard). A stub that has shipped is never changed: a package adds a stub that sorts after the last one. The provider declares them with `static migrations` (the module it proposes is `back-office`), and the app takes them over:
 
 ```sh
 marmeon publish @acme/back-office
 marmeon migrate
 ```
 
-`marmeon publish --check @acme/back-office` ends with exit code 0 once every migration is in the app. `/up/ready` is red until all six tables have every column the package reads, in both modes: the guard is registered in both, and so is the requirement for `office_users`.
+`marmeon publish --check @acme/back-office` ends with exit code 0 once every migration is in the app. `/up/ready` is red until all seven tables have every column the package reads, in both modes: the guard is registered in both, and so is the requirement for `office_users`.
 
 ## The provider and its two modes
 
@@ -109,6 +112,7 @@ import { RedirectToOfficeSecurityController } from './RedirectToOfficeSecurityCo
 import { RegenerateOfficeRecoveryCodesController } from './RegenerateOfficeRecoveryCodesController.ts';
 import { RegisterOfficePasskeyController } from './RegisterOfficePasskeyController.ts';
 import { RemoveOfficePasskeyController } from './RemoveOfficePasskeyController.ts';
+import { ShowEditorTokenController } from './ShowEditorTokenController.ts';
 import { ShowConfirmController } from './ShowConfirmController.ts';
 import { ShowOfficeLoginController } from './ShowOfficeLoginController.ts';
 import { ShowOfficeTwoFactorChallengeController } from './ShowOfficeTwoFactorChallengeController.ts';
@@ -200,6 +204,19 @@ export class BackOfficeServiceProvider implements ServiceProvider {
         factors.post('/security/passkeys/:passkey/remove', RemoveOfficePasskeyController).name('office.passkeys.destroy').block();
       }),
     );
+
+    // The token routes of the guard sit in the `api` group: no session and no CSRF, the bearer token is the whole sign-in. The mode `app` answers 404, as for the other routes.
+    container.make(Router).load(
+      { group: 'api', prefix: `${path}/api` },
+      defineRoutes((Route) => {
+        Route.middleware(OwnUsersOnly)
+          .middleware(OfficeGuard.authenticateToken())
+          .middleware(OfficeGuard.abilities('office:read'))
+          .authorize(can(OfficePolicy, 'open'))
+          .get('/me', ShowEditorTokenController)
+          .name('office.api.me');
+      }),
+    );
   }
 
   boot(application: { container: Container }): void {
@@ -212,7 +229,7 @@ export class BackOfficeServiceProvider implements ServiceProvider {
 ```
 
 - **The overview is the same in both modes.** `EditorSlot.authenticate()` hands the request to the bound guard. A guest of the back office goes to `office.login` in the mode `own` and to the app's `auth.login` in the mode `app`. A customer of the app is a guest of the guard `office`, even when a customer and an editor have the same id.
-- **The routes of the mode `own` exist in both modes.** `OwnUsersOnly` stands before the guard's middleware and answers 404 in the mode `app`, for a GET and a POST alike, before anything looks at a session. The sign-in and its second step, the passkey routes, the sign-out, the list of the editor's sign-ins, the sudo mode and the security page are the guard's.
+- **The routes of the mode `own` exist in both modes.** `OwnUsersOnly` stands before the guard's middleware and answers 404 in the mode `app`, for a GET and a POST alike, before anything looks at a session. The sign-in and its second step, the passkey routes, the sign-out, the list of the editor's sign-ins, the sudo mode and the security page are the guard's. The token route `GET {path}/api/me` ([API tokens of a guard](authentication.md#api-tokens-of-a-guard)) is in the `api` group and answers 404 in the mode `app` too.
 - **The provider carries the passkey configuration.** `static config = [BackOfficeConfig, PasskeyConfig]` binds the relying party for an app that has not registered the passkey provider. The check runs at boot, so a provider that comes later counts too ([for a guard of a package](passkeys.md#for-a-guard-of-a-package)).
 - **Two limits count sign-ins, and the guard has its own of each.** The route limit `OfficeGuard.throttle('login')` lets one client post 30 sign-ins a minute, whatever the addresses. Inside the sign-in, `attempt()` allows five a minute for one address from one client (`AUTH_LOGIN_ATTEMPTS_PER_MINUTE`) and 100 password sign-ins a day for one account, counted from the last successful one (`AUTH_ACCOUNT_SIGN_INS_PER_DAY`). All of them are counted under the guard's name, apart from the app's.
 - **The device cookie is the way back.** A sign-in with the password hands the browser the guard's device cookie, which keeps the editor signing in after strangers have used up the account's daily count. Without it, anyone who knows an editor's address could lock them out, and this package has no password reset yet. The login controller sets it as the app's does.
@@ -431,7 +448,7 @@ export class RecordEditorSignIn {
 
 [`AccountDeletion` of the starter kit](authentication.md#ending-every-session-of-a-user) deletes the row, the open reset link and the sessions of the app's users. A package deletes an account of its guard with the guard's `AccountSessions`, in two steps: `end()` first, outside any transaction, then the delete of the row and of the reset links of its address in one transaction.
 
-`end()` needs the row, so it cannot come after the delete: it answers `missing` for an id that is gone, and writes nothing. For the guard of a package it deletes the account's sign-ins with their remember-me tokens, replaces the session key, and forgets the reset link. The row's delete takes the sign-ins with it anyway, so what `end()` buys is that the account is signed out and its reset link is forgotten even when the delete then fails. It announces the guard's account scope to the live package, but the streams of a package guard are not part of its audience ([what a package guard does not have](authentication.md#what-a-package-guard-does-not-have)), so no stream closes: a package that streams to its editors refuses them with its own `LiveAuthorizer` at their next connection, and a stream that is open runs until `LIVE_MAX_STREAM_SECONDS` ([realtime](realtime.md)). It has no API tokens, changes of address or stored sessions to end, so `removed` is always `0` ([what a package guard does not have](authentication.md#what-a-package-guard-does-not-have)).
+`end()` needs the row, so it cannot come after the delete: it answers `missing` for an id that is gone, and writes nothing. For the guard of a package it deletes the account's sign-ins with their remember-me tokens, replaces the session key, and forgets the reset link. The row's delete takes the sign-ins with it anyway, so what `end()` buys is that the account is signed out and its reset link is forgotten even when the delete then fails. It announces the guard's account scope to the live package, but the streams of a package guard are not part of its audience ([what a package guard does not have](authentication.md#what-a-package-guard-does-not-have)), so no stream closes: a package that streams to its editors refuses them with its own `LiveAuthorizer` at their next connection, and a stream that is open runs until `LIVE_MAX_STREAM_SECONDS` ([realtime](realtime.md)). It has no changes of address or stored sessions to end, so `removed` is always `0`, and its API tokens only where the guard is defined with `accessTokens: true` (it then revokes them) ([what a package guard does not have](authentication.md#what-a-package-guard-does-not-have)).
 
 A reset link is keyed by the address, not by the account, and opens whichever account holds the address when the link is used. It must go with the row: a link that outlives it would let the next editor invited under the same address be taken over, and it would block a new invitation within the resend lock (the guard's `resetThrottleSeconds`, `AUTH_RESET_THROTTLE_SECONDS`, 60 seconds by default). So the delete removes the links of the address in the transaction of the row, in the two forms a stored address and the broker's token methods (`createToken()`, `createTokenForTrustedCaller()`) can have.
 
@@ -494,4 +511,4 @@ When the delete fails after `end()`, the account still exists: it is signed out 
 
 ## What the web app proves
 
-The web app runs the claims above against the real package (`apps/web-app/modules/back-office`). In the mode `own`: a guest and a customer are sent to the back office's sign-in, an editor signs in, the list of sign-ins and the sudo window work and are the guard's, the sixth sign-in of a minute is `throttled` while the app's counter stays at zero, a locked account lets the owner's browser in through its device cookie, the capability prop follows the role and an unknown role opens nothing, and a policy of the app on a route of the back office says no, and a route of the office guard shares nothing of the customer's, whatever its path. An editor sets up an authenticator app and is asked for its code at the next sign-in, a wrong code is refused and a recovery code works once. An editor signs in with a passkey alone, the app's passkey sign-in refuses it and the back office refuses a customer's, and a passkey opens the sudo window. The mail of a new sign-in goes to the editor's address and never to the customer with the same id, and ending an editor's sign-in signs the customer out in the same browser. The package's mails come in the app's frame, the one the app binds as `MailLayout`. Deleting an editor with the recipe above leaves no row, sign-in or reset link, also when a link is created between the two steps (that link opens no new account of the address, and the address can be invited again at once). A raw delete of the row leaves the link behind. In the mode `app`: the overview carries the customer's shared props, the customers are judged by `OfficeAccess` with the table `office_users` never read, an answer that is no role admits nobody, the routes of the mode `own`, the second factors and passkeys among them, answer 404, and the route list is the same as in the mode `own`. `back-office-build.test.ts` builds a copy of the app and checks that no document of the app loads the back office's pages or texts.
+The web app runs the claims above against the real package (`apps/web-app/modules/back-office`). In the mode `own`: a guest and a customer are sent to the back office's sign-in, an editor signs in, the list of sign-ins and the sudo window work and are the guard's, the sixth sign-in of a minute is `throttled` while the app's counter stays at zero, a locked account lets the owner's browser in through its device cookie, the capability prop follows the role and an unknown role opens nothing, and a policy of the app on a route of the back office says no, and a route of the office guard shares nothing of the customer's, whatever its path. An editor sets up an authenticator app and is asked for its code at the next sign-in, a wrong code is refused and a recovery code works once. An editor signs in with a passkey alone, the app's passkey sign-in refuses it and the back office refuses a customer's, and a passkey opens the sudo window. The mail of a new sign-in goes to the editor's address and never to the customer with the same id, and ending an editor's sign-in signs the customer out in the same browser. The package's mails come in the app's frame, the one the app binds as `MailLayout`. An editor's API token opens `GET /office/api/me` and nothing of the app's: the app's token and a customer with the same id get 401, a token without `office:read` or of an editor whose role the policy refuses gets 403, the mode `app` answers 404, and deleting the editor deletes the tokens. Deleting an editor with the recipe above leaves no row, sign-in or reset link, also when a link is created between the two steps (that link opens no new account of the address, and the address can be invited again at once). A raw delete of the row leaves the link behind. In the mode `app`: the overview carries the customer's shared props, the customers are judged by `OfficeAccess` with the table `office_users` never read, an answer that is no role admits nobody, the routes of the mode `own`, the second factors and passkeys among them, answer 404, and the route list is the same as in the mode `own`. `back-office-build.test.ts` builds a copy of the app and checks that no document of the app loads the back office's pages or texts.

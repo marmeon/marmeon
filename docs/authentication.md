@@ -1156,9 +1156,11 @@ From code, such as a job or an admin controller, `AccountSessions.endEveryone()`
 const ended = await this.#accounts.endEveryone(); // { accounts, resetTokens, accessTokens, signIns }
 ```
 
-It also revokes every API token and deletes every password-reset token, since a thief who held a session may have created either.
+It also revokes every API token of the app and deletes every password-reset token, since a thief who held a session may have created either.
 `--keep-api-tokens` and `--keep-reset-tokens` (`accessTokens: false`, `resetTokens: false`) leave them, and the output names what was
-kept. The old `--api-tokens` and `--reset-tokens` are refused with a hint, and nothing is ended.
+kept. The old `--api-tokens` and `--reset-tokens` are refused with a hint, and nothing is ended. It acts on the app only: the tokens of a [guard of a package](#api-tokens-of-a-guard)
+survive it. The "Not touched" line of its output names each guard defined with `accessTokens: true` (`the API tokens of the guard 'office' (revoke them in code with make(<the guard>.AccessTokens).revokeEveryone())`),
+and after a leak you revoke them with `await app.make(OfficeGuard.AccessTokens).revokeEveryone()`. A guard without the option is not named for tokens.
 
 The command takes no arguments (a mistyped `auth:end-sessions <identifier>` is refused, not widened), prints the environment it runs
 in, and logs the operator and the host. `--force` is required in every environment, since it cannot be undone.
@@ -1417,8 +1419,9 @@ The guard's name is lower case letters, digits and single hyphens, starts with a
 `api`, `app`, `auth` and `marmeon` are taken. The table prefix has lower case letters, digits and underscores, starts with a letter
 and ends with an underscore. A guard that should have an authenticator app and recovery codes takes `twoFactor: TwoFactor` (from `@marmeon/auth/two-factor`), and `settings.twoFactorIssuer`
 sets the name an authenticator app shows for it; [two-factor authentication](two-factor-authentication.md#for-a-guard-of-a-package) has the tables and the middleware.
-A name or prefix that is invalid, a name or prefix that two guards share, or a `users` that is not a
-class stops the start with error [A8](errors.md#server-error-codes).
+A guard that should have personal access tokens takes `accessTokens: true` ([API tokens of a guard](#api-tokens-of-a-guard)).
+A name or prefix that is invalid, a name or prefix that two guards share, a `users` that is not a
+class, or an `accessTokens` that is neither `true` nor `false` stops the start with error [A8](errors.md#server-error-codes).
 
 ### What is separate and what is shared
 
@@ -1434,6 +1437,7 @@ the other's session, cookie or counter. The app guard keeps the names it always 
 | Live streams of an account | the scope of the id | the scope of the guard and the id |
 | The page a guest wanted (`redirect().intended()`) | `_intended_url` | `_auth:office:intended` |
 | Tables | `sign_ins`, `password_reset_tokens` | `office_sign_ins`, `office_password_reset_tokens` |
+| API tokens (with `accessTokens: true`) | `personal_access_tokens`, hashed under `marmeon-access-token:v2:` | `office_personal_access_tokens`, hashed under a domain of `office`: a token of one never finds a row of the other |
 | Events | the `auth.*` events | the guard's own classes, `OfficeGuard.events.SignedIn` and the rest (the queueable ones named `office.auth.*`): a listener of the app never hears a sign-in of the guard |
 
 What stays shared is the browser's session cookie, the CSRF token, the `Hasher` and `APP_KEY`. A guard also reads the
@@ -1536,17 +1540,121 @@ password is set even if a listener of `PasswordChanged` throws.
 ### The tables
 
 The package ships the migrations for its tables like any package table (see [package development](package-tables.md#tables)),
-and the app takes them over with `marmeon publish`. A guard needs two tables. Their names are the prefix and the name below,
+and the app takes them over with `marmeon publish`. A guard needs two tables, and a third with `accessTokens: true`. Their names are the prefix and the name below,
 and `/up/ready` is red until each has every column, naming the migration that is missing.
 
 | Table | Columns |
 |---|---|
 | `office_sign_ins` | `id`, `user_id`, `user_agent`, `remember_selector`, `remember_until`, `remember_validator_hash`, `remember_previous_validator_hash`, `remember_rotated_at`, `remember_created_at`, `remember_fingerprint`, `signed_in_at`, `last_seen_at`, `created_at`, `updated_at` |
 | `office_password_reset_tokens` | `email`, `token_hash`, `created_at` |
+| `office_personal_access_tokens` (only with `accessTokens: true`) | `id`, `user_id`, `name`, `token_hash`, `abilities`, `last_used_at`, `expires_at`, `created_at`, `updated_at` |
 
 The selector, both validators and the token hash are `secret()` columns, as in the app's tables (see [the tables of the
-stores](#the-tables-of-the-stores)). The columns are those of `sign_ins` and `password_reset_tokens`, which the starter kit's
-migrations create. Copy a migration into the package's stubs under the guard's table names and never change it afterwards.
+stores](#the-tables-of-the-stores)). The columns are those of `sign_ins`, `password_reset_tokens` and `personal_access_tokens`, which the starter kit's
+migrations create. Constrain `user_id` of `office_personal_access_tokens` to the package's users table with `cascadeOnDelete()`, so a deleted user takes the tokens along. Copy a migration into the package's stubs under the guard's table names and never change it afterwards.
+
+### API tokens of a guard
+
+A guard defined with `accessTokens: true` has personal access tokens for its own users, on a table of its own:
+
+```ts title="office/src/guard.ts"
+import { defineGuard, type GuardAccessTokens } from '@marmeon/auth';
+import { OfficeUsers } from './OfficeUsers.ts';
+import type { OfficeUser } from './OfficeUser.ts';
+
+export const OfficeGuard = defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', accessTokens: true });
+
+// A type alias and a constant of the same name: a controller takes `tokens: OfficeAccessTokens`, and the container finds the guard's store.
+export type OfficeAccessTokens = GuardAccessTokens<OfficeUser>;
+export const OfficeAccessTokens = OfficeGuard.AccessTokens;
+```
+
+`OfficeGuard.AccessTokens` is the guard's token store. It has the methods of the app's [`AccessTokenStore`](api-tokens.md) that a
+package needs (`create()`, `find()`, `list()`, `revoke()`, `revokeAll()` and `revokeEveryone()`), with the guard's user id type: `create()` takes the id of an
+`office` user, and a token it returns carries `guard: 'office'`. The tokens live in `office_personal_access_tokens`, never in the app's
+`personal_access_tokens`, and their secrets are hashed under a domain of the guard. A token of the guard therefore never finds a user of the app or of
+another guard, even though the same number is an id in both tables, and a row copied into the wrong table matches nothing. The plain text has the app's format and prefix.
+
+The guard's services revoke the guard's tokens, and the app's tokens never: `AccountSessions.end()` of the guard revokes them (`{ accessTokens: false }` keeps them), and
+a new password of the guard's user revokes them when `AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE=true` (a reset also when the address is not confirmed), the same setting that governs the app. `auth:end-sessions --guard=office` and `auth:prune-tokens` act on them too ([operator commands](#operator-commands-for-a-guard-of-a-package)). A guard defined without the option has no
+store (resolving `OfficeGuard.AccessTokens` fails with error [K1](errors.md#server-error-codes) and no table is required), and its services touch no tokens.
+
+A controller of the package creates a token with the guard's store. It takes the store by the alias and the constant of one name, as it takes `Auth` (`OfficeAuth`):
+
+```ts title="office/src/controllers/CreateToken.ts"
+import { Controller, type HttpContext } from '@marmeon/http';
+import { OfficeAccessTokens } from '../guard.ts';
+import type { OfficeUser } from '../OfficeUser.ts';
+
+export class CreateToken extends Controller {
+  readonly #tokens: OfficeAccessTokens;
+  constructor(tokens: OfficeAccessTokens) {
+    super();
+    this.#tokens = tokens;
+  }
+
+  async handle(ctx: HttpContext<{ readonly user: OfficeUser }>) {
+    const { plainText } = await this.#tokens.create(ctx.user.id, 'CI', { abilities: ['notes:read'], expiresIn: { days: 90 } });
+
+    return { token: plainText }; // shown once
+  }
+}
+```
+
+> [!WARNING]
+> A token is as good as a session. Put the routes of the package that create tokens behind `OfficeGuard.authenticate()` and `OfficeGuard.confirmedPassword()`, so that a stolen session cannot mint a token without the password. [API tokens](api-tokens.md#creating-tokens) explains why.
+
+#### Authenticating a request with a token
+
+`OfficeGuard.authenticateToken()` is the guard's counterpart of [`authenticate('api')`](api-tokens.md). It reads `Authorization: Bearer <token>` and looks the token up in
+the guard's table. Then it looks the user up among the guard's own users and adds `ctx.user` (the guard's user) and `ctx.token`. It notes the use (`lastUsedAt`) in the guard's table.
+
+Everything else is a 401 with `WWW-Authenticate: Bearer`, and the route's handler does not run. That covers a missing or malformed header, a token with a wrong checksum, an expired or revoked token and a token whose user the guard no longer has.
+It covers a token of the app or of another guard as well, because the guard's table does not hold it. The same holds the other way round: a token of the guard is a 401 behind the app's `authenticate('api')`.
+`AUTH_TOKEN_PREFIX` and `AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE` apply to the guard's tokens as to the app's.
+
+Load the routes into the `api` group, which has no session and no CSRF check, because a token request is authenticated by its header alone:
+
+```ts title="office/src/OfficeServiceProvider.ts"
+import type { Container, ServiceProvider } from '@marmeon/core';
+import { defineRoutes, everyone, Router } from '@marmeon/http';
+import { CreateNote } from './controllers/CreateNote.ts';
+import { ListNotes } from './controllers/ListNotes.ts';
+import { OfficeGuard } from './guard.ts';
+
+export class OfficeServiceProvider implements ServiceProvider {
+  register(container: Container): void {
+    OfficeGuard.register(container);
+    container.make(Router).load(
+      { group: 'api', prefix: '/office' },
+      defineRoutes((Route) => {
+        const byToken = Route.authorize(everyone).middleware(OfficeGuard.authenticateToken());
+
+        byToken.get('/notes', ListNotes).name('office.api.notes.index');
+        byToken.middleware(OfficeGuard.abilities('notes:write')).post('/notes', CreateNote).name('office.api.notes.store');
+      }),
+    );
+  }
+}
+```
+
+`OfficeGuard.abilities('notes:write')` needs the token to grant every named ability (`*` grants everything) and answers 403 otherwise. It throws a `TypeError` for no name or an empty one.
+Put it behind the `authenticateToken()` of the same guard. A route where the token is the app's (behind `authenticate('api')`) or another guard's, or where no token middleware ran, fails with error [A9](errors.md#server-error-codes) at run time, never with a pass.
+The app's `abilities()` fails the same way behind a guard's token.
+The types catch a guard's `abilities()` behind the app's `authenticate('api')`. They miss it behind another guard's `authenticateToken()` when both guards' user ids have the same type (two guards with `string` ids, say), and they miss the app's `abilities()` behind a guard's token when the user id types match. A9 at run time stops the request in both cases.
+
+`ctx.token` has `id`, `userId` (the guard's id type), `guard` (the guard's name), `name`, `abilities`, `lastUsedAt`, `expiresAt` and `createdAt`; `tokenCan(ctx.token, 'notes:read')` asks it in code. The `id` is unique within the guard's table only: the same number can be a token of the app or of another guard, so keep a token's `guard` next to its `id` wherever you refer to it.
+
+A token proves neither a password nor a second factor, and the route has no session to read them from. So the guard's `confirmedPassword()`, `twoFactor()` and `confirmedSecondFactor()` on a route with its `authenticateToken()` stop the start with error A9.
+The same middleware called from another middleware's `handle()` is not in the route's list. There it fails at run time with A9 instead of reading the window of a browser session that happens to be on the request.
+The app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` fail at run time as well, as on any route of a package guard.
+A route behind both `authenticate('api')` and `authenticateToken()`, or behind the guard's `authenticate()` and `authenticateToken()`, stops the start too.
+
+The guard's [policies](authorization.md#policies-of-a-guard) judge the token's user. `can(NotePolicy, 'update', …)` behind `authenticateToken()` asks the policy about `ctx.user`, even
+when the request also carries the session of another user of the guard. A policy of the app on that route answers no.
+A policy of the guard that a middleware asks before `authenticateToken()` in the route's list answers no as well, because the request does not act for anyone yet.
+When another middleware calls `authenticateToken()` inside its `handle()`, the route's list does not show it. A policy of the guard that was asked before then judged the session's user, and the token middleware fails with A9 instead of letting the request act as another user.
+Put the middleware that asks policies after the token middleware.
 
 ### Protecting the routes
 
@@ -1580,6 +1688,7 @@ export default defineRoutes((Route) => {
 - `OfficeGuard.guest({ homeRoute })` is for the login page: the guard's signed-in users are sent home, the app's are guests.
 - `OfficeGuard.confirmedPassword({ confirmRoute, maxAge, returnToReferer, afterAuthorize })` asks the guard's users for their password again, with the guard's own window
   (`passwordTimeoutSeconds`); [`afterAuthorize`](#sudo-mode-after-the-checks) asks only after the route's checks. A confirmation of the app opens nothing here, and the guard's opens nothing in the app.
+- `OfficeGuard.authenticateToken()` is `authenticate()` for [the guard's API tokens](#authenticating-a-request-with-a-token), and `OfficeGuard.abilities(…)` checks what the token may do.
 - `OfficeGuard.throttle(name)` is `throttle()` of the limit of an auth route, counted for the guard alone: the names are those of
   [the limits of the auth routes](#the-limits-of-the-auth-routes) without `auth.` (`'login'`, `'password-reset-link'`, …), and
   `OfficeGuard.throttle('login')` uses the limiter `auth.office.login`. The guard's limiters are defined at boot with the same limits as
@@ -1587,16 +1696,18 @@ export default defineRoutes((Route) => {
   and user 1 of the app never share a count.
 
 The middleware that names a guard sets whose route this is: `authenticate()` for `web`, `authenticate('api')` for `api`,
-`OfficeGuard.authenticate()` for `office`. The app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` stamp `web` when nothing has stamped yet, so a guard's `authenticate()` after them fails too. Every middleware that acts for a guard checks it, and a route that mixes two
+`OfficeGuard.authenticate()` and `OfficeGuard.authenticateToken()` for `office`. The app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` stamp `web` when nothing has stamped yet, so a guard's `authenticate()` after them fails too. Every middleware that acts for a guard checks it, and a route that mixes two
 guards fails with error [A9](errors.md#server-error-codes) (a 500 whose log line names both guards):
 
 - the app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` on a route of a package guard (`verified()` also refuses a user of a package guard when an app built it by hand);
 - the guard's `confirmedPassword()` on a route of the app, or on one where its own `authenticate()` has not run before it;
+- the guard's `abilities()` behind the app's `authenticate('api')` or the `authenticateToken()` of another guard, and the app's `abilities()` behind a guard's `authenticateToken()`;
+- the guard's `confirmedPassword()`, `twoFactor()` or `confirmedSecondFactor()` called from another middleware after its own `authenticateToken()` (on a route that lists both, or lists a guard slot bound to the guard, the start refuses it);
 - a guard's `authenticate()` or `guest()`, the app's included, that another middleware calls after a policy of another guard decided on the request;
 - the app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` or `verified()` after a policy of a package guard decided on a public route.
 
 The guard of a route is known before its first middleware runs, global middleware included: the router reads it from the route's whole
-list (global, group, route), where `authenticate()`, `authenticate('api')`, `OfficeGuard.authenticate()` and `OfficeGuard.guest()` name it.
+list (global, group, route), where `authenticate()`, `authenticate('api')`, `OfficeGuard.authenticate()`, `OfficeGuard.authenticateToken()` and `OfficeGuard.guest()` name it.
 The app's `guest()` and the middleware that only needs a guard (`confirmedPassword()`, `twoFactor()`, `verified()`) name none. A route whose list
 names two guards that cannot share it (`OfficeGuard.guest()` and the app's `authenticate()`, say; two `authenticate()` add `user` twice and stop the start as well) stops the start with A9 (`marmeon check` reports it too); the app's session and token guard
 may share one. So the sudo window or the second factor of an app user can never open a route of the back office, and the other way round.
@@ -1620,7 +1731,7 @@ guard's users, such as the shared props of the app:
 | Route | The app's `Auth` | A package guard's `Auth` |
 |---|---|---|
 | `authenticate()`, `guest()` or `authenticate('api')` of the app | `true` | `false` |
-| `OfficeGuard.authenticate()` or `OfficeGuard.guest()` | `false` | `true` for `OfficeGuard.Auth`, `false` for any other |
+| `OfficeGuard.authenticate()`, `OfficeGuard.authenticateToken()` or `OfficeGuard.guest()` | `false` | `true` for `OfficeGuard.Auth`, `false` for any other |
 | No middleware names a guard (a public page) | `true` | `false` |
 
 A guard slot's `Auth` answers like the `Auth` of the guard the slot is bound to.
@@ -1799,13 +1910,14 @@ second argument (a guard's name typed without `--guard=`) or a second `--guard` 
 or case, is refused with exit code 1 and the list of names, and nothing is changed. No command falls back to the app.
 
 The commands find the guards when they run, so an app whose only users belong to a guard needs no `UserProvider` of its own for them.
-`auth:end-sessions --guard=office` leaves out what a guard does not have, the API tokens.
+`auth:end-sessions --guard=office` revokes the guard's API tokens when the guard is defined with `accessTokens: true` (`--keep-api-tokens` keeps them, and the output says so),
+and never touches the app's. A guard without the option has none, and the output says nothing of tokens.
 `auth:reset-two-factor --guard=office` removes the authenticator, the passkeys and the recovery codes of the guard together, and dispatches the guard's own
 `TwoFactorDisabled` (`OfficeGuard.events.TwoFactorDisabled`, `via: 'operator'`), never the app's: a listener of the app would act on the app's user of the same id.
 
 `auth:prune-tokens` takes the guards along. Without the option it prunes the app and then every guard, each with its own tables, and prints a line for
 each guard. A guard's reset links and sign-ins are judged by the guard's settings, except for the idle time, which is the session's and shared with the
-app. An app whose only users belong to package guards, so that it has no `UserProvider` of its own, is skipped, and the output says so. `--guard=web` prunes the app alone and `--guard=office` the guard alone.
+app. For a guard defined with `accessTokens: true` the line counts the guard's expired API tokens too (`--hours` applies as for the app's), on the guard's own table. An app whose only users belong to package guards, so that it has no `UserProvider` of its own, is skipped, and the output says so. `--guard=web` prunes the app alone and `--guard=office` the guard alone.
 
 `auth:end-all-sessions` is the app's command. `--guard=web` is accepted, and a package guard is refused, since a guard has no `endEveryone()` yet.
 
@@ -1824,7 +1936,7 @@ The session holds the guard's keys and nothing of the app's, so the routes of th
 open the guard's routes. Without `guard`, `actingAs()` signs in the app's user, and a user of the guard needs the option. The user must exist in
 the guard's own table, or the request fails. A guard that no provider registered, and a value that is not a guard, fail the request too.
 The user's type has to be the guard's user type, which the compiler checks. A later session `actingAs()` on a view replaces the earlier session sign-in, so one view
-signs in to one guard; a token set with `{ guard: 'api' }` stays beside it.
+signs in to one guard; a token (`{ guard: 'api' }` or `token`) stays beside it.
 
 A guard defined with `twoFactor` counts an account that has a factor in the guard's tables as having proven it, as the app's `actingAs()` does. An account without a factor has no
 proof: `confirmedSecondFactor()` lets it through and `twoFactor()` sends it to set one up. `twoFactorAt` and `confirmedAt` date what the session proved, in the app's time, so that a test can
@@ -1841,6 +1953,28 @@ await app.actingAs(ada, { guard: OfficeGuard, twoFactorAt: stale }).get('/office
 A guard slot works the same way: `actingAs(user, { guard: EditorSlot })` signs in as a user of the guard the package bound the slot to, or of the
 app when it bound `'web'`. A slot nobody bound fails the request, and `cookieNames()`, with error [A8](errors.md#server-error-codes).
 
+A guard defined with `accessTokens: true` takes `token` instead of a session: `actingAs(user, { guard, token })` sends a real token of the guard, made by
+the guard's own store, in the `Authorization` header. `abilities` lists what it grants and defaults to `['*']`.
+
+```ts
+// Routes of the app under test: `/office/api/me` needs no ability, `/office/api/write` needs `office:write`.
+const byToken = Route.authorize(everyone).middleware(OfficeGuard.authenticateToken());
+
+byToken.get('/office/api/me', Me);
+byToken.middleware(OfficeGuard.abilities('office:write')).post('/office/api/write', Write);
+```
+
+```ts
+const acting = app.actingAs(ada, { guard: OfficeGuard, token: { abilities: ['office:read'] } });
+await acting.get('/office/api/me').assertOk();
+await acting.post('/office/api/write').assertForbidden();
+await app.actingAs(ada, { guard: OfficeGuard, token: {} }).post('/office/api/write').assertOk();
+```
+
+Only that guard's `authenticateToken()` takes the token. The app's token routes (behind `authenticate('api')`) and another guard's answer 401, and the session routes of the guard
+see nobody. A guard defined without `accessTokens: true`, a slot and a guard that no provider registered fail the request. `token` needs `guard`, takes
+no `twoFactorAt` or `confirmedAt`, and a later `actingAs()` with a token replaces the earlier one.
+
 A guard has its own session keys, so the app's `assertAuthenticated()` and `assertGuest()` read the app's sign-in only: after a guard's sign-out,
 `assertGuest()` without options passes whether or not the guard's user is still signed in. Name the guard in the assertion:
 
@@ -1856,7 +1990,7 @@ names the guard's remember-me cookie; the session cookie is the one every guard 
 
 ### What a package guard does not have
 
-A guard has no API tokens, no change of address and no e-mail confirmation, and its streams are not part of the live package's
+A guard has API tokens only when it is defined with `accessTokens: true` ([API tokens of a guard](#api-tokens-of-a-guard)): without the option there is no store, no token middleware and no table. It has no change of address and no e-mail confirmation, and its streams are not part of the live package's
 audience. Two-factor authentication is there when the guard is defined with `twoFactor` ([for a guard of a package](two-factor-authentication.md#for-a-guard-of-a-package)); passkeys are there when it is defined with `passkeys` as well ([for a guard of a package](passkeys.md#for-a-guard-of-a-package)). A service that ends a guard's sessions
 (`end()`) never touches the app's `sessions` rows, tokens or links: it ends the guard's own sign-ins, replaces the account's
 session key and announces the account's end, which closes none of the guard's streams, since they are not part of the audience. Ending the sessions of every account of a guard

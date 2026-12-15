@@ -16,8 +16,9 @@ import { Session } from '@marmeon/session';
 import { GuardContext } from './guard-context.ts';
 import { authenticatedByToken, Gate } from './gate.ts';
 import { refererPage } from './referer-page.ts';
-import { markNamingMiddleware, markPackageUser, RequestGuard } from './request-guard.ts';
-import { AccessTokenStore, tokenCan, type WithToken } from './tokens.ts';
+import { refuse } from './guard-stamp.ts';
+import { markNamingMiddleware, markPackageUser, markSessionProof, markTokenMiddleware, RequestGuard } from './request-guard.ts';
+import { AccessTokenStore, isGuardToken, tokenCan, type WithToken } from './tokens.ts';
 import { UserProvider, type Authenticated } from './user.ts';
 
 // These answers are chosen by `expectsJson`: a shared cache must not hand one variant to the other client.
@@ -44,7 +45,7 @@ export function authenticate<const N extends RouteNameInput = never>(
 export function authenticate(
   options: AuthenticateOptions | 'api' = {},
 ): MiddlewareClass<{}, Authenticated> | MiddlewareClass<{}, Authenticated & WithToken> {
-  if (options === 'api') return tokenGuard();
+  if (options === 'api') return tokenGuardFor(undefined);
 
   return authenticateFor(APP_MIDDLEWARE_GUARD, options.loginRoute ?? 'auth.login');
 }
@@ -292,14 +293,36 @@ export function confirmedPasswordFor(
       (whose.name === undefined ? 'confirmedPassword' : `confirmedPassword:${whose.name}`) +
       (afterAuthorize ? ':afterAuthorize' : ''),
   });
+  // A token proves no password: the start refuses a route that has this and the guard's `authenticateToken()`.
+  if (whose.name !== undefined) markSessionProof(RequirePassword, whose.name);
 
   return RequirePassword as unknown as MiddlewareClass<Authenticated, {}>;
 }
 
-function tokenGuard(): MiddlewareClass<{}, Authenticated & WithToken> {
+/**
+ * A package guard's token circle: its name, its `AccessTokens` key and its `UserProvider` key.
+ *
+ * @internal
+ */
+export interface TokenGuard {
+  readonly name: string;
+  /** The guard's `AccessTokens` key. */
+  readonly tokens: Key;
+  /** The guard's `UserProvider` key. */
+  readonly users: Key;
+}
+
+/**
+ * The stateless token middleware: `Authorization: Bearer <token>`, the token's user from the same circle as the token (the app's, or the
+ * guard's own) and 401 for anything else. A guard's token never reaches the app's store or users, nor the other way round. @internal
+ */
+export function tokenGuardFor(whose: TokenGuard | undefined): MiddlewareClass<{}, Authenticated & WithToken> {
+  const name = whose?.name;
   const AuthenticateToken = class {
     static readonly ensures = ['authenticated'] as const;
     static readonly adds = ['user', 'token'] as const;
+    // Written out: the generated list cannot name a package guard's keys.
+    static readonly inject = [whose?.tokens ?? AccessTokenStore, whose?.users ?? UserProvider, Gate, RequestGuard] as const;
 
     readonly #tokens: AccessTokenStore;
     readonly #users: UserProvider;
@@ -314,7 +337,13 @@ function tokenGuard(): MiddlewareClass<{}, Authenticated & WithToken> {
     }
 
     async handle(ctx: HttpContext, next: Next<Authenticated & WithToken>): Promise<Response> {
-      this.#request.claim('api', "authenticate('api')");
+      if (name === undefined) this.#request.claim('api', "authenticate('api')");
+      else {
+        this.#request.claim(name, `${name}.authenticateToken()`);
+        // Not `authenticated()`: the guard's sudo window and second factor are the browser session's, a token has neither.
+        this.#request.tokenAuthenticated(name);
+      }
+
       const header = ctx.request.headers.get('authorization') ?? '';
       const presented = /^Bearer\s+(\S+)$/i.exec(header)?.[1];
       const token = presented === undefined ? undefined : await this.#tokens.find(presented);
@@ -326,14 +355,18 @@ function tokenGuard(): MiddlewareClass<{}, Authenticated & WithToken> {
 
       await this.#tokens.touch(token);
       // The policies of this request see the token's user — the api group has no session to ask (`abilities()` still checks the token).
-      authenticatedByToken(this.#gate, found.user);
+      authenticatedByToken(this.#gate, found.user, name);
+      if (name !== undefined) markPackageUser(found.user, name);
 
       return next({ user: found.user, token });
     }
   };
 
-  Object.defineProperty(AuthenticateToken, 'name', { value: 'authenticate:api' });
-  markNamingMiddleware(AuthenticateToken, () => 'api');
+  Object.defineProperty(AuthenticateToken, 'name', {
+    value: name === undefined ? 'authenticate:api' : `authenticateToken:${name}`,
+  });
+  markNamingMiddleware(AuthenticateToken, () => name ?? 'api');
+  if (name !== undefined) markTokenMiddleware(AuthenticateToken, name);
 
   return AuthenticateToken;
 }
@@ -343,15 +376,39 @@ function tokenGuard(): MiddlewareClass<{}, Authenticated & WithToken> {
  * `.middleware(abilities('users:read'))` — 403 otherwise. Names at least one ability. Only after the token guard.
  */
 export function abilities(first: string, ...more: string[]): MiddlewareClass<WithToken, {}> {
-  const required = [first, ...more];
+  return abilitiesFor([first, ...more], 'abilities()', 'abilities');
+}
 
+/**
+ * `abilities()` for the app's tokens, or for a package guard's with `guard` (the token must be the guard's: another guard's token or the
+ * app's on the route is a wiring error, A9, never a pass). @internal
+ */
+export function abilitiesFor(
+  required: readonly string[],
+  call: string,
+  label: string,
+  guard?: string,
+): MiddlewareClass<WithToken, {}> {
   // Fail closed: without a name nothing would be checked and every token would pass.
-  if (required.some((ability) => typeof ability !== 'string' || ability === '')) {
-    throw new TypeError('abilities(): name at least one ability; a route every token may call needs no abilities().');
+  if (required.length === 0 || required.some((ability) => typeof ability !== 'string' || ability === '')) {
+    throw new TypeError(`${call}: name at least one ability; a route every token may call needs no abilities().`);
   }
 
   const CheckAbilities = class {
     handle(ctx: HttpContext<WithToken>, next: Next<{}>): Promise<Response> | Response {
+      const token = ctx.token as { guard?: unknown } | undefined;
+
+      // The brand is what tells a token of a guard's store from one with a `guard` key of its own (a store of the app's may set one).
+      if (guard !== undefined && !(isGuardToken(token) && token?.guard === guard)) {
+        refuse(`${call} needs a token of the guard '${guard}': put the route behind the guard's authenticateToken().`);
+      }
+
+      if (guard === undefined && isGuardToken(token)) {
+        refuse(
+          `${call} is the app's, but the token on this route is of the guard '${String(token?.guard)}': use that guard's abilities().`,
+        );
+      }
+
       const missing = required.filter((ability) => !tokenCan(ctx.token, ability));
 
       return missing.length === 0
@@ -360,7 +417,7 @@ export function abilities(first: string, ...more: string[]): MiddlewareClass<Wit
     }
   };
 
-  Object.defineProperty(CheckAbilities, 'name', { value: `abilities:${required.join(',')}` });
+  Object.defineProperty(CheckAbilities, 'name', { value: `${label}:${required.join(',')}` });
 
   return CheckAbilities;
 }

@@ -7,7 +7,7 @@ import { WARM_UP_TIMEOUT, warmUpDatabase } from '../auth/warm-up.ts';
 
 beforeAll(warmUpDatabase, WARM_UP_TIMEOUT);
 
-// The stubs the app published, against what the package's code reads: the requirement the guard registers for its two tables (the stores' own lists
+// The stubs the app published, against what the package's code reads: the requirement the guard registers for its tables (the stores' own lists
 // of columns and secrets), and the one the package registers for `office_users`. A stub that drifts from them makes `/up/ready` red in an app that
 // published it.
 const NOW = new Date('2030-01-02T03:04:05.000Z');
@@ -101,6 +101,20 @@ describe('the tables of the back office, as the app migrated them', () => {
         updated_at: NOW,
       },
       [],
+    ],
+    [
+      'office_personal_access_tokens',
+      {
+        user_id: 0,
+        name: 'CLI',
+        token_hash: 'h'.repeat(64),
+        abilities: '[]',
+        last_used_at: NOW,
+        expires_at: NOW,
+        created_at: NOW,
+        updated_at: NOW,
+      },
+      ['token_hash'],
     ],
   ])(
     '%s has exactly the columns the code requires, and a select-all shows none of the secrets',

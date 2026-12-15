@@ -59,9 +59,22 @@ const PlainGuard = defineGuard('plain', { users: PlainUsers, tablePrefix: 'plain
 const OfficeGuard = defineGuard('office', {
   users: OfficeUsers,
   tablePrefix: 'office_',
+  accessTokens: true,
   twoFactor: TwoFactor,
   settings: { rememberDays: 5 },
 });
+const deskUsers = new MemoryUsers<OfficeUser>();
+
+class DeskUsers extends MemoryUsers<OfficeUser> {
+  constructor() {
+    super();
+
+    return deskUsers;
+  }
+}
+
+// A third guard with tokens and the same id 1: the office guard's token must open nothing of it.
+const DeskGuard = defineGuard('desk', { users: DeskUsers, tablePrefix: 'desk_', accessTokens: true });
 const StaffSlot = defineGuardSlot<OfficeUser>('staff');
 const MemberSlot = defineGuardSlot<OfficeUser>('member');
 const UnboundSlot = defineGuardSlot<OfficeUser>('unbound');
@@ -72,6 +85,7 @@ class OfficeProvider implements ServiceProvider {
   register(container: Container): void {
     OfficeGuard.register(container);
     PlainGuard.register(container);
+    DeskGuard.register(container);
     StaffSlot.bind(container, OfficeGuard);
     MemberSlot.bind(container, 'web');
   }
@@ -140,6 +154,19 @@ const routes = openRoutes((Route) => {
   Route.middleware(authenticate()).post('/app/act', AppAct);
   officeOnly.get('/office/echo', (ctx) => ({ authorization: ctx.request.headers.get('authorization') }));
   Route.middleware(authenticate()).get('/app', () => 'app page');
+  Route.middleware(OfficeGuard.authenticateToken()).get('/office/api/me', (ctx) => ({
+    id: ctx.user.id,
+    abilities: ctx.token.abilities,
+    guard: ctx.token.guard,
+  }));
+  Route.middleware(OfficeGuard.authenticateToken())
+    .middleware(OfficeGuard.abilities('office:read'))
+    .get('/office/api/read', () => 'read');
+  Route.middleware(OfficeGuard.authenticateToken())
+    .middleware(OfficeGuard.abilities('office:write'))
+    .get('/office/api/write', () => 'write');
+  Route.middleware(DeskGuard.authenticateToken()).get('/desk/api/me', (ctx) => ({ id: ctx.user.id }));
+  Route.middleware(authenticate('api')).get('/app/api/me', () => 'app token');
   Route.middleware(StaffSlot.authenticate({ loginRoute: 'office.login' })).get('/staff', () => 'staff page');
   Route.middleware(MemberSlot.authenticate({ loginRoute: 'auth.login' })).get('/member', () => 'member page');
 });
@@ -148,6 +175,7 @@ async function boot() {
   appUsers.rows.clear();
   officeUsers.rows.clear();
   plainUsers.rows.clear();
+  deskUsers.rows.clear();
   const app = await createTestApp(
     {
       root: workspaceTempDir('marmeon-acting-as-guard-'),
@@ -171,6 +199,10 @@ async function boot() {
         defineModule({
           name: 'office-test',
           migrations: new URL('../../auth/src/__fixtures__/office-migrations/', import.meta.url),
+        }),
+        defineModule({
+          name: 'desk-test',
+          migrations: new URL('../../auth/src/__fixtures__/desk-migrations/', import.meta.url),
         }),
       ],
     },
@@ -202,9 +234,10 @@ async function boot() {
   const appAda = appUsers.add({ id: 1, name: 'App Ada', email: 'ada@example.com' } as never, hash);
   const officeAda = officeUsers.add({ id: 1, name: 'Office Ada', email: 'ada@example.com' }, hash);
   const plainAda = plainUsers.add({ id: 1, name: 'Plain Ada', email: 'ada@example.com' }, hash);
+  const deskAda = deskUsers.add({ id: 1, name: 'Desk Ada', email: 'ada@example.com' }, hash);
   const officeBob = officeUsers.add({ id: 2, name: 'Office Bob', email: 'bob@example.com' }, hash);
 
-  return { app, appAda, officeAda, officeBob, plainAda };
+  return { app, appAda, officeAda, officeBob, plainAda, deskAda };
 }
 
 /** Enrols an authenticator for `user` of the office guard, as the guard's settings page would. */
@@ -317,6 +350,103 @@ describe('actingAs() as a user of a package guard', () => {
     (await app.actingAs(appAda, { guard: undefined }).get('/app')).assertOk();
     expect(() => app.actingAs(appAda as never, { guard: undefined, confirmedAt: new Date() } as never)).toThrow(/need a `guard`/);
     expect(() => app.actingAs(appAda as never, { guard: undefined, twoFactorAt: new Date() } as never)).toThrow(/need a `guard`/);
+  });
+});
+
+describe("actingAs() with a guard's token", () => {
+  it('sends a real token of the guard: its authenticateToken() reads the user and exactly the given abilities', async () => {
+    const { app, officeAda } = await boot();
+    const acting = app.actingAs(officeAda, { guard: OfficeGuard, token: { abilities: ['office:read'] } });
+    const me = await acting.get('/office/api/me');
+
+    me.assertOk();
+    expect(me.json()).toEqual({ id: 1, abilities: ['office:read'], guard: 'office' });
+    (await acting.get('/office/api/read')).assertOk();
+    (await acting.get('/office/api/write')).assertForbidden();
+    // The token carries no session: the guard's session routes see nobody.
+    (await acting.get('/office')).assertRedirect('/office-login');
+  });
+
+  it("grants every ability by default, as the 'api' token does", async () => {
+    const { app, officeAda } = await boot();
+    const acting = app.actingAs(officeAda, { guard: OfficeGuard, token: {} });
+
+    expect(((await acting.get('/office/api/me')).json() as { abilities: string[] }).abilities).toEqual(['*']);
+    (await acting.get('/office/api/write')).assertOk();
+  });
+
+  it("is refused (401) on the app's token route and on another guard's, though the user id exists there", async () => {
+    const { app, officeAda } = await boot();
+    const acting = app.actingAs(officeAda, { guard: OfficeGuard, token: {} });
+
+    (await acting.get('/app/api/me')).assertUnauthorized();
+    (await acting.get('/desk/api/me')).assertUnauthorized();
+  });
+
+  it("makes the app's 'api' token and another guard's token unusable on the office token route", async () => {
+    const { app, appAda, deskAda } = await boot();
+
+    (await app.actingAs(appAda, { guard: 'api' }).get('/office/api/me')).assertUnauthorized();
+    (await app.actingAs(appAda, { guard: 'api' }).get('/app/api/me')).assertOk();
+    (await app.actingAs(deskAda, { guard: DeskGuard, token: {} }).get('/office/api/me')).assertUnauthorized();
+    (await app.actingAs(deskAda, { guard: DeskGuard, token: {} }).get('/desk/api/me')).assertOk();
+  });
+
+  it("acts as the user it is given, not the first of the guard's", async () => {
+    const { app, officeBob } = await boot();
+
+    expect((await app.actingAs(officeBob, { guard: OfficeGuard, token: {} }).get('/office/api/me')).json()).toMatchObject({
+      id: 2,
+    });
+  });
+
+  it('replaces an earlier token, and keeps the session sign-in beside it', async () => {
+    const { app, appAda, officeAda } = await boot();
+    const acting = app
+      .actingAs(officeAda, { guard: OfficeGuard, token: { abilities: ['office:read'] } })
+      .actingAs(officeAda, { guard: OfficeGuard, token: { abilities: ['office:write'] } });
+
+    (await acting.get('/office/api/read')).assertForbidden();
+    (await acting.get('/office/api/write')).assertOk();
+    (await acting.actingAs(appAda).get('/app')).assertOk();
+    (await acting.actingAs(appAda).get('/office/api/write')).assertOk();
+    (
+      await app.actingAs(officeAda, { guard: OfficeGuard, token: {} }).actingAs(appAda, { guard: 'api' }).get('/office/api/me')
+    ).assertUnauthorized();
+  });
+
+  it('refuses a guard defined without accessTokens, a slot and a guard nobody registered, naming the problem', async () => {
+    const { app, officeAda, plainAda } = await boot();
+
+    await expect(app.actingAs(plainAda, { guard: PlainGuard as never, token: {} }).get('/office/api/me')).rejects.toThrow(
+      /the guard 'plain' has no API tokens: define it with `accessTokens: true`/,
+    );
+    await expect(app.actingAs(officeAda, { guard: StaffSlot as never, token: {} }).get('/office/api/me')).rejects.toThrow(
+      /not for a guard slot/,
+    );
+    const ghost = defineGuard('ghost', { users: OfficeUsers, tablePrefix: 'ghost_', accessTokens: true });
+
+    await expect(app.actingAs(officeAda, { guard: ghost, token: {} }).get('/office/api/me')).rejects.toThrow(
+      /guard 'ghost' is not registered/,
+    );
+  });
+
+  it('refuses a token without a guard, and a token beside twoFactorAt or confirmedAt', async () => {
+    const { app, officeAda } = await boot();
+
+    expect(() => app.actingAs(officeAda as never, { token: {} } as never)).toThrow(/`token` needs `guard`/);
+    expect(() => app.actingAs(officeAda as never, { guard: 'api', token: {} } as never)).toThrow(/`token` needs `guard`/);
+    expect(() => app.actingAs(officeAda as never, { guard: 'web', token: {} } as never)).toThrow(/`token` needs `guard`/);
+    expect(() => app.actingAs(officeAda, { guard: OfficeGuard, token: null } as never)).toThrow(/`token` is an object/);
+    expect(() => app.actingAs(officeAda, { guard: OfficeGuard, token: {}, abilities: ['x'] } as never)).toThrow(
+      /go in `token: \{ abilities \}`/,
+    );
+    expect(() => app.actingAs(officeAda, { guard: OfficeGuard, token: {}, confirmedAt: new Date() } as never)).toThrow(
+      /takes no `twoFactorAt` or `confirmedAt`/,
+    );
+    expect(() => app.actingAs(officeAda, { guard: OfficeGuard, token: {}, twoFactorAt: new Date() } as never)).toThrow(
+      /takes no `twoFactorAt` or `confirmedAt`/,
+    );
   });
 });
 

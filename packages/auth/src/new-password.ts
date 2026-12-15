@@ -11,6 +11,7 @@ import {
 import { PasskeyRemoved, TwoFactorDisabled } from './events.ts';
 import type { PasswordHash } from './hashing.ts';
 import { dispatchForGuard, GuardContext } from './guard-context.ts';
+import { APP_GUARD_NAMES } from './guard-names.ts';
 import { forgetResetLinks } from './password-reset.ts';
 import { logQuietly } from './quiet-log.ts';
 import { readCommittedTransaction } from './mysql.ts';
@@ -167,6 +168,7 @@ export class NewPassword {
         user: id,
         tokens: revoked,
         via,
+        ...(this.#guard.names === APP_GUARD_NAMES ? {} : { guard: this.#guard.names.name }),
       });
     // A listener that throws must not keep the reset from ending the streams of the account: the new password already stands. A reset hands the failure
     // back, so that its caller can finish (free the account) before it throws it.
