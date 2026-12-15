@@ -171,6 +171,7 @@ declare module '@marmeon/router' {
     'dashboard.panels': { method: 'get'; path: '/dashboard/panels'; controller: typeof ShowPanelsController };
     'dashboard.show': { method: 'get'; path: '/dashboard'; controller: typeof ShowDashboardController };
     'dashboard.sign-ins': { method: 'get'; path: '/dashboard/islands/sign-ins'; controller: typeof ShowRecentSignInsController };
+    'handbook.mcp': { method: 'post'; path: '/api/handbook/mcp'; browser: false };
     'handbook.search': { method: 'get'; path: '/handbook/search'; controller: typeof SearchHandbookController };
     'help.page': { method: 'get'; path: '/:locale/help/:path*'; controller: typeof ShowHelpPageController; localized: true };
     'locale.update': { method: 'post'; path: '/locale'; controller: typeof UpdateLocaleController };
@@ -203,6 +204,7 @@ declare module '@marmeon/router' {
     'office.login': { method: 'get'; path: '/office/login' };
     'office.login.store': { method: 'post'; path: '/office/login' };
     'office.logout': { method: 'post'; path: '/office/logout' };
+    'office.mcp': { method: 'post'; path: '/office/mcp'; browser: false };
     'office.passkeys.challenge': { method: 'post'; path: '/office/two-factor-challenge/passkey' };
     'office.passkeys.challenge.options': { method: 'post'; path: '/office/two-factor-challenge/passkey/options' };
     'office.passkeys.destroy': { method: 'post'; path: '/office/security/passkeys/:passkey/remove' };

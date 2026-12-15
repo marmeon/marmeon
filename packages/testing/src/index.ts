@@ -1,6 +1,8 @@
 export { createTestApp, TestApp } from './test-app.ts';
 export type { CommandRun, CommandRunOptions, RequestOptions, TestAppOptions } from './test-app.ts';
 export { TestMarkup } from './markup.ts';
+export { McpTestClient } from './mcp.ts';
+export type { McpTestArguments, McpTestJson, McpTestResponse, McpTestRpc } from './mcp.ts';
 export { PendingTestResponse } from './pending.ts';
 export { TestResponse } from './response.ts';
 export type { DeepPartial, FieldOf, IslandNameOf, IslandPropsOf, PageNameOf, PageSource, PropsOf } from './response.ts';

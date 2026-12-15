@@ -846,6 +846,11 @@ export function defineGuard<
   return new Guard(name, options as GuardOptions<unknown, typeof TwoFactor | undefined, GuardPasskeysClass | undefined>) as never;
 }
 
+/** Whether `value` is a guard that `defineGuard()` made with `accessTokens: true`, by its class and not by its shape. @internal */
+export function isTokenGuard(value: unknown): boolean {
+  return value instanceof Guard && value.tables.accessTokens !== undefined;
+}
+
 /** Everything a package guard owns, as the services of the guard see it: its own stores, names and settings, and what it shares with the app. */
 class PackageGuardContext extends GuardContext {
   readonly names: GuardNames;

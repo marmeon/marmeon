@@ -5,7 +5,7 @@
 A script, a command-line tool or a mobile app cannot fill in a login form and keep a session cookie. It sends a token instead: a
 personal access token that a user creates on a page of your app and copies into the client. Routes for such clients go into a
 module's `apiRoutes` file, which the app serves under `/api` in the `api` group: no session, no cookies and no CSRF check, since
-every request proves itself with its token.
+every request proves itself with its token. A token can also open an [MCP endpoint](mcp-endpoints.md), where the agent of a user calls the tools and resources you name, scope by scope.
 
 ```ts title="modules/notes/api-routes.ts"
 import { abilities, authenticate } from '@marmeon/auth';

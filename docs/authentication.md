@@ -1573,7 +1573,7 @@ export const OfficeAccessTokens = OfficeGuard.AccessTokens;
 package needs (`create()`, `find()`, `list()`, `revoke()`, `revokeAll()` and `revokeEveryone()`), with the guard's user id type: `create()` takes the id of an
 `office` user, and a token it returns carries `guard: 'office'`. The tokens live in `office_personal_access_tokens`, never in the app's
 `personal_access_tokens`, and their secrets are hashed under a domain of the guard. A token of the guard therefore never finds a user of the app or of
-another guard, even though the same number is an id in both tables, and a row copied into the wrong table matches nothing. The plain text has the app's format and prefix.
+another guard, even though the same number is an id in both tables, and a row copied into the wrong table matches nothing. The plain text has the app's format and prefix. The guard's tokens can open an [MCP endpoint](mcp-endpoints.md#example-a-package) of the package, and no other tokens can.
 
 The guard's services revoke the guard's tokens, and the app's tokens never: `AccountSessions.end()` of the guard revokes them (`{ accessTokens: false }` keeps them), and
 a new password of the guard's user revokes them when `AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE=true` (a reset also when the address is not confirmed), the same setting that governs the app. `auth:end-sessions --guard=office` and `auth:prune-tokens` act on them too ([operator commands](#operator-commands-for-a-guard-of-a-package)). A guard defined without the option has no

@@ -1230,6 +1230,18 @@ describe('API tokens', () => {
   const api = (token?: string) =>
     app.withHeaders(token === undefined ? {} : { authorization: `Bearer ${token}` }).expectingJson();
 
+  it('offers the handbook ability on the token form and issues a token that holds it', async () => {
+    const ada = await app.factory(UserFactory).create();
+    const form = await (await sudo(ada)).layer('auth.tokens.create').assertOk().assertLayer('auth/CreateAccessToken');
+    expect(Object.keys((form.page()!.props as { abilities: Record<string, string> }).abilities)).toEqual([
+      'users:read',
+      'handbook:read',
+    ]);
+
+    await createToken(ada, ['handbook:read']);
+    expect((await app.make(AccessTokenStore).list(ada.id))[0]!.abilities).toEqual(['handbook:read']);
+  });
+
   it('creates a token in a layer over the list — its plain text is that answer only, a layer shown once — and the API takes it', async () => {
     const ada = await app.factory(UserFactory).create();
     const session = await sudo(ada);

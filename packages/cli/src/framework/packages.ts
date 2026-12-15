@@ -27,6 +27,7 @@ export const FRAMEWORK_PACKAGES: ReadonlyMap<string, FrameworkPackage> = new Map
   ['@marmeon/live', { dev: false, migrations: true, docs: 'realtime' }],
   ['@marmeon/log', { dev: false, migrations: false, docs: 'logging' }],
   ['@marmeon/mail', { dev: false, migrations: false, docs: 'mail' }],
+  ['@marmeon/mcp', { dev: false, migrations: false, docs: 'mcp-endpoints' }],
   ['@marmeon/notifications', { dev: false, migrations: true, docs: 'notifications' }],
   ['@marmeon/oauth', { dev: false, migrations: true, docs: 'oauth' }],
   ['@marmeon/otel', { dev: false, migrations: false, docs: 'observability' }],

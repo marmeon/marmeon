@@ -65,7 +65,7 @@ export { checkedChannel, isLiveChannel, liveOf, LiveSigner, signedLive } from '.
 export type { LiveDeclaration } from './live.ts';
 export { CONNECTION_HEADER, LIVE_PATH, LIVE_VERSION } from './live-protocol.ts';
 export { DOCUMENT_HEADER, SESSION_PATH } from './tab-sync-protocol.ts';
-export { IncomingRequest } from './server-closing.ts';
+export { IncomingRawHeaders, IncomingRequest } from './server-closing.ts';
 export { epochOf } from './session-epoch.ts';
 export { ResponseLifecycle } from './response-lifecycle.ts';
 export { isWebhookMiddleware, signWebhook } from './webhooks.ts';

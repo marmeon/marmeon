@@ -25,18 +25,18 @@ type Assertions = {
  * await app.get('/users/1').assertOk().assertPage('user-profile/Show');
  * ```
  */
-export class PendingTestResponse implements PromiseLike<TestResponse> {
-  readonly #response: Promise<TestResponse>;
+export class PendingTestResponse<R extends TestResponse = TestResponse> implements PromiseLike<R> {
+  readonly #response: Promise<R>;
   readonly #assertions: ((response: TestResponse) => void)[] = [];
 
   /** @internal */
-  constructor(response: Promise<TestResponse>) {
+  constructor(response: Promise<R>) {
     this.#response = response;
   }
 
   // oxlint-disable-next-line unicorn/no-thenable -- `await app.get(…).assertOk()` is the point (PromiseLike)
-  then<TResult1 = TestResponse, TResult2 = never>(
-    onfulfilled?: ((value: TestResponse) => TResult1 | PromiseLike<TResult1>) | null,
+  then<TResult1 = R, TResult2 = never>(
+    onfulfilled?: ((value: R) => TResult1 | PromiseLike<TResult1>) | null,
     onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
   ): Promise<TResult1 | TResult2> {
     return this.#response

@@ -22,6 +22,6 @@ export class RecordEditorSignIn {
     const role = await this.#roles.roleOf(event.user.id);
 
     if (role !== 'editor' && role !== 'viewer') return;
-    this.#log.record({ guard: event.guard, userId: event.user.id, at: event.at });
+    this.#log.record({ guard: event.guard, userId: event.user.id, at: event.at, userAgent: event.userAgent });
   }
 }

@@ -30,6 +30,7 @@
     "@marmeon/live": "workspace:*",
     "@marmeon/log": "workspace:*",
     "@marmeon/mail": "workspace:*",
+    "@marmeon/mcp": "workspace:*",
     "@marmeon/notifications": "workspace:*",
     "@marmeon/oauth": "workspace:*",
     "@marmeon/otel": "workspace:*",

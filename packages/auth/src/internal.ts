@@ -23,3 +23,5 @@ export { ACCOUNT_STILL_CLAIMED, CLAIM_ACCOUNT } from './auth.ts';
 export { claimRefused } from './account-sessions.ts';
 export { claimTransaction } from './mysql.ts';
 export { AUTH_STUBS } from './stub-files.ts';
+export { isTokenGuard } from './define-guard.ts';
+export { tokenOfGuard } from './tokens.ts';

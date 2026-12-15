@@ -8,7 +8,7 @@ The package runs in one of two modes, which the app chooses at boot with `BACK_O
 
 | Mode | The back office's users | What the package brings |
 |---|---|---|
-| `own` (the default) | The editors in the table `office_users`. | The guard `office`, its sign-in with an authenticator app, recovery codes and passkeys, sign-out, list of sign-ins and sudo mode, its limits, and its [API tokens of a guard](authentication.md#api-tokens-of-a-guard) on `GET {path}/api/me`. |
+| `own` (the default) | The editors in the table `office_users`. | The guard `office`, its sign-in with an authenticator app, recovery codes and passkeys, sign-out, list of sign-ins and sudo mode, its limits, and its [API tokens of a guard](authentication.md#api-tokens-of-a-guard) on `GET {path}/api/me`, and an [MCP endpoint](#an-mcp-endpoint-of-the-package) on `POST {path}/mcp`. |
 | `app` | The app's users, the customers of the portal. | Nothing to sign in to: the routes of the guard answer 404, people sign in to the app with the app's own second factors, and the app says which of them are editors. |
 
 The package writes its policy, its overview and its routes once. A guard slot makes them follow the mode ([using the app's users instead](authentication.md#using-the-apps-users-instead)). The routes, the guard and its tables are the same in both modes, so the app's route list and its readiness never depend on `BACK_OFFICE_USERS`. An installation that has data does not switch from one mode to the other: the two modes are two sets of accounts, and an id means another person in each.
@@ -102,6 +102,7 @@ import { OfficePasskeyStepUpController } from './OfficePasskeyStepUpController.t
 import { OfficePasskeyStepUpOptionsController } from './OfficePasskeyStepUpOptionsController.ts';
 import { OfficeTwoFactorChallengeController } from './OfficeTwoFactorChallengeController.ts';
 import { OfficeTwoFactorVerifyController } from './OfficeTwoFactorVerifyController.ts';
+import { mayOpen, OfficeMcp, OfficeRules, OfficeSignIns, OfficeWhoAmI } from './mcp.ts';
 import { OfficeAccess } from './OfficeAccess.ts';
 import { OfficePolicy } from './OfficePolicy.ts';
 import { OfficeRoles } from './OfficeRoles.ts';
@@ -217,6 +218,14 @@ export class BackOfficeServiceProvider implements ServiceProvider {
           .name('office.api.me');
       }),
     );
+
+    // The package's MCP endpoint, `POST <path>/mcp`: the guard's token is the whole sign-in, and the mode `app` answers 404 before anything looks at a token.
+    // The policy decides what a token sees at all: an editor it refuses gets no tool and no resource, not even the list.
+    OfficeMcp.register(container, {
+      tools: async (resolver) => ((await mayOpen(resolver)) ? [OfficeWhoAmI, OfficeSignIns] : []),
+      resources: async (resolver) => ((await mayOpen(resolver)) ? [OfficeRules] : []),
+    });
+    container.make(Router).load({ group: 'api', prefix: path }, OfficeMcp.routes({ middleware: [OwnUsersOnly] }));
   }
 
   boot(application: { container: Container }): void {
@@ -229,7 +238,7 @@ export class BackOfficeServiceProvider implements ServiceProvider {
 ```
 
 - **The overview is the same in both modes.** `EditorSlot.authenticate()` hands the request to the bound guard. A guest of the back office goes to `office.login` in the mode `own` and to the app's `auth.login` in the mode `app`. A customer of the app is a guest of the guard `office`, even when a customer and an editor have the same id.
-- **The routes of the mode `own` exist in both modes.** `OwnUsersOnly` stands before the guard's middleware and answers 404 in the mode `app`, for a GET and a POST alike, before anything looks at a session. The sign-in and its second step, the passkey routes, the sign-out, the list of the editor's sign-ins, the sudo mode and the security page are the guard's. The token route `GET {path}/api/me` ([API tokens of a guard](authentication.md#api-tokens-of-a-guard)) is in the `api` group and answers 404 in the mode `app` too.
+- **The routes of the mode `own` exist in both modes.** `OwnUsersOnly` stands before the guard's middleware and answers 404 in the mode `app`, for a GET and a POST alike, before anything looks at a session. The sign-in and its second step, the passkey routes, the sign-out, the list of the editor's sign-ins, the sudo mode and the security page are the guard's. The token route `GET {path}/api/me` ([API tokens of a guard](authentication.md#api-tokens-of-a-guard)) and the MCP endpoint `POST {path}/mcp` are in the `api` group and answer 404 in the mode `app` too.
 - **The provider carries the passkey configuration.** `static config = [BackOfficeConfig, PasskeyConfig]` binds the relying party for an app that has not registered the passkey provider. The check runs at boot, so a provider that comes later counts too ([for a guard of a package](passkeys.md#for-a-guard-of-a-package)).
 - **Two limits count sign-ins, and the guard has its own of each.** The route limit `OfficeGuard.throttle('login')` lets one client post 30 sign-ins a minute, whatever the addresses. Inside the sign-in, `attempt()` allows five a minute for one address from one client (`AUTH_LOGIN_ATTEMPTS_PER_MINUTE`) and 100 password sign-ins a day for one account, counted from the last successful one (`AUTH_ACCOUNT_SIGN_INS_PER_DAY`). All of them are counted under the guard's name, apart from the app's.
 - **The device cookie is the way back.** A sign-in with the password hands the browser the guard's device cookie, which keeps the editor signing in after strangers have used up the account's daily count. Without it, anyone who knows an editor's address could lock them out, and this package has no password reset yet. The login controller sets it as the app's does.
@@ -413,7 +422,7 @@ export default defineModule({
 });
 ```
 
-`RecordEditorSignIn` writes `(guard, userId, at)` to the package's `EditorSignInLog`: `('office', 1)` for the editor with the id 1 in the mode `own`, `('web', 1)` for the customer with the id 1 in the mode `app`. It keeps the guard with the id, because the same id in the two modes is two people, and it records only the sign-ins the back office gives a role: the slot of the mode `app` hears every sign-in of the app, customers included ([events of a guard slot](authentication.md#events-of-a-guard-slot)). A sign-in of a customer in the mode `own` never reaches it.
+`RecordEditorSignIn` writes `(guard, userId, at, userAgent)` to the package's `EditorSignInLog`: `('office', 1)` for the editor with the id 1 in the mode `own`, `('web', 1)` for the customer with the id 1 in the mode `app`. It keeps the guard with the id, because the same id in the two modes is two people, and it records only the sign-ins the back office gives a role: the slot of the mode `app` hears every sign-in of the app, customers included ([events of a guard slot](authentication.md#events-of-a-guard-slot)). A sign-in of a customer in the mode `own` never reaches it.
 
 ```ts title="src/RecordEditorSignIn.ts"
 import { EditorSignInLog } from './EditorSignInLog.ts';
@@ -439,10 +448,14 @@ export class RecordEditorSignIn {
   async handle(event: InstanceType<typeof EditorSlot.events.SignedIn>): Promise<void> {
     const role = await this.#roles.roleOf(event.user.id);
     if (role !== 'editor' && role !== 'viewer') return;
-    this.#log.record({ guard: event.guard, userId: event.user.id, at: event.at });
+    this.#log.record({ guard: event.guard, userId: event.user.id, at: event.at, userAgent: event.userAgent });
   }
 }
 ```
+
+## An MCP endpoint of the package
+
+The package serves `POST {path}/mcp` to the agents of its editors, with the guard's own [API tokens](authentication.md#api-tokens-of-a-guard): two tools, `office_whoami` (ability `office:read`) and `office_sign_ins` (ability `office:audit`), and the resource `office://rules`. The routes sit behind `OwnUsersOnly`, so the mode `app` answers 404, and a token of the app never opens them. The policy decides what a token sees at all: an editor it refuses gets an empty tool list and no resource, whatever abilities the token has. [MCP endpoints](mcp-endpoints.md#example-a-package) shows the server, its tools and the provider's registration. The package ships no page that creates a token: whoever installs it decides which abilities a token carries when it calls `OfficeAccessTokens.create()`.
 
 ## Deleting an account of the guard
 
@@ -511,4 +524,4 @@ When the delete fails after `end()`, the account still exists: it is signed out 
 
 ## What the web app proves
 
-The web app runs the claims above against the real package (`apps/web-app/modules/back-office`). In the mode `own`: a guest and a customer are sent to the back office's sign-in, an editor signs in, the list of sign-ins and the sudo window work and are the guard's, the sixth sign-in of a minute is `throttled` while the app's counter stays at zero, a locked account lets the owner's browser in through its device cookie, the capability prop follows the role and an unknown role opens nothing, and a policy of the app on a route of the back office says no, and a route of the office guard shares nothing of the customer's, whatever its path. An editor sets up an authenticator app and is asked for its code at the next sign-in, a wrong code is refused and a recovery code works once. An editor signs in with a passkey alone, the app's passkey sign-in refuses it and the back office refuses a customer's, and a passkey opens the sudo window. The mail of a new sign-in goes to the editor's address and never to the customer with the same id, and ending an editor's sign-in signs the customer out in the same browser. The package's mails come in the app's frame, the one the app binds as `MailLayout`. An editor's API token opens `GET /office/api/me` and nothing of the app's: the app's token and a customer with the same id get 401, a token without `office:read` or of an editor whose role the policy refuses gets 403, the mode `app` answers 404, and deleting the editor deletes the tokens. Deleting an editor with the recipe above leaves no row, sign-in or reset link, also when a link is created between the two steps (that link opens no new account of the address, and the address can be invited again at once). A raw delete of the row leaves the link behind. In the mode `app`: the overview carries the customer's shared props, the customers are judged by `OfficeAccess` with the table `office_users` never read, an answer that is no role admits nobody, the routes of the mode `own`, the second factors and passkeys among them, answer 404, and the route list is the same as in the mode `own`. `back-office-build.test.ts` builds a copy of the app and checks that no document of the app loads the back office's pages or texts.
+The web app runs the claims above against the real package (`apps/web-app/modules/back-office`). In the mode `own`: a guest and a customer are sent to the back office's sign-in, an editor signs in, the list of sign-ins and the sudo window work and are the guard's, the sixth sign-in of a minute is `throttled` while the app's counter stays at zero, a locked account lets the owner's browser in through its device cookie, the capability prop follows the role and an unknown role opens nothing, and a policy of the app on a route of the back office says no, and a route of the office guard shares nothing of the customer's, whatever its path. An editor sets up an authenticator app and is asked for its code at the next sign-in, a wrong code is refused and a recovery code works once. An editor signs in with a passkey alone, the app's passkey sign-in refuses it and the back office refuses a customer's, and a passkey opens the sudo window. The mail of a new sign-in goes to the editor's address and never to the customer with the same id, and ending an editor's sign-in signs the customer out in the same browser. The package's mails come in the app's frame, the one the app binds as `MailLayout`. An editor's API token opens `GET /office/api/me` and nothing of the app's: the app's token and a customer with the same id get 401, a token without `office:read` or of an editor whose role the policy refuses gets 403, the mode `app` answers 404, and deleting the editor deletes the tokens. The same token opens `POST /office/mcp` and only the tools its abilities name: a tool outside them answers as an unknown tool does, the app's token, a customer with the same id and a token of the editor on the app's endpoint get 401, an `Origin` that is not allowed gets 403 and the mode `app` 404, and a user agent a sign-in recorded comes back inside the JSON of the result only. Deleting an editor with the recipe above leaves no row, sign-in or reset link, also when a link is created between the two steps (that link opens no new account of the address, and the address can be invited again at once). A raw delete of the row leaves the link behind. In the mode `app`: the overview carries the customer's shared props, the customers are judged by `OfficeAccess` with the table `office_users` never read, an answer that is no role admits nobody, the routes of the mode `own`, the second factors and passkeys among them, answer 404, and the route list is the same as in the mode `own`. `back-office-build.test.ts` builds a copy of the app and checks that no document of the app loads the back office's pages or texts.

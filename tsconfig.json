@@ -93,6 +93,9 @@
     },
     {
       "path": "packages/search"
+    },
+    {
+      "path": "packages/mcp"
     }
   ]
 }

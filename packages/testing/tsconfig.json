@@ -64,6 +64,9 @@
       "path": "../devtools"
     },
     {
+      "path": "../mcp"
+    },
+    {
       "path": "../cli"
     }
   ]

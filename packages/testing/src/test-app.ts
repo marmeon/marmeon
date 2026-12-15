@@ -84,6 +84,7 @@ import {
 import { TestMarkup } from './markup.ts';
 import { KeptCookies } from './kept-cookies.ts';
 import { importOptional } from './optional-peer.ts';
+import { McpTestClient } from './mcp.ts';
 import { PendingTestResponse } from './pending.ts';
 import { checkSsrServer, SSR_TEST_HEADER, TestSsr, type SsrServer } from './ssr.ts';
 import { TestResponse, type PageNameOf, type PageSource, type PropsOf } from './response.ts';
@@ -1576,6 +1577,15 @@ export class TestApp {
     this.#keep(path, response);
 
     return response;
+  }
+
+  /**
+   * Calls the MCP endpoint at `path` as a client of the `2026-07-28` revision, with this view's headers (so
+   * `app.actingAs(ada, { guard: 'api', abilities: ['notes:read'] }).mcp('/mcp').listTools()` sends that token).
+   * See `docs/mcp-endpoints.md#testing`.
+   */
+  mcp(path: string): McpTestClient {
+    return new McpTestClient((body, headers) => this.post(path, { body, headers }));
   }
 
   post(path: string, options?: RequestOptions): PendingTestResponse {

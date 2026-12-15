@@ -7,3 +7,4 @@ export { holdLock, type LockLease } from './lease.ts';
 export { CACHE_MIGRATION } from './commands/make-cache-table.ts';
 export { MemoryStore } from './stores/memory.ts';
 export { limitsOf } from './rate-limiter.ts';
+export { throttleFor } from './rate-limiter.ts';

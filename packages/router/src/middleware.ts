@@ -220,3 +220,20 @@ export function assertMiddleware(value: unknown, where: string): void {
       `${where} takes a middleware (a class, or an object with handle()) — got ${value === undefined ? 'undefined' : describe(value)}.`,
     );
 }
+
+const jsonAnswering = new WeakSet<object>();
+
+/**
+ * Marks a middleware: a route that has it in its stack answers JSON only and never opens an event stream, whatever its `Accept` header
+ * lists. The server then does not treat a request to it as an event stream (read-only). A client of Streamable HTTP lists
+ * `text/event-stream` on every POST and still gets one JSON answer.
+ * @internal
+ */
+export function markJsonAnswering(middleware: AnyMiddleware): void {
+  jsonAnswering.add(middleware as object);
+}
+
+/** Whether the route's stack holds a middleware marked with {@link markJsonAnswering}. @internal */
+export function answersJsonOnly(route: { readonly middleware: readonly AnyMiddleware[] } | undefined): boolean {
+  return route?.middleware.some((middleware) => jsonAnswering.has(middleware as object)) === true;
+}

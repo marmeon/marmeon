@@ -24,6 +24,7 @@ import { OfficePasskeyStepUpController } from './OfficePasskeyStepUpController.t
 import { OfficePasskeyStepUpOptionsController } from './OfficePasskeyStepUpOptionsController.ts';
 import { OfficeTwoFactorChallengeController } from './OfficeTwoFactorChallengeController.ts';
 import { OfficeTwoFactorVerifyController } from './OfficeTwoFactorVerifyController.ts';
+import { mayOpen, OfficeMcp, OfficeRules, OfficeSignIns, OfficeWhoAmI } from './mcp.ts';
 import { OfficeAccess } from './OfficeAccess.ts';
 import { OfficePolicy } from './OfficePolicy.ts';
 import { OfficeRoles } from './OfficeRoles.ts';
@@ -195,6 +196,14 @@ export class BackOfficeServiceProvider implements ServiceProvider {
           .name('office.api.me');
       }),
     );
+
+    // The package's MCP endpoint, `POST <path>/mcp`: the guard's token is the whole sign-in, and the mode `app` answers 404 before anything looks at a token.
+    // The policy decides what a token sees at all: an editor it refuses gets no tool and no resource, not even the list.
+    OfficeMcp.register(container, {
+      tools: async (resolver) => ((await mayOpen(resolver)) ? [OfficeWhoAmI, OfficeSignIns] : []),
+      resources: async (resolver) => ((await mayOpen(resolver)) ? [OfficeRules] : []),
+    });
+    container.make(Router).load({ group: 'api', prefix: path }, OfficeMcp.routes({ middleware: [OwnUsersOnly] }));
   }
 
   boot(application: { container: Container }): void {

@@ -62,6 +62,7 @@ As dev dependencies, a new app has three more:
 | `@marmeon/chat-notifications` | Chat messages to Slack, Discord and Teams through incoming webhooks, now or queued, with a fake for tests. | [Chat notifications](chat-notifications.md) |
 | `@marmeon/oauth` | Social login: OAuth 2.0 and OpenID Connect providers you register by name, linked accounts and `make:oauth`. | [Social login](oauth.md) |
 | `@marmeon/search` | Full-text search over your app's data: indexes as classes, the `database` driver on SQLite or Postgres, Meilisearch, and a fake for tests. | [Search](full-text-search.md) |
+| `@marmeon/mcp` | An MCP endpoint for your users' agents: tools and resources that a personal API token opens, scope by scope. | [MCP endpoints](mcp-endpoints.md) |
 | `@marmeon/otel` | OpenTelemetry traces of requests, queries, jobs and mails. | [Observability](observability.md) |
 
 Add one with `marmeon add`, which installs it at the version of your app:

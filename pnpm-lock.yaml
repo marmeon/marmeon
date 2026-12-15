@@ -368,6 +368,9 @@ importers:
       '@marmeon/mail':
         specifier: workspace:*
         version: link:../../packages/mail
+      '@marmeon/mcp':
+        specifier: workspace:*
+        version: link:../../packages/mcp
       '@marmeon/notifications':
         specifier: workspace:*
         version: link:../../packages/notifications
@@ -586,6 +589,9 @@ importers:
       '@marmeon/mail':
         specifier: workspace:*
         version: link:../../packages/mail
+      '@marmeon/mcp':
+        specifier: workspace:*
+        version: link:../../packages/mcp
       '@marmeon/react':
         specifier: workspace:*
         version: link:../../packages/react
@@ -992,6 +998,37 @@ importers:
       mjml:
         specifier: ^5.4.1
         version: 5.4.1(svgo@4.1.0)(typescript@7.0.2)
+
+  packages/mcp:
+    dependencies:
+      '@marmeon/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@marmeon/auth':
+        specifier: workspace:*
+        version: link:../auth
+      '@marmeon/cache':
+        specifier: workspace:*
+        version: link:../cache
+      '@marmeon/database':
+        specifier: workspace:*
+        version: link:../database
+      '@marmeon/encryption':
+        specifier: workspace:*
+        version: link:../encryption
+      '@marmeon/http':
+        specifier: workspace:*
+        version: link:../http
+      '@marmeon/router':
+        specifier: workspace:*
+        version: link:../router
+      '@marmeon/server':
+        specifier: workspace:*
+        version: link:../server
+      '@marmeon/session':
+        specifier: workspace:*
+        version: link:../session
 
   packages/notifications:
     dependencies:
@@ -1422,6 +1459,9 @@ importers:
       '@marmeon/mail':
         specifier: workspace:*
         version: link:../mail
+      '@marmeon/mcp':
+        specifier: workspace:*
+        version: link:../mcp
       '@marmeon/notifications':
         specifier: workspace:*
         version: link:../notifications

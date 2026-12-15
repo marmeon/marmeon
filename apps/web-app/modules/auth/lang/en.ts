@@ -254,6 +254,7 @@ const en = {
     cancel: 'Cancel',
     abilities: {
       'users:read': 'Read the directory of people (GET /api/users)',
+      'handbook:read': 'Search the handbook (POST /api/handbook/mcp)',
     },
   },
   status: {

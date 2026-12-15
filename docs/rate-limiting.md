@@ -135,6 +135,8 @@ export default defineRoutes((Route) => {
   or `DELETE`) and has neither `throttle()` nor `authenticate()` in front of it, in the route, its group or the app, is a
   [warning](check.md#routes-without-a-limit). `authenticate()` and `signed()` count as the same: such a route is not reported.
 
+An [MCP endpoint](mcp-endpoints.md#rate-limit) limits every token by default, and the limiter you define under the server's name replaces that limit.
+
 The window opens with the first attempt and does not move with later ones. Once it has passed, the count starts again at zero.
 
 ## The answer

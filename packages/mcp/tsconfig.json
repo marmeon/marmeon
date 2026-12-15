@@ -1,0 +1,40 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../core"
+    },
+    {
+      "path": "../auth"
+    },
+    {
+      "path": "../cache"
+    },
+    {
+      "path": "../http"
+    },
+    {
+      "path": "../router"
+    },
+    {
+      "path": "../server"
+    },
+    {
+      "path": "../database"
+    },
+    {
+      "path": "../encryption"
+    },
+    {
+      "path": "../session"
+    }
+  ]
+}

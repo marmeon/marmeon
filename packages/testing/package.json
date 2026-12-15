@@ -135,6 +135,7 @@
     "@marmeon/fetch": "workspace:*",
     "@marmeon/live": "workspace:*",
     "@marmeon/mail": "workspace:*",
+    "@marmeon/mcp": "workspace:*",
     "@marmeon/notifications": "workspace:*",
     "@marmeon/queue": "workspace:*",
     "@marmeon/scheduler": "workspace:*",
