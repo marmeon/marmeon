@@ -348,6 +348,7 @@ describe('resource()', () => {
     ['a uri that is no uri', { uri: 'orders today' }, /"uri"/],
     ['an empty uri', { uri: '' }, /"uri"/],
     ['a javascript: uri', { uri: 'javascript:alert(1)' }, /"uri".*javascript:/],
+    ['a vbscript: uri', { uri: 'VBScript:msgbox(1)' }, /"uri".*vbscript:/],
     ['a data: uri', { uri: 'data:text/plain,hi' }, /"uri".*data:/],
     ['a file: uri', { uri: 'file:///etc/passwd' }, /"uri".*file:/],
     ['no name', { name: '' }, /"name"/],

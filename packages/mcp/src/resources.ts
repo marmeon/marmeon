@@ -14,7 +14,7 @@ export type McpResourceContents<J = JsonValue> =
 
 /** The options of `server.resource()`. See `docs/mcp-endpoints.md#resources`. */
 export interface McpResourceOptions<U, J = JsonValue> {
-  /** An absolute URI of at most 2048 characters; not `javascript:`, `data:` or `file:`. */
+  /** An absolute URI of at most 2048 characters; not `javascript:`, `vbscript:`, `data:` or `file:`. */
   readonly uri: string;
   readonly name: string;
   readonly title?: string;
@@ -57,7 +57,7 @@ const MIME_TYPE = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^
 /** Whether `value` is a `type/subtype` of at most 255 characters. */
 export const isMimeType = (value: string): boolean => value.length <= 255 && MIME_TYPE.test(value);
 
-const REFUSED_SCHEMES = ['javascript:', 'data:', 'file:'];
+const REFUSED_SCHEMES = ['javascript:', 'vbscript:', 'data:', 'file:'];
 
 /** Checks `options` and stores them for `server`; every mistake is a `TypeError` with error code H17. */
 export function makeResource<U, J>(server: McpServerDefinition<U>, given: McpResourceOptions<U, J>): McpResource<U> {

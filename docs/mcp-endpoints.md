@@ -147,7 +147,7 @@ step with it is up to you.
 
 | Option | Effect |
 | --- | --- |
-| `uri` | An absolute URI of at most 2048 characters, such as `app://reports/today`. `javascript:`, `data:` and `file:` are refused. |
+| `uri` | An absolute URI of at most 2048 characters, such as `app://reports/today`. `javascript:`, `vbscript:`, `data:` and `file:` are refused. |
 | `name`, `title`, `description` | What the agent sees in the list. The name is required. |
 | `mimeType` | A `type/subtype` of at most 255 characters, such as `application/json`. |
 | `scopes` | The scopes a token needs, as for a tool. |
