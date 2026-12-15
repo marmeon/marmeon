@@ -46,7 +46,7 @@ interface Compiled<T> {
 
 /**
  * Compiles `entries` into a table: the path is read strictly (a trailing `/` counts, upper and lower case differ), a parameter
- * fills one segment, an optional one may be left out, and `/:path*` is the pattern's tail, zero or more segments. A parameter
+ * fills one segment, an optional one may be left out, and `/:path*` or a trailing `/*` is the pattern's tail, zero or more segments. A parameter
  * value is decoded with `decodeParam`. Each pattern is read once, here; matching never throws.
  *
  * @internal

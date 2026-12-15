@@ -205,6 +205,10 @@ it is the one a page is known by.
 `:name*` takes no constraint and no `?`, and nothing may follow it. The app stops at start-up with
 [H13](errors.md#server-error-codes) for `/a/:x*/b`, `/a/:x*{[a-z]+}` and `/a/:x*?`.
 
+A `*` as the whole last segment (`/files/*`, `/*`) takes the rest of the path too, without a name. The same checks as for
+`:name*` run (an empty, dot or `%2F` segment is a 404, a trailing `/` is redirected), and the controller gets no value. A
+link to such a route is the path before the `*` (`/files`).
+
 A link to the route takes the rest as a string, and it may be left out: `route('help.page', { path: 'accounts/passkeys' })`
 gives `/help/accounts/passkeys`, `route('help.page')` gives `/help`. Each segment is encoded on its own and the `/` between
 them stays. A value the server would refuse (`'a//b'`, `'/a'`, `'..'`, `'a\\b'`, or a `/` in a parameter before the rest) throws when the link is built, so a link is never
@@ -226,6 +230,10 @@ The router refuses a pattern it could not read the same way everywhere, and the 
 - a back reference in a constraint (`/b/:id{(a|b)\1}`): the groups of all constraints are numbered together in one expression, so the number would point at another group. Write `(?:aa|bb)` instead;
 - text right after a parameter in its segment (`/a/:x.json`);
 - an optional parameter followed by more path (`/a/:x?/b`).
+
+The router also refuses a `*` in fixed text that is not a whole last segment (`/a/*/b`, `/files*`) with H13. There it would
+match only a literal `*`, and a route almost always means a wildcard, so the pattern is refused instead of changing its
+meaning unnoticed. Write `/:rest*` to take the rest of the path under a name, or end the pattern in `/*` to take it without one.
 
 ### Constraints
 

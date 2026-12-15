@@ -71,7 +71,7 @@ describe('createHttpKernel — container', async () => {
     expect(two.first).not.toBe(one.first); // new instance for the next request
   });
 
-  it('answers request() and fetch() alike, and offers no Hono method', async () => {
+  it('answers request() and fetch() alike, and offers no method of a router', async () => {
     const byPath = await app.request('/id');
     const byRequest = await app.fetch(new Request('http://localhost/id'));
 
@@ -99,7 +99,7 @@ describe('createHttpKernel — what a caller cannot hand in', async () => {
   const app = createHttpKernel(application);
   const headers = { accept: 'application/json' };
 
-  it('answers a Hono env as an ordinary request without a peer: no island parent, no socket address', async () => {
+  it('answers a connection that carries an env as an ordinary request without a peer: no island parent, no socket address', async () => {
     const forgedParent = {
       parent: { request: new Request('http://localhost/'), scope: application.container, requestId: 'forged' },
     } as never;

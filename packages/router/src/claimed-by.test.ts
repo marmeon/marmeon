@@ -26,6 +26,14 @@ describe('Router.claimedBy()', () => {
     expect(router.claimedBy(`/docs/a${String.fromCharCode(0x2028)}b`)).toMatchObject({ by: 'route' });
   });
 
+  it('reads a trailing /* as the rest of the path', () => {
+    const router = web(open((Route) => void Route.get('/files/*', () => 'files')));
+
+    for (const path of ['/files', '/files/a/b']) expect(routeAt(router, path)).toBe('/files/*');
+    expect(router.claimedBy('/filesx')).toBeUndefined();
+    expect(router.claimedBy('/other')).toBeUndefined();
+  });
+
   it('names the route that answers a GET path, and nothing for a free one', () => {
     const router = web(open((Route) => void Route.get('/about', () => 'a')));
 

@@ -40,7 +40,7 @@ import type {
   MiddlewareHandler,
 } from './types.ts';
 import { localLocation } from './local-location.ts';
-import { matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
+import { ANONYMOUS_REST, matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
 import { requestPath } from './request-path.ts';
 import { restParam, restShape } from './rest-path.ts';
 import { fillPath, namesLocaleSegment, toSearchParams, urlFor, withoutLocale, type Query } from './url.ts';
@@ -903,6 +903,7 @@ export class Router {
         );
       }
 
+      // A trailing `/*` has no name: its value serves the redirects of a localized route and never reaches `ctx.params`.
       input = { request: given.request, params: { ...given.params, [rest.name]: found.value } };
     }
 
@@ -994,13 +995,15 @@ export class Router {
     const ctx: HttpContext = Object.freeze({
       ...state,
       request: input.request,
-      params: Object.freeze({ ...input.params }),
+      params: Object.freeze(Object.fromEntries(Object.entries(input.params).filter(([key]) => key !== ANONYMOUS_REST))),
       route,
       [ANSWER_SLOT]: new AnswerSlot(),
     });
     // Security invariant: the values come from the URL path only (`input.params`, the router's own match) — never `finalCtx.params`,
     // which holds the bound records after `bindParams`, and never a value a middleware added.
-    const paramNames = new Set(tokenizePattern(route.path).flatMap((token) => ('name' in token ? [token.name] : [])));
+    const paramNames = new Set(
+      tokenizePattern(route.path).flatMap((token) => ('name' in token && token.name !== ANONYMOUS_REST ? [token.name] : [])),
+    );
     const routeParams = Object.freeze(
       Object.fromEntries(Object.entries(input.params).filter(([key, value]) => paramNames.has(key) && typeof value === 'string')),
     );
@@ -1016,7 +1019,8 @@ export class Router {
         async (afterMiddleware) => {
           try {
             // No bindings, checks or interceptor for the route without its locale: it answers with the redirect and nothing else.
-            if (route.generatedFrom) return redirectToLocale(route.generatedFrom, afterMiddleware, options.urlLocales);
+            if (route.generatedFrom)
+              return redirectToLocale(route.generatedFrom, afterMiddleware, options.urlLocales, input.params[ANONYMOUS_REST]);
             // Bindings after the middleware (authentication answers before a 404 could tell what exists),
             // before `authorize` (which may look at the bound record).
             const finalCtx: HttpContext = route.bindings.length
@@ -1429,7 +1433,13 @@ function checkSitemapRoute(route: RouteDefinition): void {
     tokenizePattern(route.localized ? route.path.replace(/^\/:locale/, '') : route.path).some((token) => 'name' in token) &&
     !(isControllerClass(route.action) && typeof route.action.prototype.sitemap === 'function')
   ) {
-    refuse('the path has parameters, so its controller needs a sitemap() method that returns the entries (a closure cannot)');
+    const named = tokenizePattern(route.localized ? route.path.replace(/^\/:locale/, '') : route.path).filter(
+      (token) => 'name' in token && token.name !== ANONYMOUS_REST,
+    );
+
+    refuse(
+      `the path ${named.length === 0 ? 'takes the rest of the path' : 'has parameters'}, so its controller needs a sitemap() method that returns the entries (a closure cannot)`,
+    );
   }
 }
 
@@ -1448,6 +1458,7 @@ async function redirectToLocale(
   target: RouteDefinition,
   ctx: HttpContext,
   urlLocales: UrlLocales | undefined,
+  anonymousRest?: string,
 ): Promise<Response> {
   if (!urlLocales)
     throw new Error(`${target.path} is a localized route: the locales it can name are missing — @marmeon/i18n binds them.`);
@@ -1457,7 +1468,11 @@ async function redirectToLocale(
 
   if (!urlLocales.supported.includes(locale))
     throw new Error(`The preferred locale [${locale}] is none of the supported ones (${urlLocales.supported.join(', ')}).`);
-  const { path } = fillPath(target.routeName ?? target.path, target.path, { ...(ctx.params as Record<string, string>), locale });
+  const { path } = fillPath(target.routeName ?? target.path, target.path, {
+    ...(ctx.params as Record<string, string>),
+    ...(anonymousRest === undefined ? {} : { [ANONYMOUS_REST]: anonymousRest }),
+    locale,
+  });
 
   return new Response(null, {
     status: 302,

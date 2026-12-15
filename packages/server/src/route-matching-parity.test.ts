@@ -7,11 +7,17 @@ import {
   type TableMethod,
 } from '@marmeon/router/internal';
 import { Hono, type Context, type Next } from 'hono';
+import { RegExpRouter } from 'hono/router/reg-exp-router';
+import { TrieRouter } from 'hono/router/trie-router';
 import { describe, expect, it } from 'vitest';
 import { honoPath } from './test-helpers/hono-reference.ts';
 
 const { ROUTE_PATTERNS } = (await import(new URL('../../router/src/__fixtures__/route-patterns.ts', import.meta.url).href)) as {
-  ROUTE_PATTERNS: readonly { pattern: string }[];
+  ROUTE_PATTERNS: readonly {
+    pattern: string;
+    matches: readonly { path: string; params: Record<string, string> }[];
+    misses: readonly string[];
+  }[];
 };
 
 interface Route {
@@ -71,7 +77,8 @@ const ROUTE_SETS: Record<string, readonly Route[]> = {
   'a modifier group alone': [get('/:x{(?i:abc)}')],
   'a lookahead group alone': [get('/:y{(?=a)[a-z]+}')],
   'a modifier group beside other routes': [get('/:x{(?i:abc)}'), get('/users/:id')],
-  'a star in fixed text': [get('/files/*')],
+  'a trailing star': [get('/files/*')],
+  'a root star': [get('/*')],
   'an escaped brace': [get('/shop/:sku{[a-z]+\\{1}/as/:role{guest|admin}')],
 };
 
@@ -312,13 +319,6 @@ const DEVIATIONS: readonly Deviation[] = [
     reason: 'Hono throws on a request whose path the marker text confuses; the table answers.',
   },
   {
-    set: 'a star in fixed text',
-    paths: ['/files', '/files/a/b', '/files/v1.0/a/b', '/files/v1x0/a/b'],
-    hono: [{ id: 0, params: {} }],
-    own: [],
-    reason: 'Hono reads a * in fixed text as a wildcard; the table reads it literally, so only the path with the star answers.',
-  },
-  {
     set: 'an escaped brace',
     paths: ['/shop/ab%7B1/as/admin', '/shop/ab{1/as/admin'],
     hono: [],
@@ -385,5 +385,77 @@ describe('route table against Hono', () => {
     expect([...modifier.match('GET', '/abd')]).toEqual([]);
     expect([...lookahead.match('GET', '/ab')].map((found) => found.params)).toEqual([{ y: 'ab' }]);
     expect([...lookahead.match('GET', '/b')]).toEqual([]);
+  });
+});
+
+describe('a constraint with alternatives', () => {
+  const probe = (path: string, kind: 'reg-exp' | 'trie') => {
+    const app = new Hono({ router: kind === 'trie' ? new TrieRouter() : new RegExpRouter() });
+
+    app.get(honoPath(path), (c) => c.text(JSON.stringify(c.req.param())));
+
+    return async (url: string) => {
+      const response = await app.request(url);
+
+      return response.status === 200 ? await response.text() : response.status;
+    };
+  };
+
+  it.each(['reg-exp', 'trie'] as const)('is matched as a whole by the %s router', async (kind) => {
+    const get = probe('/b/:id{new|edit}', kind);
+
+    expect(await get('/b/new')).toBe('{"id":"new"}');
+    expect(await get('/b/edit')).toBe('{"id":"edit"}');
+    for (const url of ['/b/newevil', '/b/xedit', '/b/new/x', '/b/evilnew', '/b/']) expect(await get(url)).toBe(404);
+  });
+
+  it('is matched as a whole when a literal follows it', async () => {
+    const get = probe('/b/:id{new|edit}/x', 'trie');
+
+    expect(await get('/b/edit/x')).toBe('{"id":"edit"}');
+    expect(await get('/b/newevil/x')).toBe(404);
+  });
+
+  it('is matched as a whole when optional', async () => {
+    const get = probe('/b/:id{new|edit}?', 'trie');
+
+    expect(await get('/b/new')).toBe('{"id":"new"}');
+    expect(await get('/b/newevil')).toBe(404);
+  });
+
+  it('leaves the other constraints of the repository working on the trie router', async () => {
+    const digits = probe('/n/:note{[0-9]+}', 'trie');
+
+    expect(await digits('/n/42')).toBe('{"note":"42"}');
+    expect(await digits('/n/4x')).toBe(404);
+    const markdown = probe('/:path{.*\\.md}', 'trie');
+
+    expect(await markdown('/a.md')).toBe('{"path":"a.md"}');
+    expect(await markdown('/a.mdx')).toBe(404);
+    const rest = probe('/:page{.+}', 'trie');
+
+    expect(await rest('/a/b')).toBe('{"page":"a/b"}');
+  });
+});
+
+describe('the patterns every place reads', () => {
+  it.each(['reg-exp', 'trie'] as const)('are matched by the %s router as the fixture says', async (kind) => {
+    for (const { pattern, matches, misses } of ROUTE_PATTERNS) {
+      const app = new Hono({ router: kind === 'trie' ? new TrieRouter() : new RegExpRouter() });
+
+      app.get(honoPath(pattern), (c) => c.text(JSON.stringify(c.req.param())));
+      for (const { path, params } of matches) {
+        const response = await app.request(path);
+
+        expect([pattern, path, response.status, response.status === 200 ? JSON.parse(await response.text()) : null]).toEqual([
+          pattern,
+          path,
+          200,
+          params,
+        ]);
+      }
+
+      for (const path of misses) expect([pattern, path, (await app.request(path)).status]).toEqual([pattern, path, 404]);
+    }
   });
 });

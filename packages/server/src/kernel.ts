@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { heldOnLoopback, shadowedLocalhost } from './loopback.ts';
 import { checkLocalizedRoutes, localizedPath } from './localized-routes.ts';
 import { createSitemapEndpoints, sitemapRoutes } from './sitemap.ts';
-import { honoPath } from './route-pattern.ts';
 import { getRequestListener } from '@hono/node-server';
 import { randomUUID } from 'node:crypto';
 import {
@@ -82,6 +81,7 @@ import {
 } from '@marmeon/router';
 import {
   clientIp,
+  compileRouteTable,
   createRequestState,
   describeMiddlewareProblem,
   describeRouteConflict,
@@ -93,15 +93,15 @@ import {
   keptFromSharedCaches,
   liveValidationFields,
   namesLocaleSegment,
+  requestPath,
   routeLabel,
   SharedCacheWarnings,
   UrlLocales,
   VALIDATED_HEADER,
   withQueuedCookies,
   type DispatchOptions,
+  type TableEntry,
 } from '@marmeon/router/internal';
-import { Hono, type Context, type Next } from 'hono';
-import { getPath } from 'hono/utils/url';
 import { overrideMethod } from './method-override.ts';
 import { islandOpenedByItself, islandRefusalMessage, refuseIslandRequest } from './island-gate.ts';
 import { printable, printableMessage } from './printable.ts';
@@ -239,20 +239,27 @@ export interface KernelConnection {
   readonly remoteAddress?: string | undefined;
 }
 
-/** The bindings @hono/node-server hands the kernel for a connection; `remoteAddress()` reads them back. */
-const bindingsOf = (connection: KernelConnection | undefined) =>
-  connection ? { incoming: { socket: { remoteAddress: connection.remoteAddress } } } : undefined;
-
-/** The Hono app behind each kernel: the server entry hands it the connection's bindings, which `fetch` does not take. */
-const engines = new WeakMap<HttpKernel, Hono>();
-
-function engineOf(kernel: HttpKernel): Hono {
-  const engine = engines.get(kernel);
-
-  if (!engine) throw new Error('Not a kernel created by createHttpKernel()');
-
-  return engine;
+/**
+ * What a request brings that its URL and headers do not. `remoteAddress` is the socket's peer, given by the adapter; `parent`
+ * is the page that asked, set only by the kernel's own in-process dispatch (an island, a layer's base) — never read from a caller.
+ */
+interface Peer {
+  readonly remoteAddress?: string | undefined;
+  readonly parent?: IslandParent | undefined;
 }
+
+/** One request at one station: the request, its path as `requestPath` reads it (once), the values the entry matched and the peer. */
+interface Call {
+  readonly request: Request;
+  readonly path: string;
+  readonly params: Record<string, string>;
+  readonly peer: Peer;
+}
+
+/** What an entry of the kernel's table runs; `next()` hands the request on to the next entry that matches. */
+type Station = ({ readonly kind: 'route'; readonly route: RouteDefinition } | { readonly kind: 'other' }) & {
+  readonly run: (call: Call, next: () => Promise<Response>) => Promise<Response>;
+};
 
 /** The start check of route middleware (internal; the same `Symbol.for` key in @marmeon/cache's `throttle()`). */
 const START_CHECK = Symbol.for('marmeon.middleware.startCheck');
@@ -298,7 +305,7 @@ export function refuseUndecidedRoutes(application: Application): void {
 }
 
 /**
- * The HTTP kernel: Hono does the URL matching, the Marmeon router runs the
+ * The HTTP kernel: a route table does the URL matching, the Marmeon router runs the
  * typed middleware pipeline and the action. Controllers and middleware classes
  * are resolved from a fresh container scope per request.
  *
@@ -393,14 +400,14 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   // development routes answer — a page re-pointed at this machine carries a foreign `Host` and sees the plain answer.
   const hosts = devHosts(appUrl);
   const showsDebug = (request: Request): boolean => debug && hostAllowed(request, hosts);
-  const app = new Hono();
+  /** Every entry in the order a request meets them; compiled once the last is added. */
+  const entries: TableEntry<Station>[] = [];
   /** The route each request in flight matched — its name for the log line and the request channel. */
   const matched = new WeakMap<Request, RouteDefinition>();
   /** The pattern of the route a request reached; the log line and the error report mask the path by it when the request was refused before it matched. */
   const refusedBy = new WeakMap<Request, string>();
   const sharedCacheWarnings = new SharedCacheWarnings();
   const packageCacheWarned = new Set<string>();
-  const routeHandlers = new Map<unknown, RouteDefinition>();
   /**
    * The route a registered one stands for. The address of a localized route without its prefix is that route itself once the app has a
    * locale without a prefix — whichever kind of address it registered: everything that asks which route a request reached (the island
@@ -417,19 +424,17 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     namesLocaleSegment(pathname, urlLocales.supported);
 
   /**
-   * The route a URL of this app points to. Asks Hono's router what a GET for the path would reach: nothing runs, no
+   * The route a URL of this app points to. Asks the table what a GET for the path would reach: nothing runs, no
    * middleware. A URL of another host, or a path no route answers, has none.
    */
   const routeAt = (target: URL): RouteDefinition | undefined => {
-    const seen = getPath({ url: target.origin + target.pathname } as Request);
-    const [handlers] = app.router.match('GET', seen);
+    const seen = requestPath(target.origin + target.pathname);
 
-    for (const [[handler]] of handlers) {
-      const route = routeHandlers.get(handler);
-
-      // The handler of an address hands such a path on (`next()`): the route behind it is not the one that answers. It decides by the
-      // path Hono matched (`c.req.path`, decoded), the sitemap's by the same one.
-      if (route && !forLocale(route, target.pathname) && !forFramework(route, seen)) return route;
+    for (const { value } of table.match('GET', seen)) {
+      // The entry of an address hands such a path on (`next()`): the route behind it is not the one that answers. It decides by the
+      // path as `requestPath` reads it, the sitemap's by the same one.
+      if (value.kind === 'route' && !forLocale(value.route, target.pathname) && !forFramework(value.route, seen))
+        return value.route;
     }
 
     return undefined;
@@ -486,7 +491,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
 
   /**
    * An island, resolved in-process while its page renders: a GET of its URL with the page request's cookies and
-   * headers plus `x-marmeon-region: island`, matched by Hono and run through the island route's own middleware and
+   * headers plus `x-marmeon-region: island`, matched by the route table and run through the island route's own middleware and
    * authorization — in a scope of its own, read-only, its session a copy of the page's. What it answers becomes
    * the island's outcome, as for the browser's request (`toRegionResponse`); a 409 — the document is out of date — is
    * left to the browser, whose request reloads the page.
@@ -578,7 +583,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     );
 
     try {
-      const response = await Promise.race([app.fetch(request, { parent }), timedOut]);
+      const response = await Promise.race([serve(request, { parent }), timedOut]);
 
       if (response === 'timeout') {
         guardedLog(() =>
@@ -634,7 +639,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     const request = new Request(target, { method: 'GET', headers, signal: parent.request.signal });
 
     try {
-      const response = await app.fetch(request, { parent });
+      const response = await serve(request, { parent });
 
       if (response.status === 200 && speaksProtocol(response.headers)) {
         const page: unknown = await response.json();
@@ -989,12 +994,18 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     const endpoints = createHealthEndpoints(application, container, { path: health, debug, hosts });
 
     checkHealthPaths(endpoints, router.routes);
-    app.get(endpoints.path, () => endpoints.live());
-    app.get(endpoints.readyPath, (c) => endpoints.ready(c.req.raw));
+    entries.push(
+      { methods: ['GET'], pattern: endpoints.path, value: { kind: 'other', run: async () => endpoints.live() } },
+      {
+        methods: ['GET'],
+        pattern: endpoints.readyPath,
+        value: { kind: 'other', run: async ({ request }) => endpoints.ready(request) },
+      },
+    );
   }
 
-  app.use(async (c, next) => {
-    const header = c.req.header('x-request-id');
+  const wrapper: Station['run'] = async ({ request, path, peer }, next) => {
+    const header = request.headers.get('x-request-id');
     const requestId = header && REQUEST_ID.test(header) ? header : randomUUID();
     const started = performance.now();
     const info: CurrentRequest = { requestId };
@@ -1002,18 +1013,20 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     timing?.begin(info);
     recorder?.begin(info);
 
+    let answer!: Response;
+
     await runWithRequest(info, async () => {
       // The log line is written inside the request's trace (a tracer's span: its `trace_id` in the line).
       const run = async () => {
-        await next();
+        answer = await next();
         // Built only when it goes somewhere: with LOG_LEVEL=silent (or warn) neither the line nor its redacted path.
         guardedLog(() => {
           if (logger.enabled?.('info') === false) return;
-          const definition = matched.get(c.req.raw);
+          const definition = matched.get(request);
           const route = definition && stands(definition).routeName;
 
           return logger.info(
-            `${c.req.method} ${redactor.path(c.req.path, definition?.path ?? refusedBy.get(c.req.raw))} ${c.res.status}`,
+            `${request.method} ${redactor.path(path, definition?.path ?? refusedBy.get(request))} ${answer.status}`,
             route === undefined
               ? { ms: Math.round(performance.now() - started) }
               : { route, ms: Math.round(performance.now() - started) },
@@ -1022,35 +1035,33 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       };
 
       // Traced only while something listens: otherwise no message is built at all.
-      if (requests.hasSubscribers) await traceRequest(c.req.raw, requestId, c.env, run, () => c.res);
+      if (requests.hasSubscribers) await traceRequest(request, requestId, peer.parent !== undefined, run, () => answer);
       else await run();
     });
 
     // In place when the request owns the response (the framework made it, or a middleware copied it already) — else one copy
-    // (a response an app may hand out twice, immutable headers). Hono's `res` setter copies what it is given once more when it
-    // already holds a response: cleared first, it takes the copy as it is.
-    // HEAD runs as GET and Hono drops the body. Only one that says it can be released is cancelled: a disk's. Read before the
+    // (a response an app may hand out twice, immutable headers).
+    // HEAD runs as GET and the body is dropped. Only one that says it can be released is cancelled: a disk's. Read before the
     // copy below, which takes the body over.
-    const dropped = c.req.raw.method === 'HEAD' ? (c.res.body as (ReadableStream & { [RELEASABLE]?: boolean }) | null) : null;
-    const response = editableResponse(c.res);
-
-    if (response !== c.res) {
-      c.res = undefined;
-      c.res = response;
-    }
+    const dropped = request.method === 'HEAD' ? (answer.body as (ReadableStream & { [RELEASABLE]?: boolean }) | null) : null;
+    const response = editableResponse(answer);
 
     if (dropped?.[RELEASABLE]) void dropped.cancel().catch(() => {});
     response.headers.set('x-request-id', requestId);
     const serverTiming = timing?.header(info, performance.now() - started);
 
     if (serverTiming) response.headers.set('server-timing', serverTiming);
-  });
+
+    return response;
+  };
+
+  entries.push({ methods: ['ALL'], pattern: '*', value: { kind: 'other', run: wrapper } });
 
   /** One request on the `http.request` channel — with the route and controller it matched, and its status. */
   const traceRequest = (
     request: Request,
     requestId: string,
-    env: unknown,
+    inProcess: boolean,
     next: () => Promise<void>,
     response: () => Response,
   ): Promise<void> => {
@@ -1063,7 +1074,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       url: request.url,
       headers: request.headers,
       ...(region ? { region } : {}),
-      inProcess: islandParent(env) !== undefined,
+      inProcess,
     };
     const referer = request.headers.get('referer');
     const refererRoutePath = referer ? routePatternOf(referer, request) : undefined;
@@ -1118,7 +1129,11 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     // `Accept-Encoding`. Never compressed here — documents least of all (BREACH): that is the proxy's business.
     const assets = serveAssets(clientDir);
 
-    app.use('/assets/*', async (c, next) => (await assets(c.req.raw, c.req.path)) ?? next());
+    entries.push({
+      methods: ['ALL'],
+      pattern: '/assets/:rest*',
+      value: { kind: 'other', run: async ({ request, path }, next) => (await assets(request, path)) ?? next() },
+    });
   }
 
   const pending = new Set<Promise<void>>();
@@ -1166,7 +1181,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     // An upload's target or its bytes: a request beside the page — like a live validation, it never writes the session
     // (flash data meant for the next page stays) or cookies.
     const upload = request.headers.has(UPLOAD_HEADER);
-    // Decided by the route that matched, not by the raw path: Hono matches the decoded path, so `/%5Fmarmeon/live` reaches
+    // Decided by the route that matched, not by the raw path: the table matches the decoded path, so `/%5Fmarmeon/live` reaches
     // the same route and must get the same treatment. (No route matched for a not-found request.)
     const routePath = matched.get(request)?.path;
     // An event stream (the live stream: `EventSource` asks for `text/event-stream`) stays open beside the page for as long
@@ -1347,97 +1362,100 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     renderError(new HttpError(404, message === undefined ? undefined : redactor.text(message)), request);
 
   // Unknown paths still pass the global middleware, then end in the exception handler's 404 — an island's request excepted, see refuseIslandRequest.
-  const notFound = async (c: Context) =>
-    (await refuseIslandRequest(c.req.raw, undefined, showsDebug(c.req.raw), refuseWith(c.req.raw))) ??
+  const notFound = async ({ request, peer }: Call) =>
+    (await refuseIslandRequest(request, undefined, showsDebug(request), refuseWith(request))) ??
     handle(
-      c.req.raw,
-      remoteAddress(c.env),
+      request,
+      peer.remoteAddress,
       (scope, state, onTerminable) =>
-        router.dispatchNotFound(c.req.raw, {
+        router.dispatchNotFound(request, {
           resolve: (Class) => scope.make(Class),
           state,
           onTerminable,
-          onError: (error) => renderError(error, c.req.raw, scope),
+          onError: (error) => renderError(error, request, scope),
         }),
-      islandParent(c.env),
+      peer.parent,
     );
 
   const register = (route: RouteDefinition) => {
-    const handler = async (c: Context, next: Next) => {
+    const run: Station['run'] = async ({ request, path, params, peer }, next) => {
       // The address of a localized route without its prefix takes no path that starts with a locale: that path is the locale's own, and
       // whatever follows (a fallback, a 404) answers it. Nothing has run, so nothing is logged or matched for it.
-      if (forLocale(route, new URL(c.req.url).pathname) || forFramework(route, c.req.path)) return next();
+      if (forLocale(route, new URL(request.url).pathname) || forFramework(route, path)) return next();
       // Before the route's middleware, the global ones included: see refuseIslandRequest. What the request is called is the route's
       // (the page behind an address), what it is matched by is the address's own pattern (`refusedBy`, `matched`).
       const page = stands(route);
 
-      refusedBy.set(c.req.raw, route.path);
-      const refused = await refuseIslandRequest(c.req.raw, page, showsDebug(c.req.raw), refuseWith(c.req.raw));
+      refusedBy.set(request, route.path);
+      const refused = await refuseIslandRequest(request, page, showsDebug(request), refuseWith(request));
 
       if (refused) return refused;
       // An island's route opened by itself: the global middleware, then a 404 like an unknown path — see islandOpenedByItself.
-      const byItself = islandOpenedByItself(c.req.raw, page, showsDebug(c.req.raw));
+      const byItself = islandOpenedByItself(request, page, showsDebug(request));
 
       if (byItself) {
         return handle(
-          c.req.raw,
-          remoteAddress(c.env),
+          request,
+          peer.remoteAddress,
           (scope, state, onTerminable) =>
             router.dispatchGlobal(
-              c.req.raw,
+              request,
               () =>
                 Promise.reject(new HttpError(404, byItself.message === undefined ? undefined : redactor.text(byItself.message))),
               {
                 resolve: (Class) => scope.make(Class),
                 state,
                 onTerminable,
-                onError: (error) => renderError(error, c.req.raw, scope),
+                onError: (error) => renderError(error, request, scope),
               },
             ),
-          islandParent(c.env),
+          peer.parent,
         );
       }
 
-      matched.set(c.req.raw, route);
-      if (debug) parameters.set(c.req.raw, c.req.param());
+      matched.set(request, route);
+      if (debug) parameters.set(request, params);
 
       return handle(
-        c.req.raw,
-        remoteAddress(c.env),
+        request,
+        peer.remoteAddress,
         (scope, state, onTerminable) =>
           router.dispatch(
             route,
-            { request: c.req.raw, params: c.req.param() },
+            { request: request, params: params },
             {
               toResponse: (result, ctx) => toResponse(result, ctx, scope),
               resolve: (Class) => scope.make(Class),
               state,
               onTerminable,
-              onError: (error) => renderError(error, c.req.raw, scope),
+              onError: (error) => renderError(error, request, scope),
               urlLocales,
             },
           ),
-        islandParent(c.env),
+        peer.parent,
       );
     };
 
-    routeHandlers.set(handler, route);
-    app.on(
-      [...route.methods],
-      honoPath(route.localized && urlLocales ? localizedPath(route.path, urlLocales.supported) : route.path),
-      handler,
-    );
+    entries.push({
+      methods: [...route.methods],
+      pattern: route.localized && urlLocales ? localizedPath(route.path, urlLocales.supported) : route.path,
+      value: { kind: 'route', route, run },
+    });
   };
 
   // The framework's routes first, then a guard, then the app's: a path under `/_marmeon/` that no framework route answered
-  // is a 404 here, so no wildcard of the app (`/:page{.+}`) can take it. Hono matches in registration order and decodes
-  // `%5F`, so the guard sees the path as the router does; it compares by `isReservedPath` (any case, doubled slash).
+  // is a 404 here, so no wildcard of the app (`/:page{.+}`) can take it. Entries match in registration order against the decoded
+  // path (`%5F` reads `_`), so the guard sees the path as the router does; it compares by `isReservedPath` (any case, doubled slash).
   // With a locale without a prefix its address is a page like the others: it stands in `registrationOrder` behind its route and is registered there.
   const withAddresses = router.unprefixedLocale !== undefined;
   const ordered = router.registrationOrder;
 
   for (const route of ordered) if (router.isFrameworkRoute(route)) register(route);
-  app.all('*', (c, next) => (router.isReservedPath(c.req.path) ? notFound(c) : next()));
+  entries.push({
+    methods: ['ALL'],
+    pattern: '*',
+    value: { kind: 'other', run: (call, next) => (router.isReservedPath(call.path) ? notFound(call) : next()) },
+  });
   for (const route of ordered) if (!router.isFrameworkRoute(route) && (withAddresses || !route.generatedFrom)) register(route);
 
   // After every route of the app (one on the same path wins). Without a locale bound as unprefixed, before the localized routes' redirecting versions: such a
@@ -1473,32 +1491,30 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
           .make(ErrorReports)
           .report(error, { source: 'request', context: { method: 'GET', route: '', path: '/sitemap.xml' } }),
     });
-    const answer = (answerWith: () => Response | Promise<Response>) => async (c: Context) =>
-      (await refuseIslandRequest(c.req.raw, undefined, showsDebug(c.req.raw), refuseWith(c.req.raw))) ??
-      handle(
-        c.req.raw,
-        remoteAddress(c.env),
-        (scope, state, onTerminable) => {
-          // A public answer carries no cookie, whatever a global middleware queued: a shared cache would hand it to everyone.
-          state.cookies.lock(() => false);
+    const answer =
+      (answerWith: () => Response | Promise<Response>) =>
+      async ({ request, peer }: Call) =>
+        (await refuseIslandRequest(request, undefined, showsDebug(request), refuseWith(request))) ??
+        handle(
+          request,
+          peer.remoteAddress,
+          (scope, state, onTerminable) => {
+            // A public answer carries no cookie, whatever a global middleware queued: a shared cache would hand it to everyone.
+            state.cookies.lock(() => false);
 
-          return router.dispatchGlobal(c.req.raw, answerWith, {
-            resolve: (Class) => scope.make(Class),
-            state,
-            onTerminable,
-            onError: (error) => renderError(error, c.req.raw, scope),
-          });
-        },
-        islandParent(c.env),
-      );
+            return router.dispatchGlobal(request, answerWith, {
+              resolve: (Class) => scope.make(Class),
+              state,
+              onTerminable,
+              onError: (error) => renderError(error, request, scope),
+            });
+          },
+          peer.parent,
+        );
 
-    app.get(
-      '/sitemap.xml',
-      answer(() => endpoints.sitemap()),
-    );
-    app.get(
-      '/robots.txt',
-      answer(() => endpoints.robots()),
+    entries.push(
+      { methods: ['GET'], pattern: '/sitemap.xml', value: { kind: 'other', run: answer(() => endpoints.sitemap()) } },
+      { methods: ['GET'], pattern: '/robots.txt', value: { kind: 'other', run: answer(() => endpoints.robots()) } },
     );
   }
 
@@ -1510,22 +1526,43 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   const fallbacks = router.fallbacks;
 
   if (fallbacks.length > 0) {
-    app.get('/assets', notFound);
-    app.get('/assets/*', notFound);
+    entries.push({ methods: ['GET'], pattern: '/assets/:rest*', value: { kind: 'other', run: notFound } });
     for (const route of fallbacks) register(route);
   }
 
-  app.notFound(notFound);
-  app.onError((error, c) => renderError(error, c.req.raw));
+  const table = compileRouteTable(entries);
+
+  // Runs the entries a request matches, one after the other: an entry hands on with `next()`, a request no entry answers is a 404.
+  // An `Error` an entry throws is rendered there — the entries before it, the wrapper among them, still run; anything else leaves.
+  // HEAD is matched as GET, the body of the answer dropped.
+  const dispatch = async (request: Request, peer: Peer): Promise<Response> => {
+    const path = requestPath(request.url);
+    const matches = table.match(request.method === 'HEAD' ? 'GET' : request.method, path)[Symbol.iterator]();
+    const step = async (): Promise<Response> => {
+      const found = matches.next();
+
+      if (found.done) return notFound({ request, path, params: {}, peer });
+
+      try {
+        return await found.value.value.run({ request, path, params: found.value.params, peer }, step);
+      } catch (error) {
+        if (error instanceof Error) return renderError(error, request);
+
+        throw error;
+      }
+    };
+    const response = await step();
+
+    return request.method === 'HEAD' ? new Response(null, response) : response;
+  };
 
   // Behind a trusted proxy, the URL the client asked for (`X-Forwarded-Proto`/`-Host`). A plain HTML form's PUT, PATCH or
   // DELETE (`_method` in its POST body) is routed as that method.
-  const dispatch = app.fetch;
-
+  //
   // The protocol's version is checked first of all — before the body is read for `_method`, before the router: a request of another
   // version reaches no middleware and no controller.
-  app.fetch = async (request, env, executionContext) => {
-    const forwarded = forwardedRequest(request, remoteAddress(env), trusts);
+  const serve = async (request: Request, peer: Peer): Promise<Response> => {
+    const forwarded = forwardedRequest(request, peer.remoteAddress, trusts);
     const refused = protocolGate(forwarded);
 
     if (refused) {
@@ -1544,18 +1581,20 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       return refused;
     }
 
-    return dispatch(await overrideMethod(forwarded), env, executionContext);
+    return dispatch(await overrideMethod(forwarded), peer);
   };
 
   const kernel: HttpKernel = {
-    fetch: async (request, connection) => app.fetch(request, bindingsOf(connection)),
-    request: async (input, init, connection) => app.request(input, init, bindingsOf(connection)),
+    fetch: async (request, connection) => serve(request, peerOf(connection)),
+    request: async (input, init, connection) =>
+      serve(
+        input instanceof Request ? (init ? new Request(input, init) : input) : new Request(absoluteUrl(input.toString()), init),
+        peerOf(connection),
+      ),
     settle: async () => {
       while (pending.size > 0) await Promise.all(pending);
     },
   };
-
-  engines.set(kernel, app);
 
   return kernel;
 }
@@ -1584,9 +1623,16 @@ function pageSummary(
   };
 }
 
-/** The page request of an island resolved in-process (`app.fetch(request, { parent })`) — never set from outside. */
-function islandParent(env: unknown): IslandParent | undefined {
-  return (env as { parent?: IslandParent } | undefined)?.parent;
+/** The peer of a request handed to `fetch`: only the socket's address, and only as a string — nothing else a caller passes counts. */
+function peerOf(connection: KernelConnection | undefined): Peer {
+  const address = connection?.remoteAddress;
+
+  return typeof address === 'string' ? { remoteAddress: address } : {};
+}
+
+/** The URL `request()` asks for: an absolute `http(s)` URL as it is, else a path against `http://localhost`. */
+function absoluteUrl(input: string): string {
+  return /^https?:\/\//.test(input) ? input : `http://localhost/${input.startsWith('/') ? input.slice(1) : input}`;
 }
 
 /** What an island's request answered (after `toRegionResponse`), as the outcome streamed with the page. */
@@ -1638,11 +1684,6 @@ function shownHost(host: string | undefined, shadowed: boolean): string {
   if (host === undefined || (host === '127.0.0.1' && !shadowed) || host === '0.0.0.0' || host === '::') return 'localhost';
 
   return host.includes(':') ? `[${host}]` : host;
-}
-
-/** The peer address from @hono/node-server's bindings; undefined for in-process requests (tests). */
-function remoteAddress(env: unknown): string | undefined {
-  return (env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket?.remoteAddress;
 }
 
 /**
@@ -1750,6 +1791,10 @@ export async function startServer({
   };
   let closeVite: (() => Promise<void>) | undefined;
   let kernel: HttpKernel;
+  // The one place that still reads the Node connection: the socket's peer goes to the kernel as its `remoteAddress`.
+  const requestListener = getRequestListener((request, env) =>
+    kernel.fetch(request, { remoteAddress: env.incoming.socket?.remoteAddress }),
+  );
 
   if (mode === 'development') {
     const { vite, renderer } = await createViteDevRenderer({
@@ -1771,16 +1816,16 @@ export async function startServer({
       throw error;
     }
 
-    const handle = guarded(getRequestListener(engineOf(kernel).fetch), reportUnanswered);
+    const handle = guarded(requestListener, reportUnanswered);
 
-    // Vite answers module, asset and HMR requests; everything else falls through to Hono.
+    // Vite answers module, asset and HMR requests; everything else falls through to the kernel.
     server.on('request', (req, res) => vite.middlewares(req, res, () => handle(req, res)));
     closeVite = () => vite.close();
   } else {
     const renderer = await createProductionRenderer({ root });
 
     kernel = createHttpKernel(app, { renderer, clientDir: join(root, 'dist/client') });
-    server.on('request', guarded(getRequestListener(engineOf(kernel).fetch), reportUnanswered));
+    server.on('request', guarded(requestListener, reportUnanswered));
   }
 
   let closed: Promise<void> | undefined;

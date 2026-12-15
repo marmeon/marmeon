@@ -104,6 +104,12 @@ describe('.sitemap()', () => {
     expect(() => load((Route) => void Route.get('/posts/:slug?', PlainController).sitemap())).toThrow('needs a sitemap() method');
   });
 
+  it('names the rest of the path when a trailing /* is the only parameter', () => {
+    for (const path of ['/files/*', '/*'])
+      expect(() => load((Route) => void Route.get(path, () => 'x').sitemap())).toThrow(/H10.*takes the rest of the path/s);
+    expect(() => load((Route) => void Route.get('/a/:x/*', () => 'x').sitemap())).toThrow('has parameters');
+  });
+
   it('refuses a route that asks who may call it, or says nothing', () => {
     const asks = () => false;
 

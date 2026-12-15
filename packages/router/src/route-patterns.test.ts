@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { INVALID_PATTERNS, ROUTE_PATTERNS } from './__fixtures__/route-patterns.ts';
 import { defineRoutes, everyone, Router, type RouteBinder } from './index.ts';
 import { checkedRoutes } from './test-helpers/open-routes.ts';
-import { matchParams, patternProblem, tokenizePattern } from './pattern.ts';
+import { ANONYMOUS_REST, matchParams, patternProblem, tokenizePattern } from './pattern.ts';
 import { fillPath, matchesPath } from './url.ts';
 
 class Things implements RouteBinder<{ id: string }> {
@@ -46,6 +46,17 @@ describe('tokenizePattern', () => {
     expect(tokenizePattern('/:path*')).toEqual([{ name: 'path', constraint: undefined, optional: false, rest: true }]);
   });
 
+  it('reads a trailing /* as an anonymous rest parameter', () => {
+    expect(tokenizePattern('/files/*')).toEqual([
+      { text: '/files' },
+      { name: '*', constraint: undefined, optional: false, rest: true },
+    ]);
+    expect(tokenizePattern('/*')).toEqual([{ name: '*', constraint: undefined, optional: false, rest: true }]);
+    expect(tokenizePattern('/a/*/b')).toEqual([{ text: '/a/*/b' }]);
+    expect(patternProblem('/a/*/b')).toContain('fixed text');
+    expect(patternProblem('/files/*')).toBeUndefined();
+  });
+
   it('reads an unterminated constraint as text, which the start then refuses', () => {
     expect(tokenizePattern('/a/:b{[0-9]')).toEqual([{ text: '/a/:b{[0-9]' }]);
     expect(patternProblem('/a/:b{[0-9]')).toContain('never closed');
@@ -78,7 +89,9 @@ describe('matchParams and a pattern that can be empty', () => {
 
 describe.each(ROUTE_PATTERNS)('the pattern $pattern', ({ pattern, names, params, filled, matches, misses }) => {
   it('is read by the tokenizer', () => {
-    expect(tokenizePattern(pattern).flatMap((token) => ('name' in token ? [token.name] : []))).toEqual(names);
+    expect(
+      tokenizePattern(pattern).flatMap((token) => ('name' in token && token.name !== ANONYMOUS_REST ? [token.name] : [])),
+    ).toEqual(names);
   });
 
   it('is filled by fillPath, with every value encoded', () => {
@@ -105,6 +118,14 @@ describe.each(ROUTE_PATTERNS)('the pattern $pattern', ({ pattern, names, params,
     expect(() =>
       new Router().load(checkedRoutes((Route) => (Route.bind('other', Things) as any).get(pattern, () => 'x'))),
     ).toThrow(`Route.bind('other') needs a :other parameter in ${pattern}.`);
+  });
+});
+
+describe('Route.bind() and a route that ends in /*', () => {
+  it('refuses a binding for the star, which names no parameter', () => {
+    expect(() =>
+      new Router().load(checkedRoutes((Route) => (Route.bind('*', Things) as any).get('/files/*', () => 'x'))),
+    ).toThrow("Route.bind('*') needs a :* parameter in /files/*.");
   });
 });
 

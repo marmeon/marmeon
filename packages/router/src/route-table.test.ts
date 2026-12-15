@@ -55,11 +55,12 @@ describe('compileRouteTable()', () => {
     for (const path of ['/xa', '/X/a', '/']) expect(matched(table, path)).toEqual([]);
   });
 
-  it('reads a * in fixed text literally: /files/* answers only /files/*', () => {
+  it('reads a trailing /* as the rest of the path: /files/* answers /files and everything below', () => {
     const table = [entry('/files/*', 'x')];
 
-    expect(matched(table, '/files/*')).toEqual([{ value: 'x', params: {} }]);
-    for (const path of ['/files', '/files/', '/files/a', '/files/a/b']) expect(matched(table, path)).toEqual([]);
+    for (const path of ['/files', '/files/', '/files/a', '/files/a/b', '/files/*'])
+      expect(matched(table, path)).toEqual([{ value: 'x', params: {} }]);
+    for (const path of ['/filesx', '/other']) expect(matched(table, path)).toEqual([]);
   });
 
   it('answers any path to *', () => {
