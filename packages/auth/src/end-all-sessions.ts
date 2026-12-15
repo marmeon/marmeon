@@ -117,7 +117,10 @@ export class EndAllSessionsCommand {
     // Exact: the guards whose tables include one for tokens. Their tokens stay valid, and only the guard's own store can revoke them.
     const guardTokens = this.#guards
       .tokenGuards()
-      .map((name) => `the API tokens of the guard '${name}' (revoke them in code with make(<the guard>.AccessTokens).revokeEveryone())`);
+      .map(
+        (name) =>
+          `the API tokens of the guard '${name}' (revoke them in code with make(<the guard>.AccessTokens).revokeEveryone())`,
+      );
 
     output.line(
       'Not touched: passkeys, second factors (TOTP, recovery codes), passwords, e-mail addresses (pending changes too) and accounts of other user providers' +
