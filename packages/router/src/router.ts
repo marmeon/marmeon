@@ -832,7 +832,7 @@ export class Router {
     const conflicts: RouteConflict[] = [];
     /** The routes seen so far in registration order; `prefix` is the shape before the rest parameter of a route that ends in one. */
     const before: { readonly route: RouteDefinition; readonly shape: string; readonly prefix: string | undefined }[] = [];
-    // Hono answers HEAD through the GET routes: a route of HEAD alone never matches, so it keeps nothing from a later route.
+    // HEAD runs through the GET routes: a route of HEAD alone never matches, so it keeps nothing from a later route.
     const answered = (first: RouteDefinition): readonly HttpMethod[] => first.methods.filter((method) => method !== 'HEAD');
 
     for (const route of this.registrationOrder) {
@@ -959,7 +959,7 @@ export class Router {
     try {
       path = fillPath(route.routeName ?? route.path, withoutLocale(route.path), values).path;
     } catch {
-      // Hono decodes the path: `%2E%2E` arrives as `..`, which `fillPath` refuses — such a URL is no page.
+      // The server matches the decoded path: `%2E%2E` arrives as `..`, which `fillPath` refuses — such a URL is no page.
       path = undefined;
     }
 
@@ -1198,7 +1198,7 @@ export class Router {
         );
       }
 
-      // The server answers `/assets` and everything below it with a 404 before any fallback; compared in the case Hono matches.
+      // The server answers `/assets` and everything below it with a 404 before any fallback; compared in the case the server matches.
       const under = slotPrefix(route);
 
       if (under === '/assets' || under.startsWith('/assets/')) {
@@ -1462,7 +1462,7 @@ async function redirectToLocale(
 ): Promise<Response> {
   if (!urlLocales)
     throw new Error(`${target.path} is a localized route: the locales it can name are missing — @marmeon/i18n binds them.`);
-  // Hono decodes the path: `%2E%2E` arrives as `..`, which `fillPath` refuses — such a URL is no page.
+  // The server matches the decoded path: `%2E%2E` arrives as `..`, which `fillPath` refuses — such a URL is no page.
   if (Object.values(ctx.params).some((value) => value === '.' || value === '..')) throw new HttpError(404);
   const locale = await urlLocales.preferred(ctx);
 

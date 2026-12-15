@@ -79,7 +79,7 @@ describe('createHttpKernel — container', async () => {
     expect(byPath.headers.get('content-type')).toBe(byRequest.headers.get('content-type'));
     expect((await app.request(new URL('http://localhost/id'))).status).toBe(200);
     expect((await app.request('id')).status).toBe(200); // relative paths are against http://localhost
-    // @ts-expect-error Hono's `route` is not part of the kernel
+    // @ts-expect-error a sub-app's `route` is not part of the kernel
     expect(app.route).toBeUndefined();
   });
 });

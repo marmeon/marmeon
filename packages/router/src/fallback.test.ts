@@ -98,7 +98,7 @@ describe('what a fallback refuses', () => {
 
   it.each(['/assets', '/assets/app'])("a prefix under the build's files (%s)", (prefix) => {
     expect(() => web(fallbackAt(prefix))).toThrow(/H15.*build's files/s);
-    // Hono matches the case: `/Assets` is no path of the build.
+    // The server matches the case: `/Assets` is no path of the build.
     expect(() => web(fallbackAt('/Assets'))).not.toThrow();
     expect(() => web(fallbackAt('/assetsx'))).not.toThrow();
   });
