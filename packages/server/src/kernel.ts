@@ -1639,16 +1639,14 @@ function pageSummary(
 /** The peer of a request handed to `fetch`: only the socket's address, and only as a string — nothing else a caller passes counts. */
 function peerOf(connection: KernelConnection | undefined): Peer {
   const address = connection?.remoteAddress;
-  const raw = (connection as NodeConnection | undefined)?.[RAW_HEADERS];
-  const rawHeaders = Array.isArray(raw) ? { rawHeaders: raw as readonly string[] } : {};
+  const raw = connection === undefined ? undefined : nodeRawHeaders.get(connection);
+  const rawHeaders = raw === undefined ? {} : { rawHeaders: raw };
 
   return typeof address === 'string' ? { remoteAddress: address, ...rawHeaders } : rawHeaders;
 }
 
-/** The key only this module's Node listener sets on a connection: a caller of `fetch` cannot name it, so it cannot pass a header list. */
-const RAW_HEADERS = Symbol('marmeon.kernel.rawHeaders');
-
-type NodeConnection = KernelConnection & { readonly [RAW_HEADERS]?: readonly string[] };
+/** The header lines of the connections this module's Node listener made: a caller of `fetch` cannot add to it, whatever object it passes. */
+const nodeRawHeaders = new WeakMap<object, readonly string[]>();
 
 /** The URL `request()` asks for: an absolute `http(s)` URL as it is, else a path against `http://localhost`. */
 function absoluteUrl(input: string): string {
@@ -1814,10 +1812,9 @@ export async function startServer({
   // The one place that still reads the Node connection: the socket's peer goes to the kernel as its `remoteAddress`.
   // Its header lines (name, value, name, …) go along, as the socket carried them: `Headers` joins a header sent twice.
   const requestListener = getRequestListener((request, env) => {
-    const connection: NodeConnection = {
-      remoteAddress: env.incoming.socket?.remoteAddress,
-      [RAW_HEADERS]: env.incoming.rawHeaders,
-    };
+    const connection: KernelConnection = { remoteAddress: env.incoming.socket?.remoteAddress };
+
+    nodeRawHeaders.set(connection, env.incoming.rawHeaders);
 
     return kernel.fetch(request, connection);
   });

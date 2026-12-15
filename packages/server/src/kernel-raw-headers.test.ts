@@ -87,6 +87,16 @@ describe('the header lines of a request, bound in its scope', () => {
       expect(await (await kernel.fetch(new Request('http://localhost/raw'), { remoteAddress: '203.0.113.9' })).json()).toEqual({
         list: null,
       });
+
+      // A connection that answers every key, symbols included, is still no Node request's.
+      const claims = new Proxy(
+        { remoteAddress: '203.0.113.9' },
+        { get: (target, key) => (key === 'remoteAddress' ? target.remoteAddress : []) },
+      );
+      const keyed = { remoteAddress: '203.0.113.9', rawHeaders: [], [Symbol.for('marmeon.kernel.rawHeaders')]: [] };
+
+      for (const connection of [claims, keyed])
+        expect(await (await kernel.fetch(new Request('http://localhost/raw'), connection)).json()).toEqual({ list: null });
     } finally {
       await app.shutdown();
     }
