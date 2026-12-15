@@ -204,6 +204,7 @@ declare module '@marmeon/router' {
     'office.login': { method: 'get'; path: '/office/login' };
     'office.login.store': { method: 'post'; path: '/office/login' };
     'office.logout': { method: 'post'; path: '/office/logout' };
+    'office.mcp': { method: 'post'; path: '/office/mcp'; browser: false };
     'office.passkeys.challenge': { method: 'post'; path: '/office/two-factor-challenge/passkey' };
     'office.passkeys.challenge.options': { method: 'post'; path: '/office/two-factor-challenge/passkey/options' };
     'office.passkeys.destroy': { method: 'post'; path: '/office/security/passkeys/:passkey/remove' };

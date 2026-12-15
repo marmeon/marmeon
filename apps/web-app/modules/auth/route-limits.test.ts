@@ -16,7 +16,7 @@ const OUTSIDE_THE_MODULE: RegExp[] = [
   /^\/locale$/, // the language picker
   /^\/lab\//, // the demo pages of the example app
   /^\/(api\/)?_dev\/oidc\//, // the local OpenID Connect provider of the development setup: 404 outside development and test
-  /^\/api\/handbook\/mcp$/, // the MCP endpoint's DELETE answers 405 without a token and reveals nothing; its POST is behind the token and a limit
+  /^(\/api\/handbook|\/office)\/mcp$/, // an MCP endpoint's DELETE answers 405 without a token and reveals nothing; its POST is behind the token and a limit
   /^\/_marmeon\/uploads\//, // the framework's upload target: a signed address, checked before the file is read
 ];
 

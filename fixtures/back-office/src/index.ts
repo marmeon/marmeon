@@ -25,6 +25,7 @@ export { NotifyEditorOfSignIn } from './NotifyEditorOfSignIn.ts';
 export { NotifyEditorOfTwoFactorDisabled } from './NotifyEditorOfTwoFactorDisabled.ts';
 export { NotifyEditorOfTwoFactorEnabled } from './NotifyEditorOfTwoFactorEnabled.ts';
 export { OfficeLogoutController } from './OfficeLogoutController.ts';
+export { OfficeMcp, OfficeRules, OfficeSignIns, OfficeWhoAmI } from './mcp.ts';
 export { OfficeNotices } from './OfficeNotices.ts';
 export { OfficePasskeyChallengeController } from './OfficePasskeyChallengeController.ts';
 export { OfficePasskeyChallengeOptionsController } from './OfficePasskeyChallengeOptionsController.ts';
