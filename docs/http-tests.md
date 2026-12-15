@@ -89,6 +89,8 @@ its database and its fakes, so you can keep one per user:
 | `actingAs(user, { guard: OfficeGuard, token: { abilities } })` | A real API token of a [guard of a package](authentication.md#testing-as-a-guard-of-a-package), accepted by that guard's `authenticateToken()` only. |
 | `actingAs(user, { guard: OfficeGuard })` | A session signed in as a user of a [guard of a package](authentication.md#testing-as-a-guard-of-a-package), and in nothing of the app's. |
 
+`mcp(path)` is not a default but a client for an [MCP endpoint](mcp-endpoints.md#testing) of the app: `app.actingAs(user, { guard: 'api', abilities }).mcp('/mcp').listTools().assertOk()`.
+
 `expectingJson()` changes what a failure looks like: a guest gets `401` instead of a redirect to the sign-in page, and invalid
 input a `422` with the errors instead of a redirect back.
 

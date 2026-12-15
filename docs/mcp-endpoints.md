@@ -286,6 +286,28 @@ export class OrdersServiceProvider implements ServiceProvider {
 `Desk.tokenKey(ctx)` works where the token middleware has run, as in a limiter. It does not work in `routes({ middleware })`:
 that middleware runs before the token check and throws there. See [rate limiting](rate-limiting.md#applying-limits-to-routes).
 
+## Testing
+
+`app.mcp(path)` of `@marmeon/testing` returns a client of the `2026-07-28` revision for the endpoint at `path`. It keeps the headers of
+the view it is called on, so `actingAs` decides which token it sends. Each method sends the headers and the `_meta` the endpoint
+requires, and answers a [test response](http-tests.md#assertions) with the parsed message as `rpc`. Assertions chain before the
+`await`, as on any request:
+
+```ts title="modules/orders/mcp.test.ts"
+const client = app.actingAs(ada, { guard: 'api', abilities: ['orders:read'] }).mcp('/desk/mcp');
+
+const tools = await client.listTools().assertOk();
+expect(tools.rpc.result?.tools).toHaveLength(1);
+
+const found = await client.callTool('find_order', { number: 7 }).assertOk();
+expect(found.rpc.result?.structuredContent).toEqual({ number: 7, status: 'open' });
+```
+
+The methods are `discover()`, `listTools()`, `callTool(name, arguments)`, `listResources()` and `readResource(uri)`. The client
+chooses the form of the `Mcp-Name` header itself, so a resource URI that a header cannot carry as it is still arrives. `send(body, headers)`
+posts a body and headers as you give them, to test a request the methods cannot build, such as a header that disagrees with the body.
+A request without `actingAs` has no token and gets `401`.
+
 ## Connecting a client
 
 Put the endpoint's URL and the token in the client's configuration, with the header `Authorization: Bearer <token>`. A user

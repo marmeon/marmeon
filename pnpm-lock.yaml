@@ -1453,6 +1453,9 @@ importers:
       '@marmeon/mail':
         specifier: workspace:*
         version: link:../mail
+      '@marmeon/mcp':
+        specifier: workspace:*
+        version: link:../mcp
       '@marmeon/notifications':
         specifier: workspace:*
         version: link:../notifications

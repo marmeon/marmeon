@@ -30,6 +30,39 @@ export type FieldOf<C> = unknown extends C ? string : (keyof FormOf<C> & string)
 export type IslandNameOf<TSource extends IslandSource, V extends string = string> = IslandSource extends TSource ? CheckViewName<V> : IslandOf<TSource>;
 // IslandPropsOf
 export type IslandPropsOf<TSource extends IslandSource> = IslandSource extends TSource ? Record<string, unknown> : IslandProps<TSource>;
+// McpTestArguments
+export type McpTestArguments<A extends object = object> = A extends readonly unknown[] | ((...args: never[]) => unknown) ? never : CheckObject<A>;
+// McpTestClient
+export declare class McpTestClient {
+    #private;
+    discover(): PendingTestResponse<McpTestResponse>;
+    listTools(): PendingTestResponse<McpTestResponse>;
+    callTool<const A extends object = {}>(name: string, args?: A & McpTestArguments<A>): PendingTestResponse<McpTestResponse>;
+    listResources(): PendingTestResponse<McpTestResponse>;
+    readResource(uri: string): PendingTestResponse<McpTestResponse>;
+    send(body: unknown, headers?: Record<string, string>): PendingTestResponse<McpTestResponse>;
+}
+// McpTestJson
+export type McpTestJson = string | number | boolean | null | readonly McpTestJson[] | {
+    readonly [key: string]: McpTestJson;
+};
+// McpTestResponse
+export type McpTestResponse = TestResponse & {
+    readonly rpc: McpTestRpc;
+};
+// McpTestRpc
+export interface McpTestRpc {
+    readonly jsonrpc?: string;
+    readonly id?: number | string | null;
+    readonly result?: {
+        readonly [key: string]: McpTestJson | undefined;
+    };
+    readonly error?: {
+        readonly code: number;
+        readonly message: string;
+        readonly data?: McpTestJson;
+    };
+}
 // PageNameOf
 export type PageNameOf<TSource extends PageSource, V extends string = string> = PageSource extends TSource ? CheckViewName<V> : ViewOf<TSource>;
 // PageSource
@@ -37,9 +70,9 @@ export type PageSource = {
     handle: (...args: never[]) => unknown;
 } | ((...args: never[]) => unknown);
 // PendingTestResponse
-export declare class PendingTestResponse implements PromiseLike<TestResponse> {
+export declare class PendingTestResponse<R extends TestResponse = TestResponse> implements PromiseLike<R> {
     #private;
-    then<TResult1 = TestResponse, TResult2 = never>(onfulfilled?: ((value: TestResponse) => TResult1 | PromiseLike<TResult1>) | null, onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null): Promise<TResult1 | TResult2>;
+    then<TResult1 = R, TResult2 = never>(onfulfilled?: ((value: R) => TResult1 | PromiseLike<TResult1>) | null, onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null): Promise<TResult1 | TResult2>;
     assertStatus(...args: Parameters<Assertions['assertStatus']>): this;
     assertOk(): this;
     assertServerRendered(): this;
@@ -187,6 +220,7 @@ export declare class TestApp {
     expectingJson(): TestApp;
     get(path: string, options?: RequestOptions): PendingTestResponse;
     stream(path: string, options?: RequestOptions): Promise<Response>;
+    mcp(path: string): McpTestClient;
     post(path: string, options?: RequestOptions): PendingTestResponse;
     put(path: string, options?: RequestOptions): PendingTestResponse;
     patch(path: string, options?: RequestOptions): PendingTestResponse;
@@ -296,6 +330,12 @@ export declare function startSsrServer(application: ApplicationDefinition): Prom
 type Assertions = {
     [K in keyof TestResponse as TestResponse[K] extends (...args: any[]) => TestResponse ? K : never]: TestResponse[K];
 };
+// CheckObject
+type CheckObject<A> = {
+    readonly [K in keyof A]: {} extends Pick<A, K> ? CheckValue<Exclude<A[K], undefined>> | undefined : CheckValue<A[K]>;
+};
+// CheckValue
+type CheckValue<V> = V extends string | number | boolean | null ? V : V extends (...args: never[]) => unknown ? never : V extends readonly (infer E)[] ? readonly CheckValue<E>[] : V extends object ? CheckObject<V> : never;
 // FormValue
 type FormValue = string | readonly string[];
 // Instance
