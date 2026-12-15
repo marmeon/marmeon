@@ -439,6 +439,32 @@ export declare class Gate {
     abilities<P extends object, const K extends string, C extends PolicyClass<P> = PolicyClass<P>>(resource: NoInfer<ResourceOf<P, Projectable<P, K, PolicyUser<C>>, PolicyUser<C>>>, policy: C & PolicyClass<P>, names: readonly CheckAbility<P, K, ProjectableAbility<P, PolicyUser<C>>, never, PolicyUser<C>>[]): Projection<Abilities<K>>;
     withAbilities<P extends object, const K extends string, T extends ResourceOf<P, Projectable<P, K, PolicyUser<C>>, PolicyUser<C>>, C extends PolicyClass<P> = PolicyClass<P>>(rows: readonly T[], policy: C & PolicyClass<P>, names: readonly CheckAbility<P, K, ProjectableAbility<P, PolicyUser<C>>, never, PolicyUser<C>>[]): Projection<WithAbilities<T, K>[]>;
 }
+// GuardAccessToken
+export interface GuardAccessToken<U extends {
+    readonly id: string | number;
+}> extends Omit<AccessToken, 'userId'> {
+    readonly userId: IdOf<U>;
+    readonly guard: string;
+}
+// GuardAccessTokens
+export type GuardAccessTokens<U extends {
+    readonly id: string | number;
+}> = Omit<AccessTokenStore, 'create' | 'find' | 'list' | 'revoke' | 'revokeAll' | 'touch' | 'prune'> & {
+    create(userId: IdOf<U>, name: string, options: AccessTokenOptions): Promise<{
+        plainText: string;
+        token: GuardAccessToken<U>;
+    }>;
+    find(plainText: string): Promise<GuardAccessToken<U> | undefined>;
+    list(userId: IdOf<U>): Promise<GuardAccessToken<U>[]>;
+    revoke(userId: IdOf<U>, id: AccessTokenId): Promise<boolean>;
+    revokeAll(userId: IdOf<U>): Promise<number>;
+};
+// GuardAccessTokensDefinition
+export interface GuardAccessTokensDefinition<U extends {
+    readonly id: string | number;
+}> {
+    readonly AccessTokens: Token<GuardAccessTokens<U>>;
+}
 // GuardAccountSessions
 export type GuardAccountSessions<U> = Omit<AccountSessions, 'end' | 'endEveryone'> & {
     end(userId: IdOf<U>, options?: {
@@ -1214,10 +1240,13 @@ export declare function credentialWriter<U extends {
 // defineGuard
 export declare function defineGuard<U extends {
     readonly id: string | number;
-}, TF extends typeof TwoFactor | undefined = undefined, PK extends GuardPasskeysClass | undefined = undefined>(name: string, options: GuardBaseOptions<U> & {
+}, TF extends typeof TwoFactor | undefined = undefined, PK extends GuardPasskeysClass | undefined = undefined, AT extends boolean | undefined = undefined>(name: string, options: GuardBaseOptions<U> & {
     readonly twoFactor?: TF;
     readonly passkeys?: PK;
-} & GuardOptions<U, NoInfer<TF>, NoInfer<PK>>): GuardDefinition<U> & (TF extends undefined ? unknown : GuardTwoFactorDefinition<U>) & (PK extends GuardPasskeysClass ? GuardPasskeysDefinition<U, InstanceType<PK>> : unknown);
+    readonly accessTokens?: AT;
+} & GuardOptions<U, NoInfer<TF>, NoInfer<PK>> & (AT extends true ? {
+    readonly accessTokens: true;
+} : unknown)): GuardDefinition<U> & (TF extends undefined ? unknown : GuardTwoFactorDefinition<U>) & (PK extends GuardPasskeysClass ? GuardPasskeysDefinition<U, InstanceType<PK>> : unknown) & (AT extends true ? GuardAccessTokensDefinition<U> : unknown);
 // defineGuardSlot
 export declare function defineGuardSlot<U extends {
     readonly id: string | number;
@@ -1302,6 +1331,7 @@ interface GuardBaseOptions<U> {
     readonly users: Concrete<UserProvider<U>>;
     readonly tablePrefix: string;
     readonly settings?: GuardSettings | ((resolver: Resolver) => GuardSettings);
+    readonly accessTokens?: boolean;
 }
 // GuardEventBases
 interface GuardEventBases {

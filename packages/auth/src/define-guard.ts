@@ -35,7 +35,7 @@ import { NewPassword } from './new-password.ts';
 import { DatabasePasswordResetTokens, PasswordBroker, type PasswordResetTokenStore } from './password-reset.ts';
 import { DatabaseSignIns, type SignInStore } from './sign-ins.ts';
 import { SignInThrottle } from './sign-in-throttle.ts';
-import type { AccessTokenStore } from './tokens.ts';
+import { DatabaseAccessTokens, type AccessTokenStore, type GuardAccessTokens } from './tokens.ts';
 import {
   combineFactors,
   NoSecondFactorPasskeys,
@@ -111,6 +111,11 @@ interface GuardBaseOptions<U> {
   readonly tablePrefix: string;
   /** Settings of the guard, or a function that reads them (from the config, say) when the guard is first used and at boot. The guard reads what it ends up with through `Settings`. */
   readonly settings?: GuardSettings | ((resolver: Resolver) => GuardSettings);
+  /**
+   * `true` gives the guard personal access tokens on a table of its own (`office_personal_access_tokens`), hashed under a domain of the guard, so a token
+   * of the guard never opens the app's or another guard's account. Without it the guard has none. See `docs/authentication.md#api-tokens-of-a-guard`.
+   */
+  readonly accessTokens?: boolean;
 }
 
 /**
@@ -236,6 +241,12 @@ type FailureOf<R> = R extends { readonly ok: false; readonly error: infer E exte
 export interface GuardPasskeysDefinition<U, P extends { signIn(...parameters: never[]): Promise<Result<unknown>> }> {
   /** The guard's `Passkeys`, per request: its sign-in, registration, step-up, confirmation and management, on the guard's tables, counters and challenge. */
   readonly Passkeys: Token<GuardPasskeys<U, P>>;
+}
+
+/** What a guard defined with `accessTokens: true` has besides {@link GuardDefinition}. See `docs/authentication.md#api-tokens-of-a-guard`. */
+export interface GuardAccessTokensDefinition<U extends { readonly id: string | number }> {
+  /** The guard's token store, on the guard's own table and hash domain: its tokens are never the app's. */
+  readonly AccessTokens: Token<GuardAccessTokens<U>>;
 }
 
 /** What a guard defined with `twoFactor` has besides {@link GuardDefinition}. */
@@ -411,6 +422,8 @@ export interface GuardTables {
   readonly twoFactor?: { readonly factor: string; readonly recoveryCodes: string };
   /** The passkeys, for a guard with `passkeys`. */
   readonly passkeys?: string;
+  /** The personal access tokens, for a guard with `accessTokens: true`. */
+  readonly accessTokens?: string;
 }
 
 /**
@@ -484,6 +497,8 @@ export class Guard {
   readonly Settings: Token<EffectiveGuardSettings>;
   readonly TwoFactor: Token<TwoFactor>;
   readonly Passkeys: Token<SecondFactorPasskeys>;
+  /** The guard's token store; bound for a guard with `accessTokens: true` only, resolving it elsewhere is error K1. */
+  readonly AccessTokens: Token<AccessTokenStore>;
   /** What the `Passkeys` class gave the guard to work with, or `undefined` for a guard without passkeys. */
   readonly passkeys: GuardPasskeyKit | undefined;
   readonly events: GuardEvents;
@@ -498,7 +513,7 @@ export class Guard {
       refuse(
         `defineGuard() takes a name of lower case letters, digits and single hyphens, starting with a letter, at most 32 characters and none of web, api, app, auth, marmeon; got ${JSON.stringify(name)}.`,
       );
-    const { users, tablePrefix, settings, twoFactor, passkeys } =
+    const { users, tablePrefix, settings, twoFactor, passkeys, accessTokens } =
       options ?? ({} as GuardOptions<unknown, typeof TwoFactor | undefined, GuardPasskeysClass | undefined>);
 
     if (typeof tablePrefix !== 'string' || tablePrefix.length > 32 || !PREFIX.test(tablePrefix)) {
@@ -539,6 +554,8 @@ export class Guard {
       refuse(
         `defineGuard('${name}'): passkeys needs twoFactor: TwoFactor as well, because a passkey is a second factor and the challenge after the password belongs to TwoFactor.`,
       );
+    if (accessTokens !== undefined && typeof accessTokens !== 'boolean')
+      refuse(`defineGuard('${name}'): accessTokens is true or false.`);
     if (settings !== undefined && typeof settings !== 'function') overlay(name, {} as AuthConfig, settings);
     this.name = name;
     this.tablePrefix = tablePrefix;
@@ -557,6 +574,7 @@ export class Guard {
             },
           }),
       ...(passkeys === undefined ? {} : { passkeys: `${tablePrefix}passkeys` }),
+      ...(accessTokens === true ? { accessTokens: `${tablePrefix}personal_access_tokens` } : {}),
     };
     this.passkeys = passkeys === undefined ? undefined : (kit as GuardPasskeyKit);
     this.#twoFactor = twoFactor;
@@ -584,6 +602,7 @@ export class Guard {
     this.Settings = key('Settings');
     this.TwoFactor = key('TwoFactor');
     this.Passkeys = key('Passkeys');
+    this.AccessTokens = key('AccessTokens');
   }
 
   /** The guard's event for one of a service's events; `undefined` for a class the guard has none of. */
@@ -616,6 +635,20 @@ export class Guard {
       tokens.passwordResets,
       (c) => new DatabasePasswordResetTokens(c.make(Connections), c.make(Clock), { table: this.tables.passwordResets }),
     );
+    const accessTokensTable = this.tables.accessTokens;
+
+    if (accessTokensTable !== undefined) {
+      // The guard's own table and hash domain: the same id and the same secret in the app's table are another account.
+      container.singleton(
+        this.AccessTokens,
+        (c) =>
+          new DatabaseAccessTokens(c.make(Connections), c.make(tokens.settings), c.make(Clock), {
+            table: accessTokensTable,
+            guard: this.name,
+          }),
+      );
+    }
+
     container.singleton(tokens.fingerprints, (c) => new SessionFingerprints(c.make(EncryptionConfig), this.names));
     container.singleton(
       tokens.signInThrottle,
@@ -759,13 +792,20 @@ export function defineGuard<
   U extends { readonly id: string | number },
   TF extends typeof TwoFactor | undefined = undefined,
   PK extends GuardPasskeysClass | undefined = undefined,
+  AT extends boolean | undefined = undefined,
 >(
   name: string,
-  // `TF` and `PK` are read from the options; the last part only makes `twoFactor` and `passkeys` required once they are the classes.
-  options: GuardBaseOptions<U> & { readonly twoFactor?: TF; readonly passkeys?: PK } & GuardOptions<U, NoInfer<TF>, NoInfer<PK>>,
+  // `TF`, `PK` and `AT` are read from the options; the last part only makes `twoFactor`, `passkeys` and `accessTokens` required once they are the classes or `true`.
+  options: GuardBaseOptions<U> & {
+    readonly twoFactor?: TF;
+    readonly passkeys?: PK;
+    readonly accessTokens?: AT;
+  } & GuardOptions<U, NoInfer<TF>, NoInfer<PK>> &
+    (AT extends true ? { readonly accessTokens: true } : unknown),
 ): GuardDefinition<U> &
   (TF extends undefined ? unknown : GuardTwoFactorDefinition<U>) &
-  (PK extends GuardPasskeysClass ? GuardPasskeysDefinition<U, InstanceType<PK>> : unknown) {
+  (PK extends GuardPasskeysClass ? GuardPasskeysDefinition<U, InstanceType<PK>> : unknown) &
+  (AT extends true ? GuardAccessTokensDefinition<U> : unknown) {
   return new Guard(name, options as GuardOptions<unknown, typeof TwoFactor | undefined, GuardPasskeysClass | undefined>) as never;
 }
 
@@ -811,9 +851,9 @@ class PackageGuardContext extends GuardContext {
     return this.#resolver.make(this.#guard.tokens.passwordResets);
   }
 
-  // A package guard has none of the three, and `undefined` makes a service skip the part: the app's tables are never reached through it.
+  // The guard's own store when it has `accessTokens: true`, else `undefined`, which makes a service skip the part: the app's tokens are never reached through it.
   accessTokens(): AccessTokenStore | undefined {
-    return undefined;
+    return this.#guard.tables.accessTokens === undefined ? undefined : this.#resolver.make(this.#guard.AccessTokens);
   }
 
   emailChanges(): EmailChangeStore | undefined {

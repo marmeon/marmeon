@@ -1158,7 +1158,8 @@ const ended = await this.#accounts.endEveryone(); // { accounts, resetTokens, ac
 
 It also revokes every API token and deletes every password-reset token, since a thief who held a session may have created either.
 `--keep-api-tokens` and `--keep-reset-tokens` (`accessTokens: false`, `resetTokens: false`) leave them, and the output names what was
-kept. The old `--api-tokens` and `--reset-tokens` are refused with a hint, and nothing is ended.
+kept. The old `--api-tokens` and `--reset-tokens` are refused with a hint, and nothing is ended. It acts on the app only: the tokens of a [guard of a package](#api-tokens-of-a-guard)
+survive it, and after a leak you revoke them with `OfficeGuard.AccessTokens.revokeEveryone()`.
 
 The command takes no arguments (a mistyped `auth:end-sessions <identifier>` is refused, not widened), prints the environment it runs
 in, and logs the operator and the host. `--force` is required in every environment, since it cannot be undone.
@@ -1417,8 +1418,9 @@ The guard's name is lower case letters, digits and single hyphens, starts with a
 `api`, `app`, `auth` and `marmeon` are taken. The table prefix has lower case letters, digits and underscores, starts with a letter
 and ends with an underscore. A guard that should have an authenticator app and recovery codes takes `twoFactor: TwoFactor` (from `@marmeon/auth/two-factor`), and `settings.twoFactorIssuer`
 sets the name an authenticator app shows for it; [two-factor authentication](two-factor-authentication.md#for-a-guard-of-a-package) has the tables and the middleware.
-A name or prefix that is invalid, a name or prefix that two guards share, or a `users` that is not a
-class stops the start with error [A8](errors.md#server-error-codes).
+A guard that should have personal access tokens takes `accessTokens: true` ([API tokens of a guard](#api-tokens-of-a-guard)).
+A name or prefix that is invalid, a name or prefix that two guards share, a `users` that is not a
+class, or an `accessTokens` that is neither `true` nor `false` stops the start with error [A8](errors.md#server-error-codes).
 
 ### What is separate and what is shared
 
@@ -1434,6 +1436,7 @@ the other's session, cookie or counter. The app guard keeps the names it always 
 | Live streams of an account | the scope of the id | the scope of the guard and the id |
 | The page a guest wanted (`redirect().intended()`) | `_intended_url` | `_auth:office:intended` |
 | Tables | `sign_ins`, `password_reset_tokens` | `office_sign_ins`, `office_password_reset_tokens` |
+| API tokens (with `accessTokens: true`) | `personal_access_tokens`, hashed under `marmeon-access-token:v2:` | `office_personal_access_tokens`, hashed under a domain of `office`: a token of one never finds a row of the other |
 | Events | the `auth.*` events | the guard's own classes, `OfficeGuard.events.SignedIn` and the rest (the queueable ones named `office.auth.*`): a listener of the app never hears a sign-in of the guard |
 
 What stays shared is the browser's session cookie, the CSRF token, the `Hasher` and `APP_KEY`. A guard also reads the
@@ -1536,17 +1539,42 @@ password is set even if a listener of `PasswordChanged` throws.
 ### The tables
 
 The package ships the migrations for its tables like any package table (see [package development](package-tables.md#tables)),
-and the app takes them over with `marmeon publish`. A guard needs two tables. Their names are the prefix and the name below,
+and the app takes them over with `marmeon publish`. A guard needs two tables, and a third with `accessTokens: true`. Their names are the prefix and the name below,
 and `/up/ready` is red until each has every column, naming the migration that is missing.
 
 | Table | Columns |
 |---|---|
 | `office_sign_ins` | `id`, `user_id`, `user_agent`, `remember_selector`, `remember_until`, `remember_validator_hash`, `remember_previous_validator_hash`, `remember_rotated_at`, `remember_created_at`, `remember_fingerprint`, `signed_in_at`, `last_seen_at`, `created_at`, `updated_at` |
 | `office_password_reset_tokens` | `email`, `token_hash`, `created_at` |
+| `office_personal_access_tokens` (only with `accessTokens: true`) | `id`, `user_id`, `name`, `token_hash`, `abilities`, `last_used_at`, `expires_at`, `created_at`, `updated_at` |
 
 The selector, both validators and the token hash are `secret()` columns, as in the app's tables (see [the tables of the
-stores](#the-tables-of-the-stores)). The columns are those of `sign_ins` and `password_reset_tokens`, which the starter kit's
-migrations create. Copy a migration into the package's stubs under the guard's table names and never change it afterwards.
+stores](#the-tables-of-the-stores)). The columns are those of `sign_ins`, `password_reset_tokens` and `personal_access_tokens`, which the starter kit's
+migrations create. Constrain `user_id` of `office_personal_access_tokens` to the package's users table with `cascadeOnDelete()`, so a deleted user takes the tokens along. Copy a migration into the package's stubs under the guard's table names and never change it afterwards.
+
+### API tokens of a guard
+
+A guard defined with `accessTokens: true` has personal access tokens for its own users, on a table of its own:
+
+```ts title="office/src/guard.ts"
+import { defineGuard } from '@marmeon/auth';
+import { OfficeUsers } from './OfficeUsers.ts';
+
+export const OfficeGuard = defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', accessTokens: true });
+```
+
+`OfficeGuard.AccessTokens` is the guard's token store. It has the methods of the app's [`AccessTokenStore`](api-tokens.md) that a
+package needs (`create()`, `find()`, `list()`, `revoke()`, `revokeAll()` and `revokeEveryone()`), with the guard's user id type: `create()` takes the id of an
+`office` user, and a token it returns carries `guard: 'office'`. The tokens live in `office_personal_access_tokens`, never in the app's
+`personal_access_tokens`, and their secrets are hashed under a domain of the guard. A token of the guard therefore never finds a user of the app or of
+another guard, even though the same number is an id in both tables, and a row copied into the wrong table matches nothing. The plain text has the app's format and prefix.
+
+The guard's services revoke the guard's tokens, and the app's tokens never: `AccountSessions.end()` of the guard revokes them (`{ accessTokens: false }` keeps them), and
+a new password of the guard's user revokes them when `AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE=true` (a reset also when the address is not confirmed), the same setting that governs the app. `auth:end-sessions --guard=office` and `auth:prune-tokens` act on them too ([operator commands](#operator-commands-for-a-guard-of-a-package)). A guard defined without the option has no
+store (resolving `OfficeGuard.AccessTokens` fails with error [K1](errors.md#server-error-codes) and no table is required), and its services touch no tokens.
+
+> [!WARNING]
+> A token is as good as a session. Put the routes of the package that create tokens behind `OfficeGuard.confirmedPassword()`, so that a stolen session cannot mint a token without the password. [API tokens](api-tokens.md#creating-tokens) explains why.
 
 ### Protecting the routes
 
@@ -1799,13 +1827,14 @@ second argument (a guard's name typed without `--guard=`) or a second `--guard` 
 or case, is refused with exit code 1 and the list of names, and nothing is changed. No command falls back to the app.
 
 The commands find the guards when they run, so an app whose only users belong to a guard needs no `UserProvider` of its own for them.
-`auth:end-sessions --guard=office` leaves out what a guard does not have, the API tokens.
+`auth:end-sessions --guard=office` revokes the guard's API tokens when the guard is defined with `accessTokens: true` (`--keep-api-tokens` keeps them, and the output says so),
+and never touches the app's. A guard without the option has none, and the output says nothing of tokens.
 `auth:reset-two-factor --guard=office` removes the authenticator, the passkeys and the recovery codes of the guard together, and dispatches the guard's own
 `TwoFactorDisabled` (`OfficeGuard.events.TwoFactorDisabled`, `via: 'operator'`), never the app's: a listener of the app would act on the app's user of the same id.
 
 `auth:prune-tokens` takes the guards along. Without the option it prunes the app and then every guard, each with its own tables, and prints a line for
 each guard. A guard's reset links and sign-ins are judged by the guard's settings, except for the idle time, which is the session's and shared with the
-app. An app whose only users belong to package guards, so that it has no `UserProvider` of its own, is skipped, and the output says so. `--guard=web` prunes the app alone and `--guard=office` the guard alone.
+app. For a guard defined with `accessTokens: true` the line counts the guard's expired API tokens too (`--hours` applies as for the app's), on the guard's own table. An app whose only users belong to package guards, so that it has no `UserProvider` of its own, is skipped, and the output says so. `--guard=web` prunes the app alone and `--guard=office` the guard alone.
 
 `auth:end-all-sessions` is the app's command. `--guard=web` is accepted, and a package guard is refused, since a guard has no `endEveryone()` yet.
 
@@ -1856,7 +1885,7 @@ names the guard's remember-me cookie; the session cookie is the one every guard 
 
 ### What a package guard does not have
 
-A guard has no API tokens, no change of address and no e-mail confirmation, and its streams are not part of the live package's
+A guard has no API tokens (unless it is defined with `accessTokens: true`, [API tokens of a guard](#api-tokens-of-a-guard)), no change of address and no e-mail confirmation, and its streams are not part of the live package's
 audience. Two-factor authentication is there when the guard is defined with `twoFactor` ([for a guard of a package](two-factor-authentication.md#for-a-guard-of-a-package)); passkeys are there when it is defined with `passkeys` as well ([for a guard of a package](passkeys.md#for-a-guard-of-a-package)). A service that ends a guard's sessions
 (`end()`) never touches the app's `sessions` rows, tokens or links: it ends the guard's own sign-ins, replaces the account's
 session key and announces the account's end, which closes none of the guard's streams, since they are not part of the audience. Ending the sessions of every account of a guard

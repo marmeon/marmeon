@@ -11,6 +11,8 @@ import { DatabaseSignIns, SIGN_INS_TABLE } from './sign-ins.ts';
 import { ACCESS_TOKEN_TABLE, DatabaseAccessTokens } from './tokens.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
 import { commandGuards, guardContext } from './test-helpers/guard-context.ts';
+import type { OperatorGuards } from './operator-guard.ts';
+import type { GuardContext } from './guard-context.ts';
 
 const ada: AuthUser = { id: 1, name: 'Ada', email: 'ada@example.com' };
 
@@ -191,6 +193,65 @@ describe.each(drivers)('auth:end-sessions on %s', (driver) => {
     expect(lines).toEqual([
       '✗ No account has the identifier ada@example.com: the lookup is exact (only trimmed), so type it as it is stored, e.g. ada@example.com.',
     ]);
+  });
+
+  describe('for a package guard', () => {
+    /** The command acting on a guard `office` whose context is `context`: the guard is named, so the app's own tokens are never what it reports on. */
+    const onGuard = (context: GuardContext, lines: string[], options: Record<string, boolean>) => {
+      const guards = {
+        names: () => ['office'],
+        resolve: () => ok({ name: 'office', context: () => context }),
+      } as unknown as OperatorGuards;
+      const output = {
+        line: (line: string) => lines.push(line),
+        success: (line: string) => lines.push(line),
+        error: (line: string) => lines.push(`✗ ${line}`),
+      };
+
+      return new EndSessionsCommand(guards, { info() {} } as unknown as Logger).handle({
+        args: ['ada@example.com'],
+        options: { guard: 'office', force: true, ...options },
+        output,
+        root: '/',
+        spawn: async () => 0,
+      } as never);
+    };
+
+    it('revokes the tokens of a guard that has a token store, says so, and keeps them with --keep-api-tokens', async () => {
+      const { users, accounts, access, token } = await setup();
+      const kept: string[] = [];
+      const revoked: string[] = [];
+      const context = guardContext({ users, accountSessions: accounts, accessTokens: access });
+
+      expect(await onGuard(context, kept, { 'keep-api-tokens': true })).toBe(0);
+      expect(kept).toEqual([
+        expect.stringContaining('Revoked 0 API tokens and deleted the password-reset link'),
+        'Kept: second factors, passkeys, API tokens',
+      ]);
+      expect(await access.find(token.plainText), 'kept').toBeDefined();
+      expect(await onGuard(context, revoked, {})).toBe(0);
+      expect(revoked).toEqual([
+        expect.stringContaining('Revoked 1 API tokens and deleted the password-reset link'),
+        'Kept: second factors, passkeys',
+      ]);
+      expect(await access.find(token.plainText), 'revoked').toBeUndefined();
+    });
+
+    it('says nothing of API tokens for a guard without a token store', async () => {
+      const { users } = await setup();
+      const accounts = new AccountSessions(guardContext({ users, signIns: new DatabaseSignIns(connections, new TestClock()) }));
+      const lines: string[] = [];
+
+      expect(await onGuard(guardContext({ users, accountSessions: accounts }), lines, {})).toBe(0);
+      expect(lines.join('\n')).not.toContain('API tokens');
+      expect(lines).toEqual([
+        expect.stringContaining('Deleted the password-reset link, if there was one.'),
+        'Kept: second factors, passkeys',
+      ]);
+      lines.length = 0;
+      expect(await onGuard(guardContext({ users, accountSessions: accounts }), lines, { 'keep-api-tokens': true })).toBe(0);
+      expect(lines.join('\n')).not.toContain('API tokens');
+    });
   });
 
   it('is registered by the auth provider', () => {

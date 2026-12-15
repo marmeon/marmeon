@@ -52,7 +52,7 @@ export const GUARD_PASSKEYS: unique symbol = Symbol('marmeon-auth.guard-passkeys
  * Everything one guard owns that the auth services use: its users, stores, settings, names and events. A service takes it as its
  * first constructor parameter and nothing else of the guard's, so a service built for one guard cannot pick up another's
  * `UserProvider`, store or counter by a forgotten argument. Members that a guard may not have answer `undefined`: the service
- * then skips that part (a package guard has no API tokens, say).
+ * then skips that part (a package guard without `accessTokens: true` has no API tokens, say).
  *
  * @internal
  */

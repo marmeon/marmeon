@@ -153,15 +153,15 @@ export function parseAccessToken(plainText: string, prefix: string): { secret: s
   return { secret };
 }
 
-/** A token of a package guard: `userId` is the guard's user id, `guard` the guard's name. */
+/** A token of a package guard: `userId` is the guard's user id, `guard` the guard's name. See `docs/authentication.md#api-tokens-of-a-guard`. */
 export interface GuardAccessToken<U extends { readonly id: string | number }> extends Omit<AccessToken, 'userId'> {
   readonly userId: IdOf<U>;
   readonly guard: string;
 }
 
 /**
- * The token store of a package guard, typed by the guard's user. `touch` and `prune` are left out on purpose: the guard's middleware notes
- * the use itself, and `auth:prune-tokens` prunes every guard's store.
+ * The token store of a package guard, typed by the guard's user. `touch` is left out on purpose: noting a use belongs to the code that
+ * authenticates a request with the token. So is `prune`: `auth:prune-tokens` prunes the guard's store. See `docs/authentication.md#api-tokens-of-a-guard`.
  */
 export type GuardAccessTokens<U extends { readonly id: string | number }> = Omit<
   AccessTokenStore,

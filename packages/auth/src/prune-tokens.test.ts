@@ -7,7 +7,10 @@ import { drivers, migratedConnections } from './__fixtures__/databases.ts';
 import { DatabasePasswordResetTokens, PASSWORD_RESET_TABLE } from './password-reset.ts';
 import { PruneTokensCommand } from './prune-tokens.ts';
 import { DatabaseSignIns, SIGN_INS_TABLE } from './sign-ins.ts';
-import { ACCESS_TOKEN_TABLE, DatabaseAccessTokens } from './tokens.ts';
+import { ACCESS_TOKEN_TABLE, DatabaseAccessTokens, type AccessTokenStore } from './tokens.ts';
+import type { OperatorGuards } from './operator-guard.ts';
+import { guardContext } from './test-helpers/guard-context.ts';
+import { ok } from '@marmeon/core';
 
 // Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
 
@@ -186,5 +189,68 @@ describe.each(drivers)('auth:prune-tokens on %s', (driver) => {
         (row: { email: string }) => row.email,
       ),
     ).toEqual(['younger@example.com']);
+  });
+});
+
+describe('auth:prune-tokens for a package guard', () => {
+  const empty = { prune: async () => 0 } as never;
+
+  /** The command acting on a guard `office` only, with the app's stores that must never be reached. */
+  async function pruneGuard(tokens: AccessTokenStore | undefined, options: Record<string, string> = {}) {
+    const context = guardContext({
+      passwordResets: empty,
+      signIns: empty,
+      accessTokens: tokens,
+      settings: { resetMinutes: 60, rememberDays: 30, sessionMaxSeconds: 86_400 } as never,
+    });
+    const guards = {
+      names: () => ['office'],
+      resolve: () => ok({ name: 'office', context: () => context }),
+    } as unknown as OperatorGuards;
+    const app = {
+      prune: async () => {
+        throw new Error("the app's store was reached");
+      },
+    } as never;
+    const lines: string[] = [];
+    const output = {
+      success: (line: string) => lines.push(line),
+      error: (line: string) => lines.push(`✗ ${line}`),
+      line: (line: string) => lines.push(line),
+    };
+    const command = new PruneTokensCommand(
+      app,
+      app,
+      {} as never,
+      { lifetimeMinutes: 120 } as never,
+      app,
+      undefined,
+      undefined,
+      guards,
+    );
+
+    await command.handle({
+      args: [],
+      options: { guard: 'office', ...options },
+      output,
+      root: '/',
+      spawn: async () => 0,
+    } as never);
+
+    return lines;
+  }
+
+  it("prunes the guard's expired API tokens with the same grace as the app's and counts them", async () => {
+    const graces: (number | undefined)[] = [];
+    const tokens = { prune: async (grace?: number) => (graces.push(grace), 3) } as unknown as AccessTokenStore;
+
+    expect(await pruneGuard(tokens, { hours: '2' })).toEqual([
+      "Pruned 0 password reset tokens, 3 API tokens and 0 sign-ins of the guard 'office'.",
+    ]);
+    expect(graces).toEqual([7200]);
+  });
+
+  it('keeps its line as it was for a guard without a token store', async () => {
+    expect(await pruneGuard(undefined)).toEqual(["Pruned 0 password reset tokens and 0 sign-ins of the guard 'office'."]);
   });
 });

@@ -271,3 +271,37 @@ describe("a guard's Settings", () => {
     expect(() => container.make(guard.Settings)).toThrow(/\[marmeon:A8\].*resetMinutes/);
   });
 });
+
+describe('the access tokens of a guard', () => {
+  const wide = (value: unknown) => ({ users: Users, tablePrefix: 'office_', accessTokens: value }) as never;
+
+  it('is refused unless it is true or false (error A8)', () => {
+    expect(() => defineGuard('office', wide('yes'))).toThrow(/\[marmeon:A8\].*accessTokens is true or false/);
+    expect(() => defineGuard('office', wide(1))).toThrow(/\[marmeon:A8\]/);
+    expect(() => defineGuard('office', wide(null))).toThrow(/\[marmeon:A8\]/);
+  });
+
+  it('is off without the option: no table, and the store is not bound (error K1)', () => {
+    const guard = defineGuard('office', { users: Users, tablePrefix: 'office_' }) as unknown as Guard;
+    const off = defineGuard('office', { users: Users, tablePrefix: 'office_', accessTokens: false }) as unknown as Guard;
+
+    for (const each of [guard, off]) {
+      const container = new Container();
+
+      expect(each.tables.accessTokens).toBeUndefined();
+      container.instance(AuthConfig, app);
+      each.register(container);
+      expect(() => container.make(each.AccessTokens)).toThrow(/\[marmeon:K1\]/);
+    }
+  });
+
+  it("is on with the option: the table carries the guard's prefix and the store is bound", () => {
+    const guard = defineGuard('office', { users: Users, tablePrefix: 'office_', accessTokens: true }) as unknown as Guard;
+
+    expect(guard.tables.accessTokens).toBe('office_personal_access_tokens');
+    expect(guard.tables.passwordResets).toBe('office_password_reset_tokens');
+    expect(guard.AccessTokens).not.toBe(
+      (defineGuard('other', { users: Users, tablePrefix: 'other_', accessTokens: true }) as unknown as Guard).AccessTokens,
+    );
+  });
+});

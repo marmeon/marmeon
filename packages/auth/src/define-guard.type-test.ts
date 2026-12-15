@@ -8,6 +8,7 @@ import {
   defineGuard,
   type EffectiveGuardSettings,
   type GuardSettings,
+  type GuardAccessTokensDefinition,
   type GuardAccountSessions,
   type GuardAuth,
   type GuardDefinition,
@@ -19,6 +20,7 @@ import {
   type GuardTwoFactorDefinition,
 } from './define-guard.ts';
 import { confirmedPassword } from './middleware.ts';
+import type { AccessToken, GuardAccessToken, GuardAccessTokens } from './tokens.ts';
 import type { PasswordBroker } from './password-reset.ts';
 import { Passkeys, type PasskeyError } from './passkeys/passkeys.ts';
 import type { ChallengeError } from './two-factor/two-factor.ts';
@@ -291,3 +293,59 @@ export function effectiveSettingsTypes(settings: EffectiveGuardSettings) {
   // @ts-expect-error a setting of the app, not of the guard
   void settings.rememberCookie;
 }
+
+const TokenGuard = defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', accessTokens: true });
+const someBoolean = Math.random() > 0.5;
+const MaybeTokenGuard = defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', accessTokens: someBoolean });
+const NoTokenGuard = defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', accessTokens: false });
+
+export async function accessTokensTypes(tokens: GuardAccessTokens<OfficeUser>, token: GuardAccessToken<OfficeUser>) {
+  expectTypeOf(TokenGuard).toEqualTypeOf<GuardDefinition<OfficeUser> & GuardAccessTokensDefinition<OfficeUser>>();
+  expectTypeOf(TokenGuard.AccessTokens).toEqualTypeOf<Token<GuardAccessTokens<OfficeUser>>>();
+  // @ts-expect-error a guard without `accessTokens: true` has no token store
+  void OfficeGuard.AccessTokens;
+  // @ts-expect-error `accessTokens: false` has none either
+  void NoTokenGuard.AccessTokens;
+  // @ts-expect-error a boolean that may be false promises no store: the type claims less, never more
+  void MaybeTokenGuard.AccessTokens;
+
+  const created = await tokens.create('a', 'ci', { abilities: ['*'], expiresIn: null });
+
+  expectTypeOf(created.token).toEqualTypeOf<GuardAccessToken<OfficeUser>>();
+  expectTypeOf(token.userId).toEqualTypeOf<string>();
+  expectTypeOf(token.guard).toEqualTypeOf<string>();
+  expectTypeOf(await tokens.find('x')).toEqualTypeOf<GuardAccessToken<OfficeUser> | undefined>();
+  expectTypeOf(await tokens.list('a')).toEqualTypeOf<GuardAccessToken<OfficeUser>[]>();
+  // @ts-expect-error the id of the guard's users is a string
+  await tokens.create(1, 'ci', { abilities: ['*'], expiresIn: null });
+  // @ts-expect-error the id of the guard's users is a string
+  await tokens.list(1);
+  // @ts-expect-error the id of the guard's users is a string
+  await tokens.revoke(1, 1);
+  // @ts-expect-error the id of the guard's users is a string
+  await tokens.revokeAll(1);
+  // @ts-expect-error the guard's store has no touch: noting a use belongs to the code that authenticates with the token
+  void tokens.touch;
+  // @ts-expect-error nor prune: `auth:prune-tokens` prunes the guard's store
+  void tokens.prune;
+
+  // A token of the guard is an access token with the guard's id type, so `tokenCan()` takes it.
+  const asToken: Omit<AccessToken, 'userId'> = token;
+
+  void asToken;
+  // @ts-expect-error a token without its guard is not a token of a guard
+  const unguarded: GuardAccessToken<OfficeUser> = {
+    id: 1,
+    userId: 'a',
+    name: 'n',
+    abilities: [],
+    lastUsedAt: null,
+    expiresAt: null,
+    createdAt: '',
+  };
+
+  void unguarded;
+}
+
+// @ts-expect-error naming `true` as the fourth generic still needs the option
+defineGuard<OfficeUser, undefined, undefined, true>('office', { users: OfficeUsers, tablePrefix: 'office_' });
