@@ -16,7 +16,7 @@ import { UrlLocales } from '@marmeon/router/internal';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { DevDocument } from '@marmeon/server/internal';
 import * as v from 'valibot';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { DevtoolsServiceProvider, DevtoolsStore, type AnyEntry } from './index.ts';
 import { BASE, MAIL_CSP } from './pages/index.ts';
 import { entryPage } from './pages/views.ts';
@@ -581,6 +581,34 @@ describe('what the pages show', () => {
       expect(text).not.toContain('not a request');
       expect((await kernel.request(`${BASE}/stream?type=nonsense`)).status).toBe(400);
     } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('answer a HEAD on the stream with the headers alone — no heartbeat starts', async () => {
+    const { app, kernel } = await boot();
+    const intervals = vi.spyOn(globalThis, 'setInterval');
+
+    try {
+      const get = await kernel.request(`${BASE}/stream`, { headers: { accept: 'text/event-stream' } });
+
+      // The first chunk is the ready frame: the heartbeat is set up after it, so the spy has seen it by now.
+      const reader = get.body!.getReader();
+
+      await reader.read();
+      await reader.cancel();
+      // A GET starts its heartbeat: the spy sees the work a stream does, so the HEAD's zero below is not a blind spot.
+      expect(intervals).toHaveBeenCalled();
+      intervals.mockClear();
+      const head = await kernel.request(`${BASE}/stream`, { method: 'HEAD' });
+
+      expect(intervals).not.toHaveBeenCalled();
+      expect(head.status).toBe(200);
+      expect(head.headers.get('content-type')).toBe('text/event-stream; charset=utf-8');
+      expect(await head.text()).toBe('');
+      expect((await kernel.request(`${BASE}/stream?type=nonsense`, { method: 'HEAD' })).status).toBe(400);
+    } finally {
+      intervals.mockRestore();
       await app.shutdown();
     }
   });

@@ -32,6 +32,11 @@ const PAGE_SIZE = 50;
 /** How often the stream asks the store for new entries — a worker's job shows in well under a second. */
 const POLL_MS = 250;
 const HEARTBEAT_MS = 15_000;
+const STREAM_HEADERS = {
+  'content-type': 'text/event-stream; charset=utf-8',
+  'cache-control': 'no-cache, no-store, no-transform',
+  'x-accel-buffering': 'no',
+};
 
 export interface PagesOptions {
   readonly app: Application;
@@ -305,6 +310,9 @@ class DevtoolsPages {
 
     if (!query) return jsonResponse({ error: 'unknown type', types: ENTRY_TYPES }, 400);
     const rows = url.searchParams.get('rows') === '1';
+
+    // A HEAD ends at once and its signal never aborts: the headers alone, before any timer or stream exists.
+    if (request.method === 'HEAD') return new Response(null, { headers: STREAM_HEADERS });
     const closing = this.#closing();
     const encoder = new TextEncoder();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -366,13 +374,7 @@ class DevtoolsPages {
       cancel: () => stop(),
     });
 
-    return new Response(readable, {
-      headers: {
-        'content-type': 'text/event-stream; charset=utf-8',
-        'cache-control': 'no-cache, no-store, no-transform',
-        'x-accel-buffering': 'no',
-      },
-    });
+    return new Response(readable, { headers: STREAM_HEADERS });
   }
 
   apiIndex(): Response {

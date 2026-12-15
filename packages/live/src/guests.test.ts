@@ -4,6 +4,7 @@ import { HttpServiceProvider, island, view, type PageObject } from '@marmeon/htt
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { SessionServiceProvider } from '@marmeon/session';
 import { describe, expect, it } from 'vitest';
+import { LiveHub } from './hub.ts';
 import { LiveServiceProvider } from './index.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
@@ -65,6 +66,23 @@ describe('a guest without a session follows a channel (no guest sessions)', asyn
       expect(stream.headers.getSetCookie()).toEqual([]);
       await stream.body?.cancel();
     }
+  });
+
+  it('a HEAD on the stream path is checked like a GET and opens no stream, writes no cookie', async () => {
+    const answer = await kernel.request('/board', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
+    const cookie = answer.headers
+      .getSetCookie()
+      .map((value) => value.split(';')[0])
+      .join('; ');
+    const { channel, token } = ((await answer.json()) as PageObject).live![0]!;
+    const query = `v=1&connection=tab-a-0001&c=${encodeURIComponent(`${token}.${channel}`)}`;
+    const head = await kernel.request(`/_marmeon/live?${query}`, { method: 'HEAD', headers: { cookie } });
+
+    expect(head.status).toBe(200);
+    expect(head.headers.get('content-type')).toContain('text/event-stream');
+    expect(head.headers.getSetCookie()).toEqual([]);
+    expect(await head.text()).toBe('');
+    expect(application.container.make(LiveHub).size).toBe(0);
   });
 
   it("the stream's path stays read-only however it is encoded — the table matches the decoded path", async () => {
