@@ -170,6 +170,12 @@ describe('a pattern the router cannot read the same way everywhere', () => {
     expect(load).toThrow(pattern);
   });
 
+  it.each(['/b/:id{[\\1]}', '/b/:id{a\\0}', '/b/:id{a\\\\1}'])('does not take %s for a back reference', (pattern) => {
+    expect(() =>
+      new Router().load(defineRoutes((Route) => void Route.authorize(everyone).get(pattern, () => 'x'))),
+    ).not.toThrow();
+  });
+
   it('is refused after a prefix too, naming the whole pattern', () => {
     expect(() =>
       new Router().load(

@@ -109,4 +109,7 @@ export const INVALID_PATTERNS: readonly { readonly pattern: string; readonly pro
   { pattern: '/k/:id{\\k<p>}', problem: 'no regular expression on its own' },
   { pattern: '/b/:id{*}', problem: 'no regular expression on its own' },
   { pattern: '/b/:id{x|(}', problem: 'no regular expression on its own' },
+  { pattern: '/b/:id{(a|b)\\1}', problem: 'has a back reference' },
+  { pattern: '/b/:id{a\\9}', problem: 'has a back reference' },
+  { pattern: '/b/:x{(a)}/:id{(b)\\1}', problem: 'has a back reference' },
 ];
