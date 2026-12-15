@@ -31,6 +31,6 @@ export { keepFromSharedCaches, keptFromSharedCaches, SharedCacheWarnings } from 
 export { clientIp, createRequestState, dropProtoKeys, requestBytes } from './request.ts';
 export { buildSchema, messageOf, NOT_LIVE } from './request-definition.ts';
 export { isLiveValidation, liveValidationFields, VALIDATE_HEADER, VALIDATED_HEADER } from './live-validation.ts';
-export { decodeParam, requestPath } from './request-path.ts';
+export { requestPath } from './request-path.ts';
 export { compileRouteTable } from './route-table.ts';
-export type { RouteTable, TableEntry, TableMatch, TableMethod } from './route-table.ts';
+export type { TableEntry } from './route-table.ts';

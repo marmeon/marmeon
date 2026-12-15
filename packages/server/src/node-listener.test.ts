@@ -77,6 +77,14 @@ describe('the target of a request, over a socket', () => {
     ['/a/./b', 'http://localhost/a/b'],
     ['/a/%2e%2e/b', 'http://localhost/b'],
     ['/a/%2E/b', 'http://localhost/a/b'],
+    ['//users/7', new Request('http://localhost//users/7').url],
+    ['//evil.test/x', new Request('http://localhost//evil.test/x').url],
+    ['/users//7', new Request('http://localhost/users//7').url],
+    ['/users/a%2Fb', new Request('http://localhost/users/a%2Fb').url],
+    ['/users/%zz', new Request('http://localhost/users/%zz').url],
+    ['/caf%C3%A9', new Request('http://localhost/caf%C3%A9').url],
+    ['/USERS/7?x=1&y=%2F', new Request('http://localhost/USERS/7?x=1&y=%2F').url],
+    ['/users/7#frag', new Request('http://localhost/users/7#frag').url],
   ])('reads %s as %s', async (target, url) => {
     seen.length = 0;
     expect(statusOf(await raw(await listen(answer), get(target)))).toBe(200);
@@ -181,6 +189,59 @@ describe('the target of a request, over a socket', () => {
     seen.length = 0;
     await raw(await listen(answer), get('/a', 'localhost', 'x-forwarded-proto: https\r\n'));
     expect(seen).toEqual(['http://localhost/a']);
+  });
+});
+
+describe('the method and the host of a request, over a socket', () => {
+  const seen: [string, string, string][] = [];
+  const answer: Answer = async (request) => {
+    seen.push([request.method, request.url, request.body === null ? '' : await request.text()]);
+
+    return new Response('ok');
+  };
+  const withBody = (method: string, body: string) =>
+    `${method} /a HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncontent-length: ${body.length}\r\n\r\n${body}`;
+
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('hands the kernel the method %s with its body', async (method) => {
+    seen.length = 0;
+    expect(statusOf(await raw(await listen(answer), withBody(method, 'hello=world')))).toBe(200);
+    expect(seen).toEqual([[method, 'http://localhost/a', 'hello=world']]);
+  });
+
+  it.each(['HEAD', 'OPTIONS', 'TRACE'])('hands the kernel the method %s without a body', async (method) => {
+    seen.length = 0;
+    await raw(await listen(answer), `${method} /a HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n`);
+    expect(seen).toEqual([[method, 'http://localhost/a', '']]);
+  });
+
+  it('answers 400 to a method in lower case: the 400 is the one of Node, which the listener never sees', async () => {
+    seen.length = 0;
+    expect(statusOf(await raw(await listen(answer), 'get /a HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n'))).toBe(
+      400,
+    );
+    expect(seen).toEqual([]);
+  });
+
+  it.each([
+    ['[::1]:3000', 'http://[::1]:3000/a'],
+    ['x:80', 'http://x/a'],
+    ['Example.COM:8080', 'http://example.com:8080/a'],
+  ])('writes the host %s as %s', async (host, url) => {
+    seen.length = 0;
+    await raw(await listen(answer), get('/a', host));
+    expect(seen).toEqual([['GET', url, '']]);
+  });
+
+  it('keeps an https absolute-form target and its query', async () => {
+    seen.length = 0;
+    await raw(await listen(answer), get('https://other.test/q?a=1'));
+    expect(seen).toEqual([['GET', 'https://other.test/q?a=1', '']]);
+  });
+
+  it('answers 400 to a backslash in the path of an absolute-form target', async () => {
+    seen.length = 0;
+    expect(statusOf(await raw(await listen(answer), get('http://other.test/a\\b')))).toBe(400);
+    expect(seen).toEqual([]);
   });
 });
 
