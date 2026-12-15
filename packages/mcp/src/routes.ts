@@ -39,7 +39,7 @@ class NoStore {
   }
 }
 
-/** GET and DELETE: a server that sends no events and keeps no sessions answers neither, and says which method it takes. */
+/** GET: a server that sends no events answers none, and says which method it takes. DELETE has no route: it is the router's 404, as a server without sessions has nothing to end. */
 class MethodNotAllowed {
   handle(): Response {
     return new Response(null, { status: 405, headers: { allow: 'POST', 'cache-control': 'no-store' } });
@@ -102,6 +102,5 @@ export function routesOf(
       .name(`${settings.name}.mcp`)
       .maxBodyBytes(settings.maxBodyBytes);
     stack.authorize(everyone).get(path, MethodNotAllowed);
-    stack.authorize(everyone).delete(path, MethodNotAllowed);
   });
 }

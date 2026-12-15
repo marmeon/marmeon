@@ -231,8 +231,8 @@ export class OrdersServiceProvider implements ServiceProvider {
 ```
 
 The endpoint answers `POST /desk/mcp`, limited to 120 requests a minute per token ([Rate limit](#rate-limit)). `path` changes `/mcp`, and `middleware` lists middleware classes that run before everything
-else on these routes, for example one that answers 404 where the endpoint is switched off. GET and DELETE on the path answer
-`405` with `Allow: POST`: the endpoint sends no events and keeps no sessions.
+else on these routes, for example one that answers 404 where the endpoint is switched off. GET and HEAD on the path answer
+`405` with `Allow: POST`: the endpoint sends no events. DELETE has no route and gets the router's `404`: the endpoint keeps no sessions to end.
 
 The `api` group starts no session and sets no cookie, and it has no CSRF check, because a token in the `Authorization` header is not
 sent by the browser by itself. The endpoint sets no cookie and no `Mcp-Session-Id`, and every answer of the routes, the refusals of the token and the limit included, carries `Cache-Control: no-store`. Two answers have their own headers: a `500` raised outside the route's middleware, and the `413` for a request whose `Content-Length` is over `maxBodyBytes`, which the router refuses before any middleware runs.
@@ -243,7 +243,7 @@ through this server's token middleware.
 
 ## Who may call
 
-Every POST needs a personal token of the server's guard in `Authorization: Bearer <token>`. GET, DELETE and HEAD answer `405`
+Every POST needs a personal token of the server's guard in `Authorization: Bearer <token>`. GET and HEAD answer `405`
 without one. The routes run in this order: a header `Cache-Control: no-store` on every answer, your `middleware`, the `Origin`
 check, the token check, the [rate limit](#rate-limit), the endpoint. A request without a token, with a token that has expired or was
 revoked, or with a token of another guard (on a package guard's server, an API token of the app is another guard's token too) gets
@@ -429,7 +429,7 @@ export const OfficeRules = OfficeMcp.resource({
 
 The token's abilities decide which tools the agent sees, and the policy decides what this editor sees at all. Both lists are
 functions of the request, so an editor the policy refuses sees no tool and no resource, whatever abilities the token has, and a
-call answers as an unknown tool does. `server/discover` and `initialize` still answer him with the server's name, version and
+call answers as an unknown tool does. `server/discover` and `initialize` still answer that editor with the server's name, version and
 instructions, the same for every token of the guard. The user agent of a sign-in is text a browser chose; it leaves the endpoint inside the JSON of the result.
 The provider registers the lists and loads the routes into the `api` group, behind the middleware that answers 404 where the guard has no users:
 
@@ -484,7 +484,7 @@ function that returns the wrong thing stays a `500`. `Mcp-Method` and `Mcp-Name`
 with the body, as in the `2026-07-28` era, or the answer is `400` with `-32020`.
 
 The token, the `Origin` check and the rate limit apply before the endpoint looks at the version, so a request of either era
-needs the same token. A `GET` or `DELETE` is `405` with `Allow: POST`: the endpoint sends no events and keeps no sessions, which
+needs the same token. A `GET` is `405` with `Allow: POST` and a `DELETE` is `404`: the endpoint sends no events and keeps no sessions, which
 the 2025 revisions allow. `server/discover` lists the versions of both eras in `supportedVersions`.
 
 A header must be sent once. Where the server sees the header lines of the connection, a repeated `MCP-Protocol-Version`,

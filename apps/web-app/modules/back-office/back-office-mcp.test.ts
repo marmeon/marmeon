@@ -173,9 +173,15 @@ describe('the back office’s MCP endpoint', { timeout: 30_000 }, () => {
     await app.close();
     app = await createTestApp(application, { database: 'refresh', seed: true, env: { BACK_OFFICE_USERS: 'app' } });
 
+    // The new app has its own rows: the editor's id here is not the one of the app before.
+    const editor = (await db()
+      .selectFrom('office_users')
+      .select(['id', 'name', 'email', 'role'])
+      .where('email', '=', eve.email)
+      .executeTakeFirstOrThrow()) as OfficeUser;
     await app.mcp(PATH).listTools().assertNotFound();
     await app
-      .actingAs(eve, { guard: OfficeGuard, token: { abilities: ['office:read'] } })
+      .actingAs(editor, { guard: OfficeGuard, token: { abilities: ['office:read'] } })
       .mcp(PATH)
       .listTools()
       .assertNotFound();

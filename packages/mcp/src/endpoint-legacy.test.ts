@@ -323,12 +323,12 @@ describe('the legacy era of an MCP endpoint', () => {
     }
   });
 
-  it('answers DELETE with 405 and Allow: POST', async () => {
+  it('answers DELETE with the router’s 404, as there is no session to end', async () => {
     const { kernel, reader } = await started();
     const response = await kernel.request(OFFICE, { method: 'DELETE', headers: { authorization: `Bearer ${reader.plainText}` } });
 
-    expect(response.status).toBe(405);
-    expect(response.headers.get('allow')).toBe('POST');
+    expect(response.status).toBe(404);
+    expect(response.headers.get('allow')).toBeNull();
   });
 
   it('answers invalid arguments of tools/call in the body of a 200', async () => {

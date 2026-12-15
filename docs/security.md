@@ -72,7 +72,7 @@ header decides. Only a client that sends neither needs the session's token, and 
 - Browsers send Fetch Metadata to secure origins only. Over plain HTTP the check falls back to `Origin`, then to the token. Serve
   production over HTTPS.
 - Trust other origins with `CSRF_TRUSTED_ORIGINS`, and check webhooks by their signature with [`verifyWebhook()`](webhooks.md), which needs no `csrfExcept`.
-- The `api` group has no session and no CSRF check, since every request proves itself with its [API token](api-tokens.md).
+- The `api` group has no session and no CSRF check, since every request proves itself with its [API token](api-tokens.md). That holds for an [MCP endpoint](mcp-endpoints.md#who-may-call) too: it checks the `Origin`, the token and a rate limit per token before it reads the body.
 
 The [CSRF protection](csrf.md) page explains every stage.
 

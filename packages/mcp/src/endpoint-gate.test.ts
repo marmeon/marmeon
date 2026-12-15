@@ -136,10 +136,10 @@ describe('the Origin check of an MCP endpoint', () => {
 });
 
 describe('the routes of an MCP server', () => {
-  it('answers GET, DELETE and HEAD with 405 and Allow: POST, with or without a token', async () => {
+  it('answers GET and HEAD with 405 and Allow: POST, with or without a token', async () => {
     const { kernel, office } = await started();
 
-    for (const method of ['GET', 'DELETE', 'HEAD']) {
+    for (const method of ['GET', 'HEAD']) {
       for (const authorization of [undefined, `Bearer ${office.plainText}`]) {
         const response = await kernel.request(OFFICE, { method, headers: authorization ? { authorization } : {} });
 
@@ -151,10 +151,21 @@ describe('the routes of an MCP server', () => {
     }
   });
 
-  it.each(['GET', 'DELETE', 'HEAD'])('checks the Origin of a %s too', async (method) => {
+  it.each(['GET', 'HEAD'])('checks the Origin of a %s too', async (method) => {
     const { kernel } = await started();
 
     expect((await kernel.request(OFFICE, { method, headers: { origin: 'https://evil.example' } })).status).toBe(403);
+  });
+
+  it('answers DELETE with the router’s 404, with or without a token', async () => {
+    const { kernel, office } = await started();
+
+    for (const authorization of [undefined, `Bearer ${office.plainText}`]) {
+      const response = await kernel.request(OFFICE, { method: 'DELETE', headers: authorization ? { authorization } : {} });
+
+      expect(response.status).toBe(404);
+      expect(response.headers.get('allow')).toBeNull();
+    }
   });
 
   it('stops the start when the routes are loaded and nothing registered the server, and names the server', async () => {
