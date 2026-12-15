@@ -13,14 +13,18 @@ export interface ToolAnswer {
   readonly log: LogContext | undefined;
 }
 
-const tooLarge = `The result is longer than ${MAX_RESULT_CHARACTERS} characters.`;
+export const tooLarge = `The result is longer than ${MAX_RESULT_CHARACTERS} characters.`;
 
-/** A failure as the agent reads it: a JSON text, and `isError`. One over the size limit, like a success, is `result-too-large`. */
+/** The JSON of a failure: `{ error, …extra }`; one over the size limit, like a success, is `result-too-large`. */
+export function failureData(kind: string, extra: JsonObject = {}): JsonObject {
+  const data = { error: kind, ...extra };
+
+  return JSON.stringify(data).length > MAX_RESULT_CHARACTERS ? { error: 'result-too-large', message: tooLarge } : data;
+}
+
+/** A failure as the agent reads it: a JSON text, and `isError`. */
 export function failureResult(kind: string, extra: JsonObject = {}): JsonObject {
-  const text = JSON.stringify({ error: kind, ...extra });
-  const bounded = text.length > MAX_RESULT_CHARACTERS ? JSON.stringify({ error: 'result-too-large', message: tooLarge }) : text;
-
-  return { content: [{ type: 'text', text: bounded }], isError: true };
+  return { content: [{ type: 'text', text: JSON.stringify(failureData(kind, extra)) }], isError: true };
 }
 
 /** A success: the JSON as the only text block, and as `structuredContent` when it is an object (the protocol takes no other). */
@@ -44,6 +48,30 @@ function resultParts(
   return undefined;
 }
 
+/** What a handler's return value says, before anything is made of it: its value, its failure, or why it is neither. */
+export type Settled =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly kind: string; readonly message: string | undefined }
+  | { readonly ok: undefined; readonly reason: string };
+
+/** Reads an `ok()` or `err()` result by its shape; a failure whose kind does not match the form is refused like a non-result. */
+export function settle(outcome: unknown): Settled {
+  const parts = resultParts(outcome);
+
+  if (parts === undefined)
+    return { ok: undefined, reason: 'The handler returned something that is not an ok() or err() result.' };
+
+  if (parts.ok) return parts;
+
+  const { kind, message } = parts.error as { kind?: unknown; message?: unknown };
+
+  if (typeof kind !== 'string' || !KIND.test(kind)) {
+    return { ok: undefined, reason: 'The handler returned an err() whose kind does not match ^[a-z][a-z0-9-]{0,63}$.' };
+  }
+
+  return { ok: false, kind, message: typeof message === 'string' ? message : undefined };
+}
+
 const failed = (reason: string, extra: LogContext = {}): ToolAnswer => ({
   result: failureResult('failed'),
   log: { reason, ...extra },
@@ -55,18 +83,12 @@ const failed = (reason: string, extra: LogContext = {}): ToolAnswer => ({
  * `result-too-large`. `log` says what went wrong when the agent was told only `failed`.
  */
 export function answerOf(outcome: unknown): ToolAnswer {
-  const parts = resultParts(outcome);
+  const parts = settle(outcome);
 
-  if (parts === undefined) return failed('The handler returned something that is not an ok() or err() result.');
+  if (parts.ok === undefined) return failed(parts.reason);
 
   if (!parts.ok) {
-    const { kind, message } = parts.error as { kind?: unknown; message?: unknown };
-
-    if (typeof kind !== 'string' || !KIND.test(kind)) {
-      return failed('The handler returned an err() whose kind does not match ^[a-z][a-z0-9-]{0,63}$.');
-    }
-
-    return { result: failureResult(kind, typeof message === 'string' ? { message } : {}), log: undefined };
+    return { result: failureResult(parts.kind, parts.message === undefined ? {} : { message: parts.message }), log: undefined };
   }
 
   if (!isJson(parts.value, MAX_JSON_DEPTH, true)) {

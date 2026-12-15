@@ -1,6 +1,7 @@
 import type { Resolver } from '@marmeon/core';
 import type { McpRegistry, McpServerDefinition, ServerSettings } from './define-server.ts';
 import { mcpError } from './errors.ts';
+import { storedResource, type StoredResource } from './resources.ts';
 import { storedTool, everyToken, type McpScopes, type StoredTool } from './tools.ts';
 import type { McpCaller } from './tools.ts';
 
@@ -75,12 +76,30 @@ export async function resolveTools(
   return items.map((item) => storedTool(item)!);
 }
 
+/** The resources registered for this request, checked like the tools; `undefined` when the server registered none. */
+export async function resolveResources(
+  settings: ServerSettings,
+  registry: McpRegistry,
+  resolver: Resolver,
+): Promise<readonly StoredResource[] | undefined> {
+  const listed = registry.resources;
+
+  if (listed === undefined) return undefined;
+
+  const items: readonly unknown[] =
+    typeof listed === 'function'
+      ? checkItems(settings.server, await listed(resolver), 'resources', storedResource, (record) => record.uri)
+      : listed;
+
+  return items.map((item) => storedResource(item)!);
+}
+
 /** Whether the caller's token has every scope of `scopes` (a `*` token has them all), or the item is open to every token. */
 export function isVisible(scopes: McpScopes, caller: McpCaller<unknown>): boolean {
   return scopes === everyToken || scopes.every((scope) => caller.can(scope));
 }
 
-/** The items of `registered` the caller sees, in registration order: the one rule that `tools/list` and `tools/call` both follow. */
+/** The items of `registered` the caller sees, in registration order: the one rule that the list and the call of tools and resources follow. */
 export function visible<T extends { readonly scopes: McpScopes }>(
   registered: readonly T[],
   caller: McpCaller<unknown>,

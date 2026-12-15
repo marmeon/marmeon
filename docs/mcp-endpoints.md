@@ -150,9 +150,47 @@ step with it is up to you.
 | --- | --- |
 | `uri` | An absolute URI of at most 2048 characters, such as `app://reports/today`. `javascript:`, `data:` and `file:` are refused. |
 | `name`, `title`, `description` | What the agent sees in the list. The name is required. |
-| `mimeType` | A `type/subtype`, such as `application/json`. |
+| `mimeType` | A `type/subtype` of at most 255 characters, such as `application/json`. |
 | `scopes` | The scopes a token needs, as for a tool. |
-| `read(call)` | Returns `ok({ json })` or `ok({ text, mimeType? })`, or `err({ kind, message? })`. |
+| `read(call)` | Returns `ok({ json })` or `ok({ text, mimeType? })`, or `err({ kind, message? })`. `call` is the same as in a tool handler. |
+
+A resource is visible to a token by the same rule as a tool: the token holds every scope in `scopes`, or `scopes` is `everyToken`.
+`resources/list` shows the visible resources in registration order (`uri`, `name`, `title`, `description`, `mimeType`),
+`resources/templates/list` answers an empty list, and both answer `ttlMs: 0` and `cacheScope: "private"`, as does `resources/read`, so no client cache hands the contents a token read to another token. A cursor gets `-32602`.
+A server registered without `resources` answers all three methods as unknown (`-32601`, HTTP 404), and `server/discover` announces no `resources` capability.
+
+`resources/read` finds the resource among the visible ones only. A resource the token cannot see gets the same answer, byte for
+byte, as a URI that does not exist: an error in the body of a `200` response, `-32602`, with the message `Resource not found` and `data: { "uri": "<uri>" }`.
+Its `read()` does not run. A `uri` with a comma needs the base64 form of `Mcp-Name` when the request carries no raw header lines (an in-process request, `TestApp`), see
+[protocol versions](#protocol-versions).
+
+```ts
+const about = Desk.resource({
+  uri: 'app://about',
+  name: 'About',
+  scopes: everyToken, // every token of the guard, whatever its abilities
+  read: () => ok({ json: { name: 'Back office', version: 3 } }),
+});
+```
+
+`read()` returns `ok({ json })`, answered as `contents: [{ uri, mimeType: 'application/json', text }]` with the JSON text, or
+`ok({ text, mimeType? })`, answered with that text and the type of the result, of the resource, or `text/plain`, in that order. The same rules as for a
+tool result apply: plain JSON, an own property of `undefined` counts as absent, and the text of a success or a failure is at most 200,000 characters.
+
+A failure is a `-32603` error in the body of a `200` response, with the message `Reading the resource failed.` and
+`data: { "error": "<kind>", "message": "…" }` for an `err()`. A `message` that makes the data longer than 200,000 characters is
+replaced: `data: { "error": "result-too-large", "message": "The result is longer than 200000 characters." }`, which is also the answer for text over the limit. Everything else is
+`data: { "error": "failed" }`, logged with the server and the resource name, never with the token:
+
+- A `read()` that throws or rejects. Its message is never sent.
+- A value that is neither `{ text }` nor `{ json }`: both, neither, `{ json, mimeType }`, a `text` that is not a string, a class instance or an array.
+- A `json` that is not plain JSON.
+- A `mimeType` that is not a `type/subtype` of at most 255 characters. The same limit applies to the `mimeType` option of `resource()`, where a longer one is error [H17](errors.md#server-error-codes).
+- An `err()` whose `kind` does not fit the form of [Results are data](#results-are-data), and a return value that is not a `Result`.
+
+The answer never holds an empty `contents`.
+
+When `resources` is a function, it runs for every `resources/list`, `resources/templates/list` and `resources/read`, and its result goes through the check of `register()`. A function that returns anything else answers that request with `500` and logs error [H17](errors.md#server-error-codes), as for tools.
 
 ## Registering
 
@@ -171,7 +209,7 @@ export class OrdersServiceProvider implements ServiceProvider {
 
 `tools` and `resources` are lists, or functions that return one when a request comes in. Give `resources` only when the server has
 some. A list is checked when you register it: every entry must come from this server's `tool()` or `resource()`, and a name or URI
-may appear once. The result of a function is checked the same way on every `tools/list` and `tools/call`, as [Scopes and what a token sees](#scopes-and-what-a-token-sees) describes. Registering the same server twice in one container is error [H17](errors.md#server-error-codes) as well.
+may appear once. The result of a function is checked the same way on every list, call and read of tools and resources, as [Scopes and what a token sees](#scopes-and-what-a-token-sees) and [Resources](#resources) describe. Registering the same server twice in one container is error [H17](errors.md#server-error-codes) as well.
 
 ## Putting it on a route
 
@@ -215,7 +253,7 @@ one of the server's `origins` gets `403` before the token is looked at, and the 
 not an origin and an origin with a path or a different port are refused too. A request without `Origin` goes on to the token check.
 Bearer tokens are not sent by the browser on its own, so this is a second line of defence, and the protocol asks for it.
 
-Which tools and resources a token sees depends on its scopes, as [Tools](#tools) describes.
+Which tools and resources a token sees depends on its scopes, as [Scopes and what a token sees](#scopes-and-what-a-token-sees) describes.
 
 ## Rate limit
 

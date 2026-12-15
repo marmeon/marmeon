@@ -5,12 +5,12 @@ import { startServer } from '@marmeon/server';
 import type { HttpContext } from '@marmeon/http';
 import { describe, expect, it } from 'vitest';
 import { MCP_DATA_NOTICE } from './tools.ts';
-import { AppServer, bootMcpApp, modernRequest, OfficeServer, type McpApp } from './test-helpers/app.ts';
+import { AppServer, bootMcpApp, modernRequest, OfficeServer, type BootOptions, type McpApp } from './test-helpers/app.ts';
 
 const OFFICE = '/api/office/mcp';
 
-async function started() {
-  const booted = await bootMcpApp();
+async function started(options?: BootOptions) {
+  const booted = await bootMcpApp(options);
   const send = (init: RequestInit, path = OFFICE) => booted.kernel.request(path, init);
   const withToken = (init: RequestInit): RequestInit => ({
     ...init,
@@ -146,8 +146,8 @@ describe('the request ladder of an MCP endpoint', () => {
     expect([named.status, (await rpc(named)).error?.code]).toEqual([400, -32020]);
   });
 
-  it('answers the resources methods as unknown until they have code, after the checks of the ladder', async () => {
-    const { send, office } = await started();
+  it('answers the resources methods of a server that registered no resources as unknown, after the checks of the ladder', async () => {
+    const { send, office } = await started({ office: { tools: [] } });
     const list = await send(modernRequest('resources/list', {}, { token: office.plainText }).init);
     const read = await send(
       modernRequest('resources/read', { uri: 'app://a' }, { token: office.plainText, headers: { 'mcp-name': 'app://a' } }).init,
@@ -202,9 +202,7 @@ describe('the header lines of the connection', () => {
     expect([plain.status, (await rpc(plain)).error?.code], 'an in-process request: the comma counts as a repetition').toEqual([
       400, -32020,
     ]);
-    expect([encoded.status, (await rpc(encoded)).error?.code], 'past the ladder: the method has no code yet').toEqual([
-      404, -32601,
-    ]);
+    expect([encoded.status, (await rpc(encoded)).error?.code], 'past the ladder: the URI is looked up').toEqual([200, -32602]);
   });
 
   it('refuses a comma in the protocol version and in Mcp-Method when the request has no raw header lines', async () => {
@@ -302,7 +300,7 @@ describe('the header lines of the connection', () => {
         const once = await post(running.port, lines(booted.office.plainText, ['Mcp-Method', 'server/discover']), discoverBody);
 
         expect([single.status, single.body.error?.code], 'one line with a comma is a URI: past the ladder').toEqual([
-          404, -32601,
+          200, -32602,
         ]);
         expect([twice.status, twice.body.error?.code], 'the same name twice').toEqual([400, -32020]);
         expect([twiceMethod.status, twiceMethod.body.error?.code], 'the same method twice').toEqual([400, -32020]);

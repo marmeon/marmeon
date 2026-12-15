@@ -53,6 +53,10 @@ export function storedResource(resource: unknown): StoredResource | undefined {
 }
 
 const MIME_TYPE = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/;
+
+/** Whether `value` is a `type/subtype` of at most 255 characters. */
+export const isMimeType = (value: string): boolean => value.length <= 255 && MIME_TYPE.test(value);
+
 const REFUSED_SCHEMES = ['javascript:', 'data:', 'file:'];
 
 /** Checks `options` and stores them for `server`; every mistake is a `TypeError` with error code H17. */
@@ -97,8 +101,8 @@ export function makeResource<U, J>(server: McpServerDefinition<U>, given: McpRes
       throw mcpError(`${where(`"${field}"`)} must be a string.`);
   }
 
-  if (options.mimeType !== undefined && (typeof options.mimeType !== 'string' || !MIME_TYPE.test(options.mimeType))) {
-    throw mcpError(`${where('"mimeType"')} must be a type/subtype such as "application/json".`);
+  if (options.mimeType !== undefined && (typeof options.mimeType !== 'string' || !isMimeType(options.mimeType))) {
+    throw mcpError(`${where('"mimeType"')} must be a type/subtype of at most 255 characters, such as "application/json".`);
   }
 
   const scopes = copyScopes(options.scopes, where('"scopes"'));

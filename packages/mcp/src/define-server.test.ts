@@ -354,6 +354,7 @@ describe('resource()', () => {
     ['a title that is no string', { title: 1 }, /"title"/],
     ['a description that is no string', { description: 1 }, /"description"/],
     ['a mime type that is none', { mimeType: 'json' }, /"mimeType"/],
+    ['a mime type over 255 characters', { mimeType: `text/${'a'.repeat(251)}` }, /"mimeType"/],
     ['no scopes', { scopes: [] }, /"scopes"/],
     ['a scope twice', { scopes: ['a', 'a'] }, /"scopes".*twice/],
     ['a hole in the scopes', { scopes: Object.assign([], { 1: 'x' }) }, /"scopes"/],
