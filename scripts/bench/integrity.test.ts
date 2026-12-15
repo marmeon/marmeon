@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, wr
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../test/temp-dir.js';
+import { listenerSource, socketProblem } from './request-worker.ts';
 import { ensureImportable, ensurePrivateDir, importProblem, removeNodeModules } from './integrity.ts';
 
 /** A fixture checkout with one installed package stands in for a bench worktree. */
@@ -119,5 +120,27 @@ describe.skipIf(process.getuid === undefined)('pnpm bench — the checkouts live
 
     symlinkSync(target, link);
     expect(() => ensurePrivateDir(link)).toThrow(/not a plain directory/);
+  });
+});
+
+describe('pnpm bench --socket — the listener of the measured side', () => {
+  it('uses the adapter listener of a checkout without node-listener.ts and node-listener.ts of one with it', () => {
+    const dir = tempDir('marmeon-bench-listener-');
+
+    expect(listenerSource(dir)).toBe('hono-adapter');
+    mkdirSync(join(dir, 'packages/server/src'), { recursive: true });
+    writeFileSync(join(dir, 'packages/server/src/node-listener.ts'), '');
+    expect(listenerSource(dir)).toBe('node-listener');
+  });
+});
+
+describe('pnpm bench --socket — a side without the response guard is refused', () => {
+  it('names the side and the commit to start from, and lets a checkout with the guard run', () => {
+    const dir = tempDir('marmeon-bench-guard-');
+
+    expect(socketProblem('base ac4b238aa', dir)).toMatch(/--socket: base ac4b238aa .*needs a checkout from 1a3e3b819 on/);
+    mkdirSync(join(dir, 'packages/server/src'), { recursive: true });
+    writeFileSync(join(dir, 'packages/server/src/response-guard.ts'), '');
+    expect(socketProblem('base ac4b238aa', dir)).toBeUndefined();
   });
 });

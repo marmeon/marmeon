@@ -3,15 +3,20 @@
  * `createTestApp` of that checkout, SQLite in memory and seeded, `SESSION_DRIVER=memory` as its `.env.test` says — and sends the
  * scenarios' requests one after the other through the kernel, as the tests do. The checkout may be an older commit (a base in a
  * `git worktree`): this file uses only what every checkout from `f785159` on has — the base CONTRIBUTING's numbers compare against.
+ * The socket variant (`BENCH_SOCKET`) needs a checkout from `1a3e3b819` on: it imports `packages/server/src/response-guard.ts`.
  *
  * Started by `requests.ts` with the cwd `<checkout>/apps/web-app`, `NODE_ENV=test`, the source condition and the checkout's injection
  * hook. Environment: `BENCH_SCENARIOS` (comma-separated), `BENCH_ROUNDS` (rounds per scenario, the median counts), `BENCH_REQUESTS`
  * (per round), `BENCH_ENCRYPT` (`SESSION_ENCRYPT`, default false), `BENCH_WITHOUT` (measures switched off — `shims.ts` does the
- * rest), `BENCH_CHECK` (1: one CSRF-protected POST first, for the counters), `BENCH_PROFILE` (a file: a CPU profile of the measured
+ * rest), `BENCH_SOCKET` (1: the requests go over a real Node server on 127.0.0.1, one keep-alive connection, with the listener
+ * of the measured checkout), `BENCH_CHECK` (1: one CSRF-protected POST first, for the counters), `BENCH_PROFILE` (a file: a CPU profile of the measured
  * rounds only, through the inspector). Prints one JSON line.
  */
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
+import { Agent, createServer, request as httpRequest, type Server } from 'node:http';
 import { Session } from 'node:inspector/promises';
+import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -34,6 +39,18 @@ export const WORKER_MODULES = [
   'apps/web-app/modules/auth/index.ts',
   'packages/server/src/index.ts',
 ] as const;
+
+/** The listener a checkout's server runs behind `createServer`: its own `node-listener.ts` when it has one, else the adapter's. */
+export function listenerSource(repo: string): 'node-listener' | 'hono-adapter' {
+  return existsSync(join(repo, 'packages/server/src/node-listener.ts')) ? 'node-listener' : 'hono-adapter';
+}
+
+/** The refusal of `--socket` for a checkout without `response-guard.ts`, which the socket variant imports; undefined when it can run. */
+export function socketProblem(label: string, repo: string): string | undefined {
+  return existsSync(join(repo, 'packages/server/src/response-guard.ts'))
+    ? undefined
+    : `--socket: ${label} (${repo}) has no packages/server/src/response-guard.ts — --socket needs a checkout from 1a3e3b819 on.`;
+}
 
 const repo = process.argv[2];
 
@@ -69,6 +86,9 @@ async function run(repo: string): Promise<void> {
     env: { SESSION_ENCRYPT: process.env.BENCH_ENCRYPT ?? 'false' },
   });
 
+  let httpServer: Server | undefined;
+  let closeSocket = () => {};
+
   try {
     const users = await app.make(UserRepository).query().selectAll().orderBy('id').execute();
     const browser = { 'sec-fetch-site': 'same-origin', referer: 'http://localhost/login' };
@@ -83,23 +103,83 @@ async function run(repo: string): Promise<void> {
     // The server's work only: a kernel of the booted app, the request as a browser sends it (its cookies as the server set them),
     // the body read, the terminate hooks awaited — none of the test helpers' cookie decryption and session reading per response.
     const kernel = createHttpKernel(app.application);
+    const socket = process.env.BENCH_SOCKET === '1';
+
+    if (socket) {
+      // The listener of the measured side, as its `listen()` builds it: guarded, over the kernel's `fetch`.
+      const { guarded } = await imp('packages/server/src/response-guard.ts');
+      let listener;
+
+      if (listenerSource(repo) === 'node-listener') {
+        const { nodeListener } = await imp('packages/server/src/node-listener.ts');
+
+        listener = guarded(nodeListener(kernel.fetch));
+      } else {
+        const adapter = createRequire(join(repo, 'packages/server/package.json')).resolve('@hono/node-server');
+        const { getRequestListener } = await import(pathToFileURL(adapter).href);
+
+        listener = guarded(
+          getRequestListener((request: Request, env: { incoming: { socket: { remoteAddress?: string } } }) =>
+            kernel.fetch(request, { remoteAddress: env.incoming.socket.remoteAddress }),
+          ),
+        );
+      }
+
+      httpServer = createServer(listener);
+      await new Promise<void>((resolve) => httpServer!.listen(0, '127.0.0.1', resolve));
+    }
+
     const page = { 'x-marmeon': '1', accept: 'text/html, application/xhtml+xml', ...browser };
     const guestInit = { headers: { ...page, cookie: cookiesOf(failed.headers) } };
     const userInit = { headers: { ...page, cookie: cookiesOf(signedIn.headers) } };
     const documentInit = {
       headers: { accept: 'text/html', 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', cookie: cookiesOf(failed.headers) },
     };
-    const send: Record<ScenarioName, () => Promise<Response>> = {
-      login: () => kernel.request('/login', guestInit),
-      'login-guest': () => kernel.request('/login', { headers: page }),
-      'login-document': () => kernel.request('/login', documentInit),
-      people: () => kernel.request('/people', userInit),
+    const inits: Record<ScenarioName, RequestInit> = {
+      login: guestInit,
+      'login-guest': { headers: page },
+      'login-document': documentInit,
+      people: userInit,
     };
+    const paths: Record<ScenarioName, string> = {
+      login: '/login',
+      'login-guest': '/login',
+      'login-document': '/login',
+      people: '/people',
+    };
+    let send: (name: ScenarioName) => Promise<{ status: number }> = async (name) => {
+      const response = await kernel.request(paths[name], inits[name]);
+
+      await response.arrayBuffer();
+
+      return response;
+    };
+
+    if (socket) {
+      const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+      const port = (httpServer!.address() as AddressInfo).port;
+
+      send = (name) =>
+        new Promise((resolve, reject) => {
+          const outgoing = httpRequest(
+            { host: '127.0.0.1', port, path: paths[name], agent, headers: inits[name].headers as Record<string, string> },
+            (incoming) => {
+              incoming.on('error', reject);
+              incoming.on('end', () => resolve({ status: incoming.statusCode! }));
+              incoming.resume();
+            },
+          );
+
+          outgoing.on('error', reject);
+          outgoing.end();
+        });
+      closeSocket = () => agent.destroy();
+    }
+
     const loop = async (name: ScenarioName, n: number) => {
       for (let i = 0; i < n; i++) {
-        const response = await send[name]();
+        const response = await send(name);
 
-        await response.arrayBuffer();
         await kernel.settle();
         if (response.status !== 200) throw new Error(`${name}: ${response.status}`);
       }
@@ -151,6 +231,9 @@ async function run(repo: string): Promise<void> {
       `${JSON.stringify({ scenarios: results, requests: requests * rounds, ...(counters ? { counters } : {}) })}\n`,
     );
   } finally {
+    closeSocket();
+    httpServer?.closeAllConnections();
+    await new Promise<void>((resolve) => (httpServer ? httpServer.close(() => resolve()) : resolve()));
     await app.close();
   }
 }

@@ -5,10 +5,11 @@
  *   pnpm bench login --base f785159 --without all      # adds this checkout with the four security measures off (shims.ts; counted, proven 0)
  *   pnpm bench login --without epoch --without csp     # one variant per --without: the cost of a single measure
  *   pnpm bench people                                  # GET /people signed in
+ *   pnpm bench login --socket                          # the same request over a real Node server (one keep-alive connection)
  *   pnpm bench login --profile [--base f785159]        # CPU profile of the measured requests: top lists (self, inclusive) and the diff
  *
  * Every side runs from a worktree under `$TMPDIR/marmeon-bench/` (CONTRIBUTING.md, "Benchmarks"); compare sides of one call only.
- * Options: `--scenario <name>` (repeatable), `--encrypt`/`--encrypt-too`, `--rounds`, `--requests`, `--runs`, `--in-place`, `--checkout <label>=<dir>`.
+ * Options: `--scenario <name>` (repeatable), `--encrypt`/`--encrypt-too`, `--rounds`, `--requests`, `--runs`, `--in-place`, `--socket`, `--checkout <label>=<dir>`.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -18,7 +19,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { ensureImportable, ensurePrivateDir, importProblem, type ImportProbe } from './integrity.ts';
-import { SCENARIOS, WORKER_MODULES, type ScenarioName } from './request-worker.ts';
+import { SCENARIOS, WORKER_MODULES, socketProblem, type ScenarioName } from './request-worker.ts';
 import { MEASURES, parseMeasures, type Measure } from './shims.ts';
 import { welch } from './stats.ts';
 
@@ -59,6 +60,7 @@ export async function main(name: string, argv: string[]): Promise<number> {
       'encrypt-too': { type: 'boolean' },
       profile: { type: 'boolean' },
       'in-place': { type: 'boolean' },
+      socket: { type: 'boolean' },
     },
   });
   const scenarios = (values.scenario ?? DEFAULT_SCENARIOS[name]!) as ScenarioName[];
@@ -100,7 +102,16 @@ export async function main(name: string, argv: string[]): Promise<number> {
     for (const variant of variants.slice())
       variants.push({ ...variant, label: `${variant.label} +encrypt`, encrypt: true, of: variant });
 
-  const env = { BENCH_SCENARIOS: scenarios.join(',') };
+  const socket = values.socket === true;
+
+  if (socket)
+    for (const variant of variants) {
+      const problem = socketProblem(variant.label, variant.checkout);
+
+      if (problem !== undefined) throw new Error(problem);
+    }
+
+  const env = { BENCH_SCENARIOS: scenarios.join(','), ...(socket ? { BENCH_SOCKET: '1' } : {}) };
 
   if (variants.some((variant) => variant.without.length > 0)) await check(variants, env);
 
@@ -110,7 +121,7 @@ export async function main(name: string, argv: string[]): Promise<number> {
   const results = new Map<Variant, Record<string, number[]>>(variants.map((variant) => [variant, {}]));
 
   log(
-    `${runs} runs × ${variants.length} variants, each ${values.rounds} × ${values.requests} requests per scenario (${scenarios.join(', ')})`,
+    `${runs} runs × ${variants.length} variants, each ${values.rounds} × ${values.requests} requests per scenario (${scenarios.join(', ')})${socket ? ', over a socket' : ''}`,
   );
   for (let run = 0; run < runs; run++) {
     for (const variant of run % 2 === 0 ? variants : variants.toReversed()) {
@@ -128,7 +139,7 @@ export async function main(name: string, argv: string[]): Promise<number> {
     }
   }
 
-  report(variants, results, scenarios);
+  report(variants, results, scenarios, socket);
 
   return 0;
 }
@@ -319,9 +330,12 @@ function report(
   variants: readonly Variant[],
   results: Map<Variant, Record<string, number[]>>,
   scenarios: readonly ScenarioName[],
+  socket: boolean,
 ): void {
   for (const scenario of scenarios) {
-    out(`\n${scenario} — ${SCENARIOS[scenario]} (µs per request; median of the runs, each the median of its rounds)`);
+    out(
+      `\n${scenario} — ${SCENARIOS[scenario]}${socket ? ' [socket: real Node server, keep-alive]' : ''} (µs per request; median of the runs, each the median of its rounds)`,
+    );
     for (const variant of variants) {
       const values = results.get(variant)![scenario]!;
 

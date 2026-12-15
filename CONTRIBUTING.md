@@ -286,6 +286,10 @@ alternate in fresh processes, and the report gives the median, the mean's 95 % c
 and the location of the worktrees changed results by several per cent, so every side runs from the same place.
 `--without <measure>` (`session-hash`, `fetch-metadata`, `csp`, `epoch`; `all` for all four) switches one of the request path's
 security measures off in one variant — counted, and refused when one still runs — so its cost shows on its own.
+`--socket` sends the same requests to a bare `createServer` on `127.0.0.1` (one keep-alive connection, the body read) instead of
+through the kernel. It measures the request listener of the measured side (`guarded` over the kernel's `fetch`), not the server
+`listen()` builds. The client runs in the same process, so its HTTP parsing is in the numbers, the same for every side. Compare
+`--socket` numbers only with each other; a side needs a checkout from `1a3e3b819` on, older ones are refused.
 
 What one request cost the server at `0dd3448`, measured with `pnpm bench login` and `pnpm bench people` (`SESSION_ENCRYPT=false`;
 median of 6 alternating runs, each the median of 3 × 10 000 requests) on an Apple M1 Pro (16 GB) with Node 26.10:
