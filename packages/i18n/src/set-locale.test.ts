@@ -109,6 +109,8 @@ const routes = defineRoutes((Root) => {
   localized.get('/about', AboutController).name('about');
   localized.get('/about/features/:feature', AboutController).name('about.feature');
   localized.get('/help/:slug', TranslatedController).name('help');
+  localized.get('/docs/*', AboutController);
+  localized.get('/files/:path*', AboutController);
   open.get('/about-plain', AboutController).name('about-plain');
   open.get('/translated-plain', PlainTranslatedController).name('translated-plain');
   open.get('/session/:locale', SessionLocaleController);
@@ -258,6 +260,23 @@ describe('SetLocale on a localized route', () => {
       en: '/en/about',
       de: '/de/about',
       'x-default': '/about',
+    });
+  });
+
+  it('carries the rest of the path of a trailing /* into the alternates, as the named rest does', async () => {
+    const { send } = await boot();
+    const anonymous = await pageOf(await send('/en/docs/a/b?tab=1', { headers: visit }));
+    const named = await pageOf(await send('/en/files/a/b?tab=1', { headers: visit }));
+
+    expect(anonymous.alternates).toEqual({
+      en: '/en/docs/a/b?tab=1',
+      de: '/de/docs/a/b?tab=1',
+      'x-default': '/docs/a/b?tab=1',
+    });
+    expect(named.alternates).toEqual({
+      en: '/en/files/a/b?tab=1',
+      de: '/de/files/a/b?tab=1',
+      'x-default': '/files/a/b?tab=1',
     });
   });
 

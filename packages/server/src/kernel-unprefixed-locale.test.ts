@@ -583,7 +583,7 @@ describe('createHttpKernel — a Referer on a path the sitemap answers', () => {
     Route.localized().get('/:slug', () => 'slug');
   });
 
-  it('does not point to the /:slug address for /sitemap%2Exml, which Hono matches as /sitemap.xml', async () => {
+  it('does not point to the /:slug address for /sitemap%2Exml, which the table matches as /sitemap.xml', async () => {
     const { application, kernel } = await boot([taking], locales('de'));
     const ended: HttpRequestMessage[] = [];
     const off = channels.subscribe(application, 'http.request', { end: (message) => void ended.push(message) });

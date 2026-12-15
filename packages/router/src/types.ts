@@ -28,7 +28,7 @@ type ParamEntry<Segment extends string> = Segment extends `${infer Name}{${strin
       : { [K in Segment]: string };
 
 /**
- * Extracts typed parameters from a Hono-style path. A parameter is a whole segment (`/:name`); a `:` inside a segment is text,
+ * Extracts typed parameters from a route path. A parameter is a whole segment (`/:name`); a `:` inside a segment is text,
  * as everywhere else a pattern is read.
  *
  * @example ExtractParams<'/teams/:team/users/:id?'> // { team: string; id?: string }

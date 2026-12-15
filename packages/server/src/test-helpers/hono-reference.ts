@@ -1,7 +1,7 @@
 import { tokenizePattern } from '@marmeon/router/internal';
 
 /**
- * The path as Hono compiles it: a parameter that takes the rest of the path (`:path*`) becomes Hono's wildcard, which only
+ * The path as Hono compiles it, for comparing the route table with Hono's router: a parameter that takes the rest of the path (`:path*`) becomes Hono's wildcard, which only
  * decides that the route answers (the router reads the value itself). A constraint with a top-level alternative
  * (`:role{guest|admin}`) is enclosed in a non-capturing group: Hono's RegExpRouter can end a constraint at a later `}` (after
  * `\{1}`), and the group keeps the alternative inside its own constraint. Every other constraint, and `Route.path` itself,

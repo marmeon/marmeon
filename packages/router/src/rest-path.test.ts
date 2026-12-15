@@ -161,3 +161,65 @@ describe('the variant without a locale of a localized rest route', () => {
     expect([slash.status, slash.headers.get('location')]).toEqual([301, '/leistungen']);
   });
 });
+
+describe('Router.dispatch with a route that ends in /*', () => {
+  const seen: unknown[] = [];
+  const router = new Router().load(
+    defineRoutes((Route) => {
+      Route.authorize(everyone).get('/files/*', (ctx: { params: object }) => {
+        seen.push({ ...ctx.params });
+
+        return 'files';
+      });
+      Route.authorize(everyone).get('/api/:v/*', (ctx: { params: object }) => {
+        seen.push({ ...ctx.params });
+
+        return 'api';
+      });
+    }),
+  );
+  const [files, api] = router.routes as [(typeof router.routes)[number], (typeof router.routes)[number]];
+  const run = (route: typeof files, url: string, params: Record<string, string> = {}) =>
+    router.dispatch(route, { request: new Request(`http://localhost${url}`), params });
+
+  it('answers the path and everything below, and hands the controller no value for the star', async () => {
+    seen.length = 0;
+    expect((await run(files, '/files')).status).toBe(200);
+    expect((await run(files, '/files/a/b', { '*': 'evil' })).status).toBe(200);
+    expect((await run(api, '/api/v1/x/y', { v: 'v1' })).status).toBe(200);
+    expect(seen).toEqual([{}, {}, { v: 'v1' }]);
+  });
+
+  it('sends a trailing slash to the path without it and answers 404 for what the rest refuses', async () => {
+    const response = await run(files, '/files/');
+
+    expect([response.status, response.headers.get('location')]).toEqual([301, '/files']);
+    for (const url of ['/files/a%2Fb', '/files//x']) await expect(run(files, url), url).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe('the variant without a locale of a localized route that ends in /*', () => {
+  const router = new Router().load(
+    defineRoutes(
+      (Route) =>
+        void Route.localized()
+          .authorize(everyone)
+          .get('/files/*', () => 'page'),
+    ),
+  );
+  const variant = router.registrationOrder.find((route) => route.generatedFrom)!;
+  const urlLocales = { supported: ['de', 'en'], preferred: async () => 'de' } as never;
+  const run = (url: string) =>
+    router.dispatch(variant, { request: new Request(`http://app.test${url}`), params: {} }, { urlLocales });
+
+  it('carries the rest into the redirect as a named rest does', async () => {
+    for (const [url, location] of [
+      ['/files/a/b', '/de/files/a/b'],
+      ['/files', '/de/files'],
+    ] as const) {
+      const response = await run(url);
+
+      expect([url, response.status, response.headers.get('location')]).toEqual([url, 302, location]);
+    }
+  });
+});

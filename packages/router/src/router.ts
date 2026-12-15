@@ -40,7 +40,8 @@ import type {
   MiddlewareHandler,
 } from './types.ts';
 import { localLocation } from './local-location.ts';
-import { matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
+import { ANONYMOUS_REST, anonymousRestOf, matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
+import { requestPath } from './request-path.ts';
 import { restParam, restShape } from './rest-path.ts';
 import { fillPath, namesLocaleSegment, toSearchParams, urlFor, withoutLocale, type Query } from './url.ts';
 
@@ -135,7 +136,7 @@ const RESERVED_PREFIX = '/_marmeon';
 /**
  * A decoded path as the server's matching sees it, or `undefined` when no fallback would be given it: the one rule the rest
  * parameter reads a request with (no empty or dot segment, no `\` or control character, no trailing `/`), each segment encoded,
- * then `decodeURI` with `%25` kept (the server writes it `%2525` first, so a literal `%` stays one) and `%2F`, `%3F` and the
+ * then read as the server reads a request path (`requestPath`: `%25` kept, so a literal `%` stays one) and `%2F`, `%3F` and the
  * other reserved characters left as they are.
  */
 function seenByServer(path: string): string | undefined {
@@ -144,8 +145,9 @@ function seenByServer(path: string): string | undefined {
 
   if (segments.some((segment) => restSegmentProblem(segment) !== undefined)) return undefined;
   try {
-    return decodeURI(`/${segments.map(encodeURIComponent).join('/')}`.replace(/%25/g, '%2525'));
+    return requestPath(`/${segments.map(encodeURIComponent).join('/')}`);
   } catch {
+    // `encodeURIComponent` throws on a lone surrogate: not a path any request could carry.
     return undefined;
   }
 }
@@ -830,7 +832,7 @@ export class Router {
     const conflicts: RouteConflict[] = [];
     /** The routes seen so far in registration order; `prefix` is the shape before the rest parameter of a route that ends in one. */
     const before: { readonly route: RouteDefinition; readonly shape: string; readonly prefix: string | undefined }[] = [];
-    // Hono answers HEAD through the GET routes: a route of HEAD alone never matches, so it keeps nothing from a later route.
+    // HEAD runs through the GET routes: a route of HEAD alone never matches, so it keeps nothing from a later route.
     const answered = (first: RouteDefinition): readonly HttpMethod[] => first.methods.filter((method) => method !== 'HEAD');
 
     for (const route of this.registrationOrder) {
@@ -901,6 +903,7 @@ export class Router {
         );
       }
 
+      // A trailing `/*` has no name: its value serves the redirects of a localized route and never reaches `ctx.params`.
       input = { request: given.request, params: { ...given.params, [rest.name]: found.value } };
     }
 
@@ -956,7 +959,7 @@ export class Router {
     try {
       path = fillPath(route.routeName ?? route.path, withoutLocale(route.path), values).path;
     } catch {
-      // Hono decodes the path: `%2E%2E` arrives as `..`, which `fillPath` refuses — such a URL is no page.
+      // The server matches the decoded path: `%2E%2E` arrives as `..`, which `fillPath` refuses — such a URL is no page.
       path = undefined;
     }
 
@@ -988,17 +991,23 @@ export class Router {
 
     if (problems === undefined) this.#judged.set(route, (problems = this.#problemsOf(route)));
     if (problems.length > 0) return Promise.reject(new RouteAccessError(formatAccessProblems(problems, { path: showPath })));
+    const anonymousRest = input.params[ANONYMOUS_REST];
+
+    if (anonymousRest === undefined) anonymousRestOf.delete(input.request);
+    else anonymousRestOf.set(input.request, anonymousRest);
     // Frozen, flat: a layer extends the context with next({…}) and cannot assign to it (deep values stay as they are).
     const ctx: HttpContext = Object.freeze({
       ...state,
       request: input.request,
-      params: Object.freeze({ ...input.params }),
+      params: Object.freeze(Object.fromEntries(Object.entries(input.params).filter(([key]) => key !== ANONYMOUS_REST))),
       route,
       [ANSWER_SLOT]: new AnswerSlot(),
     });
     // Security invariant: the values come from the URL path only (`input.params`, the router's own match) — never `finalCtx.params`,
     // which holds the bound records after `bindParams`, and never a value a middleware added.
-    const paramNames = new Set(tokenizePattern(route.path).flatMap((token) => ('name' in token ? [token.name] : [])));
+    const paramNames = new Set(
+      tokenizePattern(route.path).flatMap((token) => ('name' in token && token.name !== ANONYMOUS_REST ? [token.name] : [])),
+    );
     const routeParams = Object.freeze(
       Object.fromEntries(Object.entries(input.params).filter(([key, value]) => paramNames.has(key) && typeof value === 'string')),
     );
@@ -1014,7 +1023,8 @@ export class Router {
         async (afterMiddleware) => {
           try {
             // No bindings, checks or interceptor for the route without its locale: it answers with the redirect and nothing else.
-            if (route.generatedFrom) return redirectToLocale(route.generatedFrom, afterMiddleware, options.urlLocales);
+            if (route.generatedFrom)
+              return redirectToLocale(route.generatedFrom, afterMiddleware, options.urlLocales, input.params[ANONYMOUS_REST]);
             // Bindings after the middleware (authentication answers before a 404 could tell what exists),
             // before `authorize` (which may look at the bound record).
             const finalCtx: HttpContext = route.bindings.length
@@ -1192,7 +1202,7 @@ export class Router {
         );
       }
 
-      // The server answers `/assets` and everything below it with a 404 before any fallback; compared in the case Hono matches.
+      // The server answers `/assets` and everything below it with a 404 before any fallback; compared in the case the server matches.
       const under = slotPrefix(route);
 
       if (under === '/assets' || under.startsWith('/assets/')) {
@@ -1427,7 +1437,13 @@ function checkSitemapRoute(route: RouteDefinition): void {
     tokenizePattern(route.localized ? route.path.replace(/^\/:locale/, '') : route.path).some((token) => 'name' in token) &&
     !(isControllerClass(route.action) && typeof route.action.prototype.sitemap === 'function')
   ) {
-    refuse('the path has parameters, so its controller needs a sitemap() method that returns the entries (a closure cannot)');
+    const named = tokenizePattern(route.localized ? route.path.replace(/^\/:locale/, '') : route.path).filter(
+      (token) => 'name' in token && token.name !== ANONYMOUS_REST,
+    );
+
+    refuse(
+      `the path ${named.length === 0 ? 'takes the rest of the path' : 'has parameters'}, so its controller needs a sitemap() method that returns the entries (a closure cannot)`,
+    );
   }
 }
 
@@ -1446,16 +1462,21 @@ async function redirectToLocale(
   target: RouteDefinition,
   ctx: HttpContext,
   urlLocales: UrlLocales | undefined,
+  anonymousRest?: string,
 ): Promise<Response> {
   if (!urlLocales)
     throw new Error(`${target.path} is a localized route: the locales it can name are missing — @marmeon/i18n binds them.`);
-  // Hono decodes the path: `%2E%2E` arrives as `..`, which `fillPath` refuses — such a URL is no page.
+  // The server matches the decoded path: `%2E%2E` arrives as `..`, which `fillPath` refuses — such a URL is no page.
   if (Object.values(ctx.params).some((value) => value === '.' || value === '..')) throw new HttpError(404);
   const locale = await urlLocales.preferred(ctx);
 
   if (!urlLocales.supported.includes(locale))
     throw new Error(`The preferred locale [${locale}] is none of the supported ones (${urlLocales.supported.join(', ')}).`);
-  const { path } = fillPath(target.routeName ?? target.path, target.path, { ...(ctx.params as Record<string, string>), locale });
+  const { path } = fillPath(target.routeName ?? target.path, target.path, {
+    ...(ctx.params as Record<string, string>),
+    ...(anonymousRest === undefined ? {} : { [ANONYMOUS_REST]: anonymousRest }),
+    locale,
+  });
 
   return new Response(null, {
     status: 302,

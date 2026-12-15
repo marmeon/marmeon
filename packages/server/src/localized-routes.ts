@@ -5,7 +5,7 @@ import { asciiLower, matchParams, tokenizePattern, withoutLocale } from '@marmeo
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** The Hono path of a localized route: its `/:locale` limited to the locales of the app, in their spelling (`/:locale{en|de|de-AT}`). */
+/** The route pattern of a localized route: its `/:locale` limited to the locales of the app, in their spelling (`/:locale{en|de|de-AT}`). */
 export function localizedPath(path: string, supported: readonly string[]): string {
   return path.replace(/^\/:locale/, `/:locale{${supported.map(escapeRegExp).join('|')}}`);
 }
@@ -114,7 +114,7 @@ export function checkLocalizedRoutes(
   const taken = router.registrationOrder.filter((route) => !route.generatedFrom);
 
   if (unprefixed !== undefined) {
-    // Hono answers HEAD through the GET routes: a route of HEAD alone never runs, so it answers nothing (as `routeConflicts` counts).
+    // HEAD is answered through the GET routes: a route of HEAD alone never runs, so it answers nothing (as `routeConflicts` counts).
     const methodsOf = (route: { methods: readonly string[] }) => new Set(route.methods.filter((method) => method !== 'HEAD'));
     const listed = router.routes.some((route) => route.inSitemap);
     const order = router.registrationOrder;

@@ -25,7 +25,7 @@ import type {
   RouteBinding,
   Simplify,
 } from './types.ts';
-import { patternProblem, tokenizePattern } from './pattern.ts';
+import { ANONYMOUS_REST, patternProblem, tokenizePattern } from './pattern.ts';
 
 /** What `with` takes for a binder that loads nothing besides the record — the message the compiler shows. */
 type NoRelations = 'this binder loads nothing with the record — only one with a routeBindingWith does, such as a repository';
@@ -504,7 +504,9 @@ export class Route<
     const problem = patternProblem(fullPath);
 
     if (problem) throw new Error(withCode('H13', `${problem} See docs/routing.md#parameter-names.`));
-    const names = new Set(tokenizePattern(fullPath).flatMap((token) => ('name' in token ? [token.name] : [])));
+    const names = new Set(
+      tokenizePattern(fullPath).flatMap((token) => ('name' in token && token.name !== ANONYMOUS_REST ? [token.name] : [])),
+    );
     const bindings = this.#attributes.bindings ?? [];
 
     for (const { param } of bindings) {

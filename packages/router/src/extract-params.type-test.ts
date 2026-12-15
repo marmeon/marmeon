@@ -10,3 +10,6 @@ is<Equal<keyof ExtractParams<'/v:version/about'>, never>>();
 is<Equal<keyof ExtractParams<'/files/v1:x'>, never>>();
 is<Equal<ExtractParams<':id'>, { id: string }>>();
 is<Equal<ExtractParams<':team/members/:member?'>, { team: string } & { member?: string }>>();
+is<Equal<keyof ExtractParams<'/files/*'>, never>>();
+is<Equal<keyof ExtractParams<'/*'>, never>>();
+is<Equal<keyof ExtractParams<'/api/:v/*'>, 'v'>>();

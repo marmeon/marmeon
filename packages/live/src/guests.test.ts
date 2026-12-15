@@ -67,7 +67,7 @@ describe('a guest without a session follows a channel (no guest sessions)', asyn
     }
   });
 
-  it("the stream's path stays read-only however it is encoded — Hono matches the decoded path", async () => {
+  it("the stream's path stays read-only however it is encoded — the table matches the decoded path", async () => {
     const answer = await kernel.request('/board', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
     const cookie = answer.headers
       .getSetCookie()

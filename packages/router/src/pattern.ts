@@ -20,16 +20,27 @@ export interface ParameterToken {
 
 export type PatternToken = LiteralToken | ParameterToken;
 
+/** The name of the rest parameter a trailing `/*` stands for: no name a route can give, so it fills no value. */
+export const ANONYMOUS_REST = '*';
+
+/**
+ * What the anonymous rest of the matched path held, by request: `ctx.params` leaves it out, and the page alternates of a
+ * localized route need it to name the same page in every language. @internal
+ */
+export const anonymousRestOf = new WeakMap<Request, string>();
+
 /**
  * Reads a route pattern (`/users/:user/links/:link?`, `/archive/:year{[0-9]{4}}`) into literals and parameters — the one reading
  * of a pattern for URLs, the browser, the bind check, the server and the tables. A constraint runs to the `}` that closes its
  * `{`: braces nest, a character class (`[}]`) and a backslash escape are skipped. A constraint that is never closed is text ({@link patternProblem} refuses it).
  * A name is whatever follows `/:` up to `/`, `{`, `?` or `*`; a `*` after it makes the parameter the rest of the path. Whether it is a valid one is {@link isParameterName}'s to say.
+ * A `*` that is the whole last segment (`/files/*`, `/*`) is the rest of the path too, with the name {@link ANONYMOUS_REST}.
  */
 export function tokenizePattern(pattern: string): readonly PatternToken[] {
   const tokens: PatternToken[] = [];
   let text = '';
   let i = 0;
+  let closed = true;
 
   while (i < pattern.length) {
     if (pattern[i] !== '/' || pattern[i + 1] !== ':') {
@@ -51,6 +62,7 @@ export function tokenizePattern(pattern: string): readonly PatternToken[] {
 
       if (end === -1) {
         text += pattern.slice(i);
+        closed = false;
         break;
       }
 
@@ -64,6 +76,14 @@ export function tokenizePattern(pattern: string): readonly PatternToken[] {
     text = '';
     tokens.push({ name, constraint, optional, rest });
     i = cursor + (optional ? 1 : 0);
+  }
+
+  if (closed && text.endsWith('/*')) {
+    text = text.slice(0, -2);
+    if (text) tokens.push({ text });
+    tokens.push({ name: ANONYMOUS_REST, constraint: undefined, optional: false, rest: true });
+
+    return tokens;
   }
 
   if (text) tokens.push({ text });
@@ -101,6 +121,7 @@ export function isParameterName(name: string): boolean {
  * A constraint that is no regular expression on its own (`x)|(y`) is refused too: the router wraps a constraint in a group,
  * which would hide such a split and match the route by a prefix or a suffix. So is a back reference (`(a|b)\1`): the
  * constraints of a pattern are numbered together in one expression, and the number would not mean what it does alone.
+ * A `*` in fixed text that is not a whole last segment (`/files*`, or a star in the middle) is refused as well: it would match only a literal `*`.
  */
 export function patternProblem(pattern: string): string | undefined {
   const tokens = tokenizePattern(pattern);
@@ -110,8 +131,12 @@ export function patternProblem(pattern: string): string | undefined {
     if ('text' in token) {
       if (/\/:[^/{?]*\{/.test(token.text))
         return `Route pattern ${pattern} has a constraint that is never closed: every { needs its }.`;
+      if (token.text.includes('*'))
+        return `Route pattern ${pattern} has a * in its fixed text: there it matches only a literal *, and a route almost always means a wildcard, so the pattern is refused instead. Write /:rest* to take the rest of the path under a name, or end the pattern in /* to take it without one.`;
       continue;
     }
+
+    if (token.name === ANONYMOUS_REST) continue;
 
     if (!isParameterName(token.name)) {
       return `Route parameter [${token.name}] in ${pattern} is no name: use letters, digits and _, starting with a letter or _ (:user_id).`;
@@ -202,7 +227,7 @@ export function matchParams(pattern: string, pathname: string): Record<string, s
 
     // The rest of the path is nothing at all or a slash and the remainder, read raw like every other parameter.
     if (token.rest) {
-      source += `(?:/(${group}.*))?`;
+      source += `(?:/(${group}[^]*))?`;
       continue;
     }
 
@@ -222,7 +247,9 @@ export function matchParams(pattern: string, pathname: string): Record<string, s
 
   for (const [name, value] of Object.entries(found.groups ?? {})) if (value !== undefined) params[name] = value;
   // The rest of the path left out is `''`, as the server gives it.
-  for (const token of tokenizePattern(pattern)) if ('rest' in token && token.rest) params[token.name] ??= '';
+  for (const token of tokenizePattern(pattern)) {
+    if ('rest' in token && token.rest && token.name !== ANONYMOUS_REST) params[token.name] ??= '';
+  }
 
   return params;
 }

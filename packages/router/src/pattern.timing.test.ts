@@ -20,6 +20,11 @@ describe('the time of matching a path against a pattern', () => {
     expect(found).toBeUndefined();
   });
 
+  it('reads a rest value that holds a line break', () => {
+    expect(matchParams('/x/:rest*', '/x/a\nb')).toEqual({ rest: 'a\nb' });
+    expect(matchParams('/x/:rest*', `/x/a${String.fromCharCode(0x2028)}b`)).toEqual({ rest: `a${String.fromCharCode(0x2028)}b` });
+  });
+
   it('takes linear time for a long run of slashes a constraint accepts', () => {
     const path = `/files/a${'/'.repeat(100_000)}x`;
     let found: unknown;

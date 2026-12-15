@@ -22,7 +22,7 @@ export type { LabeledRoute } from './route-label.ts';
 export { PageAlternates } from './page-alternates.ts';
 export type { PageAlternatesSource } from './page-alternates.ts';
 export { UrlLocales } from './url-locales.ts';
-export { matchParams, tokenizePattern } from './pattern.ts';
+export { anonymousRestOf, matchParams, tokenizePattern } from './pattern.ts';
 export { localLocation } from './local-location.ts';
 export { addsOf, isMiddlewareClass } from './middleware.ts';
 export { withQueuedCookies } from './cookies.ts';
@@ -31,3 +31,6 @@ export { keepFromSharedCaches, keptFromSharedCaches, SharedCacheWarnings } from 
 export { clientIp, createRequestState, requestBytes } from './request.ts';
 export { buildSchema, messageOf, NOT_LIVE } from './request-definition.ts';
 export { isLiveValidation, liveValidationFields, VALIDATE_HEADER, VALIDATED_HEADER } from './live-validation.ts';
+export { decodeParam, requestPath } from './request-path.ts';
+export { compileRouteTable } from './route-table.ts';
+export type { RouteTable, TableEntry, TableMatch, TableMethod } from './route-table.ts';

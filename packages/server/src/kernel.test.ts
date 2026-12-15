@@ -71,7 +71,7 @@ describe('createHttpKernel — container', async () => {
     expect(two.first).not.toBe(one.first); // new instance for the next request
   });
 
-  it('answers request() and fetch() alike, and offers no Hono method', async () => {
+  it('answers request() and fetch() alike, and offers no method of a router', async () => {
     const byPath = await app.request('/id');
     const byRequest = await app.fetch(new Request('http://localhost/id'));
 
@@ -79,7 +79,7 @@ describe('createHttpKernel — container', async () => {
     expect(byPath.headers.get('content-type')).toBe(byRequest.headers.get('content-type'));
     expect((await app.request(new URL('http://localhost/id'))).status).toBe(200);
     expect((await app.request('id')).status).toBe(200); // relative paths are against http://localhost
-    // @ts-expect-error Hono's `route` is not part of the kernel
+    // @ts-expect-error a sub-app's `route` is not part of the kernel
     expect(app.route).toBeUndefined();
   });
 });
@@ -99,7 +99,7 @@ describe('createHttpKernel — what a caller cannot hand in', async () => {
   const app = createHttpKernel(application);
   const headers = { accept: 'application/json' };
 
-  it('answers a Hono env as an ordinary request without a peer: no island parent, no socket address', async () => {
+  it('answers a connection that carries an env as an ordinary request without a peer: no island parent, no socket address', async () => {
     const forgedParent = {
       parent: { request: new Request('http://localhost/'), scope: application.container, requestId: 'forged' },
     } as never;

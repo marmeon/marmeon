@@ -79,6 +79,39 @@ export const ROUTE_PATTERNS: readonly PatternCase[] = [
     misses: ['/files/v1x0/a/b', '/files/v1.0/a'],
   },
   { pattern: '/about', names: [], params: {}, filled: '/about', matches: [{ path: '/about', params: {} }], misses: ['/about/x'] },
+  {
+    pattern: '/files/*',
+    names: [],
+    params: {},
+    filled: '/files',
+    matches: [
+      { path: '/files', params: {} },
+      { path: '/files/a/b', params: {} },
+    ],
+    misses: ['/filesx', '/other'],
+  },
+  {
+    pattern: '/*',
+    names: [],
+    params: {},
+    filled: '/',
+    matches: [
+      { path: '/', params: {} },
+      { path: '/a/b', params: {} },
+    ],
+    misses: [],
+  },
+  {
+    pattern: '/api/:version/*',
+    names: ['version'],
+    params: { version: 'v1' },
+    filled: '/api/v1',
+    matches: [
+      { path: '/api/v1', params: { version: 'v1' } },
+      { path: '/api/v1/a/b', params: { version: 'v1' } },
+    ],
+    misses: ['/api', '/apix/v1'],
+  },
 ];
 
 /** Patterns the router cannot read the same way everywhere: they stop the start, saying `problem`. */
@@ -108,6 +141,10 @@ export const INVALID_PATTERNS: readonly { readonly pattern: string; readonly pro
   { pattern: '/b/:id{[\\k]}', problem: 'no regular expression on its own' },
   { pattern: '/k/:id{\\k<p>}', problem: 'no regular expression on its own' },
   { pattern: '/b/:id{*}', problem: 'no regular expression on its own' },
+  { pattern: '/a/*/b', problem: 'in its fixed text' },
+  { pattern: '/files*', problem: 'in its fixed text' },
+  { pattern: '/a*b', problem: 'in its fixed text' },
+  { pattern: '/a/:x/*/b', problem: 'in its fixed text' },
   { pattern: '/b/:id{x|(}', problem: 'no regular expression on its own' },
   { pattern: '/b/:id{(a|b)\\1}', problem: 'has a back reference' },
   { pattern: '/b/:id{a\\9}', problem: 'has a back reference' },

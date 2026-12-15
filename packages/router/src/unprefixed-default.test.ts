@@ -203,6 +203,17 @@ describe('the prefix of the unprefixed locale', () => {
     expect(show(await rest('/de/help'))).toEqual([301, '/help']);
   });
 
+  it('sends a route that ends in /* to its rest of the path as well', async () => {
+    const router = bound(
+      'de',
+      open((Route) => void Route.localized().get('/help/*', () => 'help')),
+    );
+    const rest = (url: string) => prefixed(router, '/:locale/help/*', url, { locale: 'de' });
+
+    expect(show(await rest('/de/help/a/b'))).toEqual([301, '/help/a/b']);
+    expect(show(await rest('/de/help'))).toEqual([301, '/help']);
+  });
+
   it('answers the page itself, with no redirect, without the mode', async () => {
     const router = bound(undefined, about);
 

@@ -455,6 +455,9 @@ A client that speaks HTTP/1.0 reads a response without a length to the end of th
 JSON are not compressed. A compressed response that carries a secret, such as the CSRF token, next to text an attacker controls
 leaks the secret byte by byte. Leave the proxy's compression off for them too. The templates do.
 
+The server sends only files whose real path lies in `dist/client/assets/` and whose name has no `%`. A link that leads out of
+that folder is not served.
+
 ## Traces
 
 With [OpenTelemetry](observability.md#a-callers-traceparent), every request from outside starts a trace of its own, and a caller's
