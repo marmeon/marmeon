@@ -202,7 +202,7 @@ export function matchParams(pattern: string, pathname: string): Record<string, s
 
     // The rest of the path is nothing at all or a slash and the remainder, read raw like every other parameter.
     if (token.rest) {
-      source += `(?:/(${group}.*))?`;
+      source += `(?:/(${group}[^]*))?`;
       continue;
     }
 

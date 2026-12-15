@@ -20,6 +20,12 @@ const routeAt = (router: Router, path: string) => {
 const about = open((Route) => void Route.localized().get('/about', () => 'about'));
 
 describe('Router.claimedBy()', () => {
+  it('names a route with a rest parameter for a path that holds a line separator', () => {
+    const router = web(open((Route) => void Route.get('/docs/:page*', () => 'docs')));
+
+    expect(router.claimedBy(`/docs/a${String.fromCharCode(0x2028)}b`)).toMatchObject({ by: 'route' });
+  });
+
   it('names the route that answers a GET path, and nothing for a free one', () => {
     const router = web(open((Route) => void Route.get('/about', () => 'a')));
 
