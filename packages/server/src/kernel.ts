@@ -90,6 +90,9 @@ import {
   formatAccessProblems,
   isLiveValidation,
   isResponse,
+  knownLength,
+  sizedJson,
+  sizedResponse,
   keepFromSharedCaches,
   isIslandAction,
   keptFromSharedCaches,
@@ -827,7 +830,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       try {
         return await toResponse(handler.render(error, request, { debug: showsDebug(failed) }), { request });
       } catch {
-        return new Response('Server Error', { status: 500 });
+        return sizedResponse('Server Error', { status: 500 });
       }
     }
   };
@@ -864,7 +867,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
 
         for (const name of ['content-length', 'content-encoding', 'transfer-encoding']) headers.delete(name);
 
-        return Response.json({ ...body, solution: shown }, { status: result.status, headers });
+        return sizedJson({ ...body, solution: shown }, { status: result.status, headers });
       }
 
       if (
@@ -931,12 +934,12 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       // Never back to a form with the errors flashed (that would write the session): the island has no form.
       const result =
         error instanceof ValidationError
-          ? Response.json({ message: error.message }, { status: 422 })
+          ? sizedJson({ message: error.message }, { status: 422 })
           : handler.render(error, request, { debug: showsDebug(request), translator });
 
       if (isResponse(result)) return result;
       if (isViewResult(result))
-        return Response.json(result.props, {
+        return sizedJson(result.props, {
           status: isResponseStatus(result.status) ? result.status : 500,
           headers: result.headers,
         });
@@ -944,7 +947,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       guardedLog(() => logger.error('Rendering the error of an island failed', { exception: redactor.text(printable(failure)) }));
     }
 
-    return Response.json(
+    return sizedJson(
       { message: 'Server Error' },
       { status: error instanceof HttpError && isResponseStatus(error.status) ? error.status : 500 },
     );
@@ -1563,7 +1566,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     };
     const response = await step();
 
-    return request.method === 'HEAD' ? new Response(null, response) : response;
+    return request.method === 'HEAD' ? headAnswer(response) : response;
   };
 
   // Behind a trusted proxy, the URL the client asked for (`X-Forwarded-Proto`/`-Host`). A plain HTML form's PUT, PATCH or
@@ -1635,14 +1638,26 @@ function pageSummary(
 
 /**
  * The answer to a HEAD, which runs as GET, without its body: a copy that has none, so a body that was read already is no matter.
- * Only one that says it can be released is cancelled: a disk's. An app's stream is left alone.
+ * Only one that says it can be released is cancelled: a disk's. An app's stream is left alone, never read or pulled. The copy
+ * carries the `Content-Length` of a body the framework built from a string (`knownLength`) and none else: not for a body-less
+ * answer either, because a handler may drop the body on HEAD alone (a file of unknown size), and `0` would then differ from its
+ * GET. A length or `transfer-encoding` the route set stays.
  */
 function headAnswer(answer: Response): Response {
+  const headers = new Headers(answer.headers);
+
+  if (!headers.has('content-length') && !headers.has('transfer-encoding')) {
+    // Before the cancel below: that disturbs the body, and a disturbed body has no known length.
+    const length = knownLength(answer);
+
+    if (length !== undefined) headers.set('content-length', String(length));
+  }
+
   const body = answer.body as (ReadableStream & { [RELEASABLE]?: boolean }) | null;
 
   if (body?.[RELEASABLE]) void body.cancel().catch(() => {});
 
-  return ownResponse(new Response(null, answer));
+  return ownResponse(new Response(null, { status: answer.status, statusText: answer.statusText, headers }));
 }
 
 /** The peer of a request handed to `fetch`: only the socket's address, and only as a string — nothing else a caller passes counts. */

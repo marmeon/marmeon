@@ -447,6 +447,16 @@ A value that is no address, range or `*` stops the start, and so does a range of
 
 `startServer()` holds a response to its `Content-Length`. It sends no byte past it, closes the connection when a body ends short of it or fails after its first bytes, and answers `500` without the error's text when a body fails before them. It cancels a body when the client has gone. It passes on no `Transfer-Encoding` or `Trailer` header of a route, and a `Content-Length` of a route only when it is one whole number. An adapter that runs the kernel outside `startServer()` has to do the same itself.
 
+A `HEAD` request gets the `Content-Length` its `GET` sends for these answers, whose body the framework made from a value: a string, an `Html`, an object or array, `json()`, the JSON of a page, a document rendered whole, a region, the sitemap and `robots.txt`, and the health checks. Other answers the framework builds, such as the error page in development, may have none.
+
+A `HEAD` request gets no `Content-Length` in these cases:
+
+- The body is a stream, or a `Response` your code builds from a body. A streamed page is one of them. `startServer()` never reads a body to answer a `HEAD`.
+- The answer has no body, or a middleware replaced the body. A handler can drop the body on `HEAD` alone, so the framework cannot know the size of the `GET`.
+- The status is 204 or 304.
+
+The length is that of the value the handler returns for the `HEAD`, so a handler that returns another value for `HEAD` than for `GET` makes the two differ. Set `Content-Length` yourself on a response without one when clients need its size. `startServer()` sends a `Content-Length` of a route as the paragraph above says, and adds none beside a `Transfer-Encoding` of a route.
+
 A client that speaks HTTP/1.0 reads a response without a length to the end of the connection. It cannot tell a body that failed from a whole one, because `startServer()` closes the connection and that client takes the bytes it received as the answer. Put a proxy that speaks HTTP/1.1 in front.
 
 ### Compression

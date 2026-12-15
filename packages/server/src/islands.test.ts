@@ -1,7 +1,18 @@
 import { ConsoleLogger, createApplication, defineModule, Logger, type Container } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
-import { abort, AfterResponse, defer, HttpServiceProvider, island, merge, view, type HttpContext } from '@marmeon/http';
+import {
+  abort,
+  AfterResponse,
+  defer,
+  HttpServiceProvider,
+  island,
+  merge,
+  ValidationError,
+  view,
+  type HttpContext,
+} from '@marmeon/http';
 import { openRoutes } from './test-helpers/open-routes.ts';
+import { expectHeadLength } from './test-helpers/head-length.ts';
 import { islandRoute } from './test-helpers/island-route.ts';
 import { describe, expect, it } from 'vitest';
 import { createHttpKernel } from './kernel.ts';
@@ -89,6 +100,12 @@ describe('createHttpKernel — islands', async () => {
         ctx.cookies.set('tracking', 'yes');
 
         return island('dashboard/Feed', { items: [] });
+      }),
+    );
+    Route.get(
+      '/islands/invalid',
+      islandRoute(() => {
+        throw new ValidationError({ name: ['Required'] });
       }),
     );
     Route.get('/page', () => view('pages/Show', {}));
@@ -185,6 +202,20 @@ describe('createHttpKernel — islands', async () => {
     const quiet = await production.request('/islands/feed', { headers: { accept: 'application/json' } });
 
     expect(await json(quiet)).toEqual({ message: 'Not Found' });
+  });
+
+  it('HEAD of an island request carries the length its GET sends, a failure of the island included', async () => {
+    await expectHeadLength(app, '/islands/feed?x=1', ISLAND, 200);
+    await expectHeadLength(app, '/islands/boom', ISLAND, 500);
+    await expectHeadLength(production, '/islands/boom', ISLAND, 500);
+    await expectHeadLength(app, '/islands/missing', ISLAND, 404);
+    await expectHeadLength(app, '/islands/invalid', ISLAND, 422);
+    await expectHeadLength(app, '/page', ISLAND, 404);
+  });
+
+  it('HEAD of an island opened by itself carries the length its GET sends, in development', async () => {
+    await expectHeadLength(app, '/islands/feed', { [PAGE_HEADER]: PROTOCOL_VERSION }, 404);
+    await expectHeadLength(app, '/islands/feed', { accept: 'text/html' }, 404);
   });
 
   it('a page is no island: asked for as one, a 404 (marked `exception` for the island) that says why in development', async () => {

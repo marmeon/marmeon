@@ -305,6 +305,28 @@ describe('streaming', () => {
     expect(complete).toEqual([true, false]);
   });
 
+  it('HEAD of a streamed document carries no length, of a document rendered whole the length of its GET', async () => {
+    let whole = false;
+    const app = await appWith(async () => ({
+      html: whole
+        ? '<main>\u00e9</main>'
+        : new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode('<main>'));
+              controller.close();
+            },
+          }),
+    }));
+    const headers = { accept: 'text/html' };
+
+    expect((await app.request('/profile', { method: 'HEAD', headers })).headers.get('content-length')).toBeNull();
+    whole = true;
+    const get = await app.request('/profile', { headers });
+    const head = await app.request('/profile', { method: 'HEAD', headers });
+
+    expect(head.headers.get('content-length')).toBe(String((await get.arrayBuffer()).byteLength));
+  });
+
   it('leaves client-side visits alone: the page object as JSON, nothing rendered or streamed', async () => {
     let calls = 0;
     const app = await appWith(async () => {

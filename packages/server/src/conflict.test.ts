@@ -5,6 +5,7 @@ import { ACTION_HEADER, CONFLICT_HEADER, LOCATION_HEADER, PAGE_HEADER, protocolH
 import { describe, expect, it } from 'vitest';
 import { createHttpKernel } from './kernel.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
+import { expectHeadLength } from './test-helpers/head-length.ts';
 
 class SaveController extends Controller {
   handle() {
@@ -134,6 +135,13 @@ describe('a controller answering conflict(current)', () => {
       expect(form.headers.get(LOCATION_HEADER)).toBeNull();
       expect(await form.text()).toContain(message);
     }
+  });
+
+  it('HEAD of a GET that conflicts for an API client carries the length of its GET', async () => {
+    const app = await kernel(false);
+
+    for (const headers of [{}, { accept: 'application/json' }] as Record<string, string>[])
+      await expectHeadLength(app, '/notes/get', headers, 409);
   });
 
   it('answers a GET with 406 whatever it accepts — a prefetch or a link never goes back and never writes', async () => {

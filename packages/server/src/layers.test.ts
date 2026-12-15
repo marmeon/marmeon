@@ -12,6 +12,7 @@ import {
 } from '@marmeon/http';
 import { MAX_LAYER_DEPTH } from '@marmeon/http/internal';
 import type { Next } from '@marmeon/router';
+import { expectHeadLength } from './test-helpers/head-length.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { describe, expect, it } from 'vitest';
 import { createHttpKernel } from './kernel.ts';
@@ -112,6 +113,7 @@ describe('createHttpKernel — layers', async () => {
     Route.put('/users/:user', () => new CloseLayerResult({ reload: ['name'] }).route('users.show', { user: '1' })).name(
       'users.update',
     );
+    Route.get('/closing', () => new CloseLayerResult());
     Route.get('/writes', (ctx: HttpContext) => {
       ctx.cookies.set('written', 'yes');
 
@@ -180,6 +182,11 @@ describe('createHttpKernel — layers', async () => {
     const page = (await (await app.request('/tokens', { method: 'POST', headers: LAYER })).json()) as PageObject;
 
     expect(page.layer).toEqual({ key: 'tokens.create', base: '/users/1', once: true });
+  });
+
+  it('HEAD of a deep link and of a layer that closes carries the length its GET sends', async () => {
+    await expectHeadLength(app, '/users/7/edit', { accept: 'text/html' }, 200);
+    await expectHeadLength(app, '/closing', LAYER, 200);
   });
 
   it('a deep link renders the declared base and the layer in one document — the base resolved in-process', async () => {

@@ -84,7 +84,7 @@ import {
 } from '@marmeon/http/internal';
 import { UPLOAD_HEADER } from '@marmeon/http/protocol';
 import { addVary, EXPECTS_JSON_VARY, ownResponse, RequestNonce, type ResponseContext } from '@marmeon/router';
-import { localLocation, routeLabel } from '@marmeon/router/internal';
+import { localLocation, routeLabel, sizedJson, sizedResponse } from '@marmeon/router/internal';
 import { urlFor } from '@marmeon/router/url';
 import {
   defaultToResponse,
@@ -857,7 +857,7 @@ export function createResponseFactory(
 
       // No flash messages: a failure leaves them for the page. Never a location: the 409 must not read as a document change.
       return ownResponse(
-        Response.json(
+        sizedJson(
           { message, current: result.current },
           {
             status: 409,
@@ -1016,7 +1016,7 @@ export function createResponseFactory(
     if (isVisit(ctx.request.headers)) {
       // A layer's page object, also to a plain visit: the client opens it over what is on screen.
       return ownResponse(
-        new Response(json, {
+        sizedResponse(json, {
           status: result.status,
           headers: {
             ...headers,
@@ -1041,7 +1041,7 @@ export function createResponseFactory(
       const { resolveIsland } = streaming(stacked, ctx.request, {}, scope);
 
       return ownResponse(
-        new Response(await document(stacked, ctx.request, resolveIsland ? { resolveIsland } : {}, scope), {
+        documentResponse(await document(stacked, ctx.request, resolveIsland ? { resolveIsland } : {}, scope), {
           status: result.status,
           headers: { ...headers, 'content-type': 'text/html; charset=utf-8' },
         }),
@@ -1049,12 +1049,17 @@ export function createResponseFactory(
     }
 
     return ownResponse(
-      new Response(await document(sent, ctx.request, streaming(sent, ctx.request, result.props, scope), scope), {
+      documentResponse(await document(sent, ctx.request, streaming(sent, ctx.request, result.props, scope), scope), {
         status: result.status,
         headers: { ...headers, 'content-type': 'text/html; charset=utf-8' },
       }),
     );
   };
+}
+
+/** A document as a response: one rendered whole is a string and has a known length, a streamed one has none (only a read would tell it). */
+function documentResponse(body: string | ReadableStream<Uint8Array>, init: ResponseInit): Response {
+  return typeof body === 'string' ? sizedResponse(body, init) : new Response(body, init);
 }
 
 /**
@@ -1150,7 +1155,7 @@ async function islandResponse(
   onPage?.(request, region, 'island', () => propOrigins(result.props, undefined, Object.keys(resolved.props)));
 
   return ownResponse(
-    new Response(JSON.stringify(region), {
+    sizedResponse(JSON.stringify(region), {
       status: 200,
       headers: { vary, 'content-type': 'application/json', ...protocolHeaders(), [REGION_HEADER]: 'island' },
     }),

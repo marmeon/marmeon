@@ -1,6 +1,6 @@
 import { Clock, type Container, type Logger } from '@marmeon/core';
 import { guardedLog, withCode } from '@marmeon/core/internal';
-import { addsOf, fillPath, localeAddress, tokenizePattern } from '@marmeon/router/internal';
+import { addsOf, fillPath, localeAddress, sizedResponse, tokenizePattern } from '@marmeon/router/internal';
 import type { Router, RouteDefinition } from '@marmeon/router';
 import { matchesPath } from '@marmeon/router/url';
 import type { SitemapEntries, SitemapEntry } from '@marmeon/router';
@@ -454,13 +454,13 @@ export function createSitemapEndpoints(
       if (body === undefined) {
         const wait = Math.max(1, Math.ceil((SITEMAP_FAILURE_MS - (clock.now() - (failedAt ?? 0))) / 1000));
 
-        return new Response('Service Unavailable', {
+        return sizedResponse('Service Unavailable', {
           status: 503,
           headers: { 'retry-after': String(wait), 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' },
         });
       }
 
-      return new Response(body, {
+      return sizedResponse(body, {
         headers: {
           'content-type': 'application/xml; charset=utf-8',
           'cache-control': `public, max-age=${SITEMAP_CACHE_MS / 1000}`,
@@ -468,7 +468,7 @@ export function createSitemapEndpoints(
       });
     },
     robots: () =>
-      new Response(`User-agent: *\nDisallow: /_marmeon/\n\nSitemap: ${sitemapUrl}\n`, {
+      sizedResponse(`User-agent: *\nDisallow: /_marmeon/\n\nSitemap: ${sitemapUrl}\n`, {
         headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': `public, max-age=${SITEMAP_CACHE_MS / 1000}` },
       }),
   };

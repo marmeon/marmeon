@@ -351,6 +351,8 @@ A table's action cannot return it; see [tables](tables.md#the-answer).
 | An object or an array | JSON. |
 | `null` or `undefined` | An empty 204. |
 
+A `HEAD` request to a route gets the `Content-Length` of a string, an `Html`, an object or an array; [Bodies and connections](deployment.md#bodies-and-connections) lists the cases where it gets none.
+
 A `Response` that your code made goes out as it is, also a subclass of `Response` and a clone of one. A `Response` from `fetch()` or its clone, `Response.error()`, and one whose body is read or locked are refused with a `TypeError`, and the request answers `500`. `fetch()` has already decoded a compressed body, so build a `Response` of your own from its body and the headers you choose to pass on, and leave out `Content-Encoding` and `Content-Length`. The refusal applies to what a route, a table action and the error handler return. A middleware that returns such a `Response` sends it as it is, every header included, so a middleware builds a `Response` of its own from the body and the headers it chooses, without `Content-Encoding` and `Content-Length`.
 
 > [!WARNING]

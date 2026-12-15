@@ -35,7 +35,7 @@ export class CheckAssetVersion {
       client !== null &&
       client !== current &&
       !this.#version.others?.includes(client) &&
-      request.method === 'GET' &&
+      (request.method === 'GET' || request.method === 'HEAD') &&
       speaksProtocol(request.headers);
 
     if (!stale) return next();

@@ -270,6 +270,25 @@ describe('/sitemap.xml', () => {
     }
   });
 
+  it('HEAD of the sitemap and of robots.txt carries the length its GET sends', async () => {
+    state.slugs = [{ params: { slug: 'x' } }];
+    const { application, create } = await boot({ routes: marked, env: { APP_URL: url } });
+
+    try {
+      for (const path of ['/sitemap.xml', '/robots.txt']) {
+        const get = await create().request(path);
+        const head = await create().request(path, { method: 'HEAD' });
+        const bytes = (await get.arrayBuffer()).byteLength;
+
+        expect(head.status).toBe(200);
+        expect(bytes).toBeGreaterThan(0);
+        expect(head.headers.get('content-length')).toBe(String(bytes));
+      }
+    } finally {
+      await application.shutdown();
+    }
+  });
+
   it('writes APP_URL into every address, whatever Host or X-Forwarded-Host says', async () => {
     state.slugs = [{ params: { slug: 'x' } }];
     const { application, create } = await boot({ routes: marked, env: { APP_URL: url, SERVER_TRUSTED_PROXIES: '*' } });
@@ -921,6 +940,10 @@ describe('/sitemap.xml', () => {
         expect(failed.headers.has('set-cookie')).toBe(false);
         expect(await failed.text()).toBe('Service Unavailable');
       }
+
+      const head = await kernel.request('/sitemap.xml', { method: 'HEAD' });
+
+      expect([head.status, head.headers.get('content-length')]).toEqual([503, String('Service Unavailable'.length)]);
 
       expect(reports).toHaveLength(1);
       expect(reports[0]!.error.message).toBe('the database is down');

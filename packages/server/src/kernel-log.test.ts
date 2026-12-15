@@ -1,3 +1,4 @@
+import { expectHeadLength } from './test-helpers/head-length.ts';
 import {
   createApplication,
   defineModule,
@@ -108,6 +109,12 @@ describe('createHttpKernel — what its error lines write', async () => {
     ).name('bases.show');
     Route.get('/bases/:token/edit', (ctx: HttpContext<{}, { token: string }>) =>
       view('bases/Edit', {}).layer({ base: 'bases.show', params: { token: ctx.params.token } }),
+    );
+    Route.get(
+      '/islands/fails',
+      islandRoute(() => {
+        throw new Error('the island failed');
+      }),
     );
     Route.get('/fails', () => {
       throw new Error('the controller failed');
@@ -240,6 +247,13 @@ describe('createHttpKernel — what its error lines write', async () => {
       () => text(sharing.request('/fails', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } })),
       /^Rendering the error response failed$/,
     );
+  });
+
+  it('HEAD of the answer of an error response that fails to render carries the length its GET sends', async () => {
+    const failing = createHttpKernel(await create({ rendering: true }), { renderer, islandTimeoutMs: 50 });
+
+    await expectHeadLength(failing, '/fails', { [PAGE_HEADER]: PROTOCOL_VERSION }, 500);
+    await expectHeadLength(failing, '/islands/fails', { [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-region': 'island' }, 500);
   });
 
   it('masks the error of a development error page that fails to render', async () => {

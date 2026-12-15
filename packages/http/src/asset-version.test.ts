@@ -54,6 +54,13 @@ describe('CheckAssetVersion', () => {
     ).toEqual(expect.arrayContaining(['x-marmeon', 'x-marmeon-version']));
   });
 
+  it('answers a HEAD of a stale build with the 409 its GET gets', async () => {
+    const head = await check('http://localhost/x', { method: 'HEAD' });
+
+    expect(head.status).toBe(409);
+    expect(head.headers.get('x-marmeon-reload')).toBe('version');
+  });
+
   it('lets a current build and a form submit through', async () => {
     expect((await check('http://localhost/x', { version: 'v2' })).status).toBe(200);
     expect((await check('http://localhost/x', { method: 'POST' })).status).toBe(200);
