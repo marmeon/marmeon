@@ -171,6 +171,7 @@ declare module '@marmeon/router' {
     'dashboard.panels': { method: 'get'; path: '/dashboard/panels'; controller: typeof ShowPanelsController };
     'dashboard.show': { method: 'get'; path: '/dashboard'; controller: typeof ShowDashboardController };
     'dashboard.sign-ins': { method: 'get'; path: '/dashboard/islands/sign-ins'; controller: typeof ShowRecentSignInsController };
+    'handbook.mcp': { method: 'post'; path: '/api/handbook/mcp'; browser: false };
     'handbook.search': { method: 'get'; path: '/handbook/search'; controller: typeof SearchHandbookController };
     'help.page': { method: 'get'; path: '/:locale/help/:path*'; controller: typeof ShowHelpPageController; localized: true };
     'locale.update': { method: 'post'; path: '/locale'; controller: typeof UpdateLocaleController };

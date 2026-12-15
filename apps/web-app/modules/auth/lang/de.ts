@@ -262,6 +262,7 @@ export default {
     cancel: 'Abbrechen',
     abilities: {
       'users:read': 'Das Personenverzeichnis lesen (GET /api/users)',
+      'handbook:read': 'Das Handbuch durchsuchen (POST /api/handbook/mcp)',
     },
   },
   status: {

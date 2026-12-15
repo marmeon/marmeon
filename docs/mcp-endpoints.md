@@ -214,8 +214,8 @@ may appear once. The result of a function is checked the same way on every list,
 
 ## Putting it on a route
 
-`server.routes(options)` returns the routes of the endpoint. Load them into the `api` group, in the provider that registers the
-server:
+`server.routes(options)` returns the routes of the endpoint. Load them into the `api` group, either in the provider that registers the
+server, as here, or through the `apiRoutes` of a module, as [the app example](#example-an-app) does:
 
 ```ts title="modules/orders/OrdersServiceProvider.ts"
 import type { Container, ServiceProvider } from '@marmeon/core';
@@ -307,6 +307,81 @@ The methods are `discover()`, `listTools()`, `callTool(name, arguments)`, `listR
 chooses the form of the `Mcp-Name` header itself, so a resource URI that a header cannot carry as it is still arrives. `send(body, headers)`
 posts a body and headers as you give them, to test a request the methods cannot build, such as a header that disagrees with the body.
 A request without `actingAs` has no token and gets `401`.
+
+## Example: an app
+
+The web app serves its handbook search to the agents of its users at `POST /api/handbook/mcp`, with the tokens of its own `api` guard. Three files in `modules/handbook` make it. The server and its one tool:
+
+```ts title="modules/handbook/mcp.ts"
+import { err, ok } from '@marmeon/core';
+import { defineMcpServer } from '@marmeon/mcp';
+import { Search } from '@marmeon/search';
+import { rules as r } from '@marmeon/validation';
+import { ArticleIndex } from './ArticleIndex.ts';
+import { FaqIndex } from './FaqIndex.ts';
+import { HandbookRepository, type Audience } from './HandbookRepository.ts';
+
+export const HandbookMcp = defineMcpServer('handbook', { guard: 'api', version: '1.0.0', title: 'Handbook' });
+
+export const SearchHandbook = HandbookMcp.tool({
+  name: 'search_handbook',
+  description: 'Searches the published handbook articles and questions. Returns their titles with the matching passages.',
+  scopes: ['handbook:read'],
+  inputSchema: {
+    type: 'object',
+    properties: { query: { type: 'string', maxLength: 200 } },
+    required: ['query'],
+  } as const,
+  input: r.object({ query: r.string().required().max(200) }),
+  annotations: { readOnlyHint: true },
+  async handle(input, call) {
+    const audiences: readonly [Audience, ...Audience[]] =
+      call.caller.user.email_verified_at != null ? ['public', 'members'] : ['public'];
+    const result = await call.make(Search).query({
+      in: [ArticleIndex, FaqIndex],
+      term: input.query,
+      filters: { audience: audiences },
+      excerpts: true,
+      perPage: 10,
+    });
+    if (!result.ok) return err({ kind: 'unavailable', message: 'The search is unavailable. Try again later.' });
+    const entries = await call.make(HandbookRepository).entriesFor(result.value.data, audiences);
+
+    return ok({
+      entries: entries.map((entry) => ({
+        kind: entry.kind,
+        id: entry.id,
+        title: entry.title,
+        excerpt: entry.excerpt.map((segment) => segment.text).join(''),
+      })),
+    });
+  },
+});
+```
+
+The tool reads the audience from the token's user, as the search page does for the signed-in visitor, so a token never finds more than its owner does.
+The provider registers the tool, and the module loads the routes into the `api` group:
+
+```ts title="modules/handbook/HandbookServiceProvider.ts"
+import type { Container, ServiceProvider } from '@marmeon/core';
+import { HandbookMcp, SearchHandbook } from './mcp.ts';
+
+export class HandbookServiceProvider implements ServiceProvider {
+  register(container: Container): void {
+    HandbookMcp.register(container, { tools: [SearchHandbook] });
+  }
+}
+```
+
+```ts title="modules/handbook/api-routes.ts"
+import { defineRoutes } from '@marmeon/http';
+import { HandbookMcp } from './mcp.ts';
+
+export default defineRoutes((Route) => HandbookMcp.routes({ path: '/handbook/mcp' }).register(Route));
+```
+
+Add `providers: [HandbookServiceProvider]` and `apiRoutes` to the module's `defineModule()`. A user creates a token with the ability
+`handbook:read` on the token page and gives it to the agent; a token that holds neither `handbook:read` nor `*` sees no tool.
 
 ## Connecting a client
 
