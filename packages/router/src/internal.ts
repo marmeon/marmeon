@@ -31,3 +31,4 @@ export { keepFromSharedCaches, keptFromSharedCaches, SharedCacheWarnings } from 
 export { clientIp, createRequestState, requestBytes } from './request.ts';
 export { buildSchema, messageOf, NOT_LIVE } from './request-definition.ts';
 export { isLiveValidation, liveValidationFields, VALIDATE_HEADER, VALIDATED_HEADER } from './live-validation.ts';
+export { decodeParam, requestPath } from './request-path.ts';

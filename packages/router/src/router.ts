@@ -41,6 +41,7 @@ import type {
 } from './types.ts';
 import { localLocation } from './local-location.ts';
 import { matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
+import { requestPath } from './request-path.ts';
 import { restParam, restShape } from './rest-path.ts';
 import { fillPath, namesLocaleSegment, toSearchParams, urlFor, withoutLocale, type Query } from './url.ts';
 
@@ -135,7 +136,7 @@ const RESERVED_PREFIX = '/_marmeon';
 /**
  * A decoded path as the server's matching sees it, or `undefined` when no fallback would be given it: the one rule the rest
  * parameter reads a request with (no empty or dot segment, no `\` or control character, no trailing `/`), each segment encoded,
- * then `decodeURI` with `%25` kept (the server writes it `%2525` first, so a literal `%` stays one) and `%2F`, `%3F` and the
+ * then read as the server reads a request path (`requestPath`: `%25` kept, so a literal `%` stays one) and `%2F`, `%3F` and the
  * other reserved characters left as they are.
  */
 function seenByServer(path: string): string | undefined {
@@ -144,8 +145,9 @@ function seenByServer(path: string): string | undefined {
 
   if (segments.some((segment) => restSegmentProblem(segment) !== undefined)) return undefined;
   try {
-    return decodeURI(`/${segments.map(encodeURIComponent).join('/')}`.replace(/%25/g, '%2525'));
+    return requestPath(`/${segments.map(encodeURIComponent).join('/')}`);
   } catch {
+    // `encodeURIComponent` throws on a lone surrogate: not a path any request could carry.
     return undefined;
   }
 }
