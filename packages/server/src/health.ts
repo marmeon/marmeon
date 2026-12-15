@@ -2,6 +2,7 @@ import { Clock, HealthChecks, Redactor, type Application, type Container, type H
 import { hostAllowed } from '@marmeon/core/dev';
 import { ServerClosing } from '@marmeon/http/internal';
 import type { RouteDefinition } from '@marmeon/router';
+import { sizedJson, sizedResponse } from '@marmeon/router/internal';
 
 /**
  * The health endpoints, answered by the kernel before anything else runs for a request (no request id, session, CSRF,
@@ -69,21 +70,21 @@ export function createHealthEndpoints(
     readyPath: readyPathOf(path),
     live: () =>
       closed()
-        ? new Response('Service Unavailable', {
+        ? sizedResponse('Service Unavailable', {
             status: 503,
             headers: { ...NO_STORE, 'content-type': 'text/plain; charset=utf-8' },
           })
-        : new Response('OK', { status: 200, headers: { ...NO_STORE, 'content-type': 'text/plain; charset=utf-8' } }),
+        : sizedResponse('OK', { status: 200, headers: { ...NO_STORE, 'content-type': 'text/plain; charset=utf-8' } }),
     ready: async (request) => {
-      if (draining()) return Response.json({ status: 'draining' }, { status: 503, headers: NO_STORE });
+      if (draining()) return sizedJson({ status: 'draining' }, { status: 503, headers: NO_STORE });
       const result = await report();
       const status = result.ok ? 'ok' : 'failing';
 
       if (!debug || !hostAllowed(request, hosts))
-        return Response.json({ status }, { status: result.ok ? 200 : 503, headers: NO_STORE });
+        return sizedJson({ status }, { status: result.ok ? 200 : 503, headers: NO_STORE });
       const redactor = application.container.has(Redactor) ? application.container.make(Redactor) : new Redactor();
 
-      return Response.json(
+      return sizedJson(
         {
           status,
           checks: result.checks.map((check) => ({

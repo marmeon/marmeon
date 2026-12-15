@@ -1,4 +1,5 @@
 import { ownResponse } from '@marmeon/router';
+import { sizedJson } from '@marmeon/router/internal';
 import { assertResultOptions, assertStatus, type ResultOptions } from './view.ts';
 import { withFlashMethod, type FlashMethod } from './flash.ts';
 
@@ -45,5 +46,5 @@ export function jsonResponse(result: JsonResult): Response {
   if (result.data === undefined)
     return ownResponse(new Response(null, { status: result.status === 200 ? 204 : result.status, headers: result.headers }));
 
-  return ownResponse(Response.json(result.data, { status: result.status, headers: result.headers }));
+  return ownResponse(sizedJson(result.data, { status: result.status, headers: result.headers }));
 }

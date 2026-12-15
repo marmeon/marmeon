@@ -72,6 +72,7 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void) {
   let socket: Socket;
   let produce!: (controller: ReadableStreamDefaultController<Uint8Array>) => void;
   const produced = new Promise<ReadableStreamDefaultController<Uint8Array>>((resolve) => (produce = resolve));
+  let pulls = 0;
   const decoded = Buffer.from('DECODED '.repeat(100));
   const encoded = gzipSync(decoded);
   const upstream = createServer((_request, response) => {
@@ -116,6 +117,7 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void) {
           openRoutes((Route) => {
             Route.get('/first', () => fileClosed.then(() => 'FIRST'));
             Route.get('/second', () => 'SECOND');
+            Route.get('/wide', () => 'W\u00e9\u20ac\u{1F600}');
             Route.get('/fetched', async () => {
               const fetched = await fetch(upstreamUrl);
 
@@ -147,6 +149,22 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void) {
 
               return new Response(body);
             });
+            // highWaterMark 0: the stream asks its source for nothing until something reads it.
+            Route.get(
+              '/lazy',
+              () =>
+                new Response(
+                  new ReadableStream(
+                    {
+                      pull(controller) {
+                        pulls++;
+                        controller.close();
+                      },
+                    },
+                    { highWaterMark: 0 },
+                  ),
+                ),
+            );
             Route.get('/early', () => early);
             Route.middleware(Gate as never).get('/gate', () => 'x');
             Route.get('/subclass', () => new Mine('SUBCLASS', { status: 401 }));
@@ -226,6 +244,7 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void) {
     socket,
     cancelled,
     produced,
+    pulls: () => pulls,
     closed: new Promise<void>((resolve) => socket.on('close', () => resolve())),
     received: () => received,
   };
@@ -360,6 +379,43 @@ describe.each(['production', 'development'] as const)('startServer in %s', (mode
     while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
     expect(() => producer.enqueue(new Uint8Array(1))).not.toThrow();
     producer.close();
+  });
+
+  it('HEAD of a stream of the app never pulls it and sends no length', async () => {
+    const client = await serve(mode);
+
+    client.socket.write(get('/lazy', 'HEAD') + get('/second'));
+    while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
+    const head = client.received().split('\r\n\r\n')[0]!;
+
+    expect(client.pulls()).toBe(0);
+    expect(head).toMatch(/^http\/1\.1 200 /i);
+    expect(head.toLowerCase()).not.toContain('content-length');
+  });
+
+  it('HEAD of a body the framework sized sends the length of its GET and keeps the connection', async () => {
+    const client = await serve(mode);
+
+    client.socket.write(get('/second') + get('/second', 'HEAD') + get('/second'));
+    while (client.received().split('SECOND').length < 3) await new Promise((resolve) => client.socket.once('data', resolve));
+    const heads = client.received().match(/content-length: (\d+)/gi) ?? [];
+
+    expect(heads).toEqual(['content-length: 6', 'content-length: 6', 'content-length: 6']);
+    expect(client.received().match(/SECOND/g)).toHaveLength(2);
+    expect(client.socket.destroyed).toBe(false);
+  });
+
+  it('HEAD of a body with multi-byte characters sends the length its GET sends', async () => {
+    const client = await serve(mode);
+
+    client.socket.write(get('/wide') + get('/wide', 'HEAD') + get('/second'));
+    while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
+    const lengths = [...client.received().matchAll(/content-length: (\d+)/gi)].map((match) => match[1]);
+
+    expect(lengths.slice(0, 2)).toEqual([
+      String(Buffer.byteLength('W\u00e9\u20ac\u{1F600}')),
+      String(Buffer.byteLength('W\u00e9\u20ac\u{1F600}')),
+    ]);
   });
 
   async function answer(path: string, extra = '') {

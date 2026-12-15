@@ -25,7 +25,7 @@ import {
   type RequestDefinition,
   type ValidationHook,
 } from './request-definition.ts';
-import { isResponse } from './response.ts';
+import { isResponse, sizedJson, sizedResponse } from './response.ts';
 import { isFallbackDefinition, Route, type RegistrarAudit } from './route.ts';
 import { RouteDefinition } from './route-definition.ts';
 import type { UrlLocales } from './url-locales.ts';
@@ -200,11 +200,11 @@ export const defaultToResponse: ResponseFactory = (result) => {
   if (isResponse(result)) return result;
   if (result === undefined || result === null) return new Response(null, { status: 204 });
   // A string is text, never markup: a route that echoes input must not become reflected XSS. Markup is an `Html`.
-  if (typeof result === 'string') return new Response(result, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  if (typeof result === 'string') return sizedResponse(result, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   if (result instanceof Html)
-    return new Response(Html.prototype.toString.call(result), { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    return sizedResponse(Html.prototype.toString.call(result), { headers: { 'content-type': 'text/html; charset=utf-8' } });
 
-  return Response.json(result);
+  return sizedJson(result);
 };
 
 /** Masks secrets in the paths the router names in its errors: a webhook's token must not reach a log. */

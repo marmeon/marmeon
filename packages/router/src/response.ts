@@ -15,6 +15,55 @@ export function ownResponse<R extends Response>(response: R): R {
   return response;
 }
 
+/**
+ * The byte length of a body the framework built from a string, keyed by the body's stream: a length belongs to exactly those
+ * bytes, so a body that was replaced (a middleware's `new Response(other, response)`), cloned or read has none. Never key it
+ * by the response or a header. Weak: a stream that is gone is forgotten.
+ */
+const lengths = new WeakMap<ReadableStream, number>();
+
+/**
+ * A `Response` for `text` whose length the framework knows ({@link knownLength}); `HEAD` answers with it without reading the body.
+ * @internal
+ */
+export function sizedResponse(text: string, init?: ResponseInit): Response {
+  const response = new Response(text, init);
+
+  // `Buffer.byteLength` encodes as the platform's `Response` does, a lone surrogate included (U+FFFD, 3 bytes).
+  lengths.set(response.body!, Buffer.byteLength(text));
+
+  return response;
+}
+
+/**
+ * `Response.json(value, init)` with a known length ({@link sizedResponse}): the same headers and bytes. Throws as `Response.json`
+ * does for a value that has no JSON form.
+ * @internal
+ */
+export function sizedJson(value: unknown, init?: ResponseInit): Response {
+  const text = JSON.stringify(value) as string | undefined;
+
+  if (text === undefined) return Response.json(value, init);
+  const headers = new Headers(init?.headers);
+
+  if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+
+  return sizedResponse(text, { ...init, headers });
+}
+
+/**
+ * The byte length of the body of `response` when the framework sized it ({@link sizedResponse}) and the body was neither read,
+ * locked nor replaced since; else `undefined`. Never reads the body.
+ * @internal
+ */
+export function knownLength(response: Response): number | undefined {
+  const body = response.body;
+
+  if (body === null || response.bodyUsed || body.locked) return undefined;
+
+  return lengths.get(body);
+}
+
 /** The platform's own `Response`: what `Response` is when a realm or a library has not put a class of its own in front of it. */
 const platformResponse = (() => {
   let platform: { prototype: object } = Response;

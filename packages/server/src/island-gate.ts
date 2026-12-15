@@ -29,9 +29,14 @@ export async function refuseIslandRequest(
   if (regionOf(request) !== 'island') return undefined;
   if (route !== undefined && isIslandAction(route.action)) return undefined;
   // The exception handler's own answer to a 404, as for an unknown path: in production no request tells the two apart.
-  const message = debug ? islandRefusalMessage(request.method, new URL(request.url).pathname, route) : undefined;
+  const message = debug ? islandRefusalMessage(namedMethod(request), new URL(request.url).pathname, route) : undefined;
 
   return toRegionResponse(await render(message));
+}
+
+/** The method a debug message names: a HEAD answers with the headers of its GET, length included, so its message names GET too. */
+function namedMethod(request: Request): string {
+  return request.method === 'HEAD' ? 'GET' : request.method;
 }
 
 /**
@@ -52,7 +57,7 @@ export function islandOpenedByItself(
 
   return {
     message: debug
-      ? `${request.method} ${path} is an island: it is loaded by <Island route> on a page (x-marmeon-region: island), never visited, linked, prefetched or opened by itself — it is a 404 before its middleware runs (docs/deferred-props.md#the-islands-route).`
+      ? `${namedMethod(request)} ${path} is an island: it is loaded by <Island route> on a page (x-marmeon-region: island), never visited, linked, prefetched or opened by itself — it is a 404 before its middleware runs (docs/deferred-props.md#the-islands-route).`
       : undefined,
   };
 }

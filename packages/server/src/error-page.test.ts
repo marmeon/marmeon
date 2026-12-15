@@ -1,3 +1,4 @@
+import { expectHeadLength } from './test-helpers/head-length.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -244,6 +245,7 @@ describe('the development error page', () => {
       expect(json.message).toMatch(/No binding for \[Mailer\]/);
       expect(json.exception.name).toBe('ContainerError');
       expect(json.solution).toMatchObject({ title: 'Bind Mailer in a service provider', command: 'marmeon discover' });
+      await expectHeadLength(kernel, '/unbound', { accept: 'application/json' }, 500);
     } finally {
       await application.shutdown();
     }

@@ -1,9 +1,10 @@
-import { createApplication, defineModule, Clock, type Container } from '@marmeon/core';
+import { createApplication, defineModule, html, Clock, type Container } from '@marmeon/core';
 import { channels, type HttpRequestMessage } from '@marmeon/core/diagnostics';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
-import { HttpServiceProvider } from '@marmeon/http';
+import { HttpServiceProvider, json, view } from '@marmeon/http';
 import { ReadOnly } from '@marmeon/http/internal';
-import { Router } from '@marmeon/router';
+import { ACTION_HEADER, PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
+import { defineMiddleware, editableResponse, Router } from '@marmeon/router';
 import { describe, expect, it } from 'vitest';
 import { createHttpKernel } from './kernel.ts';
 import { ServerServiceProvider } from './provider.ts';
@@ -130,6 +131,110 @@ describe('createHttpKernel — methods', () => {
     expect(head.headers.get('content-type')).toBe(get.headers.get('content-type'));
     expect(head.headers.get('x-request-id')).toMatch(/\S/);
     expect(await head.text()).toBe('');
+  });
+
+  it('HEAD of a GET route carries the length its GET sends', async () => {
+    const { kernel } = await build(
+      openRoutes((Route) => {
+        Route.get('/page', () => 'h\u00e9llo');
+        Route.get('/json', () => ({ a: '\u00e9' }));
+        Route.get('/html', () => html`<p>\u00e9</p>`);
+        Route.get('/go', () => new Response(null, { status: 302, headers: { location: '/page' } }));
+        Route.get('/own', () => new Response(null, { headers: { 'content-length': '3' } }));
+        Route.get('/none', () => undefined);
+        Route.middleware(
+          defineMiddleware('Chunked', async (_ctx, next) => {
+            const response = editableResponse(await next());
+
+            response.headers.set('transfer-encoding', 'chunked');
+
+            return response;
+          }),
+        ).get('/chunked', () => 'hello');
+        Route.get('/notmodified', () => new Response(null, { status: 304 }));
+        Route.get('/te', () => new Response(null, { headers: { 'transfer-encoding': 'chunked' } }));
+        // A handler that drops the body on HEAD alone: its GET sends 11 bytes, so 0 would be a lie.
+        Route.get('/dropped', (ctx) => (ctx.request.method === 'HEAD' ? new Response(null) : new Response('hello world')));
+        Route.middleware(
+          defineMiddleware('Rewrap', async (_ctx, next) => {
+            const response = await next();
+
+            return new Response(response.body, response);
+          }),
+        ).get('/rewrapped', () => 'h\u00e9llo');
+        Route.middleware(
+          defineMiddleware('Replace', async (_ctx, next) => new Response(new Blob(['other']).stream(), await next())),
+        ).get('/replaced', () => 'first');
+        Route.middleware(
+          defineMiddleware('Mark', async (_ctx, next) => {
+            const response = editableResponse(await next());
+
+            response.headers.set('x-a', '1');
+
+            return response;
+          }),
+        ).get('/marked', () => 'h\u00e9llo');
+      }),
+    );
+    const lengthOf = async (path: string, method: string) => {
+      const response = await kernel.request(path, { method });
+      const bytes = (await response.arrayBuffer()).byteLength;
+
+      return [response.headers.get('content-length'), bytes] as const;
+    };
+
+    for (const path of ['/page', '/json', '/html', '/marked']) {
+      const [, bytes] = await lengthOf(path, 'GET');
+
+      expect(await lengthOf(path, 'HEAD')).toEqual([String(bytes), 0]);
+    }
+
+    expect(await lengthOf('/go', 'HEAD')).toEqual([null, 0]);
+    expect(await lengthOf('/dropped', 'HEAD')).toEqual([null, 0]);
+    expect(await lengthOf('/notmodified', 'HEAD')).toEqual([null, 0]);
+    const chunked = await kernel.request('/chunked', { method: 'HEAD' });
+
+    expect([chunked.headers.get('content-length'), chunked.headers.get('transfer-encoding')]).toEqual([null, 'chunked']);
+    expect((await kernel.request('/te', { method: 'HEAD' })).headers.get('content-length')).toBeNull();
+    expect((await kernel.request('/te', { method: 'HEAD' })).headers.get('transfer-encoding')).toBe('chunked');
+    // The same stream under a new Response: the bytes are the ones GET sends, so the length stays.
+    expect(await lengthOf('/rewrapped', 'HEAD')).toEqual([String((await lengthOf('/rewrapped', 'GET'))[1]), 0]);
+    expect(await lengthOf('/own', 'HEAD')).toEqual(['3', 0]);
+    expect(await lengthOf('/none', 'HEAD')).toEqual([null, 0]);
+    expect(await lengthOf('/replaced', 'HEAD')).toEqual([null, 0]);
+  });
+
+  it('HEAD of what the renderers make carries the length its GET sends', async () => {
+    const { kernel } = await build(
+      openRoutes((Route) => {
+        Route.get('/page', () => view('users/Show', { name: 'Ad\u00e9' }));
+        Route.get('/made', () => json({ a: '\u00e9' }, { status: 201 }));
+        Route.get('/saved', () => json({ a: 1 }).flash('success', 'Gespeichert \u00fc'));
+      }),
+    );
+    const cases: [string, Record<string, string>][] = [
+      ['/page', { [PAGE_HEADER]: PROTOCOL_VERSION }],
+      ['/page', { accept: 'text/html' }],
+      ['/page', { accept: 'text/html', 'user-agent': 'Googlebot/2.1' }],
+      ['/made', {}],
+      ['/saved', { [ACTION_HEADER]: '1', [PAGE_HEADER]: PROTOCOL_VERSION }],
+    ];
+
+    for (const [path, headers] of cases) {
+      const get = await kernel.request(path, { headers });
+      const head = await kernel.request(path, { method: 'HEAD', headers });
+      const bytes = (await get.arrayBuffer()).byteLength;
+
+      expect(bytes).toBeGreaterThan(0);
+      expect(head.status).toBe(get.status);
+      expect(head.headers.get('content-length'), `${path} ${JSON.stringify(headers)}`).toBe(String(bytes));
+    }
+
+    expect(
+      (await kernel.request('/saved', { headers: { [ACTION_HEADER]: '1', [PAGE_HEADER]: PROTOCOL_VERSION } })).headers.get(
+        'x-marmeon-flash',
+      ),
+    ).not.toBeNull();
   });
 
   it('does not answer HEAD from a route of HEAD alone', async () => {

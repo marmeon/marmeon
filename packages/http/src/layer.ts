@@ -1,3 +1,4 @@
+import { sizedResponse } from '@marmeon/router/internal';
 import type { CheckLayerBase, Param, ParamsOf, Query, QueryParams, RouteNameInput } from '@marmeon/router';
 import type { LayerClose } from './protocol.ts';
 import { LAYER_CLOSE_HEADER, regionOf } from './protocol.ts';
@@ -132,7 +133,7 @@ export class CloseLayerResult extends RedirectResult {
     // The client is shown the close: it takes the flash messages — they fire with it, not with whatever loads next.
     const flash = serializedFlash(context.flasher?.takeFlash(request.headers.get(DOCUMENT_HEADER) ?? undefined) ?? []);
 
-    return new Response(JSON.stringify({ close: this.close, ...(flash.length > 0 ? { flash } : {}) }), {
+    return sizedResponse(JSON.stringify({ close: this.close, ...(flash.length > 0 ? { flash } : {}) }), {
       status: 200,
       headers: {
         'content-type': 'application/json',

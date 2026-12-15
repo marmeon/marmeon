@@ -6,6 +6,7 @@ import { channels } from '@marmeon/core/diagnostics';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { HttpServiceProvider } from '@marmeon/http';
 import { ServerClosing } from '@marmeon/http/internal';
+import { expectHeadLength } from './test-helpers/head-length.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createHttpKernel } from './kernel.ts';
@@ -105,7 +106,10 @@ describe('health endpoints', () => {
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.has('x-request-id')).toBe(false);
       expect(response.headers.has('set-cookie')).toBe(false);
-      expect((await kernel.request('/up', { method: 'HEAD' })).status).toBe(200);
+      const head = await kernel.request('/up', { method: 'HEAD' });
+
+      expect(head.status).toBe(200);
+      expect(head.headers.get('content-length')).toBe('2');
       expect(requests).toEqual([]);
       expect(logger.lines).toEqual([]);
       // An app request beside it is logged and traced as always.
@@ -144,6 +148,28 @@ describe('health endpoints', () => {
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ status: 'failing' });
     } finally {
+      await application.shutdown();
+    }
+  });
+
+  it('HEAD of the health endpoints carries the length of their GET: ok, failing, draining, closed, with details', async () => {
+    const { application, later } = await boot();
+    const kernel = createHttpKernel(application);
+    const developing = await boot({ env: { NODE_ENV: 'development' } });
+
+    try {
+      state.database = 'ok';
+      await expectHeadLength(kernel, '/up/ready', {}, 200);
+      state.database = 'down';
+      later();
+      await expectHeadLength(kernel, '/up/ready', {}, 503);
+      await expectHeadLength(createHttpKernel(developing.application), '/up/ready', { host: 'localhost' }, 503);
+      application.container.make(ServerClosing).drain();
+      await expectHeadLength(kernel, '/up/ready', {}, 503);
+      application.container.make(ServerClosing).close();
+      await expectHeadLength(kernel, '/up', {}, 503);
+    } finally {
+      await developing.application.shutdown();
       await application.shutdown();
     }
   });
