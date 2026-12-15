@@ -1159,8 +1159,8 @@ const ended = await this.#accounts.endEveryone(); // { accounts, resetTokens, ac
 It also revokes every API token of the app and deletes every password-reset token, since a thief who held a session may have created either.
 `--keep-api-tokens` and `--keep-reset-tokens` (`accessTokens: false`, `resetTokens: false`) leave them, and the output names what was
 kept. The old `--api-tokens` and `--reset-tokens` are refused with a hint, and nothing is ended. It acts on the app only: the tokens of a [guard of a package](#api-tokens-of-a-guard)
-survive it. The "Not touched" line of its output names each guard defined with `accessTokens: true` (`the API tokens of the guard 'office' (revoke them with its AccessTokens.revokeEveryone())`),
-and after a leak you revoke them with `OfficeGuard.AccessTokens.revokeEveryone()`. A guard without the option is not named for tokens.
+survive it. The "Not touched" line of its output names each guard defined with `accessTokens: true` (`the API tokens of the guard 'office' (revoke them in code with make(<the guard>.AccessTokens).revokeEveryone())`),
+and after a leak you revoke them with `await app.make(OfficeGuard.AccessTokens).revokeEveryone()`. A guard without the option is not named for tokens.
 
 The command takes no arguments (a mistyped `auth:end-sessions <identifier>` is refused, not widened), prints the environment it runs
 in, and logs the operator and the host. `--force` is required in every environment, since it cannot be undone.

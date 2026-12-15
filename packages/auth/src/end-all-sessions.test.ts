@@ -151,7 +151,7 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
 
     expect(named[1]).toContain('1 API token of the app revoked');
     expect(named.at(-1)).toContain(
-      ", and the API tokens of the guard 'office' (revoke them with its AccessTokens.revokeEveryone()). A thief may have added",
+      ", and the API tokens of the guard 'office' (revoke them in code with make(<the guard>.AccessTokens).revokeEveryone()). A thief may have added",
     );
     expect(named.at(-1)).not.toContain("guard 'desk'");
   });
