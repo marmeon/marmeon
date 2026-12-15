@@ -49,6 +49,7 @@ export const optionsFor = (set: TableSet) => ({
 const SECRETS: Record<string, readonly string[]> = {
   sign_ins: ['remember_selector', 'remember_validator_hash', 'remember_previous_validator_hash'],
   password_reset_tokens: ['token_hash'],
+  personal_access_tokens: ['token_hash'],
   two_factor_authentications: ['secret'],
   two_factor_recovery_codes: ['code_hash'],
   passkeys: [],

@@ -22,8 +22,10 @@ import { existingAppKit, newAppKit } from './__fixtures__/kit.ts';
 import { PASSKEY_COLUMNS, PASSKEYS_TABLE } from './passkeys/store.ts';
 import { PasskeyServiceProvider } from './passkeys/provider.ts';
 import {
+  AuthConfig,
   AuthServiceProvider,
   AccessTokenStore,
+  DatabaseAccessTokens,
   combineFactors,
   DatabaseEmailChanges,
   DatabasePasswordResetTokens,
@@ -225,6 +227,24 @@ describe('a database that lacks the auth tables', () => {
       'office_two_factor_recovery_codes',
       'personal_access_tokens',
     ]);
+  });
+
+  it('waits for the table an access-token store was given', async () => {
+    await using application = await open({}, (container) => {
+      signedIn(container);
+      container.singleton(
+        AccessTokenStore,
+        (c) =>
+          new DatabaseAccessTokens(c.make(Connections), c.make(AuthConfig), c.make(Clock), {
+            table: 'office_personal_access_tokens',
+          }),
+      );
+    });
+
+    const tables = await required(application);
+
+    expect(tables).toContain('office_personal_access_tokens');
+    expect(tables).not.toContain('personal_access_tokens');
   });
 
   it('boots with a store of its own that depends on something scoped, and waits for no table of it', async () => {

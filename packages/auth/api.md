@@ -1247,7 +1247,7 @@ export declare function rememberCookieName(config: Pick<AuthConfig, 'rememberCoo
 // takePasswordCheck
 export declare function takePasswordCheck(limiter: RateLimiter, scope: PasswordCheckScope, userId: number | string): Promise<PasswordThrottled | undefined>;
 // tokenCan
-export declare function tokenCan(token: AccessToken, ability: string): boolean;
+export declare function tokenCan(token: Pick<AccessToken, 'abilities'>, ability: string): boolean;
 // verified
 export declare function verified<const N extends RouteNameInput = never>(options?: VerifiedOptions<N>): MiddlewareClass<{
     readonly user: VerifiableUser;
