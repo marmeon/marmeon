@@ -10,7 +10,7 @@ beforeAll(async () => {
 });
 afterAll(() => app.close());
 
-// The app has taken over what the package ships: five migrations, the tables of the guard `office` (sign-ins, reset tokens, second factors, passkeys) and its editors, in the module `back-office`.
+// The app has taken over what the package ships: six migrations, the tables of the guard `office` (sign-ins, reset tokens, second factors, passkeys, API tokens) and its editors, in the module `back-office`.
 it('has every migration of @fixtures/back-office', async () => {
   const run = await app.command('publish', { args: ['@fixtures/back-office'], options: { check: true } });
   expect(run.lines).toEqual(['✓ Every migration of @fixtures/back-office is in your app']);
@@ -42,6 +42,7 @@ it('makes readiness wait for the editors’ table and the guard’s tables, with
   ).toEqual([
     'office_passkeys',
     'office_password_reset_tokens',
+    'office_personal_access_tokens',
     'office_sign_ins',
     'office_two_factor_authentications',
     'office_two_factor_recovery_codes',

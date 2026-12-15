@@ -2,6 +2,7 @@ import {
   defineGuard,
   defineGuardSlot,
   type EffectiveGuardSettings,
+  type GuardAccessTokens,
   type GuardAccountSessions,
   type GuardAuth,
   type GuardPasskeys,
@@ -14,13 +15,14 @@ import type { EditorUser, OfficeUser } from './OfficeUser.ts';
 
 /**
  * The guard of the back office's own editors: their table `office_users`, their sign-ins in `office_sign_ins`, an authenticator app with recovery codes
- * (`office_two_factor_*`) and passkeys (`office_passkeys`), a working day of eight hours and no "keep me signed in".
+ * (`office_two_factor_*`), passkeys (`office_passkeys`) and API tokens (`office_personal_access_tokens`), a working day of eight hours and no "keep me signed in".
  */
 export const OfficeGuard = defineGuard('office', {
   users: OfficeUserRepository,
   tablePrefix: 'office_',
   twoFactor: TwoFactor,
   passkeys: Passkeys,
+  accessTokens: true,
   settings: { sessionMaxHours: 8, rememberDays: 0, twoFactorIssuer: 'Back Office' },
 });
 
@@ -35,6 +37,8 @@ export type OfficeSettings = EffectiveGuardSettings;
 export const OfficeSettings = OfficeGuard.Settings;
 export type OfficePasskeys = GuardPasskeys<OfficeUser, Passkeys>;
 export const OfficePasskeys = OfficeGuard.Passkeys;
+export type OfficeAccessTokens = GuardAccessTokens<OfficeUser>;
+export const OfficeAccessTokens = OfficeGuard.AccessTokens;
 
 /**
  * The editors, whoever they are: the guard's users in the own mode, the app's users in the other. The back office's policy and overview name the slot.

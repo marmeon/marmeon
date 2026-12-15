@@ -133,7 +133,7 @@ describe('the back office with the app’s users', () => {
     await app.actingAs(ada).get('/settings/passkeys').assertRedirect('/confirm-password');
   });
 
-  it('waits for the six tables in this mode as in the other: the app migrates them all, and the guard is registered', () => {
+  it('waits for the seven tables in this mode as in the other: the app migrates them all, and the guard is registered', () => {
     expect(
       app
         .make(SchemaRequirements)
@@ -144,6 +144,7 @@ describe('the back office with the app’s users', () => {
     ).toEqual([
       'office_passkeys',
       'office_password_reset_tokens',
+      'office_personal_access_tokens',
       'office_sign_ins',
       'office_two_factor_authentications',
       'office_two_factor_recovery_codes',
