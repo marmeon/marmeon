@@ -164,7 +164,7 @@ const APP_GUARD = 'web';
 const WARNED = new WeakMap<object, Set<string>>();
 
 /** Tells a request's gate the user the token guard authenticated — set once below, by the class itself. */
-let setTokenUser: (gate: Gate, user: AuthUser) => void;
+let setTokenUser: (gate: Gate, user: object, guard: string | undefined) => void;
 
 /**
  * Asks policies for this request: explicitly named and type-checked, no string gates —
@@ -177,10 +177,13 @@ export class Gate {
   readonly #resolve: ClassResolver;
   /** The user of this request's API token — set by the token guard, never by app code. */
   #tokenUser: AuthUser | undefined;
+  /** The user of this request's API token of a package guard, with the guard: only a policy of exactly that guard sees them. */
+  #guardTokenUser: { readonly guard: string; readonly user: object } | undefined;
 
   static {
-    setTokenUser = (gate, user) => {
-      gate.#tokenUser = user;
+    setTokenUser = (gate, user, guard) => {
+      if (guard === undefined) gate.#tokenUser = user as AuthUser;
+      else gate.#guardTokenUser = { guard, user };
     };
   }
 
@@ -210,8 +213,17 @@ export class Gate {
     }
 
     if (guard === undefined) return this.#tokenUser ?? (await this.#auth.user());
+    // The token's user, never the session's: a request that carries a token has no sign-in of this guard to ask.
+    if (this.#guardTokenUser?.guard === guard.name) return this.#guardTokenUser.user;
+    // A token route whose token middleware has not run yet: the session's user is not who the request acts for, so the answer is no.
+    if (request.tokenRouteGuard === guard.name) return undefined;
 
-    return await this.#resolve(guard.Auth).user();
+    const user = await this.#resolve(guard.Auth).user();
+
+    // The session's user was judged: a token middleware of this guard that runs afterwards would make the request act as another user (A9).
+    if (user) request.sessionJudged(guard.name);
+
+    return user;
   }
 
   /** In development, once per policy class and route guard and process: which policy was told no, by which gate method, for which two guards. */
@@ -393,9 +405,12 @@ export class Gate {
   }
 }
 
-/** The token guard's word to this request's gate: the user its API token belongs to (the gate's policies see them). */
-export function authenticatedByToken(gate: Gate, user: AuthUser): void {
-  setTokenUser(gate, user);
+/**
+ * The token guard's word to this request's gate: the user its API token belongs to (the gate's policies see them). With `guard`, the token
+ * is a package guard's and only policies of that guard see the user; without, it is the app's.
+ */
+export function authenticatedByToken(gate: Gate, user: object, guard?: string): void {
+  setTokenUser(gate, user, guard);
 }
 
 /** Where `can()` finds the resource: a bound route parameter by name, or a function of the context. */

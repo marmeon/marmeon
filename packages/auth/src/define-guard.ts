@@ -26,7 +26,14 @@ import { SessionFingerprints } from './fingerprint.ts';
 import { guardEvents, type GuardEventSet, type GuardEvents } from './guard-events.ts';
 import { slotEventsFor } from './slot-events.ts';
 import { buildForGuard, GUARD_FEATURE, GUARD_PASSKEYS, GuardContext, type GuardPasskeyKit } from './guard-context.ts';
-import { authenticateFor, confirmedPasswordFor, guestFor, type MiddlewareGuard } from './middleware.ts';
+import {
+  abilitiesFor,
+  authenticateFor,
+  confirmedPasswordFor,
+  guestFor,
+  tokenGuardFor,
+  type MiddlewareGuard,
+} from './middleware.ts';
 import { bindIntendedKey } from './intended.ts';
 import { bindRequestGuard } from './request-guard.ts';
 import { guardLimiterName, isGuardRouteLimit, type GuardRouteLimit } from './route-limits.ts';
@@ -35,7 +42,7 @@ import { NewPassword } from './new-password.ts';
 import { DatabasePasswordResetTokens, PasswordBroker, type PasswordResetTokenStore } from './password-reset.ts';
 import { DatabaseSignIns, type SignInStore } from './sign-ins.ts';
 import { SignInThrottle } from './sign-in-throttle.ts';
-import { DatabaseAccessTokens, type AccessTokenStore, type GuardAccessTokens } from './tokens.ts';
+import { DatabaseAccessTokens, type AccessTokenStore, type GuardAccessToken, type GuardAccessTokens } from './tokens.ts';
 import {
   combineFactors,
   NoSecondFactorPasskeys,
@@ -247,6 +254,18 @@ export interface GuardPasskeysDefinition<U, P extends { signIn(...parameters: ne
 export interface GuardAccessTokensDefinition<U extends { readonly id: string | number }> {
   /** The guard's token store, on the guard's own table and hash domain: its tokens are never the app's. */
   readonly AccessTokens: Token<GuardAccessTokens<U>>;
+  /**
+   * Authenticates a request by the guard's token: `Authorization: Bearer <token>`, then `ctx.user` (the guard's user) and `ctx.token`. A
+   * token of another guard or of the app, a missing, expired or revoked one, and a token whose user is gone are 401. For routes of the
+   * `api` group, without a session. The guard's `confirmedPassword()`, `twoFactor()` and `confirmedSecondFactor()` on the same route stop
+   * the start (error A9), and the guard's policies judge the token's user. See `docs/authentication.md#authenticating-a-request-with-a-token`.
+   */
+  authenticateToken(): MiddlewareClass<{}, { readonly user: U; readonly token: GuardAccessToken<U> }>;
+  /**
+   * The token must grant every ability (403 otherwise). Put it after the guard's `authenticateToken()`; any other token is error A9. Throws a
+   * `TypeError` for no name or an empty one. See `docs/authentication.md#authenticating-a-request-with-a-token`.
+   */
+  abilities(first: string, ...more: string[]): MiddlewareClass<{ readonly token: GuardAccessToken<U> }, {}>;
 }
 
 /** What a guard defined with `twoFactor` has besides {@link GuardDefinition}. */
@@ -753,6 +772,24 @@ export class Guard {
   #requireTwoFactor(method: string): void {
     if (this.#twoFactor === undefined)
       refuse(`Guard '${this.name}'.${method}() needs the guard to be defined with \`twoFactor: TwoFactor\`.`);
+  }
+
+  authenticateToken(): MiddlewareClass<{}, { readonly user: unknown; readonly token: unknown }> {
+    this.#requireAccessTokens('authenticateToken');
+
+    return tokenGuardFor({ name: this.name, tokens: this.AccessTokens, users: this.tokens.users }) as never;
+  }
+
+  abilities(first: string, ...more: string[]): MiddlewareClass<{ readonly token: unknown }, {}> {
+    this.#requireAccessTokens('abilities');
+
+    return abilitiesFor([first, ...more], `Guard '${this.name}'.abilities()`, `abilities:${this.name}`, this.name) as never;
+  }
+
+  /** Without `accessTokens: true` the guard has no table of tokens: a middleware that read one would refuse every request. */
+  #requireAccessTokens(method: string): void {
+    if (this.tables.accessTokens === undefined)
+      refuse(`Guard '${this.name}'.${method}() needs the guard to be defined with \`accessTokens: true\`.`);
   }
 
   /** The route a guard's middleware sends to: the app's defaults are the app's pages, so a guard names its own. */

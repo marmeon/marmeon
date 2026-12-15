@@ -176,6 +176,10 @@ first. Add yours there, with a description in the module's language file, so use
 export const TOKEN_ABILITIES = ['users:read', 'notes:read', 'notes:write'] as const;
 ```
 
+## Tokens of a guard of a package
+
+A [guard of a package](authentication.md#guards-of-a-package) defined with `accessTokens: true` has tokens of its own, in a table of its own, for its own users. They have the format described here. The app's `authenticate('api')` never accepts one, and the guard's `authenticateToken()` never accepts the app's. See [API tokens of a guard](authentication.md#api-tokens-of-a-guard). `tokenCan()` takes any object with `abilities`, so `tokenCan(ctx.token, …)` works on a guard's token too.
+
 ## Listing and revoking tokens
 
 | Method | What it does |

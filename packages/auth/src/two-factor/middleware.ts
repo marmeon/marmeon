@@ -15,7 +15,7 @@ import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from '../guard-context.ts';
 import { APP_MIDDLEWARE_GUARD, type MiddlewareGuard } from '../middleware.ts';
-import { RequestGuard } from '../request-guard.ts';
+import { markSessionProof, RequestGuard } from '../request-guard.ts';
 import { idOf, type Authenticated } from '../user.ts';
 import { secondFactorProvenWithin } from './proof.ts';
 
@@ -123,6 +123,8 @@ export function twoFactorFor(
   };
 
   Object.defineProperty(RequireTwoFactor, 'name', { value: whose.name === undefined ? 'twoFactor' : `twoFactor:${whose.name}` });
+  // A token proves no second factor: the start refuses a route that has this and the guard's `authenticateToken()`.
+  if (whose.name !== undefined) markSessionProof(RequireTwoFactor, whose.name);
 
   return RequireTwoFactor;
 }

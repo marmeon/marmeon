@@ -464,6 +464,13 @@ export interface GuardAccessTokensDefinition<U extends {
     readonly id: string | number;
 }> {
     readonly AccessTokens: Token<GuardAccessTokens<U>>;
+    authenticateToken(): MiddlewareClass<{}, {
+        readonly user: U;
+        readonly token: GuardAccessToken<U>;
+    }>;
+    abilities(first: string, ...more: string[]): MiddlewareClass<{
+        readonly token: GuardAccessToken<U>;
+    }, {}>;
 }
 // GuardAccountSessions
 export type GuardAccountSessions<U> = Omit<AccountSessions, 'end' | 'endEveryone'> & {

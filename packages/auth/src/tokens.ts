@@ -160,8 +160,8 @@ export interface GuardAccessToken<U extends { readonly id: string | number }> ex
 }
 
 /**
- * The token store of a package guard, typed by the guard's user. `touch` is left out on purpose: noting a use belongs to the code that
- * authenticates a request with the token. So is `prune`: `auth:prune-tokens` prunes the guard's store. See `docs/authentication.md#api-tokens-of-a-guard`.
+ * The token store of a package guard, typed by the guard's user. `touch` is left out on purpose: the guard's `authenticateToken()` notes a use
+ * when it authenticates a request with the token. So is `prune`: `auth:prune-tokens` prunes the guard's store. See `docs/authentication.md#api-tokens-of-a-guard`.
  */
 export type GuardAccessTokens<U extends { readonly id: string | number }> = Omit<
   AccessTokenStore,
@@ -395,8 +395,7 @@ function toToken(
   guard?: string,
 ): AccessToken {
   const iso = (value: string | Date | null) => (value === null ? null : new Date(value).toISOString());
-
-  return {
+  const token: AccessToken & { guard?: string } = {
     id: row.id,
     userId: row.user_id as AuthUserId,
     name: row.name,
@@ -406,6 +405,26 @@ function toToken(
     createdAt: iso(row.created_at)!,
     ...(guard === undefined ? {} : { guard }),
   };
+
+  return guard === undefined ? token : brandGuardToken(token);
+}
+
+/** The tokens a package guard's store made: the object itself says so, whatever `guard` key a token of another store carries. */
+const GUARD_TOKENS = new WeakSet<object>();
+
+/**
+ * Marks `token` as one made by a package guard's store, and returns it. The guard's `abilities()` accepts only these (with its own
+ * `guard`), and the app's `abilities()` refuses them; a `guard` key alone proves nothing, since a store of the app's own may set one.
+ */
+function brandGuardToken<T extends object>(token: T): T {
+  GUARD_TOKENS.add(token);
+
+  return token;
+}
+
+/** Whether a package guard's store made `token`. @internal */
+export function isGuardToken(token: unknown): boolean {
+  return typeof token === 'object' && token !== null && GUARD_TOKENS.has(token);
 }
 
 /** Whether `token` grants `ability` — `*` grants everything. */

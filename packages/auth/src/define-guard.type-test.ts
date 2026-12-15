@@ -19,7 +19,9 @@ import {
   type GuardTwoFactor,
   type GuardTwoFactorDefinition,
 } from './define-guard.ts';
-import { confirmedPassword } from './middleware.ts';
+import { can } from './gate.ts';
+import { authenticate, confirmedPassword } from './middleware.ts';
+import { openRoutes } from './test-helpers/open-routes.ts';
 import type { AccessToken, GuardAccessToken, GuardAccessTokens } from './tokens.ts';
 import type { PasswordBroker } from './password-reset.ts';
 import { Passkeys, type PasskeyError } from './passkeys/passkeys.ts';
@@ -308,6 +310,14 @@ export async function accessTokensTypes(tokens: GuardAccessTokens<OfficeUser>, t
   void NoTokenGuard.AccessTokens;
   // @ts-expect-error a boolean that may be false promises no store: the type claims less, never more
   void MaybeTokenGuard.AccessTokens;
+  // @ts-expect-error a guard without `accessTokens: true` has no token middleware
+  void OfficeGuard.authenticateToken;
+  // @ts-expect-error `accessTokens: false` has none either
+  void NoTokenGuard.authenticateToken;
+  // @ts-expect-error a boolean that may be false promises no token middleware
+  void MaybeTokenGuard.authenticateToken;
+  // @ts-expect-error a guard without `accessTokens: true` has no token abilities
+  void OfficeGuard.abilities;
 
   const created = await tokens.create('a', 'ci', { abilities: ['*'], expiresIn: null });
 
@@ -324,7 +334,7 @@ export async function accessTokensTypes(tokens: GuardAccessTokens<OfficeUser>, t
   await tokens.revoke(1, 1);
   // @ts-expect-error the id of the guard's users is a string
   await tokens.revokeAll(1);
-  // @ts-expect-error the guard's store has no touch: noting a use belongs to the code that authenticates with the token
+  // @ts-expect-error the guard's store has no touch: the guard's authenticateToken() notes a use
   void tokens.touch;
   // @ts-expect-error nor prune: `auth:prune-tokens` prunes the guard's store
   void tokens.prune;
@@ -349,3 +359,33 @@ export async function accessTokensTypes(tokens: GuardAccessTokens<OfficeUser>, t
 
 // @ts-expect-error naming `true` as the fourth generic still needs the option
 defineGuard<OfficeUser, undefined, undefined, true>('office', { users: OfficeUsers, tablePrefix: 'office_' });
+
+class TokenPolicy {
+  static readonly guard = TokenGuard;
+  create(user: OfficeUser) {
+    return user.name !== '';
+  }
+}
+
+export function tokenMiddlewareTypes() {
+  openRoutes((Route) => {
+    const byToken = Route.middleware(TokenGuard.authenticateToken());
+
+    byToken.get('/me', (ctx) => {
+      expectTypeOf(ctx.user).toEqualTypeOf<OfficeUser>();
+      expectTypeOf(ctx.token).toEqualTypeOf<GuardAccessToken<OfficeUser>>();
+      expectTypeOf(ctx.token.userId).toEqualTypeOf<string>();
+      expectTypeOf(ctx.token.guard).toEqualTypeOf<string>();
+
+      return 'me';
+    });
+    byToken.middleware(TokenGuard.abilities('notes:read')).get('/notes', () => 'notes');
+    byToken.authorize(can(TokenPolicy, 'create'));
+    // @ts-expect-error the guard's abilities() needs its token middleware before it
+    Route.middleware(TokenGuard.abilities('notes:read')).get('/notes', () => 'notes');
+    const byApp = Route.middleware(authenticate('api'));
+
+    // @ts-expect-error the app's token middleware adds an AccessToken of the app: the guard's abilities() wants the guard's
+    byApp.middleware(TokenGuard.abilities('notes:read'));
+  });
+}
