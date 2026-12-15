@@ -471,7 +471,7 @@ describe('Route.localized() on the server — the default locale without a prefi
     ).toBeUndefined();
   });
 
-  it('counts a route of GET and HEAD as GET and names the shared method; a route of HEAD alone answers nothing', async () => {
+  it('names the shared methods with HEAD left out where GET is: a route of GET and HEAD shares GET, a route of HEAD alone shares HEAD', async () => {
     const { error } = await start(
       openRoutes((Route) => {
         Route.localized().get('/about', () => 'about');
@@ -492,9 +492,30 @@ describe('Route.localized() on the server — the default locale without a prefi
           }),
           withDefault('de'),
         )
-      ).error,
-    ).toBeUndefined();
+      ).error?.message,
+    ).toMatch(/\[marmeon:H9\] HEAD \/about and GET \/:locale\/about \(Route\.localized\(\)\) both answer HEAD \/about/);
   });
+
+  it.each([
+    ['before', true],
+    ['after', false],
+  ])(
+    'refuses a route of HEAD alone registered %s a localized GET of the same path, without the mode, naming HEAD',
+    async (_name, first) => {
+      const { error } = await start(
+        openRoutes((Route) => {
+          if (first) Route.match(['HEAD'], '/about', () => 'head');
+          Route.localized().get('/about', () => 'about');
+          if (!first) Route.match(['HEAD'], '/about', () => 'head');
+        }),
+        withDefault(undefined),
+      );
+
+      expect(error?.message).toMatch(
+        /\[marmeon:H9\] HEAD \/about and GET \/:locale\/about \(Route\.localized\(\)\) both answer HEAD \/about: the URL without a locale redirects/,
+      );
+    },
+  );
 
   it('refuses a route written with a trailing slash too: GET /about/ is /about beside a localized /about', async () => {
     const { error } = await start(
@@ -566,7 +587,7 @@ describe('Route.localized() on the server — the default locale without a prefi
       );
     });
 
-    it('counts a shared method only, and HEAD as part of GET: a route of HEAD alone neither shadows nor is shadowed', async () => {
+    it('counts a shared method only: a route of HEAD alone is shadowed for HEAD, a route of another method is not', async () => {
       const head = await start(
         shadowing((Route) => {
           Route.localized().get('/:username', () => 'user');
@@ -575,7 +596,7 @@ describe('Route.localized() on the server — the default locale without a prefi
         withDefault('de'),
       );
 
-      expect(head.error).toBeUndefined();
+      expect(head.error?.message).toMatch(/\[marmeon:H9\].*answers HEAD \/login/);
       const post = await start(
         shadowing((Route) => {
           Route.localized().get('/:username', () => 'user');
@@ -594,7 +615,7 @@ describe('Route.localized() on the server — the default locale without a prefi
       );
 
       expect(both.error?.message).toMatch(/\[marmeon:H9\].*answers GET \/login/);
-      // A route of HEAD alone before the address is no earlier answer.
+      // The route of GET registered after the address shares GET with it.
       const before = await start(
         shadowing((Route) => {
           Route.match(['HEAD'], '/login', () => 'head');
@@ -605,6 +626,19 @@ describe('Route.localized() on the server — the default locale without a prefi
       );
 
       expect(before.error?.message).toMatch(/\[marmeon:H9\].*answers GET \/login/);
+    });
+
+    it('starts when a route of HEAD alone before the address already answers the HEAD of a route of HEAD alone after it', async () => {
+      const { error } = await start(
+        shadowing((Route) => {
+          Route.match(['HEAD'], '/login', () => 'first');
+          Route.localized().get('/:username', () => 'user');
+          Route.match(['HEAD'], '/login', () => 'second');
+        }),
+        withDefault('de'),
+      );
+
+      expect(error).toBeUndefined();
     });
 
     it('starts with /login registered before /:username, and without the mode', async () => {

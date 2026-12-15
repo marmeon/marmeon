@@ -81,7 +81,7 @@ describe('Router.routeConflicts()', () => {
     expect(shown(router)).toEqual(['GET /ping < /ping']);
   });
 
-  it('counts HEAD as GET', () => {
+  it('counts a route that answers GET as answering HEAD', () => {
     const router = load(
       open((Route) => {
         Route.get('/ping', () => 'a');
@@ -89,18 +89,48 @@ describe('Router.routeConflicts()', () => {
       }),
     );
 
-    expect(shown(router)).toEqual(['GET /ping < /ping']);
+    expect(shown(router)).toEqual(['HEAD /ping < /ping']);
+    expect(describeRouteConflict(router.routeConflicts()[0]!)).toContain('never answers:');
   });
 
-  it('does not let a route of HEAD alone keep a later GET route from answering', () => {
+  it('reports that a route of HEAD alone takes HEAD from a later GET route', () => {
     const router = load(
       open((Route) => {
         Route.match(['HEAD'], '/x', () => 'a');
         Route.get('/x', () => 'b');
       }),
     );
+    const message = describeRouteConflict(router.routeConflicts()[0]!);
 
-    expect(router.routeConflicts()).toEqual([]);
+    expect(shown(router)).toEqual(['HEAD /x < /x']);
+    expect(message).toContain('never answers for HEAD');
+    expect(message).toContain('or the methods');
+  });
+
+  it('lets any() take the HEAD of a later route of HEAD alone', () => {
+    const router = load(
+      open((Route) => {
+        Route.any('/x', () => 'a');
+        Route.match(['HEAD'], '/x', () => 'b');
+      }),
+    );
+
+    expect(shown(router)).toEqual(['HEAD /x < /x']);
+    expect(describeRouteConflict(router.routeConflicts()[0]!)).toContain('never answers:');
+  });
+
+  it('reports only HEAD where a route of HEAD alone is followed by a route of GET and HEAD', () => {
+    const router = load(
+      open((Route) => {
+        Route.match(['HEAD'], '/x', () => 'a');
+        Route.match(['GET', 'HEAD'], '/x', () => 'b');
+      }),
+    );
+    const message = describeRouteConflict(router.routeConflicts()[0]!);
+
+    expect(shown(router)).toEqual(['HEAD /x < /x']);
+    expect(message).toContain('never answers for HEAD');
+    expect(message).toContain('or the methods');
   });
 
   it('reports a third route once, against the first, when the second already shares its method', () => {
@@ -223,7 +253,7 @@ describe('Router.routeConflicts()', () => {
     ]);
   });
 
-  it('calls a route dead when its methods, HEAD counted as GET, are all taken', () => {
+  it('calls a route dead when its methods, with HEAD answered by GET, are all taken', () => {
     const router = load(
       open((Route) => {
         Route.get('/x', () => 'a');

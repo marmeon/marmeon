@@ -91,7 +91,9 @@ export default defineRoutes((Root) => {
 });
 ```
 
-`Route.options()` registers an `OPTIONS` route the same way. A `get` route answers `HEAD` requests too.
+`Route.options()` registers an `OPTIONS` route the same way. A `get` route answers `HEAD` requests too, without the body. A route
+for `HEAD` alone (`Route.match(['HEAD'], …)`) answers only `HEAD`; when a `get` route has the same path, the one registered first
+answers a `HEAD` request ([route order](#route-order)).
 `Route.match(['GET', 'POST'], path, action)` registers several methods at once, and `Route.any(path, action)` registers `GET`,
 `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`.
 
@@ -282,12 +284,14 @@ In the other order, `/notes/drafts` would reach `ShowNoteController` with `draft
 different path: `/notes/` does not match `/notes`.
 
 Two routes with the same method and path can never both answer: the first one registered takes every request, and the second
-never does. `marmeon check` warns about it (`route-types`, [H15](errors.md#server-error-codes)) and so does the development
+never does. A `GET` route answers `HEAD` too, so it collides with a route for `HEAD` alone. `marmeon check` warns about it (`route-types`, [H15](errors.md#server-error-codes)) and so does the development
 server at start, naming both routes and where each was registered. Parameter names do not make a difference (`/notes/:id` and
 `/notes/:note` are one path), their constraints do (`/notes/:id{[0-9]+}` is another). A route that takes
 [the rest of the path](#the-rest-of-the-path) (`/docs/:page*`) also holds every path below its own: a later `/docs`, `/docs/intro` or
-`/docs/a/b` is never reached. `any()` counts for each method it lists and `HEAD` counts as `GET`; when
-a later route lists more methods than the earlier one, the warning names the methods that never reach it (`for GET`), and the
+`/docs/a/b` is never reached. `any()` counts for each method it lists. A route that answers `GET` answers `HEAD` too, so an
+earlier `GET` route takes everything from a later route for `HEAD` alone (the warning says `never answers:`). An earlier route for
+`HEAD` alone takes only the `HEAD` requests of a later `GET` route (the warning says `for HEAD`). When a later route lists more
+methods than the earlier one, the warning names the methods that never reach it (`for GET`), and the
 route still answers the others — change those methods or the path of one of the two. A [localized](#routes-under-a-locale) route
 also holds its address without a locale. The check compares each route's own path form: it does not expand optional parameters,
 so `/a/:x?` against a later `/a` is not reported, and a localized route is compared with other localized routes only. It is a
@@ -1094,6 +1098,9 @@ A fallback is a route like any other: it needs [`authorize`](authorization.md#ev
 only, takes a `query` schema but no body, and lives in the `web` group. A prefix with a parameter
 (`Route.prefix('/:tenant').fallback()`) is refused at start with [H15](errors.md#server-error-codes); the one parameter a
 prefix may have is the locale of [`Route.localized()`](#under-a-locale).
+
+A route for `HEAD` alone whose path matches a path of the fallback (`/:page{.+}`) takes the `HEAD` requests of that path before
+the fallback; the start does not check this.
 
 ### Which request reaches it
 

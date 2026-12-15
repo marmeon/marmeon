@@ -1,3 +1,4 @@
+import { answeredMethods } from '@marmeon/router/internal';
 import { runMarmeonJson } from '../spawn.ts';
 import { DATA_NOTICE, failure, type ToolDocument, type ToolFailure } from './result.ts';
 import type { McpTool, ToolContext } from './tools.ts';
@@ -82,7 +83,7 @@ async function listRoutes(
     (route) =>
       (path === undefined || route.path.includes(path)) &&
       (name === undefined || (route.name ?? '').startsWith(name)) &&
-      (method === undefined || route.methods.includes(method)),
+      (method === undefined || answeredMethods(route.methods).has(method)),
   );
 
   return {

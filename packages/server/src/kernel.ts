@@ -1547,10 +1547,10 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
 
   // Runs the entries a request matches, one after the other: an entry hands on with `next()`, a request no entry answers is a 404.
   // An `Error` an entry throws is rendered there — the entries before it, the wrapper among them, still run; anything else leaves.
-  // HEAD is matched as GET, the body of the answer dropped.
+  // A GET entry answers HEAD as well (the table reads it so); the body of a HEAD answer is dropped.
   const dispatch = async (request: Request, peer: Peer): Promise<Response> => {
     const path = requestPath(request.url);
-    const matches = table.match(request.method === 'HEAD' ? 'GET' : request.method, path)[Symbol.iterator]();
+    const matches = table.match(request.method, path)[Symbol.iterator]();
     const step = async (): Promise<Response> => {
       const found = matches.next();
 
@@ -1637,7 +1637,7 @@ function pageSummary(
 }
 
 /**
- * The answer to a HEAD, which runs as GET, without its body: a copy that has none, so a body that was read already is no matter.
+ * The answer to a HEAD without its body (a GET route answers it too): a copy that has none, so a body that was read already is no matter.
  * Only one that says it can be released is cancelled: a disk's. An app's stream is left alone, never read or pulled. The copy
  * carries the `Content-Length` of a body the framework built from a string (`knownLength`) and none else: not for a body-less
  * answer either, because a handler may drop the body on HEAD alone (a file of unknown size), and `0` would then differ from its

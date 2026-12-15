@@ -10,13 +10,19 @@ import { createHttpKernel } from './kernel.ts';
 import { ServerServiceProvider } from './provider.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
-async function build(routes: ReturnType<typeof openRoutes>, clock?: Clock, override?: (container: Container) => void) {
+async function build(
+  routes: ReturnType<typeof openRoutes>,
+  clock?: Clock,
+  override?: (container: Container) => void,
+  global: ReturnType<typeof defineMiddleware>[] = [],
+) {
   const application = await createApplication(
     {
       root: import.meta.dirname,
       discover: false,
       providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider],
       modules: [defineModule({ name: 'dispatch', routes })],
+      middleware: { global },
     },
     {
       env: { APP_KEY: generateKey(), LOG_LEVEL: 'silent' },
@@ -237,11 +243,99 @@ describe('createHttpKernel — methods', () => {
     ).not.toBeNull();
   });
 
-  it('does not answer HEAD from a route of HEAD alone', async () => {
-    const { kernel } = await build(openRoutes((Route) => Route.match(['HEAD'], '/only-head', () => 'x')));
+  it('answers HEAD from a route of HEAD alone, without a body, and GET with a 404', async () => {
+    const marker = defineMiddleware('Marker', async (_ctx, next) => {
+      const response = await next();
 
-    expect((await kernel.request('/only-head', { method: 'HEAD' })).status).toBe(404);
+      response.headers.set('x-global', 'ran');
+
+      return response;
+    });
+    const { kernel } = await build(
+      openRoutes((Route) => Route.match(['HEAD'], '/only-head', () => 'x')),
+      undefined,
+      undefined,
+      [marker],
+    );
+    const head = await kernel.request('/only-head', { method: 'HEAD' });
+
+    expect(head.status).toBe(200);
+    // The route's own answer (a 404 is JSON), through the global middleware a GET runs through.
+    expect(head.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    expect(head.headers.get('x-global')).toBe('ran');
+    expect(await head.text()).toBe('');
     expect((await kernel.request('/only-head')).status).toBe(404);
+  });
+
+  it('keeps the order for HEAD: a GET route registered first that refuses keeps a later route of HEAD alone from answering', async () => {
+    const ran = { get: 0, head: 0 };
+    const refuse = defineMiddleware('Refuse', () => {
+      ran.get++;
+
+      return new Response(null, { status: 403 });
+    });
+    const { kernel } = await build(
+      openRoutes((Route) => {
+        Route.middleware(refuse).get('/x', () => 'get');
+        Route.match(['HEAD'], '/x', () => {
+          ran.head++;
+
+          return 'head';
+        });
+      }),
+    );
+
+    expect((await kernel.request('/x', { method: 'HEAD' })).status).toBe(403);
+    expect(ran).toEqual({ get: 1, head: 0 });
+  });
+
+  it('keeps the order for HEAD: a later route of HEAD alone that refuses never runs behind a GET route', async () => {
+    const ran = { head: 0 };
+    const refuse = defineMiddleware('Refuse', () => {
+      ran.head++;
+
+      return new Response(null, { status: 403 });
+    });
+    const { kernel } = await build(
+      openRoutes((Route) => {
+        Route.get('/x', () => 'get');
+        Route.middleware(refuse).match(['HEAD'], '/x', () => 'head');
+      }),
+    );
+
+    expect((await kernel.request('/x', { method: 'HEAD' })).status).toBe(200);
+    expect(ran.head).toBe(0);
+  });
+
+  it('lets a route of HEAD alone that refuses keep the HEAD of a later GET route, never its GET', async () => {
+    const ran = { head: 0, get: 0 };
+    const refuse = defineMiddleware('Refuse', () => {
+      ran.head++;
+
+      return new Response(null, { status: 403 });
+    });
+    const { kernel } = await build(
+      openRoutes((Route) => {
+        Route.middleware(refuse).match(['HEAD'], '/x', () => 'head');
+        Route.get('/x', () => {
+          ran.get++;
+
+          return 'get';
+        });
+      }),
+    );
+
+    expect((await kernel.request('/x', { method: 'HEAD' })).status).toBe(403);
+    expect(ran).toEqual({ head: 1, get: 0 });
+    expect(await (await kernel.request('/x')).text()).toBe('get');
+    expect(ran).toEqual({ head: 1, get: 1 });
+  });
+
+  it('keeps a reserved framework path from a wildcard route of HEAD alone', async () => {
+    const { kernel } = await build(openRoutes((Route) => Route.match(['HEAD'], '/:page{.+}', () => 'x')));
+
+    expect((await kernel.request('/_marmeon/nothing', { method: 'HEAD' })).status).toBe(404);
+    expect((await kernel.request('/other/page', { method: 'HEAD' })).status).toBe(200);
   });
 
   it('answers only the methods a route names', async () => {
