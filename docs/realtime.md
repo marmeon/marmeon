@@ -188,6 +188,7 @@ with `Retry-After: 5` meanwhile, and tabs that connect again later catch up.
   The announcement is internal to `@marmeon/auth` and `@marmeon/session`: an app with its own `LiveAudience` gets the streams'
   lifetime and the check at every connection, not the immediate close.
 - **Read-only.** The stream at `GET /_marmeon/live` never writes the session, sets no cookie and takes no flash message.
+- **HEAD.** A `HEAD` request to the stream is checked like a `GET` (token, sign-in, authorizers) and answers `200` with the stream's headers and no body. It opens no stream and counts against no limit.
 
 > [!NOTE]
 > Channel tokens do not expire while their session lives. Without a `LiveAuthorizer`, a user who loses access to a channel keeps

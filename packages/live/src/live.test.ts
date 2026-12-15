@@ -181,6 +181,124 @@ describe('the stream endpoint — GET /_marmeon/live', () => {
     expect(hub.size).toBe(0);
   });
 
+  it('answers a HEAD with the stream headers and no body, and holds no stream in the hub', async () => {
+    const hub = hubOf();
+
+    await hub.listen();
+    const controller = new LiveStreamController(hub, tokens, 20, () => ADA, undefined, undefined, new Redactor());
+    const url = `http://app.test/_marmeon/live?v=1&connection=tab-a-0001&${pair('users.1')}`;
+    const response = await controller.handle({ request: new Request(url, { method: 'HEAD' }) } as never);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/event-stream; charset=utf-8');
+    expect(response.headers.get('cache-control')).toContain('no-store');
+    expect(hub.size).toBe(0);
+    expect(hub.streams()).toEqual([]);
+    expect(response.body).toBeNull();
+  });
+
+  it('checks a HEAD like a GET: a forged token is a 403', async () => {
+    const hub = hubOf();
+
+    await hub.listen();
+    const controller = new LiveStreamController(hub, tokens, 20, () => ADA, undefined, undefined, new Redactor());
+    const forged = `c=${encodeURIComponent(`${tokens.sign(ADA, 'users.1')}.users.2`)}`;
+    const url = `http://app.test/_marmeon/live?v=1&connection=tab-a-0001&${forged}`;
+
+    expect((await controller.handle({ request: new Request(url, { method: 'HEAD' }) } as never)).status).toBe(403);
+    expect(hub.size).toBe(0);
+  });
+
+  describe('a HEAD runs every check a GET runs', () => {
+    const head = (query: string) =>
+      ({ request: new Request(`http://app.test/_marmeon/live?v=1&${query}`, { method: 'HEAD' }) }) as never;
+    const query = () => `connection=tab-a-0001&${pair('users.1')}`;
+    const quiet = { error() {} } as unknown as Logger;
+
+    it('an ended sign-in: the status of a GET, no place in the hub', async () => {
+      const hub = hubOf();
+
+      await hub.listen();
+      const audience = { check: async () => ({ kind: 'ended' as const }) };
+      const controller = new LiveStreamController(hub, tokens, 20, () => ADA, audience, undefined, new Redactor());
+      const asGet = await controller.handle(request(query()));
+      const asHead = await controller.handle(head(query()));
+
+      expect(asHead.status).toBe(asGet.status);
+      // The audience was asked: a HEAD that skipped it would carry no `end` frame.
+      expect(await asHead.text()).toBe('event: end\ndata: {}\n\n');
+      expect(hub.size).toBe(0);
+    });
+
+    it('an audience that cannot tell: 503 with the Retry-After of a GET', async () => {
+      const hub = hubOf();
+
+      await hub.listen();
+      const audience = { check: async () => Promise.reject(new Error('down')) };
+      const controller = new LiveStreamController(hub, tokens, 20, () => ADA, audience, quiet, new Redactor());
+      const asGet = await controller.handle(request(query()));
+      const asHead = await controller.handle(head(query()));
+
+      expect([asHead.status, asHead.headers.get('retry-after')]).toEqual([503, asGet.headers.get('retry-after')]);
+      expect(asHead.status).toBe(503);
+      expect(hub.size).toBe(0);
+    });
+
+    it('an authorizer that denies every channel: 403', async () => {
+      const hub = hubOf();
+
+      await hub.listen();
+      const controller = new LiveStreamController(
+        hub,
+        tokens,
+        20,
+        () => ADA,
+        undefined,
+        undefined,
+        new Redactor(),
+        () => [{ allows: () => false }],
+      );
+
+      expect((await controller.handle(head(query()))).status).toBe(403);
+      expect(hub.size).toBe(0);
+    });
+
+    it('an authorizer that throws: 503', async () => {
+      const hub = hubOf();
+
+      await hub.listen();
+      const controller = new LiveStreamController(
+        hub,
+        tokens,
+        20,
+        () => ADA,
+        undefined,
+        quiet,
+        new Redactor(),
+        () => [{ allows: () => Promise.reject(new Error('down')) }],
+      );
+
+      expect((await controller.handle(head(query()))).status).toBe(503);
+      expect(hub.size).toBe(0);
+    });
+
+    it('a hub at its limit: 200, and the hub counts no more than before', async () => {
+      const hub = hubOf(undefined, { maxStreams: 1 });
+
+      await hub.listen();
+      const controller = new LiveStreamController(hub, tokens, 20, () => ADA, undefined, undefined, new Redactor());
+      const first = new LiveStreamReader(await controller.handle(request(query())));
+
+      cleanups.push(() => first.close());
+      await first.hello();
+      expect(hub.size).toBe(1);
+      const response = await controller.handle(head('connection=tab-b-0001&' + pair('users.1')));
+
+      expect(response.status).toBe(200);
+      expect(hub.size).toBe(1);
+    });
+  });
+
   it('takes the timeout of waitFor() as a duration', async () => {
     const hub = hubOf();
 
