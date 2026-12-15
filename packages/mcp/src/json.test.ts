@@ -73,6 +73,25 @@ describe('isJson', () => {
   });
 });
 
+describe('isJson with undefined counted as absent', () => {
+  it('takes an own property whose value is undefined, as JSON.stringify drops it', () => {
+    expect(isJson({ a: 1, note: undefined, nested: { gone: undefined } }, 64, true)).toBe(true);
+    expect(isJson([{ a: undefined }], 64, true)).toBe(true);
+    expect(isJson({ a: undefined }, 64, false)).toBe(false);
+  });
+
+  it.each([
+    ['undefined itself', undefined],
+    ['undefined in an array', [undefined]],
+    ['a class instance, even without a value', new Point()],
+    ['a getter', Object.defineProperty({}, 'a', { get: () => undefined, enumerable: true })],
+    ['a function', { a: () => 1 }],
+    ['an array subclass', Object.setPrototypeOf([1], class Rows extends Array {}.prototype)],
+  ])('still refuses %s', (_name, value) => {
+    expect(isJson(value, 64, true)).toBe(false);
+  });
+});
+
 describe('jsonCharacters', () => {
   it('counts the characters of the JSON text', () => {
     expect(jsonCharacters({ a: [1, 'b'] })).toBe('{"a":[1,"b"]}'.length);

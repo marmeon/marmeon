@@ -17,11 +17,11 @@ import { defineRoutes, everyone } from '@marmeon/router';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionServiceProvider } from '@marmeon/session';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
-import { defineMcpServer, endpointOf } from '../define-server.ts';
+import { defineMcpServer, endpointOf, type McpRegistration } from '../define-server.ts';
 import type { McpRoutesOptions } from '../routes.ts';
 import { MemoryUsers } from './users.ts';
 
-interface OfficeUser {
+export interface OfficeUser {
   readonly id: number;
   readonly name: string;
 }
@@ -55,6 +55,14 @@ class DeskUsers extends MemoryUsers<OfficeUser> {
 export const OfficeGuard = defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', accessTokens: true });
 export const DeskGuard = defineGuard('desk', { users: DeskUsers, tablePrefix: 'desk_', accessTokens: true });
 
+/** Allows the office's user 1 only. */
+export class OfficePolicy {
+  static readonly guard = OfficeGuard;
+  create(user: OfficeUser) {
+    return user.id === 1;
+  }
+}
+
 export const APP_URL = 'https://app.example.test';
 export const LISTED_ORIGIN = 'https://admin.example.test';
 
@@ -70,11 +78,16 @@ export const OfficeServer = defineMcpServer('office', {
 });
 
 /** Registers the servers named in `registered`. */
-function providerFor(registered: readonly ('app' | 'office')[]): new () => ServiceProvider {
+function providerFor(
+  registered: readonly ('app' | 'office')[],
+  office: McpRegistration<OfficeUser>,
+  extra?: (container: Container) => void,
+): new () => ServiceProvider {
   return class McpTestProvider implements ServiceProvider {
     register(container: Container): void {
       if (registered.includes('app')) AppServer.register(container, { tools: [] });
-      if (registered.includes('office')) OfficeServer.register(container, { tools: [], resources: [] });
+      if (registered.includes('office')) OfficeServer.register(container, office);
+      extra?.(container);
     }
   };
 }
@@ -93,6 +106,10 @@ export interface BootOptions {
   readonly registered?: readonly ('app' | 'office')[];
   /** The options of the office server's routes; `{ path: '/office/mcp' }` by default. */
   readonly officeRoutes?: McpRoutesOptions;
+  /** What the provider registers for the office server; no tools and no resources by default. */
+  readonly office?: McpRegistration<OfficeUser>;
+  /** Runs in the provider's `register()`, to bind what a registered function reads. */
+  readonly register?: (container: Container) => void;
 }
 
 /** An app with two token guards, the two servers on the `api` group, and a hand-wired route that reaches the office endpoint behind the desk's token. */
@@ -125,7 +142,7 @@ export async function bootMcpApp(options: BootOptions = {}) {
         CacheServiceProvider,
         GuardsProvider,
         AuthServiceProvider,
-        providerFor(options.registered ?? ['app', 'office']),
+        providerFor(options.registered ?? ['app', 'office'], options.office ?? { tools: [], resources: [] }, options.register),
       ],
       modules: [
         defineModule({ name: 'mcp-test', migrations: new URL('../__fixtures__/migrations/', import.meta.url) }),
@@ -182,6 +199,8 @@ export async function bootMcpApp(options: BootOptions = {}) {
     appTokens,
     officeTokens,
     deskTokens,
+    /** Another account of the office guard (the table starts with user 1 only). */
+    addOfficeUser: (user: OfficeUser) => officeUsers.add(user),
     app: await appTokens.create(1, 'app', forever),
     office: await officeTokens.create(1, 'office', forever),
     desk: await deskTokens.create(1, 'desk', forever),

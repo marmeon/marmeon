@@ -146,14 +146,14 @@ describe('the request ladder of an MCP endpoint', () => {
     expect([named.status, (await rpc(named)).error?.code]).toEqual([400, -32020]);
   });
 
-  it('answers tools and resources methods as unknown until they have code, after the checks of the ladder', async () => {
+  it('answers the resources methods as unknown until they have code, after the checks of the ladder', async () => {
     const { send, office } = await started();
-    const tools = await send(modernRequest('tools/list', {}, { token: office.plainText }).init);
+    const list = await send(modernRequest('resources/list', {}, { token: office.plainText }).init);
     const read = await send(
       modernRequest('resources/read', { uri: 'app://a' }, { token: office.plainText, headers: { 'mcp-name': 'app://a' } }).init,
     );
 
-    expect([tools.status, (await rpc(tools)).error?.code]).toEqual([404, -32601]);
+    expect([list.status, (await rpc(list)).error?.code]).toEqual([404, -32601]);
     expect([read.status, (await rpc(read)).error?.code]).toEqual([404, -32601]);
   });
 

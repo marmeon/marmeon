@@ -8,6 +8,7 @@ import { mcpError } from './errors.ts';
 import { makeOrigin } from './origin.ts';
 import { routesOf, type McpRoutesOptions } from './routes.ts';
 import { makeResource, storedResource, type McpResource, type McpResourceOptions, type StoredResource } from './resources.ts';
+import { checkList } from './visibility.ts';
 import { makeTool, storedTool, type McpTool, type McpToolOptions, type StoredTool } from './tools.ts';
 
 type Listed<T> = readonly T[] | ((resolver: Resolver) => readonly T[] | Promise<readonly T[]>);
@@ -75,6 +76,8 @@ export interface ServerSettings {
   readonly origins: readonly string[];
   readonly maxBodyBytes: number;
   readonly registry: Token<McpRegistry>;
+  /** The server these settings belong to: the check of a list compares the maker of each entry with it. */
+  readonly server: McpServerDefinition<any>;
 }
 
 const SERVER_NAME = /^[a-z][a-z0-9-]{0,31}$/;
@@ -209,6 +212,7 @@ export function defineMcpServer(name: string, options: McpServerOptions<any>): M
       origins: Object.freeze([...origins]),
       maxBodyBytes,
       registry,
+      server,
     }),
   );
 
@@ -225,38 +229,4 @@ function isOrigin(value: unknown): value is string {
   } catch {
     return false;
   }
-}
-
-/** A static list now (every item made by this server, each name once); a function is checked per request. */
-function checkList<T, S extends { readonly server: unknown }>(
-  server: McpServerDefinition<any>,
-  list: unknown,
-  field: 'tools' | 'resources',
-  stored: (item: unknown) => S | undefined,
-  identity: (stored: S) => string,
-): Listed<T> {
-  if (typeof list === 'function') return list as Listed<T>;
-
-  if (!Array.isArray(list))
-    throw mcpError(`The MCP server "${server.name}": "${field}" must be a list, or a function that returns one.`);
-
-  const seen = new Set<string>();
-
-  for (const item of list) {
-    const record = stored(item);
-
-    if (record === undefined || record.server !== server) {
-      throw mcpError(
-        `The MCP server "${server.name}": "${field}" holds something that this server's ${field === 'tools' ? 'tool()' : 'resource()'} did not make.`,
-      );
-    }
-
-    const id = identity(record);
-
-    if (seen.has(id)) throw mcpError(`The MCP server "${server.name}": "${field}" holds ${JSON.stringify(id)} twice.`);
-
-    seen.add(id);
-  }
-
-  return Object.freeze([...list]) as unknown as Listed<T>;
 }

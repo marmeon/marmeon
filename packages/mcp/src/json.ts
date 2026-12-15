@@ -5,12 +5,15 @@ export type JsonObject = { readonly [key: string]: JsonValue };
 /** A JSON Schema, advertised exactly as given (2020-12 unless it names a `$schema`); the server never evaluates it. */
 export type JsonSchema = JsonObject;
 
-/** Whether `value` is a JSON value the protocol can carry: plain objects and arrays, finite numbers, no cycle, nesting up to `maxDepth`. */
-export function isJson(value: unknown, maxDepth = 64): value is JsonValue {
-  return check(value, maxDepth, new Set());
+/**
+ * Whether `value` is a JSON value the protocol can carry: plain objects and arrays, finite numbers, no cycle, nesting up to `maxDepth`.
+ * An own property whose value is `undefined` is refused, unless `absentUndefined` counts it as absent, as `JSON.stringify` does.
+ */
+export function isJson(value: unknown, maxDepth = 64, absentUndefined = false): value is JsonValue {
+  return check(value, maxDepth, new Set(), absentUndefined);
 }
 
-function check(value: unknown, depthLeft: number, ancestors: Set<object>): boolean {
+function check(value: unknown, depthLeft: number, ancestors: Set<object>, absentUndefined: boolean): boolean {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
   if (typeof value === 'number') return Number.isFinite(value);
   if (typeof value !== 'object' || depthLeft < 1 || ancestors.has(value)) return false;
@@ -19,12 +22,15 @@ function check(value: unknown, depthLeft: number, ancestors: Set<object>): boole
 
   try {
     if (Array.isArray(value)) {
+      if (Object.getPrototypeOf(value) !== Array.prototype) return false;
+
       const elements = Object.getOwnPropertyDescriptors(value);
 
       for (let index = 0; index < value.length; index++) {
         const element = elements[index];
 
-        if (element === undefined || !('value' in element) || !check(element.value, depthLeft - 1, ancestors)) return false;
+        if (element === undefined || !('value' in element) || !check(element.value, depthLeft - 1, ancestors, absentUndefined))
+          return false;
       }
 
       return Reflect.ownKeys(value).length === value.length + 1;
@@ -39,7 +45,9 @@ function check(value: unknown, depthLeft: number, ancestors: Set<object>): boole
     for (const key of Reflect.ownKeys(descriptors)) {
       const descriptor = descriptors[key as string]!;
 
-      if (typeof key === 'symbol' || !('value' in descriptor) || !check(descriptor.value, depthLeft - 1, ancestors)) return false;
+      if (typeof key === 'symbol' || !('value' in descriptor)) return false;
+      if (absentUndefined && descriptor.value === undefined) continue;
+      if (!check(descriptor.value, depthLeft - 1, ancestors, absentUndefined)) return false;
     }
 
     return true;

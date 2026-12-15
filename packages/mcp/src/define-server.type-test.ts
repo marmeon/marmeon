@@ -135,6 +135,32 @@ describe('defineMcpServer', () => {
     });
   });
 
+  it('takes an interface with an optional field and refuses a Date in it', () => {
+    interface Note {
+      id: number;
+      note?: string;
+    }
+    const note: Note = { id: 1 };
+
+    Desk.tool({
+      name: 'find_note',
+      description: 'Finds a note.',
+      scopes: everyToken,
+      inputSchema: { type: 'object' },
+      input,
+      handle: () => ok(note),
+    });
+    Desk.tool({
+      name: 'find_note',
+      description: 'Finds a note.',
+      scopes: everyToken,
+      inputSchema: { type: 'object' },
+      input,
+      // @ts-expect-error — a Date is no JSON, in an optional field either.
+      handle: () => ok({ id: 1, note: new Date() } satisfies { id: number; note?: Date }),
+    });
+  });
+
   it('takes a result of an interface and refuses a Date or a function in it', () => {
     interface Order {
       number: number;
