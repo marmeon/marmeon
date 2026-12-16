@@ -1818,7 +1818,9 @@ const UNWRITABLE = new Set(['EACCES', 'EPERM', 'EROFS']);
 
 /**
  * `module-sync` and `node-addons` are missing under some Node flags. For the hash they always count: a manifest made without the flag
- * stays fresh under it, so a start under `--no-addons` never regenerates one (which loads a parser that needs addons).
+ * stays fresh under it, so a start under `--no-addons` never regenerates one (which loads a parser that needs addons). The manifest
+ * keeps the resolution of the process that made it: a package whose `exports` differ under the flag may load another file than Node
+ * picks for it.
  */
 const FLAG_CONDITIONS = new Set(['module-sync', 'node-addons']);
 
