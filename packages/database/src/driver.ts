@@ -842,6 +842,13 @@ export class MarmeonDriver implements Driver {
         throw new TransactionError(BESIDE_UNIT);
     }
 
+    // Kysely's own transaction, started beside a nested transaction() that still runs: its savepoint would be set inside that one's, and the
+    // nested one's rollback would take back a commit already reported. Nothing is sent, nothing recorded. Judged by the call chain; where that
+    // holds no transaction of this connection (a handle kept and used in outsideTransaction() or elsewhere), by the frame the chain stepped out
+    // of, not the one the handle was taken in: with neither, the begin is inside no frame and refused beside any nested one that runs.
+    if (lease && (chain || lease.frame) && depth > 0)
+      this.#refuseBesideTransaction(connection, BESIDE_NESTED, chain ?? leftTransactionOf(this) ?? null);
+
     // A lease that begins again is a transaction of its own once more.
     if (lease) this.#leaseLost.delete(executor);
     const changes = this.#depth.changes(connection);
@@ -984,9 +991,13 @@ export class MarmeonDriver implements Driver {
   /**
    * Work must not start beside a nested transaction() that is still running on the connection and that the caller is not inside: the work would be
    * written in that transaction's savepoint and go with its rollback, while its promise had resolved. The outermost transaction is exempt: it owns the
-   * transaction the work writes in anyway.
+   * transaction the work writes in anyway. `from` is the frame the caller runs in; `null` for none.
    */
-  #refuseBesideTransaction(connection: DatabaseConnection, message = BESIDE_TRANSACTION): void {
+  #refuseBesideTransaction(
+    connection: DatabaseConnection,
+    message = BESIDE_TRANSACTION,
+    from: TransactionFrame | null | undefined = anyTransactionOf(this),
+  ): void {
     const levels = this.#frameLevels.get(connection);
     let top = this.#depth.get(connection) ?? 0;
 
@@ -1003,8 +1014,7 @@ export class MarmeonDriver implements Driver {
     for (let parent = frame.parent; parent; parent = parent.parent)
       if (parent.owner === this && parent.resource === connection) nested = true;
     if (!nested) return;
-    for (let current: TransactionFrame | undefined = anyTransactionOf(this); current; current = current.parent)
-      if (current === frame) return;
+    for (let current = from ?? undefined; current; current = current.parent) if (current === frame) return;
     throw new TransactionError(message);
   }
 
@@ -1880,6 +1890,12 @@ export const BESIDE_TRANSACTION =
   'A write through the transaction that runs in a savepoint of its own (a batch or flow of queue.using(trx), or transaction(), tryInsert() and the like of a ' +
   'repository bound with using(trx)) was started while a nested transaction() opened elsewhere in the callback was still running on the same connection ' +
   "(Promise.all over the two?). It would be written inside that transaction's savepoint, so it was not started. Await the nested transaction first.";
+
+/** A `db.transaction()` or `db.startTransaction()` was started beside a running nested transaction() it was not started in. */
+export const BESIDE_NESTED =
+  'A db.transaction() or db.startTransaction() was started while a nested transaction() opened elsewhere in the callback was still running on the same ' +
+  "connection (Promise.all over the two, or a transaction that was not awaited?). Its savepoint would be set inside that transaction's savepoint and be " +
+  'undone by its rollback after this one reported its commit, so it was not started. Await the nested transaction first.';
 
 /** Kysely's `savepoint()`, `rollbackToSavepoint()` or `releaseSavepoint()` was called beside a running unit or nested transaction, outside it. */
 export const SAVEPOINT_BESIDE =
