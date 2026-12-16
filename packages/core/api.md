@@ -318,6 +318,16 @@ export type InjectCheck<C> = C extends {
 } : unknown : unknown;
 // IsJson
 export type IsJson<T> = 0 extends 1 & T ? true : false extends JsonMember<T> ? false : true;
+// JsonObject
+export type JsonObject = {
+    readonly [key: string]: JsonValue;
+};
+// JsonSchema
+export type JsonSchema = JsonObject;
+// JsonValue
+export type JsonValue = string | number | boolean | null | readonly JsonValue[] | {
+    readonly [key: string]: JsonValue;
+};
 // Key
 export type Key<T = unknown> = Token<T> | Constructor<T>;
 // Listener
@@ -488,6 +498,28 @@ export interface StandardIssue {
     readonly path?: readonly (PropertyKey | {
         readonly key: PropertyKey;
     })[] | undefined;
+}
+// StandardJSONSchemaConverter
+export interface StandardJSONSchemaConverter {
+    readonly input: (options: StandardJSONSchemaOptions) => Record<string, unknown>;
+    readonly output: (options: StandardJSONSchemaOptions) => Record<string, unknown>;
+}
+// StandardJSONSchemaOptions
+export interface StandardJSONSchemaOptions {
+    readonly target: 'draft-2020-12' | 'draft-07' | 'openapi-3.0' | ({} & string);
+    readonly libraryOptions?: Record<string, unknown> | undefined;
+}
+// StandardJSONSchemaV1
+export interface StandardJSONSchemaV1<Input = unknown, Output = Input> {
+    readonly '~standard': {
+        readonly version: 1;
+        readonly vendor: string;
+        readonly types?: {
+            readonly input: Input;
+            readonly output: Output;
+        } | undefined;
+        readonly jsonSchema: StandardJSONSchemaConverter;
+    };
 }
 // StandardOptions
 export interface StandardOptions {

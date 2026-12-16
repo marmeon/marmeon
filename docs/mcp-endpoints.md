@@ -13,19 +13,21 @@ runs.
 You define a server once, make its tools and resources with it, and register them in a service provider:
 
 ```ts title="modules/orders/mcp.ts"
-import { rules } from '@marmeon/validation';
+import { rules, toJsonSchema } from '@marmeon/validation';
 import { err, ok } from '@marmeon/core';
 import { defineMcpServer } from '@marmeon/mcp';
 import { OrderRepository } from './OrderRepository.ts';
 
 export const Desk = defineMcpServer('desk', { guard: 'api', version: '1.0.0' });
 
+const FindOrderInput = rules.object({ number: rules.integer() });
+
 export const FindOrder = Desk.tool({
   name: 'find_order',
   description: 'Finds one order of the signed-in user by its number.',
   scopes: ['orders:read'],
-  inputSchema: { type: 'object', properties: { number: { type: 'integer' } }, required: ['number'] },
-  input: rules.object({ number: rules.integer() }),
+  inputSchema: toJsonSchema(FindOrderInput),
+  input: FindOrderInput,
   annotations: { readOnlyHint: true },
   async handle(input, call) {
     const order = await call.make(OrderRepository).findForUser(call.caller.user.id, input.number);
@@ -65,7 +67,7 @@ server and the option.
 | `name` | 1 to 128 characters of `A-Z`, `a-z`, `0-9`, `_`, `-` and `.`. |
 | `title`, `description` | What the agent reads to decide when to call the tool. The description is required. |
 | `scopes` | The scopes a token needs, all of them: `['orders:read']`. `everyToken` opens the tool to every token of the guard. There is no default: an empty list does not compile and is refused at run time. |
-| `inputSchema` | A JSON Schema of the arguments, advertised as you write it. Its root has `type: 'object'`. |
+| `inputSchema` | A JSON Schema of the arguments, advertised as you write it. Its root has `type: 'object'`. `toJsonSchema(input)` of `@marmeon/validation` writes it from the rule ([JSON Schema](validation.md#json-schema)). |
 | `outputSchema` | A JSON Schema of the result, advertised as you write it. Nothing checks a result against it. |
 | `annotations` | `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`. Agents take them as hints and may ignore them. |
 | `input` | A Standard Schema, such as `rules.object({ … })` of `@marmeon/validation`. It checks the arguments before the handler runs; its output is what `handle` gets. |
@@ -113,7 +115,8 @@ with at most 100 issues; the handler does not run. An input check that throws, o
 
 The `inputSchema` is what the agent reads to build the arguments. The server never evaluates it, so keep it in step with `input`:
 a field that `inputSchema` allows and `input` refuses fails at run time, and a field that only `input` knows about is a field the
-agent will not send.
+agent will not send. `toJsonSchema(input)` keeps the two in step for you. Where a rule checks what a schema cannot say, such as a
+`custom()` check, the schema names that check and the call can still be refused.
 
 ## Results are data
 
@@ -320,23 +323,21 @@ The web app serves its handbook search to the agents of its users at `POST /api/
 import { err, ok } from '@marmeon/core';
 import { defineMcpServer } from '@marmeon/mcp';
 import { Search } from '@marmeon/search';
-import { rules as r } from '@marmeon/validation';
+import { rules as r, toJsonSchema } from '@marmeon/validation';
 import { ArticleIndex } from './ArticleIndex.ts';
 import { FaqIndex } from './FaqIndex.ts';
 import { HandbookRepository, type Audience } from './HandbookRepository.ts';
 
 export const HandbookMcp = defineMcpServer('handbook', { guard: 'api', version: '1.0.0', title: 'Handbook' });
 
+const SearchInput = r.object({ query: r.string().required().max(200) });
+
 export const SearchHandbook = HandbookMcp.tool({
   name: 'search_handbook',
   description: 'Searches the published handbook articles and questions. Returns their titles with the matching passages.',
   scopes: ['handbook:read'],
-  inputSchema: {
-    type: 'object',
-    properties: { query: { type: 'string', maxLength: 200 } },
-    required: ['query'],
-  } as const,
-  input: r.object({ query: r.string().required().max(200) }),
+  inputSchema: toJsonSchema(SearchInput),
+  input: SearchInput,
   annotations: { readOnlyHint: true },
   async handle(input, call) {
     const audiences: readonly [Audience, ...Audience[]] =
@@ -395,7 +396,7 @@ A package with a guard of its own serves its endpoint with that guard's tokens. 
 import { Gate } from '@marmeon/auth';
 import { ok, type Resolver } from '@marmeon/core';
 import { defineMcpServer, everyToken } from '@marmeon/mcp';
-import { rules as r } from '@marmeon/validation';
+import { rules as r, toJsonSchema } from '@marmeon/validation';
 import { EditorSignInLog } from './EditorSignInLog.ts';
 import { OfficeGuard } from './guard.ts';
 import { OfficePolicy } from './OfficePolicy.ts';
@@ -404,12 +405,14 @@ export const OfficeMcp = defineMcpServer('office', { guard: OfficeGuard, version
 
 export const mayOpen = (resolver: Resolver): Promise<boolean> => resolver.make(Gate).allows(OfficePolicy, 'open');
 
+const SignInsInput = r.object({ limit: r.integer().min(1).max(20).optional() });
+
 export const OfficeSignIns = OfficeMcp.tool({
   name: 'office_sign_ins',
   description: 'Returns the last sign-ins of the editor the token belongs to, newest first.',
   scopes: ['office:audit'],
-  inputSchema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 20 } } } as const,
-  input: r.object({ limit: r.integer().min(1).max(20).optional() }),
+  inputSchema: toJsonSchema(SignInsInput),
+  input: SignInsInput,
   annotations: { readOnlyHint: true },
   handle(input, call) {
     const signIns = call

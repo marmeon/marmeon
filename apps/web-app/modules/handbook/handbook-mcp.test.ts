@@ -107,9 +107,17 @@ describe('the handbook endpoint of the app’s tokens', { timeout: 30_000 }, () 
     expect(unknown.rpc.error?.message).toBe('Unknown tool: "no_such_tool".');
   });
 
-  it('lists the tool for a token with the ability', async () => {
+  it('lists the tool for a token with the ability, with the schema written from the rule that checks its arguments', async () => {
     const tools = await app.actingAs(member, READ).mcp(PATH).listTools().assertOk();
-    expect((tools.rpc.result!.tools as { name: string }[]).map((tool) => tool.name)).toEqual(['search_handbook']);
+    const listed = tools.rpc.result!.tools as { name: string; inputSchema: unknown }[];
+    expect(listed.map((tool) => tool.name)).toEqual(['search_handbook']);
+    expect(listed[0]!.inputSchema).toEqual({
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      properties: { query: { type: 'string', minLength: 1, maxLength: 200 } },
+      required: ['query'],
+      additionalProperties: false,
+    });
   });
 
   it('answers 401 to a request without a token and to a token of the back office’s guard', async () => {

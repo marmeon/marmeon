@@ -552,6 +552,18 @@ export function normalize(convert: (value: string) => string): Engine {
 export const withoutNul = (): Engine =>
   v.check((value: string) => !value.includes('\0'), typeMessage('string')) as unknown as Engine;
 
+/**
+ * The pattern of a Valibot format as a JSON Schema writes it (`pattern`, no flags): undefined where the format needs a flag other than
+ * `u`, which a schema has no way to say.
+ */
+function patternOf(requirement: RegExp): string | undefined {
+  return requirement.flags.replace('u', '') === '' ? requirement.source : undefined;
+}
+
+/** The patterns `email()` and `isoTimestamp()` check, read from Valibot's own formats so the schema cannot drift from them. */
+export const EMAIL_PATTERN = patternOf(v.email('').requirement);
+export const ISO_TIMESTAMP_PATTERN = patternOf(v.isoTimestamp('').requirement);
+
 export const trim = (): Engine => v.trim() as unknown as Engine;
 export const toLowerCase = (): Engine => v.toLowerCase() as unknown as Engine;
 export const email = (): Engine => v.email(message('email')) as unknown as Engine;
@@ -723,6 +735,9 @@ export function namedTimeZone(zone: unknown): string | undefined {
     return undefined;
   }
 }
+
+/** The shape of {@link isLocalDateTime} as a JSON Schema `pattern`. */
+export const LOCAL_DATE_TIME_PATTERN = LOCAL_DATE_TIME.source;
 
 /** The shape `<input type="datetime-local">` sends: `2026-10-07T14:30`, with seconds when the field has them. */
 export const isLocalDateTime = (value: unknown): value is string => typeof value === 'string' && LOCAL_DATE_TIME.test(value);

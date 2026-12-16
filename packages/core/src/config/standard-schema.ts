@@ -34,6 +34,31 @@ export interface StandardIssue {
   readonly path?: readonly (PropertyKey | { readonly key: PropertyKey })[] | undefined;
 }
 
+/**
+ * The Standard JSON Schema interface (https://standardschema.dev/json-schema), copied like {@link StandardSchemaV1}: a schema that
+ * can describe what it takes (`input`) and what it gives back (`output`) as JSON Schema. `rules` of @marmeon/validation are one.
+ */
+export interface StandardJSONSchemaV1<Input = unknown, Output = Input> {
+  readonly '~standard': {
+    readonly version: 1;
+    readonly vendor: string;
+    readonly types?: { readonly input: Input; readonly output: Output } | undefined;
+    readonly jsonSchema: StandardJSONSchemaConverter;
+  };
+}
+
+/** The two methods of {@link StandardJSONSchemaV1}. Each throws for a target the library does not write. */
+export interface StandardJSONSchemaConverter {
+  readonly input: (options: StandardJSONSchemaOptions) => Record<string, unknown>;
+  readonly output: (options: StandardJSONSchemaOptions) => Record<string, unknown>;
+}
+
+/** The dialect to write (`draft-2020-12`, `draft-07`, `openapi-3.0` or another), and the library's own options. */
+export interface StandardJSONSchemaOptions {
+  readonly target: 'draft-2020-12' | 'draft-07' | 'openapi-3.0' | ({} & string);
+  readonly libraryOptions?: Record<string, unknown> | undefined;
+}
+
 /** What a schema takes — what the browser sends for a form (`FormOf`). */
 export type InferInput<Schema extends StandardSchemaV1> = NonNullable<Schema['~standard']['types']>['input'];
 /** What a schema gives back once valid — `ctx.body`, `ctx.query`, a config's `env`. */

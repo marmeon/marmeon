@@ -611,6 +611,78 @@ export const AnswersRequest = defineRequest({
 
 The web app's lab shows it: `/lab/surveys/:survey` is a form whose fields are the rows of a table.
 
+## JSON Schema
+
+A machine interface describes its input as JSON Schema: the tools of an [MCP server](mcp-endpoints.md#tools), an API
+description. `toJsonSchema(rule)` writes that schema from the rule that checks the input, so the two cannot drift apart:
+
+```ts
+import { rules as r, toJsonSchema } from '@marmeon/validation';
+
+const input = r.object({
+  number: r.integer().min(1),
+  note: r.string().trim().max(500).optional(),
+});
+
+toJsonSchema(input);
+// {
+//   $schema: 'https://json-schema.org/draft/2020-12/schema',
+//   type: 'object',
+//   properties: {
+//     number: { type: 'integer', minimum: 1 },
+//     note: { type: 'string', maxLength: 500, 'x-marmeon-checks': ['trim'] },
+//   },
+//   required: ['number'],
+//   additionalProperties: false,
+// }
+```
+
+The schema uses draft 2020-12. `toJsonSchema(rule)` describes what the rule takes, and `toJsonSchema(rule, { io: 'output' })`
+describes what a valid value becomes: there a field with a `default()` is always present and holds the rule's value or the default,
+and the output of `transform()` can be anything. Each call returns a new copy that shares nothing with the rule or with another call. A rule of an object (`r.object()`,
+`r.query()`) gives a schema typed with `type: 'object'`, which is what an MCP tool's `inputSchema` asks for.
+
+The schema describes, and the rule decides. A schema says what a JSON client sends:
+
+- **Types.** `r.integer()` is `{ type: 'integer' }` and `r.boolean()` is `{ type: 'boolean' }`. The spellings of a form, such as
+  `'42'`, `'on'` or a comma-separated `r.list()`, are taken by the rule but left out of the schema.
+- **Fields.** An object names its fields and allows no others, because the rule leaves other keys out. `required` lists the fields
+  the rule refuses to miss: not those with `optional()` or `default()`, and never a field of `.when()`. A field with `nullable()`
+  is required and may be `null`.
+- **Checks.** Sizes become `minLength`, `maxLength`, `minimum`, `maximum`, `minItems` and `maxItems`. `minLength` and
+  `maxLength` count code points, as the rule does. `required()` is a length of at least 1, `regex()` is a `pattern`. `email()`,
+  `uuid()` and `isoTimestamp()` carry the pattern the rule checks next to their `format`. `r.in()` is an `enum` (a `const` for one
+  option), `r.literal()` a `const`, and `r.union()` an `anyOf` (the option itself when there is one). `default()` writes its value
+  as `default` when it is JSON.
+
+Where a rule checks something the schema cannot say, the node names that part under `x-marmeon-checks`. A value the schema allows
+may still be refused there:
+
+| Name | What the rule checks |
+| --- | --- |
+| `custom`, `unique`, `exists` | Your own check, or the database. |
+| `value` | `r.value()`: its check alone knows the value, and whether it may be missing. |
+| `trim`, `lowercase`, `normalize` | The checks after them judge the cleaned text, not the text sent. They are named only when a check follows. In the output, a check before them no longer holds, so its keywords are left out. |
+| `regex` | A pattern without the `u` flag: a JSON Schema validator reads it with `u`, which changes what some patterns mean. The schema keeps it as `pattern`. A flag other than `g`, `y`, `d` and `u`, or a pattern that does not compile with `u`, leaves no `pattern` at all. |
+| `url` | The protocols, and what the URL parser accepts. The schema says `format: 'uri'`. |
+| `date`, `localDateTime` | Whether the day exists. The pattern gives the shape. |
+| `timeZone` | Whether the zone exists. |
+| `wellFormed` | No lone surrogate. |
+| `when`, `confirmed` | Whether the condition holds, and whether the two fields match. |
+| `transform` | In the output: the value can be anything. |
+| `default` | In the output: a default that is no JSON. |
+
+Two checks are never written: a string rule never takes the character U+0000, and an integer rule takes only safe integers. A JSON Schema validator checks `format` only when you ask it to. `email()`, `uuid()` and `isoTimestamp()` do not depend
+on it, because their `pattern` is the rule's own. Where a validator does check it, `format: 'date-time'` is stricter than
+`isoTimestamp()`, which also takes a space between the date and the time.
+
+The schema is plain JSON: no key holds `undefined`, and no `enum`, `anyOf` or `required` is empty. A rule that no value meets,
+such as `r.in()` with no option JSON can carry, is `{ not: {} }`.
+
+Every rule is a [Standard JSON Schema](https://standardschema.dev/json-schema) object too. A library that reads one calls
+`rule['~standard'].jsonSchema.input({ target: 'draft-2020-12' })`, or `output(…)`. The rules also write `draft-07`; another
+target throws a `RangeError`.
+
 ## Other libraries
 
 A schema of any Standard Schema library works wherever a rule does: `defineRequest()`, `parseQuery()` and a job's

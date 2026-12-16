@@ -51,6 +51,10 @@ export interface InvalidValue {
     readonly kind: 'invalid';
     readonly errors: ValidationErrors;
 }
+// JsonSchemaOf
+export type JsonSchemaOf<R> = R extends ObjectRule<any, any> ? JsonSchema & {
+    readonly type: 'object';
+} : JsonSchema;
 // LocalDateTimeZone
 export type LocalDateTimeZone = string | {
     readonly field: string;
@@ -90,9 +94,11 @@ export interface RepositoryLike {
     query(): unknown;
 }
 // Rule
-export declare class Rule<Output = unknown, Input = Output> implements StandardSchemaV1<Input, Output> {
+export declare class Rule<Output = unknown, Input = Output> implements StandardSchemaV1<Input, Output>, StandardJSONSchemaV1<Input, Output> {
     #private;
-    readonly '~standard': StandardSchemaV1<Input, Output>['~standard'];
+    readonly '~standard': StandardSchemaV1<Input, Output>['~standard'] & {
+        readonly jsonSchema: StandardJSONSchemaConverter;
+    };
     optional(): Rule<Output | undefined, Input | undefined>;
     nullable(): Rule<Output | null, Input | null>;
     default(value: Exclude<Output, undefined>): Rule<Exclude<Output, undefined>, Input | undefined>;
@@ -138,6 +144,10 @@ export declare class StringRule extends Rule<string, string> {
     timeZone(): this;
     isoTimestamp(): this;
 }
+// ToJsonSchemaOptions
+export interface ToJsonSchemaOptions {
+    readonly io?: 'input' | 'output';
+}
 // UniqueOptions
 export interface UniqueOptions<Ctx = any, Q = any> extends ExistsOptions<Ctx, Q> {
     readonly ignore?: (ctx: Ctx) => unknown;
@@ -178,6 +188,8 @@ export declare const rules: {
     port: () => Rule<number, number | `${number}`>;
     list: <Item extends Rule<any, any>>(item: Item) => ArrayRule<InferOutput<Item>, InferInput<Item>, string | InferInput<Item>[]>;
 };
+// toJsonSchema
+export declare function toJsonSchema<R extends Rule<any, any>>(rule: R, options?: ToJsonSchemaOptions): JsonSchemaOf<R>;
 // toLocalDateTime
 export declare function toLocalDateTime(instant: string | Date, zone: string): string;
 // validate

@@ -73,10 +73,14 @@ export type {
   InferInput,
   InferOutput,
   StandardIssue,
+  StandardJSONSchemaConverter,
+  StandardJSONSchemaOptions,
+  StandardJSONSchemaV1,
   StandardOptions,
   StandardResult,
   StandardSchemaV1,
 } from './config/standard-schema.ts';
+export type { JsonObject, JsonSchema, JsonValue } from './json.ts';
 export type { ModuleDefinition } from './module.ts';
 export { providerJobs } from './provider.ts';
 export type { ServiceProvider, ServiceProviderClass } from './provider.ts';
