@@ -32,8 +32,16 @@ export interface SessionLease {
   confirm(): Promise<boolean>;
 }
 
-/** @internal What `settle()` did — the one answer `StartSession` sets the cookie and runs the after-effects by. */
-export type SessionSettlement =
+/** @internal Work that holds only once the session is settled (`afterSave()`, `afterEnd()`): `StartSession` awaits it then. */
+export type SessionEffect = () => Promise<void>;
+
+/**
+ * @internal What `settle()` did — the one answer `StartSession` sets the cookie and runs the after-effects by. `effects`: what
+ * `afterSave()` and `afterEnd()` queued and this settlement made true, in the order they were queued.
+ */
+export type SessionSettlement = SettledOutcome & { readonly effects: readonly SessionEffect[] };
+
+type SettledOutcome =
   | { readonly outcome: 'written'; readonly ended: readonly string[] }
   | {
       readonly outcome: 'not-written';
@@ -185,6 +193,8 @@ export class Session {
   #failure: { readonly error: unknown; readonly rotation: boolean } | undefined;
   /** The cookies this request queued that hold only with the session it writes. */
   readonly #bound = new Map<string, BoundCookie>();
+  /** What `afterSave()` and `afterEnd()` queued; `ends`: the ids that must be destroyed first (`afterEnd()`), none for `afterSave()`. */
+  readonly #effects: { readonly run: SessionEffect; readonly ends: readonly string[] | undefined }[] = [];
 
   /** @internal Built by the container. */
   constructor(store: SessionStore, config: SessionConfig, codec: SessionCodec, redactor?: Redactor) {
@@ -869,6 +879,28 @@ export class Session {
   }
 
   /**
+   * Queues `effect` for when this session is written (`outcome: 'written'`), never for a session that is not: `StartSession` awaits
+   * it after the settlement, before the answer goes out. A locked session (a read-only request, or one already settled) is never
+   * written again, so what it queues never runs.
+   * @internal
+   */
+  afterSave(effect: SessionEffect): void {
+    this.#ensureStarted();
+    this.#effects.push({ run: effect, ends: undefined });
+  }
+
+  /**
+   * Queues `effect` for when the store has destroyed every id this request ended so far (`regenerate()`, `invalidate()`): also when
+   * writing the new session then fails, never while one of them is still stored. Without an ended id it never runs, nor once the
+   * session is locked, like `afterSave()`.
+   * @internal
+   */
+  afterEnd(effect: SessionEffect): void {
+    this.#ensureStarted();
+    this.#effects.push({ run: effect, ends: [...this.#obsolete] });
+  }
+
+  /**
    * Ages flash data and writes the session (`StartSession` calls it after the route) — the one answer it sets the
    * cookie and runs its after-effects by. Any failure after the session started — store, codec or its own data — is the
    * `failed` outcome, not a throw, and it stays the outcome of every later call (the same `outcome`, `error` and
@@ -884,10 +916,23 @@ export class Session {
    * another request's write.
    * A conflict whose re-read finds the session there but unreadable (a newer format, no valid mark, a payload the codec does not open)
    * is `overtaken`: nothing written, the stored session left as it is. A session gone meanwhile is neither.
-   * See `docs/session.md#how-sessions-are-stored`.
+   * See `docs/session.md#how-sessions-are-stored`. What `afterSave()` and `afterEnd()` queued is taken by the first call: its
+   * `effects` are the ones the outcome made true.
    * @internal
    */
   async settle(): Promise<SessionSettlement> {
+    const settled = await this.#settle();
+    const queued = this.#effects.splice(0);
+    const effects = queued
+      .filter(({ ends }) =>
+        ends === undefined ? settled.outcome === 'written' : ends.length > 0 && ends.every((id) => settled.ended.includes(id)),
+      )
+      .map(({ run }) => run);
+
+    return { ...settled, effects };
+  }
+
+  async #settle(): Promise<SettledOutcome> {
     this.#ensureStarted();
     this.#abandoned = false;
     this.#overtaken = false;
@@ -983,7 +1028,7 @@ export class Session {
     );
   }
 
-  #failed(error: unknown, rotation: boolean, ended: readonly string[]): SessionSettlement {
+  #failed(error: unknown, rotation: boolean, ended: readonly string[]): SettledOutcome {
     this.#failure = { error, rotation };
 
     return { outcome: 'failed', ended: [...ended], rotation, expire: [...this.#bound.values()], error };

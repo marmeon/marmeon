@@ -415,6 +415,10 @@ A failed save of an ordinary request, without a new session id, also answers 500
 of the store signs nobody out. A request that gives the session a new id is no ordinary request: signing in or out (also when
 auth ends a session that is over) and confirming a password or a re-authentication lose their session cookie when the store fails. Cookies that the request set for the new session, such as a new `XSRF-TOKEN`, are still expired.
 
+The `SignedIn` event of a sign-in whose new session is not written is not dispatched. The `SignedOut` event of a sign-out is
+dispatched once the store has destroyed the old id, also when the new session then cannot be written, and not while the old
+session is still stored ([events](authentication.md#events)).
+
 ### When the store cannot read the session
 
 When the store cannot read the session at the start of a request, because a database or Redis is down or the process may not

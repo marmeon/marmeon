@@ -65,6 +65,10 @@ class FakeSession {
   }
 
   invalidate(): void {}
+
+  afterSave(): void {}
+
+  afterEnd(): void {}
 }
 
 /** A root container as far as claiming a capability looks at it. */

@@ -1056,7 +1056,13 @@ describe('Session', () => {
 
       session.regenerate();
 
-      expect(await session.settle()).toEqual({ outcome: 'not-written', ended: [oldId], abandoned: false, overtaken: false });
+      expect(await session.settle()).toEqual({
+        outcome: 'not-written',
+        ended: [oldId],
+        abandoned: false,
+        overtaken: false,
+        effects: [],
+      });
       expect(session.ended).toEqual([oldId]);
     });
 
@@ -1084,7 +1090,7 @@ describe('Session', () => {
 
       session.regenerate();
       session.put('visits', 3);
-      expect(await session.settle()).toEqual({ outcome: 'written', ended: [oldId] });
+      expect(await session.settle()).toEqual({ outcome: 'written', ended: [oldId], effects: [] });
       expect(session.ended).toEqual([oldId]);
 
       await session.settle();
@@ -1318,7 +1324,7 @@ describe('Session', () => {
         await session.start(id);
         session.put('visits', 2);
 
-        expect(await session.settle()).toEqual({ outcome: 'written', ended: [] });
+        expect(await session.settle()).toEqual({ outcome: 'written', ended: [], effects: [] });
         expect(await stored(store, id)).toMatchObject({ visits: 2 });
       });
 
@@ -1334,7 +1340,13 @@ describe('Session', () => {
       const empty = new Session(store, config, plainSessionCodec);
 
       await empty.start(undefined);
-      expect(await empty.settle()).toEqual({ outcome: 'not-written', ended: [], abandoned: false, overtaken: false });
+      expect(await empty.settle()).toEqual({
+        outcome: 'not-written',
+        ended: [],
+        abandoned: false,
+        overtaken: false,
+        effects: [],
+      });
 
       const filled = new Session(store, config, plainSessionCodec);
 
@@ -1342,7 +1354,7 @@ describe('Session', () => {
       filled.put('visits', 1);
       const written = await filled.settle();
 
-      expect(written).toEqual({ outcome: 'written', ended: [] });
+      expect(written).toEqual({ outcome: 'written', ended: [], effects: [] });
       expect('expire' in written).toBe(false);
 
       const { id } = await request(store, undefined, (session) => session.put('visits', 1));
@@ -1351,7 +1363,13 @@ describe('Session', () => {
 
       await contended.start(id);
       contended.put('visits', 2);
-      expect(await contended.settle()).toEqual({ outcome: 'not-written', ended: [], abandoned: true, overtaken: false });
+      expect(await contended.settle()).toEqual({
+        outcome: 'not-written',
+        ended: [],
+        abandoned: true,
+        overtaken: false,
+        effects: [],
+      });
     });
   });
 
@@ -1531,7 +1549,13 @@ describe('Session', () => {
       if (lease) session.holdLease(lease);
       await session.start(id);
       session.put('visits', 2);
-      expect(await session.settle()).toEqual({ outcome: 'not-written', ended: [], abandoned: true, overtaken: false });
+      expect(await session.settle()).toEqual({
+        outcome: 'not-written',
+        ended: [],
+        abandoned: true,
+        overtaken: false,
+        effects: [],
+      });
 
       return writes;
     };
