@@ -58,6 +58,12 @@ export declare class AccountSessions {
     }): Promise<Result<EndedSessions, {
         readonly kind: 'missing';
     }>>;
+    forget(account: {
+        readonly id: AuthUserId;
+        readonly email: string | null;
+    }): Promise<Result<void, {
+        readonly kind: 'exists';
+    }>>;
     endEveryone({ accessTokens, resetTokens, }?: {
         readonly accessTokens?: boolean;
         readonly resetTokens?: boolean;
@@ -473,10 +479,14 @@ export interface GuardAccessTokensDefinition<U extends {
     }, {}>;
 }
 // GuardAccountSessions
-export type GuardAccountSessions<U> = Omit<AccountSessions, 'end' | 'endEveryone'> & {
+export type GuardAccountSessions<U> = Omit<AccountSessions, 'end' | 'endEveryone' | 'forget'> & {
     end(userId: IdOf<U>, options?: {
         readonly accessTokens?: boolean;
     }): ReturnType<AccountSessions['end']>;
+    forget(account: {
+        readonly id: IdOf<U>;
+        readonly email: string | null;
+    }): ReturnType<AccountSessions['forget']>;
 };
 // GuardAuth
 export type GuardAuth<U> = Omit<Auth, 'attempt' | 'signIn' | 'user' | 'id'> & {
@@ -1976,6 +1986,12 @@ export declare class AccountSessions {
     }): Promise<Result<EndedSessions, {
         readonly kind: 'missing';
     }>>;
+    forget(account: {
+        readonly id: AuthUserId;
+        readonly email: string | null;
+    }): Promise<Result<void, {
+        readonly kind: 'exists';
+    }>>;
     endEveryone({ accessTokens, resetTokens, }?: {
         readonly accessTokens?: boolean;
         readonly resetTokens?: boolean;
@@ -2103,10 +2119,14 @@ export interface EveryoneEnded {
     readonly signIns: number;
 }
 // GuardAccountSessions
-export type GuardAccountSessions<U> = Omit<AccountSessions, 'end' | 'endEveryone'> & {
+export type GuardAccountSessions<U> = Omit<AccountSessions, 'end' | 'endEveryone' | 'forget'> & {
     end(userId: IdOf<U>, options?: {
         readonly accessTokens?: boolean;
     }): ReturnType<AccountSessions['end']>;
+    forget(account: {
+        readonly id: IdOf<U>;
+        readonly email: string | null;
+    }): ReturnType<AccountSessions['forget']>;
 };
 // GuardAuth
 export type GuardAuth<U> = Omit<Auth, 'attempt' | 'signIn' | 'user' | 'id'> & {

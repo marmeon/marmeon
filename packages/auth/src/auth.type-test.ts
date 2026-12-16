@@ -86,6 +86,10 @@ export async function everyoneEndedIsReadOnly() {
   return ended.resetTokens + ended.signIns;
 }
 
+export async function forgetAnswersExistsOrNothing() {
+  expectTypeOf(await accountSessions.forget({ id: 1, email: null })).toEqualTypeOf<Result<void, { readonly kind: 'exists' }>>();
+}
+
 export async function endKnowsItsOptionsAndReportsWhatItEnded() {
   const result = await accountSessions.end(1, { accessTokens: false });
 

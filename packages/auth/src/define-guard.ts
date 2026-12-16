@@ -172,8 +172,9 @@ export type GuardAuth<U> = Omit<Auth, 'attempt' | 'signIn' | 'user' | 'id'> & {
 };
 
 /** What the type `AccountSessions` has, for the users of a guard. */
-export type GuardAccountSessions<U> = Omit<AccountSessions, 'end' | 'endEveryone'> & {
+export type GuardAccountSessions<U> = Omit<AccountSessions, 'end' | 'endEveryone' | 'forget'> & {
   end(userId: IdOf<U>, options?: { readonly accessTokens?: boolean }): ReturnType<AccountSessions['end']>;
+  forget(account: { readonly id: IdOf<U>; readonly email: string | null }): ReturnType<AccountSessions['forget']>;
 };
 
 /** What the type `PasswordBroker` has, for the users of a guard. */
