@@ -437,6 +437,27 @@ function throwFailures(error: unknown, failures: readonly unknown[], label: stri
   );
 }
 
+/** The innermost transaction of the call chain, which is `host` or inside it; fail closed: a level on a transaction the chain is not in could not gate what the chain registers. */
+function chainFrameIn(host: TransactionFrame): TransactionFrame {
+  const frame = storage.getStore()?.frame;
+
+  if (!frame || !isInChain(frame, host)) {
+    throw new TransactionError(
+      `A write that runs in a savepoint (a repository's transaction() or a write such as tryInsert(), a batch or flow of queue.using(trx)) was started on the transaction on "${host.label}" from code outside that transaction's callback. Start it inside the callback and await it there.`,
+    );
+  }
+
+  return frame;
+}
+
+/**
+ * @internal — for database drivers: throws a {@link TransactionError} when `host` is an open transaction that the current call chain is not
+ * in. {@link runInSavepoint} makes the same check; a driver runs it before it sends anything for the level, so a refused level is never opened.
+ */
+export function refuseSavepointOutside(host: TransactionFrame | undefined): void {
+  if (host?.open) chainFrameIn(host);
+}
+
 /**
  * @internal — for database drivers: runs `body` as a savepoint level on the connection of `host` (the transaction whose
  * connection the level is on; `undefined`, or one that finished, when none is known) that is no {@link runTransaction}
@@ -456,15 +477,8 @@ function throwFailures(error: unknown, failures: readonly unknown[], label: stri
  */
 export async function runInSavepoint<R>(host: TransactionFrame | undefined, body: () => Promise<R>): Promise<R> {
   if (!host?.open) return body();
-  const context = storage.getStore();
-  const frame = context?.frame;
-
-  // Fail closed: a level of a transaction the call chain is not in could not gate what the chain registers.
-  if (!frame || !isInChain(frame, host)) {
-    throw new TransactionError(
-      `A savepoint level was opened on the transaction on "${host.label}", but the call chain that opened it is not inside that transaction.`,
-    );
-  }
+  const frame = chainFrameIn(host);
+  const context = storage.getStore()!;
 
   const scope = new SavepointScope(host, context.scope, frame, innermostLevelOf(host) ?? host);
   let result: R;

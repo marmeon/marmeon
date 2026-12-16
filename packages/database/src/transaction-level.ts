@@ -1,3 +1,4 @@
+import { runInSavepoint } from '@marmeon/core/internal';
 import type { Transaction } from 'kysely';
 import { executorOf, REFUSED } from './connection-key.ts';
 import { openTransactionLevel } from './driver.ts';
@@ -17,6 +18,11 @@ const NONE = Symbol('no level');
  * or refuse its commit. A transaction that has ended is refused with the error of Kysely before anything is sent, and one that ended on the
  * driver's side before the savepoint was set with `TransactionError`; in both, neither `work` nor `otherwise` runs. A value that is no
  * transaction is refused with a `TypeError` before anything is asked of it. `work` must not wait for the transaction around it to end.
+ *
+ * Inside `connections.transaction()`, after-commit and after-rollback work registered inside `work` waits for the level: it is dropped, or
+ * run, when the level rolls back. A `db.transaction()` or `startTransaction()` of your own, inside `connections.transaction()`, holds nothing back, and neither does a handle
+ * that no Marmeon driver owns (`otherwise` runs as it is). A level for a transaction of `connections.transaction()` that is started from a
+ * call chain outside that transaction's callback is refused with a `TransactionError` before it sends anything.
  * @internal
  */
 export function withinTransactionLevel<R>(
@@ -33,5 +39,5 @@ export function withinTransactionLevel<R>(
         return openTransactionLevel(held) ?? NONE;
       }),
     )
-    .then((level) => (level === NONE ? otherwise() : level.run(work)));
+    .then((level) => (level === NONE ? otherwise() : runInSavepoint(level.host, () => level.run(work))));
 }

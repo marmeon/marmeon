@@ -1,5 +1,5 @@
 import { afterCommit, err, inTransaction, ok, type Resolver, type Result } from '@marmeon/core';
-import { withCode } from '@marmeon/core/internal';
+import { addAfterCommitOf, withCode } from '@marmeon/core/internal';
 import { Connections, Database, sql, type PageMeta, type Paginated } from '@marmeon/database';
 import type { DriverQuery, SearchDriver, SearchFailure, SearchKey, StoredDocument } from './driver.ts';
 import { DocumentsTooLongError, SearchSetupError } from './errors.ts';
@@ -420,7 +420,7 @@ export function ownLevel(connections: Connections): { readonly isolationLevel?: 
 /**
  * @internal Hands `work` to the commit of the app's transaction on the default connection when `readsSnapshot` says search must write
  * after it, and tells whether it did; otherwise nothing is done and the caller writes at once. The work attaches to the innermost
- * transaction of that connection, so a savepoint that rolls back drops it and one that commits hands it up, and a transaction of
+ * transaction of that connection, so a savepoint that rolls back drops it (a nested `transaction()`, or a write of a repository that runs in a savepoint, such as `tryInsert()`) and one that commits hands it up, and a transaction of
  * another connection inside neither drops nor delays it. A transaction of another connection around it would drop the work
  * without an error when it rolls back: that is a `TypeError`. A transaction on the default connection that has already ended refuses the
  * work with `TransactionFinishedError`, also when a transaction of another connection is around it: the `TypeError` is for one that is still open.
@@ -438,7 +438,7 @@ async function afterCommitOfApp(connections: Connections, work: () => Promise<vo
     }
   }
 
-  frame.addAfterCommit([work]);
+  addAfterCommitOf(frame, work);
 
   return true;
 }

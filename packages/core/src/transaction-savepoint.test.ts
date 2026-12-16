@@ -9,6 +9,7 @@ import {
   inTransaction,
   leftTransactionOf,
   outsideTransaction,
+  refuseSavepointOutside,
   rollBackOnErr,
   runInSavepoint,
   runTransaction,
@@ -514,6 +515,23 @@ describe('runInSavepoint', () => {
     );
     release();
     await running;
+  });
+
+  it('refuseSavepointOutside throws a TransactionError for an open host the call chain is not in, and not for one it is in or none', async () => {
+    let host!: TransactionFrame;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const running = inTransactionOn(async (frame) => {
+      host = frame;
+      expect(() => refuseSavepointOutside(frame)).not.toThrow();
+      await gate;
+    });
+
+    expect(() => refuseSavepointOutside(undefined)).not.toThrow();
+    expect(() => refuseSavepointOutside(host)).toThrow(TransactionError);
+    release();
+    await running;
+    expect(() => refuseSavepointOutside(host)).not.toThrow();
   });
 
   it('handles work for the host and of the call chain by the transaction the level was opened in, not by the host', async () => {

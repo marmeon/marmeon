@@ -70,6 +70,7 @@ export {
   leftTransactionOf,
   openTransactionOf,
   outermostTransaction,
+  refuseSavepointOutside,
   rollBackOnErr,
   runInSavepoint,
   runTransaction,

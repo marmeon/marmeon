@@ -97,7 +97,8 @@ happened to be open when it was registered:
 ## Nested transactions
 
 A `transaction()` inside another one becomes a **savepoint**. That holds for your own nested calls, a repository's `tryInsert()`,
-and Kysely's own `db.transaction()`. A savepoint that rolls back takes back its own writes and keeps those before it. When the
+and Kysely's own `db.transaction()`. A savepoint that rolls back takes back its own writes and keeps those before it. Only some of them
+also hold back [`afterCommit()`](#after-the-commit) work: see there. When the
 outer transaction rolls back, everything is undone, the committed savepoints too:
 
 ```ts
@@ -170,6 +171,10 @@ const notes = this.#notes.using(trx);
 const first = await notes.tryInsert(a);
 const second = await notes.tryInsert(b);
 ```
+
+A batch, flow, `transaction()` or other savepoint write that you start on the `trx` of `connections.transaction()` (or of a `db.transaction()`
+or `startTransaction()` begun inside it) from outside that transaction's callback, such as inside `outsideTransaction()`, is refused with a
+`TransactionError` before it sends anything. Start it inside the callback and await it there.
 
 A `savepoint` or `rollback to` statement that you write as SQL is not seen by Marmeon, so it is not guarded: don't run it beside any
 of the above. A transaction of a Kysely instance that is no Marmeon connection keeps plain savepoints, without these checks.
@@ -432,6 +437,13 @@ export class NoteSharing {
 
 Outside a transaction, `afterCommit()` runs `fn` at once and resolves when it is done. Inside one, it resolves at once. Inside a
 savepoint, `fn` is handed on to the transaction around it when the savepoint commits, and dropped when the savepoint rolls back.
+The savepoints that hold `fn` back are the ones inside `connections.transaction()`: a nested `transaction()`, the writes of a
+repository that run in a savepoint (`tryInsert()` and `insertMany()`, for example), and a batch or flow of `queue.using(trx)`. Work of a
+nested `transaction()` that committed inside one of them is dropped with it, and so is the work of a repository `transaction()` whose
+callback returns an `err`. A `db.transaction()` or `startTransaction()` of your own, inside `connections.transaction()`, is a savepoint for
+the database but holds nothing back: work registered in its callback waits for the `transaction()` around it, also when that
+`db.transaction()` rolls back. So does work registered inside a repository `transaction()` bound to a transaction of a Kysely instance that
+is no Marmeon connection.
 When `fn` fails, the `transaction()` call that committed throws its error, or an `AggregateError` when several failed: the data is
 committed by then. `fn` runs after the transaction has given up its connection, so it may open a transaction of its own, in a test with
 `database: 'refresh'` too. A mail that can wait for a worker is simpler still: `mailer.queue()` inside the transaction is held for the
@@ -498,11 +510,15 @@ export class FeedRebuilds {
 ```
 
 `fn` runs right after the rollback, outside of any transaction, and never after a commit. It belongs to the innermost transaction:
-a savepoint that rolls back runs it at once, since what it cleans up after is gone, even if the transaction around it commits. A
-savepoint that commits hands it on to the transaction around it. Outside a transaction it never runs.
+a savepoint that rolls back runs it at once, since what it cleans up after is gone, even if the transaction around it commits. The
+savepoints are the ones listed for [`afterCommit()`](#after-the-commit): a nested `transaction()`, the writes of a repository that run in a
+savepoint (`tryInsert()` and `insertMany()`, for example), and a batch or flow of `queue.using(trx)`. A `db.transaction()` of your own holds
+nothing back. A savepoint that commits hands it on to the transaction
+around it. Outside a transaction it never runs.
 
 When `fn` fails, the error that rolled the transaction back is not lost: `transaction()` throws a `SuppressedError` whose `error`
-is the failure of `fn` and whose `suppressed` is the original error. After an `err` there is no error to keep, so
+is the failure of `fn` and whose `suppressed` is the original error. For a savepoint of a repository, a batch or a flow, the
+`transaction()` of the repository, or the batch or dispatch call, throws it. After an `err` there is no error to keep, so
 `transaction()` throws the failure of `fn` itself, or an `AggregateError` when several failed.
 
 A [unique job](queues.md#unique-jobs) does exactly this for you, so the lock of a unique dispatch needs no `afterRollback()` of
@@ -535,6 +551,11 @@ try {
 
 Such a transaction reports neither its commit nor its rollback, so the job above is a row that exists once `trx` commits, but
 `JobQueued` is not fired for it, and a `sync` job or a unique job dispatched through it throws a `QueueError`.
+
+Code outside the callback's call chain may not open a savepoint on the `trx` of `connections.transaction()`, or of a
+`db.transaction()` or `startTransaction()` begun inside it. A repository's `transaction()` or another write of it that runs in a
+savepoint, and a batch or flow of `queue.using(trx)`, are refused there with a `TransactionError`, such as inside
+`outsideTransaction()`. Start them inside the callback and await them there.
 
 `commit()` can throw: on Postgres it throws `TransactionError` (D24) when a statement inside the transaction failed.
 Call `rollback()` in the `catch` (as above): it ends the transaction if it is still open, and hands the connection back to the pool.
