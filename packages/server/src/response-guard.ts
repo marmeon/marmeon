@@ -8,11 +8,18 @@ interface Announced {
 
 const FRAMING = new Set(['content-length', 'transfer-encoding', 'trailer']);
 
+/** A failure the listener left unanswered with no byte sent: `guarded` reports its cause and answers a whole `500` on a connection that stays open. */
+export class FailedBeforeHead extends Error {
+  constructor(cause: unknown) {
+    super('The body failed before its head.', { cause });
+  }
+}
+
 /**
  * A listener with what a body that fails or runs past its length leaves open: a response queued behind another takes its
  * connection along, as does one that ends short of its length, no byte follows the announced length, and a request the listener
  * gave up on is answered. A response that can be read correctly is not touched.
- * `report` is given the error of a listener that rejected.
+ * `report` is given the error of a listener that rejected, or the cause of a `FailedBeforeHead`.
  */
 export function guarded(listener: RequestListener, report?: (error: unknown) => void): RequestListener {
   return async (request, response) => {
@@ -20,13 +27,15 @@ export function guarded(listener: RequestListener, report?: (error: unknown) => 
     try {
       await listener(request, response);
     } catch (error) {
+      const unsent = error instanceof FailedBeforeHead;
+
       try {
-        report?.(error);
+        report?.(unsent ? error.cause : error);
       } catch {
         // A report that fails must not end the process.
       }
 
-      refuse(response, true);
+      refuse(response, !unsent);
 
       return;
     }

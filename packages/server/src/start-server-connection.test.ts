@@ -62,7 +62,7 @@ afterEach(async () => {
 
 type Mode = 'development' | 'production';
 
-async function serve(mode: Mode, before?: (response: ServerResponse) => void) {
+async function serve(mode: Mode, before?: (response: ServerResponse) => void, extraEnv: Record<string, string> = {}) {
   let cancel!: () => void;
   const cancelled = new Promise<void>((resolve) => (cancel = resolve));
   let release!: () => void;
@@ -111,7 +111,7 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void) {
       providers: [LoggingProvider, EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider],
     },
     {
-      env: { APP_KEY: generateKey(), APP_URL: 'http://app.example', LOG_LEVEL: 'silent' },
+      env: { APP_KEY: generateKey(), APP_URL: 'http://app.example', LOG_LEVEL: 'silent', ...extraEnv },
       override: (container) =>
         container.make(Router).load(
           openRoutes((Route) => {
@@ -291,10 +291,24 @@ describe.each(['production', 'development'] as const)('startServer in %s', (mode
   it('a body that failed as closed early before the headers is answered', async () => {
     const client = await serve(mode);
 
+    logged.length = 0;
     client.socket.write(get('/closed-early') + get('/second'));
     while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
     expect(client.received()).toMatch(/^HTTP\/1\.1 500 /);
     expect(client.received()).not.toContain('Error:');
+    expect(logged.map((entry) => entry.message)).toContain('The server could not answer a request');
+    expect(JSON.stringify(logged)).toContain('closed early');
+  });
+
+  it('TRACE behind a trusted proxy is a 501, not logged, and the connection stays', async () => {
+    const client = await serve(mode, undefined, { SERVER_TRUSTED_PROXIES: '127.0.0.1' });
+
+    logged.length = 0;
+    client.socket.write(`TRACE /second HTTP/1.1\r\nhost: localhost\r\nx-forwarded-proto: https\r\n\r\n` + get('/second'));
+    while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
+    expect(client.received()).toMatch(/^HTTP\/1\.1 501 [^]*SECOND/);
+    expect(client.socket.destroyed).toBe(false);
+    expect(logged.map((entry) => entry.message)).not.toContain('The server could not answer a request');
   });
 
   it('HEAD of that answer keeps the connection', async () => {

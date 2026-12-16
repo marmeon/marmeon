@@ -241,10 +241,72 @@ describe('the method and the host of a request, over a socket', () => {
     expect(seen).toEqual([[method, 'http://localhost/a', 'hello=world']]);
   });
 
-  it.each(['HEAD', 'OPTIONS', 'TRACE'])('hands the kernel the method %s without a body', async (method) => {
+  it.each(['HEAD', 'OPTIONS'])('hands the kernel the method %s without a body', async (method) => {
     seen.length = 0;
     await raw(await listen(answer), `${method} /a HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n`);
     expect(seen).toEqual([[method, 'http://localhost/a', '']]);
+  });
+
+  it('answers TRACE with 501 and never hands it to the kernel, on a connection that stays open', async () => {
+    seen.length = 0;
+    const reported: unknown[] = [];
+    const port = await listen(answer, (error) => reported.push(error));
+    const client = open(port);
+
+    client.socket.write(
+      'TRACE /a HTTP/1.1\r\nhost: localhost\r\nx-forwarded-proto: https\r\ncontent-length: 5\r\n\r\nhello' + get('/b'),
+    );
+    await client.closed;
+    const text = client.received();
+
+    expect(text).toMatch(/^HTTP\/1\.1 501 [^]*content-length: 0\r\n[^]*HTTP\/1\.1 200 /);
+    expect(seen).toEqual([['GET', 'http://localhost/b', '']]);
+    expect(reported).toEqual([]);
+  });
+
+  it('drops the rest of a TRACE body within the drain limit, and closes the connection when it never comes', async () => {
+    const port = await listen(answer);
+    const client = open(port);
+
+    // Announces 1,000,000 bytes, sends ten, and waits: only the drain's bound ends the connection.
+    client.socket.write('TRACE /a HTTP/1.1\r\nhost: localhost\r\ncontent-length: 1000000\r\n\r\n0123456789');
+    await client.closed;
+    expect(client.received()).toMatch(/^HTTP\/1\.1 501 /);
+  });
+
+  it.each(['CONNECT', 'TRACK'])('answers %s with 501 without reaching the kernel, when Node passes it on', async (method) => {
+    let reached = 0;
+    const listener = nodeListener(() => (reached++, new Response('ok')));
+    const written: unknown[][] = [];
+    const incoming = Object.assign(new EventEmitter(), {
+      method,
+      url: '/a',
+      headers: { host: 'localhost' },
+      rawHeaders: ['host', 'localhost'],
+      destroyed: false,
+      readableEnded: true,
+      resume() {},
+    });
+    const outgoing = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      writeHead: (...args: unknown[]) => written.push(args),
+      end: () => outgoing.emit('finish'),
+    });
+
+    await listener(incoming as never, outgoing as never);
+    expect(written.map((args) => args[0])).toEqual([501]);
+    expect(reached).toBe(0);
+  });
+
+  it.each([
+    ['CONNECT', 'CONNECT localhost:443 HTTP/1.1\r\nhost: localhost:443\r\n\r\n', ''],
+    ['TRACK', 'TRACK /a HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n', '400'],
+  ])('never hands the kernel %s', async (_method, request, status) => {
+    seen.length = 0;
+    const text = await raw(await listen(answer), request);
+
+    expect(status === '' ? text : String(statusOf(text))).toBe(status);
+    expect(seen).toEqual([]);
   });
 
   it('answers 400 to a method in lower case: the 400 is the one of Node, which the listener never sees', async () => {
@@ -433,6 +495,64 @@ describe('the response', () => {
 
     expect(statusOf(text)).toBe(500);
     expect(text).not.toContain('SECRET-TEXT');
+    expect(reported).toHaveLength(1);
+  });
+
+  it('reports a body that closed early before its head and answers a whole 500 on an open connection', async () => {
+    const reported: unknown[] = [];
+    const failure = Object.assign(new Error('CLOSED-EARLY'), { code: 'ERR_STREAM_PREMATURE_CLOSE' });
+    const port = await listen(
+      (request) =>
+        new URL(request.url).pathname === '/second'
+          ? new Response('SECOND')
+          : new Response(new ReadableStream({ pull: (controller) => controller.error(failure) }, { highWaterMark: 0 })),
+      (error) => reported.push(error),
+    );
+    const client = open(port);
+
+    client.socket.write(get('/first').replace('connection: close\r\n', '') + get('/second'));
+    await client.closed;
+    const text = client.received();
+
+    expect(text).toMatch(/^HTTP\/1\.1 500 [^]*content-length: 0\r\n[^]*SECOND/);
+    expect(text).not.toContain('CLOSED-EARLY');
+    expect(reported).toHaveLength(1);
+    expect(reported[0]).toBe(failure);
+  });
+
+  it('ends the connection when a body closes early after its head', async () => {
+    const reported: unknown[] = [];
+    let step = 0;
+    let headOut!: () => void;
+    const headSeen = new Promise<void>((resolve) => (headOut = resolve));
+    const port = await listen(
+      () =>
+        new Response(
+          new ReadableStream(
+            {
+              async pull(controller) {
+                if (step++ === 0) controller.enqueue(new TextEncoder().encode('first'));
+                else {
+                  await headSeen;
+                  controller.error(Object.assign(new Error('CLOSED-EARLY'), { code: 'ERR_STREAM_PREMATURE_CLOSE' }));
+                }
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+        ),
+      (error) => reported.push(error),
+    );
+    const client = open(port);
+
+    void client.reaches('\r\n\r\n').then(headOut);
+    client.socket.write(get('/').replace('connection: close\r\n', ''));
+    await client.closed;
+    const text = client.received();
+
+    expect(statusOf(text)).toBe(200);
+    expect(text).not.toContain('CLOSED-EARLY');
+    expect(text.endsWith('0\r\n\r\n')).toBe(false);
     expect(reported).toHaveLength(1);
   });
 

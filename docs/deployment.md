@@ -445,7 +445,7 @@ A value that is no address, range or `*` stops the start, and so does a range of
 
 ### Bodies and connections
 
-`startServer()` holds a response to its `Content-Length`. It sends no byte past it, closes the connection when a body ends short of it or fails after its first bytes, and answers `500` without the error's text when a body fails before them. It cancels a body when the client has gone. It passes on no `Transfer-Encoding` or `Trailer` header of a route, and a `Content-Length` of a route only when it is one whole number. An adapter that runs the kernel outside `startServer()` has to do the same itself.
+`startServer()` holds a response to its `Content-Length`. It sends no byte past it, closes the connection when a body ends short of it or fails after its first bytes, and answers `500` without the error's text when a body fails before them. When a body fails, before or after its first bytes, it logs the error, redacted, as `The server could not answer a request`; a body that ends short is not logged. It cancels a body when the client has gone. It passes on no `Transfer-Encoding` or `Trailer` header of a route, and a `Content-Length` of a route only when it is one whole number. An adapter that runs the kernel outside `startServer()` has to do the same itself.
 
 A `HEAD` request gets the `Content-Length` its `GET` sends for these answers, whose body the framework made from a value: a string, an `Html`, an object or array, `json()`, the JSON of a page, a document rendered whole, a region, the sitemap and `robots.txt`, and the health checks. Other answers the framework builds, such as the error page in development, may have none.
 

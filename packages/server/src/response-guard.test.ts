@@ -50,7 +50,7 @@ afterEach(async () => {
   }
 });
 
-async function serve(file: () => Response, before?: (response: ServerResponse) => void) {
+async function serve(file: () => Response, before?: (response: ServerResponse) => void, report?: (error: unknown) => void) {
   let release!: () => void;
   const fileClosed = new Promise<void>((resolve) => (release = resolve));
   const listener = guarded(
@@ -62,6 +62,7 @@ async function serve(file: () => Response, before?: (response: ServerResponse) =
 
       return path === '/second' ? new Response('SECOND') : file();
     }),
+    report,
   );
   const server = createServer((request, response) => {
     if (request.url === '/file') {
@@ -120,8 +121,11 @@ describe.each(shapes)('a failed body, for %s', (_name, shape) => {
   });
 
   it('answers a body that failed as closed early before the headers', async () => {
-    const client = await serve(() =>
-      shape(announced(failing([], Object.assign(new Error('closed early'), { code: 'ERR_STREAM_PREMATURE_CLOSE' })), 10)),
+    const reported: unknown[] = [];
+    const client = await serve(
+      () => shape(announced(failing([], Object.assign(new Error('closed early'), { code: 'ERR_STREAM_PREMATURE_CLOSE' })), 10)),
+      undefined,
+      (error) => reported.push(error),
     );
 
     client.socket.write(get('/file') + get('/second'));
@@ -129,6 +133,8 @@ describe.each(shapes)('a failed body, for %s', (_name, shape) => {
     expect(client.received()).not.toContain('closed early');
     // No head is out, and the answer is a whole 500 that the next response follows.
     expect(client.received()).toMatch(/^HTTP\/1\.1 500 [^]*content-length: 0\r\n[^]*SECOND/);
+    expect(reported).toHaveLength(1);
+    expect((reported[0] as { code?: unknown }).code).toBe('ERR_STREAM_PREMATURE_CLOSE');
   });
 
   it.each(cases)('%s: the first response takes it along too', async (_case, make) => {
