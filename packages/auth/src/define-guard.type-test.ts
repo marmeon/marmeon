@@ -72,6 +72,15 @@ export async function guardTypes(
   // @ts-expect-error the id of the guard's users is a string
   await accounts.end(1);
 
+  await accounts.forget({ id: 'a', email: 'ada@example.com' });
+  await accounts.forget({ id: 'a', email: null });
+  // @ts-expect-error the id of the guard's users is a string
+  await accounts.forget({ id: 1, email: null });
+  // @ts-expect-error the address is part of the call: null says the account had none
+  await accounts.forget({ id: 'a' });
+  // @ts-expect-error undefined is not null
+  await accounts.forget({ id: 'a', email: undefined });
+
   const token = await broker.createToken('ada@example.com');
 
   if (token.ok) expectTypeOf(token.value.user).toEqualTypeOf<OfficeUser>();

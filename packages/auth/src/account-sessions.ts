@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { err, inTransaction, ok, type Result } from '@marmeon/core';
+import { afterCommit, err, inTransaction, ok, type Result } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 import { EverySessionEnded } from './events.ts';
 import { dispatchForGuard, GuardContext } from './guard-context.ts';
@@ -147,12 +147,12 @@ export function missingEmailChangeMethod(caller: string, method: string): Error 
   );
 }
 
-/** The error for a store without a method `AccountSessions.end()` uses (JavaScript, a cast; a TypeScript store cannot leave it out). */
-function refuseStore(store: string, method: string): Error {
+/** The error for a store without a method `AccountSessions` uses in `caller` (JavaScript, a cast; a TypeScript store cannot leave it out). */
+function refuseStore(caller: string, store: string, method: string): Error {
   return new Error(
     withCode(
       'A6',
-      `AccountSessions.end() needs ${store}.${method}(). A store extends ${store} and implements every method. Nothing was changed.`,
+      `${caller} needs ${store}.${method}(). A store extends ${store} and implements every method. Nothing was changed.`,
     ),
   );
 }
@@ -181,7 +181,8 @@ export interface EveryoneEnded {
 }
 
 /**
- * Ends every session and every remember-me cookie of one account, such as after an incident or an operator's reset. Inject it into
+ * Ends every session and every remember-me cookie of one account, such as after an incident or an operator's reset, and tidies up
+ * after a deleted one with `forget()`. Inject it into
  * a command, a job or an admin controller. With sign-ins switched on, their rows go too. See `docs/authentication.md#ending-every-session-of-a-user`.
  */
 export class AccountSessions {
@@ -243,10 +244,12 @@ export class AccountSessions {
     if (changes && typeof changes.forget !== 'function') throw missingEmailChangeMethod('AccountSessions.end()', 'forget');
     const resets = this.#guard.passwordResets();
 
-    if (resets && typeof resets.forget !== 'function') throw refuseStore('PasswordResetTokenStore', 'forget');
+    if (resets && typeof resets.forget !== 'function')
+      throw refuseStore('AccountSessions.end()', 'PasswordResetTokenStore', 'forget');
     const access = accessTokens ? this.#guard.accessTokens() : undefined;
 
-    if (access && typeof access.revokeAll !== 'function') throw refuseStore('AccessTokenStore', 'revokeAll');
+    if (access && typeof access.revokeAll !== 'function')
+      throw refuseStore('AccountSessions.end()', 'AccessTokenStore', 'revokeAll');
     const id = userId as string | number;
 
     if (id === '' || (typeof id === 'number' && !Number.isSafeInteger(id))) return err({ kind: 'missing' });
@@ -283,6 +286,103 @@ export class AccountSessions {
     } finally {
       await this[ANNOUNCE_ENDED](idOf(found.user)); // the account's own id, not the one the caller wrote
     }
+  }
+
+  /**
+   * Ends what belongs to an account whose row is deleted: its sign-ins (remember-me tokens with them), API tokens, password-reset links
+   * (the address in both forms) and pending change of address at once, its stored sessions and live streams once the transaction commits (with a second pass over what a request stored meanwhile).
+   * Call it inside the transaction that deletes the row, right after the delete. Answers `exists`, with nothing written, while
+   * `UserProvider.findById()` still finds the id (use `end()` for an account that stays). Throws a `TypeError` for an argument that is
+   * not an id and an address (`email: null` for none), and error A6 before writing anything when a store lacks a method it needs; a
+   * failure of the stored sessions or live streams after the commit is logged, not thrown. See `docs/authentication.md#after-an-account-is-deleted`.
+   */
+  async forget(account: {
+    readonly id: AuthUserId;
+    readonly email: string | null;
+  }): Promise<Result<void, { readonly kind: 'exists' }>> {
+    const refused = () =>
+      new TypeError("AccountSessions.forget() takes the deleted account's id and address: forget({ id, email }).");
+
+    if (typeof account !== 'object' || account === null) throw refused();
+    const { id, email } = account as { readonly id: unknown; readonly email: unknown };
+
+    if (!((typeof id === 'string' && id !== '') || (typeof id === 'number' && Number.isSafeInteger(id)))) throw refused();
+    if (email !== null && typeof email !== 'string') throw refused();
+
+    const caller = 'AccountSessions.forget()';
+    const signIns = this.#guard.signIns();
+
+    if (typeof signIns.endAll !== 'function') throw missingSignInMethod(caller, 'endAll');
+    const resets = this.#guard.passwordResets();
+
+    if (resets && typeof resets.forget !== 'function') throw refuseStore(caller, 'PasswordResetTokenStore', 'forget');
+    const access = this.#guard.accessTokens();
+
+    if (access && typeof access.revokeAll !== 'function') throw refuseStore(caller, 'AccessTokenStore', 'revokeAll');
+    const changes = this.#guard.emailChanges();
+
+    if (changes && typeof changes.forget !== 'function') throw missingEmailChangeMethod(caller, 'forget');
+    // No key is rotated: there is no row to hold one. An account that is still there is refused rather than half-ended with `end()`'s
+    // steps: dropping its tokens but leaving its session would look like a sign-out and is not one.
+    if ((await this.#guard.users().findById(id as never)) !== undefined) return err({ kind: 'exists' });
+    const inside = inTransaction();
+    const forgotten = id as AuthUserId;
+
+    await signIns.endAll(forgotten);
+    await access?.revokeAll(forgotten);
+    if (resets && email !== null) await forgetResetLinks(resets, { email });
+    await changes?.forget(forgotten);
+
+    const logger = () => this.#guard.logger();
+
+    // Stored sessions and live streams cannot join a transaction, and must not end for a delete that rolls back. Each failure is logged
+    // and not thrown: `afterCommit` errors reach the caller of the committing `transaction()` as if the delete had failed, and the
+    // account is gone, so each session ends at its next request anyway.
+    await afterCommit(async () => {
+      try {
+        await this.#guard.userSessions()?.end(forgotten);
+      } catch (error) {
+        logQuietly(logger(), 'error', 'The stored sessions of a deleted account could not be ended', { error });
+      }
+
+      if (inside) {
+        // Sign-ins, links, tokens and changes a request stored between the steps above and the commit; this narrows the window and does not close it.
+        try {
+          await signIns.endAll(forgotten);
+        } catch (error) {
+          logQuietly(logger(), 'error', 'The sign-ins of a deleted account could not be ended after the commit', { error });
+        }
+
+        try {
+          if (resets && email !== null) await forgetResetLinks(resets, { email });
+        } catch (error) {
+          logQuietly(logger(), 'error', 'The reset links of a deleted account could not be deleted after the commit', { error });
+        }
+
+        try {
+          await access?.revokeAll(forgotten);
+        } catch (error) {
+          logQuietly(logger(), 'error', 'The API tokens of a deleted account could not be revoked after the commit', { error });
+        }
+
+        try {
+          await changes?.forget(forgotten);
+        } catch (error) {
+          logQuietly(
+            logger(),
+            'error',
+            'The pending change of address of a deleted account could not be dropped after the commit',
+            {
+              error,
+            },
+          );
+        }
+      }
+
+      await this[ANNOUNCE_ENDED](id);
+    });
+
+    return ok();
   }
 
   /**

@@ -1,6 +1,7 @@
 import type { Logger } from '@marmeon/core';
 import { SessionEndings, type UserSessions } from '@marmeon/session';
 import { accountScope } from '@marmeon/session/internal';
+import { Connections } from '@marmeon/database';
 import { describe, expect, it, vi } from 'vitest';
 import { AccountSessions } from './account-sessions.ts';
 import { EverySessionEnded } from './events.ts';
@@ -168,6 +169,88 @@ describe('the sign-ins of the account are ended once more after the keys', () =>
       /^\[marmeon:A6\] AccountSessions\.end\(\) needs SignInStore\.endAll\(\)/,
     );
     expect(updateSessionKey).not.toHaveBeenCalled();
+  });
+});
+
+describe('forget(): the live streams hear it once, after the commit', () => {
+  const silent = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent } as unknown as Logger;
+  const gone = () => users({ findById: async () => undefined });
+  const open = () =>
+    new Connections({ connections: { default: { driver: 'sqlite', database: ':memory:' } }, root: '/', logger: silent });
+
+  it('announces the account scope once under the given id, after the transaction committed', async () => {
+    const { endings, heard } = endingsSpy();
+    const connections = open();
+    const accounts = new AccountSessions(guardContext({ users: gone(), signIns, endings }));
+
+    try {
+      await connections.transaction(async () => {
+        expect((await accounts.forget({ id: 7, email: null })).ok).toBe(true);
+        expect(heard, 'not before the commit').not.toHaveBeenCalled();
+      });
+    } finally {
+      await connections.destroy();
+    }
+
+    expect(heard.mock.calls).toEqual([[accountScope(7)]]);
+  });
+
+  it('announces nothing when the transaction rolls back, and nothing for an account that still exists', async () => {
+    const { endings, heard } = endingsSpy();
+    const connections = open();
+    const accounts = new AccountSessions(guardContext({ users: gone(), signIns, endings }));
+    const marker = new Error('rolled back');
+
+    try {
+      await expect(
+        connections.transaction(async () => {
+          await accounts.forget({ id: 7, email: null });
+          throw marker;
+        }),
+      ).rejects.toBe(marker);
+    } finally {
+      await connections.destroy();
+    }
+
+    const present = new AccountSessions(guardContext({ users: users(), signIns, endings }));
+
+    expect((await present.forget({ id: 7, email: null })).ok).toBe(false);
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it('logs a session store that fails and still answers ok and announces', async () => {
+    const { endings, heard } = endingsSpy();
+    const error = vi.fn();
+    const logger = { ...silent, error } as unknown as Logger;
+    const sessions = {
+      end: async () => {
+        throw new Error('store down');
+      },
+    } as unknown as UserSessions;
+    const accounts = new AccountSessions(guardContext({ users: gone(), signIns, userSessions: sessions, endings, logger }));
+
+    expect((await accounts.forget({ id: 7, email: null })).ok).toBe(true);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(heard.mock.calls).toEqual([[accountScope(7)]]);
+  });
+
+  it('refuses a sign-in store without endAll() with its code, and touches no other store', async () => {
+    const forget = vi.fn(async () => {});
+    const revokeAll = vi.fn(async () => 0);
+    const accounts = new AccountSessions(
+      guardContext({
+        users: gone(),
+        signIns: {} as never,
+        passwordResets: { forget } as never,
+        accessTokens: { revokeAll } as never,
+      }),
+    );
+
+    await expect(accounts.forget({ id: 7, email: 'ada@example.com' })).rejects.toThrow(
+      /^\[marmeon:A6\] AccountSessions\.forget\(\) needs SignInStore\.endAll\(\)/,
+    );
+    expect(forget).not.toHaveBeenCalled();
+    expect(revokeAll).not.toHaveBeenCalled();
   });
 });
 

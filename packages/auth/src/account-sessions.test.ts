@@ -1,17 +1,22 @@
 import { CacheServiceProvider } from '@marmeon/cache';
-import { createApplication, defineModule, err, ok, type Container } from '@marmeon/core';
+import { createApplication, defineModule, err, Logger, ok, type Container } from '@marmeon/core';
 import { DatabaseServiceProvider, Migrator, Connections, type Migration } from '@marmeon/database';
 import { runMigration } from '@marmeon/database/internal';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, HttpServiceProvider } from '@marmeon/http';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
-import { CsrfProtection, SessionServiceProvider } from '@marmeon/session';
-import { describe, expect, it } from 'vitest';
+import { accountScope } from '@marmeon/session/internal';
+import { CsrfProtection, SessionEndings, SessionServiceProvider, UserSessions } from '@marmeon/session';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AccountSessions,
   Auth,
   authenticate,
+  AccessTokenStore,
   AuthServiceProvider,
+  DatabaseEmailChanges,
+  EmailChangeStore,
+  PasswordResetTokenStore,
   UserProvider,
   type AuthUser,
   type Credentials,
@@ -82,7 +87,7 @@ const routes = openRoutes((Route) => {
 
 const ada: AuthUser = { id: 1, name: 'Ada', email: 'ada@example.com' };
 
-async function boot(users: UserProvider, driver: 'memory' | 'database' = 'memory') {
+async function boot(users: UserProvider, driver: 'memory' | 'database' = 'memory', withEmailChanges = false) {
   const application = await createApplication(
     {
       root: workspaceTempDir('marmeon-account-sessions-'),
@@ -119,6 +124,7 @@ async function boot(users: UserProvider, driver: 'memory' | 'database' = 'memory
       override: (container: Container) => {
         container.make(CsrfProtection).disable();
         container.instance(UserProvider, users);
+        if (withEmailChanges) container.singleton(EmailChangeStore, DatabaseEmailChanges);
       },
     },
   );
@@ -154,7 +160,14 @@ async function boot(users: UserProvider, driver: 'memory' | 'database' = 'memory
     return { send, jar };
   };
 
-  return { browser, accounts: application.container.make(AccountSessions), connections: application.container.make(Connections) };
+  return {
+    browser,
+    accounts: application.container.make(AccountSessions),
+    connections: application.container.make(Connections),
+    resets: application.container.make(PasswordResetTokenStore),
+    access: application.container.make(AccessTokenStore),
+    application,
+  };
 }
 
 const rememberWho = async (browser: Awaited<ReturnType<typeof boot>>['browser'], cookie: string) =>
@@ -304,5 +317,291 @@ describe('AccountSessions.end()', () => {
     expect(await (await reopened.send('/who')).json()).toEqual({ id: null });
     expect((await reopened.send('/me')).status).toBe(401);
     expect(reopened.jar.has('marmeon_remember')).toBe(false);
+  });
+});
+
+describe('AccountSessions.forget()', () => {
+  type Booted = Awaited<ReturnType<typeof boot>>;
+  const rows = async (booted: Booted, table: string, column: string) =>
+    (await booted.connections.get<any>().selectFrom(table).select(column).execute()).map((row: any) => row[column]) as unknown[];
+  const links = (booted: Booted) => rows(booted, 'password_reset_tokens', 'email');
+  const signInOwners = async (booted: Booted) => (await rows(booted, 'sign_ins', 'user_id')).map(String).sort();
+  const sessionOwners = async (booted: Booted) => (await rows(booted, 'sessions', 'user_id')).map(String).sort();
+  const tokenOwners = async (booted: Booted) => (await rows(booted, 'personal_access_tokens', 'user_id')).map(String).sort();
+  const changeOwners = async (booted: Booted) => (await rows(booted, 'email_changes', 'user_id')).map(String).sort();
+  // The address as the app stored it: the links are deleted under it and under its trimmed lower-case form.
+  const STORED = ' Ada@Example.com ';
+  const bob = { id: 2, name: 'Bob', email: 'bob@example.com' };
+
+  async function setup(driver: 'memory' | 'database' = 'memory') {
+    const users = new Users();
+
+    users.add(ada);
+    users.add(bob);
+    const booted = await boot(users, driver, true);
+    const laptop = booted.browser();
+    const other = booted.browser();
+
+    await laptop.send('/as/1', { method: 'POST' });
+    await other.send('/as/2', { method: 'POST' });
+    // Stored as the app wrote it, untrimmed and in mixed case, and as the normal form: both are Ada's links.
+    await booted.resets.create(' Ada@Example.com ', 0);
+    await booted.resets.create('bob@example.com', 0);
+    const db = booted.connections.get<any>();
+
+    await db
+      .insertInto('password_reset_tokens')
+      .values({ email: 'ada@example.com', token_hash: 'x'.repeat(64), created_at: new Date() })
+      .execute();
+    for (const id of [1, 2]) {
+      await booted.access.create(id, 'ci', { abilities: ['*'], expiresIn: null });
+      await db
+        .insertInto('email_changes')
+        .values({
+          user_id: id,
+          email: `new${id}@example.com`,
+          token_hash: 'y'.repeat(64),
+          expires_at: new Date(Date.now() + 3_600_000),
+          created_at: new Date(),
+        })
+        .execute();
+    }
+
+    const heard: string[] = [];
+
+    booted.application.container.make(SessionEndings).listenAccounts((scope) => void heard.push(scope));
+
+    return { users, ...booted, laptop, other, heard, cookie: laptop.jar.get('marmeon_remember')! };
+  }
+
+  it('ends the sign-ins, API tokens, both reset links and the pending change of a deleted account, and spares another account', async () => {
+    const booted = await setup();
+    const { users, accounts, browser, other } = booted;
+
+    expect(await links(booted)).toHaveLength(3);
+    expect(await tokenOwners(booted)).toEqual(['1', '2']);
+    expect(await changeOwners(booted)).toEqual(['1', '2']);
+    users.rows.delete(1);
+
+    expect(await accounts.forget({ id: 1, email: STORED })).toEqual(ok());
+    expect(await links(booted)).toEqual(['bob@example.com']);
+    expect(await signInOwners(booted)).toEqual(['2']);
+    expect(await tokenOwners(booted), 'API tokens').toEqual(['2']);
+    expect(await changeOwners(booted), 'changes of address').toEqual(['2']);
+    expect((await other.send('/me')).status, "Bob's session").toBe(200);
+    expect(await rememberWho(browser, other.jar.get('marmeon_remember')!), "Bob's cookie").toEqual({ id: 2 });
+  });
+
+  it('is idempotent: a second call answers ok and changes nothing more', async () => {
+    const booted = await setup();
+
+    booted.users.rows.delete(1);
+    expect(await booted.accounts.forget({ id: 1, email: STORED })).toEqual(ok());
+    expect(await signInOwners(booted), 'after the first call').toEqual(['2']);
+    expect(await booted.accounts.forget({ id: 1, email: STORED })).toEqual(ok());
+    expect(await signInOwners(booted)).toEqual(['2']);
+    expect(await links(booted)).toEqual(['bob@example.com']);
+    expect(await tokenOwners(booted)).toEqual(['2']);
+  });
+
+  it('removes only the stored sessions of the id with the database driver, outside a transaction', async () => {
+    const booted = await setup('database');
+
+    expect(await sessionOwners(booted)).toEqual(['1', '2']);
+    booted.users.rows.delete(1);
+    expect(await booted.accounts.forget({ id: 1, email: null })).toEqual(ok());
+    expect(await sessionOwners(booted), "Ada's session is gone, Bob's stays").toEqual(['2']);
+    expect(await links(booted), 'no address given: the links stay').toHaveLength(3);
+  });
+
+  it('answers exists for an account that is still there, and writes nothing', async () => {
+    const booted = await setup('database');
+    const { accounts, browser, laptop, cookie, heard } = booted;
+    const before = await sessionOwners(booted);
+
+    expect(await accounts.forget({ id: 1, email: STORED })).toEqual(err({ kind: 'exists' }));
+    expect(await sessionOwners(booted), 'no stored session is deleted').toEqual(before);
+    expect((await laptop.send('/me')).status, 'the session stays').toBe(200);
+    expect(await rememberWho(browser, cookie), 'the remember-me cookie stays').toEqual({ id: 1 });
+    expect(await links(booted)).toHaveLength(3);
+    expect(await tokenOwners(booted)).toEqual(['1', '2']);
+    expect(await changeOwners(booted)).toEqual(['1', '2']);
+    expect(heard).toEqual([]);
+  });
+
+  it('rolls back with the transaction: sign-ins, links, tokens and changes come back, and the stored sessions are untouched', async () => {
+    const booted = await setup('database');
+    const { users, accounts, connections, browser, cookie, heard } = booted;
+    const marker = new Error('delete failed');
+
+    users.rows.delete(1);
+    await expect(
+      connections.transaction(async () => {
+        expect(await accounts.forget({ id: 1, email: STORED })).toEqual(ok());
+        expect(await links(booted), 'inside').toEqual(['bob@example.com']);
+        throw marker;
+      }),
+    ).rejects.toBe(marker);
+
+    expect(await links(booted)).toHaveLength(3);
+    expect(await signInOwners(booted)).toEqual(['1', '2']);
+    expect(await tokenOwners(booted)).toEqual(['1', '2']);
+    expect(await changeOwners(booted)).toEqual(['1', '2']);
+    expect(await sessionOwners(booted)).toEqual(['1', '2']);
+    expect(heard).toEqual([]);
+    users.add(ada);
+    expect(await rememberWho(browser, cookie), 'the cookie signs in again').toEqual({ id: 1 });
+  });
+
+  it('commits with the transaction: everything of the id is gone, the stored sessions after the commit, Bob keeps his', async () => {
+    const booted = await setup('database');
+    const { users, accounts, connections, heard } = booted;
+
+    users.rows.delete(1);
+    await connections.transaction(async () => {
+      expect(await accounts.forget({ id: 1, email: STORED })).toEqual(ok());
+      expect(await sessionOwners(booted), 'sessions follow the commit').toEqual(['1', '2']);
+      expect(heard, 'streams follow the commit').toEqual([]);
+    });
+
+    expect(await links(booted)).toEqual(['bob@example.com']);
+    expect(await signInOwners(booted)).toEqual(['2']);
+    expect(await sessionOwners(booted)).toEqual(['2']);
+    expect(heard, "the account scope, never Bob's").toContain(accountScope(1));
+    expect(heard).not.toContain(accountScope(2));
+  });
+
+  it('deletes a reset link stored after forget() and before the commit', async () => {
+    const booted = await setup();
+    const { users, accounts, connections, resets } = booted;
+
+    users.rows.delete(1);
+    await connections.transaction(async () => {
+      await accounts.forget({ id: 1, email: STORED });
+      await resets.create('ada@example.com', 0);
+      expect(await links(booted), 'stored inside').toContain('ada@example.com');
+    });
+
+    expect(await links(booted)).toEqual(['bob@example.com']);
+  });
+
+  it('deletes a sign-in stored after forget() and before the commit', async () => {
+    const booted = await setup();
+    const { users, accounts, connections } = booted;
+
+    users.rows.delete(1);
+    await connections.transaction(async () => {
+      await accounts.forget({ id: 1, email: STORED });
+      const now = new Date();
+
+      await connections
+        .get<any>()
+        .insertInto('sign_ins')
+        .values({ id: 'late-sign-in', user_id: 1, signed_in_at: now, last_seen_at: now, created_at: now, updated_at: now })
+        .execute();
+      expect(await signInOwners(booted), 'stored inside').toEqual(['1', '2']);
+    });
+
+    expect(await signInOwners(booted)).toEqual(['2']);
+  });
+
+  it('deletes an API token stored after forget() and before the commit', async () => {
+    const booted = await setup();
+    const { users, accounts, connections, access } = booted;
+
+    users.rows.delete(1);
+    await connections.transaction(async () => {
+      await accounts.forget({ id: 1, email: STORED });
+      await access.create(1, 'late', { abilities: ['*'], expiresIn: null });
+      expect(await tokenOwners(booted), 'stored inside').toEqual(['1', '2']);
+    });
+
+    expect(await tokenOwners(booted)).toEqual(['2']);
+  });
+
+  it('deletes a pending change of address stored after forget() and before the commit', async () => {
+    const booted = await setup();
+    const { users, accounts, connections } = booted;
+
+    users.rows.delete(1);
+    await connections.transaction(async () => {
+      await accounts.forget({ id: 1, email: STORED });
+      await connections
+        .get<any>()
+        .insertInto('email_changes')
+        .values({
+          user_id: 1,
+          email: 'late@example.com',
+          token_hash: 'z'.repeat(64),
+          expires_at: new Date(Date.now() + 3_600_000),
+          created_at: new Date(),
+        })
+        .execute();
+      expect(await changeOwners(booted), 'stored inside').toEqual(['1', '2']);
+    });
+
+    expect(await changeOwners(booted)).toEqual(['2']);
+  });
+
+  it('answers ok when the session store fails after the commit, and logs it', async () => {
+    const booted = await setup('database');
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const spy = vi.spyOn(UserSessions.prototype, 'end').mockImplementation(async () => {
+      throw new Error('store down');
+    });
+
+    booted.users.rows.delete(1);
+    try {
+      await booted.connections.transaction(async () => {
+        expect(await booted.accounts.forget({ id: 1, email: STORED })).toEqual(ok());
+        expect(spy, 'not before the commit').not.toHaveBeenCalled();
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining('stored sessions'), expect.anything());
+    } finally {
+      spy.mockRestore();
+      logged.mockRestore();
+    }
+  });
+
+  it('throws a TypeError for an argument that is no account, and writes nothing', async () => {
+    const booted = await setup();
+
+    booted.users.rows.delete(1);
+    for (const argument of [null, { id: '', email: null }, { id: Number.NaN, email: null }, { id: 1 }, { id: 1, email: 5 }]) {
+      await expect(booted.accounts.forget(argument as never), JSON.stringify(argument)).rejects.toThrow(
+        /forget\(\) takes the deleted account's id and address/,
+      );
+    }
+
+    expect(await links(booted)).toHaveLength(3);
+    expect(await signInOwners(booted)).toEqual(['1', '2']);
+  });
+
+  it.each([
+    ['PasswordResetTokenStore', 'forget', (c: Container) => c.make(PasswordResetTokenStore)],
+    ['AccessTokenStore', 'revokeAll', (c: Container) => c.make(AccessTokenStore)],
+    ['EmailChange', 'forget', (c: Container) => c.make(EmailChangeStore)],
+  ])('refuses a %s without %s() with code A6, before it writes anything', async (store, method, find) => {
+    const booted = await setup();
+    const target = find(booted.application.container) as unknown as Record<string, unknown>;
+    const original = target[method];
+
+    booted.users.rows.delete(1);
+    target[method] = undefined;
+    try {
+      await expect(booted.accounts.forget({ id: 1, email: STORED })).rejects.toThrow(
+        new RegExp(
+          `^\\[marmeon:A6\\] AccountSessions\\.forget\\(\\) needs ${store === 'EmailChange' ? 'EmailChangeStore' : store}\\.${method}\\(\\)`,
+        ),
+      );
+    } finally {
+      target[method] = original;
+    }
+
+    expect(await signInOwners(booted), 'nothing was written').toEqual(['1', '2']);
+    expect(await links(booted)).toHaveLength(3);
+    expect(await tokenOwners(booted)).toEqual(['1', '2']);
+    expect(await changeOwners(booted)).toEqual(['1', '2']);
   });
 });

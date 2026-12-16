@@ -1094,9 +1094,9 @@ It prints how many stored sessions it deleted at once (the others end at their n
 and what it kept (second factors and passkeys, and the API tokens with `--keep-api-tokens`). It requires `--force` in every environment,
 exits with 1 for an unknown identifier, and shows an error of the call instead of hiding it. The password still signs in, so change it first when it may be known.
 
-`UserSessions` of `@marmeon/session` is the low-level variant, and deleting an account needs it. The starter kit's
+`UserSessions` of `@marmeon/session` is the low-level variant. The starter kit's
 `AccountDeletion` calls it after the account is gone. It does not touch remember-me cookies, which sign the user in again, so use
-`AccountSessions` for an account that stays:
+`AccountSessions` for an account that stays. For a row you delete yourself, see [after an account is deleted](#after-an-account-is-deleted):
 
 ```ts title="modules/auth/AccountDeletion.ts"
 import { PasswordResetTokenStore } from '@marmeon/auth';
@@ -1139,6 +1139,70 @@ its `reasons` to the user and tell them nothing was deleted. See [verification](
 table, and removes them. The other drivers cannot tell whose a session is, so `end()` returns `0` there: for a deleted account
 that does no harm, since its sessions end at their next request. For a user who still exists, a new fingerprint ends the other
 sessions with every driver: a new password or `updateSessionKey()`. `UserSessions.end(id)` ends every session of a user at once, the current one included, and only with the `database` driver.
+
+### After an account is deleted
+
+`end()` needs the account's row: it finds the id there, and it writes a new session key into it. When you delete a row yourself,
+`AccountSessions.forget({ id, email })` ends what is left. The row is gone, so you hand it the id and the address you read before
+you deleted it; the deleted user object fits (`forget(user)`). Call it inside the transaction that deletes the row, right after the delete.
+The starter kit's `AccountDeletion` above already ends the sessions and reset links of the app's guard, so this is for a module that deletes
+accounts of its own, such as the staff of a guard of a package, without the kit. `StaffRepository` stands for your own code that deletes the row:
+
+```ts title="src/StaffRemoval.ts"
+import { err, ok } from '@marmeon/core';
+import { Connections } from '@marmeon/database';
+import { OfficeAccountSessions } from './guard.ts';
+import { StaffRepository } from './StaffRepository.ts';
+
+export class StaffRemoval {
+  static readonly inject = [Connections, StaffRepository, OfficeAccountSessions] as const;
+
+  readonly #connections: Connections;
+  readonly #staff: StaffRepository;
+  readonly #accounts: OfficeAccountSessions;
+
+  constructor(connections: Connections, staff: StaffRepository, accounts: OfficeAccountSessions) {
+    this.#connections = connections;
+    this.#staff = staff;
+    this.#accounts = accounts;
+  }
+
+  async remove(id: string) {
+    return this.#connections.transaction(async () => {
+      // Your own delete: it returns the row it deleted, or undefined when there was none.
+      const deleted = await this.#staff.delete(id);
+      if (!deleted) return ok();
+      const forgotten = await this.#accounts.forget(deleted);
+      // `forget()` answers `exists` when the id still reads as an account; returning an error rolls the deletion back.
+      return forgotten.ok ? ok() : err({ kind: 'still-there' as const });
+    });
+  }
+}
+```
+
+The row and the rest then commit or roll back together. `forget()` ends, at once and in your transaction:
+
+| After `forget({ id, email })` | |
+| --- | --- |
+| Ended in your transaction | the sign-ins and remember-me tokens of the id, its API tokens (always, there is no owner left to keep them for), the reset links of the address in both forms (as you pass it, and trimmed and in lower case), a pending change of address |
+| Ended after the commit | the stored sessions of the id (the `database` driver) and the account's open live streams |
+| Kept by `forget()` | second factors and passkeys. The starter kit's tables cascade from `users`, so their rows go with the account; a table without that foreign key needs its rows deleted in the same transaction |
+
+Pass `email: null` for an account that had no address. Leaving `email` out is an error, since a reset link of the address would stay.
+`forget()` throws a `TypeError` for an argument that is not an id and an address, and error A6 before it writes anything when a store lacks a method it
+needs.
+
+It answers `exists`, with nothing written, while `UserProvider.findById()` still finds the id: a wrong id, a delete that rolled back, or a provider that reads on another connection than your transaction.
+Use `end()` for an account that stays. A provider must read what the transaction wrote, as `findById()` already must, or `forget()` answers `exists` for an account you deleted.
+
+A failure of the session store is logged and not thrown, inside a transaction and outside one: the account is gone, and each of its sessions ends at its next request.
+Outside a transaction, after the delete committed, everything runs at once, and a failing sign-in, token or link store throws and leaves the later steps for a second call: `forget()` is safe to repeat. Inside a transaction, the sessions
+store and the live streams follow the commit, and nothing of that runs after a rollback. After the commit `forget()` also deletes the sign-ins, API tokens,
+reset links and pending change of address that a request stored since, which narrows the following window and does not close it: a request that read the account before the
+delete committed can still store a reset link after that, and it lives for `AUTH_RESET_MINUTES` at most. Delete the links of an
+address in the transaction that invites the same address again.
+
+A guard of your own has no stored sessions to end, so its sessions end at their next request, when the lookup finds nobody.
 
 ## Ending every session of every account
 
@@ -2178,7 +2242,7 @@ From 0.3 there is no automatic way to the tables of the starter kit and to `sign
 Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); this is how the stores work on it. MariaDB is not supported ([D28](errors.md#server-error-codes)). Every store of this page runs on it, with the same guarantees as on Postgres: a link, a code or a sign-in is used once, however many requests present it, and a session that ended stores nothing.
 
 - MySQL has no `RETURNING`. Ending the sign-ins of an account after a copied remember-me cookie locks the account's rows, then deletes exactly those, in one transaction: of several requests that replay the cookie, the one that deleted the row the cookie belongs to reports the theft. A new API token is read back by the id the insert generated.
-- Ending the sign-ins of an account, all of them or all but one, goes through `endAll()` or the revocation after a copied cookie. A new password, `AccountSessions.end()` and signing out other devices call `endAll()`. It locks the account's rows through the index on `user_id`, then deletes them one by one by primary key, in one transaction; a sign-in that stays is locked, not deleted. One `DELETE … WHERE user_id = ?` can scan the whole table when the account owns most of its rows. At `REPEATABLE READ` or `SERIALIZABLE` it then holds rows of other accounts until the transaction ends; at `READ COMMITTED` InnoDB releases the rows that do not match. Your transactions on MySQL run at `REPEATABLE READ` unless you chose another level. Inside a `REPEATABLE READ` or `SERIALIZABLE` transaction of yours, the gaps next to the account's entries in that index stay locked until your transaction ends.
+- Ending the sign-ins of an account, all of them or all but one, goes through `endAll()` or the revocation after a copied cookie. A new password, `AccountSessions.end()`, `AccountSessions.forget()` and signing out other devices call `endAll()`; inside your transaction, `forget()` joins it. It locks the account's rows through the index on `user_id`, then deletes them one by one by primary key, in one transaction; a sign-in that stays is locked, not deleted. One `DELETE … WHERE user_id = ?` can scan the whole table when the account owns most of its rows. At `REPEATABLE READ` or `SERIALIZABLE` it then holds rows of other accounts until the transaction ends; at `READ COMMITTED` InnoDB releases the rows that do not match. Your transactions on MySQL run at `REPEATABLE READ` unless you chose another level. Inside a `REPEATABLE READ` or `SERIALIZABLE` transaction of yours, the gaps next to the account's entries in that index stay locked until your transaction ends.
 - Revoking every API token of an account (`revokeAll()`) works the same way as ending its sign-ins, through the index on `user_id` that the foreign key of the kit's migration gives the table. A table without an index on `user_id` is scanned whole, and at `REPEATABLE READ` or `SERIALIZABLE` it then holds rows of other accounts until the transaction ends. `revokeAll()` runs again after a deadlock only where it opens its own transaction (`AccountSessions.end()`, or a call outside any transaction); inside a new password's transaction or one of yours the deadlock error goes to the caller.
 - Deleting the recovery codes of an account (new codes, removing the last factor) works the same way as ending its sign-ins: it locks them through the unique index on `(user_id, code_hash)` in that index's order and deletes them one by one by id. That holds with the unique index of the kit's migration; a table without an index that starts with `user_id` is scanned whole, and at `REPEATABLE READ` or `SERIALIZABLE` it then holds rows of other accounts until the transaction ends. Inside a `REPEATABLE READ` or `SERIALIZABLE` transaction of yours, the gaps next to the account's entries in that index stay locked until your transaction ends. The deletes run again after a deadlock where the store opens its own transaction, that is when you call it outside any transaction, and in the claims of `TwoFactor.confirm()` and `Passkeys.register()`, which run again as a whole. In a new password's transaction and in a transaction of yours the deadlock error goes to the caller.
 - A change of address locks the account's row of `email_changes` first (`SELECT … FOR UPDATE`), then inserts the change, or updates the row it found. The check of the session key is part of the statement that writes, so a key that has changed writes nothing and the call answers `undefined`. Two requests of an account that has no change yet both insert, and the second one runs again after the first has committed. The store reads the change back by the account and the hash of the token it just made, and never decides on the number of rows a statement reports.
