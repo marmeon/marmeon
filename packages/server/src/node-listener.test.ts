@@ -73,10 +73,12 @@ describe('the target of a request, over a socket', () => {
   it.each([
     ['/users/7', 'http://localhost/users/7'],
     ['/users/7?x=1', 'http://localhost/users/7?x=1'],
-    ['/a/b/../c', 'http://localhost/a/c'],
-    ['/a/./b', 'http://localhost/a/b'],
-    ['/a/%2e%2e/b', 'http://localhost/b'],
-    ['/a/%2E/b', 'http://localhost/a/b'],
+    ['/a/.../b', 'http://localhost/a/.../b'],
+    ['/a/..x/b', 'http://localhost/a/..x/b'],
+    ['/a/..;x/b', 'http://localhost/a/..;x/b'],
+    ['/a/%2e%2e%2e/b', 'http://localhost/a/%2e%2e%2e/b'],
+    ['/a/%252e%252e/b', 'http://localhost/a/%252e%252e/b'],
+    ['/a/b?next=/../c', 'http://localhost/a/b?next=/../c'],
     ['//users/7', new Request('http://localhost//users/7').url],
     ['//evil.test/x', new Request('http://localhost//evil.test/x').url],
     ['/users//7', new Request('http://localhost/users//7').url],
@@ -91,17 +93,33 @@ describe('the target of a request, over a socket', () => {
     expect(seen).toEqual([url]);
   });
 
-  it('never lets a dot segment carry a request out of the path an app route holds', async () => {
+  it('answers 400, without the kernel, to a dot segment in the path, in every form new URL resolves', async () => {
+    seen.length = 0;
+    const port = await listen(answer);
+
     for (const target of [
       '/users/../_marmeon/session',
-      '/users/%2e%2e/_marmeon/session',
+      '/public/%2e%2e/admin',
       '/users/%2E%2e/_marmeon/session',
+      '/users/.%2E/_marmeon/session',
+      '/users/%2e./_marmeon/session',
       '/users/./../_marmeon/session',
+      '/a/./b',
+      '/a/%2E/b',
+      '/a/..',
+      '/a/.',
+      '/a/..?x=1',
+      '/a/..#x',
+      '/..',
+      '/public/.\t./admin',
+      '/public/%2\te%2e/admin',
+      '/public/..\f',
     ]) {
-      seen.length = 0;
-      await raw(await listen(answer), get(target));
-      expect(seen, target).toEqual(['http://localhost/_marmeon/session']);
+      expect(new URL(`http://localhost${target}`).pathname, target).not.toBe(target.split(/[?#]/)[0]);
+      expect(statusOf(await raw(port, get(target))), target).toBe(400);
     }
+
+    expect(seen).toEqual([]);
   });
 
   it('answers 400, without the kernel, to a backslash in the path', async () => {
@@ -188,8 +206,59 @@ describe('the target of a request, over a socket', () => {
 
   it('reads an absolute-form target by its own URL', async () => {
     seen.length = 0;
-    await raw(await listen(answer), get('http://other.test/p/../q', 'localhost'));
-    expect(seen).toEqual(['http://other.test/q']);
+    const port = await listen(answer);
+
+    for (const target of [
+      'http://other.test/p/q?r=/../s',
+      'http://other.test?r=/../s',
+      'http://other.test/#/../',
+      'http://other.test',
+    ])
+      expect(statusOf(await raw(port, get(target, 'localhost'))), target).toBe(200);
+    expect(seen).toEqual([
+      'http://other.test/p/q?r=/../s',
+      'http://other.test/?r=/../s',
+      'http://other.test/#/../',
+      'http://other.test/',
+    ]);
+  });
+
+  it('answers 400, without the kernel, to a space or control character in the path that the parser of Node let through', async () => {
+    seen.length = 0;
+
+    for (const target of ['/public/.\t./admin', '/public/..\f', '/public/.\n./admin', '/a b', 'http://other.test/p/.\t./q']) {
+      expect(new URL(target, 'http://localhost').pathname, target).not.toContain('..');
+      const outgoing = Object.assign(new EventEmitter(), {
+        status: 0,
+        destroyed: false,
+        writableEnded: false,
+        writeHead: (status: number) => ((outgoing.status = status), outgoing),
+        write: () => true,
+        flushHeaders: () => {},
+        end: () => ((outgoing.writableEnded = true), outgoing),
+      });
+      const incoming = {
+        method: 'GET',
+        url: target,
+        rawHeaders: ['host', 'localhost'],
+        headers: { host: 'localhost' },
+        socket: {},
+      };
+
+      await nodeListener(answer)(incoming as never, outgoing as never);
+      expect(outgoing.status, target).toBe(400);
+    }
+
+    expect(seen).toEqual([]);
+  });
+
+  it('answers 400, without the kernel, to a dot segment in the path of an absolute-form target', async () => {
+    seen.length = 0;
+    const port = await listen(answer);
+
+    for (const target of ['http://other.test/p/../q', 'http://other.test/p/%2e%2e/q', 'https://other.test/.'])
+      expect(statusOf(await raw(port, get(target, 'localhost'))), target).toBe(400);
+    expect(seen).toEqual([]);
   });
 
   it('answers 400 to an asterisk target and to a target that is no path', async () => {
