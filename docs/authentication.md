@@ -1321,8 +1321,8 @@ which hangs on the same row. That is the end of a single session ASVS 7.5.2 asks
 
 No IP address is stored. A list of places needs a lookup of the address, and a table of addresses is personal data that nothing else in
 the framework needs. An app that keeps an audit log takes the address from the [`SignedIn` event](#events), which carries `ip` and
-`userAgent`. `SignedIn` is dispatched outside any transaction, so the entry is written right after the sign-in. For an entry
-that belongs to a change in the database, see [an audit trail](events.md#an-audit-trail).
+`userAgent`. `SignedIn` is dispatched after the route, once the session is saved and outside any transaction, so the entry is written
+right after the sign-in. For an entry that belongs to a change in the database, see [an audit trail](events.md#an-audit-trail).
 
 ### Listing and ending sign-ins
 
@@ -2285,6 +2285,20 @@ stay in the browser after a sign-out: set your own header only on answers that h
 | `RememberTokenReused` | A [remember-me cookie](#remember-me) that a rotation had replaced came back, however many rotations ago, or a known cookie came with a validator that was never issued: it was copied | `user`, `at`, `ip`, `userAgent`, `sessionsEnded` |
 | `TwoFactorEnabled`, `TwoFactorDisabled`, `RecoveryCodesGenerated`, `RecoveryCodeUsed`, `TwoFactorChallengeFailed` | The second factor of an account changes or is used | See [two-factor authentication](two-factor-authentication.md#events) |
 | `PasskeyRegistered`, `PasskeyRemoved`, `PasskeyCloneSuspected`, `PasskeySignInFailed` | A passkey is added or removed, is suspected of being copied, or fails a passwordless sign-in | See [passkeys](passkeys.md#events) |
+
+`SignedIn` and `SignedOut` are dispatched after the route, once the session is saved, before the answer goes out. A listener of
+`SignedIn` hears a sign-in only when the request's session is written. A sign-in and a sign-out in the same request are heard as
+both, in that order, when the session is written. A new session that keeps nothing after the sign-out is not written, and only the
+sign-out is heard. A listener of `SignedOut` hears a sign-out once the store has destroyed the signed-in session, also when writing
+the new session then fails. When the store fails before that, the request answers
+with the error and the event is not dispatched ([when saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails)).
+The session is saved by then, so a listener cannot change its data: no `put()`, `forget()` or flash, no sign-out, no sign-in and no
+new session key. Such a change throws, in every environment, and the request answers with that error. Refuse a sign-in in the route,
+or let `findForSignIn()` and `findById()` of your `UserProvider` return `undefined` for an account that may not sign in, and flash in
+the route.
+A listener that throws makes the request answer with its error, and the sign-in or sign-out stands; when the route or the store fails
+as well, the request answers with that error and the listener's error is logged. The other events are dispatched where the table
+says, not after the route.
 
 `SignInFailed` carries what was typed as the identifier, never the password. Use it for an audit log, and never show it to the client:
 it tells whether the address has an account. The `ip` and `userAgent` of `SignedIn` are the request's, the address resolved through

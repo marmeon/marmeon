@@ -1168,6 +1168,9 @@ describe('when the store fails while the session is settled', () => {
     expect(cancelled).toHaveBeenCalledTimes(1);
   });
 
+  /** For `callDirectly()`: the route answers instead of throwing (`undefined` takes the default error). */
+  const SUCCEEDS = Symbol('succeeds');
+
   /** The middleware called directly: the router turns every error of a layer into a response, so only a caller of `handle()` sees `next()` reject. */
   async function callDirectly(
     application: Awaited<ReturnType<typeof boot>>['application'],
@@ -1184,7 +1187,7 @@ describe('when the store fails while the session is settled', () => {
     } as unknown as HttpContext;
     const outcome = scope.make(StartSession).handle(ctx, async () => {
       route(session, ctx);
-      if (fails !== undefined) throw fails;
+      if (fails !== SUCCEEDS) throw fails;
 
       return new Response('ok');
     });
@@ -1223,6 +1226,200 @@ describe('when the store fails while the session is settled', () => {
     expect(await store.read(sessionKey(session.id))).toBeDefined();
     expect(session.readOnly).toBe(true);
     expect(logged).not.toContain('warn The route failed as well, after the session could not be saved');
+  });
+
+  /** A sign-in that queues an effect of each kind; each records what the store held when it ran. */
+  const queueEffects = (store: SessionStore, id: string, order: string[], failing?: Error) => (session: Session) => {
+    session.regenerate();
+    session.put('visits', 7);
+    const stored = async () =>
+      `new ${(await store.read(sessionKey(session.id))) ? 'stored' : 'missing'}, old ${(await store.read(sessionKey(id))) ? 'stored' : 'gone'}`;
+
+    session.afterSave(async () => {
+      order.push(`saved: ${await stored()}`);
+      if (failing) throw failing;
+    });
+    session.afterEnd(async () => void order.push(`ended: ${await stored()}`));
+  };
+
+  it('runs afterSave once the new session is written and afterEnd once the old id is destroyed, in the order queued', async () => {
+    const { application, id, store } = await visitor();
+    const order: string[] = [];
+    const { outcome } = await callDirectly(application, id, queueEffects(store, id, order), SUCCEEDS);
+
+    expect((await outcome).status).toBe(200);
+    expect(order).toEqual(['saved: new stored, old gone', 'ended: new stored, old gone']);
+  });
+
+  it('runs afterEnd but not afterSave when the new session cannot be written', async () => {
+    const { application, id, store } = await visitor();
+    const order: string[] = [];
+    const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+
+    try {
+      const { outcome } = await callDirectly(application, id, queueEffects(store, id, order), SUCCEEDS);
+
+      await expect(outcome).rejects.toThrow('store down');
+    } finally {
+      write.mockRestore();
+    }
+
+    expect(order).toEqual(['ended: new missing, old gone']);
+  });
+
+  it('runs neither while the old id is still stored', async () => {
+    const { application, id, store } = await visitor();
+    const order: string[] = [];
+    const destroy = vi.spyOn(store, 'destroy').mockRejectedValue(new Error('store down'));
+
+    try {
+      const { outcome } = await callDirectly(application, id, queueEffects(store, id, order), SUCCEEDS);
+
+      await expect(outcome).rejects.toThrow('store down');
+    } finally {
+      destroy.mockRestore();
+    }
+
+    expect(order).toEqual([]);
+  });
+
+  it('answers with the error of an effect that fails, runs the others all the same, and the session stays saved', async () => {
+    const { application, id, store } = await visitor();
+    const order: string[] = [];
+    const { session, outcome } = await callDirectly(
+      application,
+      id,
+      queueEffects(store, id, order, new Error('listener broke')),
+      SUCCEEDS,
+    );
+
+    await expect(outcome).rejects.toThrow('listener broke');
+    expect(order).toEqual(['saved: new stored, old gone', 'ended: new stored, old gone']);
+    expect(await store.read(sessionKey(session.id))).toBeDefined();
+  });
+
+  it('answers with the first error of the effects and reports each further one', async () => {
+    const { application, id, logged } = await visitor();
+    const ran: string[] = [];
+    const { outcome } = await callDirectly(
+      application,
+      id,
+      (session) => {
+        session.regenerate();
+        session.put('visits', 7);
+        session.afterSave(async () => {
+          ran.push('first');
+          throw new Error('first broke');
+        });
+        session.afterSave(async () => void ran.push('second'));
+        session.afterEnd(async () => {
+          ran.push('third');
+          throw new Error('third broke');
+        });
+      },
+      SUCCEEDS,
+    );
+
+    await expect(outcome).rejects.toThrow('first broke');
+    expect(ran).toEqual(['first', 'second', 'third']);
+    expect(logged.filter((line) => line.startsWith('warn A further listener'))).toHaveLength(1);
+  });
+
+  it('refuses a write of an effect with an error, and locks the session as before afterwards', async () => {
+    const { application, id } = await visitor();
+    let refusal: unknown;
+    const { session, outcome } = await callDirectly(
+      application,
+      id,
+      (held) => {
+        held.regenerate();
+        held.put('visits', 7);
+        held.afterSave(async () => {
+          try {
+            held.put('late', 1);
+          } catch (error) {
+            refusal = error;
+            throw error;
+          }
+        });
+      },
+      SUCCEEDS,
+    );
+
+    await expect(outcome).rejects.toThrow(/session\.put\('late'\) in a listener of SignedIn or SignedOut/);
+    expect(String(refusal)).toContain('refuse a sign-in in the route or the UserProvider');
+    // The normal lock again: this container's request is no island, so it permits (a streamed page's deferred props go on as before).
+    expect(session.readOnly).toBe(true);
+    session.put('after', 1);
+    expect(session.get('after')).toBe(1);
+  });
+
+  it('throws the route error when an effect fails as well, and reports the effect', async () => {
+    const { application, id, store, logged } = await visitor();
+    const order: string[] = [];
+    const { outcome } = await callDirectly(application, id, queueEffects(store, id, order, new Error('listener broke')));
+
+    await expect(outcome).rejects.toThrow('route broke');
+    expect(order).toEqual(['saved: new stored, old gone', 'ended: new stored, old gone']);
+    expect(logged).toContain('warn A listener that runs once the session is settled failed as well');
+  });
+
+  it('afterSave and afterEnd on a locked session throw instead of queueing what never runs', async () => {
+    const { application, id } = await visitor();
+    const late = vi.fn(async () => {});
+    const scope = application.container.createScope();
+    const session = scope.make(Session);
+
+    await session.start(id);
+    session.regenerate(); // an ended id is waiting
+    session.lock(() => false);
+    expect(() => session.afterSave(late)).toThrow(/afterSave\(\) on a session that is saved already/);
+    expect(() => session.afterEnd(late)).toThrow(/afterEnd\(\) on a session that is saved already/);
+    expect((await session.settle()).effects).toEqual([]);
+    expect(late).not.toHaveBeenCalled();
+  });
+
+  it('runs an afterEnd only when every id it was queued with is destroyed', async () => {
+    const { application, id, store } = await visitor();
+    const scope = application.container.createScope();
+    const session = scope.make(Session);
+    const effect = vi.fn(async () => {});
+    const destroy = store.destroy.bind(store);
+    const refuse = vi.spyOn(store, 'destroy').mockImplementation(async (key) => {
+      if (key === sessionKey(id)) throw new Error('store down');
+
+      return destroy(key);
+    });
+
+    try {
+      await session.start(id);
+      session.regenerate();
+      session.regenerate(); // two ids end; the store destroys only the second
+      session.put('visits', 1);
+      session.afterEnd(effect);
+
+      const settled = await session.settle();
+
+      expect(settled.ended).toHaveLength(1);
+      expect(settled.effects).toEqual([]);
+      expect(effect).not.toHaveBeenCalled();
+    } finally {
+      refuse.mockRestore();
+    }
+  });
+
+  it('never runs an afterEnd of a request that ended no session id', async () => {
+    const { application, id } = await visitor();
+    const scope = application.container.createScope();
+    const session = scope.make(Session);
+    const effect = vi.fn(async () => {});
+
+    await session.start(id);
+    session.put('visits', 1);
+    session.afterEnd(effect);
+
+    expect((await session.settle()).effects).toEqual([]);
+    expect(effect).not.toHaveBeenCalled();
   });
 
   const signIn = (session: Session, ctx: HttpContext) => {
@@ -1291,7 +1488,7 @@ describe('when the store fails while the session is settled', () => {
           session.regenerate();
           session.put('visits', 7);
         },
-        undefined,
+        SUCCEEDS,
       );
 
       await expect(outcome).rejects.toThrow('refused');

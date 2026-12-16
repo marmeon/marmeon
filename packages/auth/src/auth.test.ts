@@ -288,10 +288,34 @@ const events: object[] = [];
 /** Events the recording listener refuses, as a listener whose queue is down does. */
 const refused = new Set<Function>();
 
+/** What the recording listener does with an event besides recording it, by event class: a listener that writes to the session, say. */
+const doing = new Map<Function, (auth: Auth) => Promise<void>>();
+
+/** A logger that keeps what it is told, with the context (the error of a 500 answer is logged there, the body says only "Server Error"). */
+const recordingLogger = (lines: string[]): Logger => {
+  const logger: Logger = {
+    debug() {},
+    info() {},
+    warn: (message, context) => void lines.push(`warn ${message} ${JSON.stringify(context)}`),
+    error: (message, context) => void lines.push(`error ${message} ${JSON.stringify(context)}`),
+    child: () => logger,
+  };
+
+  return logger;
+};
+
 class RecordEvent {
-  handle(event: object) {
+  static readonly inject = [Auth] as const;
+  readonly #auth: Auth;
+
+  constructor(auth: Auth) {
+    this.#auth = auth;
+  }
+
+  async handle(event: object) {
     if (refused.has(event.constructor)) throw new Error('queue unreachable');
     events.push(event);
+    await doing.get(event.constructor)?.(this.#auth);
   }
 }
 
@@ -554,7 +578,14 @@ describe('Auth (session guard)', () => {
         dummyVerify: vi.fn(real.dummyVerify.bind(real)),
         failureFloorMs: vi.fn(real.failureFloorMs.bind(real)),
       };
-      const session = { started: true, get: () => undefined, regenerate() {}, put() {}, forget() {} } as unknown as Session;
+      const session = {
+        started: true,
+        get: () => undefined,
+        regenerate() {},
+        put() {},
+        forget() {},
+        afterSave() {},
+      } as unknown as Session;
       const auth = new Auth(
         guardContext({
           users: users as UserProvider,
@@ -611,7 +642,14 @@ describe('Auth (session guard)', () => {
         dummyVerify: async () => false as const,
         ...(floor === undefined ? {} : { failureFloorMs }),
       } as unknown as Hasher;
-      const session = { started: true, get: () => undefined, regenerate() {}, put() {}, forget() {} } as unknown as Session;
+      const session = {
+        started: true,
+        get: () => undefined,
+        regenerate() {},
+        put() {},
+        forget() {},
+        afterSave() {},
+      } as unknown as Session;
       const auth = new Auth(
         guardContext({
           users: users as UserProvider,
@@ -708,7 +746,14 @@ describe('Auth (session guard)', () => {
 
     users.rows.set(1, { user: ada, hash: await hasher.make('secret'), key: null });
     users.rows.set(2, { user: { id: 2, name: 'Link', email: 'link@example.com' }, hash: null, key: null });
-    const session = { started: true, get: () => undefined, regenerate() {}, put() {}, forget() {} } as unknown as Session;
+    const session = {
+      started: true,
+      get: () => undefined,
+      regenerate() {},
+      put() {},
+      forget() {},
+      afterSave() {},
+    } as unknown as Session;
     const dispatched: unknown[] = [];
     const events = { dispatch: async (event: unknown) => void dispatched.push(event) } as never;
     const auth = new Auth(
@@ -837,6 +882,99 @@ describe('Auth (session guard)', () => {
     ]);
     await login(send);
     expect((await send('/logout', { method: 'POST' })).headers.get('clear-site-data')).toBe('"storage"');
+  });
+
+  /** Records each write and destroy of the session store with the events heard by then; restore with `mockRestore()` of both. */
+  const watchStore = (store: SessionStore, order: string[]) => {
+    const write = store.write.bind(store);
+    const destroy = store.destroy.bind(store);
+    const heard = () => events.map((event) => event.constructor.name).join(',') || 'none';
+
+    return [
+      vi.spyOn(store, 'write').mockImplementation(async (...args) => {
+        order.push(`write, heard ${heard()}`);
+
+        return write(...args);
+      }),
+      vi.spyOn(store, 'destroy').mockImplementation(async (...args) => {
+        order.push(`destroy, heard ${heard()}`);
+
+        return destroy(...args);
+      }),
+    ];
+  };
+
+  it('dispatches SignedIn only once the store holds the new session', async () => {
+    const { add, browser, store } = await boot();
+
+    await add(ada);
+    const order: string[] = [];
+    const spies = watchStore(store, order);
+
+    try {
+      events.length = 0;
+      await login(browser().send);
+      expect(order.at(-1)).toBe('write, heard none');
+      expect(events).toEqual([expect.any(SignedIn)]);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  it('dispatches SignedOut only once the store destroyed the signed-in session', async () => {
+    const { add, browser, store } = await boot();
+
+    await add(ada);
+    const { send } = browser();
+
+    await login(send);
+    const order: string[] = [];
+    const spies = watchStore(store, order);
+
+    try {
+      events.length = 0;
+      await send('/logout', { method: 'POST' });
+      expect(order[0]).toBe('destroy, heard none');
+      expect(events).toEqual([expect.any(SignedOut)]);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  it('answers with the error of a SignedIn listener that throws, and the sign-in stands', async () => {
+    const lines: string[] = [];
+    const { add, browser } = await boot({ logger: recordingLogger(lines) });
+
+    await add(ada);
+    const { send } = browser();
+
+    refused.add(SignedIn);
+    try {
+      expect((await login(send)).status).toBe(500);
+      expect(lines.join('\n'), "the 500 is the listener's error").toContain('queue unreachable');
+    } finally {
+      refused.delete(SignedIn);
+    }
+
+    expect((await send('/me')).status).toBe(200);
+  });
+
+  it('refuses a sign-out from a SignedIn listener with an error, and the next request is signed out through the sign-in row', async () => {
+    const lines: string[] = [];
+    const { add, browser } = await boot({ logger: recordingLogger(lines) });
+
+    await add(ada);
+    const { send } = browser();
+
+    doing.set(SignedIn, (auth) => auth.signOut());
+    try {
+      expect((await login(send)).status).toBe(500);
+      expect(lines.join('\n'), 'the answer is the refusal, not silence').toMatch(/in a listener of SignedIn or SignedOut/);
+    } finally {
+      doing.delete(SignedIn);
+    }
+
+    expect((await send('/me')).status).toBe(401);
   });
 
   it('dispatches SignedIn with the user', async () => {
@@ -1033,6 +1171,7 @@ describe('remember me', () => {
       const before = laptop.cookie();
 
       expect(before).not.toBe('');
+      events.length = 0;
       const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
       let failed: Response;
 
@@ -1043,6 +1182,7 @@ describe('remember me', () => {
       }
 
       expect(failed.status).toBe(500);
+      expect(events, 'no listener hears a sign-in the store does not hold').toEqual([]);
       expect(values(failed, 'marmeon_remember')).toEqual([]);
       expect(deletes(failed, 'marmeon_remember')).toBe(true);
       expect(laptop.jar.has('marmeon_remember')).toBe(false);
@@ -1063,6 +1203,7 @@ describe('remember me', () => {
       const heard: string[] = [];
 
       application.container.make(SessionEndings).listen((scope) => void heard.push(scope));
+      events.length = 0;
       const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
       let failed: Response;
 
@@ -1074,6 +1215,8 @@ describe('remember me', () => {
 
       expect(failed.status).toBe(500);
       expect(heard).toHaveLength(1);
+      // The signed-in session is destroyed: the sign-out happened, though its new session could not be written.
+      expect(events).toEqual([expect.any(SignedOut)]);
       expect(deletes(failed, 'marmeon_session')).toBe(true);
       expect(deletes(failed, 'marmeon_remember')).toBe(true);
       expect(await (await laptop.send('/who')).json()).toEqual({ id: null, viaRemember: false });
@@ -1149,6 +1292,48 @@ describe('remember me', () => {
       expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
     });
 
+    it('dispatches SignedOut when the token store fails during a sign-out, since the session is destroyed all the same', async () => {
+      const { add, browser, application } = await boot();
+
+      await add(ada);
+      const laptop = browser();
+
+      await rememberLogin(laptop.send);
+      application.container.instance(
+        SignInStore,
+        new (class extends DelegatingSignIns {
+          override async forgetToken(): Promise<void> {
+            throw new Error('database down');
+          }
+        })(application.container.make(SignInStore)),
+      );
+      events.length = 0;
+
+      expect((await laptop.send('/logout', { method: 'POST' })).status).toBe(500);
+      expect(events).toEqual([expect.any(SignedOut)]);
+    });
+
+    it('dispatches no SignedOut while the signed-in session is still stored', async () => {
+      const { add, browser, store } = await boot();
+
+      await add(ada);
+      const laptop = browser();
+
+      await login(laptop.send);
+      events.length = 0;
+      const destroy = vi.spyOn(store, 'destroy').mockRejectedValue(new Error('store down'));
+      let failed: Response;
+
+      try {
+        failed = await laptop.send('/logout', { method: 'POST' });
+      } finally {
+        destroy.mockRestore();
+      }
+
+      expect(failed.status).toBe(500);
+      expect(events).toEqual([]);
+    });
+
     it('expires the remember-me cookie with the attributes it was set with: __Host- name, Secure, Path=/, SameSite', async () => {
       const { add, browser, store } = await boot({ env: { SESSION_SECURE_COOKIE: 'true', SESSION_SAME_SITE: 'lax' } });
 
@@ -1184,6 +1369,8 @@ describe('remember me', () => {
 
       await rememberLogin(first.send);
       const reopened = browser(new Map([['marmeon_remember', first.jar.get('marmeon_remember')!]]));
+
+      events.length = 0;
       const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
       let failed: Response;
 
@@ -1194,6 +1381,7 @@ describe('remember me', () => {
       }
 
       expect(failed.status).toBe(500);
+      expect(events.filter((event) => event instanceof SignedIn)).toEqual([]);
       expect(values(failed, 'marmeon_remember')).toHaveLength(1);
       expect(deletes(failed, 'marmeon_remember')).toBe(false);
     });
@@ -1575,6 +1763,25 @@ describe('remember me', () => {
       expect(await (await replayLater(booted, copied, '/who-in-transaction')).json()).toEqual({ id: null });
       expect(await (await thief.send('/who')).json()).toEqual({ id: null, viaRemember: false });
       expect(await signInRows(booted)).toBe(0);
+    });
+  });
+
+  describe('a sign-in row whose store throws before it answers', () => {
+    it('signs out all the same and dispatches SignedOut', async () => {
+      const { add, browser } = await boot({
+        end: () => {
+          throw new Error('store refused');
+        },
+      });
+
+      await add(ada);
+      const laptop = browser();
+
+      await login(laptop.send);
+      events.length = 0;
+      expect((await laptop.send('/logout', { method: 'POST' })).status, 'a redirect, not a 500').toBe(303);
+      expect(events.some((event) => event instanceof SignedOut)).toBe(true);
+      expect((await laptop.send('/me')).status).toBe(401);
     });
   });
 

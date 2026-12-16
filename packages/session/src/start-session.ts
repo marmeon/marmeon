@@ -4,7 +4,7 @@ import { DOCUMENT_HEADER, LOCATION_HEADER, ParentRequest, ReadOnly, SUBMIT_HEADE
 import { HttpError, type HttpContext, type Next } from '@marmeon/router';
 import { SessionConfig, sessionCookieName } from './config.ts';
 import { sessionScope, SessionEndings } from './ended.ts';
-import { Session, type BoundCookie, type SessionSettlement } from './session.ts';
+import { Session, type BoundCookie, type SessionEffect, type SessionSettlement } from './session.ts';
 import { SESSION_ID, sessionKey, SessionStore } from './store.ts';
 
 /**
@@ -54,6 +54,7 @@ const SESSION_MIDDLEWARE = Symbol.for('marmeon.middleware.session');
  * Loads the session before the route and saves it afterwards — also when the
  * route throws, so flash data and a regenerated id are never lost. Sends the
  * session id as a cookie (encrypted by `EncryptCookies`, which must run first).
+ * What holds only once the session is saved (the `SignedIn` and `SignedOut` events) runs after that, before the answer goes out.
  */
 export class StartSession {
   /** @internal */
@@ -117,6 +118,66 @@ export class StartSession {
       return next();
     }
 
+    const effects: SessionEffect[] = [];
+    let response: Response;
+
+    try {
+      response = await this.#serve(ctx, next, cookie, effects);
+    } catch (error) {
+      const failures = await this.#run(effects);
+
+      for (const failure of failures)
+        this.#report('A listener that runs once the session is settled failed as well', failure.error);
+      throw error;
+    }
+
+    // Run once the session is saved and its lock is free: a listener hears only what the store holds, and holds no lock.
+    // A listener that fails answers with its error; the session stays saved.
+    const [failure, ...more] = await this.#run(effects);
+
+    if (failure !== undefined) {
+      for (const other of more)
+        this.#report('A further listener that runs once the session is settled failed as well', other.error);
+      void response.body?.cancel().catch(() => {});
+      throw failure.error;
+    }
+
+    return response;
+  }
+
+  /**
+   * Every effect in turn — one that fails does not spare the rest, so a sign-in that stands is announced all the same — and the
+   * errors in the order they happened. The session takes no write meanwhile: it is saved, and a write would be lost (a sign-out
+   * that does not sign out), so it throws in every environment; afterwards it is locked as before.
+   */
+  async #run(effects: readonly SessionEffect[]): Promise<{ readonly error: unknown }[]> {
+    const failures: { readonly error: unknown }[] = [];
+
+    if (effects.length === 0) return failures;
+
+    this.#session.lock((what) => {
+      throw new Error(
+        `${what} in a listener of SignedIn or SignedOut: the session is saved already and takes no more writes — refuse a sign-in in the route or the UserProvider, not in a listener`,
+      );
+    });
+
+    try {
+      for (const effect of effects) {
+        try {
+          await effect();
+        } catch (error) {
+          failures.push({ error });
+        }
+      }
+    } finally {
+      this.#session.lock((what) => this.#readOnly.permit(what));
+    }
+
+    return failures;
+  }
+
+  /** The request between reading and saving its session; `effects` gets what the settlement made true. */
+  async #serve(ctx: HttpContext, next: Next<{}>, cookie: string, effects: SessionEffect[]): Promise<Response> {
     const id = ctx.cookies.get(cookie);
     // A route that blocks: one request of this session at a time — from before it is read until it is saved.
     let lease: LockLease | undefined;
@@ -168,6 +229,7 @@ export class StartSession {
       try {
         try {
           settled = await this.#session.settle();
+          effects.push(...settled.effects);
 
           // On a route that blocks, a save that gave up or was overtaken is a failed save: the session cookie stays (no new id),
           // what the request bound is expired, and the answer is the error. What ended stays ended: its endings run.
@@ -177,6 +239,7 @@ export class StartSession {
             settled = {
               outcome: 'failed',
               ended: settled.ended,
+              effects: settled.effects,
               rotation: false,
               expire: this.#session.boundCookies,
               error: new Error(

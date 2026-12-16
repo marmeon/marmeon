@@ -454,7 +454,7 @@ export class Auth {
     const found = await this.#guard.users().findById(pending.id as never);
 
     if (!found || !this.#guard.fingerprints.matches(pending.fingerprint, found)) return err({ kind: 'expired' });
-    await (await this.#completeSignIn(found, { remember: pending.remember }, pending.via)).announce();
+    (await this.#completeSignIn(found, { remember: pending.remember }, pending.via)).announce();
     // Only a typed password confirms, dated when it was typed. The sign-in starts then too, so the confirmation stays inside it (`passwordRecentlyConfirmed`).
     if (pending.via === 'attempt' && typeof pending.typedAt === 'number') {
       this.#write('signedInAt', pending.typedAt);
@@ -486,7 +486,7 @@ export class Auth {
     if (!found) return err({ kind: 'expired' });
     if (checkedAgainst !== undefined && !this.#guard.fingerprints.matches(this.#guard.fingerprints.of(found), checkedAgainst))
       return err({ kind: 'expired' });
-    await (await this.#completeSignIn(checkedAgainst ?? found, { remember: options.remember === true }, 'passkey')).announce();
+    (await this.#completeSignIn(checkedAgainst ?? found, { remember: options.remember === true }, 'passkey')).announce();
     this.#write('confirmedAt', this.#now());
     this.#write('twoFactorAt', this.#now());
 
@@ -498,6 +498,7 @@ export class Auth {
    * The browser loads the next page fully (its in-memory pages are gone) and clears the site's storage
    * (`Clear-Site-Data: "storage"`; signed-in answers are `no-store`, so the HTTP cache holds none of them) — see `ClientHistory`; an app that keeps something in
    * the browser's storage across a sign-out takes that back with `history.clear({ siteData: false })` after `signOut()`.
+   * `SignedOut` is dispatched after the route, once the store has destroyed the old session (`docs/authentication.md#events`).
    */
   async signOut(): Promise<void> {
     const user = await this.user();
@@ -506,17 +507,19 @@ export class Auth {
     try {
       await this.#forgetDevice();
     } finally {
-      // Signed out whatever the stores do: a failing store must not keep the user signed in.
-      this.#session.invalidate();
-      this.#history.clear({ siteData: ['storage'] });
+      // The row first: a sign-out whose session write is refused still ends it, and the session's sign-in is refused at the next request.
+      await this.#endSignIn(signIn);
+      // Before anything that can throw (a session that is saved already refuses the writes below): this request knows nobody any more.
       this.#user = Promise.resolve(undefined);
       this.#verified = undefined;
       // A token that could not be removed must not sign this browser in again: its cookie goes and so does its row (which ends the token).
       if (this.#cookies.get(this.#rememberCookie) !== undefined) this.#cookies.delete(this.#rememberCookie);
-      await this.#endSignIn(signIn);
+      // Signed out whatever the stores do: a failing store must not keep the user signed in.
+      this.#session.invalidate();
+      // Heard once the store destroyed the signed-in session, also when writing the new one then fails or the token store failed; never while it is still stored.
+      if (user) this.#session.afterEnd(() => this.#emit(new SignedOut(user)));
+      this.#history.clear({ siteData: ['storage'] });
     }
-
-    if (user) await this.#emit(new SignedOut(user));
   }
 
   /** The signed-in user — looked up once per request; from the session, else from the remember-me cookie. */
@@ -1031,7 +1034,7 @@ export class Auth {
       const after = await this.#guard.factors().factors(id);
 
       if (after.length === 0) {
-        await signedIn.announce(); // only a sign-in that stays is announced: no listener sees one that is taken back
+        signedIn.announce(); // only a sign-in that stays is announced: no listener sees one that is taken back
 
         return [];
       }
@@ -1075,7 +1078,8 @@ export class Auth {
 
   /**
    * Signs in. The remember-me token it made, if any (the cookie value), the sign-in's row, and `announce()`, which dispatches the `SignedIn`
-   * event — the caller's to call once the sign-in stands. `resumed`: the row of the remember-me token that signs in, which continues.
+   * event when the request's session is written (a request whose session is not written announces nothing) — the caller's to call once the sign-in
+   * stands. `resumed`: the row of the remember-me token that signs in, which continues.
    */
   async #completeSignIn(
     credentials: Credentials,
@@ -1083,7 +1087,7 @@ export class Auth {
     via: SignInVia,
     rememberUntil?: number,
     resumed?: string,
-  ): Promise<{ readonly token: string | undefined; readonly signIn: string; announce(): Promise<void> }> {
+  ): Promise<{ readonly token: string | undefined; readonly signIn: string; announce(): void }> {
     const { user } = credentials;
     const viaRemember = via === 'remember';
     const previous = this.#ownSignIn(); // the row of the sign-in this one replaces
@@ -1154,7 +1158,10 @@ export class Auth {
     return {
       token,
       signIn,
-      announce: () => this.#emit(new SignedIn(user, { remember: token !== undefined || viaRemember, via, ip, userAgent }, at)),
+      announce: () =>
+        this.#session.afterSave(() =>
+          this.#emit(new SignedIn(user, { remember: token !== undefined || viaRemember, via, ip, userAgent }, at)),
+        ),
     };
   }
 
@@ -1448,7 +1455,7 @@ export class Auth {
 
     if (device.cookie) this.#setCookie(device.cookie, new Date(until));
     // The sign-in continues the row of its token: one browser, one entry.
-    await (await this.#completeSignIn(found, {}, 'remember', Math.floor(until / 1000), device.signIn)).announce();
+    (await this.#completeSignIn(found, {}, 'remember', Math.floor(until / 1000), device.signIn)).announce();
     // Every token of an account with a factor was made on a device that proved it (tokens made before the factor existed are dropped
     // when it is turned on), so this device has proven it too — at the time the token was made, which rotation keeps: a stolen cookie
     // does not turn into a fresh proof for the middleware's `maxAge`.
@@ -1470,12 +1477,12 @@ export class Auth {
   async #endSignIn(signIn: { readonly userId: AuthUserId; readonly id: string } | undefined): Promise<void> {
     if (signIn === undefined) return;
     // Clean-up only: the sign-in it belonged to is over or replaced already, so a store that fails here leaves a row that `prune` removes.
-    await this.#guard
-      .signIns()
-      .end(signIn.userId, signIn.id)
-      .catch((error: unknown) => {
-        logQuietly(this.#logger, 'error', 'A sign-in row could not be ended', { error });
-      });
+    // A store that throws before it returns a promise is caught as well: sign-out ends the row first and must go on.
+    try {
+      await this.#guard.signIns().end(signIn.userId, signIn.id);
+    } catch (error) {
+      logQuietly(this.#logger, 'error', 'A sign-in row could not be ended', { error });
+    }
   }
 
   async #forgetDevice(): Promise<void> {

@@ -22,7 +22,14 @@ describe('the time of a failed sign-in', () => {
     const hasher = new PasswordHasher(); // real costs, so the hash dominates the time
 
     users.rows.set(1, { user: ada, hash: await hasher.make('secret'), key: null });
-    const session = { started: true, get: () => undefined, regenerate() {}, put() {}, forget() {} } as unknown as Session;
+    const session = {
+      started: true,
+      get: () => undefined,
+      regenerate() {},
+      put() {},
+      forget() {},
+      afterSave() {},
+    } as unknown as Session;
     const auth = new Auth(
       guardContext({
         users: users as unknown as UserProvider,
