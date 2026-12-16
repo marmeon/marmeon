@@ -97,6 +97,8 @@ answers a `HEAD` request ([route order](#route-order)).
 `Route.match(['GET', 'POST'], path, action)` registers several methods at once, and `Route.any(path, action)` registers `GET`,
 `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`.
 
+No route takes `TRACE`: `startServer()` answers it `501` before the router and any of your middleware run. Node closes the connection of a `CONNECT` and answers a `TRACK` with `400`.
+
 A plain HTML form can only send `GET` and `POST`. For a `PUT`, `PATCH` or `DELETE` route it posts a `_method` field, and the
 request is routed as that method. The `<Form>` component writes the field for you. The [forms](forms.md#without-javascript) page
 shows it.

@@ -1,6 +1,7 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import type { KernelConnection } from './kernel.ts';
+import { FailedBeforeHead } from './response-guard.ts';
 
 /** Hosts and targets that `new URL` leaves as they are: the rest goes through it, whose result is what the kernel reads. */
 const PLAIN_HOST = /^[a-z0-9._-]+(?::(?:[1-5]\d{3,4}|[6-9]\d{3}))?$/;
@@ -20,6 +21,9 @@ const droppedBodies = new WeakSet<Response>();
 /** What is left of a request body nobody read is drained after the response, up to this long and this many bytes, so the connection can be reused. */
 const DRAIN_MILLISECONDS = 500;
 
+/** Methods `new Request` refuses: none can reach the kernel. Node itself refuses `CONNECT` and `TRACK` today; they stay as a defence should that change. */
+const UNSUPPORTED_METHODS = new Set(['CONNECT', 'TRACE', 'TRACK']);
+
 export const DRAIN_BYTES = 64 * 1024 * 1024;
 
 /** `rawHeaders` are the header lines (name, value, name, …) as the socket carried them: `Headers` joins a header sent twice. */
@@ -35,10 +39,19 @@ class Refused extends Error {}
  * (`..`, `%2e%2e`: a proxy in front would judge another path than the app answers, see docs/deployment.md#dot-segments-in-a-path),
  * when it names no host or its host holds `/ \ ? # @`, when `new URL` reads another host than the Host line names for a target that is a path (`2130706433` for `127.0.0.1`), or when it has more than one Host line. The peer address comes from the
  * socket only, and the text of an error of a body is never sent to the client.
+ * A `TRACE` (and `CONNECT`, `TRACK`, should Node pass them on) is answered `501` and never reaches `answer`.
  * A rejection of `answer` or of the body is for the caller to answer: wrap the listener in `guarded`.
  */
 export function nodeListener(answer: Answer): RequestListener {
   return async (incoming, outgoing) => {
+    if (incoming.method !== undefined && UNSUPPORTED_METHODS.has(incoming.method)) {
+      // What is left of a body is dropped within the drain's bounds, as for any request nobody read.
+      outgoing.once('finish', () => drain(incoming));
+      await send(outgoing, new Response(null, { status: 501 }), incoming.method);
+
+      return;
+    }
+
     const aborter = new AbortController();
     let request: Request;
 
@@ -105,15 +118,6 @@ function toRequest(incoming: IncomingMessage, signal: AbortSignal): Request {
     if (/[/\\?#@]/.test(host)) throw new Refused('The host is not a host.');
     if (target[0] !== '/') throw new Refused('A request target is a path.');
     url = urlOf((incoming.socket as { encrypted?: boolean } | undefined)?.encrypted ? 'https' : 'http', host, target);
-  }
-
-  if (method === 'TRACE') {
-    init.method = 'GET';
-    const traced = new Request(url, init);
-
-    Object.defineProperty(traced, 'method', { get: () => 'TRACE' });
-
-    return traced;
   }
 
   if (method !== 'GET' && method !== 'HEAD') {
@@ -379,8 +383,9 @@ async function send(outgoing: ServerResponse, response: Response, method: string
       if (outgoing.destroyed) return;
     }
   } catch (error) {
-    // A body whose source went away is not an error of the app: nothing is written, and the guard answers.
-    if (!outgoing.headersSent && (error as { code?: unknown } | null)?.code === 'ERR_STREAM_PREMATURE_CLOSE') return;
+    // A source that closed early before the head: nothing is written, the guard reports it and answers on the open connection.
+    if (!outgoing.headersSent && (error as { code?: unknown } | null)?.code === 'ERR_STREAM_PREMATURE_CLOSE')
+      throw new FailedBeforeHead(error);
 
     // Before the head the answer is a whole 500 with no text, and the connection ends after it; with the head out the connection goes.
     // The guard reports the error, redacted, and its text never reaches the client.
