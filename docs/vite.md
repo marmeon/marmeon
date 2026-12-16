@@ -235,11 +235,14 @@ sees its modules. For each such package the plugin
   `createElement` from `react`), with the component imported from `@marmeon/react` and the props written as an object literal. This needs ES module output:
   props built by a helper (`Object.assign`, `_objectSpread`) or CommonJS `require` calls are not read, and their route names are missing.
 
-The scan follows components you import by package name, such as `status-board/components/Card`, even when the package has no
-client entry. If a Vite plugin supplies JavaScript for a package module through its `load` hook, the scan reads that code.
-For your own virtual modules, use a bare import or a `virtual:` name such as `virtual:app/slots` that your plugin resolves to an
-ID starting with `\0`. Marmeon handles its own `virtual:marmeon/` names separately. If your virtual module loads a widget by
-its absolute path inside your app, Vite can discover the widget's dependencies before you open the view.
+You can import a component by package name, for example `status-board/components/Card`. Vite scans the component even if the
+package has no client entry. If your plugin replaces a package file through its `load` hook, return code that matches the
+file extension. For a different language, return `{ code, moduleType }` so Vite can scan it.
+
+In any app, Vite can call your plugin's `load` hook for virtual modules when the dev server starts, before the first request.
+Use a bare import or a name like `virtual:app/slots` that your plugin resolves to an ID starting with `\0`.
+If your virtual module imports a widget by absolute path, the scan follows JavaScript and TypeScript files inside your app,
+including JSX and TSX. It skips `.vue` files, files under `node_modules` and links that lead outside your app.
 
 A package with an entry gets the same treatment. Its entries, its views and the package's own modules they import pass through every
 plugin of your app: in development in the browser and in server rendering, in `marmeon build`, and in `dist/server/ssr-<namespace>.js`.
