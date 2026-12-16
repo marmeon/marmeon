@@ -7,7 +7,11 @@ const PLAIN_HOST = /^[a-z0-9._-]+(?::(?:[1-5]\d{3,4}|[6-9]\d{3}))?$/;
 /** A last label `new URL` reads as a number (`2130706433`, `127.1`, `0x7f`) turns the host into an address: it never takes the plain path. */
 const NUMERIC_HOST = /(?:^|\.)(?:\d+|0x[0-9a-f]*)\.?(?::\d+)?$/i;
 const PLAIN_TARGET = /^\/[!#$&'()*+,\-./0-9:;=?@A-Z[\]_a-z~]*$/;
-const DOT_SEGMENT = /\/\.\.?(?:[/?#]|$)/;
+/** The segments `new URL` reads as `.` or `..`. */
+const DOT_SEGMENTS = new Set(['.', '..', '%2e', '.%2e', '%2e.', '%2e%2e']);
+/** What `new URL` drops from a path (a tab, a line break) or trims at its end, and could so turn `.\t.` into `..`. */
+// oxlint-disable-next-line no-control-regex -- control characters are exactly what it refuses
+const SPACE_OR_CONTROL = /[\x00-\x20\x7f]/;
 /** The mark the kernel and the file bodies share. */
 const RELEASABLE = Symbol.for('marmeon.body.release');
 const DEFAULT_CONTENT_TYPE = 'text/plain; charset=UTF-8';
@@ -24,8 +28,9 @@ class Refused extends Error {}
 
 /**
  * The listener that turns a Node request into a `Request` for `answer` and writes the `Response` back — the one place that reads
- * the Node connection. The target is read the way `new URL` reads it (dot segments, escapes), so the kernel sees the path a
- * browser's address names. A request is answered `400`, and never reaches `answer`, when its target has a backslash in the path,
+ * the Node connection. The target is read the way `new URL` reads it (escapes), so the kernel sees the path a browser's address
+ * names. A request is answered `400`, and never reaches `answer`, when its target has a backslash or a dot segment in the path
+ * (`..`, `%2e%2e`: a proxy in front would judge another path than the app answers, see docs/deployment.md#dot-segments-in-a-path),
  * when it names no host or its host holds `/ \ ? # @`, when `new URL` reads another host than the Host line names for a target that is a path (`2130706433` for `127.0.0.1`), or when it has more than one Host line. The peer address comes from the
  * socket only, and the text of an error of a body is never sent to the client.
  * A rejection of `answer` or of the body is for the caller to answer: wrap the listener in `guarded`.
@@ -83,6 +88,7 @@ function toRequest(incoming: IncomingMessage, signal: AbortSignal): Request {
     if (incoming.rawHeaders[index]!.toLowerCase() === 'host') hostLines++;
   if (hostLines > 1) throw new Refused('A request names its host twice.');
 
+  refuseDotSegment(target);
   const init: RequestInit & { duplex?: 'half' } = { method, headers, signal };
   let url: string;
 
@@ -130,6 +136,32 @@ function refuseBackslash(target: string): void {
   if (query === -1 || backslash < query) throw new Refused('A request target has a backslash in its path.');
 }
 
+/**
+ * Refuses a target whose path holds a segment `new URL` would resolve: the kernel would answer another path than the one a proxy or
+ * firewall in front of the app has judged.
+ */
+function refuseDotSegment(target: string): void {
+  let start = 0;
+
+  // An absolute-form target: the path starts after the authority, which ends at the first `/`, `?` or `#`.
+  if (target[0] !== '/') {
+    const authority = target.indexOf('//') + 2;
+    const end = /[/?#]/.exec(target.slice(authority));
+
+    if (authority < 2 || end === null) return;
+    start = authority + end.index;
+  }
+
+  const rest = target.slice(start);
+  const end = rest.search(/[?#]/);
+  const path = end === -1 ? rest : rest.slice(0, end);
+
+  // Node's parser refuses these in a target today; the check must not rest on that.
+  if (SPACE_OR_CONTROL.test(path)) throw new Refused('A request target has a space or control character in its path.');
+  for (const segment of path.split('/'))
+    if (DOT_SEGMENTS.has(segment.toLowerCase())) throw new Refused('A request target has a dot segment in its path.');
+}
+
 /** The URL of the request, as a string `new URL` would give; the host must be the one the header names, nothing a path or credentials add. */
 function urlOf(scheme: string, host: string, target: string): string {
   const url = `${scheme}://${host}${target}`;
@@ -144,8 +176,8 @@ function urlOf(scheme: string, host: string, target: string): string {
     return parsed.href;
   }
 
-  // Anything `new URL` could read differently (dot segments, escapes, a backslash, a tab) is read by it.
-  if (!PLAIN_TARGET.test(target) || DOT_SEGMENT.test(target)) {
+  // Anything `new URL` could write differently (escapes, a backslash) is read by it; a dot segment in the path is refused by now.
+  if (!PLAIN_TARGET.test(target)) {
     refuseBackslash(target);
 
     return new URL(url).href;

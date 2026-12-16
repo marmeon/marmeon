@@ -443,6 +443,27 @@ A value that is no address, range or `*` stops the start, and so does a range of
 > Never set `SERVER_TRUSTED_PROXIES=*` on a port anybody can reach: every client would then be the trusted proxy, and could choose its
 > own address and the URL the app sees. Let the proxy set the forwarded headers rather than pass on a client's.
 
+### Dot segments in a path
+
+In production, `startServer()` answers `400` to a request whose path holds a `.` or `..` segment, also in the forms the URL
+parser reads as one (`%2e`, `.%2E`, `%2e%2e`). It answers `400` as well to a space or control character in the path. The request
+never reaches the middleware or a route.
+
+A proxy or firewall judges `/public/%2e%2e/admin` as it came in. The app, after resolving it, would answer `/admin`. The refusal
+keeps the two from reading different paths through dot segments. A `.` or `..` in the query, or a segment such as `...` or
+`..x`, is no dot segment and passes.
+
+Browsers and clients such as `fetch` resolve dot segments before they send a request, so they never meet this answer. A client
+that sends its path unresolved, such as `http.request()` of `node:http` with `/files/./report.pdf`, gets `400`: send the resolved path.
+
+The refusal is a help, not a guarantee that your proxy and the app read the same path:
+
+- The app decodes percent escapes once before it matches a route, except those of reserved characters (`%2F`, `%3F`, `%23`,
+  `%25` and the like stay as written): `/%61dmin` is answered as `/admin`. Match the rules of your proxy against that path, or
+  let the proxy normalise the path before it judges it.
+- In development, Vite reads a request first and may resolve its path before the app sees it.
+- An adapter that runs the kernel outside `startServer()` hands over a `Request` whose URL is resolved already, so no dot segment is left to refuse.
+
 ### Bodies and connections
 
 `startServer()` holds a response to its `Content-Length`. It sends no byte past it, closes the connection when a body ends short of it or fails after its first bytes, and answers `500` without the error's text when a body fails before them. It cancels a body when the client has gone. It passes on no `Transfer-Encoding` or `Trailer` header of a route, and a `Content-Length` of a route only when it is one whole number. An adapter that runs the kernel outside `startServer()` has to do the same itself.
