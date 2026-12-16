@@ -58,6 +58,8 @@ import {
   refusalMessage,
   installedPackage,
   resolveNodeEntry,
+  slotHolder,
+  slotState,
   resolveTypes,
   SubpathRefusal,
   shownForeignPath,
@@ -75,7 +77,7 @@ import {
  * Bump when the manifest format changes, so old manifests are regenerated — also when what a manifest may list narrows: an older one
  * may name modules this core would not import.
  */
-const MANIFEST_VERSION = '9';
+const MANIFEST_VERSION = '10';
 const UNRESOLVABLE = Symbol.for('marmeon.injection.unresolvable');
 const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock'] as const;
 
@@ -207,6 +209,15 @@ export interface Manifest {
   /** Over the verdicts for the folders in `folders`: differs when one of them is now judged otherwise. */
   readonly foldersHash: string;
   /**
+   * The folders `node_modules/<name>` a package lookup looked at in the workspace's own folders (the app, the workspace's root, the packages
+   * of the workspace outside `node_modules`) while generating, relative to the app's real path, `/`-separated like `folders`: also those
+   * where it found nothing. The app checks them at every start with `stat` and `realpath`, without reading a file. Folders inside installed
+   * packages, and in the install trees of packages linked from outside the workspace, are not listed.
+   */
+  readonly slots: readonly string[];
+  /** Over what the lookup saw at each folder in `slots`: differs when one appears, goes, leads to another real folder, gains or loses its package.json, or cannot be looked at. */
+  readonly slotsHash: string;
+  /**
    * One line per package with a dependency that is installed but out of reach of discovery, and one per package with service providers
    * that a listed package depends on and the app does not list: the app says them once per process. Paths are relative to the app.
    */
@@ -264,10 +275,11 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   // Before the walk reads anything: an edit while it runs leaves a hash of older bytes, so the manifest is stale at the next start, never fresh.
   const hash = manifestHash(root, conditions);
   const judged = new Map<string, Distrust | undefined>();
-  const { ordered, listedPackages, visited, dropped } = walk(root, judged);
+  const slots = new Map<string, string>();
+  const { ordered, listedPackages, visited, dropped } = walk(root, judged, slots);
   const reached = new Map<string, FoundPackage>();
   const nearer = new Map<string, string | undefined>();
-  const bound = { app: realRoot(root), limit: workspaceRoot(root), judged };
+  const bound = { app: realRoot(root), limit: workspaceRoot(root), judged, slots };
   const namespaces: { package: string; dir: string; namespace: string }[] = [];
 
   // Judged here, not in `typesEntryOf`: `derive()` reaches that too, and its catch of a DiscoveryError would turn this stop into a later K3.
@@ -497,6 +509,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
       nearer,
     ),
     ...judgedFolders(root, judged),
+    ...probedSlots(root, slots),
   };
   const unresolvable = injections.filter((entry) => 'unresolvable' in entry).length;
 
@@ -1021,11 +1034,12 @@ function walkDependencies(root: string): FoundPackage[] {
 function walk(
   root: string,
   judged?: Map<string, Distrust | undefined>,
+  slots?: Map<string, string>,
 ): { ordered: FoundPackage[]; listedPackages: FoundPackage[]; visited: FoundPackage[]; dropped: string[] } {
   const rootJson = JSON.parse(packageJsonText(readFileSync(join(root, 'package.json'))));
   // Nothing is looked up above the app's workspace: a name that is not installed nearer stays absent.
   const { limit, refused } = workspaceLookup(root);
-  const bound = { app: realRoot(root), limit, ...(judged ? { judged } : {}) };
+  const bound = { app: realRoot(root), limit, ...(judged ? { judged } : {}), ...(slots ? { slots } : {}) };
   const seen = new Set<string>();
   const ordered: FoundPackage[] = [];
   const listedPackages: FoundPackage[] = [];
@@ -1628,7 +1642,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
         let near: { readonly dir: string; readonly at: string } | undefined;
 
         try {
-          near = nodeModulesWithin(packageName, importer, pkg.dir, { withStop: !(peerOnly && !installed) });
+          near = nodeModulesWithin(packageName, importer, pkg.dir, { withStop: !(peerOnly && !installed), bound: context.bound });
         } catch (cause) {
           const { code, dir } = cause as { code?: string; dir: string };
 
@@ -1816,7 +1830,7 @@ export function manifestHash(root: string, conditions: readonly string[]): strin
     // copy of the app hashes alike only where its way up is refused at the same folder for the same reason, a foreign owner's user id included.
     .update('\0')
     .update(refused === undefined ? '' : JSON.stringify(refused.because));
-  // Not hashed here: `folders` in the manifest holds the folders the lookup judged, and `foldersHash` is checked against them at every start (`foldersFresh`).
+  // Not hashed here: `folders` and `slots` in the manifest hold the folders the lookup judged and looked at, and `foldersHash` and `slotsHash` are checked against them at every start (`foldersFresh`, `slotsFresh`).
 
   return hash.digest('hex').slice(0, 16);
 }
@@ -1999,6 +2013,42 @@ function judgedFolders(
   return { folders, foldersHash: verdictsHash(verdicts) };
 }
 
+/** The `slots` and `slotsHash` of a manifest: every folder `node_modules/<name>` a lookup looked at in the workspace, with what it saw. */
+function probedSlots(root: string, slots: ReadonlyMap<string, string>): Pick<Manifest, 'slots' | 'slotsHash'> {
+  const base = realRoot(root);
+
+  return {
+    slots: [...slots.keys()].map((at) => relative(base, at).split(sep).join('/')),
+    slotsHash: statesHash([...slots.values()]),
+  };
+}
+
+function statesHash(states: readonly string[]): string {
+  return createHash('sha256').update(JSON.stringify(states)).digest('hex').slice(0, 16);
+}
+
+/**
+ * What the lookup sees at `slots` now. `undefined` when `slots` is not what generation writes, or an entry leads out of the workspace's
+ * own folders by its path (a link is not resolved for this check): such a manifest counts as stale, and nothing is looked at for that entry.
+ */
+function currentSlotsHash(root: string, slots: unknown): string | undefined {
+  if (!Array.isArray(slots)) return undefined;
+  if (slots.length === 0) return statesHash([]);
+  const boundary = workspaceRoot(root);
+  const base = realRoot(root);
+  const states: string[] = [];
+
+  for (const entry of slots) {
+    if (typeof entry !== 'string') return undefined;
+    const holder = slotHolder(entry);
+
+    if (holder === undefined || !belongsTo(boundary, resolvePath(base, holder))) return undefined;
+    states.push(slotState(resolvePath(base, entry), base));
+  }
+
+  return statesHash(states);
+}
+
 function verdictsHash(verdicts: readonly (Distrust | undefined)[]): string {
   return createHash('sha256')
     .update(JSON.stringify(verdicts.map((verdict) => verdict ?? null)))
@@ -2061,6 +2111,12 @@ function foldersFresh(root: string, manifest: Manifest): boolean {
   const current = currentFoldersHash(root, manifest.folders);
 
   return current !== undefined && current === manifest.foldersHash;
+}
+
+function slotsFresh(root: string, manifest: Manifest): boolean {
+  const current = currentSlotsHash(root, manifest.slots);
+
+  return current !== undefined && current === manifest.slotsHash;
 }
 
 /** The digest of one file's bytes, as {@link combineDigests} takes it. */
@@ -2182,7 +2238,8 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     !mailViewsFresh(options.root, manifest) ||
     !watchedFresh(options.root, manifest) ||
     !sourcesFresh(options.root, manifest) ||
-    !foldersFresh(options.root, manifest);
+    !foldersFresh(options.root, manifest) ||
+    !slotsFresh(options.root, manifest);
 
   // Use what was just generated — re-reading the file could see another process's write.
   if (regenerated) manifest = discover();

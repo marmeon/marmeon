@@ -587,7 +587,7 @@ export function readScopePackageJson(file: string): { json: PackageJson; selfNam
 /**
  * The first folder `node_modules/<name>` from `fromDir` up to `stopDir` (`fromDir` lies in `stopDir`), `stopDir` itself only
  * `withStop`, as Node finds it: the first that is a folder, whatever it holds. Returns `at`, the path as Node builds it (a link not
- * followed), and `dir`, its real path; `undefined` when there is none. Reads nothing in it. Throws an `Error` with the `code` of
+ * followed), and `dir`, its real path; `undefined` when there is none. Reads nothing in it. With `bound`, notes each folder it looks at in `bound.slots`. Throws an `Error` with the `code` of
  * `statSync` and the `dir` for any failure but a missing path or a name too long for the file system. These folders lie in the package of the importer: nothing is judged
  * by `distrust`.
  */
@@ -595,7 +595,7 @@ export function nodeModulesWithin(
   name: string,
   fromDir: string,
   stopDir: string,
-  { withStop = false }: { readonly withStop?: boolean } = {},
+  { withStop = false, bound }: { readonly withStop?: boolean; readonly bound?: LookupBound } = {},
 ): { readonly dir: string; readonly at: string } | undefined {
   if (!PACKAGE_NAME.test(name)) return undefined;
 
@@ -603,6 +603,8 @@ export function nodeModulesWithin(
     if (dir === stopDir && !withStop) return undefined;
 
     const candidate = join(dir, 'node_modules', name);
+
+    recordSlot(bound, dir, name);
 
     try {
       if (statSync(candidate).isDirectory()) return { dir: realDir(candidate), at: candidate };
@@ -646,6 +648,73 @@ export interface LookupBound {
    * what the lookup used.
    */
   readonly judged?: Map<string, Distrust | undefined>;
+  /**
+   * Every folder `node_modules/<name>` a lookup looked at in the workspace's own folders (the app, the limit, the packages of the
+   * workspace outside `node_modules`), with what it saw there ({@link slotState}). The first state is kept.
+   */
+  readonly slots?: Map<string, string>;
+}
+
+/**
+ * What a lookup sees at `at`, a folder `node_modules/<name>`: `none` when there is nothing (or no directory), else the real path of the
+ * folder relative to `app` and whether it holds a package.json; a failure to look is `failed <code>`. Two states differ whenever Node's
+ * choice at this folder may. Reads no file.
+ */
+export function slotState(at: string, app: string): string {
+  const code = (cause: unknown) => (cause as NodeJS.ErrnoException).code ?? 'unknown';
+
+  try {
+    if (!statSync(at).isDirectory()) return 'none';
+  } catch (cause) {
+    const failure = (cause as NodeJS.ErrnoException).code;
+
+    if (failure === 'ENOENT' || failure === 'ENOTDIR' || failure === 'ENAMETOOLONG') return 'none';
+
+    return `failed ${code(cause)}`;
+  }
+
+  let real: string;
+
+  try {
+    real = realpathSync.native(at);
+  } catch (cause) {
+    return `failed ${code(cause)}`;
+  }
+
+  const where = relative(app, real).split(sep).join('/');
+
+  try {
+    return `${where} ${isFile(join(at, 'package.json')) ? 'package.json' : 'no package.json'}`;
+  } catch (cause) {
+    return `${where} package.json failed ${code(cause)}`;
+  }
+}
+
+/** Notes what a lookup sees at `node_modules/<name>` of `dir` in `bound.slots`, before it looks: a change in between leaves the manifest stale, never fresh. */
+function recordSlot(bound: LookupBound | undefined, dir: string, name: string): void {
+  if (bound?.slots === undefined || !belongsTo(bound.limit, dir)) return;
+  const at = join(dir, 'node_modules', name);
+
+  if (!bound.slots.has(at)) bound.slots.set(at, slotState(at, bound.app));
+}
+
+/**
+ * The folder that holds the slot `entry`, a `/`-separated path `<holder>/node_modules/<name>` (`<name>` is `name` or `@scope/name`);
+ * `'.'` for the app itself. `undefined` for any other shape.
+ */
+export function slotHolder(entry: string): string | undefined {
+  if (entry.startsWith('/') || entry.includes('\\')) return undefined;
+  const parts = entry.split('/');
+
+  for (const take of [1, 2]) {
+    const name = parts.slice(-take).join('/');
+    const marker = parts.length - take - 1;
+
+    if (marker >= 0 && parts[marker] === 'node_modules' && PACKAGE_NAME.test(name))
+      return parts.slice(0, marker).join('/') || '.';
+  }
+
+  return undefined;
 }
 
 /** Whether `dir` is a folder no lookup judges: the app's own, the folders from the app up to the limit, or the workspace's install tree. `inside` says the way starts in the limit. */
@@ -705,7 +774,7 @@ export function untrustedPackageFolder(
  * up to the folder of its outermost `node_modules`, or just its own `node_modules` when it lies in none. As Node, the lookup ends at the
  * first folder `node_modules/<name>`: one without a package.json, or one it cannot look into, comes back as `shadowed`, never as a copy
  * further out. With `lenient`, a package.json that Node refuses to load does not throw: the package comes back with its `refused` reason
- * (broken JSON still throws).
+ * (broken JSON still throws). With `bound`, notes each folder `node_modules/<name>` it looks at in the workspace in `bound.slots`.
  */
 export function lookupPackage(
   name: string,
@@ -743,6 +812,7 @@ export function lookupPackage(
         above: installedFrom(name, dir),
         ...(inside ? {} : { outside: true, installedAt: last }),
       };
+    recordSlot(bound, dir, name);
     const slot = nodeModulesSlot(dir, name);
 
     if (slot.kind === 'package') return { found: readPackage(name, slot.file, options.lenient, shown(slot.file)) };
