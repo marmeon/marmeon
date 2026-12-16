@@ -264,7 +264,7 @@ describe('NewPassword and the session key', () => {
     await expect(newPassword.store(users, 2, hash, 'reset')).rejects.toThrow(/\[marmeon:A5\]/);
   });
 
-  it('treats another key than the one written as a later ending, not as a broken provider: a change loses its claim, a reset stands', async () => {
+  it('treats another key than the one written as a later ending, not as a broken provider: a change loses its claim, an unguarded reset stands', async () => {
     const { newPassword, users, rollbacks } = setup({ state: source([]) });
     const write = users.updatePasswordHash.bind(users);
 
@@ -282,6 +282,25 @@ describe('NewPassword and the session key', () => {
     expect(rollbacks()).toBe(1);
     users.rows.get(1)!.key = 'old-session-key-of-the-account-0123456789'; // the memory provider does not roll back
     await expect(newPassword.store(users, 1, hash, 'reset')).resolves.toMatchObject({ revoked: 0 });
+  });
+
+  it('lets a guarded reset stand when the key moves after its write: the write held over the sealed key', async () => {
+    const { newPassword, users, rollbacks } = setup({ state: source([]), revokeTokensOnPasswordChange: true });
+    const write = users.updatePasswordHash.bind(users);
+
+    users.updatePasswordHash = async (id, newHash, options) => {
+      const wrote = await write(id, newHash, options);
+
+      users.rows.get(id)!.key = 'a-key-that-is-not-the-one-written-0123456789'; // an ending lands right after the write
+
+      return wrote;
+    };
+
+    await expect(
+      newPassword.store(users, 1, hash, 'reset', undefined, 'old-session-key-of-the-account-0123456789'),
+    ).resolves.toMatchObject({ revoked: 1 });
+    expect(rollbacks(), 'nothing is undone').toBe(0);
+    expect(users.rows.get(1)?.hash).toBe(hash);
   });
 
   it('refuses the write of a change over a key that is no longer the one its session read, and writes nothing', async () => {

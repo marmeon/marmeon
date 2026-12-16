@@ -67,7 +67,7 @@ export function keyNotStored(caller: string): Error {
   );
 }
 
-/** The error for a write without `expected` that answered `false`: it must write regardless, so the account is gone or the provider is scoped. */
+/** The error for a write without `expected` that answered `false`: it must write regardless, so the account is gone or the provider is scoped. A reset that passed `expectedSessionKey` is told a stale key or a deleted account from this by `NewPassword`. */
 export function writeRefused(caller: string): Error {
   return new Error(
     withCode(

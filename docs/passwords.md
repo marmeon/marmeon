@@ -94,7 +94,7 @@ for an address without an account and while the last token for that address is y
 default. So one address gets at most one mail a minute, however often someone asks. It is one kind on purpose: a kind such as
 `unknown-email` would invite an answer that says "no account". A trusted caller that has to tell the two apart has [its own method](#from-a-trusted-caller).
 
-- **The token** is 256 random bits. The `password_reset_tokens` table keeps only its SHA-256 hash, one row per address: a new
+- **The token's first part,** `<value>`, is 256 random bits ([the link](#the-link) explains the rest). The `password_reset_tokens` table keeps only its SHA-256 hash, one row per address: a new
   token replaces the older one, and with it the older link.
 - **The job's payload is encrypted,** because it holds an address. The mail is queued once more on its own, so a failing mail
   server retries the mail with this token instead of asking the broker for a second one.
@@ -105,7 +105,7 @@ The starter kit also limits the form to five requests a minute per client with `
 ### From a trusted caller
 
 An operator who mails someone a link wants to hear "no account has this address" or "wait a minute", and a public form must never say
-either. `createTokenForTrustedCaller(email)` makes the same token as `createToken()`, takes the address in the same form (trimmed, lower
+either. `createTokenForTrustedCaller(email)` makes the same sealed token as `createToken()`, takes the address in the same form (trimmed, lower
 case) and answers `ok` with the user and the token, or an `err` of kind `not-found` for an address without an account, or `throttled`
 while the last token for that address is younger than `AUTH_RESET_THROTTLE_SECONDS`. Both methods share one throttle, so a link from
 either blocks the other. The error carries the kind only; you know the window, because it is your setting.
@@ -193,6 +193,19 @@ guard: nothing stops a controller from calling the method, so its name and this 
 
 ## The link
 
+The token is two parts joined by a dot, `<value>.<seal>`. The default store's value is 256 random bits (43 characters), so its link is 87 characters long; a store of your own may make a value of another form. The default store keeps only
+the SHA-256 of the value. The seal is an HMAC-SHA256 of the value, the account's id and its session key, under a key derived from `APP_KEY`
+(`APP_PREVIOUS_KEYS` are accepted too). `reset()` sets a password only when the seal fits the account that holds the address when the
+link is used. A link therefore opens the account it was made for, not whichever account holds the address later: if that account is
+deleted and the address is registered again, the old link answers `invalid-token` and is used up. A link also stops working once the
+account's session key changes, whatever changed it: a new password, `AccountSessions.end()` or `auth.updateSessionKey()`. This holds even while the new password is being hashed, with a provider that evaluates `expectedSessionKey` (the starter kit's does): the write holds only over the key the link was sealed against, and a key that moved meanwhile answers `invalid-token` and uses the link up. A link
+without a seal, as mailed before you upgraded, is refused: the user asks for a new one. Code of yours that checks a token's length or
+alphabet must accept the dot. `createToken()` and `createTokenForTrustedCaller()` throw when `findForSignIn()` returns a `sessionKey` that is neither a
+string nor `null`.
+
+An account without a session key (`null`, as a seeded or imported user may have) is bound by its id alone. If your provider reuses ids
+for new accounts and the accounts have no session key, a link of the old account opens the new one; the starter kit does neither.
+
 The link carries the token in its query. `ShowResetPasswordController` takes it out at once: it stores the address and the token
 in a cookie, and sends the browser to the same page without them:
 
@@ -269,8 +282,8 @@ export class ResetPasswordController extends Controller {
 }
 ```
 
-`reset()` returns a `Result`: `ok` with the user, or an `err` of the one kind `invalid-token` for every failure alike: an unknown address, a wrong token, one used before, or one
-older than `AUTH_RESET_MINUTES`, 60 minutes by default. A token works once. Two requests with the same token cannot both succeed:
+`reset()` returns a `Result`: `ok` with the user, or an `err` of the one kind `invalid-token` for every failure alike: an unknown address, a wrong token, one used before, one
+older than `AUTH_RESET_MINUTES`, 60 minutes by default, or a link not sealed to this account (malformed or without a seal, or made for an account that is gone or has a new session key since). A token works once. Two requests with the same token cannot both succeed:
 the token is deleted with a condition on its hash, and only one delete finds it.
 
 A successful reset:
@@ -314,7 +327,7 @@ A new password calls `forget()` of the store for the account, in the transaction
 
 The broker keeps its tokens in a `PasswordResetTokenStore`, by default the `password_reset_tokens` table. To keep them elsewhere,
 bind your own in a provider. It extends the abstract class (see [your own stores](authentication.md#your-own-stores)) and implements
-every method:
+every method. The store sees the first part of the token (the value) only and keeps its own format: `reset()` splits a link at its last dot and hands the first part to `consume()` unchanged, so a value that is hex, a UUID or `selector.verifier` works (the seal has no dot, so the split is unambiguous):
 
 ```ts
 abstract class PasswordResetTokenStore {

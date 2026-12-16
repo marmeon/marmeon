@@ -63,9 +63,9 @@ export interface UserProvider<U = AuthUser> {
    * Without `expected` it writes regardless (a reset, a new password) and returns `true` once it wrote. With `sessionKey` the **same**
    * statement stores that session key as well (see `updateSessionKey()`), so the hash and the key never stand apart. A new password
    * (`auth.updatePassword()`, a reset) always passes one, and `findById()` must hand it back: it is what ends the other sessions. A rehash
-   * at sign-in passes none and ends nothing. A change of the signed-in user passes `expectedSessionKey` too (`null`: none): with
+   * at sign-in passes none and ends nothing. A change of the signed-in user passes `expectedSessionKey` too (`null`: none), and so does a reset, with the key its link was sealed against: with
    * `sessionKey`, write only where the stored key equals it (`IS NULL` for `null`), in the **same** statement, and return `false` otherwise —
-   * an `AccountSessions.end()` that landed since the session was checked must not be written over, or the session it ended would come back.
+   * an `AccountSessions.end()` that landed since the session was checked must not be written over, or the session it ended would come back (a reset ends with `invalid-token` then).
    * An answer that is not a boolean is refused: a provider that does not say whether it wrote could put an old hash back unnoticed.
    */
   updatePasswordHash(

@@ -5,6 +5,7 @@ import { mysqlTransaction, onMysql, textKey } from './mysql.ts';
 import { storeDatabase } from './store-drivers.ts';
 import { PasswordReset } from './events.ts';
 import { assertHashable, Hasher } from './hashing.ts';
+import { AccountClaimLost, type NewPassword } from './new-password.ts';
 import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import type { DeviceCookie } from './sign-in-throttle.ts';
 import { assertTableName } from './table-names.ts';
@@ -89,6 +90,8 @@ export async function forgetResetLinks(store: PasswordResetTokenStore, user: obj
 }
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
+/** The seal of a link: 43 base64url characters. */
+const SEAL = /^[A-Za-z0-9_-]{43}$/;
 
 /** The default {@link PasswordResetTokenStore}, on the app's `password_reset_tokens` table (or the one named by `table`). On MySQL an address that is not a string throws a `TypeError`: see `docs/authentication.md#mysql`. */
 export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
@@ -216,8 +219,8 @@ export class PasswordBroker {
   }
 
   /**
-   * A token for `email` (trimmed and lower-case, as the starter kit's `SendPasswordResetLinkRequest` makes it: the store keys links by it, and ending sessions or a new password deletes the link under that form), or an `err` of kind `unavailable`. There is one kind for an unknown e-mail and for
-   * one within `AUTH_RESET_THROTTLE_SECONDS` of the last token, so the answer never tells whether an account exists. A trusted caller that must tell the two apart uses `createTokenForTrustedCaller()`.
+   * A token (`<value>.<seal>`; it opens only the account it was made for, while that account keeps its session key: see `docs/passwords.md#the-link`) for `email` (trimmed and lower-case, as the starter kit's `SendPasswordResetLinkRequest` makes it: the store keys links by it, and ending sessions or a new password deletes the link under that form), or an `err` of kind `unavailable`. There is one kind for an unknown e-mail and for
+   * one within `AUTH_RESET_THROTTLE_SECONDS` of the last token, so the answer never tells whether an account exists. A trusted caller that must tell the two apart uses `createTokenForTrustedCaller()`. Throws when `findForSignIn()` returns a `sessionKey` that is neither a string nor `null`.
    */
   async createToken(email: string): Promise<Result<{ user: AuthUser; token: string }, { readonly kind: 'unavailable' }>> {
     const issued = await this.#issue(email);
@@ -227,7 +230,7 @@ export class PasswordBroker {
   }
 
   /**
-   * Like `createToken()`, but tells an address without an account (`not-found`) from one whose last link is too young (`throttled`). Its answer must never reach a response of a public form or of an API anyone can call, since it tells whether an account exists. Pass the address trimmed and in lower case, as for `createToken()`: links are stored and deleted under that form. See `docs/passwords.md#from-a-trusted-caller`.
+   * Like `createToken()` (its token is sealed to the account just the same), but tells an address without an account (`not-found`) from one whose last link is too young (`throttled`). Its answer must never reach a response of a public form or of an API anyone can call, since it tells whether an account exists. Pass the address trimmed and in lower case, as for `createToken()`: links are stored and deleted under that form. See `docs/passwords.md#from-a-trusted-caller`. Throws like `createToken()` for a `sessionKey` that is neither a string nor `null`.
    */
   async createTokenForTrustedCaller(
     email: string,
@@ -244,9 +247,19 @@ export class PasswordBroker {
     const found = await users.findForSignIn(email);
 
     if (!found) return err({ kind: 'not-found' });
+    if (!validSessionKey(found.sessionKey))
+      throw new TypeError(
+        withCode(
+          'A5',
+          "auth: findForSignIn() must return the account's `sessionKey` as a string, or `null` when it has none: a reset link is sealed to it. " +
+            'See docs/authentication.md#the-user-type-and-where-users-come-from.',
+        ),
+      );
     const created = await this.#guard.passwordResets().create(email, this.#guard.settings.resetThrottleSeconds);
 
-    return created.ok ? ok({ user: found.user, token: created.value }) : err({ kind: 'throttled' });
+    if (!created.ok) return err({ kind: 'throttled' });
+
+    return ok({ user: found.user, token: `${created.value}.${this.#guard.fingerprints.resetSeal(created.value, found)}` });
   }
 
   /**
@@ -262,8 +275,8 @@ export class PasswordBroker {
   }
 
   /**
-   * Sets `password` if `token` belongs to `email` and is unused and fresh: `ok` with the user. One answer — an `err` of
-   * kind `invalid-token` — for an unknown e-mail and a wrong, used or expired token, so the answer never tells whether an account exists. With
+   * Sets `password` if `token` (`<value>.<seal>`) belongs to `email`, to the account it was made for (its id and session key still the same), and is unused and fresh: `ok` with the user. One answer — an `err` of
+   * kind `invalid-token` — for an unknown e-mail and a wrong, used or expired token, or a link not sealed to this account (malformed, made for an account that is gone or has a new session key), so the answer never tells whether an account exists. With
    * `AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE=true`, or when the address is not confirmed (`email_verified_at` is `null`), every API token
    * of the user is revoked in the transaction of the new hash.
    */
@@ -273,15 +286,33 @@ export class PasswordBroker {
     this.#guard.newPassword().assertReady(); // before the token is spent
     assertSignInFinder(users);
     assertHashable(password); // before the token is spent, for every request alike: a password that cannot be hashed must not use the link up
-    const consumed = await this.#guard.passwordResets().consume(email, value, this.#guard.settings.resetMinutes * 60);
+    // The store's token is passed on as it is: it ends at the last dot (the seal has none, so any token of a store fits).
+    const dot = value.lastIndexOf('.');
+    const part = value.slice(0, dot);
+    const seal = value.slice(dot + 1);
+
+    if (dot < 1 || !SEAL.test(seal)) return err({ kind: 'invalid-token' }); // malformed, or a link without a seal: no store call
+    const consumed = await this.#guard.passwordResets().consume(email, part, this.#guard.settings.resetMinutes * 60);
 
     if (!consumed.ok) return consumed; // as the store made it: an expired token's deletion keeps its commitAnyway
     const found = await users.findForSignIn(email);
 
-    if (!found) return commitAnyway(err({ kind: 'invalid-token' })); // the token is used up for good
-    const { revoked, failure } = await this.#guard
-      .newPassword()
-      .store(users, idOf(found.user), await this.#hasher.make(password), 'reset', found.user);
+    // The link opens the account it was issued for, not whichever one holds the address now (it may have been deleted and registered again).
+    if (!found || !validSessionKey(found.sessionKey) || !this.#guard.fingerprints.resetSealMatches(seal, part, found))
+      return commitAnyway(err({ kind: 'invalid-token' })); // the token is used up for good
+    const hash = await this.#hasher.make(password);
+    let stored: Awaited<ReturnType<NewPassword['store']>>;
+
+    try {
+      // The key the seal was checked against guards the write: a key that changed since (an ending landed during the hashing) refuses it.
+      stored = await this.#guard.newPassword().store(users, idOf(found.user), hash, 'reset', found.user, found.sessionKey);
+    } catch (error) {
+      if (error instanceof AccountClaimLost) return commitAnyway(err({ kind: 'invalid-token' })); // the token is used up for good
+
+      throw error;
+    }
+
+    const { revoked, failure } = stored;
 
     // The owner is back in: the account takes passwords again, if guesses had shut it (best effort: the reset already stands).
     await this.#guard.signInThrottle.clearAccount(idOf(found.user));
@@ -290,6 +321,10 @@ export class PasswordBroker {
 
     return ok(found.user);
   }
+}
+
+function validSessionKey(key: unknown): boolean {
+  return key === null || typeof key === 'string';
 }
 
 /** Stands in for a stored hash (43 base64url characters, like `sha256()`'s) when an address has no row. */

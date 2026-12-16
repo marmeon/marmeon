@@ -1,4 +1,4 @@
-import { ConsoleLogger, err, inTransaction, resolveConfig, SystemClock, type Result } from '@marmeon/core';
+import { ConsoleLogger, err, inTransaction, ok, resolveConfig, SystemClock, type Result } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { secret, type Connections } from '@marmeon/database';
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -9,9 +9,11 @@ import {
   DatabasePasswordResetTokens,
   PASSWORD_RESET_TABLE,
   PasswordBroker,
+  PasswordResetTokenStore,
   type PasswordResetTokenTable,
 } from './password-reset.ts';
 import { AuthConfig } from './config.ts';
+import { SessionFingerprints } from './fingerprint.ts';
 import { PasswordHasher, type PasswordHash } from './hashing.ts';
 import { ACCESS_TOKEN_TABLE, DatabaseAccessTokens, type AccessTokenStore } from './tokens.ts';
 import { NewPassword } from './new-password.ts';
@@ -27,6 +29,47 @@ vi.mock('node:crypto', async (importOriginal) => {
 
   return { ...actual, createHash: vi.fn(actual.createHash), timingSafeEqual: vi.fn(actual.timingSafeEqual) };
 });
+
+/** A store of an app's own: it keeps its tokens in memory, and they are whatever `make` returns. */
+class MemoryResets extends PasswordResetTokenStore {
+  readonly rows = new Map<string, string>();
+  readonly forgotten: string[] = [];
+
+  readonly #make: () => string;
+
+  constructor(make: () => string) {
+    super();
+    this.#make = make;
+  }
+
+  async create(email: string) {
+    const value = this.#make();
+
+    this.rows.set(email, value);
+
+    return ok(value);
+  }
+
+  async consume(email: string, token: string) {
+    if (this.rows.get(email) !== token) return err({ kind: 'invalid-token' } as const);
+    this.rows.delete(email);
+
+    return ok();
+  }
+
+  async forget(email: string) {
+    this.forgotten.push(email);
+    this.rows.delete(email);
+  }
+
+  async prune() {
+    return 0;
+  }
+
+  async forgetEveryone() {
+    return 0;
+  }
+}
 
 function must<T>(result: Result<T, { readonly kind: string }>): T {
   if (!result.ok) throw new Error('expected an ok result');
@@ -61,11 +104,41 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
   const cleared: (number | string)[] = [];
   let accountGone = false;
   let refuseWrites = false;
+  // The account that holds Ada's address now: tests delete it and register the address again by changing these.
+  const alanTwo: AuthUser = { ...ada, id: 2 };
+  let account: AuthUser = ada;
+  let sessionKey: string | null = null;
+  let afterRead: (() => Promise<void>) | undefined;
+  let activeFingerprints: SessionFingerprints;
+  let resets: PasswordResetTokenStore | undefined; // a store of the test's own, in place of the tables
+  let claimable = false; // findById() answers with the account, as a provider that guards its write must read it
+  const KEY = new Uint8Array(32).fill(7);
+  const fingerprints = new SessionFingerprints({ key: KEY, previousKeys: [] });
+  const PREVIOUS = new Uint8Array(32).fill(1);
+  // A link for the account that holds the address now, made by hand around the store.
+  const sealed = (value: string, under: SessionFingerprints = fingerprints) =>
+    `${value}.${under.resetSeal(value, { user: account, passwordHash: hash, sessionKey })}`;
   const users: UserProvider = {
-    findById: async () => undefined,
-    findForSignIn: async (email) =>
-      email === ada.email && !accountGone ? { user: ada, passwordHash: hash, sessionKey: null } : undefined,
-    updatePasswordHash: async (_id, next) => (refuseWrites ? false : ((hash = next), written.push(inTransaction()), true)),
+    findById: async () => (claimable && !accountGone ? { user: account, passwordHash: hash, sessionKey } : undefined),
+    findForSignIn: async (email) => {
+      const found = email === ada.email && !accountGone ? { user: account, passwordHash: hash, sessionKey } : undefined;
+      const hook = afterRead;
+
+      afterRead = undefined;
+      await hook?.();
+
+      return found;
+    },
+    updatePasswordHash: async (_id, next, options) => {
+      if (refuseWrites) return false;
+      // A provider that guards its write writes only over the key the caller read.
+      if (options?.expectedSessionKey !== undefined && options.expectedSessionKey !== sessionKey) return false;
+      hash = next;
+      if (claimable && options?.sessionKey !== undefined) sessionKey = options.sessionKey;
+      written.push(inTransaction());
+
+      return true;
+    },
     updateSessionKey: async () => false,
     updateEverySessionKey: async () => ({ accounts: 0, sampleId: undefined }),
   };
@@ -82,8 +155,9 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
     new PasswordBroker(
       guardContext({
         users,
-        passwordResets: tokens,
+        passwordResets: resets ?? tokens,
         settings: { resetMinutes: 60, resetThrottleSeconds: 60 } as never,
+        fingerprints: activeFingerprints,
         newPassword: new NewPassword(
           guardContext({
             accessTokens,
@@ -117,6 +191,12 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
     before = await snapshot(connections, [other.passwordResets]);
     accountGone = false;
     refuseWrites = false;
+    account = ada;
+    sessionKey = null;
+    afterRead = undefined;
+    activeFingerprints = fingerprints;
+    resets = undefined;
+    claimable = false;
     hash = await hasher.make('old password');
     await connections.get<any>().deleteFrom(ACCESS_TOKEN_TABLE).execute();
     forgotten.length = 0;
@@ -148,7 +228,7 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
   it('resets the password with a fresh token, once — then drops the remember-me tokens', async () => {
     const created = await broker().createToken('ada@example.com');
 
-    expect(created.ok && created.value).toMatchObject({ user: ada, token: expect.stringMatching(/^[\w-]{43}$/) });
+    expect(created.ok && created.value).toMatchObject({ user: ada, token: expect.stringMatching(/^[\w-]{43}\.[\w-]{43}$/) });
     expect((await broker().reset('ada@example.com', created.ok ? created.value.token : '', 'new password')).ok).toBe(true);
     expect(await hasher.verify('new password', hash)).toBe(true);
     expect(forgotten).toEqual([1]);
@@ -159,6 +239,277 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
       err({ kind: 'invalid-token' }),
     );
     expect(await hasher.verify('new password', hash)).toBe(true);
+  });
+
+  it('hands out value.seal: the store keeps the SHA-256 of the first part only', async () => {
+    const created = must(await broker().createToken('ada@example.com'));
+
+    expect(created.token).toMatch(/^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/);
+    const [value, seal] = created.token.split('.') as [string, string];
+    const stored = await rows();
+
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.token_hash).toBe(createHash('sha256').update(value).digest('base64url'));
+    expect(JSON.stringify(await connections.get<any>().selectFrom(own.passwordResets).selectAll().execute())).not.toContain(seal);
+  });
+
+  it('refuses a link written after the account it was made for was deleted and its address registered again', async () => {
+    afterRead = async () => {
+      await connections.transaction(() => tokens.forget('ada@example.com')); // the deletion commits after the read …
+      account = alanTwo; // … and the address is registered again, with another id and key
+      sessionKey = 'k2';
+    };
+
+    sessionKey = 'k1';
+    // The broker read account 1 before the deletion, and writes its link after it.
+    const created = must(await broker().createToken('ada@example.com'));
+
+    expect(await rows(), 'the link was written after the deletion').toHaveLength(1);
+    expect(await broker().reset('ada@example.com', created.token, 'new password')).toStrictEqual(err({ kind: 'invalid-token' }));
+    expect(written, 'no password was written').toEqual([]);
+    expect(events).toEqual([]);
+    expect(await rows(), 'the link is spent').toEqual([]);
+    expect(await hasher.verify('old password', hash)).toBe(true);
+    // The new account's own link works.
+    const ownLink = must(await broker().createToken('ada@example.com'));
+
+    expect(await broker().reset('ada@example.com', ownLink.token, 'new password')).toMatchObject({ ok: true, value: alanTwo });
+    expect(await hasher.verify('new password', hash)).toBe(true);
+  });
+
+  it('refuses a link after the account got a new session key, and accepts it while id and key stay', async () => {
+    sessionKey = 'k1';
+    const kept = must(await broker().createToken('ada@example.com'));
+
+    expect((await broker().reset('ada@example.com', kept.token, 'new password')).ok).toBe(true);
+    await tokens.forget('ada@example.com');
+    const created = must(await broker().createToken('ada@example.com'));
+
+    sessionKey = 'k2';
+    expect(await broker().reset('ada@example.com', created.token, 'newer password')).toStrictEqual(
+      err({ kind: 'invalid-token' }),
+    );
+    expect(await rows(), 'spent').toEqual([]);
+    expect(await hasher.verify('new password', hash)).toBe(true);
+  });
+
+  it('refuses a link of another account with the same session key, null included', async () => {
+    for (const key of [null, 'same']) {
+      await tokens.forget('ada@example.com');
+      sessionKey = key;
+      account = ada;
+      const created = must(await broker().createToken('ada@example.com'));
+
+      account = alanTwo;
+      expect(await broker().reset('ada@example.com', created.token, 'new password'), `key ${key}`).toStrictEqual(
+        err({ kind: 'invalid-token' }),
+      );
+    }
+
+    expect(await hasher.verify('old password', hash)).toBe(true);
+  });
+
+  it('refuses the bare value without a store call, and keeps the row', async () => {
+    const value = must(await tokens.create('ada@example.com', 0));
+    const consume = vi.spyOn(tokens, 'consume');
+
+    try {
+      expect(await broker().reset('ada@example.com', value, 'new password')).toStrictEqual(err({ kind: 'invalid-token' }));
+      expect(consume).not.toHaveBeenCalled();
+    } finally {
+      consume.mockRestore();
+    }
+
+    expect(await rows()).toHaveLength(1);
+    expect(await hasher.verify('old password', hash)).toBe(true);
+  });
+
+  it('refuses a link whose seal has one character changed', async () => {
+    const created = must(await broker().createToken('ada@example.com'));
+    const last = created.token.at(-1)!;
+    const forged = `${created.token.slice(0, -1)}${last === 'A' ? 'B' : 'A'}`;
+
+    expect(await broker().reset('ada@example.com', forged, 'new password')).toStrictEqual(err({ kind: 'invalid-token' }));
+    expect(await hasher.verify('old password', hash)).toBe(true);
+  });
+
+  it('accepts a seal made under a previous APP_KEY and refuses one made under an unrelated key', async () => {
+    const previous = new SessionFingerprints({ key: PREVIOUS, previousKeys: [] });
+    const rotated = new SessionFingerprints({ key: KEY, previousKeys: [PREVIOUS] });
+    const unrelated = new SessionFingerprints({ key: new Uint8Array(32).fill(9), previousKeys: [] });
+    const credentials = { user: ada, passwordHash: hash, sessionKey: null };
+    const value = must(await tokens.create('ada@example.com', 0));
+
+    expect(rotated.resetSealMatches(previous.resetSeal(value, credentials), value, credentials)).toBe(true);
+    expect(await broker().reset('ada@example.com', sealed(value, unrelated), 'new password')).toStrictEqual(
+      err({ kind: 'invalid-token' }),
+    );
+    expect(await hasher.verify('old password', hash)).toBe(true);
+    const again = must(await tokens.create('ada@example.com', 0));
+
+    expect(rotated.resetSealMatches(previous.resetSeal(again, credentials), again, credentials)).toBe(true);
+    expect(unrelated.resetSealMatches(previous.resetSeal(again, credentials), again, credentials)).toBe(false);
+  });
+
+  it('throws for a provider whose session key is neither a string nor null, and writes no row', async () => {
+    sessionKey = undefined as never;
+    await expect(broker().createToken('ada@example.com')).rejects.toThrow(/^\[marmeon:A5\] auth: findForSignIn\(\)/);
+    expect(await rows()).toEqual([]);
+  });
+
+  it('opens a link made under the previous APP_KEY through the broker once the key is rotated', async () => {
+    activeFingerprints = new SessionFingerprints({ key: PREVIOUS, previousKeys: [] });
+    const created = must(await broker().createToken('ada@example.com'));
+
+    activeFingerprints = new SessionFingerprints({ key: KEY, previousKeys: [PREVIOUS] });
+    expect(await broker().reset('ada@example.com', created.token, 'new password')).toMatchObject({ ok: true, value: ada });
+    expect(await hasher.verify('new password', hash)).toBe(true);
+  });
+
+  it('binds the seal to the value: the seal of one link does not open another link of the account', async () => {
+    const first = must(await broker().createToken('ada@example.com'));
+    const [valueA, sealA] = first.token.split('.') as [string, string];
+    const valueB = must(await tokens.create('ada@example.com', 0));
+    const credentials = { user: ada, passwordHash: hash, sessionKey };
+
+    expect(fingerprints.resetSeal(valueA, credentials)).not.toBe(fingerprints.resetSeal(valueB, credentials));
+    expect(await broker().reset('ada@example.com', `${valueB}.${sealA}`, 'new password')).toStrictEqual(
+      err({ kind: 'invalid-token' }),
+    );
+    expect(await hasher.verify('old password', hash)).toBe(true);
+  });
+
+  it('refuses a link whose account has a session key that is no string and no null now, and spends it', async () => {
+    const created = must(await broker().createToken('ada@example.com'));
+
+    sessionKey = undefined as never;
+    expect(await broker().reset('ada@example.com', created.token, 'new password')).toStrictEqual(err({ kind: 'invalid-token' }));
+    expect(await rows(), 'spent').toEqual([]);
+    expect(written).toEqual([]);
+  });
+
+  it.each([
+    ['the seal with a character more', (link: string) => `${link}x`],
+    ['the seal with a character less', (link: string) => link.slice(0, -1)],
+    ['a second dot and a short tail', (link: string) => `${link}.y`],
+    ['no dot', (link: string) => link.split('.')[0]!],
+    ['an empty seal', (link: string) => `${link.split('.')[0]}.`],
+    ['an empty value', (link: string) => `.${link.split('.')[1]}`],
+    ['nothing', () => ''],
+  ])('refuses %s without asking the store, and keeps the row', async (_name, damage) => {
+    const created = must(await broker().createToken('ada@example.com'));
+    const consume = vi.spyOn(tokens, 'consume');
+
+    try {
+      expect(await broker().reset('ada@example.com', damage(created.token), 'new password')).toStrictEqual(
+        err({ kind: 'invalid-token' }),
+      );
+      expect(consume).not.toHaveBeenCalled();
+    } finally {
+      consume.mockRestore();
+    }
+
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it('works with a store of your own whose tokens are not 43 characters of base64url', async () => {
+    resets = new MemoryResets(() => 'ab'.repeat(32)); // 64 hex-like characters
+    const created = must(await broker().createToken('ada@example.com'));
+
+    expect(created.token).toMatch(/^[a-z0-9]{64}\.[\w-]{43}$/);
+    expect(await broker().reset('ada@example.com', created.token, 'new password')).toMatchObject({ ok: true, value: ada });
+    expect(await hasher.verify('new password', hash)).toBe(true);
+  });
+
+  it('works with a store of your own whose tokens look like selector.verifier', async () => {
+    resets = new MemoryResets(() => 'selector01.verifier-0123456789');
+    const created = must(await broker().createToken('ada@example.com'));
+
+    expect(created.token).toMatch(/^selector01\.verifier-0123456789\.[\w-]{43}$/);
+    expect(await broker().reset('ada@example.com', created.token, 'new password')).toMatchObject({ ok: true, value: ada });
+    expect(await hasher.verify('new password', hash)).toBe(true);
+  });
+
+  it('refuses the reset when the session key changes between the seal check and the write, and spends the link', async () => {
+    claimable = true;
+    sessionKey = 'k1';
+    const created = must(await broker().createToken('ada@example.com'));
+
+    // The key changes after the broker read the account: an ending lands while the new password is hashed.
+    afterRead = async () => {
+      sessionKey = 'k2';
+    };
+
+    expect(await broker().reset('ada@example.com', created.token, 'new password')).toStrictEqual(err({ kind: 'invalid-token' }));
+    expect(written, 'no hash was written').toEqual([]);
+    expect(events).toEqual([]);
+    expect(await rows(), 'the link is spent').toEqual([]);
+    expect(await hasher.verify('old password', hash)).toBe(true);
+  });
+
+  it('stands when the key moves after its guarded write (a later ending): the reset is not undone', async () => {
+    claimable = true;
+    sessionKey = 'k1';
+    const created = must(await broker().createToken('ada@example.com'));
+    const write = users.updatePasswordHash.bind(users);
+    const wrap = vi.spyOn(users, 'updatePasswordHash').mockImplementation(async (id, next, options) => {
+      const wrote = await write(id, next, options);
+
+      sessionKey = 'k3'; // an ending lands right after the write
+
+      return wrote;
+    });
+
+    try {
+      expect(await broker().reset('ada@example.com', created.token, 'new password')).toMatchObject({ ok: true, value: ada });
+    } finally {
+      wrap.mockRestore();
+    }
+
+    expect(await hasher.verify('new password', hash)).toBe(true);
+  });
+
+  it('answers invalid-token, not A5, when the account is deleted between the seal check and the write, and spends the link', async () => {
+    claimable = true;
+    sessionKey = 'k1';
+    const created = must(await broker().createToken('ada@example.com'));
+
+    afterRead = async () => {
+      accountGone = true; // the provider now refuses the write and finds nobody
+      refuseWrites = true;
+    };
+
+    const answer = await broker().reset('ada@example.com', created.token, 'new password');
+
+    expect(answer).toStrictEqual(err({ kind: 'invalid-token' }));
+    expect(await rows(), 'the link is spent').toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  it('keeps the link spent when the reset runs in a transaction that returns the err', async () => {
+    claimable = true;
+    sessionKey = 'k1';
+    const lost = must(await broker().createToken('ada@example.com'));
+
+    afterRead = async () => {
+      sessionKey = 'k2'; // the key changes before the write
+    };
+
+    expect(
+      await connections.transaction(() => broker().reset('ada@example.com', lost.token, 'new password')),
+      'a key lost before the write',
+    ).toStrictEqual(err({ kind: 'invalid-token' }));
+    expect(await rows()).toEqual([]);
+
+    await tokens.forget('ada@example.com');
+    const other = must(await broker().createToken('ada@example.com'));
+
+    account = alanTwo; // a link of another account
+    expect(
+      await connections.transaction(() => broker().reset('ada@example.com', other.token, 'new password')),
+      'a seal of another account',
+    ).toStrictEqual(err({ kind: 'invalid-token' }));
+    expect(await rows()).toEqual([]);
   });
 
   it('keeps the link when the new password cannot be hashed: it throws, and the same link works with a valid password', async () => {
@@ -194,6 +545,7 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
     const before = hash;
     const created = must(await broker().createToken('ada@example.com'));
 
+    claimable = true; // the account is there, with the key the link was sealed against: a refusal is a fault of the provider
     refuseWrites = true;
     await expect(broker().reset('ada@example.com', created.token, 'new password')).rejects.toThrow(
       /^\[marmeon:A5\] PasswordBroker|^\[marmeon:A5\] NewPassword/,
@@ -206,6 +558,7 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
     const token = await apiTokens.create(1, 'cli', { abilities: ['*'], expiresIn: null });
     const created = must(await broker(true).createToken('ada@example.com'));
 
+    claimable = true; // the account is there, with the key the link was sealed against: a refusal is a fault of the provider
     refuseWrites = true;
     await expect(broker(true).reset('ada@example.com', created.token, 'new password')).rejects.toThrow(
       /^\[marmeon:A5\] NewPassword/,
@@ -233,7 +586,7 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
 
     // Without the option, the tokens stay valid.
     const kept = await apiTokens.create(1, 'kept', { abilities: ['*'], expiresIn: null });
-    const again = must(await tokens.create('ada@example.com', 0));
+    const again = sealed(must(await tokens.create('ada@example.com', 0)));
 
     expect(await broker().reset('ada@example.com', again, 'newer password')).toMatchObject({ ok: true, value: ada });
     expect(await apiTokens.find(kept.plainText), 'revoked without the option').toBeDefined();
@@ -261,7 +614,7 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
       expect(events).toEqual([expect.objectContaining({ user: ada })]);
       expect(heard).toHaveLength(1);
       // The streams cannot be told either, and the error cannot be logged: the reset stands.
-      const again = must(await tokens.create('ada@example.com', 0));
+      const again = sealed(must(await tokens.create('ada@example.com', 0)));
 
       events.length = 0;
       expect(
@@ -503,9 +856,10 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
 
   it('uses a token only once even when two resets race', async () => {
     const created = must(await broker().createToken('ada@example.com'));
+    const value = created.token.split('.')[0]!;
     const results = await Promise.all([
-      tokens.consume('ada@example.com', created.token, 3600),
-      tokens.consume('ada@example.com', created.token, 3600),
+      tokens.consume('ada@example.com', value, 3600),
+      tokens.consume('ada@example.com', value, 3600),
     ]);
 
     expect(results.filter((result) => result.ok)).toHaveLength(1);
@@ -524,6 +878,7 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
         users,
         passwordResets: timed,
         settings: config,
+        fingerprints,
         newPassword: new NewPassword(
           guardContext({
             accessTokens: apiTokens,

@@ -150,10 +150,10 @@ codes](errors.md#server-error-codes)). The answer must be a boolean: a provider 
 the first write, since it could turn a reset back without anyone noticing.
 
 A new password of the signed-in user (`updatePassword()`) also passes `expectedSessionKey`, the key its session was checked against
-(`null` for an account without one). With `sessionKey`, write only where the stored key equals it, in the **same** statement
+(`null` for an account without one), and so does a reset, with the key its link was sealed against. With `sessionKey`, write only where the stored key equals it, in the **same** statement
 (`session_key IS NULL` for `null`, else `session_key = ?`), and return `false` otherwise: an `AccountSessions.end()` that landed after the
 session was checked has replaced the key, and a password change must not write over it, or the session `end()` just ended would come
-back. A `false` there is no contract break: `updatePassword()` signs this session out and throws. **A provider must evaluate
+back. A `false` there is no contract break: `updatePassword()` signs this session out and throws, and a reset ends with `invalid-token` and its link used up. That holds for a reset when the account is gone or its key is not the one the link was sealed against; a `false` over an unchanged key stays error A5. **A provider must evaluate
 `expectedSessionKey`.** One that ignores it still passes the read-back, and the framework cannot tell, so the protection is silently gone: test it in
 your app (a write over a stale `expectedSessionKey` must return `false` and leave the row alone). `updateSessionKey(id, key, null)` compares
 with `IS NULL` for the same reason.
@@ -1199,8 +1199,10 @@ A failure of the session store is logged and not thrown, inside a transaction an
 Outside a transaction, after the delete committed, everything runs at once, and a failing sign-in, token or link store throws and leaves the later steps for a second call: `forget()` is safe to repeat. Inside a transaction, the sessions
 store and the live streams follow the commit, and nothing of that runs after a rollback. After the commit `forget()` also deletes the sign-ins, API tokens,
 reset links and pending change of address that a request stored since, which narrows the following window and does not close it: a request that read the account before the
-delete committed can still store a reset link after that, and it lives for `AUTH_RESET_MINUTES` at most. Delete the links of an
-address in the transaction that invites the same address again.
+delete committed can still store a reset link after that. That link is bound to the deleted account's id and session key, so it opens no account made later under the address, as long as that account
+has a session key or your ids are never reused ([the link](passwords.md#the-link)). It holds the address's resend lock (`AUTH_RESET_THROTTLE_SECONDS`,
+60 seconds by default) and stays in the table until `marmeon auth:prune-tokens` deletes it once `AUTH_RESET_MINUTES` have passed, or a new link replaces it.
+Delete the links of an address in the transaction that invites the same address again, so a new invitation is not throttled by it.
 
 A guard of your own has no stored sessions to end, so its sessions end at their next request, when the lookup finds nobody.
 

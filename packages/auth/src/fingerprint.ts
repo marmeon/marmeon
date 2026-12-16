@@ -8,7 +8,7 @@ import { idOf, type Credentials } from './user.ts';
  * `APP_KEY` derives (HKDF, context `auth-session`). Whoever reads the database or a leaked store cannot make one: the account's id and
  * key are not enough. A new session key — which every new password, reset, `updateSessionKey()` and
  * `AccountSessions` store — changes it, so every other session ends. The password hash is not part of it, so a rehash at sign-in ends
- * nothing. A fingerprint made under a key of `APP_PREVIOUS_KEYS` is still accepted.
+ * nothing. A fingerprint made under a key of `APP_PREVIOUS_KEYS` is still accepted. The same keys make the seal of a reset link (`resetSeal()`).
  */
 export class SessionFingerprints {
   readonly #keys: readonly Uint8Array[];
@@ -42,6 +42,37 @@ export class SessionFingerprints {
     }
 
     return found;
+  }
+
+  /**
+   * @internal The seal of a reset link: an HMAC-SHA256 of the link's `value`, the account's id and its session key, under the current
+   * key. It binds the link to the account it was issued for, not to the address.
+   */
+  resetSeal(value: string, credentials: Credentials): string {
+    return this.#sealWith(this.#keys[0]!, value, credentials);
+  }
+
+  /** @internal Whether `seal` is the reset seal of `value` and `credentials` under the current key or a previous one — compared in constant time over every key. */
+  resetSealMatches(seal: string, value: string, credentials: Credentials): boolean {
+    const given = Buffer.from(seal);
+    let found = false;
+
+    for (const key of this.#keys) {
+      const expected = Buffer.from(this.#sealWith(key, value, credentials));
+
+      if (given.byteLength === expected.byteLength && timingSafeEqual(given, expected)) found = true;
+    }
+
+    return found;
+  }
+
+  #sealWith(key: Uint8Array, value: string, credentials: Credentials): string {
+    // The prefix keeps a seal apart from a session fingerprint made under the same key.
+    const parts = [value, String(idOf(credentials.user)), credentials.sessionKey ?? null];
+
+    return createHmac('sha256', key)
+      .update(`marmeon-auth-reset-v1:${JSON.stringify(parts)}`)
+      .digest('base64url');
   }
 
   #make(key: Uint8Array, credentials: Credentials): string {
