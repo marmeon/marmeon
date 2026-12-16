@@ -10,7 +10,7 @@ import {
   type Plugin,
   type UserConfig,
 } from 'vite';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   adapterPeers,
   marmeon,
@@ -57,7 +57,11 @@ function configFor(plugins: Plugin[], env: Partial<ConfigEnv>): UserConfig {
 }
 
 describe('marmeon()', () => {
-  it('resolves workspace sources while serving and in tests — never in a build', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('resolves workspace sources while serving and in tests — in a build only when NODE_OPTIONS names the condition', () => {
+    // The repository's own test run sets the condition in NODE_OPTIONS: each case here sets the variable it needs.
+    vi.stubEnv('NODE_OPTIONS', '');
     const dev = configFor(marmeon(), { command: 'serve', mode: 'development' });
 
     expect(dev.resolve?.conditions?.[0]).toBe(SOURCE_CONDITION);
@@ -81,6 +85,61 @@ describe('marmeon()', () => {
       expect(config.ssr?.resolve?.conditions).not.toContain(SOURCE_CONDITION);
       expect(config.ssr?.resolve?.conditions).toContain('node'); // Vite's defaults stay
     }
+
+    for (const options of [
+      '--conditions=@marmeon/source',
+      '--conditions @marmeon/source',
+      '-C @marmeon/source',
+      // Node reads double quotes in NODE_OPTIONS: these load the sources in Node too.
+      '"--conditions=@marmeon/source"',
+      '--conditions="@marmeon/source"',
+    ]) {
+      vi.stubEnv('NODE_OPTIONS', `--max-old-space-size=4096 ${options}`);
+      const build = configFor(marmeon(), { command: 'build', mode: 'production' });
+
+      expect(build.resolve?.conditions?.[0], options).toBe(SOURCE_CONDITION);
+      expect(build.ssr?.resolve?.conditions?.[0], options).toBe(SOURCE_CONDITION);
+    }
+
+    // Another condition, a value that only contains the name, or the name without the flag: a build without the sources.
+    for (const options of ['--conditions=@marmeon/source-maps', '--conditions=development', '--title=@marmeon/source']) {
+      vi.stubEnv('NODE_OPTIONS', options);
+      const build = configFor(marmeon(), { command: 'build', mode: 'production' });
+
+      expect(build.resolve?.conditions, options).not.toContain(SOURCE_CONDITION);
+      expect(build.ssr?.resolve?.conditions, options).not.toContain(SOURCE_CONDITION);
+    }
+
+    // Serving in production stays on the build, with or without the variable.
+    vi.stubEnv('NODE_OPTIONS', '--conditions=@marmeon/source');
+    expect(configFor(marmeon(), { command: 'serve', mode: 'production' }).resolve?.conditions).not.toContain(SOURCE_CONDITION);
+  });
+
+  it('names files relative to the real root in a build, so a symlinked root puts no path of the machine into the bundle', () => {
+    const real = tree({ 'package.json': { name: 'linked-app', private: true } });
+    const link = join(tempDir('marmeon-vite-link-'), 'app');
+
+    symlinkSync(real, link, 'dir');
+    const source = 'export class Badge {\n  constructor(label: string) {}\n}\n';
+    // Vite names a module by its real path.
+    const file = join(realpathSync(real), 'src/badge.ts');
+    const run = (command: ConfigEnv['command']) => {
+      const plugins = marmeon();
+      const hook = main(plugins).config as (config: UserConfig, env: ConfigEnv) => UserConfig;
+
+      hook({ root: link }, { command, mode: command === 'build' ? 'production' : 'development' } as ConfigEnv);
+      const injection = plugins.find((plugin) => plugin.name === 'marmeon:injection') as {
+        transform: (code: string, id: string) => { code: string } | null;
+      };
+
+      return injection.transform(source, file)?.code ?? '';
+    };
+    const built = run('build');
+
+    expect(built).toContain('"Cannot inject src/badge.ts:2');
+    expect(built).not.toContain(realpathSync(real));
+    // Serving keeps the absolute path, which a terminal turns into a link.
+    expect(run('serve')).toContain(`${file}:2`);
   });
 
   it('reads no .env file and has no public variable prefix — unless viteEnv hands Vite its own behaviour back', () => {

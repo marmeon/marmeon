@@ -71,7 +71,8 @@ Before you change `server` in `vite.config.ts`, know what the app relies on:
 Vite resolves the packages your app uses under the condition `@marmeon/source`, in development and in tests. A package of your
 workspace that offers it is served from its `src/`. Node does not follow Vite here: it needs `NODE_OPTIONS=--conditions=@marmeon/source`
 too, as [a package in your app's workspace](package-workspace.md#a-package-in-your-apps-workspace) shows. An installed `marmeon build` and
-`marmeon start` never add the condition.
+`marmeon start` never add the condition themselves. A build whose `NODE_OPTIONS` sets it resolves the sources in Vite as well
+([build from the sources](package-workspace.md#build-from-the-sources)).
 
 ## Building
 

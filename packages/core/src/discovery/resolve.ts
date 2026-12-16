@@ -47,7 +47,7 @@ export function runtimeConditions(
   execArgv: readonly string[] = process.execArgv,
   nodeOptions: string = process.env.NODE_OPTIONS ?? '',
 ): string[] {
-  const args = [...execArgv, ...nodeOptions.split(/\s+/).filter(Boolean)];
+  const args = [...execArgv, ...nodeOptionsArgs(nodeOptions)];
   const user: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
@@ -59,6 +59,37 @@ export function runtimeConditions(
   }
 
   return [...user, 'node', 'import', 'module-sync', 'node-addons'];
+}
+
+/**
+ * `NODE_OPTIONS` split as Node splits it: at a space outside double quotes (a tab does not split), the quotes themselves dropped, and a
+ * backslash inside them taking the next character as it is. A value Node refuses to start with (an open quote) is read up to its end.
+ */
+function nodeOptionsArgs(text: string): string[] {
+  const args: string[] = [];
+  let current: string | undefined;
+  let quoted = false;
+
+  for (let i = 0; i < text.length; i++) {
+    let char = text[i]!;
+
+    if (char === '\\' && quoted && i + 1 < text.length) char = text[++i]!;
+    else if (char === ' ' && !quoted) {
+      if (current !== undefined) args.push(current);
+      current = undefined;
+      continue;
+    } else if (char === '"') {
+      quoted = !quoted;
+      current ??= '';
+      continue;
+    }
+
+    current = (current ?? '') + char;
+  }
+
+  if (current !== undefined) args.push(current);
+
+  return args.filter(Boolean);
 }
 
 /** Splits `@scope/name/sub/path` into the package name and the `./sub/path` subpath. */

@@ -153,8 +153,9 @@ export async function appBundle(
 
 /**
  * The client build of a real app (its own `vite.config.ts`), measured the same way — of a copy ({@link appCopy}): nothing
- * is written into the app. In the monorepo the framework packages come from `dist/` too: a build never takes the
- * `@marmeon/source` condition.
+ * is written into the app. In the monorepo the framework packages come from `dist/` too, what an installed app downloads:
+ * the build runs without `NODE_OPTIONS`, whose `@marmeon/source` (`pnpm test` sets it) would bundle the sources
+ * (docs/package-workspace.md#build-from-the-sources).
  */
 export async function appClientBuild(
   root: string,
@@ -162,14 +163,19 @@ export async function appClientBuild(
 ): Promise<AppBundle> {
   const copy = appCopy(root);
 
+  const nodeOptions = process.env.NODE_OPTIONS;
+
   copies.set(copy, root);
   try {
+    delete process.env.NODE_OPTIONS;
     writeBrowserRoutes(copy);
     // Before Vite resolves the config: an unset NODE_ENV becomes "development", and React's development build with it.
     process.env.NODE_ENV = 'production';
 
     return await measure({ root: copy, logLevel: 'silent', build: {} }, { sourcemap });
   } finally {
+    if (nodeOptions === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = nodeOptions;
     rmSync(copy, { recursive: true, force: true });
   }
 }
