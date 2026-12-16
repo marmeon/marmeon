@@ -1766,6 +1766,25 @@ describe('remember me', () => {
     });
   });
 
+  describe('a sign-in row whose store throws before it answers', () => {
+    it('signs out all the same and dispatches SignedOut', async () => {
+      const { add, browser } = await boot({
+        end: () => {
+          throw new Error('store refused');
+        },
+      });
+
+      await add(ada);
+      const laptop = browser();
+
+      await login(laptop.send);
+      events.length = 0;
+      expect((await laptop.send('/logout', { method: 'POST' })).status, 'a redirect, not a 500').toBe(303);
+      expect(events.some((event) => event instanceof SignedOut)).toBe(true);
+      expect((await laptop.send('/me')).status).toBe(401);
+    });
+  });
+
   describe('a sign-in row that cannot be ended, with a logger that throws', () => {
     it('signs out all the same and dispatches SignedOut', async () => {
       const { add, browser } = await boot({ logger: throwingLogger(), end: () => Promise.reject(new Error('store refused')) });

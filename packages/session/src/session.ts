@@ -878,25 +878,35 @@ export class Session {
     this.#bound.set(name, { name, options: copy });
   }
 
+  /** A silent drop would leave a sign-out unannounced: the caller learns it is too late (or in a request that only reads). */
+  #refuseWhenLocked(what: string): void {
+    if (this.#permit)
+      throw new Error(
+        `${what} on a session that is saved already, or in a request that only reads it: sign in and out in the route, inside StartSession`,
+      );
+  }
+
   /**
    * Queues `effect` for when this session is written (`outcome: 'written'`), never for a session that is not: `StartSession` awaits
-   * it after the settlement, before the answer goes out. A locked session (a read-only request, or one already settled) is never
-   * written again, so what it queues never runs.
+   * it after the settlement, before the answer goes out. Throws once the session is locked (a read-only request, or one already
+   * settled): it is never written again, so what it queued would never run.
    * @internal
    */
   afterSave(effect: SessionEffect): void {
     this.#ensureStarted();
+    this.#refuseWhenLocked('afterSave()');
     this.#effects.push({ run: effect, ends: undefined });
   }
 
   /**
    * Queues `effect` for when the store has destroyed every id this request ended so far (`regenerate()`, `invalidate()`): also when
-   * writing the new session then fails, never while one of them is still stored. Without an ended id it never runs, nor once the
+   * writing the new session then fails, never while one of them is still stored. Without an ended id it never runs. Throws once the
    * session is locked, like `afterSave()`.
    * @internal
    */
   afterEnd(effect: SessionEffect): void {
     this.#ensureStarted();
+    this.#refuseWhenLocked('afterEnd()');
     this.#effects.push({ run: effect, ends: [...this.#obsolete] });
   }
 

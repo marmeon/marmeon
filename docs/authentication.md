@@ -2287,8 +2287,10 @@ stay in the browser after a sign-out: set your own header only on answers that h
 | `PasskeyRegistered`, `PasskeyRemoved`, `PasskeyCloneSuspected`, `PasskeySignInFailed` | A passkey is added or removed, is suspected of being copied, or fails a passwordless sign-in | See [passkeys](passkeys.md#events) |
 
 `SignedIn` and `SignedOut` are dispatched after the route, once the session is saved, before the answer goes out. A listener of
-`SignedIn` hears only a sign-in whose new session the store holds. A listener of `SignedOut` hears a sign-out once the store has
-destroyed the signed-in session, also when writing the new session then fails. When the store fails before that, the request answers
+`SignedIn` hears a sign-in only when the request's session is written. A sign-in and a sign-out in the same request are heard as
+both, in that order, when the session is written. A new session that keeps nothing after the sign-out is not written, and only the
+sign-out is heard. A listener of `SignedOut` hears a sign-out once the store has destroyed the signed-in session, also when writing
+the new session then fails. When the store fails before that, the request answers
 with the error and the event is not dispatched ([when saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails)).
 The session is saved by then, so a listener cannot change its data: no `put()`, `forget()` or flash, no sign-out, no sign-in and no
 new session key. Such a change throws, in every environment, and the request answers with that error. Refuse a sign-in in the route,

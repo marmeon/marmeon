@@ -509,15 +509,16 @@ export class Auth {
     } finally {
       // The row first: a sign-out whose session write is refused still ends it, and the session's sign-in is refused at the next request.
       await this.#endSignIn(signIn);
+      // Before anything that can throw (a session that is saved already refuses the writes below): this request knows nobody any more.
+      this.#user = Promise.resolve(undefined);
+      this.#verified = undefined;
+      // A token that could not be removed must not sign this browser in again: its cookie goes and so does its row (which ends the token).
+      if (this.#cookies.get(this.#rememberCookie) !== undefined) this.#cookies.delete(this.#rememberCookie);
       // Signed out whatever the stores do: a failing store must not keep the user signed in.
       this.#session.invalidate();
       // Heard once the store destroyed the signed-in session, also when writing the new one then fails or the token store failed; never while it is still stored.
       if (user) this.#session.afterEnd(() => this.#emit(new SignedOut(user)));
       this.#history.clear({ siteData: ['storage'] });
-      this.#user = Promise.resolve(undefined);
-      this.#verified = undefined;
-      // A token that could not be removed must not sign this browser in again: its cookie goes and so does its row (which ends the token).
-      if (this.#cookies.get(this.#rememberCookie) !== undefined) this.#cookies.delete(this.#rememberCookie);
     }
   }
 
@@ -1077,7 +1078,7 @@ export class Auth {
 
   /**
    * Signs in. The remember-me token it made, if any (the cookie value), the sign-in's row, and `announce()`, which dispatches the `SignedIn`
-   * event once the session is saved (a listener never hears a sign-in the store does not hold) — the caller's to call once the sign-in
+   * event when the request's session is written (a request whose session is not written announces nothing) — the caller's to call once the sign-in
    * stands. `resumed`: the row of the remember-me token that signs in, which continues.
    */
   async #completeSignIn(
@@ -1476,12 +1477,12 @@ export class Auth {
   async #endSignIn(signIn: { readonly userId: AuthUserId; readonly id: string } | undefined): Promise<void> {
     if (signIn === undefined) return;
     // Clean-up only: the sign-in it belonged to is over or replaced already, so a store that fails here leaves a row that `prune` removes.
-    await this.#guard
-      .signIns()
-      .end(signIn.userId, signIn.id)
-      .catch((error: unknown) => {
-        logQuietly(this.#logger, 'error', 'A sign-in row could not be ended', { error });
-      });
+    // A store that throws before it returns a promise is caught as well: sign-out ends the row first and must go on.
+    try {
+      await this.#guard.signIns().end(signIn.userId, signIn.id);
+    } catch (error) {
+      logQuietly(this.#logger, 'error', 'A sign-in row could not be ended', { error });
+    }
   }
 
   async #forgetDevice(): Promise<void> {

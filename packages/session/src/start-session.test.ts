@@ -1364,17 +1364,17 @@ describe('when the store fails while the session is settled', () => {
     expect(logged).toContain('warn A listener that runs once the session is settled failed as well');
   });
 
-  it('runs no effect of a locked session', async () => {
+  it('afterSave and afterEnd on a locked session throw instead of queueing what never runs', async () => {
     const { application, id } = await visitor();
     const late = vi.fn(async () => {});
     const scope = application.container.createScope();
     const session = scope.make(Session);
 
     await session.start(id);
-    session.regenerate(); // an ended id is waiting: settle() of a locked session writes and destroys nothing, so no effect holds
+    session.regenerate(); // an ended id is waiting
     session.lock(() => false);
-    session.afterSave(late);
-    session.afterEnd(late);
+    expect(() => session.afterSave(late)).toThrow(/afterSave\(\) on a session that is saved already/);
+    expect(() => session.afterEnd(late)).toThrow(/afterEnd\(\) on a session that is saved already/);
     expect((await session.settle()).effects).toEqual([]);
     expect(late).not.toHaveBeenCalled();
   });
