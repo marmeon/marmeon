@@ -67,6 +67,7 @@ export function nodeListener(answer: Answer): RequestListener {
       return;
     }
 
+    // This listener holds `request` until it fires, and a request derived from it (see `derivedFrom`) lives as long as it does.
     outgoing.once('close', () => {
       if (!outgoing.writableEnded)
         aborter.abort(incoming.errored ?? new Error('The client closed the connection before the answer.'));

@@ -1,4 +1,5 @@
 import { BlockList, isIP } from 'node:net';
+import { derivedFrom } from './derived-request.ts';
 
 /**
  * Whether an entry of `SERVER_TRUSTED_PROXIES` is one: `*`, an address (`127.0.0.1`, `::1`) or a range (`10.0.0.0/8`, `fd00::/8`).
@@ -101,10 +102,13 @@ export function forwardedRequest(request: Request, remote: string | undefined, t
   if (!changed) return request;
   const hasBody = request.body !== null && request.method !== 'GET' && request.method !== 'HEAD';
 
-  return new Request(url, {
-    method: request.method,
-    headers: request.headers,
-    signal: request.signal,
-    ...(hasBody ? { body: request.body, duplex: 'half' } : {}),
-  } as RequestInit);
+  return derivedFrom(
+    request,
+    new Request(url, {
+      method: request.method,
+      headers: request.headers,
+      signal: request.signal,
+      ...(hasBody ? { body: request.body, duplex: 'half' } : {}),
+    } as RequestInit),
+  );
 }

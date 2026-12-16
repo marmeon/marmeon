@@ -169,7 +169,7 @@ export class LiveStreamController {
       if (asked && followed.length === 0) return refuse(403, 'Not allowed to follow these channels.');
     }
 
-    // A HEAD is checked like a GET and answers with the headers alone: its response ends at once, so no abort would ever close a stream.
+    // A HEAD is checked like a GET and answers with the headers alone: a HEAD needs no stream, and the abort after it is nothing to lean on.
     if (ctx.request.method === 'HEAD') return new Response(null, { status: 200, headers: STREAM_HEADERS });
 
     // The hub counts the streams of the process and of the session itself (503, 429) — atomically, in `open()`.
