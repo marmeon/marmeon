@@ -290,7 +290,7 @@ export class AccountSessions {
 
   /**
    * Ends what belongs to an account whose row is deleted: its sign-ins (remember-me tokens with them), API tokens, password-reset links
-   * (the address in both forms) and pending change of address at once, its stored sessions and live streams once the transaction commits.
+   * (the address in both forms) and pending change of address at once, its stored sessions and live streams once the transaction commits (with a second pass over what a request stored meanwhile).
    * Call it inside the transaction that deletes the row, right after the delete. Answers `exists`, with nothing written, while
    * `UserProvider.findById()` still finds the id (use `end()` for an account that stays). Throws a `TypeError` for an argument that is
    * not an id and an address (`email: null` for none), and error A6 before writing anything when a store lacks a method it needs; a
@@ -346,7 +346,7 @@ export class AccountSessions {
       }
 
       if (inside) {
-        // Rows a request stored between the steps above and the commit; this narrows the window and does not close it.
+        // Sign-ins, links, tokens and changes a request stored between the steps above and the commit; this narrows the window and does not close it.
         try {
           await signIns.endAll(forgotten);
         } catch (error) {
@@ -357,6 +357,25 @@ export class AccountSessions {
           if (resets && email !== null) await forgetResetLinks(resets, { email });
         } catch (error) {
           logQuietly(logger(), 'error', 'The reset links of a deleted account could not be deleted after the commit', { error });
+        }
+
+        try {
+          await access?.revokeAll(forgotten);
+        } catch (error) {
+          logQuietly(logger(), 'error', 'The API tokens of a deleted account could not be revoked after the commit', { error });
+        }
+
+        try {
+          await changes?.forget(forgotten);
+        } catch (error) {
+          logQuietly(
+            logger(),
+            'error',
+            'The pending change of address of a deleted account could not be dropped after the commit',
+            {
+              error,
+            },
+          );
         }
       }
 

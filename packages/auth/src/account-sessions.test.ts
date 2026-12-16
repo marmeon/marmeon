@@ -505,6 +505,44 @@ describe('AccountSessions.forget()', () => {
     expect(await signInOwners(booted)).toEqual(['2']);
   });
 
+  it('deletes an API token stored after forget() and before the commit', async () => {
+    const booted = await setup();
+    const { users, accounts, connections, access } = booted;
+
+    users.rows.delete(1);
+    await connections.transaction(async () => {
+      await accounts.forget({ id: 1, email: STORED });
+      await access.create(1, 'late', { abilities: ['*'], expiresIn: null });
+      expect(await tokenOwners(booted), 'stored inside').toEqual(['1', '2']);
+    });
+
+    expect(await tokenOwners(booted)).toEqual(['2']);
+  });
+
+  it('deletes a pending change of address stored after forget() and before the commit', async () => {
+    const booted = await setup();
+    const { users, accounts, connections } = booted;
+
+    users.rows.delete(1);
+    await connections.transaction(async () => {
+      await accounts.forget({ id: 1, email: STORED });
+      await connections
+        .get<any>()
+        .insertInto('email_changes')
+        .values({
+          user_id: 1,
+          email: 'late@example.com',
+          token_hash: 'z'.repeat(64),
+          expires_at: new Date(Date.now() + 3_600_000),
+          created_at: new Date(),
+        })
+        .execute();
+      expect(await changeOwners(booted), 'stored inside').toEqual(['1', '2']);
+    });
+
+    expect(await changeOwners(booted)).toEqual(['2']);
+  });
+
   it('answers ok when the session store fails after the commit, and logs it', async () => {
     const booted = await setup('database');
     const logged = vi.spyOn(booted.application.container.make(Logger), 'error');

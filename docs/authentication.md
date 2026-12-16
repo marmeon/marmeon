@@ -1197,8 +1197,8 @@ Use `end()` for an account that stays. A provider must read what the transaction
 
 A failure of the session store is logged and not thrown, inside a transaction and outside one: the account is gone, and each of its sessions ends at its next request.
 Outside a transaction, after the delete committed, everything runs at once, and a failing sign-in, token or link store throws and leaves the later steps for a second call: `forget()` is safe to repeat. Inside a transaction, the sessions
-store and the live streams follow the commit, and nothing of that runs after a rollback. After the commit `forget()` also deletes sign-ins and
-reset links that a request stored since, which narrows the following window and does not close it: a request that read the account before the
+store and the live streams follow the commit, and nothing of that runs after a rollback. After the commit `forget()` also deletes the sign-ins, API tokens,
+reset links and pending change of address that a request stored since, which narrows the following window and does not close it: a request that read the account before the
 delete committed can still store a reset link after that, and it lives for `AUTH_RESET_MINUTES` at most. Delete the links of an
 address in the transaction that invites the same address again.
 
