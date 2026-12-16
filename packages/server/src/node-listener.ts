@@ -40,6 +40,9 @@ class Refused extends Error {}
  * when it names no host or its host holds `/ \ ? # @`, when `new URL` reads another host than the Host line names for a target that is a path (`2130706433` for `127.0.0.1`), or when it has more than one Host line. The peer address comes from the
  * socket only, and the text of an error of a body is never sent to the client.
  * A `TRACE` (and `CONNECT`, `TRACK`, should Node pass them on) is answered `501` and never reaches `answer`.
+ * The `signal` of the request aborts when the client closes the connection before the answer ended, and, for a `HEAD`, once its
+ * answer is sent: the body of that answer is never read, and an app's stream that stops on the abort is freed. Work after the
+ * response of a HEAD (`terminate()`, `afterResponse.defer()`) may find the signal aborted.
  * A rejection of `answer` or of the body is for the caller to answer: wrap the listener in `guarded`.
  */
 export function nodeListener(answer: Answer): RequestListener {
@@ -64,9 +67,13 @@ export function nodeListener(answer: Answer): RequestListener {
       return;
     }
 
+    // This listener holds `request` until it fires, and a request derived from it (see `derivedFrom`) lives as long as it does.
     outgoing.once('close', () => {
       if (!outgoing.writableEnded)
         aborter.abort(incoming.errored ?? new Error('The client closed the connection before the answer.'));
+      // The body of a HEAD answer is dropped unread, so what the app holds for it (a timer, a subscription) is freed by this abort.
+      else if (request.method === 'HEAD')
+        aborter.abort(new Error('The answer to a HEAD request was sent; its body is not read.'));
     });
     // A body the kernel cancelled destroys `incoming` and takes `incoming.socket` with it, so the socket is kept here.
     const socket = incoming.socket;

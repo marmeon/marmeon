@@ -311,7 +311,7 @@ class DevtoolsPages {
     if (!query) return jsonResponse({ error: 'unknown type', types: ENTRY_TYPES }, 400);
     const rows = url.searchParams.get('rows') === '1';
 
-    // A HEAD ends at once and its signal never aborts: the headers alone, before any timer or stream exists.
+    // A HEAD needs no stream: it gets the headers alone, before any timer or stream exists, and the abort after it is nothing to lean on.
     if (request.method === 'HEAD') return new Response(null, { headers: STREAM_HEADERS });
     const closing = this.#closing();
     const encoder = new TextEncoder();

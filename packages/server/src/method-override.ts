@@ -1,3 +1,5 @@
+import { derivedFrom } from './derived-request.ts';
+
 /** The methods an HTML form can stand for with a `_method` field (it can only send GET and POST itself). */
 const OVERRIDES = new Set(['PUT', 'PATCH', 'DELETE']);
 
@@ -68,13 +70,16 @@ export async function overrideMethod(request: Request): Promise<Request> {
     cancel: (reason) => reader.cancel(reason),
   });
 
-  return new Request(request.url, {
-    method: method && OVERRIDES.has(method) ? method : request.method,
-    headers: request.headers,
-    body,
-    signal: request.signal,
-    duplex: 'half',
-  } as RequestInit);
+  return derivedFrom(
+    request,
+    new Request(request.url, {
+      method: method && OVERRIDES.has(method) ? method : request.method,
+      headers: request.headers,
+      body,
+      signal: request.signal,
+      duplex: 'half',
+    } as RequestInit),
+  );
 }
 
 function concat(chunks: readonly Uint8Array[], length: number): Uint8Array {

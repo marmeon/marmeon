@@ -3,6 +3,8 @@ import { createServer, type ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { connect, type AddressInfo, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { gzipSync } from 'node:zlib';
 import { createApplication, Logger, type Container, type LogContext } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
@@ -73,6 +75,19 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void, ex
   let produce!: (controller: ReadableStreamDefaultController<Uint8Array>) => void;
   const produced = new Promise<ReadableStreamDefaultController<Uint8Array>>((resolve) => (produce = resolve));
   let pulls = 0;
+  // The signal of the last request to `/watched`, and the controller of its stream.
+  let watched: { signal: AbortSignal; controller: ReadableStreamDefaultController<Uint8Array> } | undefined;
+  // Requests that reached `/counted` and `/overridden`, and aborts delivered to them: only counters, so nothing holds a signal.
+  const counted = { reached: 0, aborts: 0 };
+  let aborted!: () => void;
+  const abortSeen = new Promise<void>((resolve) => (aborted = resolve));
+  let release_slow!: () => void;
+  const slowGate = new Promise<void>((resolve) => (release_slow = resolve));
+  let slow: AbortSignal | undefined;
+  let slowStarted!: () => void;
+  const slowStart = new Promise<void>((resolve) => (slowStarted = resolve));
+  let watch!: () => void;
+  const watching = new Promise<void>((resolve) => (watch = resolve));
   const decoded = Buffer.from('DECODED '.repeat(100));
   const encoded = gzipSync(decoded);
   const upstream = createServer((_request, response) => {
@@ -190,6 +205,32 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void, ex
             Route.get('/json-short', () => json({ a: 1 }, { headers: { 'content-length': '500' } }));
             Route.get('/view-long', () => view('Home' as never, {}, { headers: { 'content-length': '5' } }));
             Route.get('/view-short', () => view('Home' as never, {}, { headers: { 'content-length': '50000' } }));
+            Route.get('/gated', () => slowGate.then(() => 'GATED'));
+            Route.match(['GET', 'PUT'], '/counted', ({ request }) => {
+              counted.reached++;
+              request.signal.addEventListener('abort', () => {
+                counted.aborts++;
+                aborted();
+              });
+
+              return new Response(new ReadableStream());
+            });
+            Route.get('/slow', ({ request }) => {
+              slow = request.signal;
+              slowStarted();
+
+              return new Promise<Response>(() => {});
+            });
+            Route.get('/watched', ({ request }) => {
+              return new Response(
+                new ReadableStream<Uint8Array>({
+                  start(controller) {
+                    watched = { signal: request.signal, controller };
+                    watch();
+                  },
+                }),
+              );
+            });
             // An app's producer: it has no cancel() of its own, so its controller must stay open.
             Route.get('/produced', () => new Response(new ReadableStream({ start: produce })));
             Route.get('/file', () => {
@@ -245,6 +286,14 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void, ex
     socket,
     cancelled,
     produced,
+    watching,
+    watched: () => watched!,
+    counted,
+    abortSeen,
+    serverClosed: clientGone,
+    openGate: release_slow,
+    slowStart,
+    slow: () => slow!,
     pulls: () => pulls,
     closed: new Promise<void>((resolve) => socket.on('close', () => resolve())),
     received: () => received,
@@ -253,6 +302,18 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void, ex
 
 // localhost: Vite's development server refuses a host it does not know.
 const get = (path: string, method = 'GET') => `${method} ${path} HTTP/1.1\r\nhost: localhost\r\n\r\n`;
+
+// Forces a garbage collection; the flag that exposes `gc` is set only for as long as it takes to get it.
+async function collect() {
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc') as () => void;
+
+  setFlagsFromString('--no-expose-gc');
+  for (let round = 0; round < 3; round++) {
+    gc();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
 
 describe.each(['production', 'development'] as const)('startServer in %s', (mode) => {
   it('a failed body behind another response takes the connection along', async () => {
@@ -394,6 +455,88 @@ describe.each(['production', 'development'] as const)('startServer in %s', (mode
     while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
     expect(() => producer.enqueue(new Uint8Array(1))).not.toThrow();
     producer.close();
+  });
+
+  it('HEAD aborts the signal of the request once its answer is sent, and the stream of the app is left alone', async () => {
+    const client = await serve(mode);
+
+    client.socket.write(get('/watched', 'HEAD') + get('/second'));
+    await client.watching;
+    const { signal, controller } = client.watched();
+
+    while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
+    expect(signal.aborted).toBe(true);
+    expect(() => controller.enqueue(new Uint8Array(1))).not.toThrow();
+    expect(client.socket.destroyed).toBe(false);
+    controller.close();
+  });
+
+  it('a client that leaves before the answer to its HEAD aborts the signal with the reason of a client that left', async () => {
+    const client = await serve(mode);
+
+    client.socket.write(get('/slow', 'HEAD'));
+    await client.slowStart;
+    const signal = client.slow();
+
+    client.socket.destroy();
+    if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    expect(signal.reason).toBeInstanceOf(Error);
+    expect((signal.reason as Error).message).toMatch(/^(The client closed the connection before the answer\.|aborted)$/);
+    expect(signal.aborted).toBe(true);
+  });
+
+  describe('behind a trusted proxy, whose request is rebuilt', () => {
+    const proxied = { SERVER_TRUSTED_PROXIES: '*' };
+
+    it('a HEAD whose request was rebuilt still aborts the listener of the app after a garbage collection', async () => {
+      const client = await serve(mode, undefined, proxied);
+      const heads = Array.from({ length: 20 }, () =>
+        get('/counted', 'HEAD').replace('\r\n\r\n', '\r\nx-forwarded-proto: https\r\n\r\n'),
+      ).join('');
+
+      client.socket.write(get('/gated') + heads + get('/second'));
+      while (client.counted.reached < 20) await new Promise((resolve) => setImmediate(resolve));
+      await collect();
+      client.openGate();
+      while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(client.counted.aborts).toBe(20);
+    });
+  });
+
+  it('a request whose method a form field overrode still aborts the listener of the app when the client leaves, without a proxy', async () => {
+    const client = await serve(mode);
+    const body = '_method=PUT&a=1';
+
+    client.socket.write(
+      get('/gated') +
+        `POST /counted HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/x-www-form-urlencoded\r\ncontent-length: ${body.length}\r\n\r\n${body}`,
+    );
+    while (client.counted.reached < 1) await new Promise((resolve) => setImmediate(resolve));
+    await collect();
+    client.socket.destroy();
+    await Promise.race([
+      client.abortSeen,
+      client.serverClosed.then(async () => {
+        for (let round = 0; round < 3; round++) await new Promise((resolve) => setImmediate(resolve));
+      }),
+    ]);
+    expect(client.counted.aborts).toBe(1);
+  });
+
+  it('GET does not abort the signal while the client reads, and aborts it when the client closes', async () => {
+    const client = await serve(mode);
+
+    client.socket.write(get('/watched'));
+    await client.watching;
+    const { signal, controller } = client.watched();
+
+    controller.enqueue(new TextEncoder().encode('TICK'));
+    while (!client.received().includes('TICK')) await new Promise((resolve) => client.socket.once('data', resolve));
+    expect(signal.aborted).toBe(false);
+    client.socket.destroy();
+    if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    expect(signal.aborted).toBe(true);
   });
 
   it('HEAD of a stream of the app never pulls it and sends no length', async () => {
