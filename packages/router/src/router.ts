@@ -16,6 +16,7 @@ import { addsConflicts, addsOf, runPipeline, type AddsConflict } from './middlew
 import { GLOBAL, MiddlewareGroups } from './middleware-groups.ts';
 import { createRequestState, lowerBodyLimit, type RequestState } from './request.ts';
 import { isLiveValidation, liveValidationFields, VALIDATED_HEADER } from './live-validation.ts';
+import { answeredMethods, shownMethods } from './route-table.ts';
 import {
   authorizeRequest,
   nothingToValidate,
@@ -40,7 +41,7 @@ import type {
   MiddlewareHandler,
 } from './types.ts';
 import { localLocation } from './local-location.ts';
-import { ANONYMOUS_REST, anonymousRestOf, matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
+import { ANONYMOUS_REST, anonymousRestOf, holdsDotSegment, matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
 import { requestPath } from './request-path.ts';
 import { restParam, restShape } from './rest-path.ts';
 import { fillPath, namesLocaleSegment, toSearchParams, urlFor, withoutLocale, type Query } from './url.ts';
@@ -241,7 +242,7 @@ export interface MiddlewareProblem extends AddsConflict {
 export interface RouteConflict {
   readonly first: RouteDefinition;
   readonly second: RouteDefinition;
-  /** The methods both answer; `HEAD` counts as `GET`, which answers it. */
+  /** The methods both answer; a route that answers `GET` answers `HEAD` too, so `HEAD` is listed only where `GET` is not. */
   readonly methods: readonly HttpMethod[];
   /** `rest`: `first` ends in a rest parameter (`/:path*`) that takes the path of `second`; otherwise both have the same path. */
   readonly kind: 'same-path' | 'rest';
@@ -278,8 +279,9 @@ export function describeRouteConflict(
   const shown = second.generatedFrom
     ? `${own} ${path(second)}${where(second)}, the address without a locale of ${path(second.generatedFrom)},`
     : `${own} ${path(second)}${where(second)}`;
-  const reached = new Set<string>(second.methods.map((method) => (method === 'HEAD' ? 'GET' : method)));
-  const dead = methods.length === reached.size && methods.every((method) => reached.has(method));
+  const reached = answeredMethods(second.methods);
+  const taken = answeredMethods(methods);
+  const dead = [...reached].every((method) => taken.has(method));
   const which = dead ? 'never answers' : `never answers for ${methods.join('|')}`;
   const why = kind === 'rest' ? 'takes the rest of that path' : 'has the same path';
 
@@ -832,14 +834,13 @@ export class Router {
     const conflicts: RouteConflict[] = [];
     /** The routes seen so far in registration order; `prefix` is the shape before the rest parameter of a route that ends in one. */
     const before: { readonly route: RouteDefinition; readonly shape: string; readonly prefix: string | undefined }[] = [];
-    // HEAD runs through the GET routes: a route of HEAD alone never matches, so it keeps nothing from a later route.
-    const answered = (first: RouteDefinition): readonly HttpMethod[] => first.methods.filter((method) => method !== 'HEAD');
+    // A route of HEAD alone answers HEAD: it takes HEAD from a later GET route, and an earlier GET route takes it from it.
 
     for (const route of this.registrationOrder) {
       if (this.#framework.has(route)) continue;
       // A localized route answers only the app's locales, so its first segment is no free parameter: it clashes with another localized route alone.
       const shape = route.localized ? `/:{locale}${routeShape(route.path.replace(/^\/:locale/, ''))}` : routeShape(route.path);
-      const open = new Set<HttpMethod>(route.methods.map((method) => (method === 'HEAD' ? 'GET' : method)));
+      const open = new Set(answeredMethods(route.methods));
 
       // In registration order, so each report names the earliest route that takes the methods; an earlier rest route answers its own prefix and every path below it.
       for (const { route: first, shape: firstShape, prefix } of before) {
@@ -853,10 +854,11 @@ export class Router {
 
         // The routes without a locale of two localized routes clash because the routes themselves do, which is reported once.
         if (kind === undefined || (route.generatedFrom && first.generatedFrom)) continue;
-        const shared = [...open].filter((method) => answered(first).includes(method));
+        const answered = answeredMethods(first.methods);
+        const shared = [...open].filter((method) => answered.has(method));
 
         if (shared.length === 0) continue;
-        conflicts.push({ first, second: route, methods: shared, kind });
+        conflicts.push({ first, second: route, methods: shownMethods(shared), kind });
         for (const method of shared) open.delete(method);
       }
 
@@ -888,6 +890,16 @@ export class Router {
     let input = given;
     const rest = restShape(route.path);
 
+    // Security invariant: a value that leaves its segment once decoded (`..%2F..%2Fsecret` is `../../secret`) would leave the file path
+    // or storage key a controller builds from it, or a URL as the WHATWG parser reads it (`holdsDotSegment`); other URL parsers read
+    // more, so a URL is built with `encodeURIComponent`. Checked here, where every value arrives (the kernel and direct callers), and as
+    // a string, so a JS caller's array or boxed string is read too. Before the rest block, so no redirect answers for such a value.
+    const refuses = (params: DispatchInput['params'], except?: string) =>
+      Object.entries(params).some(([name, value]) => name !== except && value !== undefined && holdsDotSegment(String(value)));
+    const refused = () => this.dispatchGlobal(given.request, () => Promise.reject(new HttpError(404)), options);
+
+    if (refuses(given.params, rest?.name)) return refused();
+
     if (rest) {
       // Security invariant: the value is worked out from the raw path, never from the server's match (`%2F` and `//host` would
       // reach the controller as paths of this site), and it replaces whatever a caller passed under that name.
@@ -905,6 +917,8 @@ export class Router {
 
       // A trailing `/*` has no name: its value serves the redirects of a localized route and never reaches `ctx.params`.
       input = { request: given.request, params: { ...given.params, [rest.name]: found.value } };
+      // The value the router read from the raw path is checked like the others.
+      if (refuses(input.params)) return refused();
     }
 
     // Read at every request from what the owner of the locales holds (the options' wins, also with none): nothing about the mode is kept here.
@@ -959,7 +973,7 @@ export class Router {
     try {
       path = fillPath(route.routeName ?? route.path, withoutLocale(route.path), values).path;
     } catch {
-      // The server matches the decoded path: `%2E%2E` arrives as `..`, which `fillPath` refuses — such a URL is no page.
+      // `dispatch` refuses values that hold a dot segment before this runs; this keeps the 404 should `fillPath` throw for another reason.
       path = undefined;
     }
 

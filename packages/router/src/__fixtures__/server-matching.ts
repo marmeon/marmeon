@@ -1,8 +1,8 @@
 /**
  * What the route table answers, frozen. `ROUTE_SETS` are route lists in registration order (a route's id is its index),
- * `PATHS` the raw request paths and `METHODS` the methods each is asked with; HEAD is asked as GET, as the dispatcher
- * does. `EXPECTED` holds, per set, every request that matches something: the methods asked, the path, and the hits in
- * order, each `[id, values read]`. A request not listed matches nothing. An entry with a `reason` marks a pattern the
+ * `PATHS` the raw request paths and `METHODS` the methods each is asked with; HEAD is asked as HEAD, and an entry that
+ * lists GET answers it too. `EXPECTED` holds, per set, every request that matches something: the methods asked, the path,
+ * and the hits in order, each `[id, values read]`. A request not listed matches nothing. An entry with a `reason` marks a pattern the
  * table reads in its own way, for example a brace in fixed text or a constraint holding braces; `reason` says in words
  * what the table does there.
  */
@@ -1331,13 +1331,24 @@ export const EXPECTED: Readonly<Record<string, readonly FixtureAnswer[]>> = {
     },
     { methods: ['POST', 'OPTIONS', 'PATCH'], path: '/up/ready', hits: [[4, {}]] },
     {
-      methods: ['GET', 'HEAD'],
+      methods: ['GET'],
       path: '/head-only',
       hits: [
         [4, {}],
         [9, { page: 'head-only' }],
         [24, {}],
       ],
+    },
+    {
+      methods: ['HEAD'],
+      path: '/head-only',
+      hits: [
+        [4, {}],
+        [9, { page: 'head-only' }],
+        [13, {}],
+        [24, {}],
+      ],
+      reason: 'A route of HEAD alone answers HEAD in its place in the order; GET never reaches it.',
     },
     { methods: ['POST', 'OPTIONS', 'PATCH'], path: '/head-only', hits: [[4, {}]] },
     {

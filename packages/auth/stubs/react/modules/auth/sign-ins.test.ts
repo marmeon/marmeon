@@ -129,11 +129,13 @@ describe('the sign-ins on the security page', { timeout: 30_000 }, () => {
     const bobsId = (await listed(bobs.as()))[0]!.id;
 
     // Each answer is the toast of an ended sign-in — a request after one that flashed would carry both, so the page in between takes the toast.
-    for (const id of [bobsId, 'A'.repeat(22), '..%2Fx']) {
+    for (const id of [bobsId, 'A'.repeat(22)]) {
       const answer = await laptop.as().post(`/settings/sign-ins/${id}/end`).assertRedirect('/settings/security');
       expect(answer.flashed().map((message) => message.data)).toEqual([expect.objectContaining({ kind: 'success', message: 'Signed out.' })]);
       await laptop.as().navigating().get('/settings/security'); // the page consumes the toast
     }
+    // An id that leaves its segment once decoded never reaches the action: the router answers 404.
+    await laptop.as().post('/settings/sign-ins/..%2Fx/end').assertNotFound();
     await bobs.as().get('/dashboard').assertAuthenticated(bob);
   });
 

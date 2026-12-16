@@ -27,8 +27,7 @@ export interface TableMatch<T> {
 export interface RouteTable<T> {
   /**
    * Every entry that answers `method` and `path` (a path as `requestPath` reads it), earlier entries first. The caller
-   * iterates and decides whether to go on. `method` is compared as given: `HEAD` is no `GET` here, so an entry for `HEAD` alone
-   * answers only a `HEAD` the caller passes.
+   * iterates and decides whether to go on. An entry that lists `GET` answers `HEAD` too; an entry for `HEAD` alone answers only `HEAD`.
    */
   match(method: string, path: string): Iterable<TableMatch<T>>;
 }
@@ -45,6 +44,30 @@ interface Compiled<T> {
 }
 
 /**
+ * The methods an entry with `methods` answers: those it lists, and `HEAD` when it lists `GET`.
+ *
+ * @internal
+ */
+export function answeredMethods<M extends string>(methods: readonly M[]): ReadonlySet<M | 'HEAD'> {
+  const answered = new Set<string>(methods);
+
+  if (answered.has('GET')) answered.add('HEAD');
+
+  return answered as ReadonlySet<M | 'HEAD'>;
+}
+
+/**
+ * `methods` as a message shows them: without `HEAD` where `GET` is in the list, since `GET` answers it.
+ *
+ * @internal
+ */
+export function shownMethods<M extends string>(methods: Iterable<M>): M[] {
+  const list = [...methods];
+
+  return (list as readonly string[]).includes('GET') ? list.filter((method) => method !== 'HEAD') : list;
+}
+
+/**
  * Compiles `entries` into a table: the path is read strictly (a trailing `/` counts, upper and lower case differ), a parameter
  * fills one segment, an optional one may be left out, and `/:path*` or a trailing `/*` is the pattern's tail, zero or more segments. A parameter
  * value is decoded with `decodeParam`. Each pattern is read once, here; matching never throws.
@@ -55,7 +78,7 @@ export function compileRouteTable<T>(entries: readonly TableEntry<T>[]): RouteTa
   const compiled = entries.map((entry): Compiled<T> => {
     const { prefix, regexp, names } = compilePattern(entry.pattern);
 
-    return { methods: new Set<string>(entry.methods), entry, prefix, regexp, names };
+    return { methods: answeredMethods(entry.methods), entry, prefix, regexp, names };
   });
 
   return {

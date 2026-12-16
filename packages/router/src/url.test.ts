@@ -22,6 +22,17 @@ describe('fillPath / urlFor', () => {
       expect(fillPath('posts.show', '/posts/:slug', { slug }).path).toBe(`/posts/${slug}`);
   });
 
+  it.each(['../secret', 'a/../b', '..?x', '..#x', '%2\te%2\te', '.\t./admin', '%2e%2e/admin', '.%2e/admin', '..\\x', '.. '])(
+    'refuses %j as a parameter value: a dot segment in it leads to another route',
+    (slug) => {
+      expect(() => fillPath('posts.show', '/posts/:slug', { slug })).toThrow('cannot be [');
+    },
+  );
+
+  it.each(['..x', 'a.b', '...', '%2e%2ex', 'a/b', 'a?b'])('lets %j be a parameter value', (slug) => {
+    expect(fillPath('posts.show', '/posts/:slug', { slug }).path).toBe(`/posts/${encodeURIComponent(slug)}`);
+  });
+
   it('fills required, constrained and optional parameters and returns the rest', () => {
     expect(fillPath('teams.show', '/teams/:team{[a-z]+}/:tab?', { team: 'core' })).toEqual({ path: '/teams/core', rest: {} });
     expect(fillPath('teams.show', '/teams/:team{[a-z]+}/:tab?', { team: 'core', tab: 'members', page: 2 })).toEqual({

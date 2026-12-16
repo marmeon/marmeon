@@ -1,7 +1,7 @@
 import type { Router } from '@marmeon/router';
 import type { UrlLocales } from '@marmeon/router/internal';
 import { withCode } from '@marmeon/core/internal';
-import { asciiLower, matchParams, tokenizePattern, withoutLocale } from '@marmeon/router/internal';
+import { answeredMethods, asciiLower, matchParams, shownMethods, tokenizePattern, withoutLocale } from '@marmeon/router/internal';
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -114,8 +114,8 @@ export function checkLocalizedRoutes(
   const taken = router.registrationOrder.filter((route) => !route.generatedFrom);
 
   if (unprefixed !== undefined) {
-    // HEAD is answered through the GET routes: a route of HEAD alone never runs, so it answers nothing (as `routeConflicts` counts).
-    const methodsOf = (route: { methods: readonly string[] }) => new Set(route.methods.filter((method) => method !== 'HEAD'));
+    // A route that lists GET answers HEAD too, and one of HEAD alone answers HEAD (as `routeConflicts` counts).
+    const methodsOf = (route: { methods: readonly string[] }) => new Set(answeredMethods(route.methods));
     const listed = router.routes.some((route) => route.inSitemap);
     const order = router.registrationOrder;
 
@@ -151,7 +151,7 @@ export function checkLocalizedRoutes(
         throw new Error(
           withCode(
             'H9',
-            `${source.methods.join('|')} ${path(source)} (Route.localized()) answers ${shared.join('|')} ${path(later)} at the address of the default locale without a prefix [${unprefixed}] (${path(address)}), ahead of ${later.methods.join('|')} ${path(later)}: that route would never run. Register ${path(later)} before it, or answer the rest of the paths with Route.fallback(). See docs/routing.md#the-default-locale-without-a-prefix.`,
+            `${source.methods.join('|')} ${path(source)} (Route.localized()) answers ${shownMethods(shared).join('|')} ${path(later)} at the address of the default locale without a prefix [${unprefixed}] (${path(address)}), ahead of ${later.methods.join('|')} ${path(later)}: that route would never run. Register ${path(later)} before it, or answer the rest of the paths with Route.fallback(). See docs/routing.md#the-default-locale-without-a-prefix.`,
           ),
         );
       }
@@ -165,7 +165,7 @@ export function checkLocalizedRoutes(
         throw new Error(
           withCode(
             'H9',
-            `${other.methods.join('|')} ${path(other)} and ${source.methods.join('|')} ${path(source)} (Route.localized()) both answer ${shared.join('|')} ${path(address)}: the address of the default locale without a prefix [${unprefixed}] is that route's. Give ${path(other)} another path, or register it through Route.localized(). See docs/routing.md#the-default-locale-without-a-prefix.`,
+            `${other.methods.join('|')} ${path(other)} and ${source.methods.join('|')} ${path(source)} (Route.localized()) both answer ${shownMethods(shared).join('|')} ${path(address)}: the address of the default locale without a prefix [${unprefixed}] is that route's. Give ${path(other)} another path, or register it through Route.localized(). See docs/routing.md#the-default-locale-without-a-prefix.`,
           ),
         );
       }
@@ -178,15 +178,21 @@ export function checkLocalizedRoutes(
     const source = variant.generatedFrom;
 
     if (!source) continue;
+    const mine = answeredMethods(variant.methods);
     const other = taken.find(
-      (route) => route !== source && route.methods.includes('GET') && trimmed(route.path) === trimmed(variant.path),
+      (route) =>
+        route !== source &&
+        trimmed(route.path) === trimmed(variant.path) &&
+        answeredMethods(route.methods)
+          .values()
+          .some((m) => mine.has(m)),
     );
 
     if (other) {
       throw new Error(
         withCode(
           'H9',
-          `GET ${path(other)} and GET ${path(source)} (Route.localized()) both answer GET ${path(variant)}: the URL without a locale redirects to the visitor's language. Give ${path(other)} another path, or register it through Route.localized(). See docs/routing.md#routes-under-a-locale.`,
+          `${other.methods.join('|')} ${path(other)} and ${source.methods.join('|')} ${path(source)} (Route.localized()) both answer ${shownMethods([...answeredMethods(other.methods)].filter((m) => mine.has(m))).join('|')} ${path(variant)}: the URL without a locale redirects to the visitor's language. Give ${path(other)} another path, or register it through Route.localized(). See docs/routing.md#routes-under-a-locale.`,
         ),
       );
     }

@@ -43,3 +43,19 @@ describe('routes that are islands', () => {
     ]);
   });
 });
+
+describe('routes filtered by method', () => {
+  it('lists a route that answers GET for HEAD too, and a route for HEAD alone only for HEAD', async () => {
+    const entry = (path: string, methods: string[]) => ({ methods, path, name: null, island: false });
+    const routes = [entry('/get', ['GET']), entry('/head', ['HEAD']), entry('/post', ['POST'])];
+
+    answer({ document: { format: 1, routes } });
+    const head = (await ROUTES_TOOL.run({ method: 'HEAD' }, context)) as unknown as { routes: { path: string }[] };
+
+    expect(head.routes.map((route) => route.path)).toEqual(['/get', '/head']);
+    answer({ document: { format: 1, routes } });
+    const get = (await ROUTES_TOOL.run({ method: 'GET' }, context)) as unknown as { routes: { path: string }[] };
+
+    expect(get.routes.map((route) => route.path)).toEqual(['/get']);
+  });
+});

@@ -103,11 +103,14 @@ describe('compileRouteTable()', () => {
     expect(matched(entries, '/a', 'OPTIONS').map((found) => found.value)).toEqual(['all']);
   });
 
-  it('does not read HEAD as GET: an entry for HEAD alone never answers a GET, and a GET entry never a HEAD', () => {
+  it('lets an entry that lists GET answer HEAD too, and one for HEAD alone answer only HEAD, in registration order', () => {
     const entries = [entry('/a', 'head', ['HEAD']), entry('/a', 'get')];
+    const reversed = [entry('/a', 'get'), entry('/a', 'head', ['HEAD'])];
 
     expect(matched(entries, '/a', 'GET').map((found) => found.value)).toEqual(['get']);
-    expect(matched(entries, '/a', 'HEAD').map((found) => found.value)).toEqual(['head']);
+    expect(matched(entries, '/a', 'HEAD').map((found) => found.value)).toEqual(['head', 'get']);
+    expect(matched(reversed, '/a', 'HEAD').map((found) => found.value)).toEqual(['get', 'head']);
+    expect(matched([entry('/a', 'all', ['ALL'])], '/a', 'HEAD').map((found) => found.value)).toEqual(['all']);
   });
 
   it('reads constraints with nested braces and refuses another prefix', () => {
@@ -178,11 +181,7 @@ describe('the frozen answers of the table', () => {
 
       for (const method of METHODS) {
         const answer = answers.find((candidate) => candidate.path === raw && candidate.methods.includes(method));
-        // HEAD is dispatched as GET before the table is asked.
-        const hits = [...table.match(method === 'HEAD' ? 'GET' : method, requestPath(url))].map((found) => [
-          found.value,
-          sorted(found.params),
-        ]);
+        const hits = [...table.match(method, requestPath(url))].map((found) => [found.value, sorted(found.params)]);
 
         asked++;
         if (answer !== undefined) listed.add(answer);

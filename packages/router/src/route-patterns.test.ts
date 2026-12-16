@@ -175,10 +175,10 @@ describe('a link built from a pattern', () => {
     expect(() => fillPath('x', '/blog/:slug/:page?', { slug: 'a', page: value })).toThrow('a dot segment leads to another route');
   });
 
-  it('encodes `%2E%2E`, `/`, `?` and `#` in a value instead of passing them on', () => {
-    expect(fillPath('x', '/blog/:slug', { slug: '%2E%2E' }).path).toBe('/blog/%252E%252E');
+  it('encodes `/`, `?` and `#` in a value instead of passing them on, and refuses `%2E%2E`, which the server reads as `..` once more', () => {
+    expect(() => fillPath('x', '/blog/:slug', { slug: '%2E%2E' })).toThrow('a dot segment leads to another route');
     expect(fillPath('x', '/blog/:slug', { slug: 'a/b?c#d' }).path).toBe('/blog/a%2Fb%3Fc%23d');
-    expect(fillPath('x', '/archive/:year{[0-9]{4}}', { year: '2026}/..' }).path).toBe('/archive/2026%7D%2F..');
+    expect(fillPath('x', '/archive/:year{[0-9]{4}}', { year: '2026}/x' }).path).toBe('/archive/2026%7D%2Fx');
   });
 });
 

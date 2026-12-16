@@ -4,7 +4,7 @@
  * `@marmeon/http/page` (as `@marmeon/router/url`).
  */
 
-import { matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
+import { holdsDotSegment, matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
 
 /** A value for a path parameter: `{ user: 7 }` or `{ user: 'ada' }`. */
 export type Param = string | number;
@@ -157,8 +157,8 @@ export function fillPath(
       throw new Error(`Missing required parameter [${key}] for route [${name}].`);
     }
 
-    // A browser resolves even `%2E%2E` as a dot segment: no encoding keeps the link on its route.
-    if (value === '.' || value === '..')
+    // A browser resolves even `%2E%2E` as a dot segment: no encoding keeps the link on its route. The server refuses the same values.
+    if (holdsDotSegment(String(value)))
       throw new Error(`Parameter [${key}] of route [${name}] cannot be [${value}]: a dot segment leads to another route.`);
     // The server counts the segments before a rest: a value it would read as more than one (or refuse) leads to a 404.
     const problem = hasRest ? restSegmentProblem(String(value)) : undefined;

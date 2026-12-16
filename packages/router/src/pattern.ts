@@ -259,6 +259,23 @@ function escapeRegExp(text: string): string {
 }
 
 /**
+ * Whether a decoded value holds a dot segment (`.` or `..`, ended by `/`, `\`, `?`, `#` or the end) at least as the WHATWG URL
+ * parser reads it when the value goes into a URL unencoded: tab and line breaks are dropped, `%2e` is a dot, and a space or control
+ * character after the dots does not count (the parser drops them at the end of a URL; read anywhere, on purpose, to fail closed).
+ * Another parser reads otherwise: whoever puts a value into a URL uses `encodeURIComponent`.
+ *
+ * @internal
+ */
+export function holdsDotSegment(value: string): boolean {
+  const read = value.replace(/[\t\n\r]/g, '').replace(/%2e/gi, '.');
+
+  if (!read.includes('.')) return false;
+
+  // oxlint-disable-next-line no-control-regex -- the C0 range and the space may follow the dots
+  return /(?:^|[/\\])\.\.?[\u0000-\u0020]*(?=[/\\?#]|$)/.test(read);
+}
+
+/**
  * Why `decoded` — one segment of the rest of a path, percent-decoded — cannot be part of it, or `undefined`: empty, a dot
  * segment, or holding a `/`, a `\` or a control character. With these refused, `'/' + path` is always a path of this site.
  * One rule for the server, which reads a request, and for `fillPath`, which builds a link.
@@ -270,6 +287,8 @@ export function restSegmentProblem(decoded: string): string | undefined {
   if (decoded.includes('\\')) return 'contains a \\';
   // oxlint-disable-next-line no-control-regex -- control characters are exactly what it refuses
   if (/[\u0000-\u001f\u007f]/.test(decoded)) return 'contains a control character';
+  // Read once more, as a URL parser does: `%2e%2e` (from `%252e%252e`) or `.. ` is a dot segment too.
+  if (holdsDotSegment(decoded)) return 'is a dot segment';
 
   return undefined;
 }

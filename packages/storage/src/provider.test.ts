@@ -152,8 +152,11 @@ describe('serving public disks', () => {
       const response = await kernel!.request(path);
 
       expect(response.status, path).toBe(404);
-      // A normalized dot-dot path gets the JSON 404, every other one the plain-text 404.
-      expect(await response.text(), path).toBe(path.startsWith('/storage/%2e%2e/') ? '{"message":"Not Found"}' : 'Not Found');
+      // A dot segment, as the URL parser resolves it or as the decoded value holds it, gets the router's JSON 404 before the disk is
+      // asked; every other path the disk's plain-text 404.
+      const dotSegment = /^\/storage\/(%2e%2e|\.\.)/i.test(path);
+
+      expect(await response.text(), path).toBe(dotSegment ? '{"message":"Not Found"}' : 'Not Found');
     }
 
     expect(await (await kernel!.request('/storage/ok.txt')).text()).toBe('ok');
