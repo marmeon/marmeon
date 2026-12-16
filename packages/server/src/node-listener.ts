@@ -11,6 +11,8 @@ const DOT_SEGMENT = /\/\.\.?(?:[/?#]|$)/;
 /** The mark the kernel and the file bodies share. */
 const RELEASABLE = Symbol.for('marmeon.body.release');
 const DEFAULT_CONTENT_TYPE = 'text/plain; charset=UTF-8';
+/** Answers to a HEAD whose GET has a body: they get the `Content-Type` that body gets. */
+const droppedBodies = new WeakSet<Response>();
 /** What is left of a request body nobody read is drained after the response, up to this long and this many bytes, so the connection can be reused. */
 const DRAIN_MILLISECONDS = 500;
 
@@ -251,6 +253,16 @@ async function lookAhead(
   return false;
 }
 
+/** Marks `head`, the answer to a HEAD, as one whose GET has a body that `head` does not carry. */
+export function markDroppedBody(head: Response): void {
+  droppedBodies.add(head);
+}
+
+/** Whether `response` is an answer to a HEAD marked with {@link markDroppedBody}. */
+export function hasDroppedBody(response: Response): boolean {
+  return droppedBodies.has(response);
+}
+
 /** Writes `response` to `outgoing`. The reader is cancelled when the client goes: a body that holds a file lets it go then. */
 async function send(outgoing: ServerResponse, response: Response, method: string): Promise<void> {
   const headers: Record<string, string | string[]> = {};
@@ -274,6 +286,9 @@ async function send(outgoing: ServerResponse, response: Response, method: string
   // A HEAD, 204 or 304 has no body to send: the kernel gives a HEAD none, and a stream that is there anyway is let go, not read.
   if (method === 'HEAD' || status === 204 || status === 304 || body === null) {
     void body?.cancel().catch(() => {});
+    // A HEAD carries the head of its GET (RFC 9110 §9.3.2), and the GET of a body without a type gets the default below.
+    if (method === 'HEAD' && status !== 204 && status !== 304 && (body !== null || droppedBodies.has(response)))
+      headers['content-type'] ??= DEFAULT_CONTENT_TYPE;
     if (body === null && method !== 'HEAD' && status !== 204 && status !== 304) head(0);
     else head();
     outgoing.end();

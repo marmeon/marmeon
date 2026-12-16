@@ -457,6 +457,8 @@ A `HEAD` request gets no `Content-Length` in these cases:
 
 The length is that of the value the handler returns for the `HEAD`, so a handler that returns another value for `HEAD` than for `GET` makes the two differ. Set `Content-Length` yourself on a response without one when clients need its size. `startServer()` sends a `Content-Length` of a route as the paragraph above says, and adds none beside a `Transfer-Encoding` of a route.
 
+`startServer()` sends `text/plain; charset=UTF-8` as the `Content-Type` of a body that has none. A `HEAD` request gets the same `Content-Type` as its `GET`. When the answer to the `HEAD` has no body already, because a handler or a middleware drops it on `HEAD` alone, the `HEAD` gets no default `Content-Type`. Set `Content-Type` yourself on such a response.
+
 A client that speaks HTTP/1.0 reads a response without a length to the end of the connection. It cannot tell a body that failed from a whole one, because `startServer()` closes the connection and that client takes the bytes it received as the answer. Put a proxy that speaks HTTP/1.1 in front.
 
 ### Compression
