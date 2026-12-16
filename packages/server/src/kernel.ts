@@ -129,7 +129,7 @@ import { checkHealthPaths, createHealthEndpoints, healthPathsOf } from './health
 import { ServerConfig } from './provider.ts';
 import { forwardedRequest, proxyMatcher } from './proxies.ts';
 import { serveAssets } from './assets.ts';
-import { nodeListener } from './node-listener.ts';
+import { hasDroppedBody, markDroppedBody, nodeListener } from './node-listener.ts';
 import { guarded } from './response-guard.ts';
 import { ServerTiming } from './server-timing.ts';
 import { createViteDevRenderer } from './vite.ts';
@@ -1641,7 +1641,8 @@ function pageSummary(
  * Only one that says it can be released is cancelled: a disk's. An app's stream is left alone, never read or pulled. The copy
  * carries the `Content-Length` of a body the framework built from a string (`knownLength`) and none else: not for a body-less
  * answer either, because a handler may drop the body on HEAD alone (a file of unknown size), and `0` would then differ from its
- * GET. A length or `transfer-encoding` the route set stays.
+ * GET. A length or `transfer-encoding` the route set stays. A copy of an answer with a body is marked for the listener's
+ * `Content-Type` ({@link markDroppedBody}).
  */
 function headAnswer(answer: Response): Response {
   const headers = new Headers(answer.headers);
@@ -1656,8 +1657,12 @@ function headAnswer(answer: Response): Response {
   const body = answer.body as (ReadableStream & { [RELEASABLE]?: boolean }) | null;
 
   if (body?.[RELEASABLE]) void body.cancel().catch(() => {});
+  const head = ownResponse(new Response(null, { status: answer.status, statusText: answer.statusText, headers }));
 
-  return ownResponse(new Response(null, { status: answer.status, statusText: answer.statusText, headers }));
+  // The listener gives it the `Content-Type` of the GET's body; an answer made by `headAnswer` already has no body of its own.
+  if (body !== null || hasDroppedBody(answer)) markDroppedBody(head);
+
+  return head;
 }
 
 /** The peer of a request handed to `fetch`: only the socket's address, and only as a string — nothing else a caller passes counts. */

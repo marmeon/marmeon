@@ -117,6 +117,7 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void) {
           openRoutes((Route) => {
             Route.get('/first', () => fileClosed.then(() => 'FIRST'));
             Route.get('/second', () => 'SECOND');
+            Route.get('/untyped', () => new Response(new TextEncoder().encode('UNTYPED')));
             Route.get('/wide', () => 'W\u00e9\u20ac\u{1F600}');
             Route.get('/fetched', async () => {
               const fetched = await fetch(upstreamUrl);
@@ -403,6 +404,30 @@ describe.each(['production', 'development'] as const)('startServer in %s', (mode
     expect(heads).toEqual(['content-length: 6', 'content-length: 6', 'content-length: 6']);
     expect(client.received().match(/SECOND/g)).toHaveLength(2);
     expect(client.socket.destroyed).toBe(false);
+  });
+
+  it('HEAD of a body without a type sends the Content-Type its GET sends', async () => {
+    const client = await serve(mode);
+
+    client.socket.write(get('/untyped') + get('/untyped', 'HEAD') + get('/second'));
+    while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
+    const [getHead, headHead] = client.received().split('HTTP/1.1 ').slice(1, 3);
+    const types = [getHead, headHead].map((head) => head!.match(/^content-type: (.*)\r$/im)?.[1]);
+
+    expect(getHead).toContain('UNTYPED');
+    expect(headHead).not.toContain('UNTYPED');
+    expect(types).toEqual(['text/plain; charset=UTF-8', 'text/plain; charset=UTF-8']);
+  });
+
+  it('HEAD of an answer without a body sends no Content-Type, as its GET', async () => {
+    const client = await serve(mode);
+
+    client.socket.write(get('/manual') + get('/manual', 'HEAD') + get('/second'));
+    while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
+    const heads = client.received().split('HTTP/1.1 ').slice(1, 3);
+
+    expect(heads.map((head) => head.slice(0, 3))).toEqual(['302', '302']);
+    for (const head of heads) expect(head.toLowerCase()).not.toContain('content-type');
   });
 
   it('HEAD of a body with multi-byte characters sends the length its GET sends', async () => {

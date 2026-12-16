@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { connect, type AddressInfo, type Socket } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { KernelConnection } from './kernel.ts';
-import { DRAIN_BYTES, drain, nodeListener } from './node-listener.ts';
+import { DRAIN_BYTES, drain, markDroppedBody, nodeListener } from './node-listener.ts';
 import { guarded } from './response-guard.ts';
 
 type Answer = (request: Request, connection: KernelConnection) => Promise<Response> | Response;
@@ -421,6 +421,50 @@ describe('the response', () => {
 
     expect(text).toMatch(/content-length: 5\r\n/i);
     expect(text.endsWith('\r\n\r\n')).toBe(true);
+  });
+
+  describe('the Content-Type of a HEAD', () => {
+    const head = (target = '/') => `HEAD ${target} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n`;
+    const typeOf = (text: string) => text.match(/^content-type: (.*)\r$/im)?.[1];
+    const marked = (init?: ResponseInit) => {
+      const response = new Response(null, init);
+
+      markDroppedBody(response);
+
+      return response;
+    };
+
+    it('is the default of its GET when the GET has a body without a type', async () => {
+      const port = await listen(() => marked());
+
+      expect(typeOf(await raw(port, head()))).toBe('text/plain; charset=UTF-8');
+    });
+
+    it('is the one the answer names', async () => {
+      const port = await listen(() => marked({ headers: { 'content-type': 'image/png' } }));
+
+      expect(typeOf(await raw(port, head()))).toBe('image/png');
+    });
+
+    it('is none when the GET has no body either', async () => {
+      const port = await listen(() => new Response(null));
+
+      expect(typeOf(await raw(port, head()))).toBeUndefined();
+    });
+
+    it.each([204, 304])('is none for a %i, as its GET', async (status) => {
+      const port = await listen(() => marked({ status }));
+
+      expect(typeOf(await raw(port, head()))).toBeUndefined();
+    });
+
+    it('is the default for an answer that still has a body, and the body is not sent', async () => {
+      const port = await listen(() => new Response(new TextEncoder().encode('BODY')));
+      const text = await raw(port, head());
+
+      expect(typeOf(text)).toBe('text/plain; charset=UTF-8');
+      expect(text).not.toContain('BODY');
+    });
   });
 
   it('answers a whole 500 when the body fails on its first read, without its text', async () => {
