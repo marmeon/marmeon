@@ -6,6 +6,7 @@ import {
   missingEmailChangeMethod,
   missingSignInMethod,
   passwordHashWritten,
+  guardedWriteRefused,
   writeRefused,
 } from './account-sessions.ts';
 import { PasskeyRemoved, TwoFactorDisabled } from './events.ts';
@@ -14,7 +15,7 @@ import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import { APP_GUARD_NAMES } from './guard-names.ts';
 import { forgetResetLinks } from './password-reset.ts';
 import { logQuietly } from './quiet-log.ts';
-import { readCommittedTransaction } from './mysql.ts';
+import { onMysql, readCommittedTransaction } from './mysql.ts';
 import { passwordResetHooks } from './reset-hooks.ts';
 import { factorSources, NoTwoFactorState } from './two-factor/state.ts';
 import type { AuthUser, AuthUserId, UserProvider } from './user.ts';
@@ -58,7 +59,7 @@ export class NewPassword {
    * writes the new key only over that one, in the statement of the hash (`expectedSessionKey`), and `keep`, the id of its own sign-in,
    * which stays without its remember-me token (every other sign-in ends). A new key written over the key of an
    * `AccountSessions.end()` that landed meanwhile would bring the ended session back, so a refused write throws {@link AccountClaimLost}
-   * (for a reset: only when the account is gone or its key is not `read`; a refusal over an unchanged key is error A5). A change also loses
+   * (for a reset: only when the account is gone or its key is not `read`; a refusal over an unchanged key is error A5; inside a transaction of the app on MySQL: every refusal). A change also loses
    * its claim over a later key found when it is read back; a reset stands, since its write held. Everything runs in one transaction, so that also rolls the tokens back.
    */
   async store(
@@ -130,12 +131,17 @@ export class NewPassword {
           throw new AccountClaimLost('The sessions of the account ended before its password was changed.');
 
         if (guarded) {
+          // Inside a transaction of the app on MySQL (REPEATABLE READ) the read below sees the snapshot from before the refused write, so it
+          // cannot tell: the compare-and-set already decided, and a refusal is a lost claim.
+          if (joined)
+            throw new AccountClaimLost('The account was deleted or got a new session key before its password was reset.');
           // A reset tells an account that was deleted or got a new key since its link was sealed (the race it guards against) from a
           // provider that refuses for another reason (error A5).
           const now = await users.findById(id as never);
 
           if (now === undefined || now.sessionKey !== read)
             throw new AccountClaimLost('The account was deleted or got a new session key before its password was reset.');
+          throw guardedWriteRefused('NewPassword');
         }
 
         throw writeRefused('NewPassword');
@@ -176,6 +182,8 @@ export class NewPassword {
     // Always in a transaction: a provider that breaks its contract (error A5) or a lost claim leaves neither the hash nor the revocations.
     // MySQL: the outermost transaction runs at READ COMMITTED, so that the factors read again after their removal are what is committed now, not the snapshot of the first read.
     const connections = this.#guard.connections();
+    // Whether the transaction below joins one of the caller's: on MySQL it keeps that one's snapshot, where it would run at READ COMMITTED.
+    const joined = onMysql(connections) && connections.inTransaction();
     const revoked = await readCommittedTransaction(connections, () => write(revokeTokens));
 
     if (revokeTokens)

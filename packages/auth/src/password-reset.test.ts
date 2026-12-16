@@ -548,7 +548,7 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
     claimable = true; // the account is there, with the key the link was sealed against: a refusal is a fault of the provider
     refuseWrites = true;
     await expect(broker().reset('ada@example.com', created.token, 'new password')).rejects.toThrow(
-      /^\[marmeon:A5\] PasswordBroker|^\[marmeon:A5\] NewPassword/,
+      /^\[marmeon:A5\] NewPassword: UserProvider\.updatePasswordHash\(\) answered false although the account still has the session key passed as expectedSessionKey/,
     );
     expect(hash).toBe(before);
     expect(events.map((event) => event.constructor.name)).not.toContain('PasswordReset');
@@ -561,7 +561,7 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
     claimable = true; // the account is there, with the key the link was sealed against: a refusal is a fault of the provider
     refuseWrites = true;
     await expect(broker(true).reset('ada@example.com', created.token, 'new password')).rejects.toThrow(
-      /^\[marmeon:A5\] NewPassword/,
+      /^\[marmeon:A5\] NewPassword: UserProvider\.updatePasswordHash\(\) answered false although/,
     );
     expect(await apiTokens.find(token.plainText), 'the token is still valid').toBeDefined();
     expect(events.map((event) => event.constructor.name)).not.toContain('PasswordReset');

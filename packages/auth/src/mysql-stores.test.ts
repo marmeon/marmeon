@@ -1,4 +1,4 @@
-import { ConsoleLogger, ok, type Logger } from '@marmeon/core';
+import { ConsoleLogger, err, ok, type Logger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, isUniqueViolation, sql } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -17,7 +17,11 @@ import { MemoryUsers } from './test-helpers/users.ts';
 import type { AuthUser } from './user.ts';
 import { PASSKEYS_TABLE, PasskeyStore, type NewPasskey } from './passkeys/store.ts';
 import { DatabaseAccessTokens } from './tokens.ts';
-import { DatabasePasswordResetTokens } from './password-reset.ts';
+import { DatabasePasswordResetTokens, PasswordBroker } from './password-reset.ts';
+import { SessionFingerprints } from './fingerprint.ts';
+import { PasswordHasher } from './hashing.ts';
+import { NO_LOGIN_LIMITS } from './test-helpers/login-limits.ts';
+import type { UserProvider } from './user.ts';
 import { DatabaseSignIns, SIGN_INS_TABLE } from './sign-ins.ts';
 import { RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE, TwoFactorStore } from './two-factor/store.ts';
 import { createHash } from 'node:crypto';
@@ -1604,6 +1608,102 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
         'the owner is told',
       ).toBe(true);
     });
+  });
+
+  describe('a reset inside a transaction of the app', () => {
+    const EMAIL = 'mysql-reset-claim@example.com';
+    const OLD_KEY = 'old-session-key-of-the-account-0123456789';
+    const hasher = new PasswordHasher({
+      driver: 'argon2id',
+      argon2: { memory: 1024, time: 1, parallelism: 1 },
+      scrypt: { cost: 10, blockSize: 8, parallelism: 1 },
+    });
+
+    beforeAll(async () => {
+      await sql`create table reset_accounts (id integer primary key, password text not null, session_key varchar(64), updated_at datetime(3))`.execute(
+        db(),
+      );
+    });
+    afterAll(async () => {
+      await sql`drop table reset_accounts`.execute(db());
+    });
+    beforeEach(async () => {
+      await sql`delete from reset_accounts`.execute(db());
+      await sql`delete from password_reset_tokens where email = ${EMAIL}`.execute(db());
+      await sql`insert into reset_accounts (id, password, session_key, updated_at) values (1, 'hash', ${OLD_KEY}, ${new Date(clock.now())})`.execute(
+        db(),
+      );
+    });
+
+    const accounts = (): UserProvider => {
+      const credentials = async (id: number) => {
+        const row = (
+          await sql<{
+            id: number;
+            password: string;
+            session_key: string | null;
+          }>`select id, password, session_key from reset_accounts where id = ${id}`.execute(db())
+        ).rows[0];
+
+        return row === undefined
+          ? undefined
+          : { user: { id: row.id, name: 'Ada', email: EMAIL }, passwordHash: row.password as never, sessionKey: row.session_key };
+      };
+      const writer = credentialWriter(db(), { table: 'reset_accounts' });
+
+      return {
+        findById: credentials as never,
+        findForSignIn: async (email) => (email === EMAIL ? credentials(1) : undefined),
+        updatePasswordHash: (id, hash, options) => writer.updatePasswordHash(id as number, hash, options),
+        updateSessionKey: (id, key, expected) => writer.updateSessionKey(id as number, key, expected),
+        updateEverySessionKey: (key) => writer.updateEverySessionKey(key),
+      };
+    };
+
+    // The password is hashed after the account was read; what `other` does lands in that time, on another connection.
+    it.each([
+      ['rotates the session key', () => sql`update reset_accounts set session_key = ${'k'.repeat(40)} where id = 1`],
+      ['deletes the row', () => sql`delete from reset_accounts where id = 1`],
+    ])(
+      'answers invalid-token and spends the link when another connection %s while the password is hashed',
+      async (_name, change) => {
+        const resets = new DatabasePasswordResetTokens(connections, clock);
+        const fingerprints = new SessionFingerprints({ key: new Uint8Array(32).fill(3), previousKeys: [] });
+        const hashing = { make: async (password: string) => (await change().execute(other.get<any>()), hasher.make(password)) };
+        const broker = new PasswordBroker(
+          guardContext({
+            users: accounts(),
+            passwordResets: resets,
+            settings: { resetMinutes: 60, resetThrottleSeconds: 0 } as never,
+            fingerprints,
+            newPassword: new NewPassword(
+              guardContext({
+                accessTokens: { revokeAll: async () => 0 } as never,
+                settings: { revokeTokensOnPasswordChange: false } as never,
+                signIns: signInStore({ endAll: async () => 0, dropToken: async () => {} }),
+                connections,
+                logger: silent,
+              }),
+            ),
+            signInThrottle: { ...NO_LOGIN_LIMITS, clearAccount: async () => {} } as never,
+          }),
+          hashing as never,
+          { dispatch: async () => {} } as never,
+        );
+        const created = await broker.createToken(EMAIL);
+
+        if (!created.ok) throw new Error('no token');
+        // Inside a transaction of the app, which keeps its REPEATABLE READ snapshot of the account.
+        const answer = await connections.transaction(() =>
+          broker.reset(EMAIL, created.value.token, 'a new password that is long enough'),
+        );
+
+        expect(answer).toStrictEqual(err({ kind: 'invalid-token' }));
+        const links = (await sql`select email from password_reset_tokens where email = ${EMAIL}`.execute(db())).rows;
+
+        expect(links, 'the link is spent').toEqual([]);
+      },
+    );
   });
 
   describe('deadlocks', () => {
