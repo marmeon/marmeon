@@ -115,7 +115,7 @@ interface EntryPair {
 
 /**
  * The JS and types entry of a subpath that a search for a class walks over: `undefined` for a subpath that has no JS entry or no
- * declaration file, or whose target discovery does not take (see {@link SubpathRefusal}). Discovery loads nothing from it then, and a class that only it exports is not found.
+ * declaration file, or whose target discovery does not take (see {@link SubpathRefusal}), or whose `exports` Node refuses. Discovery loads nothing from it then, and a class that only it exports is not found.
  */
 function searchedEntries(pkg: PackageInfo, subpath: string, conditions: readonly string[]): EntryPair | undefined {
   try {
@@ -124,9 +124,14 @@ function searchedEntries(pkg: PackageInfo, subpath: string, conditions: readonly
 
     return js && types ? { js, types } : undefined;
   } catch (cause) {
-    if (cause instanceof SubpathRefusal) return undefined;
+    if (cause instanceof SubpathRefusal || isExportsRefusal(cause)) return undefined;
     throw cause;
   }
+}
+
+/** Whether `cause` is the `DiscoveryError` that {@link jsEntryOf} makes of an `exports` Node refuses. */
+function isExportsRefusal(cause: unknown): cause is DiscoveryError {
+  return cause instanceof DiscoveryError && cause.cause instanceof ExportsRefusal;
 }
 
 /** What Node appends to a `main` that names no file, in its order. */
@@ -1772,7 +1777,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
 
 /** What a subpath whose target discovery does not take means for an injected class: it cannot be bound, and the start goes on. Any other error stays as it is. */
 function refusedWhileInjecting(cause: unknown, where: string): unknown {
-  if (cause instanceof SubpathRefusal || (cause instanceof DiscoveryError && cause.cause instanceof ExportsRefusal)) {
+  if (cause instanceof SubpathRefusal || isExportsRefusal(cause)) {
     return new DiscoveryError(`Cannot inject ${where}: ${withoutCode(cause.message)}`);
   }
 
@@ -1806,17 +1811,25 @@ function publicRef(
 // Freshness & loading
 // ---------------------------------------------------------------------------
 
-/** Node's own conditions: they stay out of the manifest's file name, though `module-sync` and `node-addons` are missing under some flags (the hash still tells them apart). */
+/** Node's own conditions: they stay out of the manifest's file name. */
 const NODE_CONDITIONS = new Set(['node', 'import', 'module-sync', 'node-addons', 'default', 'require']);
 /** What happens when `.marmeon/` cannot be written: a read-only image, a locked-down directory. */
 const UNWRITABLE = new Set(['EACCES', 'EPERM', 'EROFS']);
+
+/**
+ * `module-sync` and `node-addons` are missing under some Node flags. For the hash they always count: a manifest made without the flag
+ * stays fresh under it, so a start under `--no-addons` never regenerates one (which loads a parser that needs addons).
+ */
+const FLAG_CONDITIONS = new Set(['module-sync', 'node-addons']);
 
 /** Changes whenever installed dependencies or resolution conditions change. */
 export function manifestHash(root: string, conditions: readonly string[]): string {
   // Resolution depends on the *set* of conditions, not their order or repetition.
   const hash = createHash('sha256')
     .update(MANIFEST_VERSION)
-    .update([...new Set(conditions)].sort().join('\0'));
+    .update(
+      [...new Set([...conditions.filter((condition) => !FLAG_CONDITIONS.has(condition)), ...FLAG_CONDITIONS])].sort().join('\0'),
+    );
 
   hash.update(readFileSync(join(root, 'package.json')));
   // The same rule as the way up to the workspace: a lockfile above the last trusted folder counts as absent, and so does one that is no regular file.

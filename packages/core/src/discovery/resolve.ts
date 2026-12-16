@@ -897,7 +897,8 @@ export class SubpathRefusal extends Error {}
 /**
  * The K7 for an `exports` that Node refuses for a subpath: a target it refuses as written or cannot load, keys that mix subpaths and
  * conditions, a numeric condition key. Discovery turns it into a `DiscoveryError`; other callers (tinker, package migrations) treat the
- * entry as unusable. Unlike {@link SubpathRefusal}, a search over subpaths does not skip it.
+ * entry as unusable. The `DiscoveryError` stops the start at the entry `.` of a listed package; a search over subpaths skips it,
+ * like {@link SubpathRefusal}.
  */
 export class ExportsRefusal extends Error {}
 

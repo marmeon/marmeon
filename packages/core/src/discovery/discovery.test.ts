@@ -399,6 +399,18 @@ describe('marmeon discover', () => {
     }
   });
 
+  it.each([
+    ['--no-addons', ['--no-addons']],
+    ['--permission without --allow-addons', ['--permission']],
+    ['--no-require-module', ['--no-require-module']],
+  ])('finds the manifest made without a flag up to date under %s', async (_name, flags) => {
+    await loadDiscoveredPackages({ root: app, conditions: PROD });
+    const conditions = runtimeConditions(flags, '');
+
+    expect(conditions).not.toEqual(PROD);
+    expect((await loadDiscoveredPackages({ root: app, conditions })).regenerated).toBe(false);
+  });
+
   it('keeps one manifest per set of conditions — switching between the monorepo source and the published dist rewrites nothing', async () => {
     const mtime = (name: string) => statSync(join(app, '.marmeon', name)).mtimeMs;
 
@@ -2751,14 +2763,13 @@ describe("what a package's class may inject", () => {
       expect(modules(root).some((path) => path.includes('@acme/svc'))).toBe(false);
     });
 
-    it('refuses a target outside the package of a subpath that is only searched, as Node refuses it', () => {
+    it('starts when a subpath that is only searched is outside the package, which Node refuses, and loads nothing from it', () => {
       const root = realpathSync(tempDir('marmeon-inject-'));
 
       write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
       svc(join(root, 'node_modules/@acme/svc'), { exports: { '.': './index.js', './out': '../x.js' } });
-      expect(() => generateManifest({ root, conditions: PROD })).toThrow(
-        /maps "\.\/out" in "exports" to "\.\.\/x\.js", which Node refuses/,
-      );
+      expect(() => generateManifest({ root, conditions: PROD })).not.toThrow();
+      expect(modules(root)).toEqual(['node_modules/@acme/svc/index.js']);
     });
 
     it('does not bind a class to a subpath Node reads as a URL that an injected class imports, and starts', () => {
@@ -2784,7 +2795,7 @@ describe("what a package's class may inject", () => {
     expect(unresolvable(root)).toEqual([expect.stringMatching(/^Cannot inject .*which Node refuses/)]);
   });
 
-  it('does not resolve a class when the search for its subpath reaches a subpath Node refuses first', () => {
+  it('binds a class through a valid subpath, though an earlier subpath of the package is one Node refuses', () => {
     const root = realpathSync(tempDir('marmeon-inject-'));
     const dir = join(root, 'node_modules/@acme/dep');
 
@@ -2796,6 +2807,17 @@ describe("what a package's class may inject", () => {
     });
     writeFileSync(join(dir, 'other.js'), 'export class Other {}\n');
     writeFileSync(join(dir, 'other.d.ts'), 'export declare class Other {}\n');
+    expect(unresolvable(root)).toEqual([undefined]);
+  });
+
+  it('does not resolve a class whose import names a subpath Node refuses', () => {
+    const root = realpathSync(tempDir('marmeon-inject-'));
+
+    write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+    svc(join(root, 'node_modules/@acme/svc'), { dependencies: { '@acme/dep': '1.0.0' } }, '@acme/dep/y');
+    dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-ran'), {
+      exports: { '.': './index.js', './y': 'index.js' },
+    });
     expect(unresolvable(root)).toEqual([expect.stringMatching(/^Cannot inject .*which Node refuses/)]);
   });
 
@@ -5274,6 +5296,12 @@ console.log(JSON.stringify(out));
       expect(svcModules(appWith(exports))).toEqual(['node_modules/@acme/svc/b.js']);
     });
 
+    it('starts for a package with a subpath whose import target Node refuses, and loads nothing from it', () => {
+      const exports = { '.': './b.js', './legacy': { import: 'legacy.mjs', require: './legacy.cjs' } };
+
+      expect(svcModules(appWith(exports))).toEqual(['node_modules/@acme/svc/b.js']);
+    });
+
     it('starts for a package whose exports hold a folder key beside its entry', () => {
       expect(svcModules(appWith({ '.': './b.js', './': './' }))).toEqual(['node_modules/@acme/svc/b.js']);
     });
@@ -6876,11 +6904,7 @@ describe('a hostile package.json and its declarations', () => {
   const classes = { 'index.js': 'export class A {}\n', 'index.d.ts': 'export declare class A {}\n' };
 
   it('refuses an "exports" target outside the package by the rule Node refuses it by', () => {
-    for (const json of [
-      { exports: '../../outside.js' },
-      { exports: { '.': { import: './../../../outside.js' } } },
-      { exports: { '.': './index.js', './x': '../../outside.js' } },
-    ]) {
+    for (const json of [{ exports: '../../outside.js' }, { exports: { '.': { import: './../../../outside.js' } } }]) {
       const { app } = appWith(json, classes);
 
       expect(() => generateManifest({ root: app, conditions: PROD }), JSON.stringify(json)).toThrow(

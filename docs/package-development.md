@@ -234,11 +234,11 @@ The app imports, when it starts, the module that each injected class comes from.
 from the first of them in the order of `exports`, so list `"."` first when a subpath needs an optional or browser-only dependency.
 The app takes the file it imports for a subpath by Node's rules inside lists and conditions, not the `types` condition and not the surfaces.
 In a list, Node skips a target it refuses as written and takes the next one. A `null` after it makes the list export nothing.
-Node refuses these forms only when it imports the subpath. Discovery refuses them whenever it reads the subpath, also one nobody imports, and stops the start with `K7`. It does this for a package your app lists with a `marmeon` field.
+Node refuses these forms only when it imports the subpath. The start stops with `K7` when the entry `.` of a package your app lists with a `marmeon` field has such a form. Discovery skips any other subpath with such a form and loads nothing from it.
 The forms are a target without a leading `./`, a target with a `.`, `..` or `node_modules` segment, and a target that ends in `/`. A list is refused when none of its targets is valid. Two more forms are an `exports` that mixes subpath keys with conditions, and a condition with a numeric key that the lookup reaches.
 A package that runs from its TypeScript sources is checked at its entry `.` only.
 A list whose last refused target is no string, or one that Node refuses only through its URL form, exports nothing. In a package without providers this does not stop the start, because Discovery loads nothing there. A package that lists providers stops with `K7` when the list is the target of `.`, because its entry does not export them.
-A class injected from such a package is unresolvable when Discovery reads the refused subpath.
+A class whose import names such a subpath is unresolvable (`K3`). The search for the subpath of a class skips them.
 When Node runs with a config file (`--experimental-config-file`, `--config-file`, `--experimental-default-config-file`), Discovery does not read it and refuses none of these forms on Node's behalf. A target that lies outside the package still stops the start with `K7`.
 Discovery looks at the flags of its own process. `marmeon build` refuses these forms when it runs without the flag. This happens when your app starts with a config file only in production.
 A module hook (`module.registerHooks` or `module.register`) that changes the conditions is invisible to Discovery.
