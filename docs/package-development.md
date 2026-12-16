@@ -232,8 +232,18 @@ what to inject come from the build: `marmeon package:build` writes them into the
 at start from the `.d.ts` files, for the classes that the package's entry and its other `exports` subpaths export.
 The app imports, when it starts, the module that each injected class comes from. A class that several subpaths of `exports`, `"."` included, export comes
 from the first of them in the order of `exports`, so list `"."` first when a subpath needs an optional or browser-only dependency.
-The app takes the file it imports for a subpath by Node's rules inside lists and conditions, not the `types` condition and not the surfaces; a single target Node refuses as written, such as `"a.js"` without `./`, is still taken as a path inside the package.
-In a list, Node skips a target it refuses and takes the next one. If no target of the list is valid, the app takes the last refused one as written, like a single target; a `null` after it makes the list export nothing.
+The app takes the file it imports for a subpath by Node's rules inside lists and conditions, not the `types` condition and not the surfaces.
+In a list, Node skips a target it refuses as written and takes the next one. A `null` after it makes the list export nothing.
+Node refuses these forms only when it imports the subpath. Discovery refuses them whenever it reads the subpath, also one nobody imports, and stops the start with `K7`. It does this for a package your app lists with a `marmeon` field.
+The forms are a target without a leading `./`, a target with a `.`, `..` or `node_modules` segment, and a target that ends in `/`. A list is refused when none of its targets is valid. Two more forms are an `exports` that mixes subpath keys with conditions, and a condition with a numeric key that the lookup reaches.
+A package that runs from its TypeScript sources is checked at its entry `.` only.
+A list whose last refused target is no string, or one that Node refuses only through its URL form, exports nothing. In a package without providers this does not stop the start, because Discovery loads nothing there. A package that lists providers stops with `K7` when the list is the target of `.`, because its entry does not export them.
+A class injected from such a package is unresolvable when Discovery reads the refused subpath.
+When Node runs with a config file (`--experimental-config-file`, `--config-file`, `--experimental-default-config-file`), Discovery does not read it and refuses none of these forms on Node's behalf. A target that lies outside the package still stops the start with `K7`.
+Discovery looks at the flags of its own process. `marmeon build` refuses these forms when it runs without the flag. This happens when your app starts with a config file only in production.
+A module hook (`module.registerHooks` or `module.register`) that changes the conditions is invisible to Discovery.
+Discovery judges by Node's own conditions and the flags. If such a hook stops the start, fix the package so that its `exports` are valid without the hook.
+A subpath key that does not start with `./` or that ends in `/` is not searched, because Node never asks for it.
 A target that Node reads as a URL (with `%`, `?`, `#`, a backslash, a tab or line break, or a space or control character at the end) stops the start with `K7` when it belongs to the entry of a package that lists providers, unless Node refuses it for every importer: a list then skips it. In any other subpath, and in the entry of a package without providers, it is skipped when the app looks for the subpath that exports a class, so a class that only that subpath exports gets no injection list, and a class that imports such a subpath cannot be resolved (`K3` when it is built). An `exports` nested deeper than 32 levels is treated the same way.
 A string `exports` that starts with `{` or `[` is read as JSON.
 An import that the entry or a subpath exports again is followed when it is relative and inside the package. An import from another package, or

@@ -43,6 +43,7 @@ import {
 export { DiscoveryError };
 export type { PackageSurface };
 import {
+  ExportsRefusal,
   exportedSubpaths,
   hasExports,
   lookupPackage,
@@ -98,7 +99,12 @@ function loadable(pkg: PackageInfo & { readonly refused?: string }): void {
 export function jsEntryOf(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
   loadable(pkg);
 
-  return contained(pkg, resolveNodeEntry(pkg, subpath, conditions));
+  try {
+    return contained(pkg, resolveNodeEntry(pkg, subpath, conditions));
+  } catch (cause) {
+    if (cause instanceof ExportsRefusal) throw new DiscoveryError(withoutCode(cause.message), { cause });
+    throw cause;
+  }
 }
 
 /** The JS and types entry a class was found through. */
@@ -1726,8 +1732,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
         types = js && typesEntryOf(home, subpath, js);
       } catch (cause) {
         // A subpath whose target discovery does not take: the class is not bound, and the start goes on.
-        if (cause instanceof SubpathRefusal) throw new DiscoveryError(`Cannot inject ${where}: ${withoutCode(cause.message)}`);
-        throw cause;
+        throw refusedWhileInjecting(cause, where);
       }
 
       declared = types ? reader.read(types, home).exports.get(name) : undefined;
@@ -1746,7 +1751,13 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
     if (refused) throw new DiscoveryError(`Cannot inject ${where}: ${refused}`);
   }
 
-  const ref = publicRef(home, declared, reader, conditions);
+  let ref: PublicRef | undefined;
+
+  try {
+    ref = publicRef(home, declared, reader, conditions);
+  } catch (cause) {
+    throw refusedWhileInjecting(cause, where);
+  }
 
   if (!ref) {
     throw new DiscoveryError(
@@ -1757,6 +1768,15 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
   context.found(home, declared, ref);
 
   return ref;
+}
+
+/** What a subpath whose target discovery does not take means for an injected class: it cannot be bound, and the start goes on. Any other error stays as it is. */
+function refusedWhileInjecting(cause: unknown, where: string): unknown {
+  if (cause instanceof SubpathRefusal || (cause instanceof DiscoveryError && cause.cause instanceof ExportsRefusal)) {
+    return new DiscoveryError(`Cannot inject ${where}: ${withoutCode(cause.message)}`);
+  }
+
+  return cause;
 }
 
 /** Finds the public subpath + export name under which a declaration is importable. */
@@ -1786,7 +1806,7 @@ function publicRef(
 // Freshness & loading
 // ---------------------------------------------------------------------------
 
-/** Node's own conditions — present in every process; the others are the ones a manifest file is named after. */
+/** Node's own conditions: they stay out of the manifest's file name, though `module-sync` and `node-addons` are missing under some flags (the hash still tells them apart). */
 const NODE_CONDITIONS = new Set(['node', 'import', 'module-sync', 'node-addons', 'default', 'require']);
 /** What happens when `.marmeon/` cannot be written: a read-only image, a locked-down directory. */
 const UNWRITABLE = new Set(['EACCES', 'EPERM', 'EROFS']);

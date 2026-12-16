@@ -558,7 +558,7 @@ describe('readProviderMigrations', () => {
 
     describe('when the entry of the package', () => {
       /** A package in a folder of its own, so that `../outside.mjs` is a file beside it. */
-      function nested(exports: string) {
+      function nested(entry: string, field: 'exports' | 'main' = 'exports') {
         const container = tempDir('marmeon-package-migrations-nested-');
         const dir = join(container, 'pkg');
 
@@ -569,13 +569,13 @@ describe('readProviderMigrations', () => {
         (globalThis as { __entryImports?: typeof counter }).__entryImports = counter;
         writeFileSync(join(container, 'outside.mjs'), 'globalThis.__entryImports.imports++;\nexport {};\n');
 
-        return { pkg: { name: '@acme/pkg', dir, json: { exports } }, container, counter };
+        return { pkg: { name: '@acme/pkg', dir, json: { [field]: entry } }, container, counter };
       }
 
       const claim = (pkg: { dir: string }) => providerOf({ from: urlIn(pkg.dir), module: 'things' }, 'PkgServiceProvider');
 
       it('is outside it, nothing is imported and nothing claimed', async () => {
-        const { pkg, counter } = nested('../outside.mjs');
+        const { pkg, counter } = nested('../outside.mjs', 'main');
         const { results, unclaimed } = await assignMigrations([pkg], declare(claim(pkg)));
 
         expect(counter.imports).toBe(0);
@@ -594,7 +594,7 @@ describe('readProviderMigrations', () => {
       });
 
       it('is in a node_modules of it, nothing is imported', async () => {
-        const { pkg, container, counter } = nested('./node_modules/x/index.mjs');
+        const { pkg, container, counter } = nested('./node_modules/x/index.mjs', 'main');
 
         mkdirSync(join(pkg.dir, 'node_modules/x'), { recursive: true });
         writeFileSync(join(pkg.dir, 'node_modules/x/index.mjs'), 'globalThis.__entryImports.imports++;\nexport {};\n');
@@ -820,6 +820,27 @@ describe('the classes of a package entry, with and without the test importer', (
     const real = realpathSync(pkg.dir);
 
     expect(await exportedClasses({ ...pkg, dir: real, json: { exports: './%61.js' } }, real)).toEqual({
+      reason: 'its package.json names no usable entry',
+    });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it.each([
+    ['a target without "./"', { exports: 'a.js' }],
+    ['a target that ends in "/"', { exports: './a.js/' }],
+    ['a target outside the package', { exports: '../outside.mjs' }],
+    ['keys that mix subpaths and conditions', { exports: { '.': './a.js', default: './a.js' } }],
+    ['a numeric condition key', { exports: { default: './a.js', 1: './a.js' } }],
+  ])('names no usable entry for %s in "exports", which Node refuses, and imports nothing', async (_name, json) => {
+    const marker = join(tempDir('marmeon-package-migrations-marker-'), 'loaded');
+    const code = `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'x'); export class Plain {}\n`;
+    const container = realpathSync(tempDir('marmeon-package-migrations-nested-'));
+    const real = join(container, 'pkg');
+
+    mkdirSync(real);
+    writeFileSync(join(real, 'a.js'), code);
+    writeFileSync(join(container, 'outside.mjs'), code);
+    expect(await exportedClasses({ name: '@acme/things', dir: real, json }, real)).toEqual({
       reason: 'its package.json names no usable entry',
     });
     expect(existsSync(marker)).toBe(false);

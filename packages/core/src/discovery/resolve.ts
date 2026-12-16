@@ -39,7 +39,7 @@ export interface PackageJson {
 }
 
 /**
- * The conditions Node applies to ESM imports in *this* process: its defaults plus
+ * The conditions Node applies to ESM imports in *this* process: its defaults (`node-addons` and `module-sync` unless a flag removes them) plus
  * every `--conditions` / `-C` flag. Discovery must resolve exactly like the runtime,
  * otherwise a package loads twice and token identity breaks.
  */
@@ -58,7 +58,59 @@ export function runtimeConditions(
     else if ((arg === '--conditions' || arg === '-C') && args[i + 1]) user.push(args[++i]!);
   }
 
-  return [...user, 'node', 'import', 'module-sync', 'node-addons'];
+  const { addons, moduleSync } = conditionFlags(execArgv, nodeOptions);
+
+  return [...user, 'node', 'import', ...(moduleSync ? ['module-sync'] : []), ...(addons ? ['node-addons'] : [])];
+}
+
+/**
+ * Whether the flags of this process leave Node its `node-addons` and `module-sync` conditions. The rule is Node's, exactly: a value
+ * after `=` is ignored, the last flag of a pair (`--addons`/`--no-addons`, `--permission`/`--no-permission`,
+ * `--allow-addons`/`--no-allow-addons`, `--require-module`/`--no-require-module`, also in their `--experimental-` spelling) wins, and
+ * the command line wins over `NODE_OPTIONS`. A condition kept or left out wrongly makes the search take another target than Node
+ * does, and either way can stop the start for a form Node loads, so nothing here is a guess.
+ */
+function conditionFlags(execArgv: readonly string[], nodeOptions: string): { addons: boolean; moduleSync: boolean } {
+  let addons = true;
+  let moduleSync = true;
+  let permission = false;
+  let allowAddons = false;
+
+  for (const arg of [...nodeOptionsArgs(nodeOptions), ...execArgv]) {
+    if (!arg.startsWith('--')) continue;
+    const equals = arg.indexOf('=');
+
+    switch ((equals < 0 ? arg : arg.slice(0, equals)).replaceAll('_', '-')) {
+      case '--addons':
+        addons = true;
+        break;
+      case '--no-addons':
+        addons = false;
+        break;
+      case '--permission':
+        permission = true;
+        break;
+      case '--no-permission':
+        permission = false;
+        break;
+      case '--allow-addons':
+        allowAddons = true;
+        break;
+      case '--no-allow-addons':
+        allowAddons = false;
+        break;
+      case '--require-module':
+      case '--experimental-require-module':
+        moduleSync = true;
+        break;
+      case '--no-require-module':
+      case '--no-experimental-require-module':
+        moduleSync = false;
+        break;
+    }
+  }
+
+  return { addons: addons && (!permission || allowAddons), moduleSync };
 }
 
 /**
@@ -806,12 +858,14 @@ export function selectExportsTarget(pkg: PackageInfo, subpath: string, condition
   return pickTarget(target, conditions, pkg.name, 0);
 }
 
-/** All explicit subpaths a package exports (`.`, `./testing`, …). */
+/** All explicit subpaths a package exports (`.`, `./testing`, …); a key that is no `./` subpath or ends in `/` is left out, as Node never asks for it. */
 export function exportedSubpaths(pkg: PackageInfo): string[] {
   const exports = nodeExports(pkg);
 
   if (typeof exports === 'object' && exports !== null && !Array.isArray(exports)) {
-    const keys = Object.keys(exports).filter((key) => key.startsWith('.') && !key.includes('*'));
+    const keys = Object.keys(exports).filter(
+      (key) => (key === '.' || key.startsWith('./')) && !key.includes('*') && !key.endsWith('/'),
+    );
 
     if (keys.length > 0) return keys;
   }
@@ -839,6 +893,20 @@ export function resolveTypes(pkg: PackageInfo, subpath: string, jsEntry: string)
  * injected. A K7 about the whole package (JSON in `exports`, a package.json Node refuses) stays a plain `Error`.
  */
 export class SubpathRefusal extends Error {}
+
+/**
+ * The K7 for an `exports` that Node refuses for a subpath: a target it refuses as written or cannot load, keys that mix subpaths and
+ * conditions, a numeric condition key. Discovery turns it into a `DiscoveryError`; other callers (tinker, package migrations) treat the
+ * entry as unusable. Unlike {@link SubpathRefusal}, a search over subpaths does not skip it.
+ */
+export class ExportsRefusal extends Error {}
+
+/** Node's check for a key it refuses in a condition object, which also counts `"1.5"`. */
+function isArrayIndex(key: string): boolean {
+  const n = +key;
+
+  return `${n}` === key && n >= 0 && n < 0xffff_ffff;
+}
 
 /** How deep `exports` may nest conditions and fallback lists: real packages use a handful of levels, a hostile one would overflow the stack. */
 const MAX_EXPORTS_DEPTH = 32;
@@ -945,6 +1013,7 @@ function pickNodeTarget(
   pkg: PackageInfo,
   subpath: string,
   depth: number,
+  strict: boolean,
 ): string | null | undefined {
   if (typeof target === 'string') {
     if (!target.startsWith('./') || INVALID_SEGMENT.test(target.slice(2))) throw new InvalidTarget(target);
@@ -956,6 +1025,18 @@ function pickNodeTarget(
           'K7',
           printable(
             `${pkg.name} maps ${shownPath(subpath)} in "exports" to ${shownPath(target)}, which Node reads as a URL ("%", "?", "#", "\\", a tab or line break, or a space or control character at the end), so it may load another file — discovery does not take such a target.`,
+          ),
+        ),
+      );
+    }
+
+    // Not an `InvalidTarget`: Node refuses a folder when it imports, so a list does not skip it.
+    if (strict && target.endsWith('/')) {
+      throw new ExportsRefusal(
+        withCode(
+          'K7',
+          printable(
+            `${pkg.name} maps ${shownPath(subpath)} in "exports" to ${shownPath(target)}, which ends in "/": Node imports no folder (ERR_UNSUPPORTED_DIR_IMPORT), so discovery does not take it either. Name the file in "exports".`,
           ),
         ),
       );
@@ -983,7 +1064,7 @@ function pickNodeTarget(
       let picked: string | null | undefined;
 
       try {
-        picked = pickNodeTarget(entry, conditions, pkg, subpath, depth + 1);
+        picked = pickNodeTarget(entry, conditions, pkg, subpath, depth + 1, strict);
       } catch (cause) {
         if (!(cause instanceof InvalidTarget)) throw cause;
         last = cause;
@@ -1004,9 +1085,23 @@ function pickNodeTarget(
     return last;
   }
 
+  // Node checks every key before it takes a condition.
+  const numeric = Object.keys(target).find(isArrayIndex);
+
+  if (strict && numeric !== undefined) {
+    throw new ExportsRefusal(
+      withCode(
+        'K7',
+        printable(
+          `${pkg.name} has the numeric key "${numeric}" in a condition of "exports" for ${shownPath(subpath)}, which Node refuses (ERR_INVALID_PACKAGE_CONFIG). Remove the key.`,
+        ),
+      ),
+    );
+  }
+
   for (const [condition, value] of Object.entries(target)) {
     if (condition === 'default' || conditions.includes(condition)) {
-      const picked = pickNodeTarget(value, conditions, pkg, subpath, depth + 1);
+      const picked = pickNodeTarget(value, conditions, pkg, subpath, depth + 1, strict);
 
       if (picked !== undefined) return picked;
     }
@@ -1015,26 +1110,63 @@ function pickNodeTarget(
   return undefined;
 }
 
+/** The flags that make Node read a configuration file, which can set conditions and the flags that remove some. */
+const CONFIG_FILE_FLAGS = new Set(['--experimental-config-file', '--config-file', '--experimental-default-config-file']);
+
 /**
- * The target Node takes for `subpath` under `conditions`, as written in the file. Node refuses a target that is invalid outside a list
- * (or that no entry in a list saves): the string is returned as written then, so the callers' checks judge it; any other refusal is
- * `undefined`. A target Node reads as a URL throws K7, unless Node refuses it for every importer: a list skips it then, and the top of
- * the lookup takes nothing.
+ * Whether this process runs with a Node configuration file. Discovery does not read it, so it cannot know which conditions Node applies
+ * and refuses no `exports` form then. The flags are not allowed in `NODE_OPTIONS`, so only the command line counts.
  */
-export function selectNodeTarget(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
+function readsConfigFile(execArgv: readonly string[]): boolean {
+  return execArgv.some((arg) => {
+    const equals = arg.indexOf('=');
+
+    return CONFIG_FILE_FLAGS.has((equals < 0 ? arg : arg.slice(0, equals)).replaceAll('_', '-'));
+  });
+}
+
+/**
+ * The target Node takes for `subpath` under `conditions`, as written in the file. What Node refuses throws {@link ExportsRefusal}: a
+ * target invalid outside a list (or that no entry in a list saves), a folder target, keys that mix subpaths and conditions, a numeric
+ * condition key. A target Node reads as a URL throws K7 too, unless Node refuses it for every importer: a list skips it then, and the
+ * top of the lookup takes nothing. With a Node configuration file in `execArgv` nothing of this is refused: the target a refused string
+ * names is returned as written, as before.
+ */
+export function selectNodeTarget(
+  pkg: PackageInfo,
+  subpath: string,
+  conditions: readonly string[],
+  execArgv: readonly string[] = process.execArgv,
+): string | undefined {
   const exports = nodeExports(pkg);
+  const strict = !readsConfigFile(execArgv);
 
   if (!hasExports({ exports })) {
     return subpath === '.' && typeof pkg.json.main === 'string' && pkg.json.main ? pkg.json.main : undefined;
   }
 
-  const isSubpathMap =
-    typeof exports === 'object' &&
-    exports !== null &&
-    !Array.isArray(exports) &&
-    Object.keys(exports).some((key) => key.startsWith('.'));
+  let isSubpathMap = false;
+
+  if (typeof exports === 'object' && exports !== null && !Array.isArray(exports)) {
+    const keys = Object.keys(exports);
+    const dotted = keys.filter((key) => key.startsWith('.'));
+
+    if (strict && dotted.length > 0 && dotted.length < keys.length) {
+      throw new ExportsRefusal(
+        withCode(
+          'K7',
+          printable(
+            `${pkg.name} has "exports" whose keys mix subpaths (starting with ".") and conditions, which Node refuses for every import of the package (ERR_INVALID_PACKAGE_CONFIG). Put the conditions under ".".`,
+          ),
+        ),
+      );
+    }
+
+    isSubpathMap = dotted.length > 0;
+  }
+
   const target = isSubpathMap
-    ? Object.hasOwn(exports, subpath)
+    ? Object.hasOwn(exports as object, subpath)
       ? (exports as Record<string, unknown>)[subpath]
       : undefined
     : subpath === '.'
@@ -1042,19 +1174,39 @@ export function selectNodeTarget(pkg: PackageInfo, subpath: string, conditions: 
       : undefined;
 
   try {
-    return pickNodeTarget(target, conditions, pkg, subpath, 0) ?? undefined;
+    return pickNodeTarget(target, conditions, pkg, subpath, 0, strict) ?? undefined;
   } catch (cause) {
-    if (cause instanceof InvalidTarget) return typeof cause.target === 'string' && !cause.viaUrl ? cause.target : undefined;
+    if (cause instanceof InvalidTarget) {
+      // A target refused after Node built a URL from it, and a target that is no string, load nothing and never took a file.
+      if (typeof cause.target !== 'string' || cause.viaUrl) return undefined;
+      // Under a Node config file the target is returned as written, and the callers' checks judge it.
+      if (!strict) return cause.target;
+
+      throw new ExportsRefusal(
+        withCode(
+          'K7',
+          printable(
+            `${pkg.name} maps ${shownPath(subpath)} in "exports" to ${shownPath(cause.target)}, which Node refuses: a target must start with "./" and must not hold a ".", ".." or "node_modules" segment. Discovery does not take it either; fix the package's "exports".`,
+          ),
+        ),
+      );
+    }
+
     throw cause;
   }
 }
 
 /** The file Node imports for `subpath` of a package (see {@link selectNodeTarget}); refuses a package whose package.json Node refuses to load. */
-export function resolveNodeEntry(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
+export function resolveNodeEntry(
+  pkg: PackageInfo,
+  subpath: string,
+  conditions: readonly string[],
+  execArgv: readonly string[] = process.execArgv,
+): string | undefined {
   const { refused } = pkg as PackageInfo & { readonly refused?: string };
 
   if (refused !== undefined) throw new Error(refusalMessage(pkg.name, join(pkg.dir, 'package.json'), refused));
-  const resolved = selectNodeTarget(pkg, subpath, conditions);
+  const resolved = selectNodeTarget(pkg, subpath, conditions, execArgv);
 
   return resolved ? resolve(pkg.dir, resolved) : undefined;
 }

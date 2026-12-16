@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
@@ -42,6 +42,7 @@ import {
   writeManifest,
 } from './discover.ts';
 import {
+  ExportsRefusal,
   findFoundPackage,
   findPackage,
   installedPathText,
@@ -54,6 +55,7 @@ import {
   resolveNodeEntry,
   runtimeConditions,
   selectExportsTarget,
+  selectNodeTarget,
   splitSpecifier,
   type PackageInfo,
 } from './resolve.ts';
@@ -2749,12 +2751,14 @@ describe("what a package's class may inject", () => {
       expect(modules(root).some((path) => path.includes('@acme/svc'))).toBe(false);
     });
 
-    it('still takes a target outside the package of a subpath that is only searched as an error', () => {
+    it('refuses a target outside the package of a subpath that is only searched, as Node refuses it', () => {
       const root = realpathSync(tempDir('marmeon-inject-'));
 
       write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
       svc(join(root, 'node_modules/@acme/svc'), { exports: { '.': './index.js', './out': '../x.js' } });
-      expect(() => generateManifest({ root, conditions: PROD })).toThrow(/lies outside the package/);
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(
+        /maps "\.\/out" in "exports" to "\.\.\/x\.js", which Node refuses/,
+      );
     });
 
     it('does not bind a class to a subpath Node reads as a URL that an injected class imports, and starts', () => {
@@ -2769,6 +2773,50 @@ describe("what a package's class may inject", () => {
         expect.stringMatching(/^Cannot inject .*maps "\.\/raw" in "exports" to .*reads as a URL/),
       ]);
     });
+  });
+
+  it('does not resolve a class of a package whose "exports" Node refuses, and does not throw', () => {
+    const root = realpathSync(tempDir('marmeon-inject-'));
+
+    write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+    svc(join(root, 'node_modules/@acme/svc'), { dependencies: { '@acme/dep': '1.0.0' } });
+    dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-ran'), { exports: 'index.js' });
+    expect(unresolvable(root)).toEqual([expect.stringMatching(/^Cannot inject .*which Node refuses/)]);
+  });
+
+  it('does not resolve a class when the search for its subpath reaches a subpath Node refuses first', () => {
+    const root = realpathSync(tempDir('marmeon-inject-'));
+    const dir = join(root, 'node_modules/@acme/dep');
+
+    write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+    svc(join(root, 'node_modules/@acme/svc'), { dependencies: { '@acme/dep': '1.0.0' } }, '@acme/dep/y');
+    dependency(dir, '@acme/dep', join(root, 'dep-ran'), {
+      exports: { '.': './other.js', './x': 'index.js', './y': './index.js' },
+      types: undefined,
+    });
+    writeFileSync(join(dir, 'other.js'), 'export class Other {}\n');
+    writeFileSync(join(dir, 'other.d.ts'), 'export declare class Other {}\n');
+    expect(unresolvable(root)).toEqual([expect.stringMatching(/^Cannot inject .*which Node refuses/)]);
+  });
+
+  it('gives the error of an entry outside the package no "Cannot inject" prefix, as it is no refusal of "exports"', () => {
+    const root = realpathSync(tempDir('marmeon-inject-'));
+
+    write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+    svc(join(root, 'node_modules/@acme/svc'), { dependencies: { '@acme/dep': '1.0.0' } });
+    dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-ran'), { main: '../x.js' });
+    expect(unresolvable(root)).toEqual([expect.stringMatching(/^@acme\/dep names an entry .* outside the package/)]);
+  });
+
+  it('stops the search for the subpath of a class at the first one that exports it, so a refused subpath after it is not read', () => {
+    const root = realpathSync(tempDir('marmeon-inject-'));
+
+    write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+    svc(join(root, 'node_modules/@acme/svc'), { dependencies: { '@acme/dep': '1.0.0' } });
+    dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-ran'), {
+      exports: { '.': './index.js', './x': 'index.js' },
+    });
+    expect(unresolvable(root)).toEqual([undefined]);
   });
 
   it.each(['dependencies', 'peerDependencies', 'optionalDependencies'] as const)(
@@ -4710,6 +4758,68 @@ describe("what a package's class may inject", () => {
     const pkg = (exports: unknown): PackageInfo => ({ name: '@acme/svc', dir: '/pkg', json: { exports } });
     /** The file `resolveNodeEntry` takes for `.` from `exports`, relative to the package. */
     const nodeEntryOf = (exports: unknown) => resolveNodeEntry(pkg(exports), '.', PROD)?.slice('/pkg/'.length) ?? 'none';
+    const KINDS = {
+      target: /which Node refuses: a target must start with "\.\/"/,
+      folder: /which ends in "\/": Node imports no folder/,
+      numeric: /has the numeric key "[^"]+" in a condition of "exports"/,
+      mixed: /whose keys mix subpaths .* and conditions/,
+    };
+    /** Forms Node refuses where discovery used to take a file: [name, exports, kind of refusal, subpath, whether Node refuses only when it imports]. */
+    const REFUSED: [string, unknown, keyof typeof KINDS, string, boolean][] = [
+      ['a top-level target without "./"', 'b.js', 'target', '.', false],
+      ['an empty target', '', 'target', '.', false],
+      ['an absolute target', '/etc/hosts', 'target', '.', false],
+      ['a target with a "." segment', './a/./b.js', 'target', '.', false],
+      ['a target with a ".." segment', './a/../b.js', 'target', '.', false],
+      ['a target with a ".." segment and a query', './a/../b.js?x', 'target', '.', false],
+      ['a target through node_modules', './node_modules/x.js', 'target', '.', false],
+      ['a condition target without "./"', { node: 'a.js' }, 'target', '.', false],
+      ['a condition target without "./" before a valid default', { node: 'a.js', default: './b.js' }, 'target', '.', false],
+      ['an import target without "./" before a valid default', { import: 'a.js', default: './b.js' }, 'target', '.', false],
+      ['a subpath target without "./"', { '.': 'b.js' }, 'target', '.', false],
+      ['a list whose only target has no "./"', ['a.js'], 'target', '.', false],
+      ['a subpath target without "./" next to a valid "."', { '.': './b.js', './sub': 'b.js' }, 'target', './sub', false],
+      ['a target that ends in "/"', './a.js/', 'folder', '.', true],
+      ['a folder target', './lib/', 'folder', '.', true],
+      ['a missing folder target', './zz.js/', 'folder', '.', true],
+      ['a folder target in a list, which does not skip it', ['./a.js/', './b.js'], 'folder', '.', true],
+      ['subpaths mixed with a condition "default"', { '.': './a.js', default: './b.js' }, 'mixed', '.', false],
+      ['subpaths mixed with a condition "node"', { '.': './a.js', node: './b.js' }, 'mixed', '.', false],
+      ['subpaths mixed with the empty key', { '': './a.js', '.': './b.js' }, 'mixed', '.', false],
+      ['a subpath mixed with a condition, asked for the subpath', { './x': './a.js', import: './b.js' }, 'mixed', './x', false],
+      ['the numeric key 1 next to "default"', { 1: './a.js', default: './b.js' }, 'numeric', '.', false],
+      ['a numeric key in a condition of a subpath', { '.': { 0: './a.js', default: './b.js' } }, 'numeric', '.', false],
+      ['a numeric key in a list', [{ 1: './a.js' }, './b.js'], 'numeric', '.', false],
+      ['the numeric key "1.5"', { '1.5': './a.js', default: './b.js' }, 'numeric', '.', false],
+      ['the numeric key "0.1"', { '0.1': './a.js', default: './b.js' }, 'numeric', '.', false],
+      ['the numeric key "4294967294"', { '4294967294': './a.js', default: './b.js' }, 'numeric', '.', false],
+      ['the numeric key "4294967294.5"', { '4294967294.5': './a.js', default: './b.js' }, 'numeric', '.', false],
+      ['a numeric key after the condition taken', { default: './b.js', '1.5': './a.js' }, 'numeric', '.', false],
+    ];
+    /** The error code Node gives for each kind of refusal. */
+    const CODES = {
+      target: 'ERR_INVALID_PACKAGE_TARGET',
+      folder: 'ERR_UNSUPPORTED_DIR_IMPORT',
+      numeric: 'ERR_INVALID_PACKAGE_CONFIG',
+      mixed: 'ERR_INVALID_PACKAGE_CONFIG',
+    };
+    /** Forms Node takes that look like a refused one: [name, exports, file]; the entry is `.`. */
+    const GUARDS: [string, unknown, string][] = [
+      ...['01', '-1', '-0', '1e3', 'NaN', 'Infinity', '4294967295', ' 1', '1 '].map((key): [string, unknown, string] => [
+        `the key ${JSON.stringify(key)}, which is no number to Node, next to "default"`,
+        { [key]: './a.js', default: './b.js' },
+        'b.js',
+      ]),
+      ['a numeric key in a condition the lookup does not reach', { browser: { 1: './a.js' }, default: './b.js' }, 'b.js'],
+      ['a numeric key in a condition after the one taken', { default: './b.js', node: { 2: './a.js' } }, 'b.js'],
+      ['a subpath key inside a condition', { '.': { './x': './a.js', default: './b.js' } }, 'b.js'],
+      ['a condition target without "./" that the lookup does not reach', { browser: 'a.js', default: './b.js' }, 'b.js'],
+      ['a numeric key under another subpath', { '.': './b.js', './x': { 1: './a.js' } }, 'b.js'],
+      ['a target without "./" under another subpath', { '.': './b.js', './x': 'a.js' }, 'b.js'],
+      ['a key ".x" with a target without "./"', { '.': './b.js', '.x': 'a.js' }, 'b.js'],
+      ['a key ".." with a folder target', { '.': './b.js', '..': './a.js/' }, 'b.js'],
+      ['a key ".x" with a numeric key under it', { '.': './b.js', '.x': { 1: './a.js' } }, 'b.js'],
+    ];
 
     it.each([
       // Node reads a string that starts with "{" or "[" as JSON.
@@ -4752,11 +4862,246 @@ describe("what a package's class may inject", () => {
       ['a list with ".." between backslashes', [`./a${BS}..${BS}x.js`, './b.js'], 'b.js'],
       ['a list with a target that starts with ".."', ['../x.js', './b.js'], 'b.js'],
       ['a list with a target that starts with a dot but no slash', ['.x.js', './b.js'], 'b.js'],
-      // Node refuses this target; discovery keeps the target for the containment check.
-      ['a top-level target without "./"', 'a.js', 'a.js'],
-      ['a condition target without "./"', { node: 'a.js', default: './b.js' }, 'a.js'],
+      ...GUARDS,
     ])('takes %s', (_name, exports, file) => {
       expect(nodeEntryOf(exports)).toBe(file);
+    });
+
+    it.each(REFUSED)('refuses %s, which Node refuses', (_name, exports, kind, subpath) => {
+      expect(() => resolveNodeEntry(pkg(exports), subpath, PROD)).toThrow(ExportsRefusal);
+      expect(() => resolveNodeEntry(pkg(exports), subpath, PROD)).toThrow(KINDS[kind]);
+    });
+
+    it('takes nothing for a subpath the exports do not name, beside one with a target Node refuses', () => {
+      expect(resolveNodeEntry(pkg({ '.': './b.js', './x': 'a.js' }), './other', PROD)).toBeUndefined();
+    });
+
+    it('lists no key that is no "./" subpath, as Node never asks for it', () => {
+      expect(
+        exportedSubpaths(pkg({ '.': './b.js', '.x': 'a.js', '..': './a.js/', '.y': { 1: './a.js' }, './ok': './a.js' })),
+      ).toEqual(['.', './ok']);
+    });
+
+    it('lists no subpath key that ends in "/"', () => {
+      expect(exportedSubpaths(pkg({ '.': './a.js', './': './', './feat/': './a.js' }))).toEqual(['.']);
+    });
+
+    it.skipIf(process.platform === 'win32')('agrees with Node on every form it refuses or takes', () => {
+      const root = tempDir('marmeon-exports-node-');
+      const rows = [
+        ...REFUSED.map(([name, exports, kind, subpath, load]) => ({
+          name,
+          exports,
+          subpath,
+          load,
+          code: CODES[kind] as string | undefined,
+        })),
+        ...GUARDS.map(([name, exports]) => ({ name, exports, subpath: '.', load: false, code: undefined as string | undefined })),
+      ];
+
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'host', type: 'module' }));
+      rows.forEach((row, index) => {
+        const dir = join(root, 'node_modules', `p${index}`);
+
+        mkdirSync(join(dir, 'a'), { recursive: true });
+        mkdirSync(join(dir, 'lib'), { recursive: true });
+        mkdirSync(join(dir, 'node_modules'), { recursive: true });
+        writeFileSync(
+          join(dir, 'package.json'),
+          JSON.stringify({ name: `p${index}`, version: '1.0.0', type: 'module', exports: row.exports }),
+        );
+        for (const file of ['a.js', 'b.js', 'a/b.js', 'node_modules/x.js', 'b.js?x'])
+          writeFileSync(join(dir, file), 'export {};\n');
+      });
+      writeFileSync(
+        join(root, 'asks.json'),
+        JSON.stringify(rows.map(({ subpath, load }, index) => ({ spec: `p${index}${subpath.slice(1)}`, load }))),
+      );
+      writeFileSync(
+        join(root, 'ask.mjs'),
+        `import { readFileSync } from 'node:fs';
+const out = [];
+for (const row of JSON.parse(readFileSync('asks.json', 'utf8'))) {
+  try {
+    const url = import.meta.resolve(row.spec);
+    if (row.load) await import(row.spec);
+    out.push({ file: new URL(url).pathname });
+  } catch (error) {
+    out.push(typeof error.code === 'string' ? { code: error.code } : { failure: String(error) });
+  }
+}
+console.log(JSON.stringify(out));
+`,
+      );
+      const answers = JSON.parse(
+        execFileSync(process.execPath, [join(root, 'ask.mjs')], {
+          cwd: root,
+          env: { ...process.env, NODE_OPTIONS: '' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }).toString(),
+      ) as ({ file: string } | { code: string } | { failure: string })[];
+
+      expect(answers).toHaveLength(rows.length);
+      expect(rows.length).toBeGreaterThan(0);
+      rows.forEach((row, index) => {
+        const answer = answers[index]!;
+        const info = { name: `p${index}`, dir: join(root, 'node_modules', `p${index}`), json: { exports: row.exports } };
+
+        if (row.code !== undefined) {
+          expect(answer, row.name).toEqual({ code: row.code });
+          expect(() => resolveNodeEntry(info, row.subpath, PROD), row.name).toThrow(ExportsRefusal);
+        } else {
+          expect(answer, row.name).toHaveProperty('file');
+          expect(realpathSync(resolveNodeEntry(info, row.subpath, PROD)!), row.name).toBe((answer as { file: string }).file);
+        }
+      });
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'applies "node-addons" and "module-sync" as Node does under the flags that remove them',
+      () => {
+        const root = tempDir('marmeon-exports-flags-');
+        // The `default` of each package is a form Node refuses, so a condition kept or left out wrongly shows as a refusal or a file.
+        const packages = {
+          addons: { '.': { 'node-addons': './a.js', default: 'b.js' } },
+          sync: { '.': { 'module-sync': './a.js', default: { 1: './b.js' } } },
+        };
+
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'host', type: 'module' }));
+        for (const [name, exports] of Object.entries(packages)) {
+          const dir = join(root, 'node_modules', name);
+
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, type: 'module', exports }));
+          for (const file of ['a.js', 'b.js']) writeFileSync(join(dir, file), 'export {};\n');
+        }
+
+        writeFileSync(
+          join(root, 'ask.mjs'),
+          `const out = [];
+for (const name of ['addons', 'sync']) {
+  try {
+    out.push(import.meta.resolve(name).split('/').pop());
+  } catch (error) {
+    out.push(typeof error.code === 'string' ? 'refused' : 'crashed');
+  }
+}
+console.log(JSON.stringify(out));
+`,
+        );
+        const rows: { flags: string[]; options?: string }[] = [
+          { flags: [] },
+          { flags: ['--no-addons'] },
+          { flags: ['--no_addons'] },
+          { flags: ['--no-addons=x'] },
+          { flags: ['--addons=false'] },
+          { flags: ['--addons'] },
+          { flags: ['--no-addons', '--addons'] },
+          { flags: ['--addons', '--no-addons'] },
+          { flags: ['--addons'], options: '--no-addons' },
+          { flags: ['--no-addons'], options: '--addons' },
+          { flags: ['--permission'] },
+          { flags: ['--permission=false'] },
+          { flags: ['--permission=1', '--allow-addons'] },
+          { flags: ['--permission=x', '--allow-addons'] },
+          { flags: ['--permission', '--allow-addons'] },
+          { flags: ['--permission', '--allow-addons=false'] },
+          { flags: ['--permission', '--allow-addons=x'] },
+          { flags: ['--permission', '--allow-addons', '--no-addons'] },
+          { flags: ['--permission', '--allow-addons', '--no-allow-addons'] },
+          { flags: ['--permission', '--no-allow-addons', '--allow-addons'] },
+          { flags: ['--permission', '--no-permission'] },
+          { flags: ['--no-addons', '--addons=false'] },
+          { flags: ['--no-require-module', '--require-module=false'] },
+          { flags: ['--no-require-module', '--experimental-require-module=false'] },
+          { flags: ['--permission', '--no-permission=x'] },
+          { flags: ['--permission', '--allow-addons', '--no-allow-addons=x'] },
+          { flags: ['--no-require-module'] },
+          { flags: ['--no-require-module=1'] },
+          { flags: ['--no-experimental-require-module'] },
+          { flags: ['--require-module'] },
+          { flags: ['--require-module=false'] },
+          { flags: [], options: '--require-module=false' },
+          { flags: ['--no-require-module', '--require-module'] },
+          { flags: ['--require-module', '--no-require-module'] },
+          { flags: ['--no-require-module', '--experimental-require-module'] },
+          { flags: ['--experimental-require-module', '--no-experimental-require-module'] },
+          { flags: [], options: '--no-require-module' },
+        ];
+
+        for (const { flags, options = '' } of rows) {
+          // Under `--permission` Node needs a read grant for the script itself; with `--no-permission` after it, none.
+          const permitted =
+            flags.some((flag) => flag.startsWith('--permission')) && !flags.some((flag) => flag.startsWith('--no-permission'));
+          const node = permitted ? [...flags, '--allow-fs-read=*'] : flags;
+          const seen = JSON.parse(
+            execFileSync(process.execPath, [...node, join(root, 'ask.mjs')], {
+              cwd: root,
+              env: { ...process.env, NODE_OPTIONS: options },
+              stdio: ['ignore', 'pipe', 'pipe'],
+            }).toString(),
+          ) as string[];
+          const conditions = runtimeConditions(flags, options);
+          const discovered = Object.entries(packages).map(([name, exports]) => {
+            const info = { name, dir: join(root, 'node_modules', name), json: { exports } };
+
+            try {
+              return basename(resolveNodeEntry(info, '.', conditions) ?? '');
+            } catch (cause) {
+              if (cause instanceof ExportsRefusal) return 'refused';
+              throw cause;
+            }
+          });
+
+          expect(discovered, JSON.stringify({ flags, options })).toEqual(seen);
+        }
+
+        expect(rows.length).toBeGreaterThan(0);
+      },
+    );
+
+    it.each([
+      '--experimental-config-file',
+      '--experimental-config-file=node.config.json',
+      '--config-file=node.config.json',
+      '--config_file=x',
+      '--experimental-default-config-file',
+    ])('refuses no "exports" form under the Node configuration file flag %s, and takes what it took before', (flag) => {
+      expect(selectNodeTarget(pkg('b.js'), '.', PROD, [flag])).toBe('b.js');
+      expect(selectNodeTarget(pkg('./a.js/'), '.', PROD, [flag])).toBe('./a.js/');
+      expect(selectNodeTarget(pkg({ node: 'a.js', default: './b.js' }), '.', PROD, [flag])).toBe('a.js');
+      expect(selectNodeTarget(pkg({ 1: './a.js', default: './b.js' }), '.', PROD, [flag])).toBe('./b.js');
+      expect(selectNodeTarget(pkg({ '.': './a.js', default: './b.js' }), '.', PROD, [flag])).toBe('./a.js');
+      expect(selectNodeTarget(pkg(['./a.js/', './b.js']), '.', PROD, [flag])).toBe('./a.js/');
+      expect(selectNodeTarget(pkg({ default: './a.js/' }), '.', PROD, [flag])).toBe('./a.js/');
+      expect(selectNodeTarget(pkg({ '.': { default: { 1: './a.js', default: './b.js' } } }), '.', PROD, [flag])).toBe('./b.js');
+      expect(() => selectNodeTarget(pkg('b.js'), '.', PROD, [])).toThrow(ExportsRefusal);
+    });
+
+    it('starts for a package whose exports Node would refuse when Node runs with a configuration file', () => {
+      const before = process.execArgv.length;
+
+      process.execArgv.push('--experimental-config-file');
+      onTestFinished(() => {
+        process.execArgv.length = before;
+      });
+      expect(svcModules(appWith('b.js'))).toEqual(['node_modules/@acme/svc/b.js']);
+    });
+
+    it('reads the flags that remove "node-addons" and "module-sync" by their name, as Node does, and ignores their value', () => {
+      const all = ['node', 'import', 'module-sync', 'node-addons'];
+
+      expect(runtimeConditions(['--addons=false'], '')).toEqual(all);
+      expect(runtimeConditions(['--no-addons=x'], '')).toEqual(['node', 'import', 'module-sync']);
+      expect(runtimeConditions(['--require-module=false'], '')).toEqual(all);
+      expect(runtimeConditions(['--no-require-module=1'], '')).toEqual(['node', 'import', 'node-addons']);
+      expect(runtimeConditions(['--permission=false'], '')).toEqual(['node', 'import', 'module-sync']);
+      expect(runtimeConditions(['--permission=x', '--allow-addons=false'], '')).toEqual(all);
+      expect(runtimeConditions(['--permission', '--no-permission'], '')).toEqual(all);
+      // Node refuses to start with this one (`--allow-addons` needs `--permission`), so only the value test holds it.
+      expect(runtimeConditions(['--permission', '--allow-addons', '--no-permission=x'], '')).toEqual(all);
+      // Node reads no flag with one dash, so these stay as they are.
+      expect(runtimeConditions(['-no-addons', '-addons'], '')).toEqual(all);
     });
 
     it.each([
@@ -4891,7 +5236,46 @@ describe("what a package's class may inject", () => {
     });
 
     it('refuses to generate the manifest for a target Node reads as a URL', () => {
-      expect(() => svcModules(appWith('./%61.js'))).toThrow(/reads as a URL/);
+      expect(() => svcModules(appWith('./%61.js'))).toThrow(/^\[marmeon:K7\] @acme\/svc maps .*reads as a URL/);
+    });
+
+    it('stops the start for a package whose exports Node refuses as written: "dist/index.js"', () => {
+      expect(() => svcModules(appWith('dist/index.js'))).toThrow(
+        /^\[marmeon:K7\] @acme\/svc maps "\." in "exports" to "dist\/index\.js", which Node refuses/,
+      );
+    });
+
+    it('stops the start for a package without providers whose exports Node refuses as written', () => {
+      const root = realpathSync(tempDir('marmeon-node-entry-'));
+      const dir = join(root, 'node_modules/@acme/svc');
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      write(
+        dir,
+        { name: '@acme/svc', version: '1.0.0', type: 'module', exports: 'dist/index.js', marmeon: {} },
+        { 'index.d.ts': 'export declare class SvcProvider {}\n' },
+      );
+      mkdirSync(join(dir, 'dist'));
+      writeFileSync(join(dir, 'dist/index.js'), CLASS);
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(
+        /^\[marmeon:K7\] @acme\/svc maps "\." in "exports" to "dist\/index\.js", which Node refuses/,
+      );
+    });
+
+    it('stops the start for a package whose exports mix subpaths with conditions', () => {
+      expect(() => svcModules(appWith({ '.': './b.js', default: './b.js' }))).toThrow(
+        /^\[marmeon:K7\] @acme\/svc has "exports" whose keys mix/,
+      );
+    });
+
+    it('starts for a package whose exports hold keys Node never asks for beside its entry', () => {
+      const exports = { '.': './b.js', '.x': 'a.js', '..': './a.js/', '.y': { 1: './a.js' } };
+
+      expect(svcModules(appWith(exports))).toEqual(['node_modules/@acme/svc/b.js']);
+    });
+
+    it('starts for a package whose exports hold a folder key beside its entry', () => {
+      expect(svcModules(appWith({ '.': './b.js', './': './' }))).toEqual(['node_modules/@acme/svc/b.js']);
     });
   });
 
@@ -6491,14 +6875,22 @@ describe('a hostile package.json and its declarations', () => {
   const refusal = /^\[marmeon:K7\] hostile names an entry in its package\.json .* outside the package\.$/;
   const classes = { 'index.js': 'export class A {}\n', 'index.d.ts': 'export declare class A {}\n' };
 
-  it('refuses an entry outside the package: "main", "exports", "types" and an absolute path', () => {
+  it('refuses an "exports" target outside the package by the rule Node refuses it by', () => {
     for (const json of [
-      { main: '../../outside.js' },
       { exports: '../../outside.js' },
       { exports: { '.': { import: './../../../outside.js' } } },
       { exports: { '.': './index.js', './x': '../../outside.js' } },
-      { main: './index.js', types: '../../outside.d.ts' },
     ]) {
+      const { app } = appWith(json, classes);
+
+      expect(() => generateManifest({ root: app, conditions: PROD }), JSON.stringify(json)).toThrow(
+        /^\[marmeon:K7\] hostile maps ".*" in "exports" to ".*", which Node refuses: a target must start with/,
+      );
+    }
+  });
+
+  it('refuses an entry outside the package: "main", "types" and an absolute path', () => {
+    for (const json of [{ main: '../../outside.js' }, { main: './index.js', types: '../../outside.d.ts' }]) {
       const { app } = appWith(json, classes);
 
       expect(() => generateManifest({ root: app, conditions: PROD }), JSON.stringify(json)).toThrow(refusal);

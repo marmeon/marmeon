@@ -291,7 +291,7 @@ export async function exportedClasses(
   try {
     entry = resolveNodeEntry(pkg, '.', runtimeConditions());
   } catch {
-    // The entry cannot be resolved: a target Node reads as a URL, an `exports` nested too deep, or a package.json Node does not load.
+    // The entry cannot be resolved: a target Node reads as a URL or refuses, an `exports` nested too deep, or a package.json Node does not load.
     return { reason: 'its package.json names no usable entry' };
   }
 
