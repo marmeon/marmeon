@@ -215,8 +215,12 @@ export interface Manifest {
    * packages, and in the install trees of packages linked from outside the workspace, are not listed.
    */
   readonly slots: readonly string[];
-  /** Over what the lookup saw at each folder in `slots`: differs when one appears, goes, leads to another real folder, gains or loses its package.json, or cannot be looked at. */
-  readonly slotsHash: string;
+  /**
+   * What the lookup saw at each folder in `slots`, in the same order: nothing, the real folder and whether it holds a package.json, or the
+   * failure to look. A folder that held a package and is gone does not make the manifest stale (a production install removes such folders),
+   * unless the manifest binds a class to something in it or Node now finds another copy further out; any other difference does.
+   */
+  readonly slotStates: readonly string[];
   /**
    * One line per package with a dependency that is installed but out of reach of discovery, and one per package with service providers
    * that a listed package depends on and the app does not list: the app says them once per process. Paths are relative to the app.
@@ -1830,7 +1834,7 @@ export function manifestHash(root: string, conditions: readonly string[]): strin
     // copy of the app hashes alike only where its way up is refused at the same folder for the same reason, a foreign owner's user id included.
     .update('\0')
     .update(refused === undefined ? '' : JSON.stringify(refused.because));
-  // Not hashed here: `folders` and `slots` in the manifest hold the folders the lookup judged and looked at, and `foldersHash` and `slotsHash` are checked against them at every start (`foldersFresh`, `slotsFresh`).
+  // Not hashed here: `folders` and `slots` in the manifest hold the folders the lookup judged and looked at, and `foldersHash` and `slotStates` are checked against them at every start (`foldersFresh`, `slotsFresh`).
 
   return hash.digest('hex').slice(0, 16);
 }
@@ -2013,40 +2017,104 @@ function judgedFolders(
   return { folders, foldersHash: verdictsHash(verdicts) };
 }
 
-/** The `slots` and `slotsHash` of a manifest: every folder `node_modules/<name>` a lookup looked at in the workspace, with what it saw. */
-function probedSlots(root: string, slots: ReadonlyMap<string, string>): Pick<Manifest, 'slots' | 'slotsHash'> {
+/** The `slots` and `slotStates` of a manifest: every folder `node_modules/<name>` a lookup looked at in the workspace, with what it saw. */
+function probedSlots(root: string, slots: ReadonlyMap<string, string>): Pick<Manifest, 'slots' | 'slotStates'> {
   const base = realRoot(root);
 
   return {
     slots: [...slots.keys()].map((at) => relative(base, at).split(sep).join('/')),
-    slotsHash: statesHash([...slots.values()]),
+    slotStates: [...slots.values()],
   };
 }
 
-function statesHash(states: readonly string[]): string {
-  return createHash('sha256').update(JSON.stringify(states)).digest('hex').slice(0, 16);
+/** Whether a recorded state of a slot is a package: a real folder that held a package.json, which is the state a vanished folder may leave. */
+function heldPackage(state: string): boolean {
+  return state.endsWith(' package.json') && !state.endsWith(' no package.json');
 }
 
 /**
- * What the lookup sees at `slots` now. `undefined` when `slots` is not what generation writes, or an entry leads out of the workspace's
- * own folders by its path (a link is not resolved for this check): such a manifest counts as stale, and nothing is looked at for that entry.
+ * Whether the manifest binds a class to something inside one of `folders`: a module an injection list names as the home of a dependency, a
+ * package folder it watches or a mail-view folder. A folder that held such a package and is gone leaves the manifest bound to it, while Node
+ * may now load another copy. A module that only registers the gone package (a development dependency) is not bound this way: the app finds
+ * it missing when it imports it, and discovers again then.
  */
-function currentSlotsHash(root: string, slots: unknown): string | undefined {
-  if (!Array.isArray(slots)) return undefined;
-  if (slots.length === 0) return statesHash([]);
-  const boundary = workspaceRoot(root);
+function bindsInside(root: string, manifest: Manifest, folders: readonly string[]): boolean {
   const base = realRoot(root);
-  const states: string[] = [];
+  const inside = (path: string) => folders.some((folder) => path === folder || isInside(folder, path));
+  const dirs = (list: unknown): string[] =>
+    Array.isArray(list) ? list.flatMap((entry: { dir?: unknown }) => (typeof entry?.dir === 'string' ? [entry.dir] : [])) : [];
+  const bound = new Set<unknown>();
 
-  for (const entry of slots) {
-    if (typeof entry !== 'string') return undefined;
-    const holder = slotHolder(entry);
-
-    if (holder === undefined || !belongsTo(boundary, resolvePath(base, holder))) return undefined;
-    states.push(slotState(resolvePath(base, entry), base));
+  if (!Array.isArray(manifest.injections) || !Array.isArray(manifest.modules)) return true;
+  for (const injection of manifest.injections as readonly { inject?: unknown }[]) {
+    if (!Array.isArray(injection?.inject)) continue;
+    for (const ref of injection.inject as unknown[]) if (Array.isArray(ref)) bound.add(ref[0]);
   }
 
-  return statesHash(states);
+  return (
+    [...bound].some((index) => {
+      const module: unknown = typeof index === 'number' ? manifest.modules[index] : undefined;
+
+      return typeof module !== 'string' || inside(resolvePath(root, module)) || inside(resolvePath(base, module));
+    }) || [...dirs(manifest.mailViews), ...dirs(manifest.watched)].some((dir) => inside(resolvePath(base, dir)))
+  );
+}
+
+/**
+ * Whether what the lookup sees at every folder in `slots` is what it saw. A folder that held a package and is gone counts as unchanged,
+ * unless the manifest binds a class to something in it or Node now finds another copy further out; a folder that cannot be looked at is not gone. False when `slots` or `slotStates` is not what
+ * generation writes, or an entry leads out of the workspace's own folders by its path (a link is not resolved for this check): such a
+ * manifest counts as stale, and nothing is looked at for that entry.
+ */
+function slotsFresh(root: string, manifest: Manifest): boolean {
+  const { slots, slotStates } = manifest as { slots: unknown; slotStates: unknown };
+
+  if (!Array.isArray(slots) || !Array.isArray(slotStates) || slots.length !== slotStates.length) return false;
+  if (slots.length === 0) return true;
+  const boundary = workspaceRoot(root);
+  const base = realRoot(root);
+
+  return slots.every((entry: unknown, index) => {
+    const recorded: unknown = slotStates[index];
+
+    if (typeof entry !== 'string' || typeof recorded !== 'string') return false;
+    const holder = slotHolder(entry);
+
+    if (holder === undefined || !belongsTo(boundary, resolvePath(base, holder))) return false;
+    const at = resolvePath(base, entry);
+    const state = slotState(at, base);
+
+    if (state === recorded) return true;
+    if (state !== 'none' || !heldPackage(recorded)) return false;
+
+    return (
+      !bindsInside(root, manifest, [at, resolvePath(base, recorded.slice(0, -' package.json'.length))]) &&
+      !nodeFindsFurtherOut(boundary, resolvePath(base, holder), slotName(entry))
+    );
+  });
+}
+
+/** The package name at the end of a slot entry `<holder>/node_modules/<name>`. */
+function slotName(entry: string): string {
+  const parts = entry.split('/');
+  const last = parts[parts.length - 1]!;
+  const scope = parts[parts.length - 2];
+
+  return scope?.startsWith('@') === true ? `${scope}/${last}` : last;
+}
+
+/**
+ * Whether a folder `node_modules/<name>` now exists (or cannot be looked at) in a folder above `holder`, up to `boundary`: where the
+ * nearer folder is gone, Node takes that one, and the lookup that wrote the manifest stopped at the nearer folder and never saw it.
+ */
+function nodeFindsFurtherOut(boundary: string, holder: string, name: string): boolean {
+  for (let dir = holder; dir !== boundary && dirname(dir) !== dir;) {
+    dir = dirname(dir);
+    if (!belongsTo(boundary, dir)) return false;
+    if (slotState(join(dir, 'node_modules', name), dir) !== 'none') return true;
+  }
+
+  return false;
 }
 
 function verdictsHash(verdicts: readonly (Distrust | undefined)[]): string {
@@ -2111,12 +2179,6 @@ function foldersFresh(root: string, manifest: Manifest): boolean {
   const current = currentFoldersHash(root, manifest.folders);
 
   return current !== undefined && current === manifest.foldersHash;
-}
-
-function slotsFresh(root: string, manifest: Manifest): boolean {
-  const current = currentSlotsHash(root, manifest.slots);
-
-  return current !== undefined && current === manifest.slotsHash;
 }
 
 /** The digest of one file's bytes, as {@link combineDigests} takes it. */

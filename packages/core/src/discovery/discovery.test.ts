@@ -1,6 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
 import cluster from 'node:cluster';
-import { createHash } from 'node:crypto';
 import { inspect, promisify } from 'node:util';
 import {
   chmodSync,
@@ -4289,7 +4288,7 @@ describe("what a package's class may inject", () => {
         JSON.parse(readFileSync(manifestPath(root, PROD), 'utf8')) as {
           injections: object[];
           slots: unknown[];
-          slotsHash: string;
+          slotStates: string[];
           modules: string[];
         };
       const entry = (root: string) => read(root).injections[0];
@@ -4314,7 +4313,7 @@ describe("what a package's class may inject", () => {
         expect(await load(root)).toBe(false);
       });
 
-      it('after that copy is removed', async () => {
+      it('after that copy is removed, which leaves Node the link to the package further out', async () => {
         const { root, copy } = workspaceApp({ nearer: tshy });
 
         expect(await load(root)).toBe(true);
@@ -4387,8 +4386,6 @@ describe("what a package's class may inject", () => {
         },
       );
 
-      /** The hash a start computes for the states of `slots`: SHA-256 over their JSON, 16 hex digits. */
-      const hashOf = (states: string[]) => createHash('sha256').update(JSON.stringify(states)).digest('hex').slice(0, 16);
       /** What a start sees at an existing folder `at` without a package.json. */
       const seen = (root: string, at: string) => `${relative(root, realpathSync(at)).split(sep).join('/')} no package.json`;
 
@@ -4418,7 +4415,7 @@ describe("what a package's class may inject", () => {
         ['a path that is no folder node_modules/<name>', () => ['pkgs/svc', 'pkgs/svc package.json']],
         ['a number', () => [1, 'none']],
       ] as const)(
-        'counts a manifest whose slots hold %s as stale, though its hash matches what a stat sees',
+        'counts a manifest whose slots hold %s as stale, though its state matches what a stat sees',
         async (_label, planted) => {
           const { root } = workspaceApp({ nearer: tshy });
           const out = realpathSync(tempDir('marmeon-scope-'));
@@ -4428,36 +4425,33 @@ describe("what a package's class may inject", () => {
           expect(await load(root)).toBe(true);
           const [entry, state] = planted(root, out);
 
-          writeFileSync(
-            manifestPath(root, PROD),
-            JSON.stringify({ ...read(root), slots: [entry], slotsHash: hashOf([state as string]) }),
-          );
+          writeFileSync(manifestPath(root, PROD), JSON.stringify({ ...read(root), slots: [entry], slotStates: [state] }));
           expect(await load(root)).toBe(true);
           expect(read(root).slots).not.toContain(entry);
         },
       );
 
       it.each([
-        ['missing', undefined],
-        ['null', null],
-        ['an object', {}],
-      ] as const)(
-        'counts a manifest whose slots are %s as stale, though its hash is the one of no slots',
-        async (_label, slots) => {
-          const { root } = workspaceApp({ nearer: tshy });
+        ['slots are missing', { slots: undefined }],
+        ['slots are null', { slots: null }],
+        ['slots are an object', { slots: {} }],
+        ['slotStates are missing', { slotStates: undefined }],
+        ['slotStates are null', { slotStates: null }],
+        ['slotStates are one short', { slotStates: [] }],
+        ['a state is no string', { slotStates: [1] }],
+      ] as const)('counts a manifest whose %s as stale, though what is left would be fresh', async (_label, damage) => {
+        const { root } = workspaceApp({ nearer: tshy });
 
-          expect(await load(root)).toBe(true);
-          const { slots: _slots, ...older } = read(root);
+        expect(await load(root)).toBe(true);
+        const manifest = read(root);
+        // One slot that stays fresh, so only the damage can make the manifest stale.
+        const keep = { slots: [manifest.slots[0]], slotStates: [manifest.slotStates[0]] };
 
-          writeFileSync(
-            manifestPath(root, PROD),
-            JSON.stringify({ ...older, ...(slots === undefined ? {} : { slots }), slotsHash: hashOf([]) }),
-          );
-          expect(await load(root)).toBe(true);
-          expect(read(root).slots).toContain(SVC_COPY);
-          expect(await load(root)).toBe(false);
-        },
-      );
+        writeFileSync(manifestPath(root, PROD), JSON.stringify({ ...manifest, ...keep, ...damage }));
+        expect(await load(root)).toBe(true);
+        expect(read(root).slots).toContain(SVC_COPY);
+        expect(await load(root)).toBe(false);
+      });
 
       it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
         'counts a folder it cannot look into as a state of its own, and writes the manifest again once it can',
@@ -4501,6 +4495,204 @@ describe("what a package's class may inject", () => {
           chmodSync(copy, 0o755);
           expect(await load(root)).toBe(true);
           expect(await load(root)).toBe(false);
+        },
+      );
+
+      it('stays fresh when a production install removes a development dependency of the app', async () => {
+        const root = realpathSync(tempDir('marmeon-scope-'));
+        const tool = join(root, 'node_modules/dev-tool');
+
+        write(root, {
+          name: 'app',
+          type: 'module',
+          dependencies: { '@acme/svc': '1.0.0' },
+          devDependencies: { 'dev-tool': '1.0.0' },
+        });
+        svcAt(join(root, 'node_modules/@acme/svc'), { nearer: tshy });
+        write(tool, { name: 'dev-tool', version: '1.0.0', type: 'module', main: 'index.js' }, { 'index.js': 'export {};\n' });
+        expect(await load(root)).toBe(true);
+        expect(read(root).slots).toContain('node_modules/dev-tool');
+        rmSync(tool, { recursive: true });
+        expect(await load(root)).toBe(false);
+      });
+
+      it('stays fresh when a production install removes an optional dependency of a package of the workspace', async () => {
+        const { root, dir } = workspaceApp({ nearer: tshy, json: { optionalDependencies: { 'opt-tool': '1.0.0' } } });
+        const tool = join(dir, 'node_modules/opt-tool');
+
+        write(tool, { name: 'opt-tool', version: '1.0.0', type: 'module', main: 'index.js' }, { 'index.js': 'export {};\n' });
+        expect(await load(root)).toBe(true);
+        expect(read(root).slots).toContain('pkgs/svc/node_modules/opt-tool');
+        rmSync(tool, { recursive: true });
+        expect(await load(root)).toBe(false);
+      });
+
+      /** A workspace package whose class is bound to `@acme/dep` in the node_modules of the package. */
+      function boundApp() {
+        const app = workspaceApp({ from: '@acme/dep', nearer: tshy, json: { dependencies: { '@acme/dep': '1.0.0' } } });
+        const dep = join(app.dir, 'node_modules/@acme/dep');
+
+        write(
+          dep,
+          { name: '@acme/dep', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts' },
+          { 'index.js': 'export class Dep {}\n', 'index.d.ts': 'export declare class Dep {}\n' },
+        );
+
+        return { ...app, dep };
+      }
+
+      it('writes the manifest again when a package is removed that a class is bound to', async () => {
+        const { root, dep } = boundApp();
+
+        expect(await load(root)).toBe(true);
+        expect(entry(root)).toHaveProperty('inject');
+        expect(read(root).modules).toContain('pkgs/svc/node_modules/@acme/dep/index.js');
+        rmSync(dep, { recursive: true });
+        expect(await load(root)).toBe(true);
+      });
+
+      it.each([
+        ['modules are no list', (manifest: Record<string, unknown>) => ({ ...manifest, modules: null })],
+        [
+          'an injection names a module that is not there',
+          (manifest: Record<string, unknown>) => ({
+            ...manifest,
+            injections: [{ ...(manifest.injections as object[])[0], inject: [[99, 'Dep']] }],
+          }),
+        ],
+      ])('writes the manifest again when a package is removed and the manifest %s', async (_label, damage) => {
+        const { root, dep } = boundApp();
+
+        expect(await load(root)).toBe(true);
+        writeFileSync(manifestPath(root, PROD), JSON.stringify(damage(read(root))));
+        rmSync(dep, { recursive: true });
+        expect(await load(root)).toBe(true);
+        expect(await load(root)).toBe(false);
+      });
+
+      it('writes the manifest again when the folder that is gone leaves Node a copy further out', async () => {
+        const root = realpathSync(tempDir('marmeon-scope-'));
+        const app = join(root, 'apps/app');
+        const lib = (version: string) => ({ name: '@acme/lib', version, type: 'module', main: 'index.js' });
+
+        writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+        write(root, { name: 'workspace', private: true });
+        write(app, { name: 'app', type: 'module', devDependencies: { '@acme/lib': '1.0.0' } });
+        write(join(app, 'node_modules/@acme/lib'), lib('1.0.0'), { 'index.js': 'export {};\n' });
+        write(join(root, 'node_modules/@acme/lib'), lib('2.0.0'), { 'index.js': 'export {};\n' });
+        expect(await load(app)).toBe(true);
+        expect(await load(app)).toBe(false);
+        rmSync(join(app, 'node_modules/@acme/lib'), { recursive: true });
+        expect(await load(app)).toBe(true);
+        expect(await load(app)).toBe(false);
+      });
+
+      it('stays fresh when the folder that is gone leaves no copy further out in the workspace, though one lies above it', async () => {
+        const outer = realpathSync(tempDir('marmeon-scope-'));
+        const workspace = join(outer, 'ws');
+        const app = join(workspace, 'apps/app');
+        const lib = (dir: string) => write(dir, { name: '@acme/lib', version: '1.0.0', type: 'module' });
+
+        write(workspace, { name: 'workspace', private: true });
+        writeFileSync(join(workspace, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+        write(app, { name: 'app', type: 'module', devDependencies: { '@acme/lib': '1.0.0' } });
+        lib(join(app, 'node_modules/@acme/lib'));
+        lib(join(outer, 'node_modules/@acme/lib'));
+        expect(await load(app)).toBe(true);
+        rmSync(join(app, 'node_modules/@acme/lib'), { recursive: true });
+        expect(await load(app)).toBe(false);
+      });
+
+      it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'writes the manifest again when a folder further out in the workspace cannot be looked into',
+        async () => {
+          const { app, lib } = libApp();
+          const outer = join(app, '../../node_modules');
+
+          write(lib, { name: '@acme/lib', version: '1.0.0', type: 'module' });
+          mkdirSync(outer, { recursive: true });
+          expect(await load(app)).toBe(true);
+          rmSync(lib, { recursive: true });
+          chmodSync(outer, 0o000);
+          onTestFinished(() => chmodSync(outer, 0o755));
+          expect(await load(app)).toBe(true);
+        },
+      );
+
+      /** An app in a workspace that lists `@acme/lib` as a development dependency; no copy lies further out. */
+      function libApp() {
+        const root = realpathSync(tempDir('marmeon-scope-'));
+        const app = join(root, 'apps/app');
+
+        writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+        write(root, { name: 'workspace', private: true });
+        write(app, { name: 'app', type: 'module', devDependencies: { '@acme/lib': '1.0.0' } });
+
+        return { app, lib: join(app, 'node_modules/@acme/lib') };
+      }
+
+      it('writes the manifest again when a folder that had no package.json is gone', async () => {
+        const { app, lib } = libApp();
+
+        mkdirSync(lib, { recursive: true });
+        expect(await load(app)).toBe(true);
+        rmSync(lib, { recursive: true });
+        expect(await load(app)).toBe(true);
+      });
+
+      it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'writes the manifest again when a folder whose package.json could not be looked at is gone',
+        async () => {
+          const { app, lib } = libApp();
+
+          write(lib, { name: '@acme/lib', version: '1.0.0', type: 'module' });
+          chmodSync(lib, 0o000);
+          onTestFinished(() => {
+            if (existsSync(lib)) chmodSync(lib, 0o755);
+          });
+          expect(await load(app)).toBe(true);
+          chmodSync(lib, 0o755);
+          rmSync(lib, { recursive: true });
+          expect(await load(app)).toBe(true);
+        },
+      );
+
+      it.each([[1], [null], [{}]])(
+        'counts a manifest as stale whose state for a folder that is gone is %j, and does not throw',
+        async (state) => {
+          const { root } = workspaceApp({ nearer: tshy });
+
+          expect(await load(root)).toBe(true);
+          writeFileSync(
+            manifestPath(root, PROD),
+            JSON.stringify({ ...read(root), slots: ['node_modules/gone'], slotStates: [state] }),
+          );
+          expect(await load(root)).toBe(true);
+          expect(await load(root)).toBe(false);
+        },
+      );
+
+      it('counts a manifest with a state more than slots as stale', async () => {
+        const { root } = workspaceApp({ nearer: tshy });
+
+        expect(await load(root)).toBe(true);
+        const manifest = read(root);
+
+        writeFileSync(manifestPath(root, PROD), JSON.stringify({ ...manifest, slotStates: [...manifest.slotStates, 'none'] }));
+        expect(await load(root)).toBe(true);
+        expect(await load(root)).toBe(false);
+      });
+
+      it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'does not count a folder that cannot be looked into as gone',
+        async () => {
+          const { root, dir } = workspaceApp({ nearer: tshy });
+          const locked = join(dir, 'node_modules');
+
+          expect(await load(root)).toBe(true);
+          chmodSync(locked, 0o000);
+          onTestFinished(() => chmodSync(locked, 0o755));
+          expect(await load(root)).toBe(true);
         },
       );
 
