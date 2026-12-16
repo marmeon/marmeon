@@ -890,6 +890,16 @@ export class Router {
     let input = given;
     const rest = restShape(route.path);
 
+    // Security invariant: a value that leaves its segment once decoded (`..%2F..%2Fsecret` is `../../secret`) would leave the file path
+    // or storage key a controller builds from it, or a URL as the WHATWG parser reads it (`holdsDotSegment`); other URL parsers read
+    // more, so a URL is built with `encodeURIComponent`. Checked here, where every value arrives (the kernel and direct callers), and as
+    // a string, so a JS caller's array or boxed string is read too. Before the rest block, so no redirect answers for such a value.
+    const refuses = (params: DispatchInput['params'], except?: string) =>
+      Object.entries(params).some(([name, value]) => name !== except && value !== undefined && holdsDotSegment(String(value)));
+    const refused = () => this.dispatchGlobal(given.request, () => Promise.reject(new HttpError(404)), options);
+
+    if (refuses(given.params, rest?.name)) return refused();
+
     if (rest) {
       // Security invariant: the value is worked out from the raw path, never from the server's match (`%2F` and `//host` would
       // reach the controller as paths of this site), and it replaces whatever a caller passed under that name.
@@ -907,16 +917,8 @@ export class Router {
 
       // A trailing `/*` has no name: its value serves the redirects of a localized route and never reaches `ctx.params`.
       input = { request: given.request, params: { ...given.params, [rest.name]: found.value } };
-    }
-
-    // Security invariant: a value that leaves its segment once decoded (`..%2F..%2Fsecret` is `../../secret`) would leave the file path
-    // or storage key a controller builds from it, or a URL as the WHATWG parser reads it (`holdsDotSegment`); other URL parsers read
-    // more, so a URL is built with `encodeURIComponent`. Checked here, where every value arrives (the kernel and direct callers), and as
-    // a string, so a JS caller's array or boxed string is read too.
-    for (const value of Object.values(input.params)) {
-      if (value !== undefined && holdsDotSegment(String(value))) {
-        return this.dispatchGlobal(input.request, () => Promise.reject(new HttpError(404)), options);
-      }
+      // The value the router read from the raw path is checked like the others.
+      if (refuses(input.params)) return refused();
     }
 
     // Read at every request from what the owner of the locales holds (the options' wins, also with none): nothing about the mode is kept here.

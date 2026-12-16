@@ -259,7 +259,7 @@ function escapeRegExp(text: string): string {
 }
 
 /**
- * Whether a decoded value holds a dot segment (`.` or `..`, with `/` or `\` as the separator) at least as the WHATWG URL
+ * Whether a decoded value holds a dot segment (`.` or `..`, ended by `/`, `\`, `?`, `#` or the end) at least as the WHATWG URL
  * parser reads it when the value goes into a URL unencoded: tab and line breaks are dropped, `%2e` is a dot, and a space or control
  * character after the dots does not count (the parser drops them at the end of a URL; read anywhere, on purpose, to fail closed).
  * Another parser reads otherwise: whoever puts a value into a URL uses `encodeURIComponent`.
@@ -267,11 +267,12 @@ function escapeRegExp(text: string): string {
  * @internal
  */
 export function holdsDotSegment(value: string): boolean {
-  if (!value.includes('.') && !/%2e/i.test(value)) return false;
   const read = value.replace(/[\t\n\r]/g, '').replace(/%2e/gi, '.');
 
+  if (!read.includes('.')) return false;
+
   // oxlint-disable-next-line no-control-regex -- the C0 range and the space may follow the dots
-  return /(?:^|[/\\])\.\.?[\u0000-\u0020]*(?=[/\\]|$)/.test(read);
+  return /(?:^|[/\\])\.\.?[\u0000-\u0020]*(?=[/\\?#]|$)/.test(read);
 }
 
 /**

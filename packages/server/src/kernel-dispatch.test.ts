@@ -123,6 +123,9 @@ describe('createHttpKernel — the request path', () => {
     ['/files/%252E.%2Fadmin'],
     ['/files/..%20'],
     ['/files/..%01'],
+    ['/files/%252%09e%252%09e%2F%252%09e%252%09e%2Fsecret'],
+    ['/files/..%3Fx'],
+    ['/files/..%23x'],
   ])('answers 404, before the controller, to a value that holds a dot segment once decoded: %s', async (path) => {
     let ran = 0;
     const { kernel } = await build(
@@ -139,6 +142,22 @@ describe('createHttpKernel — the request path', () => {
     expect(response.status).toBe(404);
     expect(response.headers.get('x-request-id')).toMatch(/\S/);
     expect(ran).toBe(0);
+  });
+
+  it('answers 404 to a rest segment that ends at a ? or # once decoded', async () => {
+    const { kernel } = await build(openRoutes((Route) => Route.get('/docs/:page*', params)));
+
+    expect((await kernel.request('/docs/a/..%3Fx')).status).toBe(404);
+    expect((await kernel.request('/docs/a/..%23x')).status).toBe(404);
+  });
+
+  it('answers 404, not a 301 to the path without the slash, when another parameter holds a dot segment', async () => {
+    const { kernel } = await build(openRoutes((Route) => Route.get('/files/:dir/:path*', params)));
+    const response = await kernel.request('/files/..%5Cx/a/');
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('location')).toBeNull();
+    expect((await kernel.request('/files/d/a/')).status).toBe(301);
   });
 
   it('answers 404 to an optional parameter that holds a dot segment once decoded', async () => {

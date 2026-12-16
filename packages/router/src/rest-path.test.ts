@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defineRoutes, everyone, Router } from './index.ts';
+import { holdsDotSegment } from './pattern.ts';
 import { restParam } from './rest-path.ts';
 
 const value = (text: string) => ({ kind: 'value', value: text });
@@ -33,6 +34,8 @@ describe('restParam at the root', () => {
     '/a/%252e%252e/b',
     '/%252E./b',
     '/a/..%20/b',
+    '/a/..%3Fx',
+    '/a/..%23x',
   ])('refuses %s', (pathname) => {
     expect(restParam('/:path*', pathname, 'GET')).toEqual(refused);
   });
@@ -268,5 +271,18 @@ describe('Router.dispatch with a parameter value that holds a dot segment', () =
     seen.length = 0;
     expect((await run({ name })).status).toBe(200);
     expect(seen).toEqual([{ name }]);
+  });
+});
+
+describe('holdsDotSegment', () => {
+  it.each(['%2\te%2\te', '%2\ne%2\re', '..?x', '..#x', 'a/..?x', '.%3Fx'.replace('%3F', '?'), 'a/..#x/b'])(
+    'reads %j as a dot segment',
+    (value) => {
+      expect(holdsDotSegment(value)).toBe(true);
+    },
+  );
+
+  it.each(['a?b', '..x', '...', 'a.b', 'x?..', 'a#b', '%2ex', '', 'a/b'])('does not read %j as a dot segment', (value) => {
+    expect(holdsDotSegment(value)).toBe(false);
   });
 });
