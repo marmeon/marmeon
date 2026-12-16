@@ -268,6 +268,20 @@ describe('toJsonSchema(): what it leaves to the rule is named', () => {
     expect(node(r.string().trim().required(), 'output')).toEqual({ type: 'string', minLength: 1 });
   });
 
+  it('a cleaning step after a check: its output no longer holds to the check, so the output drops it and names the step', () => {
+    const short = r.string().min(3).trim();
+
+    expect(short['~standard'].validate('   ')).toEqual({ value: '' });
+    expect(node(short, 'output')).toEqual({ type: 'string', 'x-marmeon-checks': ['trim'] });
+    expect(node(short)).toEqual({ type: 'string', minLength: 3 });
+    expect(node(r.string().regex(/^ABC$/u).lowercase().max(5), 'output')).toEqual({
+      type: 'string',
+      maxLength: 5,
+      'x-marmeon-checks': ['lowercase'],
+    });
+    expect(node(r.string().trim().max(5).trim(), 'output')).toEqual({ type: 'string', 'x-marmeon-checks': ['trim'] });
+  });
+
   it('transform(): the input is the rule before it, the output can be anything', () => {
     const words = r
       .string()
@@ -382,7 +396,18 @@ describe('toJsonSchema(): missing values and null', () => {
     (schema.default as string[]).push('changed');
     expect(node(tags).default).toEqual(['news']);
     expect(tags['~standard'].validate(undefined)).toEqual({ value: ['news'] });
-    expect(node(tags, 'output')).toEqual({ type: 'array', items: { type: 'string' } });
+  });
+
+  it("the output of default() is the rule's value or the default, which the rule never checks", () => {
+    const page = r.integer().min(1).default(0);
+
+    expect(page['~standard'].validate(undefined)).toEqual({ value: 0 });
+    expect(node(page, 'output')).toEqual({ anyOf: [{ type: 'integer', minimum: 1 }, { const: 0 }] });
+    expect(node(r.in(['all', 'mine']).default('all'), 'output')).toEqual({ enum: ['all', 'mine'] });
+    expect(node(r.literal('all').default('all'), 'output')).toEqual({ const: 'all' });
+    expect(node(r.value<Date>(() => undefined).default(new Date(0)), 'output')).toEqual({
+      'x-marmeon-checks': ['value', 'default'],
+    });
   });
 
   it('a default that is no JSON is left out', () => {

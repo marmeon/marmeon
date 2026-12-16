@@ -638,8 +638,8 @@ toJsonSchema(input);
 ```
 
 The schema uses draft 2020-12. `toJsonSchema(rule)` describes what the rule takes, and `toJsonSchema(rule, { io: 'output' })`
-describes what a valid value becomes: there a field with a `default()` is always present, and the output of `transform()` can be
-anything. Each call returns a new copy that shares nothing with the rule or with another call. A rule of an object (`r.object()`,
+describes what a valid value becomes: there a field with a `default()` is always present and holds the rule's value or the default,
+and the output of `transform()` can be anything. Each call returns a new copy that shares nothing with the rule or with another call. A rule of an object (`r.object()`,
 `r.query()`) gives a schema typed with `type: 'object'`, which is what an MCP tool's `inputSchema` asks for.
 
 The schema describes, and the rule decides. A schema says what a JSON client sends:
@@ -662,7 +662,7 @@ may still be refused there:
 | --- | --- |
 | `custom`, `unique`, `exists` | Your own check, or the database. |
 | `value` | `r.value()`: its check alone knows the value, and whether it may be missing. |
-| `trim`, `lowercase`, `normalize` | The checks after them judge the cleaned text, not the text sent. They are named only when a check follows. |
+| `trim`, `lowercase`, `normalize` | The checks after them judge the cleaned text, not the text sent. They are named only when a check follows. In the output, a check before them no longer holds, so its keywords are left out. |
 | `regex` | A pattern without the `u` flag: a JSON Schema validator reads it with `u`, which changes what some patterns mean. The schema keeps it as `pattern`. A flag other than `g`, `y`, `d` and `u`, or a pattern that does not compile with `u`, leaves no `pattern` at all. |
 | `url` | The protocols, and what the URL parser accepts. The schema says `format: 'uri'`. |
 | `date`, `localDateTime` | Whether the day exists. The pattern gives the shape. |
@@ -670,6 +670,7 @@ may still be refused there:
 | `wellFormed` | No lone surrogate. |
 | `when`, `confirmed` | Whether the condition holds, and whether the two fields match. |
 | `transform` | In the output: the value can be anything. |
+| `default` | In the output: a default that is no JSON. |
 
 Two checks are never written: a string rule never takes the character U+0000, and an integer rule takes only safe integers. A JSON Schema validator checks `format` only when you ask it to. `email()`, `uuid()` and `isoTimestamp()` do not depend
 on it, because their `pattern` is the rule's own. Where a validator does check it, `format: 'date-time'` is stricter than

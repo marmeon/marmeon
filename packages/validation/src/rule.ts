@@ -229,12 +229,19 @@ export class Rule<Output = unknown, Input = Output>
         let schema = inner.schema();
 
         if (modifier.nullable) schema = withNull(schema);
+        const fallback = modifier.fallback;
+        const json = fallback !== undefined && isJsonValue(fallback.value);
+
         // A copy: the schema is the caller's to change, the default stays the rule's.
-        if (side === 'input' && modifier.fallback !== undefined && isJsonValue(modifier.fallback.value)) {
-          schema = { ...schema, default: structuredClone(modifier.fallback.value) };
+        if (json && side === 'input') schema = { ...schema, default: structuredClone(fallback.value) };
+        // The rule never checks its default (`r.integer().min(1).default(0)` gives 0): the output is either.
+        if (json && side === 'output' && !(Array.isArray(schema.enum) && schema.enum.includes(fallback.value as JsonValue))) {
+          schema = anyOf([schema, { const: structuredClone(fallback.value) }]);
         }
 
         const draft = SchemaDraft.from(side, schema, inner.cleaned);
+
+        if (fallback !== undefined && !json && side === 'output') draft.leaves('default');
 
         // What an object asks of the field: an optional one may be left out; one with a default is always in the output.
         draft.missing = side === 'input' ? modifier.optional : modifier.optional && modifier.fallback === undefined;

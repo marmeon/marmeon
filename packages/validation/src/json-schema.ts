@@ -85,9 +85,17 @@ export class SchemaDraft {
     return this;
   }
 
-  /** Cleans the text before the checks after it (`trim()`): named once a check follows. The output is the cleaned text. */
+  /**
+   * Cleans the text before the checks after it (`trim()`): on the input named once a check follows. On the output a check before it
+   * no longer holds (`min(3).trim()` gives `''`): its keywords go, but the type, and the step is named.
+   */
   cleans(step: string): this {
-    if (this.side === 'input' && !this.#cleaned.includes(step)) this.#cleaned.push(step);
+    if (this.side === 'input') {
+      if (!this.#cleaned.includes(step)) this.#cleaned.push(step);
+    } else if (Object.keys(this.#keywords).some((key) => key !== 'type')) {
+      this.#keywords = Object.hasOwn(this.#keywords, 'type') ? { type: this.#keywords.type! } : {};
+      this.#mark(step);
+    }
 
     return this;
   }
