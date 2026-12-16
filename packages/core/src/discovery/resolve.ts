@@ -648,6 +648,54 @@ export interface LookupBound {
   readonly judged?: Map<string, Distrust | undefined>;
 }
 
+/** Whether `dir` is a folder no lookup judges: the app's own, the folders from the app up to the limit, or the workspace's install tree. `inside` says the way starts in the limit. */
+function vetted(bound: LookupBound, inside: boolean, dir: string): boolean {
+  const { app, limit } = bound;
+
+  return (
+    dir === app ||
+    isInside(app, dir) ||
+    (isInside(dir, app) && (dir === limit || isInside(limit, dir))) ||
+    // The install tree of the workspace is the workspace's own: the `.pnpm` store, the hoisted packages.
+    (inside && (dir === join(limit, 'node_modules') || isInside(join(limit, 'node_modules'), dir)))
+  );
+}
+
+/** {@link distrust} of `dir`, recorded in `bound.judged`: the first verdict is reused. */
+function judge(bound: LookupBound, owner: number | undefined, dir: string): Distrust | undefined {
+  if (bound.judged?.has(dir)) return bound.judged.get(dir);
+  const verdict = distrust(dir, owner);
+
+  bound.judged?.set(dir, verdict);
+
+  return verdict;
+}
+
+/**
+ * The first folder, from the real folder `dir` of a package that discovery loads up to the limit (a package of the workspace) or the root
+ * of its install tree (a package outside it), that {@link distrust} refuses, with the reason. `dir` itself counts, unlike the start of a
+ * lookup. The folders the lookup does not judge (the app's own, the install tree of the workspace) are skipped, and the verdicts land in
+ * `bound.judged` like the lookup's.
+ */
+export function untrustedPackageFolder(
+  dir: string,
+  bound: LookupBound,
+): { readonly at: string; readonly because: Distrust } | undefined {
+  const inside = dir === bound.limit || isInside(bound.limit, dir);
+  const last = inside ? bound.limit : installRoot(dir);
+  const owner = appOwner(bound.app);
+
+  for (let at = dir; ; at = dirname(at)) {
+    if (!vetted(bound, inside, at)) {
+      const because = judge(bound, owner, at);
+
+      if (because) return { at, because };
+    }
+
+    if (at === last || dirname(at) === at) return undefined;
+  }
+}
+
 /**
  * {@link findFoundPackage} with the reason for a miss. With a `bound` the way up ends at its `limit` (compared by real path): a name that
  * is not installed nearer is not found above the app's workspace. The app, what lies in it and the folders from it up to the limit are
@@ -681,27 +729,13 @@ export function lookupPackage(
   const inside = start === limit || isInside(limit, start);
   const last = inside ? limit : installRoot(start);
   const owner = appOwner(app);
-  const vetted = (dir: string) =>
-    dir === app ||
-    isInside(app, dir) ||
-    (isInside(dir, app) && (dir === limit || isInside(limit, dir))) ||
-    // The install tree of the workspace is the workspace's own: the `.pnpm` store, the hoisted packages.
-    (inside && (dir === join(limit, 'node_modules') || isInside(join(limit, 'node_modules'), dir)));
 
   // A start in an installed package, or one outside the workspace, lies below foreign folders: their names stay out of the messages about
   // the package.json found.
   const shown = (candidate: string) => (!belongsTo(limit, start) ? installedLabel(limit, candidate) : undefined);
-  const judge = (dir: string): Distrust | undefined => {
-    if (bound.judged?.has(dir)) return bound.judged.get(dir);
-    const verdict = distrust(dir, owner);
-
-    bound.judged?.set(dir, verdict);
-
-    return verdict;
-  };
 
   for (let dir = start; ; dir = dirname(dir)) {
-    const refused = dir !== start && !vetted(dir) ? judge(dir) : undefined;
+    const refused = dir !== start && !vetted(bound, inside, dir) ? judge(bound, owner, dir) : undefined;
 
     if (refused)
       return {

@@ -68,6 +68,7 @@ import {
   type FoundPackage,
   type LookupBound,
   type PackageInfo,
+  untrustedPackageFolder,
 } from './resolve.ts';
 
 /**
@@ -1077,6 +1078,13 @@ function walk(
   };
   const visit = (pkg: FoundPackage, dependentDir: string) => {
     if (seen.has(pkg.dir)) return;
+    // Whoever can write to the folder a loaded package lies in can change the code the app runs: nothing of it is recorded past this gate.
+    if (listed.has(pkg.dir) && Object.hasOwn(pkg.json, 'marmeon')) {
+      const untrusted = untrustedPackageFolder(pkg.dir, bound);
+
+      if (untrusted) throw new DiscoveryError(untrustedMessage(pkg.name, bound, untrusted));
+    }
+
     seen.add(pkg.dir);
     visited.push(pkg);
     const who = { name: pkg.name, unreached: [] as string[] };
@@ -1292,6 +1300,16 @@ interface ResolveContext {
   readonly bound: LookupBound;
   /** The real folder the importing file of the class being resolved lies in, or why none can be taken. Worked out at the first import by a package name, once per class. */
   readonly script: () => ScriptFolder;
+}
+
+/** The start error for a listed package whose folder `untrusted` names. */
+function untrustedMessage(name: string, bound: LookupBound, untrusted: { at: string; because: Distrust }): string {
+  const effect =
+    untrusted.because.kind === 'unreadable'
+      ? 'so discovery cannot tell who can write there and does not load it'
+      : 'whoever can write there can change the code the app runs, so discovery does not load it';
+
+  return `${name} lies in ${shownFolder(bound, untrusted.at)}, ${distrustReason(untrusted.because)}: ${effect}. Make the folder readable, writable only by you, and owned by you, root or the owner of the app, or install the package elsewhere.`;
 }
 
 /** Why a folder is not trusted, as the end of a sentence about it: it starts with `which` or `whose`, as in `which everyone can write to`. */
@@ -1686,6 +1704,14 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
 
         if (found.dir !== pkg.dir) {
           if (!listed) throw unlisted();
+
+          const untrusted = untrustedPackageFolder(found.dir, context.bound);
+
+          if (untrusted) {
+            throw new DiscoveryError(
+              `Cannot inject ${where}: ${shownName(packageName)} lies in ${shownFolder(context.bound, untrusted.at)}, ${distrustReason(untrusted.because)}, so discovery does not bind a class to it.`,
+            );
+          }
 
           context.reached.set(found.dir, found);
           home = found;
