@@ -73,6 +73,13 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void, ex
   let produce!: (controller: ReadableStreamDefaultController<Uint8Array>) => void;
   const produced = new Promise<ReadableStreamDefaultController<Uint8Array>>((resolve) => (produce = resolve));
   let pulls = 0;
+  // The signal of the last request to `/watched`, and the controller of its stream.
+  let watched: { signal: AbortSignal; controller: ReadableStreamDefaultController<Uint8Array> } | undefined;
+  let slow: AbortSignal | undefined;
+  let slowStarted!: () => void;
+  const slowStart = new Promise<void>((resolve) => (slowStarted = resolve));
+  let watch!: () => void;
+  const watching = new Promise<void>((resolve) => (watch = resolve));
   const decoded = Buffer.from('DECODED '.repeat(100));
   const encoded = gzipSync(decoded);
   const upstream = createServer((_request, response) => {
@@ -190,6 +197,22 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void, ex
             Route.get('/json-short', () => json({ a: 1 }, { headers: { 'content-length': '500' } }));
             Route.get('/view-long', () => view('Home' as never, {}, { headers: { 'content-length': '5' } }));
             Route.get('/view-short', () => view('Home' as never, {}, { headers: { 'content-length': '50000' } }));
+            Route.get('/slow', ({ request }) => {
+              slow = request.signal;
+              slowStarted();
+
+              return new Promise<Response>(() => {});
+            });
+            Route.get('/watched', ({ request }) => {
+              return new Response(
+                new ReadableStream<Uint8Array>({
+                  start(controller) {
+                    watched = { signal: request.signal, controller };
+                    watch();
+                  },
+                }),
+              );
+            });
             // An app's producer: it has no cancel() of its own, so its controller must stay open.
             Route.get('/produced', () => new Response(new ReadableStream({ start: produce })));
             Route.get('/file', () => {
@@ -245,6 +268,10 @@ async function serve(mode: Mode, before?: (response: ServerResponse) => void, ex
     socket,
     cancelled,
     produced,
+    watching,
+    watched: () => watched!,
+    slowStart,
+    slow: () => slow!,
     pulls: () => pulls,
     closed: new Promise<void>((resolve) => socket.on('close', () => resolve())),
     received: () => received,
@@ -394,6 +421,49 @@ describe.each(['production', 'development'] as const)('startServer in %s', (mode
     while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
     expect(() => producer.enqueue(new Uint8Array(1))).not.toThrow();
     producer.close();
+  });
+
+  it('HEAD aborts the signal of the request once its answer is sent, and the stream of the app is left alone', async () => {
+    const client = await serve(mode);
+
+    client.socket.write(get('/watched', 'HEAD') + get('/second'));
+    await client.watching;
+    const { signal, controller } = client.watched();
+
+    while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
+    expect(signal.aborted).toBe(true);
+    expect(() => controller.enqueue(new Uint8Array(1))).not.toThrow();
+    expect(client.socket.destroyed).toBe(false);
+    controller.close();
+  });
+
+  it('a client that leaves before the answer to its HEAD aborts the signal with the reason of a client that left', async () => {
+    const client = await serve(mode);
+
+    client.socket.write(get('/slow', 'HEAD'));
+    await client.slowStart;
+    const signal = client.slow();
+
+    client.socket.destroy();
+    if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    expect(signal.reason).toBeInstanceOf(Error);
+    expect((signal.reason as Error).message).toMatch(/^(The client closed the connection before the answer\.|aborted)$/);
+    expect(signal.aborted).toBe(true);
+  });
+
+  it('GET does not abort the signal while the client reads, and aborts it when the client closes', async () => {
+    const client = await serve(mode);
+
+    client.socket.write(get('/watched'));
+    await client.watching;
+    const { signal, controller } = client.watched();
+
+    controller.enqueue(new TextEncoder().encode('TICK'));
+    while (!client.received().includes('TICK')) await new Promise((resolve) => client.socket.once('data', resolve));
+    expect(signal.aborted).toBe(false);
+    client.socket.destroy();
+    if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    expect(signal.aborted).toBe(true);
   });
 
   it('HEAD of a stream of the app never pulls it and sends no length', async () => {

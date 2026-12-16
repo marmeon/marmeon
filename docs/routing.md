@@ -99,6 +99,10 @@ answers a `HEAD` request ([route order](#route-order)).
 
 No route takes `TRACE`: `startServer()` answers it `501` before the router and any of your middleware run. Node closes the connection of a `CONNECT` and answers a `TRACK` with `400`.
 
+`startServer()` never reads the body of a `HEAD` answer. It aborts `request.signal` once the answer is sent. The server never
+cancels a stream you build yourself for a `HEAD`, so its `cancel()` does not run. Make a stream that pushes on its own stop when
+`request.signal` aborts.
+
 A plain HTML form can only send `GET` and `POST`. For a `PUT`, `PATCH` or `DELETE` route it posts a `_method` field, and the
 request is routed as that method. The `<Form>` component writes the field for you. The [forms](forms.md#without-javascript) page
 shows it.

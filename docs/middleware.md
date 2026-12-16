@@ -380,6 +380,8 @@ export class CountResponses {
 }
 ```
 
+For a `HEAD` request, `request.signal` aborts once the answer is sent, while `terminate()` and `afterResponse.defer()` work may still run. Do not pass that signal to the I/O of work after the response.
+
 An error in `terminate` is logged and sent to the [error reporters](errors.md#reporting), and never reaches the client. The hook runs outside any open database transaction. For work a
 controller wants to do after its response, such as sending a mail, the [controllers](controllers.md#work-after-the-response) page
 shows `AfterResponse`.
