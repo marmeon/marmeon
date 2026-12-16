@@ -14,6 +14,7 @@ import {
   defaultClientConditions,
   defaultServerConditions,
   searchForWorkspaceRoot,
+  type DevEnvironment,
   type Plugin,
   type ResolvedConfig,
   type Rolldown,
@@ -28,8 +29,9 @@ import {
   clientInputs,
   entriesFile,
   entryPackages,
-  packageScan,
   packagePages,
+  packageScan,
+  scanOnly,
   serverInputs,
   uiPackages,
   uiPackageSettings,
@@ -221,6 +223,7 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
     ...(options.test ? { test: true } : {}),
   };
   let packages: readonly PackageSurface[] = [];
+  let client: DevEnvironment | undefined;
   let resolveLikeApp: ReturnType<ResolvedConfig['createResolver']> | undefined;
   let appRoot = process.cwd();
   // Set in a build only: the injection transform names files relative to it there.
@@ -303,19 +306,18 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
           entries: [entries.client, ...PAGES],
           include: installedModules(root, PREBUNDLED),
           ...(packages.length > 0 ? { exclude: ui.names } : {}),
-          ...(entryPackages(packages).length > 0
-            ? {
-                rolldownOptions: {
-                  plugins: [
-                    packageScan(
-                      resolve(root, entries.client),
-                      () => packages,
-                      () => resolveLikeApp,
-                    ),
-                  ],
-                },
-              }
-            : {}),
+          rolldownOptions: {
+            plugins: [
+              scanOnly(() =>
+                packageScan(
+                  resolve(root, entries.client),
+                  () => packages,
+                  () => resolveLikeApp,
+                  client,
+                ),
+              ),
+            ],
+          },
         };
       }
 
@@ -363,6 +365,9 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
       }
 
       return result;
+    },
+    configureServer(server) {
+      client = server.environments.client;
     },
     configResolved(resolved) {
       resolveLikeApp = resolved.createResolver();
