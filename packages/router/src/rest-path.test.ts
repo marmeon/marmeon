@@ -30,6 +30,9 @@ describe('restParam at the root', () => {
     '/a/%2e%2E/b',
     '/a/./b',
     '//',
+    '/a/%252e%252e/b',
+    '/%252E./b',
+    '/a/..%20/b',
   ])('refuses %s', (pathname) => {
     expect(restParam('/:path*', pathname, 'GET')).toEqual(refused);
   });
@@ -221,5 +224,49 @@ describe('the variant without a locale of a localized route that ends in /*', ()
 
       expect([url, response.status, response.headers.get('location')]).toEqual([url, 302, location]);
     }
+  });
+});
+
+describe('Router.dispatch with a parameter value that holds a dot segment', () => {
+  const seen: unknown[] = [];
+  const router = new Router().load(
+    defineRoutes((Route) => {
+      Route.authorize(everyone).get('/files/:name', (ctx: { params: object }) => {
+        seen.push({ ...ctx.params });
+
+        return 'file';
+      });
+    }),
+  );
+  const [route] = router.routes as [(typeof router.routes)[number]];
+  const run = (params: Record<string, string>) =>
+    router.dispatch(route, { request: new Request('http://localhost/files/x'), params });
+
+  it.each([
+    '..',
+    '.',
+    './x',
+    '../../secret',
+    'a\\..',
+    '..\\x',
+    'a/..',
+    'a/./b',
+    '.\t./admin',
+    '.\n./admin',
+    '%2e%2e/admin',
+    '.%2e/admin',
+    '%2E./admin',
+    '.. ',
+    '..\u0001',
+  ])('answers 404 to %j before the controller runs', async (name) => {
+    seen.length = 0;
+    await expect(run({ name })).rejects.toMatchObject({ status: 404 });
+    expect(seen).toEqual([]);
+  });
+
+  it.each(['a/b', '..x', '...', 'a.b', '%2e%2e%2f', ''])('hands %j to the controller', async (name) => {
+    seen.length = 0;
+    expect((await run({ name })).status).toBe(200);
+    expect(seen).toEqual([{ name }]);
   });
 });

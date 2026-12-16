@@ -41,7 +41,7 @@ import type {
   MiddlewareHandler,
 } from './types.ts';
 import { localLocation } from './local-location.ts';
-import { ANONYMOUS_REST, anonymousRestOf, matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
+import { ANONYMOUS_REST, anonymousRestOf, holdsDotSegment, matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
 import { requestPath } from './request-path.ts';
 import { restParam, restShape } from './rest-path.ts';
 import { fillPath, namesLocaleSegment, toSearchParams, urlFor, withoutLocale, type Query } from './url.ts';
@@ -909,6 +909,16 @@ export class Router {
       input = { request: given.request, params: { ...given.params, [rest.name]: found.value } };
     }
 
+    // Security invariant: a value that leaves its segment once decoded (`..%2F..%2Fsecret` is `../../secret`) would leave the file path
+    // or storage key a controller builds from it, or a URL as the WHATWG parser reads it (`holdsDotSegment`); other URL parsers read
+    // more, so a URL is built with `encodeURIComponent`. Checked here, where every value arrives (the kernel and direct callers), and as
+    // a string, so a JS caller's array or boxed string is read too.
+    for (const value of Object.values(input.params)) {
+      if (value !== undefined && holdsDotSegment(String(value))) {
+        return this.dispatchGlobal(input.request, () => Promise.reject(new HttpError(404)), options);
+      }
+    }
+
     // Read at every request from what the owner of the locales holds (the options' wins, also with none): nothing about the mode is kept here.
     const urlLocales = options.urlLocales ?? this.#urlLocales;
     let unprefixed: string | undefined;
@@ -961,7 +971,7 @@ export class Router {
     try {
       path = fillPath(route.routeName ?? route.path, withoutLocale(route.path), values).path;
     } catch {
-      // The server matches the decoded path: `%2E%2E` arrives as `..`, which `fillPath` refuses — such a URL is no page.
+      // `dispatch` refuses values that hold a dot segment before this runs; this keeps the 404 should `fillPath` throw for another reason.
       path = undefined;
     }
 

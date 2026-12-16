@@ -4,7 +4,7 @@ import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { HttpServiceProvider, json, view } from '@marmeon/http';
 import { ReadOnly } from '@marmeon/http/internal';
 import { ACTION_HEADER, PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
-import { defineMiddleware, editableResponse, Router } from '@marmeon/router';
+import { defineMiddleware, editableResponse, Router, type RouteBinder } from '@marmeon/router';
 import { describe, expect, it } from 'vitest';
 import { createHttpKernel } from './kernel.ts';
 import { ServerServiceProvider } from './provider.ts';
@@ -107,6 +107,136 @@ describe('createHttpKernel — the request path', () => {
 
     expect(await read(await kernel.request('/users/a%2Fb'))).toEqual([200, { id: 'a/b' }]);
     expect(await read(await kernel.request('/users/a%20b'))).toEqual([200, { id: 'a b' }]);
+  });
+
+  it.each([
+    ['/files/..%2F..%2Fsecret'],
+    ['/files/..%2fsecret'],
+    ['/files/..%5Csecret'],
+    ['/files/.%2Fx'],
+    ['/files/a%2F..'],
+    ['/files/%2e%2e%2fsecret'],
+    ['/files/.%09.%2Fadmin'],
+    ['/files/.%0A.%2Fadmin'],
+    ['/files/%252e%252e%2Fadmin'],
+    ['/files/.%252e%2Fadmin'],
+    ['/files/%252E.%2Fadmin'],
+    ['/files/..%20'],
+    ['/files/..%01'],
+  ])('answers 404, before the controller, to a value that holds a dot segment once decoded: %s', async (path) => {
+    let ran = 0;
+    const { kernel } = await build(
+      openRoutes((Route) =>
+        Route.get('/files/:name', () => {
+          ran++;
+
+          return 'file';
+        }),
+      ),
+    );
+    const response = await kernel.request(path);
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('x-request-id')).toMatch(/\S/);
+    expect(ran).toBe(0);
+  });
+
+  it('answers 404 to an optional parameter that holds a dot segment once decoded', async () => {
+    const { kernel } = await build(openRoutes((Route) => Route.get('/opt/:a/:b?', params)));
+
+    expect((await kernel.request('/opt/x/..%2Fb')).status).toBe(404);
+    expect(await read(await kernel.request('/opt/x/b'))).toEqual([200, { a: 'x', b: 'b' }]);
+  });
+
+  it('answers 404 to a rest segment that reads as a dot segment after one more decoding', async () => {
+    const { kernel } = await build(openRoutes((Route) => Route.get('/docs/:page*', params)));
+
+    expect((await kernel.request('/docs/a/%252e%252e/secret')).status).toBe(404);
+    expect(await read(await kernel.request('/docs/a/b'))).toEqual([200, { page: 'a/b' }]);
+  });
+
+  it('runs the global middleware once and neither the web group, the route middleware, the binding nor the controller', async () => {
+    const ran = { global: 0, group: 0, route: 0, bind: 0, controller: 0 };
+    const count = (key: 'global' | 'group' | 'route') => ({
+      handle: (_ctx: unknown, next: () => Promise<Response>) => {
+        ran[key]++;
+
+        return next();
+      },
+    });
+
+    class Binder implements RouteBinder<{ id: number }> {
+      resolveRouteBinding() {
+        ran.bind++;
+
+        return { id: 1 };
+      }
+    }
+    const application = await createApplication(
+      {
+        root: import.meta.dirname,
+        discover: false,
+        providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider],
+        modules: [
+          defineModule({
+            name: 'counted',
+            routes: openRoutes((Route) =>
+              Route.middleware(defineMiddleware('RouteCount', count('route').handle as never))
+                .bind('name', Binder, { public: true })
+                .get('/files/:name', () => {
+                  ran.controller++;
+
+                  return 'file';
+                }),
+            ),
+          }),
+        ],
+        middleware: {
+          global: [defineMiddleware('GlobalCount', count('global').handle as never)],
+          web: [defineMiddleware('GroupCount', count('group').handle as never)],
+        },
+      },
+      { env: { APP_KEY: generateKey(), LOG_LEVEL: 'silent' } },
+    );
+    const kernel = createHttpKernel(application);
+
+    expect((await kernel.request('/files/..%2Fsecret')).status).toBe(404);
+    expect(ran).toEqual({ global: 1, group: 0, route: 0, bind: 0, controller: 0 });
+  });
+
+  it('answers 404, before the controller, to a constraint that holds a dot segment once decoded', async () => {
+    let ran = 0;
+    const { kernel } = await build(
+      openRoutes((Route) =>
+        Route.get('/raw/:p{.+}', (ctx: Params) => {
+          ran++;
+
+          return ctx.params;
+        }),
+      ),
+    );
+
+    expect((await kernel.request('/raw/a/..%2Fb')).status).toBe(404);
+    expect(ran).toBe(0);
+    expect(await read(await kernel.request('/raw/a/b'))).toEqual([200, { p: 'a/b' }]);
+  });
+
+  it.each([
+    ['/files/a%2Fb', 'a/b'],
+    ['/files/..x', '..x'],
+    ['/files/...', '...'],
+    ['/files/a.b', 'a.b'],
+    ['/files/%252e%252e%252f', '%2e%2e%2f'],
+  ])('hands %s to the route as %j: no dot segment, so no refusal', async (path, name) => {
+    const { kernel } = await build(openRoutes((Route) => Route.get('/files/:name', params)));
+
+    expect(await read(await kernel.request(path))).toEqual([200, { name }]);
+  });
+
+  it('leaves a dot segment the URL parser resolves before the router sees it: /a/%2e%2e/b is /b', async () => {
+    const { kernel } = await build(openRoutes((Route) => Route.get('/b', () => 'b')));
+
+    expect((await kernel.request('/a/%2e%2e/b')).status).toBe(200);
   });
 
   it('answers 404 to a rest parameter that holds an encoded slash', async () => {

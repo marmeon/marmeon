@@ -30,13 +30,13 @@ In the browser, `<Link route="notes.show" params={{ note: 7 }}>` and `useRoute()
 `router.url(name, params, query)` fills the route's path with `params` and appends `query`. Inside a controller, a redirect takes
 the same arguments: `this.redirect().route('notes.show', { note: id })`.
 
-- **Parameters** fill the path's `:name` segments, percent-encoded. The values `.` and `..` are refused with an error: a browser resolves even their encoded forms as dot segments, so the link would lead to another route; validate a value a user chooses, such as a slug, when it is stored, because linking to `.` or `..` throws. A parameter the path does not take goes into the query
+- **Parameters** fill the path's `:name` segments, percent-encoded. A value that holds `.` or `..` as a segment (`..`, `a/..`, `..\x`) is refused with an error: a browser resolves even its encoded forms as dot segments, and the server answers such a value with a 404, so the link would lead to another route; validate a value a user chooses, such as a slug, when it is stored, because linking to one throws. A parameter the path does not take goes into the query
   string.
 - **The query** is the third argument: `{ tab: 'history', page: 2 }` becomes `?tab=history&page=2`. `null` and `undefined` are
   left out, and a list repeats its key: `{ tag: ['a', 'b'] }` becomes `?tag=a&tag=b`.
 - **The rest of the path** (`/help/:path*`) takes a string such as `'accounts/passkeys'`: each segment is percent-encoded and the
   `/` between them stays, so the link is `/help/accounts/passkeys`. An empty value adds nothing. An empty segment (`'a//b'`), a
-  leading or trailing `/`, a dot segment, a `\` and a control character throw, with the route's name in the message: the server
+  leading or trailing `/`, a dot segment (also `%2e%2e`), a `\` and a control character throw, with the route's name in the message: the server
   answers such a path with a 404, so no link is built for it. See [the rest of the path](routing.md#the-rest-of-the-path).
 - **An optional parameter** that you leave out leaves its segment out of the path.
 

@@ -255,7 +255,7 @@ describe('the prefix of the unprefixed locale', () => {
       ['/evil.example/x', 301, '/%2Fevil.example%2Fx'],
       ['\\\\evil.example', 301, '/%5C%5Cevil.example'],
       ['%2F%2Fevil.example', 301, '/%252F%252Fevil.example'],
-      ['a/../..', 301, '/a%2F..%2F..'],
+      ['a/../..', 404, null],
       ['\t//evil.example', 301, '/%09%2F%2Fevil.example'],
     ];
 

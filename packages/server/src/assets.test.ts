@@ -242,7 +242,7 @@ describe('serveAssets — only a file of the build gets the year-long cache', ()
     expect(response.headers.get('cache-control')).toBeNull();
   });
 
-  it.each(['/assets/link.json', '/assets/..%2fpackage.json', '/assets/100%25.txt'])(
+  it.each(['/assets/link.json', '/assets/100%25.txt'])(
     'leaves %s to the app: its own private answer, never the file',
     async (path) => {
       const kernel = await boot(wildcard);
@@ -254,6 +254,15 @@ describe('serveAssets — only a file of the build gets the year-long cache', ()
       expect(response.headers.get('set-cookie')).toContain('sid=1');
     },
   );
+
+  it('answers 404 to /assets/..%2fpackage.json: a value with a dot segment never reaches the app, and the file is never served', async () => {
+    const kernel = await boot(wildcard);
+    const response = await kernel.request('/assets/..%2fpackage.json');
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('cache-control')).toBeNull();
+    expect(response.headers.get('set-cookie')).toBeNull();
+  });
 
   it('serves a name the router decoded once: /assets/%61.txt is a.txt', async () => {
     const kernel = await boot(wildcard);

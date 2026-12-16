@@ -366,6 +366,8 @@ describe('Router.claimedBy()', () => {
       ['a control character', '/a\u0000b'],
       ['a line break', '/a\r\nb'],
       ['a lone surrogate', '/a\ud800'],
+      ['an encoded dot segment read once more', '/a/%2e%2e/b'],
+      ['a dot segment with a trailing space', '/a/.. /b'],
     ])('%s is invalid', (_, path) => {
       expect(router.claimedBy(path)).toEqual({ by: 'invalid' });
     });

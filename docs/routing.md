@@ -165,6 +165,13 @@ export class ShowRevisionController extends Controller {
 The route checks the controller against its path. A controller that expects a parameter the path does not have is a compile
 error.
 
+A value is decoded once: `%20` gives a space and `%2F` a `/`. A value that holds `.` or `..` as a segment once decoded
+(`..%2Fsecret` reads `../secret`, `..%5Csecret` reads `..\secret`) ends in a 404 before the `web` group and the controller run, as
+[the rest of the path](#the-rest-of-the-path) does. A value such as `..x`, `...` or `a.b` is no dot segment and arrives as it is. The rule holds for every parameter, an optional one and
+`:locale` included, and it reads a value at least as widely as the standard `URL` parser does when the value goes into a URL unencoded: `%2e%2e` and `.\t.`
+are dot segments too. Whoever puts a value into a URL or a path encodes it (`encodeURIComponent`); the check covers that reading, not
+that of every other parser.
+
 ### Optional parameters
 
 A question mark makes the last parameter optional. The route then matches with and without it, and the parameter's type is
@@ -194,7 +201,7 @@ matching made of it. A path that cannot be a path of your site ends in a 404 bef
 never in a redirect:
 
 - an empty segment (`//example.com/x`, `/help//a`);
-- a segment that is `.` or `..`;
+- a segment that is `.` or `..`, also as the URL parser reads it once more (`%2e%2e`, from `%252e%252e`);
 - a segment that holds, once decoded, a `/` (`%2F`), a `\` (`%5C`) or a control character (`%00`, `%0A`);
 - a percent escape that is broken (`%ZZ`).
 
@@ -254,7 +261,8 @@ A constraint with alternatives, such as `/notes/:note{new|edit}`, matches as a w
 
 A constraint that allows a `/`, such as `/files/:path{.+}`, gives one value with the `/` in it, and a link to it encodes the
 `/` as `%2F`. For a path of nested segments take [`:path*`](#the-rest-of-the-path): it is checked and decoded segment by
-segment, and a link keeps the `/` between them.
+segment, and a link keeps the `/` between them. A value of such a constraint that holds `.` or `..` as a segment, as `a/..%2Fb` does
+once decoded, ends in a 404 like any [required parameter](#required-parameters) with one.
 
 A constraint runs to the brace that closes it, so it may hold braces of its own: `/archive/:year{[0-9]{4}}` takes four digits.
 Links, the browser, the sitemap and the server read a path this way alike.
