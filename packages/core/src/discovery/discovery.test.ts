@@ -6102,6 +6102,20 @@ describe('exports resolution', () => {
     ]);
     expect(splitSpecifier('@acme/mailer/testing')).toEqual({ name: '@acme/mailer', subpath: './testing' });
   });
+
+  it('splits NODE_OPTIONS as Node does: at spaces outside double quotes, a backslash escaping inside them', () => {
+    const user = (options: string) => runtimeConditions([], options).slice(0, -4);
+
+    // Each of these starts Node with the condition `x` (and `y` where named).
+    expect(user('"--conditions=x"')).toEqual(['x']);
+    expect(user('--conditions="x"')).toEqual(['x']);
+    expect(user('--conditions "x"  -C y')).toEqual(['x', 'y']);
+    expect(user('"--conditions=\\x"')).toEqual(['x']);
+    expect(user('--conditions="a b"')).toEqual(['a b']);
+    // A tab is no separator for Node: the flag is one value of `--max-old-space-size`, and no condition is set.
+    expect(user('--max-old-space-size=100\t--conditions=x')).toEqual([]);
+    expect(user('')).toEqual([]);
+  });
 });
 
 describe('the "marmeon" field of a package', () => {

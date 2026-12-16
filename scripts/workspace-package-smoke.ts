@@ -2,8 +2,8 @@
  * A package in the app's workspace (docs/package-workspace.md#a-package-in-your-apps-workspace) on the smoke app, and the app's
  * build script (docs/package-workspace.md#build-packages-before-the-app). The files come from the titled blocks of the first
  * section, word for word, and the commands from its `sh` block; the build script from the `package.json` block of the second. With
- * the variable and without the package's `dist/`, `dev` (its server and the child `node --watch` runs), `migrate` and `check` run
- * the package's source; without the variable `build` and `start` run its `dist/`, told apart by the `origin` the package reports.
+ * the variable and without the package's `dist/`, `dev` (its server and the child `node --watch` runs), `migrate`, `check` and `build`
+ * (docs/package-workspace.md#build-from-the-sources) run the package's source; without the variable `build` and `start` run its `dist/`, told apart by the `origin` the package reports.
  * `build` is the app's `pnpm run build` with the section's script, which builds the package and the app; a bare `marmeon build`
  * without the package's `dist/` fails. Each of them fails the other way round: without the variable and without `dist/`, or
  * without `customConditions` for the types. A function, no command of its own.
@@ -488,6 +488,15 @@ export async function prove(
 
   if (!/✓ types/.test(checked) || !/✓ boot/.test(checked))
     throw new SmokeError(`pnpm marmeon check did not pass types and boot without dist/:\n${checked}`);
+
+  // The build from the sources: the script's variable reaches route:types, the type check and Vite, so the build that failed above
+  // without it passes with no dist/ of the package, and makes none.
+  const fromSources = smoke.buildWithoutEnv('pnpm', ['marmeon', 'build']);
+
+  if (!fromSources.includes('Built dist/client and dist/server'))
+    throw new SmokeError(`pnpm marmeon build without dist/ did not build the app:\n${fromSources}`);
+  if (existsSync(join(app, PACKAGE, 'dist')))
+    throw new SmokeError(`pnpm marmeon build wrote ${PACKAGE}/dist: it reads the sources and builds no package.`);
 
   // dev: its server answers from the source, and that server is the child `node --watch` runs.
   const port = await freePort();

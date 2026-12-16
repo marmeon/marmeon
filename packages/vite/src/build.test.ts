@@ -88,10 +88,16 @@ function app({
 
 /** `marmeon build` as an app runs it: a fresh process, no test environment. */
 function build(root: string, ...args: string[]): { code: number | null; out: string } {
+  return buildWith({}, root, ...args);
+}
+
+/** `marmeon build` with `extra` set in its environment, such as the `NODE_OPTIONS` of the app's `marmeon` script. */
+function buildWith(extra: Record<string, string>, root: string, ...args: string[]): { code: number | null; out: string } {
   const env: Record<string, string | undefined> = { ...process.env, VITE_FROM_PROCESS: 'process-secret-value' };
 
   for (const key of Object.keys(env))
     if (key.startsWith('VITEST') || key === 'TEST' || key === 'NODE_ENV' || key === 'NODE_OPTIONS') delete env[key];
+  Object.assign(env, extra);
   const result = spawnSync(process.execPath, [join(repo, 'packages/cli/bin/marmeon.js'), 'build', ...args], {
     cwd: root,
     env,
@@ -973,6 +979,67 @@ describe('a package of the workspace without its build', () => {
     expect(built.out).toContain('Built dist/client and dist/server');
     expect(built.code).toBe(0);
   }, 90_000);
+
+  it("builds from the sources when NODE_OPTIONS names @marmeon/source, as the app's marmeon script sets it — no dist/ needed", () => {
+    const sources = {
+      'packages/status-admin/package.json': JSON.stringify({
+        name: 'status-admin',
+        type: 'module',
+        exports: {
+          './client': { '@marmeon/source': './src/client.js', default: './dist/client.js' },
+          './ssr': { '@marmeon/source': './src/ssr.js', default: './dist/ssr.js' },
+          './views/*': { '@marmeon/source': './src/views/*.js', default: './dist/views/*.js' },
+        },
+        // Reached only through the server entry: the server build's own resolution must follow the condition too.
+        imports: { '#origin': { '@marmeon/source': './src/origin.js', default: './dist/origin.js' } },
+        marmeon: { namespace: 'admin', entry: { client: './client', ssr: './ssr' }, views: './views' },
+      }),
+      'packages/status-admin/src/client.js': [
+        "import pages from 'virtual:marmeon/pages/admin';",
+        "import { Badge } from './badge.ts';",
+        "document.body.dataset.admin = 'admin-client-from-src';",
+        "document.body.dataset.badge = String(new Badge('admin'));",
+        'for (const load of Object.values(pages)) void load();',
+      ].join('\n'),
+      'packages/status-admin/src/ssr.js':
+        "import { origin } from '#origin';\nexport const render = () => `admin-ssr-from-src ${origin}`;\n",
+      'packages/status-admin/src/origin.js': "export const origin = 'admin-import-from-src';\n",
+      // A class the container cannot build: the reason its code carries names the file, relative to the app.
+      'packages/status-admin/src/badge.ts': 'export class Badge {\n  constructor(readonly label: string) {}\n}\n',
+      'packages/status-admin/src/views/Index.js': "export default 'admin-view-from-src';\n",
+    };
+    const root = adminApp(undefined, sources);
+
+    // Without the variable the build takes dist/, which the package does not have.
+    const refused = build(root, '--no-typecheck');
+
+    expect(refused.code).toBe(1);
+    expect(refused.out).toContain(`✗ ${refusal('client.js', 'client')}\n`);
+
+    for (const options of ['--conditions=@marmeon/source', '-C @marmeon/source']) {
+      const built = buildWith({ NODE_OPTIONS: options }, root, '--no-typecheck');
+
+      expect(built.out, options).toContain('Built dist/client and dist/server');
+      expect(built.code, options).toBe(0);
+      expect(existsSync(join(root, 'packages/status-admin/dist')), options).toBe(false);
+      const client = bundle(join(root, 'dist/client'));
+      const server = bundle(join(root, 'dist/server'));
+
+      expect(client, options).toContain('admin-client-from-src');
+      expect(client, options).toContain('admin-view-from-src');
+      // The sources run through the injection transform: its reason names the file without the build machine's path.
+      expect(client, options).toContain('packages/status-admin/src/badge.ts:2');
+      expect(client, options).not.toContain(root);
+      expect(client, options).not.toContain(realpathSync(root));
+      const ssr = readFileSync(join(root, 'dist/server/ssr-admin.js'), 'utf8');
+
+      expect(ssr, options).toContain('admin-ssr-from-src');
+      expect(ssr, options).toContain('admin-import-from-src');
+      // The app's own import of `@marmeon/fake` follows the same condition: one set of files for the whole build.
+      expect(client, options).toMatch(/[`'"]from-src[`'"]/);
+      expect(`${client}${server}`, options).not.toContain('from-dist');
+    }
+  }, 120_000);
 
   it('refuses a missing server entry before the client build writes anything: dist/client and dist/server stay as the last build left them', () => {
     const root = adminApp();

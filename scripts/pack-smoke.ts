@@ -1317,7 +1317,7 @@ async function main(): Promise<number> {
     );
     // A package in the app's workspace (docs/package-workspace.md): its source with the variable, its dist/ without — the app as found afterwards.
     await pnpmApp.step(
-      "a package in the app's workspace: dev, migrate and check run its source without dist/ and fail without the variable; the app's build script builds its dist/ and the app, start runs its dist/",
+      "a package in the app's workspace: dev, migrate, check and build run its source without dist/ and fail without the variable; the app's build script builds its dist/ and the app, start runs its dist/",
       () => checkWorkspacePackage(pnpmApp, pnpmFlags),
     );
     // The packages of the app's own workspace (sources, a source condition, built files, a guard) after the landing: the tests of the app run against them with and without the import of `virtual:marmeon/test-packages`.

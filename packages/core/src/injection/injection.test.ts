@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { analyzeInjections, injectConstructorDependencies, InjectionError, ISLAND_CONTROLLER } from './analyze.ts';
 import { browserSources, isBrowserSource } from './browser.ts';
-import { marmeonInjection } from '../vite.ts';
+import { marmeonInjection, messageName } from '../vite.ts';
 import { embedInjections, embedPackageInjections, removeEmbeddedInjections } from './embed.ts';
 
 const inject = (source: string) => injectConstructorDependencies(source, 'app/Example.ts');
@@ -444,6 +444,20 @@ describe('browser sources get no injection metadata', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('names a file relative to the root it is given, in the reasons the Vite plugin writes — the file name alone across drives', () => {
+    const source = 'export class Badge {\n  constructor(label: string) {}\n}\n';
+    const file = '/build/machine/app/packages/admin/src/badge.ts';
+
+    expect(marmeonInjection().transform(source, file)?.code).toContain(`${file}:2`);
+    const relative = marmeonInjection(() => '/build/machine/app').transform(source, file)?.code;
+
+    expect(relative).toContain('"Cannot inject packages/admin/src/badge.ts:2');
+    expect(relative).not.toContain('/build/machine');
+    expect(messageName('C:\\work\\app\\src\\a.ts', 'C:\\work\\app', win32)).toBe('src/a.ts');
+    expect(messageName('D:\\shared\\src\\a.ts', 'C:\\work\\app', win32)).toBe('a.ts');
+    expect(messageName('/x/a.ts', undefined)).toBe('/x/a.ts');
   });
 
   it('reads the browser globs of a package.json that starts with a byte order mark', () => {

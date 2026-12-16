@@ -8,6 +8,7 @@ import {
   type PackageSurface,
   PAGE_TESTS_GLOB,
   PAGES_GLOB,
+  runtimeConditions,
 } from '@marmeon/core/internal';
 import {
   defaultClientConditions,
@@ -39,8 +40,8 @@ import { testPackages } from './test-packages.ts';
 import { serverImports, type ServerImportsOptions } from './server-imports.ts';
 
 /**
- * The export condition that maps framework packages to their TypeScript sources inside the
- * Marmeon monorepo. Published packages do not carry it, so it is harmless elsewhere.
+ * The export condition that leads a package of the app's workspace (and the framework's own packages in its repository) to its
+ * TypeScript sources. Published packages do not carry it (docs/package-workspace.md#a-package-in-your-apps-workspace).
  */
 export const SOURCE_CONDITION = '@marmeon/source';
 
@@ -158,6 +159,23 @@ const REMOVED_OPTIONS: Record<string, string> = {
   lang: 'language files live in `lang/` and `modules/<module>/lang/`',
 };
 
+/** `root` with its symlinks resolved, as Vite names the modules below it; `root` itself while it does not exist. */
+function realRoot(root: string): string {
+  try {
+    return realpathSync.native(root);
+  } catch {
+    return root;
+  }
+}
+
+/**
+ * Whether `NODE_OPTIONS` names the source condition, as `--conditions` or `-C`: then Node resolves the sources in this process and its
+ * children. A flag on the command line alone does not count: it reaches no child, so `route:types` would still load `dist/`.
+ */
+function nodeReadsSources(): boolean {
+  return runtimeConditions([], process.env.NODE_OPTIONS ?? '').includes(SOURCE_CONDITION);
+}
+
 /** Whether `base` is `/` or a clean absolute URL — the rule `@marmeon/server` applies again at start: http(s), ending in `/`, no credentials, query or fragment, and written as the URL normalizes. */
 function isServableBase(base: string): boolean {
   if (base === '/') return true;
@@ -205,6 +223,8 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
   let packages: readonly PackageSurface[] = [];
   let resolveLikeApp: ReturnType<ResolvedConfig['createResolver']> | undefined;
   let appRoot = process.cwd();
+  // Set in a build only: the injection transform names files relative to it there.
+  let buildRoot: string | undefined;
   let clientConditions: readonly string[] = [];
 
   const main: Plugin & { api: MarmeonPluginApi } = {
@@ -214,8 +234,14 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
       const root = resolve(config.root ?? process.cwd());
 
       appRoot = root;
-      // Sources only while serving in development or test; a build always takes what a published package ships.
-      const source = command === 'serve' && (mode === 'development' || mode === 'test') ? [SOURCE_CONDITION] : [];
+      buildRoot = command === 'build' ? realRoot(root) : undefined;
+      // Sources while serving in development or test. A build takes them only when `NODE_OPTIONS` names the condition: the steps of
+      // `marmeon build` that Node runs (the app load of `route:types`, the manifest) get the variable too, so every step reads the same
+      // files. Without it a build takes what a published package ships (docs/package-workspace.md#build-from-the-sources).
+      const source =
+        (command === 'serve' && (mode === 'development' || mode === 'test')) || (command === 'build' && nodeReadsSources())
+          ? [SOURCE_CONDITION]
+          : [];
       // `import` and `default` are what Node and the bundler match on top of the client's conditions.
       // Vite swaps its `development|production` marker for the mode's condition when it resolves; discovery matches keys literally, so
       // it gets the condition itself. Vite has settled NODE_ENV before it runs this hook (a build without one is production).
@@ -233,7 +259,7 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
       );
       const serverEntries =
         command === 'build' && entryPackages(packages).length > 0
-          ? packageServerEntries({ root, conditions: [...serverConditions, 'import'] })
+          ? packageServerEntries({ root, conditions: [...source, ...serverConditions, 'import'] })
           : new Map<string, string>();
 
       api.surfaces = packages;
@@ -389,7 +415,7 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
   return [
     main,
     asyncEntry,
-    marmeonInjection() as Plugin,
+    marmeonInjection(() => buildRoot) as Plugin,
     virtualGlob('pages', PAGES),
     virtualGlob('lang', LANG, { extend: () => packageLangExtension(langOptions) }),
     packageLang(langOptions),
