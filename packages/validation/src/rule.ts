@@ -1,7 +1,17 @@
-import type { InferInput, InferOutput, StandardSchemaV1 } from '@marmeon/core';
+import type {
+  InferInput,
+  InferOutput,
+  JsonSchema,
+  JsonValue,
+  StandardJSONSchemaConverter,
+  StandardJSONSchemaOptions,
+  StandardJSONSchemaV1,
+  StandardSchemaV1,
+} from '@marmeon/core';
 import type { ValidationContext } from '@marmeon/router';
 import * as engine from './engine.ts';
 import type { BuildContext, CheckAnswer, ConditionalFields, Confirmation, Engine, RuleMessage } from './engine.ts';
+import { anyOf, DIALECTS, isJsonValue, SchemaDraft, withNull, type JsonSchemaSide } from './json-schema.ts';
 import type { TextKey } from './texts.ts';
 
 /** One part of a rule's pipe — built per validation (it may depend on the request), or left out (`undefined`). */
@@ -13,14 +23,23 @@ export interface RuleStep {
   readonly contextual: boolean;
   /** It only cleans the text (`trim()`, `lowercase()`, `normalize()`): `normalize()` may still follow it, never a check. */
   readonly cleans?: boolean;
+  /** What it adds to the rule's JSON Schema — or the name it leaves there when a schema cannot say what it checks. */
+  readonly json: (draft: SchemaDraft) => void;
+}
+
+/** A list's size rule, and what it adds to the list's JSON Schema. */
+export interface ListSize extends engine.SizeGate {
+  readonly json: (draft: SchemaDraft) => void;
 }
 
 /** How a rule is built (internal — the shape of a rule, not its API). */
 export interface RuleDefinition {
   readonly base: (context: BuildContext, sizes: readonly engine.SizeGate[]) => Engine;
+  /** The JSON Schema of the base, for one side; the steps and sizes add theirs to it. */
+  readonly json: (side: JsonSchemaSide) => SchemaDraft;
   readonly steps: readonly RuleStep[];
   /** A list's size rules: checked before its items, so the base (the list engine) takes them along. */
-  readonly sizes: readonly engine.SizeGate[];
+  readonly sizes: readonly ListSize[];
   readonly async: boolean;
   readonly contextual: boolean;
   /** `.live()`: its rules run in a live validation too. */
@@ -49,8 +68,14 @@ const isAsyncFunction = (fn: unknown): boolean =>
  *
  * `optional()`, `nullable()` and `default()` come last (after the rules of the type): `r.string().max(255).optional()`.
  */
-export class Rule<Output = unknown, Input = Output> implements StandardSchemaV1<Input, Output> {
-  readonly '~standard': StandardSchemaV1<Input, Output>['~standard'];
+export class Rule<Output = unknown, Input = Output>
+  implements StandardSchemaV1<Input, Output>, StandardJSONSchemaV1<Input, Output>
+{
+  /**
+   * Standard Schema, and Standard JSON Schema: `jsonSchema.input({ target: 'draft-2020-12' })` describes what the rule takes,
+   * `output` what a valid value becomes (`draft-07` too; another target throws). See `docs/validation.md#json-schema`.
+   */
+  readonly '~standard': StandardSchemaV1<Input, Output>['~standard'] & { readonly jsonSchema: StandardJSONSchemaConverter };
   /** @internal — how the rule is built. */
   readonly '~rule': RuleDefinition;
   readonly #built: [Engine | undefined, Engine | undefined] = [undefined, undefined];
@@ -63,6 +88,10 @@ export class Rule<Output = unknown, Input = Output> implements StandardSchemaV1<
       vendor: 'marmeon',
       validate: (value, options) =>
         engine.validate((context) => this['~engine'](context), definition.async, value, options) as never,
+      jsonSchema: {
+        input: (options) => jsonSchemaOf(this, 'input', options),
+        output: (options) => jsonSchemaOf(this, 'output', options),
+      },
     };
   }
 
@@ -123,7 +152,15 @@ export class Rule<Output = unknown, Input = Output> implements StandardSchemaV1<
 
     return new Rule({
       ...definition,
-      steps: [...definition.steps, { build: () => engine.transform(convert, async), async, contextual: false }],
+      steps: [
+        ...definition.steps,
+        {
+          build: () => engine.transform(convert, async),
+          async,
+          contextual: false,
+          json: (draft) => draft.converts('transform'),
+        },
+      ],
       async: definition.async || async,
     });
   }
@@ -187,6 +224,23 @@ export class Rule<Output = unknown, Input = Output> implements StandardSchemaV1<
 
     return new Rule({
       base,
+      json: (side) => {
+        const inner = describeRule(this, side);
+        let schema = inner.schema();
+
+        if (modifier.nullable) schema = withNull(schema);
+        // A copy: the schema is the caller's to change, the default stays the rule's.
+        if (side === 'input' && modifier.fallback !== undefined && isJsonValue(modifier.fallback.value)) {
+          schema = { ...schema, default: structuredClone(modifier.fallback.value) };
+        }
+
+        const draft = SchemaDraft.from(side, schema, inner.cleaned);
+
+        // What an object asks of the field: an optional one may be left out; one with a default is always in the output.
+        draft.missing = side === 'input' ? modifier.optional : modifier.optional && modifier.fallback === undefined;
+
+        return draft;
+      },
       steps: [],
       sizes: [],
       async: definition.async,
@@ -209,13 +263,15 @@ function build(definition: RuleDefinition, context: BuildContext): Engine {
   return engine.pipeEngine(definition.base(context, definition.sizes), items, definition.async);
 }
 
-/** A rule's base on its own. */
+/** A rule's base on its own, and its JSON Schema. */
 export function definition(
   base: (context: BuildContext, sizes: readonly engine.SizeGate[]) => Engine,
+  json: (side: JsonSchemaSide) => SchemaDraft,
   parts: Partial<RuleDefinition> = {},
 ): RuleDefinition {
   return {
     base,
+    json,
     steps: [],
     sizes: [],
     async: false,
@@ -228,11 +284,11 @@ export function definition(
   };
 }
 
-/** A step that never depends on the request. */
-export function step(item: () => Engine): RuleStep {
+/** A step that never depends on the request; `json` is what it adds to the rule's JSON Schema. */
+export function step(item: () => Engine, json: (draft: SchemaDraft) => void): RuleStep {
   let built: Engine | undefined;
 
-  return { build: () => (built ??= item()), async: false, contextual: false };
+  return { build: () => (built ??= item()), async: false, contextual: false, json };
 }
 
 /** A step that only cleans the text — the one kind `normalize()` may follow. */
@@ -328,6 +384,7 @@ function customStep(
   return {
     async,
     contextual: true,
+    json: (draft) => draft.leaves('custom'),
     build: (context) => {
       if (async && context.live && !context.liveOptIn) return undefined;
       const answer = (value: unknown) => test(value, { request: context.request });
@@ -348,6 +405,7 @@ function databaseStep(
   return {
     async: true,
     contextual: true,
+    json: (draft) => draft.leaves(kind),
     build: (context) => {
       // Never in a live validation unless the rule says .live() — free and taken values get the same answer.
       if (context.live && !context.liveOptIn) return undefined;
@@ -477,21 +535,47 @@ function sizeMessage(
 
 function sizeStep(kind: Sized, rule: 'min' | 'max' | 'between', min: number | undefined, max: number | undefined): RuleStep {
   const message = sizeMessage(kind, rule, min, max);
+  const keywords = sizeKeywords(kind, min, max);
 
-  return step(() =>
-    engine.check(
-      (value) => (min === undefined || sizeOf(kind, value) >= min) && (max === undefined || sizeOf(kind, value) <= max),
-      message,
-    ),
+  return step(
+    () =>
+      engine.check(
+        (value) => (min === undefined || sizeOf(kind, value) >= min) && (max === undefined || sizeOf(kind, value) <= max),
+        message,
+      ),
+    (draft) => draft.constrain(keywords),
   );
 }
 
 /** A list's size rule: its items count, and it runs before the first of them. */
-function sizeGate(rule: 'min' | 'max' | 'between', min: number | undefined, max: number | undefined): engine.SizeGate {
+function sizeGate(rule: 'min' | 'max' | 'between', min: number | undefined, max: number | undefined): ListSize {
+  const message = sizeMessage('array', rule, min, max);
+  const keywords = sizeKeywords('array', min, max);
+
   return {
     test: (size) => (min === undefined || size >= min) && (max === undefined || size <= max),
-    message: sizeMessage('array', rule, min, max),
+    message,
+    json: (draft) => draft.constrain(keywords),
   };
+}
+
+/**
+ * A size rule's keywords. A length or a count is whole, so a bound between two is the whole number inside it (`max(2.5)` is
+ * `maxLength: 2`); a negative maximum leaves no value.
+ */
+function sizeKeywords(kind: Sized, min: number | undefined, max: number | undefined): Record<string, JsonValue> {
+  if (kind === 'number')
+    return { ...(min === undefined ? {} : { minimum: min }), ...(max === undefined ? {} : { maximum: max }) };
+  const [lower, upper] = kind === 'string' ? ['minLength', 'maxLength'] : ['minItems', 'maxItems'];
+  const keywords: Record<string, JsonValue> = {};
+
+  if (min !== undefined && min > 0) keywords[lower] = Math.ceil(min);
+  if (max !== undefined) {
+    if (max < 0) keywords.not = {};
+    else keywords[upper] = Math.floor(max);
+  }
+
+  return keywords;
 }
 
 /**
@@ -502,7 +586,7 @@ function sizeGate(rule: 'min' | 'max' | 'between', min: number | undefined, max:
 export class StringRule extends Rule<string, string> {
   /** Takes the whitespace off both ends first — before the checks after it. */
   trim(): this {
-    return this.with(cleaning(step(engine.trim)));
+    return this.with(cleaning(step(engine.trim, (draft) => draft.cleans('trim'))));
   }
 
   /**
@@ -529,17 +613,32 @@ export class StringRule extends Rule<string, string> {
       );
     }
 
-    return this.with(cleaning(step(() => engine.normalize(clean)))).with(cleaning(step(engine.withoutNul)));
+    return this.with(
+      cleaning(
+        step(
+          () => engine.normalize(clean),
+          (draft) => draft.cleans('normalize'),
+        ),
+      ),
+    ).with(
+      // No string of a rule holds NUL: the schema leaves that to the rule, as it does for `r.string()`.
+      cleaning(step(engine.withoutNul, () => {})),
+    );
   }
 
   /** Lower case — for what is compared case-insensitively, like an e-mail address. */
   lowercase(): this {
-    return this.with(cleaning(step(engine.toLowerCase)));
+    return this.with(cleaning(step(engine.toLowerCase, (draft) => draft.cleans('lowercase'))));
   }
 
   /** Not empty (put it after `.trim()`: whitespace is no text). */
   required(): this {
-    return this.with(step(() => engine.check((value: string) => value !== '', engine.message('required'))));
+    return this.with(
+      step(
+        () => engine.check((value: string) => value !== '', engine.message('required')),
+        (draft) => draft.constrain({ minLength: 1 }),
+      ),
+    );
   }
 
   /** At least `min` characters. */
@@ -559,7 +658,16 @@ export class StringRule extends Rule<string, string> {
 
   /** An e-mail address (the practical pattern: `name@domain.tld`). */
   email(): this {
-    return this.with(step(engine.email), FORMAT);
+    const pattern = engine.EMAIL_PATTERN;
+
+    return this.with(
+      step(engine.email, (draft) =>
+        pattern === undefined
+          ? draft.constrain({ format: 'email' }).leaves('email')
+          : draft.constrain({ format: 'email', pattern }),
+      ),
+      FORMAT,
+    );
   }
 
   /**
@@ -570,7 +678,11 @@ export class StringRule extends Rule<string, string> {
     const allowed = new Set(protocols.map((protocol) => `${protocol.replace(/:$/, '').toLowerCase()}:`));
 
     return this.with(
-      step(() => engine.check((value: string) => isUrl(value, allowed), engine.message('url'))),
+      step(
+        () => engine.check((value: string) => isUrl(value, allowed), engine.message('url')),
+        // The protocols, and what the WHATWG parser takes, are the rule's: `format: 'uri'` follows RFC 3986.
+        (draft) => draft.constrain({ format: 'uri' }).leaves('url'),
+      ),
       FORMAT,
     );
   }
@@ -582,31 +694,50 @@ export class StringRule extends Rule<string, string> {
    */
   wellFormed(message?: RuleMessage): this {
     return this.with(
-      step(() =>
-        engine.check(
-          (value: string) => value.isWellFormed(),
-          message === undefined ? engine.message('string') : engine.ownMessage(message),
-        ),
+      step(
+        () =>
+          engine.check(
+            (value: string) => value.isWellFormed(),
+            message === undefined ? engine.message('string') : engine.ownMessage(message),
+          ),
+        (draft) => draft.leaves('wellFormed'),
       ),
     );
   }
 
   /** A UUID (any version). */
   uuid(): this {
-    return this.with(step(engine.uuid), FORMAT);
+    return this.with(
+      step(engine.uuid, (draft) => draft.constrain({ format: 'uuid', pattern: UUID_PATTERN })),
+      FORMAT,
+    );
   }
 
   /** Matches `pattern` (its `g`/`y` flags are dropped). `message`: a translation key or a text — default "The … field format is invalid." */
   regex(pattern: RegExp, message?: RuleMessage): this {
+    const source = portablePattern(pattern);
+
     return this.with(
-      step(() => engine.regex(pattern, message === undefined ? engine.message('regex') : engine.ownMessage(message))),
+      step(
+        () => engine.regex(pattern, message === undefined ? engine.message('regex') : engine.ownMessage(message)),
+        (draft) => {
+          if (source === undefined) draft.leaves('regex');
+          // Without `u` the rule reads some sources otherwise (`.`, `\u{…}`, astral characters): the pattern is a hint, the rule decides.
+          else if (!pattern.flags.includes('u')) draft.constrain({ pattern: source }).leaves('regex');
+          else draft.constrain({ pattern: source });
+        },
+      ),
     );
   }
 
   /** A calendar date as `<input type="date">` sends it: `2026-10-07` (a day that exists). Stays a string. */
   date(): this {
     return this.with(
-      step(() => engine.check(isDate, engine.message('date'))),
+      step(
+        () => engine.check(isDate, engine.message('date')),
+        // The shape is the pattern's; whether the day exists is the rule's (`format` is only checked where a validator is told to).
+        (draft) => draft.constrain({ format: 'date', pattern: DATE_PATTERN }).leaves('date'),
+      ),
       FORMAT,
     );
   }
@@ -614,19 +745,57 @@ export class StringRule extends Rule<string, string> {
   /** A named time zone (`Europe/Berlin`, `UTC`), never an offset (`+02:00`); the letter case is IANA's (`europe/berlin` → `Europe/Berlin`). Stays a string. */
   timeZone(): this {
     return this.with(
-      step(() => engine.check((value: string) => engine.namedTimeZone(value) !== undefined, engine.message('time_zone'))),
+      step(
+        () => engine.check((value: string) => engine.namedTimeZone(value) !== undefined, engine.message('time_zone')),
+        (draft) => draft.leaves('timeZone'),
+      ),
       FORMAT,
-    ).with(step(() => engine.transform((value: string) => engine.namedTimeZone(value), false)));
+    ).with(
+      step(
+        () => engine.transform((value: string) => engine.namedTimeZone(value), false),
+        // The zone as IANA spells it: still a string.
+        () => {},
+      ),
+    );
   }
 
   /** A date and time in ISO 8601 (`2026-10-07T14:30:00Z`, with an offset or `Z`). Stays a string. */
   isoTimestamp(): this {
-    return this.with(step(engine.isoTimestamp), FORMAT);
+    const pattern = engine.ISO_TIMESTAMP_PATTERN;
+
+    return this.with(
+      step(engine.isoTimestamp, (draft) =>
+        pattern === undefined
+          ? draft.constrain({ format: 'date-time' }).leaves('isoTimestamp')
+          : draft.constrain({ format: 'date-time', pattern }),
+      ),
+      FORMAT,
+    );
   }
 }
 
 /** A format `''` never matches: an empty field is a missing one there. */
 const FORMAT = { keepsEmpty: false } as const;
+
+/** What `uuid()` takes (Valibot's pattern, its `i` flag written out). */
+const UUID_PATTERN = '^[\\da-fA-F]{8}(?:-[\\da-fA-F]{4}){3}-[\\da-fA-F]{12}$';
+/** The shape `date()` takes, before it asks whether the day exists. */
+const DATE_PATTERN = '^\\d{4}-\\d{2}-\\d{2}$';
+
+/**
+ * `pattern`'s source where a JSON Schema `pattern` means the same: no flag but `g`, `y` (the rule drops them), `d` and `u`, and a
+ * source that compiles with `u` (what JSON Schema validators use). Undefined otherwise: the schema leaves the pattern to the rule.
+ */
+function portablePattern(pattern: RegExp): string | undefined {
+  if (pattern.flags.replace(/[gydu]/g, '') !== '') return undefined;
+  try {
+    new RegExp(pattern.source, 'u');
+
+    return pattern.source;
+  } catch {
+    return undefined;
+  }
+}
 
 function isUrl(value: string, protocols: ReadonlySet<string>): boolean {
   if (/\s/.test(value) || !URL.canParse(value)) return false;
@@ -651,7 +820,12 @@ function isDate(value: string): boolean {
 export class NumberRule extends Rule<number, number | `${number}`> {
   /** A whole number (a safe integer). */
   integer(): this {
-    return this.with(step(() => engine.check((value: number) => Number.isSafeInteger(value), engine.message('integer'))));
+    return this.with(
+      step(
+        () => engine.check((value: number) => Number.isSafeInteger(value), engine.message('integer')),
+        (draft) => draft.constrain({ type: 'integer' }),
+      ),
+    );
   }
 
   /** At least `min`. */
@@ -679,7 +853,12 @@ export class ArrayRule<Item, ItemInput, In = ItemInput[]> extends Rule<Item[], I
 
   /** Not empty. */
   required(): this {
-    return this.with(step(() => engine.check((value: unknown[]) => value.length > 0, engine.message('required'))));
+    return this.with(
+      step(
+        () => engine.check((value: unknown[]) => value.length > 0, engine.message('required')),
+        (draft) => draft.constrain({ minItems: 1 }),
+      ),
+    );
   }
 
   /** At least `min` items. */
@@ -697,7 +876,7 @@ export class ArrayRule<Item, ItemInput, In = ItemInput[]> extends Rule<Item[], I
     return this.#sized(sizeGate('between', min, max));
   }
 
-  #sized(gate: engine.SizeGate): this {
+  #sized(gate: ListSize): this {
     const definition = this['~rule'];
     const Class = this.constructor as new (definition: RuleDefinition) => this;
 
@@ -915,6 +1094,7 @@ export function objectDefinition(parts: ObjectParts, previous?: RuleDefinition):
 
   return {
     base,
+    json: (side) => objectSchema(parts, side),
     steps,
     sizes: [],
     async: async || steps.some((s) => s.async),
@@ -926,6 +1106,57 @@ export function objectDefinition(parts: ObjectParts, previous?: RuleDefinition):
   };
 }
 
+/**
+ * An object's JSON Schema: its fields, those it requires, and no other key (the rule leaves other keys out). A field of a `.when()` is
+ * never required, and a confirmation field (`.confirmed()`) is one the input has: whether the condition holds, and whether the two
+ * fields match, is the rule's.
+ */
+function objectSchema(parts: ObjectParts, side: JsonSchemaSide): SchemaDraft {
+  const properties: [string, JsonSchema][] = [];
+  const required: string[] = [];
+  const add = (key: string, schema: JsonSchema, merge: boolean): void => {
+    const index = properties.findIndex(([name]) => name === key);
+
+    if (index === -1) properties.push([key, schema]);
+    else if (merge) properties[index] = [key, anyOf([properties[index]![1], schema])];
+  };
+
+  for (const [key, rule] of Object.entries(parts.shape)) {
+    const field = describeRule(rule, side);
+
+    add(key, field.schema(), false);
+    if (!field.missing) required.push(key);
+  }
+
+  // A field both in the object and in a `.when()` passes the object's rule in any case; its output is either rule's.
+  for (const when of parts.whens) {
+    for (const [key, rule] of Object.entries(when.shape)) {
+      add(key, describeRule(rule, side).schema(), side === 'output' || !Object.hasOwn(parts.shape, key));
+    }
+  }
+
+  if (side === 'input') {
+    for (const { field, confirmation } of parts.confirmations) {
+      if (properties.some(([name]) => name === confirmation)) continue;
+      add(confirmation, properties.find(([name]) => name === field)?.[1] ?? {}, false);
+      if (required.includes(field)) required.push(confirmation);
+    }
+  }
+
+  const draft = new SchemaDraft(side, {
+    type: 'object',
+    // From entries, never by assignment: a field named `__proto__` stays a field.
+    properties: Object.fromEntries(properties) as JsonSchema,
+    ...(required.length > 0 ? { required } : {}),
+    additionalProperties: false,
+  });
+
+  if (parts.whens.length > 0) draft.leaves('when');
+  if (side === 'input' && parts.confirmations.length > 0) draft.leaves('confirmed');
+
+  return draft;
+}
+
 export function objectRule<S extends Shape>(shape: S): ObjectRule<S> {
   for (const [key, rule] of Object.entries(shape)) {
     if (!(rule instanceof Rule))
@@ -935,4 +1166,91 @@ export function objectRule<S extends Shape>(shape: S): ObjectRule<S> {
   }
 
   return new ObjectRule(objectDefinition({ shape, whens: [], confirmations: [] }));
+}
+
+// ——— JSON Schema ———
+
+/** The JSON Schema of `rule` for one side, before the dialect: its base, then its sizes and steps in their order. */
+export function describeRule(rule: unknown, side: JsonSchemaSide): SchemaDraft {
+  if (!(rule instanceof Rule)) {
+    throw new TypeError(
+      'A JSON Schema is written from rules of @marmeon/validation: an object field or a list item is no such rule.',
+    );
+  }
+
+  const definition = rule['~rule'];
+  const draft = definition.json(side);
+
+  for (const size of definition.sizes) size.json(draft);
+  for (const item of definition.steps) item.json(draft);
+
+  return draft;
+}
+
+function jsonSchemaOf(rule: Rule<any, any>, side: JsonSchemaSide, options: StandardJSONSchemaOptions | undefined): JsonSchema {
+  const target: unknown = options?.target;
+  const dialect = typeof target === 'string' && Object.hasOwn(DIALECTS, target) ? DIALECTS[target] : undefined;
+
+  if (dialect === undefined) {
+    const named = typeof target === 'string' ? JSON.stringify(target.slice(0, 64)) : String(typeof target);
+
+    throw new RangeError(
+      `A rule of @marmeon/validation writes JSON Schema for 'draft-2020-12' and 'draft-07', not for ${named}.`,
+    );
+  }
+
+  // A copy through JSON: nothing of it is shared with the rule or another call (an `enum`, a confirmation's field), and a key named
+  // `__proto__` stays a key.
+  return JSON.parse(JSON.stringify({ $schema: dialect, ...describeRule(rule, side).schema() })) as JsonSchema;
+}
+
+/** What {@link toJsonSchema} gives for `R`: an object rule's schema always describes an object. */
+export type JsonSchemaOf<R> = R extends ObjectRule<any, any> ? JsonSchema & { readonly type: 'object' } : JsonSchema;
+
+/** The options of {@link toJsonSchema}. */
+export interface ToJsonSchemaOptions {
+  /** `'input'` (the default): what the rule takes. `'output'`: what a valid value becomes. */
+  readonly io?: 'input' | 'output';
+}
+
+/**
+ * The JSON Schema (draft 2020-12) of `rule`: what it takes (`io` defaults to `'input'`), or with `{ io: 'output' }` what a valid
+ * value becomes. The schema describes, the rule decides: where it cannot say what the rule checks (`custom()`, `unique()` …), the
+ * node names it under `x-marmeon-checks`. A copy every call, shared with nothing. Throws a `TypeError` for anything but a rule of
+ * @marmeon/validation and for an option it does not know. See `docs/validation.md#json-schema`.
+ *
+ * ```ts
+ * inputSchema: toJsonSchema(r.object({ number: r.integer().min(1) })),
+ * ```
+ */
+export function toJsonSchema<R extends Rule<any, any>>(rule: R, options?: ToJsonSchemaOptions): JsonSchemaOf<R>;
+export function toJsonSchema(rule: Rule<any, any>, options?: ToJsonSchemaOptions): JsonSchema {
+  if (!(rule instanceof Rule)) {
+    throw new TypeError(
+      "toJsonSchema() takes a rule of @marmeon/validation (r.object({ … }), r.string() …). Another library's schema writes its own: ~standard.jsonSchema, where it has one.",
+    );
+  }
+
+  if (options !== undefined) {
+    const unknown =
+      typeof options === 'object' && options !== null && !Array.isArray(options)
+        ? Reflect.ownKeys(options).filter((key) => key !== 'io')
+        : undefined;
+
+    if (unknown === undefined || unknown.length > 0) {
+      const named = unknown === undefined ? 'no options object' : `the option ${JSON.stringify(String(unknown[0]).slice(0, 64))}`;
+
+      throw new TypeError(`toJsonSchema() takes { io: 'input' } or { io: 'output' }, got ${named}.`);
+    }
+  }
+
+  const io = options?.io ?? 'input';
+
+  if (io !== 'input' && io !== 'output') {
+    throw new TypeError(
+      `toJsonSchema() takes { io: 'input' } or { io: 'output' }, got ${JSON.stringify(String(io).slice(0, 64))}.`,
+    );
+  }
+
+  return jsonSchemaOf(rule, io, { target: 'draft-2020-12' });
 }

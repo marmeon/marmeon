@@ -1,9 +1,7 @@
-/** A JSON value as the protocol carries it: what a handler returns and a schema holds. */
-export type JsonValue = string | number | boolean | null | readonly JsonValue[] | { readonly [key: string]: JsonValue };
-/** An object of JSON values. */
-export type JsonObject = { readonly [key: string]: JsonValue };
-/** A JSON Schema, advertised exactly as given (2020-12 unless it names a `$schema`); the server never evaluates it. */
-export type JsonSchema = JsonObject;
+import type { JsonValue } from '@marmeon/core';
+
+// The JSON types are core's: a schema `toJsonSchema()` of @marmeon/validation writes is the one a tool takes.
+export type { JsonObject, JsonSchema, JsonValue } from '@marmeon/core';
 
 /**
  * Whether `value` is a JSON value the protocol can carry: plain objects and arrays, finite numbers, no cycle, nesting up to `maxDepth`.

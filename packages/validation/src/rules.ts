@@ -1,10 +1,12 @@
-import type { InferInput, InferOutput } from '@marmeon/core';
+import type { InferInput, InferOutput, JsonValue } from '@marmeon/core';
 import * as engine from './engine.ts';
 import type { RuleMessage } from './engine.ts';
 import type { ValidationContext } from '@marmeon/router';
+import { anyOf, SchemaDraft, type JsonSchemaSide } from './json-schema.ts';
 import {
   ArrayRule,
   definition,
+  describeRule,
   holding,
   NumberRule,
   objectRule,
@@ -49,16 +51,28 @@ export type LocalDateTimeZone =
   | { readonly field: string }
   | ((request: ValidationContext | undefined) => string | undefined);
 
+/**
+ * `r.localDateTime()`'s JSON Schema: it takes the shape of a `datetime-local` field (whether the day exists, and the zone, are the
+ * rule's) and gives back the instant.
+ */
+function localDateTimeSchema(side: JsonSchemaSide): SchemaDraft {
+  return side === 'input'
+    ? new SchemaDraft(side, { type: 'string', pattern: engine.LOCAL_DATE_TIME_PATTERN }).leaves('localDateTime')
+    : new SchemaDraft(side, { type: 'string', format: 'date-time' });
+}
+
 function localDateTime(zone: LocalDateTimeZone): Rule<string, string> {
   if (typeof zone === 'string') {
     if (!engine.isTimeZone(zone))
       throw new RangeError(`r.localDateTime() needs a time zone like 'Europe/Berlin', got ${JSON.stringify(zone)}.`);
 
-    return new Rule(definition(() => engine.localDateTimeEngine(zone)));
+    return new Rule(definition(() => engine.localDateTimeEngine(zone), localDateTimeSchema));
   }
 
   if (typeof zone === 'function') {
-    return new Rule(definition((context) => engine.localDateTimeEngine(zone(context.request)), { contextual: true }));
+    return new Rule(
+      definition((context) => engine.localDateTimeEngine(zone(context.request)), localDateTimeSchema, { contextual: true }),
+    );
   }
 
   const { field } = zone;
@@ -77,6 +91,7 @@ function localDateTime(zone: LocalDateTimeZone): Rule<string, string> {
 
         return engine.pendingLocalDateTimeEngine();
       },
+      localDateTimeSchema,
       // Built per object (it asks for the flag), never once for all.
       { contextual: true, meta: { [ZONE_FIELD]: { zone: field } } },
     ),
@@ -85,13 +100,20 @@ function localDateTime(zone: LocalDateTimeZone): Rule<string, string> {
 
 const numberEngine = () => engine.typed('number', (value) => engine.toNumber(value) !== undefined, engine.toNumber);
 
+/** A base whose JSON Schema is the same on both sides. */
+const fixed =
+  (keywords: ConstructorParameters<typeof SchemaDraft>[1]) =>
+  (side: JsonSchemaSide): SchemaDraft =>
+    new SchemaDraft(side, keywords);
+
 function numberRule(): NumberRule {
-  return new NumberRule(definition(numberEngine));
+  // The spelling a form sends (`'42'`) is the rule's too: the schema says what JSON sends.
+  return new NumberRule(definition(numberEngine, fixed({ type: 'number' })));
 }
 
 function stringRule(): StringRule {
   // `''` is a string: a modifier keeps it — the formats (email(), url() …) say otherwise.
-  return new StringRule(definition(engine.stringEngine, { keepsEmpty: true }));
+  return new StringRule(definition(engine.stringEngine, fixed({ type: 'string' }), { keepsEmpty: true }));
 }
 
 function choice<const T extends readonly (string | number)[]>(
@@ -106,6 +128,11 @@ function choice<const T extends readonly (string | number)[]>(
     if (typeof value === 'number') spelled.set(String(value), value);
   }
 
+  // What JSON can carry, once each (a number spelled as a string is the rule's too); none left is a schema no value meets.
+  const options = [...new Set(values)].filter((value) => typeof value === 'string' || Number.isFinite(value));
+  const keywords: Record<string, JsonValue> =
+    options.length === 1 ? { const: options[0]! } : options.length === 0 ? { not: {} } : { enum: options };
+
   // `''` is a value only where it is one of the options; else it is a form's empty field — missing (a `<select>`'s placeholder).
   return new Rule(
     definition(
@@ -115,9 +142,15 @@ function choice<const T extends readonly (string | number)[]>(
           (value) => spelled.has(value),
           (value) => spelled.get(value),
         ),
+      fixed(keywords),
       { keepsEmpty: spelled.has('') },
     ),
   );
+}
+
+/** A list's JSON Schema: its items each meet `item`'s. */
+function listSchema(item: Rule<any, any>): (side: JsonSchemaSide) => SchemaDraft {
+  return (side) => new SchemaDraft(side, { type: 'array', items: describeRule(item, side).schema() });
 }
 
 /**
@@ -137,21 +170,28 @@ export const rules = {
 
   /** true or false — and `1`/`0`, `'on'`/`'off'`, `'yes'`/`'no'`, `'true'`/`'false'` (forms, URLs). */
   boolean: (): Rule<boolean, BooleanInput> =>
-    new Rule(definition(() => engine.typed('boolean', (value) => engine.toBoolean(value) !== undefined, engine.toBoolean))),
+    new Rule(
+      definition(
+        () => engine.typed('boolean', (value) => engine.toBoolean(value) !== undefined, engine.toBoolean),
+        fixed({ type: 'boolean' }),
+      ),
+    ),
 
   /** Accepted — a ticked checkbox (`on`), `yes`, `1`, `true` (terms of service). Becomes `true`. */
   accepted: (): Rule<true, AcceptedInput> =>
     // Missing is "must be accepted" too (an unticked checkbox sends nothing), not "required".
     new Rule(
-      definition(() =>
-        engine.runsWhenMissing(
-          engine.typed(
-            'accepted',
-            (value) => engine.toBoolean(value) === true,
-            () => true,
-            engine.message('accepted'),
+      definition(
+        () =>
+          engine.runsWhenMissing(
+            engine.typed(
+              'accepted',
+              (value) => engine.toBoolean(value) === true,
+              () => true,
+              engine.message('accepted'),
+            ),
           ),
-        ),
+        fixed({ const: true }),
       ),
     ),
 
@@ -180,6 +220,16 @@ export const rules = {
               options.map((option) => option['~engine'](context)),
               async,
             ),
+          // The first option that takes the value decides; a value any of them takes is valid. A union is never left out of an object.
+          (side) => {
+            const drafts = options.map((option) => describeRule(option, side));
+
+            return SchemaDraft.from(
+              side,
+              anyOf(drafts.map((draft) => draft.schema())),
+              drafts.flatMap((draft) => draft.cleaned),
+            );
+          },
           {
             async,
             contextual: options.some((option) => option['~rule'].contextual),
@@ -206,7 +256,21 @@ export const rules = {
   value: <Output, Input = Output>(
     check: (value: unknown) => RuleMessage | undefined | void,
     options: { readonly meta?: Readonly<Record<symbol, unknown>> } = {},
-  ): Rule<Output, Input> => new Rule(definition(() => engine.valueEngine(check), { meta: options.meta ?? {} })),
+  ): Rule<Output, Input> =>
+    new Rule(
+      definition(
+        () => engine.valueEngine(check),
+        (side) => {
+          // The check alone knows the value, and whether it may be missing.
+          const draft = new SchemaDraft(side).leaves('value');
+
+          draft.missing = true;
+
+          return draft;
+        },
+        { meta: options.meta ?? {} },
+      ),
+    ),
 
   /** An object of fields — a form's body. Fields the shape does not name are left out. */
   object: <const S extends Shape>(shape: S): ObjectRule<S> => objectRule(shape),
@@ -215,11 +279,15 @@ export const rules = {
   array: <Item extends Rule<any, any>>(item: Item): ArrayRule<InferOutput<Item>, InferInput<Item>> =>
     new ArrayRule(
       holding(
-        definition((context, sizes) => engine.arrayEngine(item['~engine'](context), item['~rule'].async, sizes), {
-          async: item['~rule'].async,
-          contextual: item['~rule'].contextual,
-          container: true,
-        }),
+        definition(
+          (context, sizes) => engine.arrayEngine(item['~engine'](context), item['~rule'].async, sizes),
+          listSchema(item),
+          {
+            async: item['~rule'].async,
+            contextual: item['~rule'].contextual,
+            container: true,
+          },
+        ),
         { kind: 'list', item },
       ),
     ),
@@ -268,12 +336,19 @@ export const rules = {
   /** A port number, 1–65535. */
   port: (): Rule<number, number | `${number}`> =>
     new Rule(
-      definition(() =>
-        engine.pipeEngine(
-          numberEngine(),
-          [engine.check((value: number) => Number.isSafeInteger(value) && value >= 1 && value <= 65535, engine.message('port'))],
-          false,
-        ),
+      definition(
+        () =>
+          engine.pipeEngine(
+            numberEngine(),
+            [
+              engine.check(
+                (value: number) => Number.isSafeInteger(value) && value >= 1 && value <= 65535,
+                engine.message('port'),
+              ),
+            ],
+            false,
+          ),
+        fixed({ type: 'integer', minimum: 1, maximum: 65535 }),
       ),
     ),
 
@@ -281,11 +356,16 @@ export const rules = {
   list: <Item extends Rule<any, any>>(item: Item): ArrayRule<InferOutput<Item>, InferInput<Item>, string | InferInput<Item>[]> =>
     new ArrayRule(
       holding(
-        definition((context, sizes) => engine.listEngine(item['~engine'](context), item['~rule'].async, sizes), {
-          async: item['~rule'].async,
-          contextual: item['~rule'].contextual,
-          container: true,
-        }),
+        // A comma-separated string is the rule's too: the schema says what JSON sends, a list.
+        definition(
+          (context, sizes) => engine.listEngine(item['~engine'](context), item['~rule'].async, sizes),
+          listSchema(item),
+          {
+            async: item['~rule'].async,
+            contextual: item['~rule'].contextual,
+            container: true,
+          },
+        ),
         { kind: 'list', item },
       ),
     ),

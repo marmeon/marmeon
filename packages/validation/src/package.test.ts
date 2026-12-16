@@ -41,6 +41,7 @@ describe('@marmeon/validation: Valibot stays inside', () => {
       'StringRule',
       'metaOf',
       'rules',
+      'toJsonSchema',
       'toLocalDateTime',
       'validate',
     ]);

@@ -14,15 +14,11 @@ export type JsonCompatible<T> = T extends string | number | boolean | null ? T :
     readonly [K in keyof T]: JsonCompatible<T[K]>;
 } : never;
 // JsonObject
-export type JsonObject = {
-    readonly [key: string]: JsonValue;
-};
+export type { JsonObject } from '@marmeon/core';
 // JsonSchema
-export type JsonSchema = JsonObject;
+export type { JsonSchema } from '@marmeon/core';
 // JsonValue
-export type JsonValue = string | number | boolean | null | readonly JsonValue[] | {
-    readonly [key: string]: JsonValue;
-};
+export type { JsonValue } from '@marmeon/core';
 // McpCall
 export interface McpCall<U> {
     readonly caller: McpCaller<U>;

@@ -1,7 +1,7 @@
 import { err, ok } from '@marmeon/core';
 import { defineMcpServer } from '@marmeon/mcp';
 import { Search } from '@marmeon/search';
-import { rules as r } from '@marmeon/validation';
+import { rules as r, toJsonSchema } from '@marmeon/validation';
 import { ArticleIndex } from './ArticleIndex.ts';
 import { FaqIndex } from './FaqIndex.ts';
 import { HandbookRepository, type Audience } from './HandbookRepository.ts';
@@ -14,16 +14,15 @@ export const HandbookMcp = defineMcpServer('handbook', {
   instructions: 'Search the handbook for articles and questions before you answer a question about the app.',
 });
 
+/** The arguments: the schema the agent reads is written from the rule that checks them. */
+const SearchInput = r.object({ query: r.string().required().max(200) });
+
 export const SearchHandbook = HandbookMcp.tool({
   name: 'search_handbook',
   description: 'Searches the published handbook articles and questions. Returns their titles with the matching passages.',
   scopes: ['handbook:read'],
-  inputSchema: {
-    type: 'object',
-    properties: { query: { type: 'string', maxLength: 200 } },
-    required: ['query'],
-  } as const,
-  input: r.object({ query: r.string().required().max(200) }),
+  inputSchema: toJsonSchema(SearchInput),
+  input: SearchInput,
   annotations: { readOnlyHint: true },
   async handle(input, call) {
     // The audience filter of the search page: a member is an account with a confirmed address.
