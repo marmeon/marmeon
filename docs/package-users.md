@@ -459,26 +459,27 @@ The package serves `POST {path}/mcp` to the agents of its editors, with the guar
 
 ## Deleting an account of the guard
 
-[`AccountDeletion` of the starter kit](authentication.md#ending-every-session-of-a-user) deletes the row, the open reset link and the sessions of the app's users. A package deletes an account of its guard with the guard's `AccountSessions`, in two steps: `end()` first, outside any transaction, then the delete of the row and of the reset links of its address in one transaction.
+[`AccountDeletion` of the starter kit](authentication.md#ending-every-session-of-a-user) deletes the row, the open reset link and the sessions of the app's users. A package deletes an account of its guard in one transaction: the row, then the guard's `AccountSessions.forget()` for everything that hangs on it.
 
-`end()` needs the row, so it cannot come after the delete: it answers `missing` for an id that is gone, and writes nothing. For the guard of a package it deletes the account's sign-ins with their remember-me tokens, replaces the session key, and forgets the reset link. The row's delete takes the sign-ins with it anyway, so what `end()` buys is that the account is signed out and its reset link is forgotten even when the delete then fails. It announces the guard's account scope to the live package, but the streams of a package guard are not part of its audience ([what a package guard does not have](authentication.md#what-a-package-guard-does-not-have)), so no stream closes: a package that streams to its editors refuses them with its own `LiveAuthorizer` at their next connection, and a stream that is open runs until `LIVE_MAX_STREAM_SECONDS` ([realtime](realtime.md)). It has no changes of address or stored sessions to end, so `removed` is always `0`, and its API tokens only where the guard is defined with `accessTokens: true` (it then revokes them) ([what a package guard does not have](authentication.md#what-a-package-guard-does-not-have)).
+`end()` needs the row, so it cannot come after the delete. `forget()` is the call for a row you delete yourself ([after an account is deleted](authentication.md#after-an-account-is-deleted)): you pass the `id` and the `email` you read before the delete, and it ends what is left. For the guard of a package that is the sign-ins with their remember-me tokens, the reset links of the address in both forms that a stored address and the broker's token methods (`createToken()`, `createTokenForTrustedCaller()`) can have, and the API tokens where the guard is defined with `accessTokens: true`. It has no stored sessions or changes of address to end. It announces the guard's account scope to the live package, but the streams of a package guard are not part of its audience ([what a package guard does not have](authentication.md#what-a-package-guard-does-not-have)), so no stream closes: a package that streams to its editors refuses them with its own `LiveAuthorizer` at their next connection, and a stream that is open runs until `LIVE_MAX_STREAM_SECONDS` ([realtime](realtime.md)).
 
-A reset link is keyed by the address, not by the account, and opens whichever account holds the address when the link is used. It must go with the row: a link that outlives it would let the next editor invited under the same address be taken over, and it would block a new invitation within the resend lock (the guard's `resetThrottleSeconds`, `AUTH_RESET_THROTTLE_SECONDS`, 60 seconds by default). So the delete removes the links of the address in the transaction of the row, in the two forms a stored address and the broker's token methods (`createToken()`, `createTokenForTrustedCaller()`) can have.
+Call `forget()` after the delete and inside its transaction, so the row, its sign-ins, its tokens and its reset links are deleted together or roll back together: a failed delete keeps the account and everything that signs it in. A link another request stores while the transaction runs goes in a second pass right after the commit; a failure of that pass is logged, not thrown. A link stored after it is the window described below. `forget()` answers `exists` and writes nothing when the provider still finds the account, for example because it reads outside the transaction. The recipe turns that into a throw, which rolls the delete back.
+
+A reset link is keyed by the address, not by the account, and opens whichever account holds the address when the link is used. It must go with the row: a link that outlives it would let the next editor invited under the same address be taken over, and it would block a new invitation within the resend lock (the guard's `resetThrottleSeconds`, `AUTH_RESET_THROTTLE_SECONDS`, 60 seconds by default).
 
 ```ts title="src/DeleteEditorAccount.ts"
 import { err, ok, type Result } from '@marmeon/core';
 import { Connections } from '@marmeon/database';
 import { OfficeAccountSessions } from './guard.ts';
 
-/** The tables this class writes: the editors, and the reset links, which are keyed by the address. */
+/** The table this class writes: the editors. */
 interface Tables {
   office_users: { id: number; email: string };
-  office_password_reset_tokens: { email: string };
 }
 
 /**
- * Deletes an editor's account: `end()` first, so the account is signed out and its reset link is forgotten even if the delete then fails, then the row
- * and the reset links of its address in one transaction. `missing` means the account is gone already (`docs/package-users.md#deleting-an-account-of-the-guard`).
+ * Deletes an editor's account: the row, then `forget()` for what hangs on it (sign-ins, reset links of the address, API tokens), in one transaction, so they
+ * go together or not at all. `missing` means the account is gone already (`docs/package-users.md#deleting-an-account-of-the-guard`).
  */
 export class DeleteEditorAccount {
   static readonly inject = [OfficeAccountSessions, Connections] as const;
@@ -492,36 +493,36 @@ export class DeleteEditorAccount {
   }
 
   async delete(id: number): Promise<Result<void, { readonly kind: 'missing' }>> {
-    // Outside a transaction: `end()` throws inside one.
-    if (!(await this.#sessions.end(id)).ok) return err({ kind: 'missing' });
-
     const db = () => this.#connections.get<Tables>();
-    const deleted = await this.#connections.transaction(async () => {
+
+    return this.#connections.transaction(async () => {
       // `forUpdate()`: a change of the address that runs now waits for the commit, so the address read here is the one whose links go.
-      const row = await db().selectFrom('office_users').select('email').where('id', '=', id).forUpdate().executeTakeFirst();
+      const row = await db()
+        .selectFrom('office_users')
+        .select(['id', 'email'])
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirst();
 
-      if (row === undefined) return false;
-      // A link is keyed by the address and opens whichever account holds it: it must not outlive the row, or the next editor invited under
-      // the address could be taken over. The broker's token methods are called with the trimmed lower-case form.
-      const addresses = [...new Set([row.email, row.email.trim().toLowerCase()])];
+      if (row === undefined) return err({ kind: 'missing' } as const);
 
-      await db().deleteFrom('office_users').where('id', '=', id).execute(); // the sign-ins of the row go with it (`office_sign_ins.user_id` cascades)
-      await db().deleteFrom('office_password_reset_tokens').where('email', 'in', addresses).execute();
+      await db().deleteFrom('office_users').where('id', '=', id).execute();
 
-      return true;
+      // After the delete and inside the transaction: the row and what hangs on it commit together or roll back together.
+      const forgotten = await this.#sessions.forget(row);
+
+      // `exists` means the provider found the editor just deleted: it reads outside this transaction. Throwing rolls the delete back.
+      if (!forgotten.ok)
+        throw new Error("The guard's user provider still finds the deleted editor: it must read inside the transaction.");
+
+      return ok();
     });
-
-    if (!deleted) return err({ kind: 'missing' });
-
-    return ok();
   }
 }
 ```
 
-`missing` means the account is gone already, so there is nothing left to delete. A reset link that a request creates between the two steps is removed by the delete. One window stays: a request that found the row before the delete committed can still store a link just after it. That link lives at most the guard's `resetMinutes` (`AUTH_RESET_MINUTES`, 60 by default) and only the reader of the mailbox holds it. A package that invites the same address again narrows the window by deleting that address's links in the transaction that inserts the new row: that removes every link stored before the invitation commits, and only a request that stalls across both the delete and the invitation can still leave one.
-
-When the delete fails after `end()`, the account still exists: it is signed out everywhere and has no reset link, but its password still signs in. Run the flow again: `end()` finds the account and the delete runs once more.
+`missing` means the account is gone already, so there is nothing left to delete. A row you deleted outside the recipe leaves its tokens behind: call `forget({ id, email })` with the values you still have, after the transaction, and it ends them. Call it only while no account holds the address again, otherwise pass `email: null`: `forget()` deletes links by address and would remove a new editor's invitation. With `email: null` an old link of the address stays until it expires or a new invitation replaces it. It is safe to call twice. One window stays: a request that read the account before the delete committed can still store a reset link just after the pass that `forget()` makes once the transaction commits. That link lives at most the guard's `resetMinutes` (`AUTH_RESET_MINUTES`, 60 by default) and only the reader of the mailbox holds it. A package that invites the same address again narrows the window by deleting that address's links in the transaction that inserts the new row: that removes every link stored before the invitation commits, and only a request that stalls across both the delete and the invitation can still leave one.
 
 ## What the web app proves
 
-The web app runs the claims above against the real package (`apps/web-app/modules/back-office`). In the mode `own`: a guest and a customer are sent to the back office's sign-in, an editor signs in, the list of sign-ins and the sudo window work and are the guard's, the sixth sign-in of a minute is `throttled` while the app's counter stays at zero, a locked account lets the owner's browser in through its device cookie, the capability prop follows the role and an unknown role opens nothing, and a policy of the app on a route of the back office says no, and a route of the office guard shares nothing of the customer's, whatever its path. An editor sets up an authenticator app and is asked for its code at the next sign-in, a wrong code is refused and a recovery code works once. An editor signs in with a passkey alone, the app's passkey sign-in refuses it and the back office refuses a customer's, and a passkey opens the sudo window. The mail of a new sign-in goes to the editor's address and never to the customer with the same id, and ending an editor's sign-in signs the customer out in the same browser. The package's mails come in the app's frame, the one the app binds as `MailLayout`. An editor's API token opens `GET /office/api/me` and nothing of the app's: the app's token and a customer with the same id get 401, a token without `office:read` or of an editor whose role the policy refuses gets 403, the mode `app` answers 404, and deleting the editor deletes the tokens. The same token opens `POST /office/mcp` and only the tools its abilities name: a tool outside them answers as an unknown tool does, the app's token, a customer with the same id and a token of the editor on the app's endpoint get 401, an `Origin` that is not allowed gets 403 and the mode `app` 404, and a user agent a sign-in recorded comes back inside the JSON of the result only. Deleting an editor with the recipe above leaves no row, sign-in or reset link, also when a link is created between the two steps (that link opens no new account of the address, and the address can be invited again at once). A raw delete of the row leaves the link behind. In the mode `app`: the overview carries the customer's shared props, the customers are judged by `OfficeAccess` with the table `office_users` never read, an answer that is no role admits nobody, the routes of the mode `own`, the second factors and passkeys among them, answer 404, and the route list is the same as in the mode `own`. `back-office-build.test.ts` builds a copy of the app and checks that no document of the app loads the back office's pages or texts.
+The web app runs the claims above against the real package (`apps/web-app/modules/back-office`). In the mode `own`: a guest and a customer are sent to the back office's sign-in, an editor signs in, the list of sign-ins and the sudo window work and are the guard's, the sixth sign-in of a minute is `throttled` while the app's counter stays at zero, a locked account lets the owner's browser in through its device cookie, the capability prop follows the role and an unknown role opens nothing, and a policy of the app on a route of the back office says no, and a route of the office guard shares nothing of the customer's, whatever its path. An editor sets up an authenticator app and is asked for its code at the next sign-in, a wrong code is refused and a recovery code works once. An editor signs in with a passkey alone, the app's passkey sign-in refuses it and the back office refuses a customer's, and a passkey opens the sudo window. The mail of a new sign-in goes to the editor's address and never to the customer with the same id, and ending an editor's sign-in signs the customer out in the same browser. The package's mails come in the app's frame, the one the app binds as `MailLayout`. An editor's API token opens `GET /office/api/me` and nothing of the app's: the app's token and a customer with the same id get 401, a token without `office:read` or of an editor whose role the policy refuses gets 403, the mode `app` answers 404, and deleting the editor deletes the tokens. The same token opens `POST /office/mcp` and only the tools its abilities name: a tool outside them answers as an unknown tool does, the app's token, a customer with the same id and a token of the editor on the app's endpoint get 401, an `Origin` that is not allowed gets 403 and the mode `app` 404, and a user agent a sign-in recorded comes back inside the JSON of the result only. Deleting an editor with the recipe above leaves no row, sign-in or reset link, in both forms of the address, and the address can be invited again at once. When `forget()` fails, the row, the sign-in and the reset link all stay and the editor's browser still opens the back office, and `forget()` on an editor who still exists answers `exists` and changes nothing. A reset link that a request stores inside the transaction after `forget()` is gone once it commits. For a row deleted by a raw statement, `end()` answers `missing` and leaves the link, and `forget()` then removes it. In the mode `app`: the overview carries the customer's shared props, the customers are judged by `OfficeAccess` with the table `office_users` never read, an answer that is no role admits nobody, the routes of the mode `own`, the second factors and passkeys among them, answer 404, and the route list is the same as in the mode `own`. `back-office-build.test.ts` builds a copy of the app and checks that no document of the app loads the back office's pages or texts.
