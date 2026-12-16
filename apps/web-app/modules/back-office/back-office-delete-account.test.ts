@@ -1,6 +1,12 @@
-import { DeleteEditorAccount, OfficeAccountSessions, OfficeGuard, type OfficeUser } from '@fixtures/back-office';
+import {
+  DeleteEditorAccount,
+  OfficeAccountSessions,
+  OfficeGuard,
+  OfficeUserRepository,
+  type OfficeUser,
+} from '@fixtures/back-office';
 import { AccountSessions } from '@marmeon/auth';
-import { Connections } from '@marmeon/database';
+import { Connections, secret } from '@marmeon/database';
 import { createTestApp, type TestApp } from '@marmeon/testing';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import application from '../../bootstrap/app.ts';
@@ -132,6 +138,54 @@ describe('deleting an account of the guard of a package', () => {
 
     expect(await count('office_password_reset_tokens', ['email', eve.email])).toBe(0);
     expect(await invitedAgain(eve.email)).toBe(true);
+  });
+
+  it('opens no editor invited again under the address with a link stored after the delete committed, and the invitation’s own link works', async () => {
+    const broker = app.make(OfficeGuard.PasswordBroker);
+    const original = OfficeUserRepository.prototype.findForSignIn;
+    let invited: number | undefined;
+
+    // A request read Eve's row; the delete commits, the address is invited again, then the request stores its link.
+    const spy = vi.spyOn(OfficeUserRepository.prototype, 'findForSignIn').mockImplementationOnce(async function (
+      this: OfficeUserRepository,
+      email,
+    ) {
+      const found = await original.call(this, email);
+
+      expect((await app.make(DeleteEditorAccount).delete(eve.id)).ok).toBe(true);
+      await db().insertInto('office_users').values({ name: 'New Eve', email, role: 'viewer', password: 'hash' }).execute();
+      invited = (await db().selectFrom('office_users').select('id').where('email', '=', email).executeTakeFirstOrThrow()).id;
+
+      return found;
+    });
+    const created = await broker.createToken(eve.email);
+
+    if (!created.ok) throw new Error('no token');
+    expect(spy).toHaveBeenCalledOnce();
+    expect(invited, 'the replaced lookup ran: the editor was deleted and invited again').toBeDefined();
+    expect(invited).not.toBe(eve.id);
+    expect(await count('office_password_reset_tokens', ['email', eve.email]), 'the link was written after the delete').toBe(1);
+    const read = () =>
+      app
+        .make(Connections)
+        .get()
+        .selectFrom('office_users')
+        .select((eb) => ['id', secret(eb, 'password'), secret(eb, 'session_key')])
+        .where('id', '=', invited!)
+        .executeTakeFirstOrThrow();
+    const before = await read();
+
+    expect(await broker.reset(eve.email, created.value.token, 'a new password that is long enough')).toStrictEqual({
+      ok: false,
+      error: { kind: 'invalid-token' },
+    });
+    expect(await read(), 'the invited editor is unchanged').toEqual(before);
+    expect(await count('office_password_reset_tokens', ['email', eve.email]), 'the link is spent').toBe(0);
+
+    const invitation = await broker.createTokenForTrustedCaller(eve.email);
+
+    if (!invitation.ok) throw new Error('no link for the invitation');
+    expect((await broker.reset(eve.email, invitation.value.token, 'a new password that is long enough')).ok).toBe(true);
   });
 
   it('cleans up after a raw delete of the row: end() answers missing and writes nothing, forget() removes the link', async () => {
