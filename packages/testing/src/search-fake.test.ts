@@ -52,7 +52,7 @@ const databaseMessage =
   "app.search has no fake: with SEARCH_DRIVER=database the test searches its own database with the real driver. For the fake: createTestApp(…, { search: 'fake' }).";
 const realMessage =
   "app.search has no fake: the test chose createTestApp(…, { search: 'real' }), so the configured search driver is used.";
-const overrideMessage = "app.search has no fake: the test's override binds a SearchDriver of its own.";
+const overrideMessage = 'app.search has no fake: the test bound its own SearchDriver.';
 const providerMessage =
   'app.search needs the provider of @marmeon/search, which the app does not register: marmeon add search (or add SearchServiceProvider to its providers).';
 

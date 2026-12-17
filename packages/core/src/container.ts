@@ -17,6 +17,8 @@ interface Binding {
   /** The container the binding was registered on; singletons are built and cached there. */
   readonly owner: Container;
   readonly create: (container: Container, path: readonly Key[]) => unknown;
+  /** A frozen, empty object of its own: what `bindingMark` hands out in place of the binding. */
+  readonly mark: object;
 }
 
 const UNRESOLVABLE = Symbol.for('marmeon.injection.unresolvable');
@@ -161,7 +163,7 @@ export class Container implements Resolver {
     const id = idOf(key);
 
     this.#instances.set(id, value);
-    this.#bindings.set(id, { key, lifetime: 'instance', owner: this, create: () => value });
+    this.#bindings.set(id, { key, lifetime: 'instance', owner: this, create: () => value, mark: Object.freeze({}) });
 
     return this;
   }
@@ -169,6 +171,14 @@ export class Container implements Resolver {
   /** Whether `key` is bound here or in a parent. Unbound classes can still be autowired by `make`. */
   has(key: Key): boolean {
     return this.#findBinding(idOf(key)) !== undefined;
+  }
+
+  /**
+   * @internal What `make(key)` would use now, as an opaque mark: the same object until the key is bound again, `undefined`
+   * when it is not bound. Builds nothing.
+   */
+  bindingMark(key: Key): object | undefined {
+    return this.#findBinding(idOf(key))?.mark;
   }
 
   /**
@@ -382,7 +392,7 @@ export class Container implements Resolver {
     const id = idOf(key);
 
     this.#instances.delete(id); // re-binding replaces a cached singleton
-    this.#bindings.set(id, { key, lifetime, owner: this, create });
+    this.#bindings.set(id, { key, lifetime, owner: this, create, mark: Object.freeze({}) });
 
     return this;
   }

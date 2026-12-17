@@ -155,7 +155,7 @@ does not pass `devtools: true`, also in one that runs as development. The
 | Option | Default | Effect |
 | --- | --- | --- |
 | `env` | none | Variables on top of the app's environment. `undefined` removes one: `{ APP_URL: undefined }`. |
-| `override` | none | `(container) => …` replaces bindings before the app boots. Even singletons see the replacement. |
+| `override` | none | `(container) => …` replaces bindings before the app boots. Even singletons see the replacement. A fake whose binding it replaces is not in place any more: its getter throws and says why. |
 | `database` | none | `'refresh'`: a migrated database for each test worker, and each test in a transaction that is rolled back. `'isolated'`: the same database on the app's real pool, with every table emptied before and after, for [testing a lock](database-testing.md#testing-a-lock). |
 | `seed` | `false` | With a `database`, runs the modules' seeders for every test. |
 | `csrf` | `false` | `true` checks requests for CSRF as the app does. |
@@ -269,6 +269,8 @@ it('shows an empty search', async () => {
   await app.actingAs(ada).navigating().get('/notes/search?q=milk').assertOk().assertPage('notes/Search', { results: [] });
 });
 ```
+
+A fake that `createTestApp()` puts in place stops being in place when your `override` binds your own service where the fake stands: `Mailer` for `app.mail`, `Queue` for `app.queue`, `Broadcaster` or `BroadcastTester` for `app.broadcast`, `EventDispatcher` or `EventFake` for `app.events`, and so on. Its getter then throws and says why, because nothing writes to the fake any more. Assert on your own stand-in instead. The [fakes](fakes.md#introduction) page lists the getters.
 
 The [service providers](providers.md#testing) page explains when a replacement takes effect.
 
