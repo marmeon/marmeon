@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { drivers, migratedConnections } from './__fixtures__/databases.ts';
 import { AccountSessions } from './account-sessions.ts';
 import { DatabaseEmailChanges, EMAIL_CHANGES_TABLE, EmailChangeStore, type EmailChangeTable } from './email-changes.ts';
+import { SessionFingerprints } from './fingerprint.ts';
 import type { PasswordHash } from './hashing.ts';
 import { NewPassword } from './new-password.ts';
 import { DatabasePasswordResetTokens, PasswordBroker } from './password-reset.ts';
@@ -390,6 +391,7 @@ describe.each(drivers)('changes of address on %s', (driver) => {
           users: memory,
           passwordResets: resets,
           settings: { resetMinutes: 60, resetThrottleSeconds: 0 } as never,
+          fingerprints: new SessionFingerprints({ key: new Uint8Array(32), previousKeys: [] }),
           newPassword: newPassword({} as unknown as EmailChangeStore),
           signInThrottle: NO_LOGIN_LIMITS as never,
         }),
@@ -402,7 +404,9 @@ describe.each(drivers)('changes of address on %s', (driver) => {
       await expect(broker.reset(ada.email!, created.value.token, 'a new password')).rejects.toThrow(
         /^\[marmeon:A6\] NewPassword needs EmailChangeStore\.forget\(\)/,
       );
-      expect((await resets.consume(ada.email!, created.value.token, 3600)).ok, 'the reset link still works').toBe(true);
+      expect((await resets.consume(ada.email!, created.value.token.split('.')[0]!, 3600)).ok, 'the reset link still works').toBe(
+        true,
+      );
       expect(memory.rows.get(1)?.hash, 'not written').toBe('old');
     });
 

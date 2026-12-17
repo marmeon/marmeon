@@ -6,6 +6,7 @@ import {
   missingEmailChangeMethod,
   missingSignInMethod,
   passwordHashWritten,
+  guardedWriteRefused,
   writeRefused,
 } from './account-sessions.ts';
 import { PasskeyRemoved, TwoFactorDisabled } from './events.ts';
@@ -14,7 +15,7 @@ import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import { APP_GUARD_NAMES } from './guard-names.ts';
 import { forgetResetLinks } from './password-reset.ts';
 import { logQuietly } from './quiet-log.ts';
-import { readCommittedTransaction } from './mysql.ts';
+import { onMysql, readCommittedTransaction } from './mysql.ts';
 import { passwordResetHooks } from './reset-hooks.ts';
 import { factorSources, NoTwoFactorState } from './two-factor/state.ts';
 import type { AuthUser, AuthUserId, UserProvider } from './user.ts';
@@ -54,11 +55,12 @@ export class NewPassword {
    * `user` it was made for: with `email_verified_at` of `null` it revokes the account's tokens too, and removes its factors where
    * `first_verified_at` is not set either. A user without that
    * property (an app that does not verify addresses, or a provider that did not load the column) loses nothing; with a factor source
-   * bound, that is logged once. A change passes `read`, the session key its session was checked against (`null`: none): the provider
+   * bound, that is logged once. A change passes `read`, the session key its session was checked against (`null`: none), and so does a reset, the key its link was sealed against: the provider
    * writes the new key only over that one, in the statement of the hash (`expectedSessionKey`), and `keep`, the id of its own sign-in,
    * which stays without its remember-me token (every other sign-in ends). A new key written over the key of an
-   * `AccountSessions.end()` that landed meanwhile would bring the ended session back, so a refused write — or a later key found
-   * when it is read back — throws {@link AccountClaimLost}. Everything runs in one transaction, so that also rolls the tokens back.
+   * `AccountSessions.end()` that landed meanwhile would bring the ended session back, so a refused write throws {@link AccountClaimLost}
+   * (for a reset: only when the account is gone or its key is not `read`; a refusal over an unchanged key is error A5; inside a transaction of the app on MySQL: every refusal). A change also loses
+   * its claim over a later key found when it is read back; a reset stands, since its write held. Everything runs in one transaction, so that also rolls the tokens back.
    */
   async store(
     users: UserProvider,
@@ -78,8 +80,8 @@ export class NewPassword {
 
     if (changes && typeof changes.forget !== 'function') throw missingEmailChangeMethod('NewPassword', 'forget');
     const removed: { passkeys: boolean; factors: boolean } = { passkeys: false, factors: false };
-    // A reset has no session of its own to keep: it writes over whatever key stands.
-    const guarded = via === 'change' && read !== undefined;
+    // A reset passes the key its link was sealed against, a change the key its session was checked against: the write holds only over it.
+    const guarded = read !== undefined;
     const write = async (revoke: boolean): Promise<number> => {
       const state = unconfirmed ? this.#guard.factors() : undefined;
 
@@ -125,7 +127,23 @@ export class NewPassword {
       );
 
       if (!wrote) {
-        if (guarded) throw new AccountClaimLost('The sessions of the account ended before its password was changed.');
+        if (guarded && via === 'change')
+          throw new AccountClaimLost('The sessions of the account ended before its password was changed.');
+
+        if (guarded) {
+          // Inside a transaction of the app on MySQL (REPEATABLE READ) the read below sees the snapshot from before the refused write, so it
+          // cannot tell: the compare-and-set already decided, and a refusal is a lost claim.
+          if (joined)
+            throw new AccountClaimLost('The account was deleted or got a new session key before its password was reset.');
+          // A reset tells an account that was deleted or got a new key since its link was sealed (the race it guards against) from a
+          // provider that refuses for another reason (error A5).
+          const now = await users.findById(id as never);
+
+          if (now === undefined || now.sessionKey !== read)
+            throw new AccountClaimLost('The account was deleted or got a new session key before its password was reset.');
+          throw guardedWriteRefused('NewPassword');
+        }
+
         throw writeRefused('NewPassword');
       }
 
@@ -135,7 +153,10 @@ export class NewPassword {
 
       if (stored !== undefined && stored.sessionKey !== sessionKey) {
         if (typeof stored.sessionKey !== 'string' || stored.sessionKey === previous) throw keyNotStored('NewPassword');
-        if (guarded) throw new AccountClaimLost('The sessions of the account ended before its password was changed.');
+        // Only a change loses its claim here: a reset's write held over the key its link was sealed against, and a later ending ended
+        // every session as well; undoing it could leave the new hash next to tokens a provider outside the transaction kept.
+        if (guarded && via === 'change')
+          throw new AccountClaimLost('The sessions of the account ended before its password was changed.');
       }
 
       // A link mailed before the new password (to a mailbox a thief read) must not set another one.
@@ -161,6 +182,8 @@ export class NewPassword {
     // Always in a transaction: a provider that breaks its contract (error A5) or a lost claim leaves neither the hash nor the revocations.
     // MySQL: the outermost transaction runs at READ COMMITTED, so that the factors read again after their removal are what is committed now, not the snapshot of the first read.
     const connections = this.#guard.connections();
+    // Whether the transaction below joins one of the caller's: on MySQL it keeps that one's snapshot, where it would run at READ COMMITTED.
+    const joined = onMysql(connections) && connections.inTransaction();
     const revoked = await readCommittedTransaction(connections, () => write(revokeTokens));
 
     if (revokeTokens)

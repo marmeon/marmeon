@@ -67,7 +67,21 @@ export function keyNotStored(caller: string): Error {
   );
 }
 
-/** The error for a write without `expected` that answered `false`: it must write regardless, so the account is gone or the provider is scoped. */
+/**
+ * The error for a guarded write (a reset, with `expectedSessionKey`) that answered `false` although the account still has the key it was
+ * given: the provider's UPDATE filters by something else.
+ */
+export function guardedWriteRefused(caller: string): Error {
+  return new Error(
+    withCode(
+      'A5',
+      `${caller}: UserProvider.updatePasswordHash() answered false although the account still has the session key passed as expectedSessionKey: the provider filters its UPDATE by something else. ` +
+        'Keep the comparison with expectedSessionKey, and write whenever it holds. Nothing was changed.',
+    ),
+  );
+}
+
+/** The error for a write without `expected` that answered `false`: it must write regardless, so the account is gone or the provider is scoped. A reset that passed `expectedSessionKey` is told a stale key or a deleted account from this by `NewPassword`. */
 export function writeRefused(caller: string): Error {
   return new Error(
     withCode(
