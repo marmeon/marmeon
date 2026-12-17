@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import { connect, type AddressInfo, type Socket } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { KernelConnection } from './kernel.ts';
@@ -232,6 +232,7 @@ describe('the target of a request, over a socket', () => {
         status: 0,
         destroyed: false,
         writableEnded: false,
+        getHeaderNames: () => [],
         writeHead: (status: number) => ((outgoing.status = status), outgoing),
         write: () => true,
         flushHeaders: () => {},
@@ -358,6 +359,7 @@ describe('the method and the host of a request, over a socket', () => {
     });
     const outgoing = Object.assign(new EventEmitter(), {
       destroyed: false,
+      getHeaderNames: () => [],
       writeHead: (...args: unknown[]) => written.push(args),
       end: () => outgoing.emit('finish'),
     });
@@ -1053,6 +1055,154 @@ describe('the body of a response', () => {
     await client.closed;
     expect(statusOf(client.received())).toBe(500);
     expect(client.received()).toMatch(/connection: close/i);
+  });
+});
+
+describe('a header value Node refuses', () => {
+  /**
+   * Headers a route may give: Fetch takes the control character, Node refuses it, and it comes after the others. Two of them
+   * replace a header set before the head, so Node has overwritten those when it throws. A cookie is left out: `send` passes
+   * cookies last, after the refused value.
+   */
+  const routeHeaders = () =>
+    new Headers([
+      ['a-first', 'ROUTE-ONLY'],
+      ['cache-control', 'public, max-age=600'],
+      ['connection', 'keep-alive'],
+      ['x-preset', 'ROUTE-OVERWRITE'],
+      ['z-bad', 'x\u0001y'],
+    ]);
+  const bodies: readonly (readonly [string, () => ConstructorParameters<typeof Response>[0]])[] = [
+    ['no body', () => null],
+    ['a body', () => 'ROUTE-BODY'],
+    ['a streamed body', () => new Blob(['ROUTE-BODY']).stream()],
+  ];
+
+  /**
+   * A server whose responses carry `connection: close` before the listener runs, as the kernel's do while it drains, and one
+   * header more. `failed` is given a response the listener left unanswered with a rejection, and answers it.
+   */
+  async function presetServer(
+    listener: ReturnType<typeof nodeListener>,
+    failed = (_outgoing: ServerResponse) => {},
+    preset: Record<string, string> = { connection: 'close', 'x-preset': 'KEPT' },
+  ) {
+    const server = createServer(
+      (incoming, outgoing) => void Promise.resolve(listener(incoming, outgoing)).catch(() => failed(outgoing)),
+    );
+
+    server.prependListener('request', (_incoming, outgoing) => {
+      for (const [name, value] of Object.entries(preset)) outgoing.setHeader(name, value);
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+    return (server.address() as AddressInfo).port;
+  }
+
+  const expectBare500 = (text: string) => {
+    const head = text.slice(0, text.indexOf('\r\n\r\n')).toLowerCase();
+
+    expect(head).not.toContain('route-only');
+    expect(head).not.toContain('cache-control');
+    expect(head).not.toContain('route-overwrite');
+    expect(head).not.toContain('keep-alive');
+    expect(head).toContain('connection: close');
+    expect(head).toContain('x-preset: kept');
+    expect(text).not.toContain('ROUTE-BODY');
+    expect(head.startsWith('http/1.1 500 internal server error\r\n')).toBe(true);
+  };
+
+  it.each(bodies)('answers a 500 with no header of the route, for %s, behind the guard', async (_name, body) => {
+    const reported: unknown[] = [];
+    const listener = guarded(
+      nodeListener(() => new Response(body(), { status: 200, statusText: 'Route Reason', headers: routeHeaders() })),
+      (error) => reported.push(error),
+    );
+    const port = await presetServer(listener);
+
+    expectBare500(await raw(port, get('/')));
+    expect(reported).toHaveLength(1);
+  });
+
+  // Without the guard only a route with a body is answered by the listener itself; one with no body is left to its caller.
+  it.each(bodies.slice(1))(
+    'answers a 500 with no header of the route, for %s, with no guard around the listener',
+    async (_name, body) => {
+      const port = await presetServer(
+        nodeListener(() => new Response(body(), { status: 200, statusText: 'Route Reason', headers: routeHeaders() })),
+      );
+
+      expectBare500(await raw(port, get('/')));
+    },
+  );
+
+  it('leaves the response as it was before the head, for no body, with no guard around the listener', async () => {
+    const left: unknown[] = [];
+    const port = await presetServer(
+      nodeListener(() => new Response(null, { status: 201, statusText: 'Route Reason', headers: routeHeaders() })),
+      (outgoing) => {
+        left.push(outgoing.statusCode, outgoing.statusMessage, outgoing.getHeaders());
+        outgoing.end();
+      },
+    );
+
+    await raw(port, get('/'));
+    expect(left).toEqual([200, undefined, { connection: 'close', 'x-preset': 'KEPT' }]);
+  });
+
+  it.each(bodies)('names its length, not one set before the head, for %s, behind the guard', async (_name, body) => {
+    const port = await presetServer(guarded(nodeListener(() => new Response(body(), { headers: routeHeaders() }))), undefined, {
+      'content-length': '5',
+    });
+    const text = await raw(port, get('/'));
+
+    expect(text.toLowerCase()).toMatch(/^http\/1\.1 500 [^]*content-length: 0\r\n/);
+    expect(text.toLowerCase()).not.toContain('content-length: 5');
+  });
+
+  it('names its length, not the one of the route, with nothing set before the head and no guard around the listener', async () => {
+    const port = await presetServer(
+      nodeListener(() => new Response('ROUTE-BODY', { headers: [['content-length', '10'], ...routeHeaders()] })),
+      undefined,
+      {},
+    );
+    const text = await raw(port, get('/'));
+
+    expect(text.toLowerCase()).toMatch(/^http\/1\.1 500 [^]*content-length: 0\r\n/);
+    expect(text.toLowerCase()).not.toContain('content-length: 10');
+  });
+
+  // Removing `connection` or `date` turns off what Node writes of them; a route that named them must not leave the 500 without.
+  it.each(bodies)(
+    'says it closes and keeps its date when the route named both, for %s, behind the guard',
+    async (_name, body) => {
+      const port = await presetServer(
+        guarded(
+          nodeListener(
+            () =>
+              new Response(body(), {
+                headers: [['connection', 'keep-alive'], ['date', 'ROUTE-DATE'], ...routeHeaders()],
+              }),
+          ),
+        ),
+        undefined,
+        { vary: 'accept' },
+      );
+      const text = await raw(port, get('/').replace('connection: close\r\n', ''));
+      const head = text.slice(0, text.indexOf('\r\n\r\n')).toLowerCase();
+
+      expect(head).toMatch(/^http\/1\.1 500 /);
+      expect(head).toContain('\r\nconnection: close');
+      expect(head).toMatch(/\r\ndate: \w{3}, /);
+      expect(head).not.toContain('route-date');
+    },
+  );
+
+  it('keeps no reason of the route on a 500 when nothing was set before the head', async () => {
+    const port = await listen(() => new Response(null, { status: 200, statusText: 'Route Reason', headers: routeHeaders() }));
+
+    expect((await raw(port, get('/'))).startsWith('HTTP/1.1 500 Internal Server Error\r\n')).toBe(true);
   });
 });
 

@@ -113,10 +113,10 @@ describe.each(shapes)('a failed body, for %s', (_name, shape) => {
 
     expect(client.received()).toContain('FIRST');
     expect(after).not.toContain('early end');
-    // A failure on the first read is a whole 500 that goes out, before any head.
+    // A failure on the first read is a whole 500 of no byte that goes out, before any head.
     const wholeError = failed !== 'after the headers';
 
-    if (wholeError) expect(after).toMatch(/^HTTP\/1\.1 500 [^]*\r\n\r\n0\r\n\r\n$/);
+    if (wholeError) expect(after).toMatch(/^HTTP\/1\.1 500 [^]*\r\ncontent-length: 0\r\n[^]*\r\n\r\n$/);
     else expect(after).toBe('');
   });
 
