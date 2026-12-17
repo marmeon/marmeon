@@ -163,7 +163,8 @@ upload({ maxBytes: 5_000_000, mime: ['image/png', 'image/jpeg', 'image/webp'], d
 ```
 
 A media library that takes images and documents names both. The limit applies to the images; a PDF in the rule passes without a
-pixel check, and so does a ZIP, as does an image inside either; no other type may stand beside the images:
+pixel check, and so does a ZIP, as does an image inside either. Their usual consumer is no image decoder; a job that runs ffmpeg or a
+renderer over them sets its own pixel limit. No other type may stand beside the images:
 
 ```ts
 upload({ maxBytes: 5_000_000, mime: ['image/png', 'image/jpeg', 'application/pdf'], dimensions: { maxPixels: 40_000_000 } })

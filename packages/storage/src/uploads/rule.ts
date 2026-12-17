@@ -21,8 +21,8 @@ export interface UploadRule {
   readonly text?: true;
   /**
    * Set: the pixel limits of the images in `mime` (PNG, JPEG, GIF, WebP), read from the header before anything decodes it. A PDF or ZIP
-   * in the rule passes without a pixel check, and so does an image inside it; every other type is refused, as an image library or
-   * ffmpeg reads it as an image (AVIF, MP4, MP3).
+   * in the rule passes without a pixel check, and so does an image inside it: their usual consumer is no image decoder. AVIF, MP4 and
+   * MP3 are refused (ffmpeg skips an ID3 tag and decodes an image behind it).
    */
   readonly dimensions?: UploadDimensions;
 }
@@ -48,10 +48,10 @@ const DIMENSION_MIMES: readonly DimensionMime[] = ['image/png', 'image/jpeg', 'i
 export const isDimensionMime = (mime: string): mime is DimensionMime => (DIMENSION_MIMES as readonly string[]).includes(mime);
 
 /**
- * The types that may stand beside the measured ones in a rule with `dimensions`: the file itself is no image to a decoder (an image
- * inside it is not measured; the job that renders it sets its own limit). Every other type is refused — a list of the refused would
- * let a type added later through, an MP4 container can hold an AVIF (a rewritten `ftyp` sniffs as `video/mp4`), and ffmpeg skips the
- * ID3 tag the sniffer calls `audio/mpeg` and decodes the image behind it.
+ * The types that may stand beside the measured ones in a rule with `dimensions`: their usual consumer is no image decoder. An image
+ * inside them is not measured, and a job that runs ffmpeg or a renderer over them sets its own limit. Every other type is refused:
+ * a list of the refused would let a type added later through, an MP4 container can hold an AVIF (a rewritten `ftyp` sniffs as
+ * `video/mp4`), and ffmpeg, the usual consumer of `audio/mpeg`, skips its ID3 tag and decodes an image behind it.
  */
 type UnmeasuredMime = 'application/pdf' | 'application/zip';
 const UNMEASURED_MIMES: readonly UnmeasuredMime[] = ['application/pdf', 'application/zip'];
@@ -92,7 +92,7 @@ export type CheckDimensionMime<M extends string> = M extends DimensionMime | Unm
     : M extends 'video/mp4'
       ? `'video/mp4' can hold an image a decoder reads, which is not measured — give video its own field without dimensions`
       : M extends 'audio/mpeg'
-        ? `'audio/mpeg' can hold an image ffmpeg reads after the ID3 tag, which is not measured — give audio its own field without dimensions`
+        ? `'audio/mpeg' is usually read by ffmpeg, which skips the ID3 tag and decodes an image behind it, and that is not measured — give audio its own field without dimensions`
         : M extends UploadMime
           ? // Every type of UploadMime is handled above today; a type added later lands here and is refused until it is judged.
             `'${M}' is not measured and could be read as an image — dimensions takes ${JoinNames<DimensionMime>} and ${JoinNames<UnmeasuredMime>} beside them`
@@ -102,7 +102,7 @@ export type CheckDimensionMime<M extends string> = M extends DimensionMime | Unm
 type MeasuredMime = `dimensions needs one of ${JoinNames<DimensionMime>} in mime, beside any of ${JoinNames<UnmeasuredMime>}`;
 
 /**
- * The `mime` an `upload()` takes: any recognisable type, or with `dimensions` at least one measured image type, beside which only a PDF,
+ * The `mime` an `upload()` takes: any recognisable type, or with `dimensions` at least one measured image type, beside which only a PDF
  * or ZIP may stand. (The rule throws for it at build as well, for JavaScript callers and lists the type cannot see: a variable, an explicit generic.)
  */
 type MimeOption<M extends string, D> = [D] extends [undefined]

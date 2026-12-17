@@ -537,10 +537,10 @@ It needs `mime`, and `mime` must hold at least one type the rule can measure: PN
 with a `mime` that names no measured type (`['application/pdf']`, `[]`), is a type error when you write the list in the call, and the rule throws when you build it. It throws for an option or a limit it
 does not know, too, so a typo never drops a limit.
 
-The rule measures PNG, JPEG, GIF and WebP. AVIF, MP4 and MP3 are refused, as an image library or ffmpeg reads them as images (an MP4
-container can hold an image, and ffmpeg decodes the image behind an MP3's ID3 tag), so give video and audio their own field without
-`dimensions`. Only a PDF and a ZIP may stand beside the measured types, and they pass without a pixel check, so does any image inside
-them. A job that renders or decodes them, a PDF renderer or ffmpeg, sets its own pixel limit:
+The rule measures PNG, JPEG, GIF and WebP. AVIF, MP4 and MP3 are refused: an MP4 container can hold an image, and ffmpeg, the usual
+consumer of an MP3, skips its ID3 tag and decodes an image behind it. Give video and audio their own field without `dimensions`.
+A PDF and a ZIP may stand beside the measured types, as their usual consumer is no image decoder. They pass without a pixel check,
+and so does an image inside them. A job that runs ffmpeg or a renderer over them sets its own pixel limit:
 
 ```ts
 upload({ maxBytes: 5_000_000, mime: ['image/png', 'image/jpeg', 'application/pdf'], dimensions: { maxPixels: 40_000_000 } })
