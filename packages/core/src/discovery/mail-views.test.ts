@@ -420,6 +420,40 @@ describe('"marmeon"."mailViews" of a package', () => {
       expect(watchedOf(root)).toEqual([]);
     });
 
+    describe.each([
+      ['a package that is watched, and has no mailViews', undefined, 'watched'],
+      ['a package that declares mailViews', { mailViews: ['src/mail'] }, 'mailViews'],
+    ] as const)('removes the link of %s', (_label, marmeon, field) => {
+      it('and writes the manifest again, as the manifest binds the package it linked', async () => {
+        const base = realpathSync(tempDir('marmeon-mail-views-gone-'));
+        const root = join(base, 'app');
+        const pkg = join(base, 'outside', 'board');
+        const link = join(root, 'node_modules', NAME);
+
+        mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+        mkdirSync(join(pkg, 'src/mail/client'), { recursive: true });
+        writeFileSync(join(pkg, MAIL), '');
+        writeFileSync(
+          join(root, 'package.json'),
+          JSON.stringify({ name: 'app', type: 'module', dependencies: { [NAME]: '1.0.0' } }),
+        );
+        writeFileSync(
+          join(pkg, 'package.json'),
+          JSON.stringify({ name: NAME, version: '1.0.0', type: 'module', ...(marmeon === undefined ? {} : { marmeon }) }),
+        );
+        symlinkSync(pkg, link, 'dir');
+
+        expect((await loadDiscoveredPackages({ root })).regenerated).toBe(true);
+        const manifest = JSON.parse(readFileSync(manifestPath(root), 'utf8')) as Record<string, unknown[]>;
+
+        expect(manifest[field]).toHaveLength(1);
+        expect((await loadDiscoveredPackages({ root })).regenerated).toBe(false);
+        rmSync(link);
+        expect((await loadDiscoveredPackages({ root })).regenerated).toBe(true);
+        expect((await loadDiscoveredPackages({ root })).regenerated).toBe(false);
+      });
+    });
+
     it('watches neither a workspace package, an installed one nor one that declares mailViews', async () => {
       const inside = workspace({});
 
