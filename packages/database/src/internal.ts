@@ -19,5 +19,10 @@ export { requireDriver, unknownDriver } from './supported-driver.ts';
 export { requireMysqlTables, type MysqlColumnShape, type MysqlTableShape } from './mysql-table-shape.ts';
 export { DEADLOCK_ATTEMPTS, isLockUnavailable, isRetryableDeadlock, markEndedIsolation, retryDeadlock } from './deadlock.ts';
 export { catalogRunner, underCatalogPath } from './catalog-path.ts';
-export { ambientConnectionKey, transactionConnectionKey } from './connection-key.ts';
+export {
+  ambientConnectionKey,
+  ambientTransactionIsolation,
+  transactionConnectionKey,
+  transactionIsolation,
+} from './connection-key.ts';
 export { withinTransactionLevel } from './transaction-level.ts';

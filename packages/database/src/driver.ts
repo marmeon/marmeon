@@ -117,6 +117,8 @@ export class MarmeonDriver implements Driver {
   readonly #context: DriverContext;
   /** Open transaction levels per connection: 1 = a real transaction, 2+ = savepoints inside it. Counts every change of a connection's level ({@link LevelMap.changes}). */
   readonly #depth = new LevelMap();
+  /** The isolation level each connection's outermost transaction level (the app's, above an isolation's base) was begun with; see {@link MarmeonDriver.beganIsolation}. */
+  readonly #began = new WeakMap<DatabaseConnection, TransactionSettings['isolationLevel']>();
   /** The levels that a begin on a handle of no lease opened without an owner (a frame's chain, a second begin on the connection itself): an end on such a handle takes the top one. */
   readonly #unowned = new WeakMap<DatabaseConnection, Set<number>>();
   /**
@@ -813,6 +815,40 @@ export class MarmeonDriver implements Driver {
     };
   }
 
+  /**
+   * The isolation level the outermost transaction of `held` asked for with its `begin`, or `undefined` when it asked for none or none is
+   * open. A savepoint keeps the level of its outermost transaction. The server runs the level except under `isolate()` (the app's
+   * outermost transaction is a savepoint there) and on SQLite (`begin immediate` ignores it). On an isolated connection, which concurrent
+   * call chains share, only the handle (or the frame `frame` of the call chain) of the transaction that owns the app's outermost level is
+   * answered: another chain's transaction begun without a level must not read it.
+   */
+  beganIsolation(held: DatabaseConnection, frame?: TransactionFrame): TransactionSettings['isolationLevel'] {
+    const connection = this.#canonical(held);
+
+    if (connection !== this.#pinned) return (this.#depth.get(connection) ?? 0) >= 1 ? this.#began.get(connection) : undefined;
+    if ((this.#depth.get(connection) ?? 0) < 2) return undefined;
+    const entry = this.#frameLevels.get(connection)?.get(2);
+
+    if (entry === undefined) return undefined;
+    const lease = this.#leases.get(entry as DatabaseConnection);
+    const owner = lease
+      ? this.#leaseLevels.get(entry as DatabaseConnection)?.includes(2)
+        ? lease.frame
+        : undefined
+      : (entry as TransactionFrame);
+    const own = lease && held === entry && this.#leaseLevels.get(held)?.includes(2);
+    const from = frame ?? this.#leases.get(held)?.frame ?? this.#ownViews.get(held)?.frame;
+
+    if (own) return this.#began.get(connection);
+    // A frame's own level counts while it is still the frame's and the frame has not ended; a lease's by its level stack (`own`, above).
+    const live = owner !== undefined && (lease !== undefined || (this.#levelOf.get(owner) === 2 && !this.#frameEnds.has(owner)));
+
+    for (let current: TransactionFrame | undefined = from; live && current; current = current.parent)
+      if (current === owner) return this.#began.get(connection);
+
+    return undefined;
+  }
+
   async beginTransaction(connection: DatabaseConnection, settings: TransactionSettings): Promise<void> {
     // Kysely's own transaction on a lease: the lease is the transaction's from now on, and stays so until it is released.
     const lease = this.#leases.get(connection);
@@ -880,6 +916,12 @@ export class MarmeonDriver implements Driver {
       // set after its level; a `release` or `rollback to` by name could hit a savepoint of the same name that whoever owns the level since has set.
       if (chain) this.#refuseEnded(chain);
       if (this.#depth.changes(connection) !== changes) throw new TransactionError(CONCURRENT_LEVEL);
+    }
+
+    // Overwritten at every outermost begin, also with `undefined`: a pooled connection never carries a level into its next transaction.
+    if (depth === (connection === this.#pinned ? 1 : 0)) {
+      if (settings.isolationLevel === undefined) this.#began.delete(connection);
+      else this.#began.set(connection, settings.isolationLevel);
     }
 
     this.#depth.set(connection, depth + 1);
@@ -1455,6 +1497,7 @@ export class MarmeonDriver implements Driver {
     const depth = open - 1;
 
     if (depth === 0) this.#sealed.set(connection, 'end');
+    if (depth === (connection === this.#pinned ? 1 : 0)) this.#began.delete(connection);
     if (depth === 0) this.#depth.delete(connection);
     else this.#depth.set(connection, depth);
 
@@ -2128,6 +2171,15 @@ export interface TransactionLevel {
  */
 export function openTransactionLevel(held: DatabaseConnection): Promise<TransactionLevel> | undefined {
   return DRIVER_OF.get(canonicalConnection(held))?.openLevel(held);
+}
+
+/**
+ * The isolation level the outermost transaction of `held` asked for (not the server's view: see {@link MarmeonDriver.beganIsolation}), or
+ * `undefined` when it asked for none, none is open, or no Marmeon driver owns the connection.
+ * @internal
+ */
+export function beganIsolation(held: DatabaseConnection, frame?: TransactionFrame): TransactionSettings['isolationLevel'] {
+  return DRIVER_OF.get(canonicalConnection(held))?.beganIsolation(held, frame);
 }
 
 /** Each lease the driver handed out → the connection it keeps its state by. */
