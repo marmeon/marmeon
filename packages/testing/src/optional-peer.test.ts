@@ -306,7 +306,8 @@ console.log(JSON.stringify([await answer('@probe/hooked', '@probe/hooked'), awai
 });
 
 describe('the optional peers of createTestApp()', () => {
-  const source = readFileSync(new URL('./test-app.ts', import.meta.url), 'utf8');
+  // The loaders sit in test-app.ts and in fakes.ts.
+  const source = ['./test-app.ts', './fakes.ts'].map((file) => readFileSync(new URL(file, import.meta.url), 'utf8')).join('\n');
   const loaders = [...source.matchAll(/async function (import\w+)\([^)]*\)[^{]*\{([\s\S]*?)\n\}/g)].map(([, name, body]) => ({
     name,
     body: body!,

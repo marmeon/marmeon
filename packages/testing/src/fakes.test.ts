@@ -1,0 +1,413 @@
+import {
+  defineModule,
+  type Application,
+  type ApplicationDefinition,
+  type Container,
+  type Key,
+  type ServiceProvider,
+  type ServiceProviderClass,
+} from '@marmeon/core';
+import { ChatNotifier, ChatServiceProvider } from '@marmeon/chat-notifications';
+import { ChatFake } from '@marmeon/chat-notifications/testing';
+import { DatabaseServiceProvider } from '@marmeon/database';
+import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
+import { FetchServiceProvider, HttpClient } from '@marmeon/fetch';
+import { HttpClientFake } from '@marmeon/fetch/testing';
+import { channels } from '@marmeon/core/diagnostics';
+import { fromHtml, html, Mailer, MailServiceProvider, type Mailable } from '@marmeon/mail';
+import { MailFake } from '@marmeon/mail/testing';
+import { Notifications, NotificationServiceProvider } from '@marmeon/notifications';
+import { NotificationFake } from '@marmeon/notifications/testing';
+import { Queue, QueueServiceProvider } from '@marmeon/queue';
+import { QueueFake } from '@marmeon/queue/testing';
+import { SearchDriver, SearchServiceProvider } from '@marmeon/search';
+import { SearchFake } from '@marmeon/search/testing';
+import { Storage, StorageServiceProvider } from '@marmeon/storage';
+import { StorageFake } from '@marmeon/storage/testing';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
+import { createTestApp, type TestApp } from './index.ts';
+
+// The loaders of the optional peers: every call recorded, a package that is "not installed" or "broken" on demand.
+const state = vi.hoisted(() => ({
+  loads: [] as string[],
+  absent: new Set<string>(),
+  broken: new Set<string>(),
+}));
+
+vi.mock('./optional-peer.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./optional-peer.ts')>();
+
+  return {
+    ...original,
+    importOptional: (name: string, ...rest: [never, never?]) => {
+      state.loads.push(name);
+      if (state.absent.has(name)) return Promise.resolve(undefined);
+      if (state.broken.has(name)) return Promise.reject(new Error(`${name} is broken`));
+
+      return original.importOptional(
+        name,
+        ...(rest as Parameters<typeof original.importOptional> extends [string, ...infer R] ? R : never),
+      );
+    },
+  };
+});
+
+beforeEach(() => {
+  state.loads = [];
+  state.absent.clear();
+  state.broken.clear();
+  probe.registered = 0;
+  probe.booted = 0;
+  probe.shutdowns = 0;
+  probe.bootSaw = {};
+  early.bootSaw = {};
+});
+
+const probe = { registered: 0, booted: 0, shutdowns: 0, bootSaw: {} as Record<string, boolean> };
+const early = { bootSaw: {} as Record<string, boolean> };
+
+/** Per option: whether the container already hands out the fake while the providers boot. */
+function sawFakes(app: Application): Record<string, boolean> {
+  return Object.fromEntries(cases.map((row) => [row.name, app.container.make(row.key) instanceof row.fakeClass]));
+}
+
+/** Boots before SearchServiceProvider, so a boot that stops there has still been seen by it. */
+class Early implements ServiceProvider {
+  boot(app: Application): void {
+    early.bootSaw = sawFakes(app);
+  }
+}
+
+class Probe implements ServiceProvider {
+  register(): void {
+    probe.registered++;
+  }
+
+  boot(app: Application): void {
+    probe.booted++;
+    probe.bootSaw = sawFakes(app);
+  }
+
+  shutdown(): void {
+    probe.shutdowns++;
+  }
+}
+
+/** A driver a provider brings, so SEARCH_DRIVER=configured has a name that is not `database`. */
+const configured: SearchDriver = {
+  writes: 'after-commit',
+  upsert: async () => undefined,
+  delete: async () => undefined,
+  query: async () => ({ ok: true, value: { hits: [], total: 0 } }),
+  flush: async () => undefined,
+};
+
+const ConfiguredDriverProvider: ServiceProviderClass = class ConfiguredDriverProvider {
+  static searchDrivers = { configured: () => configured };
+};
+
+const all: ApplicationDefinition = {
+  root: tempDir('marmeon-testing-fakes-'),
+  discover: false,
+  providers: [
+    DatabaseServiceProvider,
+    FetchServiceProvider,
+    EncryptionServiceProvider,
+    MailServiceProvider,
+    QueueServiceProvider,
+    NotificationServiceProvider,
+    ChatServiceProvider,
+    StorageServiceProvider,
+    Early,
+    SearchServiceProvider,
+    ConfiguredDriverProvider,
+    Probe,
+  ],
+  modules: [defineModule({ name: 'fakes-all' })],
+};
+
+const none: ApplicationDefinition = {
+  root: tempDir('marmeon-testing-fakes-none-'),
+  discover: false,
+  modules: [defineModule({ name: 'fakes-none' })],
+};
+
+// CHAT_WEBHOOKS holds a made-up address of the shape the Slack guard accepts: nothing is posted, and none looks like a token.
+const env = {
+  DB_MANAGED: 'false',
+  DB_DRIVER: 'sqlite',
+  DB_DATABASE: ':memory:',
+  APP_KEY: generateKey(),
+  MAIL_FROM_ADDRESS: 'team@example.com',
+  CHAT_DRIVER: 'slack',
+  CHAT_WEBHOOKS: 'ops=https://hooks.slack.com/services/test-ops',
+  QUEUE_DRIVER: 'sync',
+  QUEUE_FAILED_DRIVER: 'null',
+  SEARCH_DRIVER: 'configured',
+};
+
+const needs = (getter: string, pkg: string, option: string) =>
+  `app.${getter} needs ${pkg} in the app (and not createTestApp(…, { ${option}: 'real' })).`;
+
+/** A stand-in the test binds itself: only its identity counts. */
+const stand = <T extends object>(key: Key<T>, own: T) => ({
+  own,
+  bindOwn: (container: Container) => container.instance(key, own),
+});
+
+interface FakeCase {
+  name: 'mail' | 'http' | 'chat' | 'search' | 'queue' | 'notifications' | 'storage';
+  pkg: string;
+  key: Key;
+  fakeClass: abstract new (...args: never[]) => object;
+  get: (app: TestApp) => unknown;
+  /** The getter's message without the package, without the provider and under 'real'. */
+  packageMissing: string;
+  providerMissing: string;
+  real: string;
+  own: object;
+  bindOwn: (container: Container) => unknown;
+}
+
+const searchMessages = {
+  packageMissing: 'app.search needs @marmeon/search, which the app does not have: install it with marmeon add search.',
+  providerMissing:
+    'app.search needs the provider of @marmeon/search, which the app does not register: marmeon add search (or add SearchServiceProvider to its providers).',
+  real: "app.search has no fake: the test chose createTestApp(…, { search: 'real' }), so the configured search driver is used.",
+};
+
+const cases: FakeCase[] = [
+  {
+    name: 'mail',
+    pkg: '@marmeon/mail',
+    key: Mailer,
+    fakeClass: MailFake,
+    get: (app) => app.mail,
+    packageMissing: needs('mail', '@marmeon/mail', 'mail'),
+    providerMissing: needs('mail', '@marmeon/mail', 'mail'),
+    real: needs('mail', '@marmeon/mail', 'mail'),
+    ...stand(Mailer, Object.create(null)),
+  },
+  {
+    name: 'http',
+    pkg: '@marmeon/fetch',
+    key: HttpClient,
+    fakeClass: HttpClientFake,
+    get: (app) => app.http,
+    packageMissing: needs('http', '@marmeon/fetch', 'http'),
+    providerMissing: needs('http', '@marmeon/fetch', 'http'),
+    real: needs('http', '@marmeon/fetch', 'http'),
+    ...stand(HttpClient, Object.create(null)),
+  },
+  {
+    name: 'chat',
+    pkg: '@marmeon/chat-notifications',
+    key: ChatNotifier,
+    fakeClass: ChatFake,
+    get: (app) => app.chat,
+    packageMissing: needs('chat', '@marmeon/chat-notifications', 'chat'),
+    providerMissing: needs('chat', '@marmeon/chat-notifications', 'chat'),
+    real: needs('chat', '@marmeon/chat-notifications', 'chat'),
+    ...stand(ChatNotifier, Object.create(null)),
+  },
+  {
+    name: 'search',
+    pkg: '@marmeon/search',
+    key: SearchDriver,
+    fakeClass: SearchFake,
+    get: (app) => app.search,
+    ...searchMessages,
+    ...stand(SearchDriver, configured),
+  },
+  {
+    name: 'queue',
+    pkg: '@marmeon/queue',
+    key: Queue,
+    fakeClass: QueueFake,
+    get: (app) => app.queue,
+    packageMissing: needs('queue', '@marmeon/queue', 'queue'),
+    providerMissing: needs('queue', '@marmeon/queue', 'queue'),
+    real: needs('queue', '@marmeon/queue', 'queue'),
+    ...stand(Queue, Object.create(null)),
+  },
+  {
+    name: 'notifications',
+    pkg: '@marmeon/notifications',
+    key: Notifications,
+    fakeClass: NotificationFake,
+    get: (app) => app.notifications,
+    packageMissing: needs('notifications', '@marmeon/notifications', 'notifications'),
+    providerMissing: needs('notifications', '@marmeon/notifications', 'notifications'),
+    real: needs('notifications', '@marmeon/notifications', 'notifications'),
+    ...stand(Notifications, Object.create(null)),
+  },
+  {
+    name: 'storage',
+    pkg: '@marmeon/storage',
+    key: Storage,
+    fakeClass: StorageFake,
+    get: (app) => app.storage,
+    packageMissing: needs('storage', '@marmeon/storage', 'storage'),
+    providerMissing: needs('storage', '@marmeon/storage', 'storage'),
+    real: needs('storage', '@marmeon/storage', 'storage'),
+    ...stand(Storage, Object.create(null)),
+  },
+];
+
+describe('the optional fakes of createTestApp', () => {
+  it.each(cases)('$name: is the fake of the container by default', async (row) => {
+    await using app = await createTestApp(all, { env });
+    const fake = row.get(app);
+
+    expect(fake).toBeInstanceOf(row.fakeClass);
+    expect(app.make(row.key)).toBe(fake);
+  });
+
+  it.each(cases)('$name: leaves the real service in place when $pkg is not installed, and the getter says so', async (row) => {
+    await using reference = await createTestApp(all, { env, [row.name]: 'real' });
+    state.absent.add(row.pkg);
+    await using app = await createTestApp(all, { env });
+    expect(app.make(row.key)).not.toBeInstanceOf(row.fakeClass);
+    expect(Object.getPrototypeOf(app.make(row.key))).toBe(Object.getPrototypeOf(reference.make(row.key)));
+    expect(() => row.get(app)).toThrow(new Error(row.packageMissing));
+    for (const other of cases.filter((candidate) => candidate !== row))
+      expect(other.get(app), other.name).toBeInstanceOf(other.fakeClass);
+  });
+
+  it.each(cases)('$name: binds nothing in an app without the provider, which still starts', async (row) => {
+    await using app = await createTestApp(none, { env: { NODE_ENV: 'test' } });
+    expect(app.container.has(row.key)).toBe(false);
+    expect(() => row.get(app)).toThrow(new Error(row.providerMissing));
+  });
+
+  it.each(cases)("$name: 'real' never loads $pkg and keeps the real service", async (row) => {
+    await using app = await createTestApp(all, { env, [row.name]: 'real' });
+    expect(state.loads).not.toContain(row.pkg);
+    expect(app.make(row.key)).not.toBeInstanceOf(row.fakeClass);
+    expect(() => row.get(app)).toThrow(new Error(row.real));
+    for (const other of cases.filter((candidate) => candidate !== row))
+      expect(other.get(app), other.name).toBeInstanceOf(other.fakeClass);
+  });
+
+  it('composes mail from MAIL_FROM_ADDRESS and reports it on the mail.send channel of the app', async () => {
+    class Hello implements Mailable {
+      envelope() {
+        return { to: 'ada@example.com', subject: 'Hello' };
+      }
+
+      content() {
+        return fromHtml(html`<p>Hello</p>`);
+      }
+    }
+
+    const seen: { from?: unknown; mailable?: unknown }[] = [];
+    const subscriber = {
+      start: () => undefined,
+      end: () => undefined,
+      asyncStart: () => undefined,
+      asyncEnd: (message: { from?: unknown; mailable?: unknown }) => void seen.push(message),
+      error: () => undefined,
+    };
+    const channel = channels.tracing('mail.send');
+
+    await using app = await createTestApp(all, { env });
+    channel.subscribe(subscriber);
+    try {
+      await app.mail.send(new Hello());
+    } finally {
+      channel.unsubscribe(subscriber);
+    }
+
+    app.mail.assertSent(Hello, (_mail, message) => message.from.address === 'team@example.com');
+    expect(seen.map((message) => [message.mailable, message.from])).toEqual([['Hello', 'team@example.com']]);
+  });
+
+  it('checks the search option before it loads @marmeon/search', async () => {
+    state.absent.add('@marmeon/search');
+    await expect(createTestApp(all, { env, search: 'bogus' as never })).rejects.toThrow(
+      new Error(`createTestApp(…, { search }) takes 'fake' or 'real', not "bogus".`),
+    );
+    expect(state.loads).not.toContain('@marmeon/search');
+  });
+
+  it('has every fake in place when the providers boot', async () => {
+    await using _app = await createTestApp(all, { env });
+    expect(probe.bootSaw).toEqual(Object.fromEntries(cases.map((row) => [row.name, true])));
+  });
+
+  it.each(cases)('$name: yields to a binding the override makes', async (row) => {
+    await using app = await createTestApp(all, { env, override: row.bindOwn });
+    expect(app.make(row.key)).toBe(row.own);
+  });
+
+  it.each(cases.filter((row) => row.name !== 'search'))(
+    '$name: after the override bound its own service, the getter still returns the fake nothing writes to (current behaviour)',
+    async (row) => {
+      await using app = await createTestApp(all, { env, override: row.bindOwn });
+      expect(row.get(app)).toBeInstanceOf(row.fakeClass);
+      expect(row.get(app)).not.toBe(row.own);
+    },
+  );
+
+  it('search: tells the getter the override bound a driver of its own', async () => {
+    const search = cases.find((row) => row.name === 'search')!;
+
+    await using app = await createTestApp(all, { env, override: search.bindOwn });
+    expect(() => app.search).toThrow(new Error("app.search has no fake: the test's override binds a SearchDriver of its own."));
+  });
+
+  it.each(cases)('$name: a broken $pkg rejects createTestApp before anything boots', async (row) => {
+    state.broken.add(row.pkg);
+    await expect(createTestApp(all, { env })).rejects.toThrow(new Error(`${row.pkg} is broken`));
+    expect(probe.registered).toBe(0);
+    expect(probe.booted).toBe(0);
+  });
+
+  it('loads the optional packages in a fixed order', async () => {
+    await using _app = await createTestApp(all, { env });
+    const first = [...new Set(state.loads)];
+
+    expect(first).toEqual([
+      '@marmeon/session',
+      '@marmeon/database',
+      '@marmeon/mail',
+      '@marmeon/fetch',
+      '@marmeon/chat-notifications',
+      '@marmeon/search',
+      '@marmeon/queue',
+      '@marmeon/notifications',
+      '@marmeon/storage',
+      '@marmeon/live',
+      '@marmeon/auth',
+      '@marmeon/scheduler',
+    ]);
+  });
+
+  it('stops at the first broken package in that order', async () => {
+    state.broken.add('@marmeon/mail').add('@marmeon/storage');
+    await expect(createTestApp(all, { env })).rejects.toThrow(new Error('@marmeon/mail is broken'));
+    expect(state.loads).not.toContain('@marmeon/storage');
+  });
+
+  it('shuts the providers down once through close(), with every fake in place', async () => {
+    const app = await createTestApp(all, { env });
+
+    for (const row of cases) expect(row.get(app)).toBeInstanceOf(row.fakeClass);
+    expect(probe.shutdowns).toBe(0);
+    await app.close();
+    expect(probe.shutdowns).toBe(1);
+    await app.close();
+    expect(probe.shutdowns).toBe(1);
+  });
+
+  it('rejects with the boot error after the fakes were installed, and runs no shutdown of providers that never booted', async () => {
+    await expect(createTestApp(all, { env: { ...env, SEARCH_DRIVER: 'nobody' } })).rejects.toThrow(
+      'SEARCH_DRIVER=nobody is not a search driver.',
+    );
+    expect(probe.registered).toBe(1);
+    expect(early.bootSaw).toEqual(Object.fromEntries(cases.map((row) => [row.name, true])));
+    expect(probe.booted).toBe(0);
+    expect(probe.shutdowns).toBe(0);
+  });
+});
