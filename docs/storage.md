@@ -321,7 +321,7 @@ controller, the [validation](validation.md#uploads) page the rule, and the [form
   type. Of two submits that race, exactly one stores the file, and the other gets a 422 at its field. A submit that fails on
   another field keeps the token usable. A `directory` that makes no valid key with the file name throws `InvalidKeyError`
   before the token is used, so the upload still works. If the disk fails after that, the token stays used; once it is a day
-  old, `uploads:prune` removes what is left of the upload.
+  old and was used at least an hour ago, `uploads:prune` removes what is left of the upload.
 - **An image's size.** `await upload.dimensions()` returns the `{ width, height }` of a PNG, JPEG, GIF, WebP or AVIF as a browser
   shows it, with an EXIF turn or an AVIF rotation applied. It reads only the first 256 KB (a ranged read on S3, pinned by the
   ETag like the type check) and decodes nothing; a file that is no image, or whose header is cut off or damaged, gives
@@ -599,7 +599,7 @@ run into the limits. A file larger than a limit could ever take gets a 422 with 
 
 `uploads:prune` deletes every unused upload whose token has expired (`UPLOADS_LIFETIME_MINUTES`) and every upload made more than a day
 ago, used or not. It first makes the rows unusable, then deletes each file and only then its row. A file it cannot delete keeps its row, the command ends with exit code 1, and the next run tries again; a file the uploads disk does not have counts as deleted. Rows on another disk than the one `UPLOADS_DISK` names now are dropped with a warning that names the disk, and their files stay there. With no uploads disk configured, the command fails before it touches a row. `--hours` changes the age, and a value below `UPLOADS_LIFETIME_MINUTES` would delete uploads
-whose form is still open, so it needs `--force`. A blank `--hours=` is a wrong call (exit code 2), not 0 hours. An upload kept for a later request is spared while it waits, whatever `--hours` says. Unsent files stay on the disk until it runs, so schedule it every hour:
+whose form is still open, so it needs `--force`. A blank `--hours=` is a wrong call (exit code 2), not 0 hours. An upload kept for a later request is spared while it waits, whatever `--hours` says. An upload that `store()` used less than an hour ago is spared too, because `store()` may still be moving its file. A `store()` that takes longer than an hour can still lose its file. Unsent files stay on the disk until it runs, so schedule it every hour:
 
 ```ts title="modules/system/schedule.ts"
 import { defineSchedule } from '@marmeon/scheduler';

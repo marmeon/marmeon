@@ -411,8 +411,12 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
     const second = await as.upload(ROUTE, 'avatar', png('second.png'), { user: ada.public_id });
     expect((await run({ hours: '2' })).code).toBe(0);
     expect((await run({ hours: '0', force: true })).code).toBe(0);
-    expect(await uploadRows()).toEqual([]);
+    // The upload stored a moment ago keeps its row for an hour: a store() may still be moving its file.
+    expect((await uploadRows()).map((row) => row.id)).toEqual([token.slice(3, 39)]);
     (await send(as, ada, second).assertStatus(422)).assertInvalid({ avatar: 'The file did not arrive — choose it again.' });
+    app.travel({ minutes: 60 });
+    expect((await run({ hours: '0', force: true })).code).toBe(0);
+    expect(await uploadRows()).toEqual([]);
   });
 
   it('the system schedule runs uploads:prune hourly, the user-profile schedule clears old data exports', async () => {

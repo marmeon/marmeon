@@ -170,7 +170,8 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('temporary uplo
       const staged = await make('staged');
 
       await connections.get<any>().updateTable(UPLOADS_TABLE).set({ route: 'staged:flow' }).where('id', '=', staged).execute();
-      clock.travel({ minutes: 10 });
+      // Past the hour in which a used upload is spared (a store() may still be moving its file).
+      clock.travel({ minutes: 61 });
       const before = clock.now() - 5 * 60_000;
       const fresh = await make('fresh');
       const outcome = await uploads.prune(before);
@@ -616,6 +617,8 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('temporary uplo
       ] as [string, string, string, string];
 
       expect(await uploads.consume(used)).toBe(true);
+      // Used long ago: a row used within the hour is spared (a store() may still be moving its file).
+      await sql`update ${sql.table(UPLOADS_TABLE)} set consumed_at = 1 where id = ${used}`.execute(connections.get<any>());
       await sql`update ${sql.table(UPLOADS_TABLE)} set expires_at = 1 where id = ${expired}`.execute(connections.get<any>());
       await sql`update ${sql.table(UPLOADS_TABLE)} set route = 'staged:flow' where id = ${staged}`.execute(
         connections.get<any>(),
