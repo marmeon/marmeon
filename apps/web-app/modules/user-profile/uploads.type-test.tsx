@@ -26,17 +26,28 @@ export function serverTypes(ctx: ContextOf<typeof UpdateAvatarRequest>) {
   upload({ maxBytes: 1_000_000, mime: ['image/png', 'image/jpeg'], dimensions: { maxPixels: 40_000_000 } });
   // @ts-expect-error — dimensions needs mime: any type would let a file through unmeasured
   upload({ maxBytes: 1_000_000, dimensions: { maxPixels: 40_000_000 } });
-  // @ts-expect-error — a PDF has no pixel size to check
+  // A type that is no image passes without a pixel check; the images of the rule are measured.
   upload({ maxBytes: 1_000_000, mime: ['image/png', 'application/pdf'], dimensions: { maxPixels: 40_000_000 } });
-  // The text the compiler shows for those mistakes: naming it as the expected type compiles only while it is exactly this.
+  // @ts-expect-error — a PDF alone: dimensions needs a measured type beside it
+  upload({ maxBytes: 1_000_000, mime: ['application/pdf'], dimensions: { maxPixels: 40_000_000 } });
   upload<'application/pdf', { maxPixels: 40_000_000 }>({
     maxBytes: 1_000_000,
-    mime: ["'application/pdf' has no pixel size to check — dimensions takes image/gif, image/jpeg, image/png, image/webp"],
+    mime: [
+      'dimensions needs one of image/gif, image/jpeg, image/png, image/webp in mime, beside any of application/pdf, application/zip',
+    ],
     dimensions: { maxPixels: 40_000_000 },
   });
-  upload<'image/avif', { maxPixels: 40_000_000 }>({
+  // @ts-expect-error — ffmpeg reads the image behind an MP3's ID3 tag
+  upload({ maxBytes: 1_000_000, mime: ['image/png', 'audio/mpeg'], dimensions: { maxPixels: 40_000_000 } });
+  // @ts-expect-error — an MP4 container can hold an image a decoder reads
+  upload({ maxBytes: 1_000_000, mime: ['image/png', 'video/mp4'], dimensions: { maxPixels: 40_000_000 } });
+  // @ts-expect-error — an image type that cannot be measured is refused beside a measured one
+  upload({ maxBytes: 1_000_000, mime: ['image/png', 'image/avif'], dimensions: { maxPixels: 40_000_000 } });
+  // The text the compiler shows for those mistakes: naming it as the expected type compiles only while it is exactly this.
+  upload<'image/png' | 'image/avif', { maxPixels: 40_000_000 }>({
     maxBytes: 1_000_000,
     mime: [
+      'image/png',
       "'image/avif' is not measured — its header holds the container's size, not the decoded image's (dimensions takes image/gif, image/jpeg, image/png, image/webp)",
     ],
     dimensions: { maxPixels: 40_000_000 },

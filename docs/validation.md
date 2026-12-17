@@ -533,11 +533,23 @@ schema: r.object({
 ```
 
 `dimensions` takes `maxWidth`, `maxHeight` and `maxPixels` (width times height). Give at least one, each a positive integer.
-It needs `mime`, and every type in it must be one the rule can measure: PNG, JPEG, GIF or WebP. A rule without `mime` could let a PDF
-through unmeasured, so that is a type error, and the rule throws when you build it. It throws for an option or a limit it does not
-know, too, so a typo never drops a limit.
+It needs `mime`, and `mime` must hold at least one type the rule can measure: PNG, JPEG, GIF or WebP. A rule without `mime`, or
+with a `mime` that names no measured type (`['application/pdf']`, `[]`), is a type error when you write the list in the call, and the rule throws when you build it. It throws for an option or a limit it
+does not know, too, so a typo never drops a limit.
 
-AVIF is not among the types. Its header states the size of the container, and a decoder decodes each tile, alpha image and other
+The rule measures PNG, JPEG, GIF and WebP. AVIF, MP4 and MP3 are refused: an MP4 container can hold an image, and ffmpeg, the usual
+consumer of an MP3, skips its ID3 tag and decodes an image behind it. Give video and audio their own field without `dimensions`.
+A PDF and a ZIP may stand beside the measured types, as their usual consumer is no image decoder. They pass without a pixel check,
+and so does an image inside them. A job that runs ffmpeg or a renderer over them sets its own pixel limit:
+
+```ts
+upload({ maxBytes: 5_000_000, mime: ['image/png', 'image/jpeg', 'application/pdf'], dimensions: { maxPixels: 40_000_000 } })
+```
+
+This rule measures a PNG or a JPEG and accepts a PDF as it is. To require that every file is measured, name only PNG, JPEG, GIF
+and WebP. The type counts as the file's bytes show it, so a PDF sent as `.png` is a PDF.
+
+AVIF is not among the measured types, and it is refused in a rule with `dimensions`. Its header states the size of the container, and a decoder decodes each tile, alpha image and other
 image in the file at its own coded size, which the first bytes of the file do not reliably show. To accept AVIF, give it a field
 without `dimensions` and set the pixel limit of the decoder that reads the file later, in the job that processes it. If you do not
 accept AVIF, leave `image/avif` out of `mime`.
