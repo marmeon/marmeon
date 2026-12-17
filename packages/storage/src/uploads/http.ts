@@ -2,7 +2,7 @@ import type { Container, Resolver } from '@marmeon/core';
 import { HttpError, type ClassResolver, type HttpContext, type RequestDefinition, type StandardSchemaV1 } from '@marmeon/router';
 import { buildSchema, FRAMEWORK_ROUTES, isControllerClass } from '@marmeon/router/internal';
 import { RejectedUpload, TemporaryUpload } from './temporary-upload.ts';
-import { MEASURED, uploadFields } from './rule.ts';
+import { isDimensionMime, MEASURED, uploadFields } from './rule.ts';
 import type { TemporaryUploads } from './service.ts';
 
 type Http = typeof import('@marmeon/http');
@@ -121,7 +121,9 @@ export function registerUploads(
           : new RejectedUpload('invalid'); // a file in the body, a list, an object: never an upload
 
       // The header is read here, before any rule or controller sees the file; `upload()` judges the result.
-      if (rule.dimensions && found instanceof TemporaryUpload) MEASURED.set(found, (await found.dimensions()) ?? null);
+      // Only the types the rule measures: a PDF of a mixed rule is not read.
+      if (rule.dimensions && found instanceof TemporaryUpload && isDimensionMime(found.mime))
+        MEASURED.set(found, (await found.dimensions()) ?? null);
       place.holder[place.key] = found;
     }
   });

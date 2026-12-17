@@ -20,7 +20,7 @@ export type ByteRange = {
     readonly end?: undefined;
 };
 // CheckDimensionMime
-export type CheckDimensionMime<M extends string> = M extends DimensionMime ? M : M extends 'image/avif' ? `'image/avif' is not measured — its header holds the container's size, not the decoded image's (dimensions takes ${JoinNames<DimensionMime>})` : M extends UploadMime ? `'${M}' has no pixel size to check — dimensions takes ${JoinNames<DimensionMime>}` : CheckUploadMime<M>;
+export type CheckDimensionMime<M extends string> = M extends DimensionMime | UnmeasuredMime ? M : M extends 'image/avif' ? `'image/avif' is not measured — its header holds the container's size, not the decoded image's (dimensions takes ${JoinNames<DimensionMime>})` : M extends 'video/mp4' ? `'video/mp4' can hold an image a decoder reads, which is not measured — give video its own field without dimensions` : M extends 'audio/mpeg' ? `'audio/mpeg' can hold an image ffmpeg reads after the ID3 tag, which is not measured — give audio its own field without dimensions` : M extends UploadMime ? `'${M}' is not measured and could be read as an image — dimensions takes ${JoinNames<DimensionMime>} and ${JoinNames<UnmeasuredMime>} beside them` : CheckUploadMime<M>;
 // CheckDiskName
 export type CheckDiskName<N extends string> = string extends DiskName ? N : string extends N ? DiskName : N extends DiskName ? N : [Near<N>] extends [never] ? `'${N}' is not a disk of this app — its disks: ${Join<DiskName>}` : `'${N}' is not a disk of this app — did you mean ${Join<Near<N>>}?`;
 // CheckUploadMime
@@ -360,9 +360,13 @@ interface DiskBase {
 type Join<U extends string, Done extends string = ''> = [U] extends [never] ? Done : LastOf<U> extends infer L extends string ? Join<Exclude<U, L>, Done extends '' ? L : `${L}, ${Done}`> : Done;
 // LastOf
 type LastOf<U> = UnionToIntersection<U> extends () => infer R ? R : never;
+// MeasuredMime
+type MeasuredMime = `dimensions needs one of ${JoinNames<DimensionMime>} in mime, beside any of ${JoinNames<UnmeasuredMime>}`;
 // MimeOption
 type MimeOption<M extends string, D> = [D] extends [undefined] ? {
     readonly mime?: readonly CheckUploadMime<M>[];
+} : [Extract<M, DimensionMime>] extends [never] ? {
+    readonly mime: readonly [MeasuredMime];
 } : {
     readonly mime: readonly CheckDimensionMime<M>[];
 };
@@ -387,6 +391,8 @@ export declare const UPLOAD_TYPES: {
 };
 // UnionToIntersection
 type UnionToIntersection<U> = (U extends unknown ? (x: () => U) => void : never) extends (x: infer I) => void ? I : never;
+// UnmeasuredMime
+type UnmeasuredMime = 'application/pdf' | 'application/zip';
 ```
 
 ### Augments

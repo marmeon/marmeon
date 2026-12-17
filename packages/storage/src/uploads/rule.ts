@@ -19,7 +19,11 @@ export interface UploadRule {
   readonly mime: readonly UploadMime[] | undefined;
   /** Set: a text file of any format (a CSV), by its first bytes — no known signature, no markup, no NUL. Then `mime` is undefined. */
   readonly text?: true;
-  /** Set: the most pixels an image may state in its header, measured before anything decodes it. Then `mime` names image types only. */
+  /**
+   * Set: the pixel limits of the images in `mime` (PNG, JPEG, GIF, WebP), read from the header before anything decodes it. A PDF or ZIP
+   * in the rule passes without a pixel check, and so does an image inside it; every other type is refused, as an image library or
+   * ffmpeg reads it as an image (AVIF, MP4, MP3).
+   */
   readonly dimensions?: UploadDimensions;
 }
 
@@ -37,9 +41,20 @@ export type UploadDimensions = {
   readonly maxPixels?: number;
 } & ({ readonly maxWidth: number } | { readonly maxHeight: number } | { readonly maxPixels: number });
 
-/** The types whose header {@link TemporaryUpload.dimensions} reads — the ones `dimensions` accepts in `mime`. */
+/** The image types whose header {@link TemporaryUpload.dimensions} reads — the ones `dimensions` measures. */
 export type DimensionMime = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
 const DIMENSION_MIMES: readonly DimensionMime[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+export const isDimensionMime = (mime: string): mime is DimensionMime => (DIMENSION_MIMES as readonly string[]).includes(mime);
+
+/**
+ * The types that may stand beside the measured ones in a rule with `dimensions`: the file itself is no image to a decoder (an image
+ * inside it is not measured; the job that renders it sets its own limit). Every other type is refused — a list of the refused would
+ * let a type added later through, an MP4 container can hold an AVIF (a rewritten `ftyp` sniffs as `video/mp4`), and ffmpeg skips the
+ * ID3 tag the sniffer calls `audio/mpeg` and decodes the image behind it.
+ */
+type UnmeasuredMime = 'application/pdf' | 'application/zip';
+const UNMEASURED_MIMES: readonly UnmeasuredMime[] = ['application/pdf', 'application/zip'];
 const UPLOAD_OPTIONS: readonly string[] = ['maxBytes', 'mime', 'text', 'dimensions'];
 const DIMENSION_LIMITS = ['maxWidth', 'maxHeight', 'maxPixels'] as const;
 
@@ -66,19 +81,35 @@ export type CheckUploadMime<M extends string> = M extends UploadMime
       ? `'${M}' is not a type an upload is recognised as by its bytes — leave out mime for any type, or name some of: ${JoinNames<UploadMime>}`
       : `'${M}' is not a type an upload is recognised as by its bytes — did you mean ${JoinNames<Near<M>>}?`;
 
-/** `M` when an image's header gives its pixel size; otherwise the message the compiler shows as the expected type. */
-export type CheckDimensionMime<M extends string> = M extends DimensionMime
+/**
+ * `M` when `dimensions` can go with it: a measured image, or a PDF or ZIP (they pass unmeasured, and so does an image inside them);
+ * otherwise the message the compiler shows as the expected type.
+ */
+export type CheckDimensionMime<M extends string> = M extends DimensionMime | UnmeasuredMime
   ? M
   : M extends 'image/avif'
     ? `'image/avif' is not measured — its header holds the container's size, not the decoded image's (dimensions takes ${JoinNames<DimensionMime>})`
-    : M extends UploadMime
-      ? `'${M}' has no pixel size to check — dimensions takes ${JoinNames<DimensionMime>}`
-      : CheckUploadMime<M>;
+    : M extends 'video/mp4'
+      ? `'video/mp4' can hold an image a decoder reads, which is not measured — give video its own field without dimensions`
+      : M extends 'audio/mpeg'
+        ? `'audio/mpeg' can hold an image ffmpeg reads after the ID3 tag, which is not measured — give audio its own field without dimensions`
+        : M extends UploadMime
+          ? // Every type of UploadMime is handled above today; a type added later lands here and is refused until it is judged.
+            `'${M}' is not measured and could be read as an image — dimensions takes ${JoinNames<DimensionMime>} and ${JoinNames<UnmeasuredMime>} beside them`
+          : CheckUploadMime<M>;
 
-/** The `mime` an `upload()` takes: any recognisable type, or with `dimensions` image types only (a PDF has no pixel size). */
+/** The message the compiler shows when `mime` names no measured type: the limit would check no file. */
+type MeasuredMime = `dimensions needs one of ${JoinNames<DimensionMime>} in mime, beside any of ${JoinNames<UnmeasuredMime>}`;
+
+/**
+ * The `mime` an `upload()` takes: any recognisable type, or with `dimensions` at least one measured image type, beside which only a PDF,
+ * or ZIP may stand. (The rule throws for it at build as well, for JavaScript callers and lists the type cannot see: a variable, an explicit generic.)
+ */
 type MimeOption<M extends string, D> = [D] extends [undefined]
   ? { readonly mime?: readonly CheckUploadMime<M>[] }
-  : { readonly mime: readonly CheckDimensionMime<M>[] };
+  : [Extract<M, DimensionMime>] extends [never]
+    ? { readonly mime: readonly [MeasuredMime] }
+    : { readonly mime: readonly CheckDimensionMime<M>[] };
 
 /** Message keys of the rule (namespace `marmeon`), with the English text for apps without @marmeon/i18n. */
 const MESSAGES: Record<
@@ -127,8 +158,10 @@ const label = (mime: string) => UPLOAD_TYPES[mime as UploadMime]?.toUpperCase() 
  * or the `Content-Type` the browser sent), and the controller gets a {@link TemporaryUpload}. HTML, SVG and XML are never
  * accepted, whatever `mime` says; `text: true` instead of `mime` takes a text file of any format, a CSV for one: one with no
  * known signature, no markup at its start and no NUL (a script is text too, so the content is data to parse, never to run); `upload(…).nullable()` makes the file optional.
- * `dimensions: { maxPixels: 40_000_000 }` (with an image `mime`) refuses an image whose header states more, before any code decodes it;
- * a header that cannot be read is refused too (`docs/validation.md#uploads`). See `docs/storage.md#uploads`.
+ * `dimensions: { maxPixels: 40_000_000 }` (with a `mime` that holds PNG, JPEG, GIF or WebP) refuses such an image whose header states more,
+ * before any code decodes it; a header that cannot be read is refused too. A PDF or ZIP in the rule passes
+ * without a pixel check, and so does an image inside it; any other type is refused (AVIF, MP4, MP3). Building it throws for such a type and for a `mime` with no
+ * measured type, `mime: []` included (`docs/validation.md#uploads`). See `docs/storage.md#uploads`.
  */
 export function upload<const M extends string = UploadMime, const D extends UploadDimensions | undefined = undefined>(
   options:
@@ -150,7 +183,8 @@ export function upload<const M extends string = UploadMime, const D extends Uplo
   const dimensions = checkedDimensions(options);
   const rule: UploadRule = {
     maxBytes: options.maxBytes,
-    mime: options.mime as readonly UploadMime[] | undefined,
+    // A copy, frozen: the caller's array changing after the build never widens the rule.
+    mime: options.mime === undefined ? undefined : Object.freeze([...options.mime] as UploadMime[]),
     ...(options.text ? { text: true } : {}),
     ...(dimensions ? { dimensions } : {}),
   };
@@ -158,14 +192,23 @@ export function upload<const M extends string = UploadMime, const D extends Uplo
   for (const mime of rule.mime ?? []) {
     if (!(mime in UPLOAD_TYPES) || (mime as string) === 'application/octet-stream')
       throw new TypeError(`upload() cannot recognise "${mime}" by its bytes — see docs/storage.md#uploads for the types it can.`);
-    if (dimensions && !(DIMENSION_MIMES as readonly string[]).includes(mime))
-      throw new TypeError(`upload() cannot check the pixel size of "${mime}" — dimensions takes ${DIMENSION_MIMES.join(', ')}.`);
+    // Fail closed: only the measured types and the ones that are no image to a decoder stand in the rule; anything else is refused.
+    if (dimensions && !isDimensionMime(mime) && !(UNMEASURED_MIMES as readonly string[]).includes(mime))
+      throw new TypeError(
+        `upload() cannot check the pixel size of "${mime}" — with dimensions, mime takes ${DIMENSION_MIMES.join(', ')} and, unmeasured, ${UNMEASURED_MIMES.join(', ')}.`,
+      );
   }
 
+  if (dimensions && !(rule.mime ?? []).some(isDimensionMime))
+    throw new TypeError(
+      `upload() with dimensions needs at least one of ${DIMENSION_MIMES.join(', ')} in mime — the limit would check no file.`,
+    );
+
   const types = (rule.mime ?? []).map(label).join(', ');
+  const measuredTypes = (rule.mime ?? []).filter(isDimensionMime).map(label).join(', ');
   const tooLarge = message('max', { max: formatBytes(rule.maxBytes) });
   const wrongType = rule.text ? message('text') : message('type', { types: types || 'any but HTML, SVG and XML' });
-  const unreadable = message('unreadable', { types });
+  const unreadable = message('unreadable', { types: measuredTypes });
 
   return r.value<TemporaryUpload, UploadInput>(
     (value) => {
@@ -177,7 +220,10 @@ export function upload<const M extends string = UploadMime, const D extends Uplo
       if (rule.text && !(value.mime === 'application/octet-stream' && value.plainText)) return wrongType;
       if (isActiveType(value.mime) || (rule.mime !== undefined && !rule.mime.includes(value.mime as UploadMime)))
         return wrongType;
-      if (dimensions) {
+      // An allow-list again per request: a sniffed type that is neither measured nor one of the two is never let through.
+      if (dimensions && !isDimensionMime(value.mime) && !(UNMEASURED_MIMES as readonly string[]).includes(value.mime))
+        return wrongType;
+      if (dimensions && isDimensionMime(value.mime)) {
         // Fail closed: a file the hook never measured (a direct validate()) or whose header says nothing is not known to be small.
         const size = MEASURED.get(value);
 
@@ -209,7 +255,7 @@ function checkedDimensions(options: {
   if (options.text) throw new TypeError('upload() takes text or dimensions, not both: a text file has no pixel size.');
   if (options.mime === undefined)
     throw new TypeError(
-      `upload() with dimensions needs mime: the image types to measure (${DIMENSION_MIMES.join(', ')}) — any type could let a file through unmeasured.`,
+      `upload() with dimensions needs mime: at least one image type to measure (${DIMENSION_MIMES.join(', ')}) — any type could let an image through unmeasured.`,
     );
   if (typeof dimensions !== 'object' || dimensions === null)
     throw new TypeError('upload() takes dimensions as { maxWidth, maxHeight, maxPixels }.');

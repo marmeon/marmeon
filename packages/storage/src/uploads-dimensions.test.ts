@@ -8,10 +8,11 @@ import { PAGE_HEADER, PROTOCOL_VERSION, UPLOAD_HEADER } from '@marmeon/http/prot
 import { defineRoutes, everyone } from '@marmeon/router';
 import { createHttpKernel } from '@marmeon/server';
 import { rules as r } from '@marmeon/validation';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { freshDirectory, removeDirectories } from './__fixtures__/disks.ts';
 import { defineStorage } from './config.ts';
 import { StorageServiceProvider, UPLOADS_TABLE, upload } from './index.ts';
+import { uploadRuleOf } from './uploads/rule.ts';
 import { TemporaryUploads } from './uploads/service.ts';
 import { TemporaryUpload } from './uploads/temporary-upload.ts';
 
@@ -125,6 +126,14 @@ async function boot() {
             Route.authorize(everyone)
               .post('/high', form(upload({ maxBytes: 1_000_000, mime: MIMES, dimensions: { maxHeight: 100 } })))
               .name('high');
+            Route.authorize(everyone)
+              .post(
+                '/mixed',
+                form(
+                  upload({ maxBytes: 1_000_000, mime: ['image/png', 'application/pdf'], dimensions: { maxPixels: 1_000_000 } }),
+                ),
+              )
+              .name('mixed');
           }),
         }),
       ],
@@ -311,6 +320,56 @@ describe('upload() with dimensions: the header decides before any code decodes t
     expect(ran).toEqual([]);
   });
 
+  it('a mixed rule measures its PNG and lets a PDF through without a pixel check', async () => {
+    const { send, submit } = await boot();
+
+    ran.length = 0;
+    const measure = vi.spyOn(TemporaryUpload.prototype, 'dimensions');
+
+    expect(await refused(await submit('/mixed', await send('/mixed', png(100_000, 100_000))))).toEqual([
+      'The image may have at most 1000000 pixels.',
+    ]);
+    expect(ran).toEqual([]);
+    expect(measure).toHaveBeenCalledTimes(1);
+    measure.mockClear();
+    expect((await submit('/mixed', await send('/mixed', png(1000, 1000)))).status).toBe(200);
+    // The hook's read and the controller's own.
+    expect(measure).toHaveBeenCalledTimes(2);
+    measure.mockClear();
+    ran.length = 0;
+    const answer = await submit('/mixed', await send('/mixed', PDF));
+    const calls = measure.mock.calls.length;
+
+    measure.mockRestore();
+    // Only the controller's own read: the hook never measured the PDF.
+    expect(calls).toBe(1);
+
+    expect(answer.status).toBe(200);
+    expect(await answer.text()).toBe('saved');
+    expect(ran).toEqual([{ size: undefined }]);
+  });
+
+  it('a mixed rule refuses a type it does not list, and a PNG the hook never measured is unreadable', async () => {
+    const { app, send, submit } = await boot();
+
+    ran.length = 0;
+    expect(await refused(await submit('/mixed', await send('/mixed', jpeg(10, 10, 0))))).toEqual([
+      'This type of file is not accepted (allowed: PNG, PDF).',
+    ]);
+    const found = await app.container
+      .make(TemporaryUploads)
+      .resolve(await send('/mixed', png(1, 1)), { session: 'a-session', route: 'mixed', field: 'photo' });
+    const schema = r.object({
+      photo: upload({ maxBytes: 1_000_000, mime: ['image/png', 'application/pdf'], dimensions: { maxPixels: 1_000_000 } }),
+    });
+    const result = await schema['~standard'].validate({ photo: found });
+
+    expect(result.issues?.map((issue) => issue.message)).toEqual([
+      'The size of this image cannot be read — save it again as PNG.',
+    ]);
+    expect(ran).toEqual([]);
+  });
+
   it('validate() on an upload the hook never measured is refused as unreadable', async () => {
     const { app, send } = await boot();
     const token = await send('/pixels', png(1, 1));
@@ -338,9 +397,57 @@ describe('upload() with dimensions: a definition that cannot measure refuses at 
     expect(() => upload({ maxBytes: 1000, mime: ['image/avif'], dimensions: { maxPixels: 10 } })).toThrow(
       'cannot check the pixel size of "image/avif"',
     );
-    // @ts-expect-error — a PDF has no pixel size to check
+    // A rule with no measured type would check no file.
+    // @ts-expect-error — a PDF alone: dimensions needs a measured type beside it
     expect(() => upload({ maxBytes: 1000, mime: ['application/pdf'], dimensions: { maxPixels: 10 } })).toThrow(
-      'cannot check the pixel size of "application/pdf"',
+      'needs at least one of image/png',
+    );
+    // @ts-expect-error — no type at all
+    expect(() => upload({ maxBytes: 1000, mime: [], dimensions: { maxPixels: 10 } })).toThrow('needs at least one of image/png');
+    expect(() => upload({ maxBytes: 1000, mime: ['image/png', 'application/pdf'], dimensions: { maxPixels: 10 } })).not.toThrow();
+    expect(() => upload({ maxBytes: 1000, mime: ['image/png', 'application/zip'], dimensions: { maxPixels: 10 } })).not.toThrow();
+    // ffmpeg skips an ID3 tag and decodes the image behind it: refused like MP4.
+    // @ts-expect-error — audio/mpeg in a rule with dimensions
+    expect(() => upload({ maxBytes: 1000, mime: ['image/png', 'audio/mpeg'], dimensions: { maxPixels: 10 } })).toThrow(
+      'cannot check the pixel size of "audio/mpeg"',
+    );
+    // A list changed after the build changes nothing: the rule holds a frozen copy.
+    const list: string[] = ['image/png'];
+    const rule = uploadRuleOf(upload({ maxBytes: 1000, mime: list as ['image/png'], dimensions: { maxPixels: 10 } }));
+
+    list.push('video/mp4', 'image/avif');
+    expect(rule?.mime).toEqual(['image/png']);
+    expect(Object.isFrozen(rule?.mime)).toBe(true);
+    // An MP4 container can hold an image a decoder reads: refused beside a measured type.
+    // @ts-expect-error — video/mp4 in a rule with dimensions
+    expect(() => upload({ maxBytes: 1000, mime: ['image/png', 'video/mp4'], dimensions: { maxPixels: 10 } })).toThrow(
+      'cannot check the pixel size of "video/mp4"',
+    );
+    // The messages the compiler shows: naming one as the expected type compiles only while it is exactly this.
+    expect(() =>
+      upload<'image/png' | 'image/avif', { maxPixels: 10 }>({
+        maxBytes: 1000,
+        mime: [
+          'image/png',
+          "'image/avif' is not measured — its header holds the container's size, not the decoded image's (dimensions takes image/gif, image/jpeg, image/png, image/webp)",
+        ],
+        dimensions: { maxPixels: 10 },
+      }),
+    ).toThrow('cannot ');
+    expect(() =>
+      upload<'image/png' | 'video/mp4', { maxPixels: 10 }>({
+        maxBytes: 1000,
+        mime: [
+          'image/png',
+          "'video/mp4' can hold an image a decoder reads, which is not measured — give video its own field without dimensions",
+        ],
+        dimensions: { maxPixels: 10 },
+      }),
+    ).toThrow('cannot ');
+    // An image type that is not measured stays refused beside a measured one.
+    // @ts-expect-error — AVIF in a mixed rule
+    expect(() => upload({ maxBytes: 1000, mime: ['image/png', 'image/avif'], dimensions: { maxPixels: 10 } })).toThrow(
+      'cannot check the pixel size of "image/avif"',
     );
     // @ts-expect-error — text and dimensions are two statements about the same file
     expect(() => upload({ maxBytes: 1000, text: true, dimensions: { maxPixels: 10 } })).toThrow(TypeError);
