@@ -107,7 +107,8 @@ So a registration that rolls back sends no welcome mail, and a worker never read
 runs every job **outside** any transaction, and so do the `sync` connection and the test fake. Inside
 `connections.transaction()`, `queue.using(trx).dispatch(…)` writes through the `trx` it hands you and follows the transaction like
 `queue.dispatch()` does: `JobQueued` fires after the commit and not at all after a rollback, a `sync` job runs after the commit, and a
-unique job's lock is freed when the transaction rolls back.
+unique job's lock is freed when the transaction rolls back. `JobQueued` does not fire either when a savepoint around the dispatch rolls
+back (a nested `transaction()`, or a write of a repository that runs in a savepoint, such as `tryInsert()`), and a `sync` job does not run then.
 `queue.using()` takes only a transaction: the connection itself, or anything else, throws a `QueueError`.
 
 A transaction you begin yourself on Marmeon's `db` (`db.transaction().execute(…)` or `db.startTransaction()`), or one of a second connection, reports neither its commit nor its rollback. A job
@@ -149,7 +150,7 @@ own (`tryInsert()`, for example), made in a `Promise.all()` next to a batch or f
 The same holds for `transaction()`, `tryInsert()` and the other savepoint calls of a repository bound with `using(trx)`, and for
 `savepoint()`, `rollbackToSavepoint()` and `releaseSavepoint()` of a transaction from `db.startTransaction()`
 ([Savepoints beside each other](transactions.md#savepoints-beside-each-other)). A `savepoint` or `rollback to` statement you write
-as SQL is not guarded: don't run it beside a batch or flow.
+as SQL is not guarded: don't run it beside a batch or flow. In a refreshed test on Postgres or MySQL, a transaction that the test or a worker begins itself (outside `connections.transaction()`) shares the test's connection with the requests, and neither side is refused beside a batch or flow ([Database testing](database-testing.md#how-the-database-is-reset)).
 
 #### Dispatching from a plugin of the handle
 

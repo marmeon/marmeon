@@ -1,5 +1,5 @@
 import { Clock, ConsoleLogger, TransactionFinishedError, type Application, type Logger } from '@marmeon/core';
-import { Connections, sql, type Connection, type Database } from '@marmeon/database';
+import { Connections, Repository, sql, type Connection, type Database, type Transaction } from '@marmeon/database';
 import { afterEach, describe, expect, it } from 'vitest';
 import { migratedApp, PGSQL_URL } from './__fixtures__/databases.ts';
 import { SearchDriver } from './driver.ts';
@@ -20,6 +20,11 @@ interface PageRow {
 }
 
 type Level = 'repeatable read' | 'serializable';
+
+/** A repository on the `pages` table, bound to a transaction with `using(trx)`. */
+class PageRepository extends Repository<'pages', { pages: { id: number } }> {
+  static table = 'pages' as const;
+}
 
 /** The pages with the name of their author, inner joined. */
 class IsolationPageIndex extends SearchIndex<PageRow> {
@@ -883,6 +888,36 @@ describe.skipIf(!PGSQL_URL)('a write after the commit and the transactions aroun
       },
     );
 
+    expect(result.error).toBeUndefined();
+    expect(result.documents).toEqual([]);
+  });
+
+  it('writes nothing for transaction() of a repository bound with using(trx) that rolls back while the outer transaction commits', async () => {
+    const scene = await start();
+    let indexed = false;
+    let rejection: unknown;
+    const result = await raced(
+      scene,
+      'repeatable read',
+      () => Promise.resolve(),
+      async (search) => {
+        const pages = new PageRepository(scene.connections as never);
+
+        await scene.connections.transaction(async (trx) => {
+          await pages
+            .using(trx as Transaction<any>)
+            .transaction(async () => {
+              await search.index(IsolationPageIndex, 1);
+              indexed = true;
+              throw new Error('savepoint rolled back');
+            })
+            .catch((error: unknown) => void (rejection = error));
+        });
+      },
+    );
+
+    expect(indexed).toBe(true);
+    expect((rejection as Error).message).toBe('savepoint rolled back');
     expect(result.error).toBeUndefined();
     expect(result.documents).toEqual([]);
   });

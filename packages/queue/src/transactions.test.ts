@@ -2,7 +2,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Clock, createApplication, inTransaction, listen, Logger, TransactionError, type Application } from '@marmeon/core';
 import { Cache, CacheServiceProvider } from '@marmeon/cache';
 import { TestClock } from '@marmeon/core/testing';
-import { Connections, DatabaseServiceProvider, sql, TransactionFinishedError } from '@marmeon/database';
+import {
+  Connections,
+  DatabaseServiceProvider,
+  Repository,
+  sql,
+  TransactionFinishedError,
+  type Transaction,
+} from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -130,6 +137,11 @@ async function jobIdsOf(connections: Connections): Promise<string[]> {
 }
 
 class Rollback extends Error {}
+
+/** A repository on the fixture table, bound to a transaction with `using(trx)`: its `transaction()` is a savepoint of the driver. */
+class Handled extends Repository<'handled', { handled: { uuid: string; n: number } }> {
+  static table = 'handled' as const;
+}
 
 describe.each(databaseKinds)('dispatching inside connections.transaction() on %s', (kind) => {
   let target: Exclude<QueueTarget, { kind: 'memory' }>;
@@ -339,6 +351,65 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       }
     },
   );
+
+  describe('inside transaction() of a repository bound with using(trx) that rolls back', () => {
+    /** Runs `inside` in such a savepoint; the outer transaction swallows the failure of the savepoint and commits. */
+    async function savepointThatRollsBack(
+      application: Application,
+      inside: (trx: Transaction<any>) => Promise<unknown>,
+    ): Promise<void> {
+      const connections = application.container.make(Connections);
+      const handled = new Handled(connections as never);
+
+      await connections.transaction(async (trx) => {
+        await expect(
+          handled.using(trx as Transaction<any>).transaction(async () => {
+            await inside(trx as Transaction<any>);
+            throw new Rollback();
+          }),
+        ).rejects.toBeInstanceOf(Rollback);
+      });
+    }
+
+    it('fires no JobQueued for a job dispatched through queue.using(trx) inside transaction() of a bound repository that rolls back', async () => {
+      await using application = await app();
+      const queue = application.container.make(Queue);
+
+      await savepointThatRollsBack(application, (trx) => queue.using(trx).dispatch(LookJob, { n: 20 }));
+      expect(QueuedRecorder.seen).toEqual([]);
+      expect(await queue.size()).toBe(0);
+    });
+
+    it('does not run a sync job dispatched inside such a savepoint that rolls back', async () => {
+      await using application = await app({ QUEUE_DRIVER: 'sync' });
+      const queue = application.container.make(Queue);
+
+      await savepointThatRollsBack(application, () => queue.dispatch(LookJob, { n: 21 }));
+      expect(application.seen.entries).toEqual([]);
+    });
+
+    it('fires no JobQueued for a batch through queue.using(trx) inside such a savepoint that rolls back', async () => {
+      await using application = await app();
+      const queue = application.container.make(Queue);
+
+      await savepointThatRollsBack(application, (trx) =>
+        queue.using(trx).batch([[LookJob, { n: 22 }]], { queue: 'savepoint-batch' }),
+      );
+      expect(QueuedRecorder.seen).toEqual([]);
+      expect(await queue.size('savepoint-batch')).toBe(0);
+    });
+
+    it('frees the lock of a unique job dispatched inside such a savepoint when it rolls back, while the outer commits', async () => {
+      await using application = await app();
+      const queue = application.container.make(Queue);
+
+      await savepointThatRollsBack(application, (trx) =>
+        queue.using(trx).dispatch(ContextJob, { n: 23 }, { unique: 'savepoint-k' }),
+      );
+      expect(await queue.dispatch(ContextJob, { n: 24 }, { unique: 'savepoint-k' })).toEqual(expect.any(String));
+      expect(await queue.size()).toBe(1);
+    });
+  });
 
   it('refuses a dispatch started inside a transaction that runs after it finished', async () => {
     await using application = await app();

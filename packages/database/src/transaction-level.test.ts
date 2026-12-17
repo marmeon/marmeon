@@ -1,4 +1,5 @@
-import { outsideTransaction, TransactionError } from '@marmeon/core';
+import { afterCommit, afterRollback, err, outsideTransaction, TransactionError } from '@marmeon/core';
+import { addAfterCommitOf } from '@marmeon/core/internal';
 import { sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { drivers, freshConnections } from './__fixtures__/databases.ts';
@@ -1179,4 +1180,285 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
       });
     },
   );
+
+  describe('the after-commit and after-rollback work registered in a level', () => {
+    const boom = new Error('level fails');
+
+    it('after-commit work registered inside transaction() of a repository bound with using(trx) that rolls back does not run when the outer transaction commits', async () => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        const committed = vi.fn();
+        let inner: unknown;
+        const outcome = await settle(
+          connections.transaction(async (trx) => {
+            inner = await settle(
+              notes.using(trx as Trx).transaction(async () => {
+                await afterCommit(committed);
+                throw boom;
+              }),
+            );
+          }),
+        );
+
+        expect(outcome).toBeUndefined();
+        expect(inner).toBe(boom);
+        expect(committed).not.toHaveBeenCalled();
+      });
+    });
+
+    it('after-commit work of a nested connections.transaction() that committed inside it does not run either', async () => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        const committed = vi.fn();
+        let inner: unknown;
+        const outcome = await settle(
+          connections.transaction(async (trx) => {
+            inner = await settle(
+              notes.using(trx as Trx).transaction(async () => {
+                await connections.transaction(async () => {
+                  await afterCommit(committed);
+                });
+                throw boom;
+              }),
+            );
+          }),
+        );
+
+        expect(outcome).toBeUndefined();
+        expect(inner).toBe(boom);
+        expect(committed).not.toHaveBeenCalled();
+      });
+    });
+
+    it('after-rollback work registered inside it runs once when it rolls back, although the outer transaction commits', async () => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        const rolledBack = vi.fn();
+        let inner: unknown;
+        const outcome = await settle(
+          connections.transaction(async (trx) => {
+            inner = await settle(
+              notes.using(trx as Trx).transaction(async () => {
+                await afterRollback(rolledBack);
+                throw boom;
+              }),
+            );
+            expect(rolledBack).toHaveBeenCalledTimes(1);
+          }),
+        );
+
+        expect(outcome).toBeUndefined();
+        expect(inner).toBe(boom);
+        expect(rolledBack).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('when it commits, its after-commit work runs once, after the outer commit and not before', async () => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        const events: string[] = [];
+
+        await connections.transaction(async (trx) => {
+          await notes.using(trx as Trx).transaction(async () => {
+            await afterCommit(() => void events.push('after-commit'));
+          });
+          events.push('callback done');
+        });
+
+        expect(events).toEqual(['callback done', 'after-commit']);
+      });
+    });
+
+    it('when it commits and the outer transaction rolls back, after-commit does not run and after-rollback runs once', async () => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        const committed = vi.fn();
+        const rolledBack = vi.fn();
+        const outcome = await settle(
+          connections.transaction(async (trx) => {
+            await notes.using(trx as Trx).transaction(async () => {
+              await afterCommit(committed);
+              await afterRollback(rolledBack);
+            });
+            expect(rolledBack).not.toHaveBeenCalled();
+            throw boom;
+          }),
+        );
+
+        expect(outcome).toBe(boom);
+        expect(committed).not.toHaveBeenCalled();
+        expect(rolledBack).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    const foreign = {
+      isTransaction: true,
+      getExecutor: () => ({ provideConnection: (consume: (c: object) => unknown) => consume({}) }),
+    };
+
+    it('a handle of no Marmeon driver (otherwise) holds nothing back: its after-commit work runs with the outer commit, as it does outside a level', async () => {
+      await withTable(async (connections) => {
+        const committed = vi.fn();
+        let inner: unknown;
+        const outcome = await settle(
+          connections.transaction(async () => {
+            inner = await settle(
+              withinTransactionLevel(
+                foreign as never,
+                async () => undefined,
+                async () => {
+                  await afterCommit(committed);
+                  throw boom;
+                },
+              ),
+            );
+            expect(committed).not.toHaveBeenCalled();
+          }),
+        );
+
+        expect(outcome).toBeUndefined();
+        expect(inner).toBe(boom);
+        expect(committed).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('work for the transaction registered with addAfterCommitOf inside otherwise, which then throws, runs once on the outer commit', async () => {
+      await withTable(async (connections) => {
+        const committed = vi.fn();
+        let inner: unknown;
+        const outcome = await settle(
+          connections.transaction(async () => {
+            const frame = connections.openTransactionFrame('default')!;
+
+            inner = await settle(
+              withinTransactionLevel(
+                foreign as never,
+                async () => undefined,
+                async () => {
+                  addAfterCommitOf(frame, committed);
+                  throw boom;
+                },
+              ),
+            );
+            expect(committed).not.toHaveBeenCalled();
+          }),
+        );
+
+        expect(outcome).toBeUndefined();
+        expect(inner).toBe(boom);
+        expect(committed).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('a repository bound with using(trx) of a db.transaction() inside connections.transaction(), in a nested connections.transaction(), drops the work for that nested transaction when it rolls back', async () => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        const committed = vi.fn();
+        let inner: unknown;
+        const outcome = await settle(
+          connections.transaction(async () =>
+            connections
+              .get()
+              .transaction()
+              .execute(async (dbTrx) => {
+                await connections.transaction(async () => {
+                  const nested = connections.openTransactionFrame('default')!;
+
+                  inner = await settle(
+                    notes.using(dbTrx as Trx).transaction(async () => {
+                      await insert(dbTrx as Trx, 1);
+                      addAfterCommitOf(nested, committed);
+                      throw boom;
+                    }),
+                  );
+                });
+              }),
+          ),
+        );
+
+        expect(outcome).toBeUndefined();
+        expect(inner).toBe(boom);
+        expect(committed).not.toHaveBeenCalled();
+        expect(await rows(connections)).toEqual([]);
+      });
+    });
+
+    it('an err returned from transaction() of a repository bound with using(trx) drops its after-commit work and runs its after-rollback work', async () => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        const committed = vi.fn();
+        const rolledBack = vi.fn();
+        const returned = err({ kind: 'taken' as const });
+        let result: unknown;
+        const outcome = await settle(
+          connections.transaction(async (trx) => {
+            result = await notes.using(trx as Trx).transaction(async () => {
+              await afterCommit(committed);
+              await afterRollback(rolledBack);
+
+              return returned;
+            });
+          }),
+        );
+
+        expect(outcome).toBeUndefined();
+        expect(result).toBe(returned);
+        expect(committed).not.toHaveBeenCalled();
+        expect(rolledBack).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('an err returned from transaction() of a repository bound with using(trx), with failing after-rollback work, throws the failure itself', async () => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        const failure = new Error('cleanup failed');
+        let thrown: unknown;
+        const outcome = await settle(
+          connections.transaction(async (trx) => {
+            thrown = await settle(
+              notes.using(trx as Trx).transaction(async () => {
+                await afterRollback(() => {
+                  throw failure;
+                });
+
+                return err({ kind: 'taken' as const });
+              }),
+            );
+          }),
+        );
+
+        expect(outcome).toBeUndefined();
+        expect(thrown).toBe(failure);
+      });
+    });
+
+    it('a level opened from a call chain outside the transaction it belongs to is refused before it sends a savepoint; the outer transaction commits', async () => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        const worked = vi.fn();
+        let refused: unknown;
+        const outcome = await settle(
+          connections.transaction(async (trx) => {
+            await insert(trx as Trx, 1);
+            // A call chain that left the transaction: its writes through the handle belong to no level of it.
+            refused = await settle(
+              outsideTransaction(() =>
+                notes.using(trx as Trx).transaction(async () => {
+                  worked();
+                }),
+              ),
+            );
+            await insert(trx as Trx, 2);
+          }),
+        );
+
+        expect(outcome).toBeUndefined();
+        expect(refused).toBeInstanceOf(TransactionError);
+        expect((refused as Error).message).toContain('from code outside that transaction');
+        expect(worked).not.toHaveBeenCalled();
+        expect(await rows(connections)).toEqual([1, 2]);
+        await followedBy(connections);
+      });
+    });
+  });
 });

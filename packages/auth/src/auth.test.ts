@@ -11,7 +11,7 @@ import {
   type LogContext,
 } from '@marmeon/core';
 import { CacheServiceProvider, RateLimiter } from '@marmeon/cache';
-import { Connections, DatabaseServiceProvider, Migrator } from '@marmeon/database';
+import { Connections, DatabaseServiceProvider, Migrator, Repository } from '@marmeon/database';
 import { Encrypter, EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { ClientHistory, Controller, defineRequest, HttpServiceProvider, type ContextOf, type HttpContext } from '@marmeon/http';
 import { rules as r } from '@marmeon/validation';
@@ -208,6 +208,45 @@ class WhoInFailingTransactionController extends WhoInTransactionController {
   protected override readonly fails: boolean = true;
 }
 
+/** A repository of a table the test does not read: its `transaction()` is the savepoint under test. */
+class SignInsRepository extends Repository<'sign_ins', { sign_ins: { id: number } }> {
+  static table = 'sign_ins' as const;
+}
+
+/** The first `auth.user()` happens in a savepoint that rolls back, inside a transaction that commits: the check must still end the thief's sessions. */
+class WhoInRolledBackLevelController extends Controller {
+  readonly #auth: Auth;
+  readonly #connections: Connections;
+  constructor(auth: Auth, connections: Connections) {
+    super();
+    this.#auth = auth;
+    this.#connections = connections;
+  }
+
+  protected readonly form: 'nested transaction' | 'repository' = 'nested transaction';
+  async handle() {
+    const level = async () => {
+      await this.#auth.user();
+      throw new Error('the savepoint rolls back after auth.user()');
+    };
+
+    await this.#connections.transaction(async (trx) => {
+      if (this.form === 'repository')
+        await new SignInsRepository(this.#connections)
+          .using(trx)
+          .transaction(level)
+          .catch(() => undefined);
+      else await this.#connections.transaction(level).catch(() => undefined);
+    });
+
+    return { id: null };
+  }
+}
+
+class WhoInRolledBackRepositoryController extends WhoInRolledBackLevelController {
+  protected override readonly form: 'nested transaction' | 'repository' = 'repository';
+}
+
 class TokenController extends Controller {
   readonly #session: Session;
   constructor(session: Session) {
@@ -336,6 +375,8 @@ const routes = openRoutes((Route) => {
   Route.get('/who', WhoController);
   Route.get('/who-in-transaction', WhoInTransactionController);
   Route.get('/who-in-failing-transaction', WhoInFailingTransactionController);
+  Route.get('/who-in-rolled-back-transaction', WhoInRolledBackLevelController);
+  Route.get('/who-in-rolled-back-repository', WhoInRolledBackRepositoryController);
   Route.get('/confirm-password', () => 'confirm').name('auth.password.confirm');
   Route.post('/confirm-password', ConfirmPasswordController);
   const signedIn = Route.middleware(authenticate());
@@ -1850,6 +1891,30 @@ describe('remember me', () => {
       viaRemember: false,
     });
   });
+
+  it.each(['/who-in-rolled-back-transaction', '/who-in-rolled-back-repository'])(
+    "ends the thief's session when the stolen cookie is presented inside a savepoint that rolls back (%s), while the outer transaction commits",
+    async (path) => {
+      const { add, browser } = await boot();
+
+      await add(ada);
+      const owner = browser();
+
+      await rememberLogin(owner.send);
+      const copied = owner.jar.get('marmeon_remember')!;
+      const thief = browser(new Map([['marmeon_remember', copied]]));
+
+      expect(await (await thief.send('/who')).json()).toMatchObject({ id: 1 });
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
+      try {
+        expect((await browser(new Map([['marmeon_remember', copied]])).send(path)).status).toBe(200);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(await (await thief.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+    },
+  );
 
   it('ends nothing when a second tab presents the old validator within the grace period', async () => {
     const { add, browser } = await boot();

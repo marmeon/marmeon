@@ -2,7 +2,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   afterCommit,
-  afterRollback,
   Clock,
   durationToSeconds,
   err,
@@ -13,7 +12,7 @@ import {
   type Result,
 } from '@marmeon/core';
 import { logQuietly } from './quiet-log.ts';
-import { withCode } from '@marmeon/core/internal';
+import { afterTransactionEnds, withCode } from '@marmeon/core/internal';
 import { ClientHistory, ClientInfo } from '@marmeon/http';
 import { CookieJar } from '@marmeon/router';
 import { Session, SessionConfig } from '@marmeon/session';
@@ -1299,8 +1298,9 @@ export class Auth {
   /**
    * A rotated validator coming back means two browsers hold one cookie, and the one that used it first already has a session:
    * deleting the tokens would leave that session signed in. `consume()` runs in the request's transaction when there is one, and
-   * its deletes hold row locks there, so `end()` (which must run outside a transaction) runs once that transaction has finished,
-   * committed or rolled back: a rollback brings the deleted tokens back, and `end()` deletes them again. Never throws (a provider
+   * its deletes hold row locks there, so `end()` (which must run outside a transaction) runs once the outermost transaction has
+   * finished, committed or rolled back, also when the check ran in a savepoint that rolled back: a rollback brings the deleted
+   * tokens back, and `end()` deletes them again. Never throws (a provider
    * without a session key, say): this request is a guest anyway, and the error reaches the log.
    */
   async #endSessionsOfThief(
@@ -1342,8 +1342,7 @@ export class Auth {
       if (tokensGone) await this.#announceReuse(userId, { ...details, sessionsEnded });
     };
 
-    await afterRollback(end);
-    await afterCommit(end);
+    await afterTransactionEnds(end);
   }
 
   /** Dispatches `RememberTokenReused` for an account that still exists; a failing listener is logged, never thrown (the request is a guest anyway). */

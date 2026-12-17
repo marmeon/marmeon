@@ -1,7 +1,7 @@
 import { CacheServiceProvider, RateLimiter } from '@marmeon/cache';
 import { Clock, createApplication, defineModule, err, listen, Logger, type Container, type LogContext } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
-import { Connections, DatabaseServiceProvider, Migrator } from '@marmeon/database';
+import { Connections, DatabaseServiceProvider, Migrator, Repository } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
@@ -181,6 +181,27 @@ class PasskeyController extends Controller {
             throw error;
           }
 
+        // The same call in a savepoint that rolls back after it (a nested transaction, or the transaction of a repository bound to the
+        // outer one) inside a transaction that commits.
+        case 'sign-in-in-rolled-back-level':
+          return await connectionsOfTest.transaction(async (trx) => {
+            let done: Record<string, unknown> = {};
+            const level = async () => {
+              done = result(await this.#passkeys.signIn(body.response, { remember: false }));
+              throw new RolledBack(done);
+            };
+
+            await (
+              body.form === 'repository'
+                ? new PasskeyRows(connectionsOfTest).using(trx).transaction(level)
+                : connectionsOfTest.transaction(level)
+            ).catch((error: unknown) => {
+              if (!(error instanceof RolledBack)) throw error;
+            });
+
+            return done;
+          });
+
         case 'challenge-options':
           return result(await this.#passkeys.challengeOptions());
         case 'challenge': {
@@ -260,6 +281,10 @@ class RolledBack {
   constructor(answer: Record<string, unknown>) {
     this.answer = answer;
   }
+}
+/** A repository of the passkeys table: its `transaction()` is a savepoint of the transaction it is bound to. */
+class PasskeyRows extends Repository<typeof PASSKEYS_TABLE, { [PASSKEYS_TABLE]: { id: number } }> {
+  static table = PASSKEYS_TABLE;
 }
 let connectionsOfTest: Connections;
 
@@ -2796,6 +2821,83 @@ describe('Passkeys: ending sessions', () => {
       expect(await d.pk('who')).toEqual({ id: null });
     },
   );
+
+  it.each(['transaction', 'repository'])(
+    'suspends a passkey whose counter went backwards and ends its sessions also when the sign-in ran in a savepoint that rolled back (%s), while the outer transaction commits',
+    async (form) => {
+      const booted = await boot();
+      const authenticator = device();
+      const { b: owner } = await enrolled(booted, authenticator);
+      const b = booted.browser();
+
+      await b.pk('sign-in', { response: authenticator.authenticate(await b.pk('sign-in-options')) });
+      const c = booted.browser();
+      const response = authenticator.authenticate(await c.pk('sign-in-options'), { signCount: 1 });
+
+      expect(await c.pk('sign-in-in-rolled-back-level', { response, form })).toEqual({ ok: false, kind: 'clone-suspected' });
+      expect(await owner.pk('who')).toEqual({ id: null });
+      expect(await b.pk('who')).toEqual({ id: null });
+      // The savepoint took the suspension back with it; it is written again once the outer transaction is over.
+      expect(await booted.connections.get<any>().selectFrom(PASSKEYS_TABLE).select('suspended_at').execute()).toEqual([
+        { suspended_at: expect.anything() },
+      ]);
+    },
+  );
+
+  it('still ends the sessions and writes the suspension when writing it fails inside a transaction that then rolls back', async () => {
+    const booted = await boot();
+    const authenticator = device();
+    const { b: owner } = await enrolled(booted, authenticator);
+    const b = booted.browser();
+
+    await b.pk('sign-in', { response: authenticator.authenticate(await b.pk('sign-in-options')) });
+    const c = booted.browser();
+    const response = authenticator.authenticate(await c.pk('sign-in-options'), { signCount: 1 });
+    const spy = vi.spyOn(PasskeyStore.prototype, 'suspend').mockRejectedValueOnce(new Error('store refused'));
+
+    try {
+      expect(await c.pk('sign-in-in-transaction', { response })).toMatchObject({ thrown: 'store refused' });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(await owner.pk('who')).toEqual({ id: null });
+    expect(await b.pk('who')).toEqual({ id: null });
+    expect(await booted.connections.get<any>().selectFrom(PASSKEYS_TABLE).select('suspended_at').execute()).toEqual([
+      { suspended_at: expect.anything() },
+    ]);
+  });
+
+  it('the cleanup writes the suspension before it ends the sessions of the account, outside a transaction', async () => {
+    const booted = await boot();
+    const authenticator = device();
+
+    await enrolled(booted, authenticator);
+    const b = booted.browser();
+
+    await b.pk('sign-in', { response: authenticator.authenticate(await b.pk('sign-in-options')) });
+    const c = booted.browser();
+    const response = authenticator.authenticate(await c.pk('sign-in-options'), { signCount: 1 });
+    const end = AccountSessions.prototype.end;
+    const suspendedWhenEnding: unknown[] = [];
+    const spy = vi.spyOn(AccountSessions.prototype, 'end').mockImplementation(async function (this: AccountSessions, ...args) {
+      suspendedWhenEnding.push(
+        ...(await booted.connections.get<any>().selectFrom(PASSKEYS_TABLE).select('suspended_at').execute()).map(
+          (row) => row.suspended_at,
+        ),
+      );
+
+      return end.apply(this, args);
+    });
+
+    try {
+      expect(await c.pk('sign-in', { response })).toEqual({ ok: false, kind: 'clone-suspected' });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(suspendedWhenEnding, 'the passkey was suspended when the sessions ended').toEqual([expect.anything()]);
+  });
 
   it('an invalid signature is no suspicion of a copy and ends nothing', async () => {
     const booted = await boot();

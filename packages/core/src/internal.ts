@@ -62,6 +62,8 @@ export { parseSync } from './oxc.ts';
 export { sourceComments, stringLiterals } from './string-literals.ts';
 export {
   TransactionFrame,
+  addAfterCommitOf,
+  afterTransactionEnds,
   anyTransactionOf,
   bindTransaction,
   errOfRollback,
@@ -69,7 +71,9 @@ export {
   leftTransactionOf,
   openTransactionOf,
   outermostTransaction,
+  refuseSavepointOutside,
   rollBackOnErr,
+  runInSavepoint,
   runTransaction,
   transactionOf,
 } from './transaction-context.ts';

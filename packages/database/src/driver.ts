@@ -1,6 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { TransactionError, TransactionFinishedError } from '@marmeon/core';
-import { anyTransactionOf, leftTransactionOf, transactionOf, withCode, type TransactionFrame } from '@marmeon/core/internal';
+import {
+  anyTransactionOf,
+  leftTransactionOf,
+  refuseSavepointOutside,
+  transactionOf,
+  withCode,
+  type TransactionFrame,
+} from '@marmeon/core/internal';
 import {
   CompiledQuery,
   isAbortedTransactionError,
@@ -176,7 +183,11 @@ export class MarmeonDriver implements Driver {
    * The connection each transaction frame's own begin was handed ({@link #ownView}) → what it is a view of, and whether Kysely released it. Not a lease:
    * the frame, not the view, owns the level its begin opens. Only that nothing goes through it after its release.
    */
-  readonly #ownViews = new WeakMap<DatabaseConnection, { readonly connection: DatabaseConnection; released: boolean }>();
+  readonly #ownViews = new WeakMap<
+    DatabaseConnection,
+    { readonly connection: DatabaseConnection; readonly frame: TransactionFrame; released: boolean }
+  >();
+
   /** The levels the begins of one lease opened, in order: the last is the one its commit or rollback ends. */
   readonly #leaseLevels = new WeakMap<DatabaseConnection, number[]>();
   /** How many levels of a lease an end of another owner took: until its own rollback, the lease refuses every statement. */
@@ -325,7 +336,7 @@ export class MarmeonDriver implements Driver {
    * query id of the transaction, and on the connection itself it would pass as infrastructure that merely shares the connection and run outside the transaction.
    */
   #ownView(connection: DatabaseConnection, frame: TransactionFrame): DatabaseConnection {
-    const entry = { connection, released: false };
+    const entry = { connection, frame, released: false };
     const view = leaseOf(connection, ignore, () =>
       entry.released ? (this.#endedAround(frame) ?? new TransactionFinishedError(frame)) : undefined,
     );
@@ -828,7 +839,8 @@ export class MarmeonDriver implements Driver {
     // would land in each other's levels. The frame's own begin, a lease that a frame handed out and a unit are subject to it (a begin whose savepoint is sent after
     // a unit opened is refused by the change counter below). Nothing is sent, nothing recorded.
     // A frame is subject to it only when its transaction can hold the unit: it owns a level below it. The outermost frame of another request (isolate() lets
-    // them share the connection) holds none, and takes no part in the unit's transaction.
+    // them share the connection) holds none, and takes no part in the unit's transaction. Refusing it would fail tests of code that is right in production,
+    // where each request has its own connection; the same goes for a `db.transaction()` that no frame handed out. They are documented (docs/database-testing.md#how-the-database-is-reset).
     const opener = chain?.open && !this.#levelOf.has(chain) ? chain : (lease?.frame ?? this.#hosts.get(executor));
     const running = depth > 0 && (opener !== undefined || this.#units.has(executor)) ? this.#runningUnit(connection) : undefined;
 
@@ -945,20 +957,31 @@ export class MarmeonDriver implements Driver {
       throw new TransactionError(LEVEL_AFTER_END);
     this.#refuseBesideTransaction(connection);
 
+    // The transaction of the app the unit's work belongs to: the frame of a lease (a `db.transaction()` handle), the ambient frame when the handle is
+    // its connection, or the frame a handle of its own begin (`#ownViews`) names, also from a call chain outside it: `refuseSavepointOutside` refuses that below.
+    const lease = this.#leases.get(held);
+    const ambient = anyTransactionOf(this);
+    // A lease inside a nested frame of its transaction (a `connections.transaction()` begun in the `db.transaction()`) belongs to that frame.
+    const host = lease
+      ? ambient?.resource === connection && isWithin(ambient, lease.frame)
+        ? ambient
+        : lease.frame
+      : ambient?.resource === connection
+        ? ambient
+        : this.#ownViews.get(held)?.frame;
+
+    // Before the level is sent or recorded: a refused level must not stay open as a unit.
+    refuseSavepointOutside(host);
     const view = this.#lease(connection);
 
     if (view === connection)
       throw new Error('The connection of this transaction cannot be leased, so no level can be opened for work on it.');
     this.#units.add(view);
-    // The transaction of the app the unit's work belongs to: the frame of its handle, or the ambient one when the handle is the frame's own connection.
-    const lease = this.#leases.get(held);
-    const ambient = anyTransactionOf(this);
-    const host = lease ? lease.frame : ambient?.resource === connection ? ambient : undefined;
-
     if (host) this.#hosts.set(view, host);
     await this.beginTransaction(view, {});
 
     return {
+      host,
       run: async <R>(work: () => Promise<R>): Promise<R> => {
         let result: R;
 
@@ -991,6 +1014,8 @@ export class MarmeonDriver implements Driver {
     let top = this.#depth.get(connection) ?? 0;
 
     // Levels of a lease (a `db.transaction()`) or of nobody do not hide the frame below them: its rollback takes them along as well.
+    // A lease has no call-chain identity: Kysely runs the callback of `db.transaction()` in the caller's context, so work started inside it cannot be told
+    // from work started beside it, and refusing would hit both.
     while (top > 0 && (levels?.get(top) === undefined || this.#leases.has(levels.get(top) as DatabaseConnection))) top--;
     const owner = levels?.get(top);
 
@@ -2055,6 +2080,14 @@ class LevelMap {
   }
 }
 
+/** Whether `frame` is `outer` or lies inside it (its parent chain reaches it). */
+function isWithin(frame: TransactionFrame, outer: TransactionFrame | undefined): boolean {
+  for (let current: TransactionFrame | undefined = frame; outer && current; current = current.parent)
+    if (current === outer) return true;
+
+  return false;
+}
+
 /** A counter for the openings of levels: see `MarmeonDriver.#levelIds`. */
 let levelInstances = 0;
 
@@ -2066,6 +2099,8 @@ const LEVEL_OWNER = new AsyncLocalStorage<{ driver: MarmeonDriver; connection: D
 
 /** A level opened for work on a transaction handle. @internal */
 export interface TransactionLevel {
+  /** The transaction of the app the level's work belongs to, when it has one: what the work registers waits for the level (`runInSavepoint` of `@marmeon/core/internal`). */
+  readonly host: TransactionFrame | undefined;
   /** Runs `work` in the level, then releases it, or rolls back to it when `work` throws or the level cannot be released. */
   run<R>(work: () => Promise<R>): Promise<R>;
 }

@@ -268,8 +268,8 @@ and is refused with `clone-suspected`: the stored count stays as it was, the pas
 and a warning is logged. **Every session of the account ends**, the session that met the suspicion included, with its remember-me sign-ins
 (`AccountSessions.end()`), before the event is dispatched: whatever the copy started must not outlive the suspicion, and the owner signs in again with
 the password and another factor. Its API tokens stay, so an integration does not stop for a suspicion; but whoever holds the copy may have made a token before the
-counter gave it away, so the owner's mail tells them to check and revoke their API tokens. Inside your own database transaction the event comes first and the sessions end once the transaction is over,
-whether it committed or rolled back. A rollback (a returned `err` rolls back too) also takes the suspension back, so it is written again
+counter gave it away, so the owner's mail tells them to check and revoke their API tokens. Inside your own database transaction the event comes first and the sessions end once the outermost transaction is over,
+whether it committed or rolled back. A rollback of the transaction or savepoint the sign-in ran in, or of one around it (a returned `err` rolls back too), also takes the suspension back, so it is written again
 before the sessions end: the copy was seen all the same. A response that fails for any other reason, such as a bad signature, ends nothing. A suspended passkey signs nobody in, neither on its own nor as a second factor, and the list shows it as suspended.
 Only its owner can lift that: `release()` and `remove()` of a suspended passkey need the password typed now, so someone who holds a stolen
 session cannot tidy the evidence away. Synchronised passkeys report 0 every time, which is allowed. The new count is written with a conditional `UPDATE`, so two
@@ -278,7 +278,7 @@ sign-ins with one count cannot both succeed. The challenge makes a replay of a r
 The rule also suspends the legitimate device when a real signature carries a count that went backwards, for example when two ceremonies of one
 authenticator finish in the other order, or when an authenticator counts wrongly. That is intended: the server cannot tell a copy from a faulty
 counter, so it fails closed. If it is the account's only factor, the owner signs in with a recovery code and lifts the suspension with `release()`. The honest owner is signed out everywhere once and signs in again; an account whose only way in was this passkey comes back through the password reset. Ending the sessions needs
-a `UserProvider` that stores a session key, and the sign-in must not run inside a database transaction, as [`AccountSessions.end()`](authentication.md#ending-every-session-of-a-user) requires; if ending fails, the passkey stays suspended, the event is dispatched and the error is logged.
+a `UserProvider` that stores a session key, and ending the sessions runs after the outermost transaction, as [`AccountSessions.end()`](authentication.md#ending-every-session-of-a-user) requires; if ending fails, the passkey stays suspended, the event is dispatched and the error is logged.
 
 ## What it protects against, and what not
 
