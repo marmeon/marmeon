@@ -448,7 +448,8 @@ nested `transaction()` that committed inside one of them is dropped with it, and
 callback returns an `err`. A `db.transaction()` or `startTransaction()` of your own, inside `connections.transaction()`, is a savepoint for
 the database but holds nothing back: work registered in its callback waits for the `transaction()` around it, also when that
 `db.transaction()` rolls back. So does work registered inside a repository `transaction()` bound to a transaction of a Kysely instance that
-is no Marmeon connection.
+is no Marmeon connection. Code you start in a savepoint without awaiting it, and that registers `fn` only after the savepoint has ended,
+hands `fn` to the transaction around it even when the savepoint rolled back: await what you start there.
 When `fn` fails, the `transaction()` call that committed throws its error, or an `AggregateError` when several failed: the data is
 committed by then. `fn` runs after the transaction has given up its connection, so it may open a transaction of its own, in a test with
 `database: 'refresh'` too. A mail that can wait for a worker is simpler still: `mailer.queue()` inside the transaction is held for the
@@ -519,7 +520,9 @@ a savepoint that rolls back runs it at once, since what it cleans up after is go
 savepoints are the ones listed for [`afterCommit()`](#after-the-commit): a nested `transaction()`, the writes of a repository that run in a
 savepoint (`tryInsert()` and `insertMany()`, for example), and a batch or flow of `queue.using(trx)`. A `db.transaction()` of your own holds
 nothing back. A savepoint that commits hands it on to the transaction
-around it. Outside a transaction it never runs.
+around it. Outside a transaction it never runs. On a database with one connection (SQLite, or a test with `database: 'refresh'`),
+`fn` of a savepoint that rolls back runs while the transaction around it still holds that connection, so it cannot reach the
+database: a query in it throws a `TransactionError`.
 
 When `fn` fails, the error that rolled the transaction back is not lost: `transaction()` throws a `SuppressedError` whose `error`
 is the failure of `fn` and whose `suppressed` is the original error. For a savepoint of a repository, a batch or a flow, the
