@@ -128,8 +128,8 @@ const claimUpdate = /^update jobs set reserved_at = \?, attempts = attempts \+ 1
  * `reserve`.
  */
 const claimSelect = /^select (\?|id) from jobs/;
-/** The locking read of a picked job by its id. */
-const lockPicked = /^select id, queue, payload, attempts, reserved_at from jobs\s+where id = /;
+/** The locking read of a picked job by its id (the index hint is a fragment of its own, so the template's text has a placeholder for it). */
+const lockPicked = /^select id, queue, payload, attempts, reserved_at from jobs \?\s+where id >= /;
 /** The locking read of a claim that found no job by its picks: it reads a queue through an index. */
 const lockedQueueRead = /^select \? from jobs\s+\?\s+where queue = \? and reserved_at/;
 
@@ -946,6 +946,23 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
     });
   }, 30_000);
 
+  it('claims by the unique index on id of a jobs table that has no primary key: reserve of a queue and reserveAny with except, plain and through a transaction of the app', async () => {
+    await withQueue(async ({ connections, driver, clock }) => {
+      const db = connections!.get<any>();
+
+      await sql`alter table jobs drop primary key, add unique key jobs_id_unique (id)`.execute(db);
+      for (const payload of ['a', 'b', 'c', 'd']) await driver.push('q', payload, 0);
+      const database = new DatabaseQueueDriver({ db, driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+
+      expect((await database.reserve(['q']))?.payload, 'reserve of a queue').toBe('a');
+      expect((await database.reserveAny(['other']))?.payload, 'reserveAny with except').toBe('b');
+      await db.transaction().execute(async (trx: Connection<any>) => {
+        expect((await database.using(trx).reserve(['q']))?.payload, 'reserve of a queue in a transaction').toBe('c');
+        expect((await database.using(trx).reserveAny(['other']))?.payload, 'reserveAny with except in a transaction').toBe('d');
+      });
+    });
+  });
+
   describe('inside a transaction of the app', () => {
     it('claims through it and without a transaction of its own: a rollback gives the job back, a commit keeps the claim', async () => {
       await withQueue(async ({ driver, connections }) => {
@@ -1026,6 +1043,67 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
         expect((await driver.counts!('default')).reserved).toBe(4);
       });
     });
+
+    it.each([
+      ['reserve', 'select id from jobs where queue = ', (database: DatabaseQueueDriver) => database.reserve(['q'])],
+      [
+        'reserveAny with except',
+        'select id from jobs where reserved_at is null and available_at <= ',
+        (database: DatabaseQueueDriver) => database.reserveAny(['other']),
+      ],
+    ] as const)(
+      "%s: a lost pick whose job another worker took and committed since leaves no lock on it at READ COMMITTED: that worker's ack completes while the transaction of the app is open",
+      async (_name, pick, claim) => {
+        await withQueue(async ({ target, connections, driver, clock }) => {
+          await driver.push('q', 'first', 0);
+          await driver.push('q', 'second', 0);
+          const own = databaseConnections(connectionOptions(target, 2));
+
+          try {
+            const worker = new DatabaseQueueDriver({ db: own.get(), driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+            let taken: ReservedJob | undefined;
+
+            await connections!
+              .get<any>()
+              .transaction()
+              .setIsolationLevel('read committed')
+              .execute(async (trx: Connection<any>) => {
+                // The worker takes the job the claim picked, in its own transaction, once the pick has read it and before the claim locks it.
+                const claiming = watched(trx, {
+                  after: async (text) => {
+                    if (taken !== undefined || !text.startsWith(pick)) return;
+                    taken = await worker.reserve(['q']);
+                  },
+                });
+                const claimed = await claim(
+                  new DatabaseQueueDriver(
+                    { db: claiming, driver: 'mysql', inTransaction: () => true },
+                    { retryAfterSeconds: 90, clock },
+                  ),
+                );
+
+                expect(taken?.payload, 'the worker took the job the claim had picked').toBe('first');
+                expect(claimed?.payload, 'the claim goes on to the next job').toBe('second');
+                expect(await primaryLocks(connections!.get()), 'the open transaction holds only the job it took').toBe(1);
+                await own
+                  .get<any>()
+                  .transaction()
+                  .execute(async (other: Connection<any>) => {
+                    await sql`set session innodb_lock_wait_timeout = 2`.execute(other);
+                    await new DatabaseQueueDriver(
+                      { db: other, driver: 'mysql', inTransaction: () => true },
+                      { retryAfterSeconds: 90, clock },
+                    ).ack(taken!);
+                  });
+              });
+            expect(await driver.size('q'), 'the acknowledged job is gone, the claimed one is kept').toBe(1);
+          } finally {
+            await own.destroy();
+          }
+        });
+      },
+      30_000,
+    );
 
     it('a claim at REPEATABLE READ whose first pick wins holds one row of the primary key until the transaction ends: other workers take the next job of its queue and of the queue before it, and a dispatch into its queue completes', async () => {
       await withQueue(async ({ target, connections, driver, clock }) => {

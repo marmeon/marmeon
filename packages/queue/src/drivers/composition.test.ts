@@ -2710,7 +2710,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         {
           ...databaseQueueConnection(queue.connections!, 'default', kind, internal),
           // MySQL: the shape check refuses the trigger of the test; `queue.driver` was checked before it was made.
-          keysChecked: async () => {},
+          keysChecked: async () => 'PRIMARY',
           compositionChecked: async () => {},
           ...(db ? { db } : {}),
         },

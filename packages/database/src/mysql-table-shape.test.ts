@@ -2,7 +2,7 @@ import { Kysely, sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freshDatabase, MYSQL_URL } from './__fixtures__/databases.ts';
 import { createMysqlDialect } from './mysql.ts';
-import { foldIdentifier, requireMysqlTables, type MysqlTableShape } from './mysql-table-shape.ts';
+import { foldIdentifier, requireMysqlTableKeys, requireMysqlTables, type MysqlTableShape } from './mysql-table-shape.ts';
 
 // Runs in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL; the file is skipped without it. What the helper does for the stores of the cache and the sessions is
 // tested with their stores; this file tests what it does for a table with a generated id and for a table with a later migration.
@@ -479,6 +479,54 @@ describe.runIf(MYSQL_URL !== undefined)('requireMysqlTables, for a table with a 
 
     it('refuses an extra invisible column next to the generated key', async () => {
       expect(refusedAs(await generated(['alter table things add column other int null invisible']))).toContain('other');
+    });
+  });
+
+  describe('requireMysqlTableKeys', () => {
+    const NAME = 'name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null';
+    const OTHER: MysqlTableShape = { ...SHAPE, table: 'others' };
+    const make = async (statements: string[]) => {
+      await sql.raw('drop table if exists things').execute(db);
+      await sql.raw('drop table if exists others').execute(db);
+      for (const statement of statements) await sql.raw(statement).execute(db);
+    };
+
+    it('names PRIMARY for a primary key on id', async () => {
+      await make([BASE]);
+
+      expect(await requireMysqlTableKeys(db, [SHAPE], FEATURE)).toEqual(new Map([['things', 'PRIMARY']]));
+    });
+
+    it('names the unique index for a table without a primary key whose only unique index is on id', async () => {
+      await make([
+        `create table things (id bigint not null auto_increment, ${NAME}, unique key things_id_unique (id), index (name))`,
+      ]);
+
+      expect(await requireMysqlTableKeys(db, [SHAPE], FEATURE)).toEqual(new Map([['things', 'things_id_unique']]));
+    });
+
+    it('answers one entry for each table when several shapes are passed', async () => {
+      await make([
+        BASE,
+        `create table others (id bigint not null auto_increment, ${NAME}, unique key others_id_unique (id), index (name))`,
+      ]);
+
+      expect(await requireMysqlTableKeys(db, [SHAPE, OTHER], FEATURE)).toEqual(
+        new Map([
+          ['things', 'PRIMARY'],
+          ['others', 'others_id_unique'],
+        ]),
+      );
+    });
+
+    it('still refuses a table that differs', async () => {
+      await make([
+        `create table things (id bigint not null auto_increment, ${NAME}, unique key (id), unique key (name), index (name))`,
+      ]);
+
+      await expect(requireMysqlTableKeys(db, [SHAPE], FEATURE)).rejects.toThrow('has a further unique index');
+      await sql.raw('drop table if exists others').execute(db);
+      await expect(requireMysqlTableKeys(db, [SHAPE, OTHER], FEATURE)).rejects.toThrow(/further unique index|others is missing/);
     });
   });
 });
