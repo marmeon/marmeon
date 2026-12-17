@@ -13,9 +13,16 @@ import {
 } from '../__fixtures__/targets.ts';
 import type { FailedJob, ReservedJob } from '../driver.ts';
 import { QueueError } from '../registry.ts';
-import { queueTransaction } from '../connections.ts';
-import { DEADLOCK_ATTEMPTS, requireMysqlTables } from '@marmeon/database/internal';
+import { databaseQueueConnection, queueTransaction } from '../connections.ts';
 import {
+  ambientConnectionKey,
+  ambientTransactionIsolation,
+  DEADLOCK_ATTEMPTS,
+  requireMysqlTables,
+  tableHasColumn,
+} from '@marmeon/database/internal';
+import {
+  CLAIM_ISOLATION,
   COMPOSITION_TABLE_SHAPES,
   DatabaseFailedJobStore,
   DatabaseQueueDriver,
@@ -128,8 +135,8 @@ const claimUpdate = /^update jobs set reserved_at = \?, attempts = attempts \+ 1
  * `reserve`.
  */
 const claimSelect = /^select (\?|id) from jobs/;
-/** The locking read of a picked job by its id. */
-const lockPicked = /^select id, queue, payload, attempts, reserved_at from jobs\s+where id = /;
+/** The locking read of a picked job by its id (the index hint is a fragment of its own, so the template's text has a placeholder for it). */
+const lockPicked = /^select id, queue, payload, attempts, reserved_at from jobs \?\s+where id >= /;
 /** The locking read of a claim that found no job by its picks: it reads a queue through an index. */
 const lockedQueueRead = /^select \? from jobs\s+\?\s+where queue = \? and reserved_at/;
 
@@ -888,10 +895,11 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
       let paused = false;
 
       try {
-        // A claim on a transaction this test opens (the default isolation level), which waits two seconds for a lock at most on its connection.
+        // A claim on a transaction this test opens (at READ COMMITTED, the one a claim joins), which waits two seconds for a lock at most on its connection.
         const claim = own
           .get<any>()
           .transaction()
+          .setIsolationLevel('read committed')
           .execute(async (trx: Connection<any>) => {
             await sql`set session innodb_lock_wait_timeout = 2`.execute(trx);
 
@@ -908,6 +916,7 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
                 }),
                 driver: 'mysql',
                 inTransaction: () => true,
+                isolationLevel: () => 'read committed',
               },
               { retryAfterSeconds: 90, clock },
             ).reserve(['default']);
@@ -946,6 +955,26 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
     });
   }, 30_000);
 
+  it('claims by the unique index on id of a jobs table that has no primary key: reserve of a queue and reserveAny with except, plain and through a transaction of the app', async () => {
+    await withQueue(async ({ connections, driver, clock }) => {
+      const db = connections!.get<any>();
+
+      await sql`alter table jobs drop primary key, add unique key jobs_id_unique (id)`.execute(db);
+      for (const payload of ['a', 'b', 'c', 'd']) await driver.push('q', payload, 0);
+      const database = new DatabaseQueueDriver({ db, driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+
+      expect((await database.reserve(['q']))?.payload, 'reserve of a queue').toBe('a');
+      expect((await database.reserveAny(['other']))?.payload, 'reserveAny with except').toBe('b');
+      await db
+        .transaction()
+        .setIsolationLevel('read committed')
+        .execute(async (trx: Connection<any>) => {
+          expect((await database.using(trx).reserve(['q']))?.payload, 'reserve of a queue in a transaction').toBe('c');
+          expect((await database.using(trx).reserveAny(['other']))?.payload, 'reserveAny with except in a transaction').toBe('d');
+        });
+    });
+  });
+
   describe('inside a transaction of the app', () => {
     it('claims through it and without a transaction of its own: a rollback gives the job back, a commit keeps the claim', async () => {
       await withQueue(async ({ driver, connections }) => {
@@ -955,6 +984,7 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
         await driver.push('default', 'a', 0);
         await db
           .transaction()
+          .setIsolationLevel('read committed')
           .execute(async (trx: Connection<any>) => {
             expect((await database.using(trx).reserve(['default']))?.payload).toBe('a');
             expect(await database.using(trx).reserve(['default'])).toBeUndefined();
@@ -962,7 +992,10 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
           })
           .catch(() => {});
         expect((await driver.counts!('default')).reserved).toBe(0);
-        const claimed = await db.transaction().execute((trx: Connection<any>) => database.using(trx).reserveAny());
+        const claimed = await db
+          .transaction()
+          .setIsolationLevel('read committed')
+          .execute((trx: Connection<any>) => database.using(trx).reserveAny());
 
         expect(claimed?.payload).toBe('a');
         expect((await driver.counts!('default')).reserved).toBe(1);
@@ -977,7 +1010,7 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
           fail: (text) => (claimSelect.test(text) && ++tried > 0 ? deadlock() : undefined),
         });
         const database = new DatabaseQueueDriver(
-          { db: failing, driver: 'mysql', inTransaction: () => true },
+          { db: failing, driver: 'mysql', inTransaction: () => true, isolationLevel: () => 'read committed' },
           { retryAfterSeconds: 90 },
         );
 
@@ -1027,58 +1060,75 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
       });
     });
 
-    it('a claim at REPEATABLE READ whose first pick wins holds one row of the primary key until the transaction ends: other workers take the next job of its queue and of the queue before it, and a dispatch into its queue completes', async () => {
-      await withQueue(async ({ target, connections, driver, clock }) => {
-        await driver.pushMany!(Array.from({ length: 50 }, (_, n) => ({ queue: 'a', payload: `a ${n}`, delaySeconds: 0 })));
-        await driver.pushMany!(Array.from({ length: 50 }, (_, n) => ({ queue: 'b', payload: `b ${n}`, delaySeconds: 0 })));
-        await sql`analyze table jobs`.execute(connections!.get());
-        const second = databaseConnections(connectionOptions(target, 2));
-        const third = databaseConnections(connectionOptions(target, 2));
+    it.each([
+      ['reserve', 'select id from jobs where queue = ', (database: DatabaseQueueDriver) => database.reserve(['q'])],
+      [
+        'reserveAny with except',
+        'select id from jobs where reserved_at is null and available_at <= ',
+        (database: DatabaseQueueDriver) => database.reserveAny(['other']),
+      ],
+    ] as const)(
+      "%s: a lost pick whose job another worker took and committed since leaves no lock on it at READ COMMITTED: that worker's ack completes while the transaction of the app is open",
+      async (_name, pick, claim) => {
+        await withQueue(async ({ target, connections, driver, clock }) => {
+          await driver.push('q', 'first', 0);
+          await driver.push('q', 'second', 0);
+          const own = databaseConnections(connectionOptions(target, 2));
 
-        try {
-          await connections!
-            .get<any>()
-            .transaction()
-            .setIsolationLevel('repeatable read')
-            .execute(async (trx: Connection<any>) => {
-              expect(
-                await (driver as DatabaseQueueDriver).using(trx).reserve(['b']),
-                'the claim in the transaction',
-              ).toBeDefined();
-              // At REPEATABLE READ InnoDB keeps every lock a read took until the transaction ends, so a row the claim locked without taking it stays locked here.
-              expect(await primaryLocks(connections!.get()), 'the open transaction holds one row of the primary key').toBe(1);
-              const worker = new DatabaseQueueDriver({ db: second.get(), driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+          try {
+            const worker = new DatabaseQueueDriver({ db: own.get(), driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+            let taken: ReservedJob | undefined;
 
-              expect(await worker.reserve(['a']), 'a job of the queue before it').toBeDefined();
-              expect(await worker.reserve(['b']), 'the next job of its queue').toBeDefined();
-              // A dispatch that waits for a lock one second at most: it fails with 1205 if the claim holds the range of the queue it sorts into.
-              await third
-                .get<any>()
-                .transaction()
-                .execute(async (other: Connection<any>) => {
-                  await sql`set session innodb_lock_wait_timeout = 1`.execute(other);
-                  await new DatabaseQueueDriver(
-                    { db: other, driver: 'mysql', inTransaction: () => true },
-                    { retryAfterSeconds: 90, clock },
-                  ).push('b', 'dispatched', 0);
+            await connections!
+              .get<any>()
+              .transaction()
+              .setIsolationLevel('read committed')
+              .execute(async (trx: Connection<any>) => {
+                // The worker takes the job the claim picked, in its own transaction, once the pick has read it and before the claim locks it.
+                const claiming = watched(trx, {
+                  after: async (text) => {
+                    if (taken !== undefined || !text.startsWith(pick)) return;
+                    taken = await worker.reserve(['q']);
+                  },
                 });
-            });
-          expect(await driver.size('b')).toBe(51);
-        } finally {
-          await second.destroy();
-          await third.destroy();
-        }
-      });
-    }, 30_000);
+                const claimed = await claim(
+                  new DatabaseQueueDriver(
+                    { db: claiming, driver: 'mysql', inTransaction: () => true, isolationLevel: () => 'read committed' },
+                    { retryAfterSeconds: 90, clock },
+                  ),
+                );
 
-    it("takes a job committed after the snapshot of the app's transaction at REPEATABLE READ: a pick that finds nothing asks the locking reads", async () => {
+                expect(taken?.payload, 'the worker took the job the claim had picked').toBe('first');
+                expect(claimed?.payload, 'the claim goes on to the next job').toBe('second');
+                expect(await primaryLocks(connections!.get()), 'the open transaction holds only the job it took').toBe(1);
+                await own
+                  .get<any>()
+                  .transaction()
+                  .execute(async (other: Connection<any>) => {
+                    await sql`set session innodb_lock_wait_timeout = 2`.execute(other);
+                    await new DatabaseQueueDriver(
+                      { db: other, driver: 'mysql', inTransaction: () => true },
+                      { retryAfterSeconds: 90, clock },
+                    ).ack(taken!);
+                  });
+              });
+            expect(await driver.size('q'), 'the acknowledged job is gone, the claimed one is kept').toBe(1);
+          } finally {
+            await own.destroy();
+          }
+        });
+      },
+      30_000,
+    );
+
+    it("takes a job committed after the first read of the app's transaction, which begun at READ COMMITTED sees it: a pick that finds a job claims it by its id", async () => {
       await withQueue(async ({ connections, driver }) => {
         await connections!
           .get<any>()
           .transaction()
-          .setIsolationLevel('repeatable read')
+          .setIsolationLevel('read committed')
           .execute(async (trx: Connection<any>) => {
-            // The first read fixes the snapshot of the transaction.
+            // The first read of the transaction.
             await sql`select count(*) from jobs`.execute(trx);
             await driver.push('q', 'late', 0);
             expect((await (driver as DatabaseQueueDriver).using(trx).reserve(['q']))?.payload).toBe('late');
@@ -1086,14 +1136,14 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
       });
     });
 
-    it("takes a job committed after the snapshot of the app's transaction at REPEATABLE READ with reserveAny that leaves a queue out: a pick that finds nothing asks the locking reads", async () => {
+    it('takes a job committed after the first read with reserveAny that leaves a queue out', async () => {
       await withQueue(async ({ connections, driver, clock }) => {
         const claimer = new DatabaseQueueDriver({ db: connections!.get(), driver: 'mysql' }, { retryAfterSeconds: 90, clock });
 
         await connections!
           .get<any>()
           .transaction()
-          .setIsolationLevel('repeatable read')
+          .setIsolationLevel('read committed')
           .execute(async (trx: Connection<any>) => {
             await sql`select count(*) from jobs`.execute(trx);
             await driver.push('paused', 'late paused', 0);
@@ -1102,6 +1152,222 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
           });
       });
     }, 30_000);
+
+    it.each([
+      // reserve: the pick. reserveAny with except: the expired claims, then the due jobs, both plain reads.
+      ['reserve', 1, (database: DatabaseQueueDriver) => database.reserve(['q'])],
+      ['reserveAny with except', 2, (database: DatabaseQueueDriver) => database.reserveAny(['other'])],
+    ] as const)('%s: a pick that finds nothing answers undefined and sends only the pick', async (_name, picks, claim) => {
+      await withQueue(async ({ connections, driver, clock }) => {
+        await driver.push('q', 'only', 0);
+        await driver.push('other', 'left out', 0);
+        const texts: string[] = [];
+        const database = new DatabaseQueueDriver({ db: connections!.get(), driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+
+        // The one job is taken first, so that the claim under test finds none.
+        expect(await claim(database)).toBeDefined();
+        await connections!
+          .get<any>()
+          .transaction()
+          .setIsolationLevel('read committed')
+          .execute(async (trx: Connection<any>) => {
+            expect(await claim(database.using(watched(trx, { fail: (text) => (texts.push(text), undefined) })))).toBeUndefined();
+          });
+        expect(
+          texts.filter((text) => /\bjobs\b/.test(text)),
+          'the statements on jobs: the picks, no locking read',
+        ).toHaveLength(picks);
+      });
+    });
+  });
+
+  describe('a claim inside a transaction that was not begun at READ COMMITTED', () => {
+    const claims = [
+      ['reserve', (database: DatabaseQueueDriver) => database.reserve(['q'])],
+      ['reserveAny', (database: DatabaseQueueDriver) => database.reserveAny()],
+    ] as const;
+    const mysqlInternal = { tableHasColumn, ambientConnectionKey, ambientTransactionIsolation };
+    /** A transaction of the queue's connection that claims at `level` and with which handle, and what the driver sent. */
+    const attempt = async (
+      queue: MysqlQueue,
+      how: 'trx' | 'ambient' | 'bare',
+      asked: 'read committed' | 'repeatable read' | 'serializable' | 'none',
+      claim: (database: DatabaseQueueDriver) => Promise<ReservedJob | undefined>,
+    ) => {
+      const level = asked === 'none' ? undefined : asked;
+      const { connections, clock } = queue;
+      const texts: string[] = [];
+      const record = { fail: (text: string) => (texts.push(text), undefined) };
+      const db = watched(connections!.get(), record);
+      const connection = { ...databaseQueueConnection(connections!, 'default', 'mysql', mysqlInternal), db };
+      const database = new DatabaseQueueDriver(connection, { retryAfterSeconds: 90, clock });
+
+      const options = level === undefined ? {} : { isolationLevel: level };
+      const outcome = await (
+        how === 'ambient'
+          ? connections!.transaction(() => claim(database), options)
+          : how === 'trx'
+            ? (level === undefined
+                ? connections!.get<any>().transaction()
+                : connections!.get<any>().transaction().setIsolationLevel(level)
+              ).execute((trx: Connection<any>) => claim(database.using(watched(trx, record))))
+            : // A connection the app hands over by hand: it says nothing of its level.
+              connections!.transaction(
+                () =>
+                  claim(
+                    new DatabaseQueueDriver(
+                      { db, driver: 'mysql', inTransaction: () => connections!.inTransaction() },
+                      { retryAfterSeconds: 90, clock },
+                    ),
+                  ),
+                { isolationLevel: 'read committed' },
+              )
+      ).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+
+      return { outcome, statements: texts };
+    };
+
+    for (const [name, claim] of claims) {
+      it.each([
+        ['trx', 'none'],
+        ['trx', 'repeatable read'],
+        ['trx', 'serializable'],
+        ['ambient', 'none'],
+        ['ambient', 'repeatable read'],
+        ['bare', 'read committed'],
+      ] as const)(
+        `${name} through ${'%s'} at %s: is refused with a QueueError before a statement is sent, and the job stays unreserved`,
+        async (how, level) => {
+          await withQueue(async (queue) => {
+            await queue.driver.push('q', 'a', 0);
+            const { outcome, statements } = await attempt(queue, how, level, claim);
+
+            expect('error' in outcome ? outcome.error : undefined).toBeInstanceOf(QueueError);
+            expect('error' in outcome ? (outcome.error as Error).message : '').toBe(CLAIM_ISOLATION);
+            expect(statements, 'statements sent after the transaction began').toEqual([]);
+            expect((await queue.driver.counts!('q')).reserved).toBe(0);
+          });
+        },
+      );
+    }
+
+    for (const [name, claim] of claims) {
+      it.each([
+        ['trx', 'read committed'],
+        ['ambient', 'read committed'],
+      ] as const)(`${name} through ${'%s'} at %s: claims the job`, async (how, level) => {
+        await withQueue(async (queue) => {
+          await queue.driver.push('q', 'a', 0);
+          const { outcome } = await attempt(queue, how, level, claim);
+
+          expect('value' in outcome ? outcome.value?.payload : outcome).toBe('a');
+          expect((await queue.driver.counts!('q')).reserved).toBe(1);
+        });
+      });
+    }
+
+    it('claims inside a nested transaction() of an outer one at READ COMMITTED (a savepoint keeps the level of the outermost)', async () => {
+      await withQueue(async ({ connections, clock, driver }) => {
+        await driver.push('q', 'a', 0);
+        const database = new DatabaseQueueDriver(databaseQueueConnection(connections!, 'default', 'mysql', mysqlInternal), {
+          retryAfterSeconds: 90,
+          clock,
+        });
+        const job = await connections!.transaction(() => connections!.transaction(() => database.reserve(['q'])), {
+          isolationLevel: 'read committed',
+        });
+
+        expect(job?.payload).toBe('a');
+      });
+    });
+
+    it("under isolate() (a test's transaction) answers the level the app asked for: READ COMMITTED claims, no level is refused", async () => {
+      await withQueue(async ({ connections, clock, driver }) => {
+        await driver.push('q', 'a', 0);
+        const database = new DatabaseQueueDriver(databaseQueueConnection(connections!, 'default', 'mysql', mysqlInternal), {
+          retryAfterSeconds: 90,
+          clock,
+        });
+        const isolated = await connections!.isolate();
+
+        try {
+          await expect(connections!.transaction(() => database.reserve(['q']))).rejects.toThrow(CLAIM_ISOLATION);
+          const job = await connections!.transaction(() => database.reserve(['q']), { isolationLevel: 'read committed' });
+
+          expect(job?.payload).toBe('a');
+        } finally {
+          await isolated.rollback();
+        }
+      });
+    });
+
+    it('refuses a driver that does not know it is inside the transaction of the app: its own transaction would be a savepoint, at the level of the app', async () => {
+      await withQueue(async ({ connections, clock, driver }) => {
+        await driver.push('q', 'a', 0);
+        const texts: string[] = [];
+        const database = new DatabaseQueueDriver(
+          { db: watched(connections!.get(), { fail: (text) => (texts.push(text), undefined) }), driver: 'mysql' },
+          { retryAfterSeconds: 90, clock },
+        );
+
+        await expect(connections!.transaction(() => database.reserve(['q']))).rejects.toThrow(CLAIM_ISOLATION);
+        expect(
+          texts.filter((text) => /\bjobs\b/.test(text)),
+          'statements on jobs',
+        ).toEqual([]);
+        expect((await driver.counts!('q')).reserved).toBe(0);
+        // Outside a transaction the same driver claims in one of its own.
+        expect((await database.reserve(['q']))?.payload).toBe('a');
+      });
+    });
+
+    it('passes on the rejection of the reader once the transaction has ended: neither a refusal nor undefined', async () => {
+      await withQueue(async ({ connections, clock }) => {
+        const database = new DatabaseQueueDriver({ db: connections!.get(), driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+        const ended = await connections!
+          .get<any>()
+          .transaction()
+          .setIsolationLevel('read committed')
+          .execute(async (trx: Connection<any>) => trx);
+        const outcome = await database
+          .using(ended)
+          .reserve(['q'])
+          .then(
+            (value) => ({ value }),
+            (error: unknown) => ({ error }),
+          );
+
+        expect('error' in outcome, 'the claim rejects').toBe(true);
+        expect('error' in outcome ? outcome.error : undefined).toBeInstanceOf(Error);
+        expect('error' in outcome ? (outcome.error as Error).message : '').not.toBe(CLAIM_ISOLATION);
+      });
+    });
+
+    it('does not remember a level: on a pool of one connection a transaction without a level that follows one at READ COMMITTED is refused', async () => {
+      await withQueue(async ({ target, clock }) => {
+        const single = databaseConnections(connectionOptions(target, 1));
+
+        try {
+          const database = new DatabaseQueueDriver(databaseQueueConnection(single, 'default', 'mysql', mysqlInternal), {
+            retryAfterSeconds: 90,
+            clock,
+          });
+
+          await database.push('q', 'a', 0);
+          await database.push('q', 'b', 0);
+          expect((await single.transaction(() => database.reserve(['q']), { isolationLevel: 'read committed' }))?.payload).toBe(
+            'a',
+          );
+          await expect(single.transaction(() => database.reserve(['q']))).rejects.toThrow(CLAIM_ISOLATION);
+          expect(await database.size('q')).toBe(2);
+        } finally {
+          await single.destroy();
+        }
+      });
+    }, 20_000);
   });
 
   describe('when InnoDB makes a statement or a claim a deadlock victim', () => {
@@ -1605,6 +1871,7 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
             db,
             driver: 'mysql',
             inTransaction: () => connections!.inTransaction(),
+            isolationLevel: () => 'read committed',
             transaction: (work, options) => connections!.transaction(() => work(), options),
           },
           { retryAfterSeconds: 90, clock },
@@ -1636,20 +1903,24 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
 
         await settled(
           'connections.transaction',
-          await connections!.transaction(() => Promise.all([database.reserve(['q']), database.reserve(['q'])])),
+          await connections!.transaction(() => Promise.all([database.reserve(['q']), database.reserve(['q'])]), {
+            isolationLevel: 'read committed',
+          }),
         );
         await settled(
           'using(trx)',
           await db
             .transaction()
+            .setIsolationLevel('read committed')
             .execute((trx: Connection<any>) =>
               Promise.all([database.using(trx).reserve(['q']), database.using(trx).reserve(['q'])]),
             ),
         );
         await settled(
           'reserveAny',
-          await connections!.transaction(() =>
-            Promise.all([database.reserveAny(), database.reserveAny(), database.reserveAny()]),
+          await connections!.transaction(
+            () => Promise.all([database.reserveAny(), database.reserveAny(), database.reserveAny()]),
+            { isolationLevel: 'read committed' },
           ),
         );
       });

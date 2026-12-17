@@ -1,7 +1,7 @@
-import type { DatabaseConnection, QueryExecutor, Transaction } from 'kysely';
+import type { DatabaseConnection, IsolationLevel, QueryExecutor, Transaction } from 'kysely';
 import type { Connections } from './connections.ts';
 import { tokens } from './connection-key-state.ts';
-import { canonicalConnection } from './driver.ts';
+import { beganIsolation, canonicalConnection } from './driver.ts';
 
 /** Per handle: the key promise. Kept so that callers that chain on it keep their order. */
 const keys = new WeakMap<object, Promise<object>>();
@@ -125,4 +125,40 @@ export function ambientConnectionKey(connections: Pick<Connections, 'openTransac
 
   // The frame's resource is the connection the driver acquired for the transaction.
   return tokenOf(resource as DatabaseConnection);
+}
+
+/**
+ * The isolation level the outermost transaction of `handle` asked for with its `begin`, or `undefined` when it asked for none or no
+ * Marmeon driver owns its connection. A savepoint keeps the level of its outermost transaction. It is the level asked for, not the
+ * server's view: the server runs it except under `isolate()` (a test's transaction, where the app's outermost one is a savepoint) and on
+ * SQLite (`begin immediate` ignores it); without one the level is the session's, which is not known. It sends no statement. An ended
+ * transaction is rejected with the error of Kysely, a value that is no transaction with a `TypeError`.
+ * @internal
+ */
+export async function transactionIsolation(
+  handle: Pick<Transaction<any>, 'isTransaction' | 'getExecutor'>,
+): Promise<IsolationLevel | undefined> {
+  const held = await executorOf(handle).provideConnection(async (connection) => connection);
+
+  if (typeof held !== 'object' || held === null) throw new TypeError(REFUSED);
+
+  return beganIsolation(held);
+}
+
+/**
+ * The isolation level the outermost transaction of the innermost open `connections.transaction()` of the connection `name` in the current
+ * call chain asked for with its `begin`, or `undefined` when it asked for none or no transaction is open. Same meaning as
+ * {@link transactionIsolation}: the level asked for, never the server's view.
+ * @internal
+ */
+export function ambientTransactionIsolation(
+  connections: Pick<Connections, 'openTransactionFrame'>,
+  name: string,
+): IsolationLevel | undefined {
+  const frame = connections.openTransactionFrame(name);
+  const resource = frame?.resource;
+
+  if (typeof resource !== 'object' || resource === null) return undefined;
+
+  return beganIsolation(resource as DatabaseConnection, frame);
 }

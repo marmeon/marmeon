@@ -1919,17 +1919,17 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, with a pr
     await withColumn(kind, async ({ driver, connections }) => {
       const database = driver as DatabaseQueueDriver;
 
-      await connections!
-        .get()
-        .transaction()
-        .execute(async (trx) => {
-          const inside = database.using(trx);
+      const begin = connections!.get().transaction();
 
-          expect(await inside.priorities()).toBe(true);
-          await inside.push('default', 'plain', 0);
-          await inside.push('default', 'urgent', 0, { priority: -1 });
-          expect((await inside.reserve(['default']))?.payload).toBe('urgent');
-        });
+      // A claim on MySQL joins only a transaction begun at READ COMMITTED; the other databases take what they are given.
+      await (kind === 'mysql' ? begin.setIsolationLevel('read committed') : begin).execute(async (trx) => {
+        const inside = database.using(trx);
+
+        expect(await inside.priorities()).toBe(true);
+        await inside.push('default', 'plain', 0);
+        await inside.push('default', 'urgent', 0, { priority: -1 });
+        expect((await inside.reserve(['default']))?.payload).toBe('urgent');
+      });
     });
   });
 
@@ -2412,7 +2412,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
 
         await sql`alter table jobs modify priority int null`.execute(db);
         const driver = new DatabaseQueueDriver(
-          { db, driver: 'mysql', hasPriority: async () => true, keysChecked: async () => {} },
+          { db, driver: 'mysql', hasPriority: async () => true, keysChecked: async () => 'PRIMARY' },
           { retryAfterSeconds: 90, clock },
         );
         const insert = async (queue: string, payload: string, priority: number | null, reservedAt?: number) => {
@@ -2526,6 +2526,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
             driver: 'mysql',
             inTransaction: () => connections!.inTransaction(),
             transaction: (work, options) => connections!.transaction(() => work(), options),
+            isolationLevel: () => 'read committed',
             hasPriority: async () => true,
           },
           { retryAfterSeconds: 90, clock },
@@ -2556,20 +2557,24 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
 
         await settled(
           'connections.transaction',
-          await connections!.transaction(() => Promise.all([database.reserve(['q']), database.reserve(['q'])])),
+          await connections!.transaction(() => Promise.all([database.reserve(['q']), database.reserve(['q'])]), {
+            isolationLevel: 'read committed',
+          }),
         );
         await settled(
           'using(trx)',
           await db
             .transaction()
+            .setIsolationLevel('read committed')
             .execute((trx: Connection<any>) =>
               Promise.all([database.using(trx).reserve(['q']), database.using(trx).reserve(['q'])]),
             ),
         );
         await settled(
           'reserveAny',
-          await connections!.transaction(() =>
-            Promise.all([database.reserveAny(), database.reserveAny(), database.reserveAny()]),
+          await connections!.transaction(
+            () => Promise.all([database.reserveAny(), database.reserveAny(), database.reserveAny()]),
+            { isolationLevel: 'read committed' },
           ),
         );
       });
@@ -2585,6 +2590,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
             driver: 'mysql',
             inTransaction: () => connections!.inTransaction(),
             transaction: (work, options) => connections!.transaction(() => work(), options),
+            isolationLevel: () => 'read committed',
             hasPriority: async () => true,
           },
           { retryAfterSeconds: 90, clock },
@@ -2599,7 +2605,9 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
           () => Promise.all([database.reserve(['q']), database.reserve(['q'])]),
           () => Promise.all([database.reserveAny(), database.reserveAny()]),
         ]) {
-          const jobs = (await connections!.transaction(take)).flatMap((job) => (job === undefined ? [] : [job]));
+          const jobs = (await connections!.transaction(take, { isolationLevel: 'read committed' })).flatMap((job) =>
+            job === undefined ? [] : [job],
+          );
 
           expect(jobs.map((job) => job.id).sort(), 'two claims, two jobs').toHaveLength(2);
           expect(new Set(jobs.map((job) => job.id)).size).toBe(2);
@@ -2953,7 +2961,9 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
         await driver.push('mail', 'a', 0);
         const id = (await sql<{ id: number | string }>`select id from jobs`.execute(connections!.get())).rows[0]!.id;
         const lock = (except: string[]) =>
-          lockPickedStatement(sql, { id, now: Date.now() + 60_000, expired: 1_000_000, except }).execute(connections!.get());
+          lockPickedStatement(sql, { id, now: Date.now() + 60_000, expired: 1_000_000, except, idIndex: 'PRIMARY' }).execute(
+            connections!.get(),
+          );
 
         expect((await lock([])).rows).toHaveLength(1);
         expect((await lock(['mail'])).rows, 'the queue is excluded').toHaveLength(0);
@@ -2993,7 +3003,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
     }, 180_000);
 
     it.each(['reserve', 'reserveAny'] as const)(
-      'claims in a transaction of the app, with %s, a job that was committed after its first read, when the pick finds nothing',
+      'claims in a transaction of the app begun at READ COMMITTED, with %s, a job that was committed after its first read',
       async (how) => {
         await withColumn('mysql', async ({ connections, clock, driver }) => {
           const db = connections!.get<any>();
@@ -3001,14 +3011,17 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
             { db, driver: 'mysql', hasPriority: async () => true },
             { retryAfterSeconds: 90, clock },
           );
-          const claimed = await db.transaction().execute(async (trx: Connection<any>) => {
-            // The snapshot of this transaction (REPEATABLE READ) is taken at its first read.
-            await sql`select count(*) as n from jobs`.execute(trx);
-            await driver.push('mail', 'committed since', 0, { priority: 1 });
-            const through = database.using(trx);
+          const claimed = await db
+            .transaction()
+            .setIsolationLevel('read committed')
+            .execute(async (trx: Connection<any>) => {
+              // The transaction has read before the job is committed: a plain read at READ COMMITTED sees it.
+              await sql`select count(*) as n from jobs`.execute(trx);
+              await driver.push('mail', 'committed since', 0, { priority: 1 });
+              const through = database.using(trx);
 
-            return (how === 'reserve' ? await through.reserve(['mail']) : await through.reserveAny())?.payload;
-          });
+              return (how === 'reserve' ? await through.reserve(['mail']) : await through.reserveAny())?.payload;
+            });
 
           expect(claimed, 'a claimable job was committed since: the claim takes it').toBe('committed since');
         });
@@ -3137,7 +3150,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
 
           await sql`alter table jobs modify priority int null`.execute(db);
           const driver = new DatabaseQueueDriver(
-            { db, driver: 'mysql', hasPriority: async () => true, keysChecked: async () => {} },
+            { db, driver: 'mysql', hasPriority: async () => true, keysChecked: async () => 'PRIMARY' },
             { retryAfterSeconds: 90, clock, pickBounds },
           );
           const insert = async (queue: string, priority: number | null, delay: number, label: string) => {
@@ -3413,7 +3426,8 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
         {
           head: false,
           groupBy: false,
-          statement: (id: number) => lockPickedStatement(sql, { id, now: LATER, expired: EXPIRED }),
+          primaryRange: true as const,
+          statement: (id: number) => lockPickedStatement(sql, { id, now: LATER, expired: EXPIRED, idIndex: 'PRIMARY' }),
         },
       ],
       [
@@ -3421,50 +3435,58 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
         {
           head: false,
           groupBy: false,
-          statement: (id: number) => lockPickedStatement(sql, { id, now: LATER, expired: EXPIRED, queue: 'a' }),
+          primaryRange: true as const,
+          statement: (id: number) =>
+            lockPickedStatement(sql, { id, now: LATER, expired: EXPIRED, queue: 'a', idIndex: 'PRIMARY' }),
         },
       ],
-    ])(
-      'reads %s through an index of jobs, in order and without a sort (EXPLAIN)',
-      async (_name, { head, groupBy, statement }) => {
-        await withColumn('mysql', async ({ driver, connections }) => {
-          // Rows to plan for, and statistics that know them: on an empty table the optimizer reads nothing and may name no index.
-          await driver.pushMany!(
-            Array.from({ length: 600 }, (_, n) => ({
-              queue: n % 2 === 0 ? 'a' : 'b',
-              payload: `job ${n}`,
-              delaySeconds: n % 3 === 0 ? 3600 : 0,
-              priority: (n % 7) - 3,
-            })),
-          );
-          // A nullable column, as an app's own table has it, so that the lane of NULL is planned as well.
-          await sql`alter table jobs modify priority int null`.execute(connections!.get());
-          await sql`update jobs set priority = null where id % 5 = 0`.execute(connections!.get());
-          await sql`analyze table jobs`.execute(connections!.get());
-          const id = Number(
-            (await sql<{ id: number | string }>`select min(id) as id from jobs where id % 5 <> 0`.execute(connections!.get()))
-              .rows[0]!.id,
-          );
-          const { tables, sorts, groupBy: grouped } = accesses(await explainRows(connections!, statement(id)));
-          const jobs = tables.filter(({ table }) => table === 'jobs');
-          const plan = JSON.stringify(tables);
+    ])('reads %s through an index of jobs, in order and without a sort (EXPLAIN)', async (_name, options) => {
+      const { head, groupBy, statement } = options;
+      const primaryRange = 'primaryRange' in options;
 
-          expect(jobs.length, `reads jobs: ${plan}`).toBeGreaterThan(0);
-          expect(sorts, `no sort: ${plan}`).toBe(false);
-          // `ALL` is no access of jobs but the one MySQL names for "a range, checked again for each row": no statement here is one.
-          for (const { access, key } of jobs) {
-            expect(['ref', 'range', 'const', 'eq_ref'], `an index access, not a scan: ${plan}`).toContain(access);
-            expect(key, `an index: ${plan}`).toBeDefined();
-          }
+      await withColumn('mysql', async ({ driver, connections }) => {
+        // Rows to plan for, and statistics that know them: on an empty table the optimizer reads nothing and may name no index.
+        await driver.pushMany!(
+          Array.from({ length: 600 }, (_, n) => ({
+            queue: n % 2 === 0 ? 'a' : 'b',
+            payload: `job ${n}`,
+            delaySeconds: n % 3 === 0 ? 3600 : 0,
+            priority: (n % 7) - 3,
+          })),
+        );
+        // A nullable column, as an app's own table has it, so that the lane of NULL is planned as well.
+        await sql`alter table jobs modify priority int null`.execute(connections!.get());
+        await sql`update jobs set priority = null where id % 5 = 0`.execute(connections!.get());
+        await sql`analyze table jobs`.execute(connections!.get());
+        const id = Number(
+          (await sql<{ id: number | string }>`select min(id) as id from jobs where id % 5 <> 0`.execute(connections!.get()))
+            .rows[0]!.id,
+        );
+        const { tables, sorts, groupBy: grouped } = accesses(await explainRows(connections!, statement(id)));
+        const jobs = tables.filter(({ table }) => table === 'jobs');
+        const plan = JSON.stringify(tables);
 
-          if (head)
-            expect(
-              jobs.some(({ key }) => key === PRIORITY_HEAD_INDEX),
-              `walks ${PRIORITY_HEAD_INDEX}: ${plan}`,
-            ).toBe(true);
-          expect(grouped, `the queues by a loose index scan: ${plan}`).toBe(groupBy);
-        });
-      },
-    );
+        expect(jobs.length, `reads jobs: ${plan}`).toBeGreaterThan(0);
+        expect(sorts, `no sort: ${plan}`).toBe(false);
+        // `ALL` is no access of jobs but the one MySQL names for "a range, checked again for each row": no statement here is one.
+        for (const { access, key } of jobs) {
+          expect(['ref', 'range', 'const', 'eq_ref'], `an index access, not a scan: ${plan}`).toContain(access);
+          expect(key, `an index: ${plan}`).toBeDefined();
+        }
+
+        if (head)
+          expect(
+            jobs.some(({ key }) => key === PRIORITY_HEAD_INDEX),
+            `walks ${PRIORITY_HEAD_INDEX}: ${plan}`,
+          ).toBe(true);
+        // A lock by an equality on the primary key is a const read, which keeps the lock on a row the rest of the WHERE rejects; a range lets go of it at READ COMMITTED.
+        if (primaryRange)
+          expect(
+            jobs.map(({ key, access }) => `${key}:${access}`),
+            `reads jobs by a range of PRIMARY: ${plan}`,
+          ).toEqual(['PRIMARY:range']);
+        expect(grouped, `the queues by a loose index scan: ${plan}`).toBe(groupBy);
+      });
+    });
   },
 );

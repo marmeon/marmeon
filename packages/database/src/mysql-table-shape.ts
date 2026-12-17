@@ -210,6 +210,15 @@ export async function requireMysqlTables(
   shapes: readonly MysqlTableShape[],
   feature: MysqlShapeFeature,
 ): Promise<void> {
+  await requireMysqlTableKeys(db, shapes, feature);
+}
+
+/** @internal {@link requireMysqlTables}, resolving to the name of the unique index each checked table has on its key (`PRIMARY`, or the one unique index of a table without a primary key), for statements that hint it. */
+export async function requireMysqlTableKeys(
+  db: Kysely<any>,
+  shapes: readonly MysqlTableShape[],
+  feature: MysqlShapeFeature,
+): Promise<ReadonlyMap<string, string>> {
   const tables = shapes.map(({ table }) => table);
   const names = sql.join(tables);
   const [engines, columns, indexes, triggers, foreignKeys] = await Promise.all([
@@ -233,6 +242,8 @@ export async function requireMysqlTables(
     ),
   ]);
 
+  const keys = new Map<string, string>();
+
   for (const declared of shapes) {
     const engine = engines.rows.find((row) => row.table_name === declared.table);
 
@@ -254,8 +265,10 @@ export async function requireMysqlTables(
       foreignKeys.rows.filter((row) => row.table_name === shape.table || row.referenced_table_name === shape.table),
     );
     found.columns(own.columns);
-    found.indexes(own.indexes);
+    keys.set(shape.table, found.indexes(own.indexes));
   }
+
+  return keys;
 }
 
 /**
@@ -458,7 +471,8 @@ class Difference {
     }
   }
 
-  indexes(rows: readonly IndexRow[]): void {
+  /** Throws at the first difference; otherwise the name of the unique index on the key. */
+  indexes(rows: readonly IndexRow[]): string {
     const { table, unique, indexes } = this.#shape;
     const byName = new Map<string, IndexRow[]>();
 
@@ -545,6 +559,8 @@ class Difference {
         `has no index on ${wanted[0].columns.join(', ')}, which the migration creates`,
         `alter table ${table} add index ${wanted[0].name === undefined ? '' : `${quote(wanted[0].name)} `}(${spelled(wanted[0].columns)})`,
       );
+
+    return first!.name;
   }
 
   #refuse(problem: string, statement: string): never {

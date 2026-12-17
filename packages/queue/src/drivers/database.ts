@@ -134,6 +134,12 @@ export interface DatabaseQueueConnection {
    */
   readonly transactionKey?: () => object | undefined;
   /**
+   * The isolation level the outermost transaction the statements on `db` run in was begun with, as Marmeon's driver sent it (`'read committed'`, `'repeatable read'`, …):
+   * `undefined` when it was begun without one, outside a transaction, or for a transaction no Marmeon driver owns. A claim on MySQL inside a transaction needs
+   * `'read committed'` ({@link requireReadCommitted}); a connection without this member is refused there. A rejection (the transaction has ended) is passed on.
+   */
+  readonly isolationLevel?: () => Promise<string | undefined> | string | undefined;
+  /**
    * Whether the jobs table has an integer column `priority` (the migration `marmeon make:queue-table` writes adds it), read exactly from the
    * connection's schema metadata. Without it the connection counts as a table without the column: the driver claims in the order of a
    * table without priorities and refuses a priority. A rejection is passed on, never taken for `false`. The answer may be `{ found, keep }`:
@@ -148,9 +154,10 @@ export interface DatabaseQueueConnection {
   /**
    * MySQL: resolves once the shape of the queue's tables has been checked (see `requireMysqlTables`): `jobs`, and the tables of batches and results when `hasTables` says they exist. The driver `using(trx)` hands its child sets it to the outer driver's memoised
    * check, which then runs through the child's own `db` (the transaction) and is remembered on the outer driver: a second connection would need a second lease of the pool, and
-   * with a pool of one a transaction that holds it never gets it. Reading the schema inside a transaction is harmless. A connection without it is checked through its own `db`.
+   * with a pool of one a transaction that holds it never gets it. Reading the schema inside a transaction is harmless. A connection without it is checked through its own `db`. It
+   * resolves to the name of the unique index on `id` of `jobs` that the check accepted, which the lock of a picked job hints.
    */
-  readonly keysChecked?: () => Promise<void>;
+  readonly keysChecked?: () => Promise<string>;
   /**
    * MySQL: resolves once the shape of the tables of batches and results has been checked, whatever `keysChecked` skipped (it skips them when the answer to "do they exist" may not stay).
    * The driver `using(trx)` hands its child sets it to the outer driver's memoised check, so that a child asks nothing the outer driver has been told already.
@@ -181,13 +188,14 @@ interface Modules {
   readonly sql: Sql;
   readonly isUniqueViolation: (error: unknown) => boolean;
   readonly requireDriver: (typeof import('@marmeon/database/internal'))['requireDriver'];
-  readonly requireMysqlTables: (typeof import('@marmeon/database/internal'))['requireMysqlTables'];
+  readonly requireMysqlTables: (typeof import('@marmeon/database/internal'))['requireMysqlTableKeys'];
   readonly retryDeadlock: (typeof import('@marmeon/database/internal'))['retryDeadlock'];
+  readonly transactionIsolation: (typeof import('@marmeon/database/internal'))['transactionIsolation'];
   readonly transactionConnectionKey: (typeof import('@marmeon/database/internal'))['transactionConnectionKey'];
   readonly withinTransactionLevel: (typeof import('@marmeon/database/internal'))['withinTransactionLevel'];
 }
 type ModuleCache = { modules?: Promise<Modules> };
-type Used = DatabaseQueueConnection & Modules;
+type Used = DatabaseQueueConnection & Modules & { readonly idIndex?: string };
 
 function modulesOf(cache: ModuleCache): Promise<Modules> {
   // Imported here, not at the top: @marmeon/database is an optional peer of the queue.
@@ -196,8 +204,9 @@ function modulesOf(cache: ModuleCache): Promise<Modules> {
       sql: module.sql,
       isUniqueViolation: module.isUniqueViolation,
       requireDriver: internal.requireDriver,
-      requireMysqlTables: internal.requireMysqlTables,
+      requireMysqlTables: internal.requireMysqlTableKeys,
       retryDeadlock: internal.retryDeadlock,
+      transactionIsolation: internal.transactionIsolation,
       transactionConnectionKey: internal.transactionConnectionKey,
       withinTransactionLevel: internal.withinTransactionLevel,
     }),
@@ -225,12 +234,28 @@ function joinsTransaction(connection: DatabaseQueueConnection): boolean {
   return (connection.inTransaction?.() ?? false) || (connection.db as { isTransaction?: boolean }).isTransaction === true;
 }
 
+/** What a claim of the database queue on MySQL inside a transaction is told when that transaction was not begun at READ COMMITTED. See `docs/queues.md#mysql`. */
+export const CLAIM_ISOLATION =
+  "A claim of the database queue on MySQL inside a transaction needs a transaction that was begun at READ COMMITTED: open it with connections.transaction(…, { isolationLevel: 'read committed' }) or db.transaction().setIsolationLevel('read committed'), or claim outside a transaction. At another level (or when none was given, even if your server's default is READ COMMITTED) InnoDB keeps jobs the claim did not take locked until the transaction ends. See docs/queues.md#mysql.";
+
+/**
+ * Refuses, before any statement, a claim inside a transaction of the app (or `using(trx)`) whose transaction was not begun through Marmeon's driver at READ COMMITTED.
+ * Whether it is inside a transaction is {@link joinsTransaction}, never the level being `undefined` (a transaction begun without a level has none and is refused). A rejection of the reader (the transaction has ended) passes through.
+ * Exported for the tests.
+ */
+export async function requireReadCommitted(connection: DatabaseQueueConnection): Promise<void> {
+  if (!joinsTransaction(connection)) return;
+  const level = await connection.isolationLevel?.();
+
+  if (level !== 'read committed') throw new QueueError(CLAIM_ISOLATION);
+}
+
 /**
  * Runs `work` on MySQL in a transaction of its own at READ COMMITTED: InnoDB then locks only the rows a locking read matched (at its default,
  * REPEATABLE READ, the scan of an index range sets gap locks that block every push into the range for as long as the claim is open), and
  * a read sees the latest committed data. A deadlock victim lost the whole transaction: it runs again (at most three times in all).
- * Inside a transaction of the app (or `using(trx)`) no transaction is opened — the level is the app's to choose, and a retry would run
- * on a transaction that is gone — and its locking reads see the latest data at any level. The picks of a claim of a named queue, of `reserveAny` with `except`, and of every claim with the column `priority`, are plain reads of the snapshot of that transaction, so a pick that finds nothing is followed by the locking reads ({@link claimPickedOnMysql}). At `SERIALIZABLE` InnoDB turns those picks into `for share`: they share-lock the rows they read until the app's transaction ends.
+ * Inside a transaction of the app (or `using(trx)`) no transaction is opened — a retry would run on a transaction that is gone — and
+ * the claim runs only when that transaction was begun at READ COMMITTED ({@link requireReadCommitted}).
  */
 function ownTransaction<R>(connection: Used, work: (db: Connection<any>) => Promise<R>): Promise<R> {
   if (joinsTransaction(connection)) return work(connection.db);
@@ -282,7 +307,8 @@ export const PRIORITY_HEAD_INDEX = 'jobs_queue_reserved_at_priority_available_at
 
 /**
  * MySQL: `force index (name)` for a seek the optimizer would plan another way (a scan, or another index and a sort); nothing on the other databases. Every name passed here is
- * declared by {@link JOBS_TABLE_SHAPE}, which the shape check holds the table to before any statement runs, so MySQL never meets a name that is not there (errno 1176).
+ * declared by {@link JOBS_TABLE_SHAPE}, which the shape check holds the table to before any statement runs, so MySQL never meets a name that is not there (errno 1176). The one
+ * exception is the unique index on `id` that {@link lockPickedStatement} hints: the shape does not name it, so the name is the one the shape check accepted for it.
  */
 function indexHint(sql: Sql, driver: QueueSqlDriver, index: string) {
   return driver === 'mysql' ? sql`force index (${sql.id(index)})` : sql``;
@@ -610,7 +636,13 @@ export function claimSelectStatements(sql: Sql, { now, expired, queue, except = 
 const CLAIM_PICKS = 5;
 
 type MysqlRow = Claimed & { reserved_at: number | string | null };
-type MysqlClaim = { now: number; expired: number; queue?: string; except?: readonly string[]; bounds?: PickBounds };
+type MysqlClaim = {
+  now: number;
+  expired: number;
+  queue?: string;
+  except?: readonly string[];
+  bounds?: PickBounds;
+};
 
 /**
  * A compare-and-swap on what the read saw. Row locks do not make it one by themselves: a table without them (another engine) locks nothing, and two claims in one
@@ -633,7 +665,14 @@ async function writeClaim(sql: Sql, db: Connection<any>, picked: MysqlRow, now: 
     : undefined;
 }
 
-/** The locking re-check of a picked job on MySQL: the row, when it is still claimable and no other worker holds it. Exported for the EXPLAIN test. */
+/**
+ * The locking re-check of a picked job on MySQL: the row, when it is still claimable and no other worker holds it. Exported for the EXPLAIN test.
+ *
+ * The id is a range of one (`id >= X and id <= X`), not an equality. An equality on the primary key is a const-table read, and InnoDB keeps the lock on a row it
+ * read even when the rest of the WHERE rejects it, at every level; a range is read by the range scan, which lets go of a rejected row at `READ COMMITTED`. So a pick
+ * that lost to a worker which already committed locks nothing there. `idIndex`, the unique index on `id` that the shape check accepted (`PRIMARY`, or the one unique index of a table without a primary key, which InnoDB then clusters on), is hinted to keep the optimizer from a secondary index, whose locking scan would
+ * lock other rows.
+ */
 export function lockPickedStatement(
   sql: Sql,
   {
@@ -642,21 +681,21 @@ export function lockPickedStatement(
     expired,
     queue,
     except = [],
-  }: { id: number | string; now: number; expired: number; queue?: string; except?: readonly string[] },
+    idIndex,
+  }: { id: number | string; now: number; expired: number; queue?: string; except?: readonly string[]; idIndex: string },
 ) {
   // The claim refuses what its caller excluded, whichever path picked the job.
   const where = sql`${queue === undefined ? sql`` : sql`and queue = ${queue}`} ${except.length === 0 ? sql`` : sql`and queue not in (${sql.join(except)})`}`;
 
-  return sql<MysqlRow>`select id, queue, payload, attempts, reserved_at from jobs
-    where id = ${asBigint(sql, 'mysql', Number(id))} ${where}
+  return sql<MysqlRow>`select id, queue, payload, attempts, reserved_at from jobs ${indexHint(sql, 'mysql', idIndex)}
+    where id >= ${asBigint(sql, 'mysql', Number(id))} and id <= ${asBigint(sql, 'mysql', Number(id))} ${where}
       and ((reserved_at is null and available_at <= ${asBigint(sql, 'mysql', now)}) or reserved_at <= ${asBigint(sql, 'mysql', expired)})
     for update skip locked`;
 }
 
 /**
  * The pick of a named queue's job on MySQL without the column `priority`: the due or expired job with the lowest id, leaving out `excluded`. A plain read: MySQL may
- * walk PRIMARY or read a range of {@link QUEUE_DUE_INDEX} and sort it, and both are harmless because it takes no lock (inside a `SERIALIZABLE` transaction of the
- * app InnoDB makes it `for share`; see {@link ownTransaction}). A lock here would cover every row the read meets, or every row it sorted, so other workers would skip free
+ * walk PRIMARY or read a range of {@link QUEUE_DUE_INDEX} and sort it, and both are harmless because it takes no lock (a claim runs only at READ COMMITTED, see {@link requireReadCommitted}). A lock here would cover every row the read meets, or every row it sorted, so other workers would skip free
  * jobs.
  */
 function queuePickStatement(
@@ -733,7 +772,7 @@ export function expiredCandidateStatement(
     where b.available_at is not null`;
 }
 
-/** The expired claim `reserveAny` takes first: the oldest claim, then the job that became due first. In a claim's own transaction it takes no locks, so it carries no index hint (at `SERIALIZABLE` it would be a share-locking read, see {@link ownTransaction}). Exported for the tests. */
+/** The expired claim `reserveAny` takes first: the oldest claim, then the job that became due first. In a claim's own transaction it takes no locks, so it carries no index hint (a claim runs only at READ COMMITTED, see {@link requireReadCommitted}). Exported for the tests. */
 export function expiredAnyStatement(
   sql: Sql,
   { expired, except, excluded = [] }: { expired: number; except: readonly string[]; excluded?: readonly number[] },
@@ -928,7 +967,7 @@ async function beyondHeads(
 }
 
 /**
- * The id a claim on MySQL with the column `priority` picks, without a lock (at `SERIALIZABLE` a share-locking read, see {@link ownTransaction}), by the rule of Postgres. `reserve` (a queue): the due head ({@link dueHeadBySeeks}) and the expired claim of the queue compete,
+ * The id a claim on MySQL with the column `priority` picks, without a lock (a claim runs only at READ COMMITTED, see {@link requireReadCommitted}), by the rule of Postgres. `reserve` (a queue): the due head ({@link dueHeadBySeeks}) and the expired claim of the queue compete,
  * the lower `(priority, available_at, id)` wins; beyond the bound of priorities the due head is {@link beyondHeadsStatement}'s. `reserveAny`: the oldest expired claim, else the due head of each queue
  * (but `except`) that became due first. The queues are walked one priority at a time, all of them together: {@link queueHeadsStatement} answers for the lowest priority of every queue with a due job, then
  * {@link queueLevelStatement} for the next priority of the queues that are still open (one statement for each {@link LEVEL_QUEUES} of them, at each priority up to the bound). The queues still open at the bound get their due head from {@link beyondHeadsStatement}, which reads only their own not-due jobs, once.
@@ -996,7 +1035,7 @@ async function pickBySeeks(
 }
 
 /**
- * A claim on MySQL by pick, as {@link claimPicked} is on Postgres: `pick` chooses without a lock (at `SERIALIZABLE` a share-locking read, see {@link ownTransaction}), the pick is locked by its id and written ({@link writeClaim}); a pick another
+ * A claim on MySQL by pick, as {@link claimPicked} is on Postgres: `pick` chooses without a lock (a claim runs only at READ COMMITTED, see {@link requireReadCommitted}), the pick is locked by its id and written ({@link writeClaim}); a pick another
  * worker holds or took is left out of the next one, at most {@link PICK_ATTEMPTS} times. Then {@link claimLocking} takes what it can lock in the order of its locking reads,
  * not the pick's (with the column `priority`, whatever the priority), also when the picks found only jobs this claim left out, so that a claim finds nothing only when no
  * claimable job is free.
@@ -1004,7 +1043,7 @@ async function pickBySeeks(
 async function claimPickedOnMysql(
   sql: Sql,
   db: Connection<any>,
-  args: MysqlClaim & { joined: boolean },
+  args: MysqlClaim & { idIndex: string },
   pick: (excluded: readonly number[]) => Promise<number | string | null>,
 ): Promise<Claimed | undefined> {
   const excluded: number[] = [];
@@ -1014,8 +1053,7 @@ async function claimPickedOnMysql(
     const id = await pick(excluded);
 
     if (id === null) {
-      // Inside a transaction of the app the picks are plain reads of its snapshot (REPEATABLE READ): a job committed since is not in it, so a pick that found nothing asks the locking reads, which see the latest data.
-      if (excluded.length === 0 && !args.joined) return undefined;
+      if (excluded.length === 0) return undefined;
       break;
     }
 
@@ -1024,6 +1062,7 @@ async function claimPickedOnMysql(
         id,
         now,
         expired,
+        idIndex: args.idIndex,
         ...(queue === undefined ? { except: args.except ?? [] } : { queue }),
       }).execute(db)
     ).rows[0];
@@ -1040,7 +1079,7 @@ async function claimPickedOnMysql(
 async function claimByPriority(
   sql: Sql,
   db: Connection<any>,
-  args: MysqlClaim & { joined: boolean },
+  args: MysqlClaim & { idIndex: string },
 ): Promise<Claimed | undefined> {
   return claimPickedOnMysql(sql, db, args, (excluded) => pickBySeeks(sql, db, { ...args, excluded }));
 }
@@ -1049,13 +1088,13 @@ async function claimByPriority(
  * A claim on MySQL without the column `priority`: of a named queue by {@link queuePickStatement}, of `reserveAny` with `except` by {@link expiredAnyStatement} and then
  * {@link duePickAnyStatement} (the expired claims first, then the due job by `available_at` and id). `reserveAny` without `except` reads through {@link FAIR_CLAIM_INDEX}
  * with locking reads alone: they filter only on that index's columns and lock the row they take, and keep locked the index entries of the rows they skipped until the claim ends. The locking reads that follow lost picks ({@link claimLocking}) still
- * lock the rows of an excluded queue they meet. In a transaction of our own (READ COMMITTED) only until the read drops the row; inside a transaction of the app at REPEATABLE READ or
- * SERIALIZABLE they keep those locks until the app's transaction ends, and the worst case is an `except` that covers every queue.
+ * lock the rows of an excluded queue they meet. In a transaction of our own only until the read drops the row; inside a transaction of the app (always READ COMMITTED, see {@link requireReadCommitted})
+ * they keep the index entries of the rows they skipped until the app's transaction ends.
  */
 async function claimWithoutPriority(
   sql: Sql,
   db: Connection<any>,
-  args: MysqlClaim & { joined: boolean },
+  args: MysqlClaim & { idIndex: string },
 ): Promise<Claimed | undefined> {
   const { queue, now, expired } = args;
 
@@ -1100,25 +1139,36 @@ async function claimLocking(sql: Sql, db: Connection<any>, args: MysqlClaim): Pr
 }
 
 /**
- * The claim of one job on MySQL: a read picks the job, and the write by its id follows in the same transaction, which {@link ownTransaction} opens at READ COMMITTED. The row
+ * The claim of one job on MySQL: a read picks the job, and the write by its id follows in the same transaction, which {@link ownTransaction} opens at READ COMMITTED (inside a transaction of the app the claim runs only if that began at READ COMMITTED, {@link requireReadCommitted}). The row
  * the write takes was locked by a locking read (`for update skip locked`: a row another worker holds is not waited for, and not taken). MySQL
  * refuses `update … where id = (select … from jobs)` on the table it changes (errno 1093), and has no `returning`; the attempt count the write sets is the one
  * the locked row had plus one — a locking read is never served from a snapshot, so it is the latest committed value.
  * Without the column `priority`, `reserve` (a queue) takes the oldest claimable job by id, as the other databases do: a plain read picks it ({@link queuePickStatement}), and it is
- * locked by its id; after {@link PICK_ATTEMPTS} lost picks, or inside a transaction of the app when the picks found nothing, the locking reads of {@link QUEUE_DUE_INDEX}
+ * locked by its id; after {@link PICK_ATTEMPTS} lost picks, the locking reads of {@link QUEUE_DUE_INDEX}
  * take what they can lock ({@link claimPickedOnMysql}). `reserveAny` takes an expired claim first, then the job due first: with `except` by plain picks locked by id like a queue ({@link duePickAnyStatement}; the fallback locking
- * reads lock the rows of an excluded queue they meet until they drop them, or in a transaction of the app at REPEATABLE READ or SERIALIZABLE until that transaction ends), without it by locking reads through {@link FAIR_CLAIM_INDEX} in its order. With the column, every claim follows the priority rules of Postgres: {@link claimByPriority}.
+ * reads lock the rows of an excluded queue they meet until they drop them, or in a transaction of the app, which a claim joins only at READ COMMITTED, they keep the index entries of the rows they skipped until that transaction ends), without it by locking reads through {@link FAIR_CLAIM_INDEX} in its order. With the column, every claim follows the priority rules of Postgres: {@link claimByPriority}.
  * A claim that deadlocks was rolled back whole and runs again (at most three times
  * when this code owns the transaction); a claim that found nothing answers `undefined`, and so does one whose write matched no row once the picks are used up — never a job it did not take.
  */
 async function claimOnMysql(connection: Used, args: MysqlClaim & { priority: boolean }): Promise<Claimed | undefined> {
-  const { sql } = connection;
+  const { sql, idIndex } = connection;
+
+  // Only the shape check of `jobs` sets it, and every MySQL connection went through it ({@link DatabaseQueueDriver}); without it the lock by id has no index to name.
+  if (idIndex === undefined) throw new Error('The shape check of jobs named no unique index on its id.');
+  // `reserve` and `reserveAny` refused already, before their shape check; asked again here so the guard holds for every caller. It sends no statement.
+  await requireReadCommitted(connection);
+
   const joined = joinsTransaction(connection);
 
   return ownTransaction(connection, async (db) => {
-    if (!args.priority) return claimWithoutPriority(sql, db, { ...args, joined });
+    // A transaction this code opened on a `db` that runs inside a transaction of the app (a driver built without `inTransaction`) is a savepoint, which has no level of its own:
+    // the driver records none for it, and the claim would run at the level of the app's transaction. Fail closed; the refusal rolls the savepoint back.
+    if (!joined && isTransaction(db) && (await connection.transactionIsolation(db)) !== 'read committed')
+      throw new QueueError(CLAIM_ISOLATION);
 
-    return claimByPriority(sql, db, { ...args, joined });
+    if (!args.priority) return claimWithoutPriority(sql, db, { ...args, idIndex });
+
+    return claimByPriority(sql, db, { ...args, idIndex });
   });
 }
 
@@ -1562,7 +1612,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   #column: Promise<boolean> | undefined;
   #tables: Promise<boolean> | undefined;
   /** MySQL: the check of the shape of `jobs`, kept once it passed. */
-  #shapeChecked: Promise<void> | undefined;
+  #shapeChecked: Promise<string> | undefined;
   /** MySQL: the check of the shape of the tables of batches and results, kept once it passed. */
   #compositionChecked: Promise<void> | undefined;
   /** The transaction of the app this driver writes through (`using(trx)`), if it is one. */
@@ -1591,12 +1641,16 @@ export class DatabaseQueueDriver implements QueueDriver {
         db,
         driver: (await outer()).driver,
         inTransaction: () => (db as { isTransaction?: boolean }).isTransaction === true,
+        isolationLevel: async () => (await use(outer, this.#cache)).transactionIsolation(db as Transaction<any>),
         hasPriority: (through) => this.priorities(through ?? db),
         hasTables: (through) => this.#hasTables(through ?? db),
         keysChecked: async () => {
           const parent = await use(outer, this.#cache);
 
-          if (parent.driver === 'mysql') await this.#checkMysql(db, parent.requireMysqlTables);
+          // Asked for MySQL connections only.
+          if (parent.driver !== 'mysql') throw new Error('Only a MySQL connection has a shape check of jobs.');
+
+          return this.#checkMysql(db, parent.requireMysqlTables);
         },
         compositionChecked: async () => {
           const parent = await use(outer, this.#cache);
@@ -1707,16 +1761,21 @@ export class DatabaseQueueDriver implements QueueDriver {
   async #plain(): Promise<Used> {
     const connection = await use(this.#connection, this.#cache);
 
-    if (connection.driver === 'mysql')
-      await (connection.keysChecked ?? (() => this.#checkMysql(connection.db, connection.requireMysqlTables)))();
+    if (connection.driver !== 'mysql') return connection;
 
-    return connection;
+    return {
+      ...connection,
+      idIndex: await (connection.keysChecked ?? (() => this.#checkMysql(connection.db, connection.requireMysqlTables)))(),
+    };
   }
 
   /** MySQL: the shape of `jobs`, and of the tables of batches and results when they exist; each check is kept once it passed. */
-  async #checkMysql(db: Connection<any>, check: Modules['requireMysqlTables']): Promise<void> {
-    await this.#requireShape(db, check);
+  async #checkMysql(db: Connection<any>, check: Modules['requireMysqlTables']): Promise<string> {
+    const idIndex = await this.#requireShape(db, check);
+
     if (await this.#hasTables(db)) await this.#requireCompositionShape(db, check);
+
+    return idIndex;
   }
 
   /** MySQL: the shape check of the tables of batches and results; kept once it passed, a refusal is checked again by the next call. */
@@ -1724,10 +1783,12 @@ export class DatabaseQueueDriver implements QueueDriver {
     return (this.#compositionChecked ??= check(db, COMPOSITION_TABLE_SHAPES, {
       what: 'QUEUE_DRIVER=database',
       command: 'marmeon make:queue-table',
-    }).catch((error: unknown) => {
-      this.#compositionChecked = undefined;
-      throw error;
-    }));
+    })
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        this.#compositionChecked = undefined;
+        throw error;
+      }));
   }
 
   /** The connection, and whether `jobs` has the column — asked first by every operation that writes or claims. */
@@ -1738,14 +1799,23 @@ export class DatabaseQueueDriver implements QueueDriver {
   }
 
   /** MySQL: the shape check of `jobs` (`requireMysqlTables`); kept once it passed, a refusal is checked again by the next call. */
-  #requireShape(db: Connection<any>, check: Modules['requireMysqlTables']): Promise<void> {
+  #requireShape(db: Connection<any>, check: Modules['requireMysqlTables']): Promise<string> {
     return (this.#shapeChecked ??= check(db, [JOBS_TABLE_SHAPE], {
       what: 'QUEUE_DRIVER=database',
       command: 'marmeon make:queue-table',
-    }).catch((error: unknown) => {
-      this.#shapeChecked = undefined;
-      throw error;
-    }));
+    })
+      .then((keys) => {
+        const idIndex = keys.get(JOBS_TABLE);
+
+        // Fail closed: a check that names no index is no proof of the index the lock hints.
+        if (idIndex === undefined) throw new Error(`The shape check of ${JOBS_TABLE} named no unique index on its id.`);
+
+        return idIndex;
+      })
+      .catch((error: unknown) => {
+        this.#shapeChecked = undefined;
+        throw error;
+      }));
   }
 
   /** A priority as the table takes it: a whole number from -1000 to 1000, and other than 0 only with the column. Throws a `QueueError` before any SQL. */
@@ -1755,6 +1825,13 @@ export class DatabaseQueueDriver implements QueueDriver {
     if (checked !== 0 && !column) throw new QueueError(`The jobs table ${PRIORITY_COLUMN_MISSING}`);
 
     return checked;
+  }
+
+  /** MySQL: a claim inside a transaction not begun at READ COMMITTED is refused before the driver sends anything, the shape check included ({@link requireReadCommitted}). */
+  async #refuseUnlessReadCommitted(): Promise<void> {
+    const connection = await this.#connection();
+
+    if (connection.driver === 'mysql') await requireReadCommitted(connection);
   }
 
   async joinsTransaction(): Promise<boolean> {
@@ -1886,6 +1963,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   }
 
   async reserve(queues: readonly string[]): Promise<ReservedJob | undefined> {
+    await this.#refuseUnlessReadCommitted();
     const connection = await this.#use();
     const { db, sql, driver, column } = connection;
 
@@ -1895,7 +1973,13 @@ export class DatabaseQueueDriver implements QueueDriver {
       const expired = now - this.#retryAfterSeconds * 1000;
 
       if (driver === 'mysql') {
-        const row = await claimOnMysql(connection, { now, expired, queue, priority: column, bounds: this.#pickBounds });
+        const row = await claimOnMysql(connection, {
+          now,
+          expired,
+          queue,
+          priority: column,
+          bounds: this.#pickBounds,
+        });
 
         if (row)
           return { id: String(row.id), queue: row.queue, payload: row.payload, attempts: Number(row.attempts), reservedAt: now };
@@ -1935,6 +2019,7 @@ export class DatabaseQueueDriver implements QueueDriver {
    * See {@link claimAnyStatement} and {@link pickAnyStatement} for why the statements look the way they do.
    */
   async reserveAny(except: readonly string[] = []): Promise<ReservedJob | undefined> {
+    await this.#refuseUnlessReadCommitted();
     const connection = await this.#use();
     const { db, sql, driver, column } = connection;
 
@@ -1943,7 +2028,13 @@ export class DatabaseQueueDriver implements QueueDriver {
     const expired = now - this.#retryAfterSeconds * 1000;
 
     if (driver === 'mysql') {
-      const row = await claimOnMysql(connection, { now, expired, except, priority: column, bounds: this.#pickBounds });
+      const row = await claimOnMysql(connection, {
+        now,
+        expired,
+        except,
+        priority: column,
+        bounds: this.#pickBounds,
+      });
 
       return row
         ? { id: String(row.id), queue: row.queue, payload: row.payload, attempts: Number(row.attempts), reservedAt: now }
@@ -2720,6 +2811,7 @@ export class DatabaseFailedJobStore implements FailedJobStore {
           what: 'QUEUE_FAILED_DRIVER=database',
           command: 'marmeon make:queue-table',
         })
+        .then(() => undefined)
         .catch((error: unknown) => {
           this.#shapeChecked = undefined;
           throw error;
