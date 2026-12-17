@@ -224,6 +224,16 @@ Some MJML components would load an image from a host of someone else when you gi
 
 MJML is a library of its own. A new app has it, and an app without it gets `pnpm add mjml@^5` in the error of its first MJML mail.
 
+MJML 5.4 installs `glob` 13 and `minimatch` 10 through `mjml-cli` and `js-beautify`, and both versions have open advisories that only
+`glob` 14.0.6 and `minimatch` 11.0.8 fix. A mail never loads them: only the command-line programs of `mjml` and `js-beautify` do. To
+install the fixed versions anyway, add the overrides that the Marmeon repository uses to your `pnpm-workspace.yaml`:
+
+```yaml title="pnpm-workspace.yaml"
+overrides:
+  glob@13: ^14.0.9
+  minimatch@10: ^11.0.10
+```
+
 The starter kit's mails are React views with a shared frame: `modules/auth/mail/Layout.tsx`, a component that takes the translator, the preview text
 and the mail's body as children. Each `*View.tsx` nests its own body into it, and the mail classes call `toMjml(ResetPasswordView, props)` from
 `@marmeon/react/mail`. Here is a shorter version of the frame, without the styles and the footer:
