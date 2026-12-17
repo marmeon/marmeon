@@ -493,11 +493,37 @@ export class Route<
   ): RouteDefinition<any> {
     const fullPath = joinPaths(this.#attributes.prefix, path);
     // The types refuse this already; a route built without them fails at boot.
-    const request = typeof action === 'function' ? (action as { request?: { schema?: unknown } }).request : undefined;
+    const request =
+      typeof action === 'function'
+        ? (action as { request?: { schema?: unknown; query?: unknown; queryOptions?: { onInvalid?: unknown } } }).request
+        : undefined;
 
     if (request?.schema && methods.every((method) => method === 'GET' || method === 'HEAD')) {
       throw new Error(
         `Route GET ${fullPath}: ${GET_HAS_NO_BODY} — ${(action as { name?: string }).name || 'its controller'} has a body schema.`,
+      );
+    }
+
+    const queryOptions: unknown = request?.queryOptions;
+
+    if (queryOptions !== undefined && queryOptions !== null && (typeof queryOptions !== 'object' || Array.isArray(queryOptions)))
+      throw new Error(
+        `Route ${methods.join('|')} ${fullPath}: queryOptions is ${Array.isArray(queryOptions) ? 'an array' : typeof queryOptions} — use an object such as { onInvalid: 'reject' }.`,
+      );
+
+    const onInvalid = (queryOptions as { onInvalid?: unknown } | null | undefined)?.onInvalid;
+
+    if (onInvalid !== undefined && onInvalid !== 'fallback' && onInvalid !== 'redirect' && onInvalid !== 'reject') {
+      const shown = typeof onInvalid === 'string' ? JSON.stringify(onInvalid) : typeof onInvalid;
+
+      throw new Error(
+        `Route ${methods.join('|')} ${fullPath}: queryOptions.onInvalid is ${shown} — use 'fallback', 'redirect' or 'reject'.`,
+      );
+    }
+
+    if (onInvalid === 'reject' && !request?.query) {
+      throw new Error(
+        `Route ${methods.join('|')} ${fullPath}: queryOptions.onInvalid 'reject' needs a query schema — defineRequest({ query: r.query({ … }), queryOptions }).`,
       );
     }
 

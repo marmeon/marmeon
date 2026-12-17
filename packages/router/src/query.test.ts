@@ -1,6 +1,7 @@
 import * as v from 'valibot';
-import { describe, expect, expectTypeOf, it } from 'vitest';
-import { defineRequest, parseQuery, queryInput, type ContextOf, type QueryOf } from './request-definition.ts';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { HttpError } from './errors.ts';
+import { defineRequest, ValidationError, parseQuery, queryInput, type ContextOf, type QueryOf } from './request-definition.ts';
 import { Route } from './route.ts';
 import { Router, type ResponseContext } from './router.ts';
 import type { EmptyObject, HttpContext } from './types.ts';
@@ -26,6 +27,30 @@ class ListPeopleController {
   static request = ListPeopleRequest;
   handle(ctx: ContextOf<typeof ListPeopleRequest>) {
     return { query: ctx.query };
+  }
+}
+
+const StrictPeopleRequest = defineRequest({ query: peopleQuery, queryOptions: { onInvalid: 'reject' } });
+const ForbiddenStrictRequest = defineRequest({
+  query: peopleQuery,
+  queryOptions: { onInvalid: 'reject' },
+  authorize: () => false,
+});
+let strictCalls = 0;
+
+class StrictPeopleController {
+  static request = StrictPeopleRequest;
+  handle(ctx: ContextOf<typeof StrictPeopleRequest>) {
+    strictCalls++;
+
+    return { query: ctx.query };
+  }
+}
+
+class ForbiddenStrictController {
+  static request = ForbiddenStrictRequest;
+  handle() {
+    return null;
   }
 }
 
@@ -120,6 +145,9 @@ describe('query schema', () => {
         Route.get('/people', ListPeopleController);
         Route.get('/members', CanonicalPeopleController);
         Route.post('/people', ListPeopleController); // a query schema on a POST: parsed too, never redirected
+        Route.get('/strict', StrictPeopleController);
+        Route.post('/strict', StrictPeopleController);
+        Route.get('/forbidden', ForbiddenStrictController);
       }),
     );
     let seen: ResponseContext | undefined;
@@ -197,6 +225,340 @@ describe('query schema', () => {
       expect(await response.json()).toEqual({ q: 'ada' });
     });
 
+    describe("onInvalid: 'reject'", () => {
+      const outcome = async (method: string, path: string) => {
+        strictCalls = 0;
+        try {
+          return { response: await dispatch(method, path), error: undefined };
+        } catch (error) {
+          return { response: undefined, error: error as HttpError };
+        }
+      };
+
+      it('answers 400 naming an unknown key, and does not run the handler', async () => {
+        const { error } = await outcome('GET', '/strict?srot=name');
+
+        expect(error).toBeInstanceOf(HttpError);
+        expect(error?.status).toBe(400);
+        expect(error?.message).toBe('Invalid query parameters: "srot".');
+        expect(strictCalls).toBe(0);
+      });
+
+      it('answers 400 naming a key with an invalid value, not the value', async () => {
+        const { error } = await outcome('GET', '/strict?sort=DROP%20TABLE&page=2');
+
+        expect(error?.status).toBe(400);
+        expect(error?.message).toBe('Invalid query parameters: "sort".');
+      });
+
+      it('answers 400 for a repeated key of a scalar field', async () => {
+        const { error } = await outcome('GET', '/strict?sort=name&sort=-name');
+
+        expect(error?.status).toBe(400);
+        expect(error?.message).toBe('Invalid query parameters: "sort".');
+      });
+
+      it('lets a valid query and an empty query through', async () => {
+        const valid = await outcome('GET', '/strict?sort=-name&page=2&tag=admin');
+
+        expect(strictCalls).toBe(1);
+        const empty = await outcome('GET', '/strict');
+
+        expect(valid.response?.status).toBe(200);
+        expect(await valid.response?.json()).toEqual({
+          query: { q: '', sort: '-name', page: 2, archived: false, tag: ['admin'] },
+        });
+        expect(empty.response?.status).toBe(200);
+        expect(strictCalls).toBe(1);
+      });
+
+      it('never refuses the signature and expires of a signed URL, and keeps them out of ctx.query', async () => {
+        const { response } = await outcome('GET', `/strict?sort=name&expires=1&signature=${'a'.repeat(64)}`);
+
+        expect(response?.status).toBe(200);
+        expect(await response?.json()).toEqual({ query: { q: '', sort: 'name', page: 1, archived: false, tag: [] } });
+      });
+
+      it('counts an empty value a schema rejects (Valibot toNumber) as invalid', async () => {
+        const { error } = await outcome('GET', '/strict?page=');
+
+        expect(error?.message).toBe('Invalid query parameters: "page".');
+      });
+
+      describe('a schema whose JSON Schema converter fails', () => {
+        const SIGNED = `?expires=1&signature=${'a'.repeat(64)}`;
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown) => unhandled.push(reason);
+
+        const withConverter = (input: () => unknown) => {
+          const schema = v.object({ sort: v.optional(v.picklist(['name']), 'name') });
+          const standard = schema['~standard'];
+          const wrapped = {
+            '~standard': {
+              version: standard.version,
+              vendor: standard.vendor,
+              validate: standard.validate,
+              jsonSchema: { input },
+            },
+          } as unknown as typeof schema;
+          const request = defineRequest({ query: wrapped, queryOptions: { onInvalid: 'reject' } });
+
+          class Converting {
+            static request = request;
+            handle() {
+              return null;
+            }
+          }
+          const converting = new Router().load(openRoutes((Route) => Route.get('/c', Converting)));
+
+          return (search: string) =>
+            converting
+              .dispatch(converting.routes[0]!, { request: new Request(`http://app.test/c${search}`), params: {} })
+              .catch((caught: unknown) => caught);
+        };
+
+        const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+        beforeEach(() => {
+          unhandled.length = 0;
+          process.on('unhandledRejection', onUnhandled);
+        });
+        afterEach(() => void process.off('unhandledRejection', onUnhandled));
+
+        it.each([
+          [
+            'throws',
+            () => {
+              throw new Error('boom');
+            },
+          ],
+          ['rejects', () => Promise.reject(new Error('later'))],
+        ])('still refuses a stray key and passes a signed link when it %s', async (_name, input) => {
+          const send = withConverter(input);
+
+          expect(((await send('?srot=1')) as HttpError).status).toBe(400);
+          expect(((await send(SIGNED)) as Response).status).toBe(204);
+          await flush();
+          await flush();
+          expect(unhandled).toEqual([]);
+        });
+
+        it('is not asked when no signed key was dropped', async () => {
+          let asked = 0;
+          const send = withConverter(() => {
+            asked++;
+
+            return {};
+          });
+
+          await send('');
+          await send('?srot=1');
+          expect(asked).toBe(0);
+          await send(SIGNED);
+          expect(asked).toBe(1);
+        });
+      });
+
+      it('lets an invalid expires of a Valibot field without a default through (the remaining miss)', async () => {
+        const request = defineRequest({
+          query: v.object({ expires: v.optional(v.picklist(['day', 'week'])) }),
+          queryOptions: { onInvalid: 'reject' },
+        });
+
+        class Taking {
+          static request = request;
+          handle() {
+            return null;
+          }
+        }
+        const taking = new Router().load(openRoutes((Route) => Route.get('/t', Taking)));
+        const response = await taking.dispatch(taking.routes[0]!, {
+          request: new Request('http://app.test/t?expires=garbage'),
+          params: {},
+        });
+
+        expect(response.status).toBe(204); // the handler ran: nothing refused it
+      });
+
+      it('names a repeated unknown key once', async () => {
+        const { error } = await outcome('GET', '/strict?x=1&x=2');
+
+        expect(error?.message).toBe('Invalid query parameters: "x".');
+      });
+
+      it('lists every key when a check over the whole object fails', async () => {
+        const wholeObject = defineRequest({
+          query: v.pipe(
+            v.object({ a: v.optional(v.string(), '') }),
+            v.check((input) => input.a === '' || input.a === 'ok'),
+          ),
+          queryOptions: { onInvalid: 'reject' },
+        });
+
+        class WholeController {
+          static request = wholeObject;
+          handle() {
+            return null;
+          }
+        }
+        const whole = new Router().load(openRoutes((Route) => Route.get('/whole', WholeController)));
+        const error = await whole
+          .dispatch(whole.routes[0]!, { request: new Request('http://app.test/whole?a=no&b=2'), params: {} })
+          .catch((caught: HttpError) => caught);
+
+        expect((error as HttpError).message).toBe('Invalid query parameters: "a", "b".');
+      });
+
+      it('exempts signature and expires only where the schema does not take them', async () => {
+        const takes = defineRequest({
+          query: v.object({ expires: v.optional(v.picklist(['soon', 'late']), 'soon') }),
+          queryOptions: { onInvalid: 'reject' },
+        });
+
+        class TakesController {
+          static request = takes;
+          handle() {
+            return null;
+          }
+        }
+        const taking = new Router().load(openRoutes((Route) => Route.get('/takes', TakesController)));
+        const error = await taking
+          .dispatch(taking.routes[0]!, { request: new Request('http://app.test/takes?expires=garbage'), params: {} })
+          .catch((caught: HttpError) => caught);
+
+        expect((error as HttpError).status).toBe(400);
+        expect((error as HttpError).message).toBe('Invalid query parameters: "expires".');
+        expect((await outcome('GET', '/strict?signature=x&expires=1')).response?.status).toBe(200);
+      });
+
+      it('answers 400 before the body is validated', async () => {
+        const withBody = defineRequest({
+          schema: v.object({ name: v.string() }),
+          query: peopleQuery,
+          queryOptions: { onInvalid: 'reject' },
+        });
+
+        class BodyController {
+          static request = withBody;
+          handle() {
+            return null;
+          }
+        }
+        const posting = new Router().load(openRoutes((Route) => Route.post('/body', BodyController)));
+        const error = await posting
+          .dispatch(posting.routes[0]!, {
+            request: new Request('http://app.test/body?srot=1', {
+              method: 'POST',
+              body: '{}',
+              headers: { 'content-type': 'application/json' },
+            }),
+            params: {},
+          })
+          .catch((caught: unknown) => caught);
+
+        expect(error).toBeInstanceOf(HttpError);
+        expect(error).not.toBeInstanceOf(ValidationError);
+        expect((error as HttpError).status).toBe(400);
+      });
+
+      it('refuses a request an interceptor claims, without calling the interceptor', async () => {
+        let answered = 0;
+        const claiming = new Router().load(openRoutes((Route) => Route.post('/claimed', StrictPeopleController)));
+
+        claiming.intercept({
+          claims: (request) => request.headers.has('x-upload'),
+          answer: () => {
+            answered += 1;
+
+            return new Response('uploaded');
+          },
+        });
+        const send = (path: string) =>
+          claiming
+            .dispatch(claiming.routes[0]!, {
+              request: new Request(`http://app.test${path}`, { method: 'POST', headers: { 'x-upload': '1' } }),
+              params: {},
+            })
+            .catch((caught: unknown) => caught);
+
+        expect(((await send('/claimed?srot=1')) as HttpError).status).toBe(400);
+        expect(answered).toBe(0);
+        expect(((await send('/claimed')) as Response).status).toBe(200);
+        expect(answered).toBe(1);
+      });
+
+      it('refuses __proto__', async () => {
+        const { error } = await outcome('GET', '/strict?__proto__=x');
+
+        expect(error?.status).toBe(400);
+        expect(error?.message).toBe('Invalid query parameters: "__proto__".');
+      });
+
+      it('refuses on every method', async () => {
+        const { error } = await outcome('POST', '/strict?srot=1');
+
+        expect(error?.status).toBe(400);
+      });
+
+      it('escapes a key, shows at most five and cuts a long one to 40 characters', async () => {
+        const escaped = await outcome('GET', '/strict?a%22%0Ab=1');
+
+        expect(escaped.error?.message).toBe('Invalid query parameters: "a\\"\\nb".');
+        expect(escaped.error?.message).not.toContain('\n');
+
+        const many = await outcome('GET', '/strict?k1=1&k2=1&k3=1&k4=1&k5=1&k6=1');
+
+        expect(many.error?.message).toBe('Invalid query parameters: "k1", "k2", "k3", "k4", "k5", ….');
+
+        const long = await outcome('GET', `/strict?${'x'.repeat(100)}=1`);
+
+        expect(long.error?.message).toBe(`Invalid query parameters: "${'x'.repeat(40)}".`);
+      });
+
+      it('answers 403 before 400 when authorize refuses', async () => {
+        const { error } = await outcome('GET', '/forbidden?srot=1');
+
+        expect(error?.status).toBe(403);
+      });
+
+      it('carries its translation key and the shown keys', async () => {
+        const { error } = await outcome('GET', '/strict?srot=1');
+
+        expect(error?.translation).toEqual({ key: 'marmeon.errors.query', params: { keys: '"srot"' } });
+      });
+
+      const register = (request: unknown) => {
+        class Untyped {
+          static request = request;
+          handle() {
+            return null;
+          }
+        }
+
+        return () =>
+          new Router().load(openRoutes((Route) => (Route.get as (path: string, action: unknown) => void)('/x', Untyped)));
+      };
+
+      it('refuses an unknown onInvalid at boot', () => {
+        expect(register({ query: peopleQuery, queryOptions: { onInvalid: 'strict' } })).toThrow(
+          `Route GET /x: queryOptions.onInvalid is "strict" — use 'fallback', 'redirect' or 'reject'.`,
+        );
+        expect(register({ query: peopleQuery, queryOptions: { onInvalid: 3 } })).toThrow('onInvalid is number');
+        expect(register({ query: peopleQuery, queryOptions: 'reject' })).toThrow('queryOptions is string');
+        expect(register({ query: peopleQuery, queryOptions: ['reject'] })).toThrow('queryOptions is an array');
+        expect(register({ query: peopleQuery, queryOptions: null })).not.toThrow();
+        expect(register({ query: peopleQuery, queryOptions: { onInvalid: 'reject', extra: true } })).not.toThrow();
+      });
+
+      it("refuses 'reject' without a query schema at boot, and still accepts the other two", () => {
+        expect(register({ queryOptions: { onInvalid: 'reject' } })).toThrow(
+          "Route GET /x: queryOptions.onInvalid 'reject' needs a query schema",
+        );
+        expect(register({ queryOptions: { onInvalid: 'fallback' } })).not.toThrow();
+        expect(register({ queryOptions: { onInvalid: 'redirect' } })).not.toThrow();
+      });
+    });
+
     it('refuses a GET route whose request validates a body — at boot, for code the types did not check', () => {
       const WithBody = defineRequest({ schema: v.object({ name: v.string() }) });
 
@@ -269,4 +631,12 @@ export function queryTypeTests(): void {
   }
   // @ts-expect-error -- 5: ctx.query is the parsed query, not URLSearchParams
   GuestRoute.get('/raw', RawReader);
+
+  // onInvalid is a union of three strings, not `string`.
+  // @ts-expect-error -- 6: 'strict' is not an onInvalid value
+  defineRequest({ query: peopleQuery, queryOptions: { onInvalid: 'strict' } });
+
+  defineRequest({ query: peopleQuery, queryOptions: { onInvalid: 'reject' } });
+  defineRequest({ schema: v.object({ name: v.string() }), query: peopleQuery, queryOptions: { onInvalid: 'reject' } });
+  defineRequest({ queryOptions: { onInvalid: 'redirect' } });
 }

@@ -1,7 +1,7 @@
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 import { Clock, durationToSeconds, type Duration } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
-import { fillPath, localeAddress } from '@marmeon/router/internal';
+import { fillPath, localeAddress, SIGNED_URL_KEYS } from '@marmeon/router/internal';
 import { EncryptionConfig } from '@marmeon/encryption';
 import {
   HttpError,
@@ -114,7 +114,7 @@ export class UrlSigner {
     const query = new URLSearchParams();
 
     for (const [key, value] of Object.entries(options.query ?? {})) {
-      if (key === 'signature' || key === 'expires') throw new Error(`"${key}" is reserved in signed URLs.`);
+      if (SIGNED_URL_KEYS.has(key)) throw new Error(`"${key}" is reserved in signed URLs.`);
       query.set(key, value);
     }
 
@@ -166,7 +166,7 @@ export class UrlSigner {
     if (!route) throw new Error(withCode('H4', `Route [${name}] is not defined.`));
     if (typeof params !== 'object' || params === null)
       throw new TypeError(`Route [${name}] needs its parameters: pass \`{}\` when it has none.`);
-    for (const key of ['signature', 'expires']) if (key in params) throw new Error(`"${key}" is reserved in signed URLs.`);
+    for (const key of SIGNED_URL_KEYS) if (key in params) throw new Error(`"${key}" is reserved in signed URLs.`);
     // The same code path as `Router.url()`: path parameters into the path, the rest into the query. The page of the locale without a
     // prefix is signed at its address (`/x`): signed as `/de/x`, the link would be answered with a redirect, which the check refuses.
     const bare = route.localized && typeof params.locale === 'string' && params.locale === this.#router.unprefixedLocale;

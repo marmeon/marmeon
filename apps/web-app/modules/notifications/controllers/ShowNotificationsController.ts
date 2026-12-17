@@ -17,9 +17,13 @@ export interface NotificationItem {
   readonly read: boolean;
 }
 
-/** The list's query: where "load more" goes on — an encrypted cursor (a made-up or changed one is a 400). */
+/**
+ * The list's query: where "load more" goes on — an encrypted cursor (a made-up or changed one is a 400). Its URLs come from
+ * "load more" only, so a key the list does not take is a 400 as well.
+ */
 export const ShowNotificationsRequest = defineRequest({
   query: r.query({ cursor: r.string().optional() }),
+  queryOptions: { onInvalid: 'reject' },
 });
 
 /** How many notifications a page of the list shows. */

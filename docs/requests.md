@@ -175,6 +175,44 @@ A `GET` with an invalid or unknown field can go to its clean URL instead. `query
 a 302 to the same path with only the valid fields that differ from their defaults, so the address bar shows what the page shows.
 Requests of other methods always fall back.
 
+`queryOptions: { onInvalid: 'reject' }` answers a 400 when the URL has a key the schema drops, whether the key is unknown
+(`?srot=name`) or its value is invalid (`?sort=nmae`). The message names the keys, never the values.
+
+- It covers every method, and a request an interceptor answers, such as an upload target. The 400 comes before the body is
+  validated.
+- `__proto__` counts as a refused key.
+- The `signature` and `expires` of a [signed URL](urls.md#signed-urls) never count when the schema does not take a field of that
+  name, so a signed link passes. A schema that publishes no JSON Schema and has no default for such a field, as a Valibot field
+  that is only `optional()`, is the one miss: an invalid value there passes.
+
+It suits a page whose links only your own code builds, such as an admin area:
+
+```ts title="modules/notes/controllers/ListArchivedNotesController.ts"
+import { Controller, defineRequest, type ContextOf } from '@marmeon/http';
+import { rules as r } from '@marmeon/validation';
+
+export const ListArchivedNotesRequest = defineRequest({
+  query: r.query({
+    sort: r.in(['title', '-title']).default('title'),
+    page: r.integer().min(1).default(1),
+  }),
+  queryOptions: { onInvalid: 'reject' },
+});
+
+export class ListArchivedNotesController extends Controller {
+  static request = ListArchivedNotesRequest;
+
+  handle(ctx: ContextOf<typeof ListArchivedNotesRequest>) {
+    return this.view('notes/Archive', { query: ctx.query });
+  }
+}
+```
+
+Leave it off a public page: others add keys to your links (`utm_source`, `fbclid`), and each of them would answer 400. It helps
+you find a mistyped key, but it is no security check, because `r.query` drops a key it does not know, so it never reaches
+`ctx.query` in any mode. A route that sets `'reject'` without a `query` schema, or an `onInvalid` other than `'fallback'`,
+`'redirect'` and `'reject'`, fails when the app starts.
+
 The page gets the parsed query and its defaults with it, so the browser never parses a URL itself. `<Link query>` and
 `useQueryState()` are typed by the same schema, and the [pagination](pagination.md#searching-and-sorting) page shows them. A
 [data table](tables.md#the-url-is-strict) is stricter on purpose: an unknown sort or filter there answers 400.

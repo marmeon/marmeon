@@ -133,7 +133,7 @@ without changing it for the others.
 remember where it stopped between two values.
 
 A string with a NUL character (`\0`) is no string for `r.string()`, and so for every rule made from it: the field says "must be a string", since Postgres refuses the character and a
-save would end in a 500. In a [query](#queries) there is no message: the field falls back to its default, like any value the schema rejects.
+save would end in a 500. In a [query](#queries) there is no message: the field falls back to its default, like any value the schema rejects (unless `queryOptions: { onInvalid: 'reject' }` answers 400, see [requests](requests.md#how-a-query-is-parsed)).
 
 The catalogue covers what apps use. `custom()` covers the rest.
 
@@ -555,7 +555,7 @@ limit are `marmeon.validation.upload.width`, `.height` and `.pixels`.
 
 ## Queries
 
-`r.query({ … })` reads a URL. A query never answers 422: a field the schema rejects falls back to its default. So every field needs
+`r.query({ … })` reads a URL. A query never answers 422: a field the schema rejects falls back to its default, or with `onInvalid: 'reject'` answers 400. So every field needs
 one or is `optional()`, and its rule must take a string, as `r.integer()`, `r.boolean()`, `r.in([10, 25])` and `r.array()` with a
 repeated key do. `pageQuery()` of `@marmeon/database` brings the fields of a paginated list:
 
@@ -569,7 +569,9 @@ query: r.query({
 ```
 
 The [requests](requests.md#query-schemas) page explains how a query is parsed, and the [pagination](pagination.md) page builds a
-list on it. A [data table's](tables.md#the-url-is-strict) query is stricter on purpose: it answers 400.
+list on it. A [data table's](tables.md#the-url-is-strict) query is stricter on purpose: it answers 400, and
+`queryOptions: { onInvalid: 'reject' }` makes any query refuse a URL with a key the schema does not take
+([requests](requests.md#how-a-query-is-parsed)).
 
 ## A schema built per request
 

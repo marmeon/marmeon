@@ -20,6 +20,7 @@ import { answeredMethods, shownMethods } from './route-table.ts';
 import {
   authorizeRequest,
   nothingToValidate,
+  refuseQuery,
   unauthorized,
   validateRequest,
   ValidationError,
@@ -1074,6 +1075,9 @@ export class Router {
                   400,
                   'A live validation (x-marmeon-validate) is answered by its route’s validation, never by an interceptor such as an upload target.',
                 );
+
+              // An interceptor answers before any validation: a query the request refuses is refused here too.
+              if (request) await refuseQuery(request, finalCtx);
 
               return interceptor.answer(finalCtx, request, resolve);
             }

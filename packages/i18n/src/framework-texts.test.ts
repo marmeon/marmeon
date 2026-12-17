@@ -48,6 +48,13 @@ describe('lang/marmeon — the app rewords and translates the framework’s text
     expect(text('marmeon.errors.csrf')).toBe('CSRF token mismatch.');
   });
 
+  it('words the rejected query in English and German', async () => {
+    const { text } = await boot({}, { APP_LOCALES: 'en,de' });
+
+    expect(text('marmeon.errors.query', 'en', { keys: '"srot"' })).toBe('Invalid query parameters: "srot".');
+    expect(text('marmeon.errors.query', 'de', { keys: '"srot"' })).toBe('Ungültige URL-Parameter: "srot".');
+  });
+
   it('rewords German over the framework’s German when APP_LOCALES spells it DE', async () => {
     const { text } = await boot(
       { 'lang/marmeon/de.ts': `export default { status: { '404': 'Seite weg' } };` },

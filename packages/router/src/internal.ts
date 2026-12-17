@@ -29,7 +29,7 @@ export { withQueuedCookies } from './cookies.ts';
 export { isResponse, knownLength, sizedJson, sizedResponse } from './response.ts';
 export { keepFromSharedCaches, keptFromSharedCaches, SharedCacheWarnings } from './cache-control.ts';
 export { clientIp, createRequestState, dropProtoKeys, requestBytes } from './request.ts';
-export { buildSchema, messageOf, NOT_LIVE } from './request-definition.ts';
+export { buildSchema, messageOf, NOT_LIVE, SIGNED_URL_KEYS } from './request-definition.ts';
 export { isLiveValidation, liveValidationFields, VALIDATE_HEADER, VALIDATED_HEADER } from './live-validation.ts';
 export { requestPath } from './request-path.ts';
 export { answeredMethods, compileRouteTable, shownMethods } from './route-table.ts';
