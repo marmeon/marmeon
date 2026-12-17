@@ -1919,17 +1919,17 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, with a pr
     await withColumn(kind, async ({ driver, connections }) => {
       const database = driver as DatabaseQueueDriver;
 
-      await connections!
-        .get()
-        .transaction()
-        .execute(async (trx) => {
-          const inside = database.using(trx);
+      const begin = connections!.get().transaction();
 
-          expect(await inside.priorities()).toBe(true);
-          await inside.push('default', 'plain', 0);
-          await inside.push('default', 'urgent', 0, { priority: -1 });
-          expect((await inside.reserve(['default']))?.payload).toBe('urgent');
-        });
+      // A claim on MySQL joins only a transaction begun at READ COMMITTED; the other databases take what they are given.
+      await (kind === 'mysql' ? begin.setIsolationLevel('read committed') : begin).execute(async (trx) => {
+        const inside = database.using(trx);
+
+        expect(await inside.priorities()).toBe(true);
+        await inside.push('default', 'plain', 0);
+        await inside.push('default', 'urgent', 0, { priority: -1 });
+        expect((await inside.reserve(['default']))?.payload).toBe('urgent');
+      });
     });
   });
 
@@ -2526,6 +2526,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
             driver: 'mysql',
             inTransaction: () => connections!.inTransaction(),
             transaction: (work, options) => connections!.transaction(() => work(), options),
+            isolationLevel: () => 'read committed',
             hasPriority: async () => true,
           },
           { retryAfterSeconds: 90, clock },
@@ -2556,20 +2557,24 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
 
         await settled(
           'connections.transaction',
-          await connections!.transaction(() => Promise.all([database.reserve(['q']), database.reserve(['q'])])),
+          await connections!.transaction(() => Promise.all([database.reserve(['q']), database.reserve(['q'])]), {
+            isolationLevel: 'read committed',
+          }),
         );
         await settled(
           'using(trx)',
           await db
             .transaction()
+            .setIsolationLevel('read committed')
             .execute((trx: Connection<any>) =>
               Promise.all([database.using(trx).reserve(['q']), database.using(trx).reserve(['q'])]),
             ),
         );
         await settled(
           'reserveAny',
-          await connections!.transaction(() =>
-            Promise.all([database.reserveAny(), database.reserveAny(), database.reserveAny()]),
+          await connections!.transaction(
+            () => Promise.all([database.reserveAny(), database.reserveAny(), database.reserveAny()]),
+            { isolationLevel: 'read committed' },
           ),
         );
       });
@@ -2585,6 +2590,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
             driver: 'mysql',
             inTransaction: () => connections!.inTransaction(),
             transaction: (work, options) => connections!.transaction(() => work(), options),
+            isolationLevel: () => 'read committed',
             hasPriority: async () => true,
           },
           { retryAfterSeconds: 90, clock },
@@ -2599,7 +2605,9 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
           () => Promise.all([database.reserve(['q']), database.reserve(['q'])]),
           () => Promise.all([database.reserveAny(), database.reserveAny()]),
         ]) {
-          const jobs = (await connections!.transaction(take)).flatMap((job) => (job === undefined ? [] : [job]));
+          const jobs = (await connections!.transaction(take, { isolationLevel: 'read committed' })).flatMap((job) =>
+            job === undefined ? [] : [job],
+          );
 
           expect(jobs.map((job) => job.id).sort(), 'two claims, two jobs').toHaveLength(2);
           expect(new Set(jobs.map((job) => job.id)).size).toBe(2);
@@ -2995,7 +3003,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
     }, 180_000);
 
     it.each(['reserve', 'reserveAny'] as const)(
-      'claims in a transaction of the app, with %s, a job that was committed after its first read, when the pick finds nothing',
+      'claims in a transaction of the app begun at READ COMMITTED, with %s, a job that was committed after its first read',
       async (how) => {
         await withColumn('mysql', async ({ connections, clock, driver }) => {
           const db = connections!.get<any>();
@@ -3003,14 +3011,17 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))(
             { db, driver: 'mysql', hasPriority: async () => true },
             { retryAfterSeconds: 90, clock },
           );
-          const claimed = await db.transaction().execute(async (trx: Connection<any>) => {
-            // The snapshot of this transaction (REPEATABLE READ) is taken at its first read.
-            await sql`select count(*) as n from jobs`.execute(trx);
-            await driver.push('mail', 'committed since', 0, { priority: 1 });
-            const through = database.using(trx);
+          const claimed = await db
+            .transaction()
+            .setIsolationLevel('read committed')
+            .execute(async (trx: Connection<any>) => {
+              // The transaction has read before the job is committed: a plain read at READ COMMITTED sees it.
+              await sql`select count(*) as n from jobs`.execute(trx);
+              await driver.push('mail', 'committed since', 0, { priority: 1 });
+              const through = database.using(trx);
 
-            return (how === 'reserve' ? await through.reserve(['mail']) : await through.reserveAny())?.payload;
-          });
+              return (how === 'reserve' ? await through.reserve(['mail']) : await through.reserveAny())?.payload;
+            });
 
           expect(claimed, 'a claimable job was committed since: the claim takes it').toBe('committed since');
         });

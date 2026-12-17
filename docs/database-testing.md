@@ -46,6 +46,7 @@ Your app's code works as it does in production:
 - A transaction the app opens, with `connections.transaction()`, becomes a savepoint inside the test's transaction. A rollback of
   it undoes its own writes only.
   A savepoint has no isolation level, so an `isolationLevel` option has no effect in a test; it applies in production.
+  The queue's claim on MySQL counts the level you asked for, so a test that claims inside `connections.transaction(…, { isolationLevel: 'read committed' })` passes as in production.
 - A statement the database refuses, such as a duplicate key, a failed check or a trigger that raises, does not end the test on
   SQLite: the next query runs. On Postgres it aborts the test's transaction, and every later query of the test fails with
   `current transaction is aborted, commands ignored until end of transaction block`, which names neither the refused statement nor

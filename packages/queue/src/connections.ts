@@ -628,7 +628,10 @@ export function databaseQueueConnection(
   connections: Connections,
   connection: string,
   driver: QueueSqlDriver,
-  internal: Pick<typeof import('@marmeon/database/internal'), 'tableHasColumn' | 'ambientConnectionKey'>,
+  internal: Pick<
+    typeof import('@marmeon/database/internal'),
+    'tableHasColumn' | 'ambientConnectionKey' | 'ambientTransactionIsolation'
+  >,
 ): DatabaseQueueConnection {
   return {
     db: connections.get(connection),
@@ -636,6 +639,7 @@ export function databaseQueueConnection(
     inTransaction: () => connections.inTransaction(connection),
     transaction: queueTransaction(connections, connection),
     transactionKey: () => internal.ambientConnectionKey(connections, connection),
+    isolationLevel: () => internal.ambientTransactionIsolation(connections, connection),
     hasPriority: (through) => internal.tableHasColumn(connections, connection, JOBS_TABLE, PRIORITY_COLUMN, 'integer', through),
     hasTables: (through) =>
       tablesFound((table, column) => internal.tableHasColumn(connections, connection, table, column, undefined, through)),
