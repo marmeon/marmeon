@@ -343,6 +343,12 @@ describe('query schema', () => {
           expect(unhandled).toEqual([]);
         });
 
+        it('reads the fields of an object under anyOf', async () => {
+          const send = withConverter(() => ({ anyOf: [{ properties: { expires: {} } }] }));
+
+          expect(((await send('?expires=garbage')) as HttpError).status).toBe(400);
+        });
+
         it('is not asked when no signed key was dropped', async () => {
           let asked = 0;
           const send = withConverter(() => {
@@ -506,6 +512,13 @@ describe('query schema', () => {
         expect(escaped.error?.message).toBe('Invalid query parameters: "a\\"\\nb".');
         expect(escaped.error?.message).not.toContain('\n');
 
+        // JSON leaves U+2028, U+202E, U+009B and U+0085 as they are: the message shows them as \uXXXX.
+        const invisible = [0x2028, 0x202e, 0x9b, 0x85].map((code) => String.fromCodePoint(code));
+        const hidden = await outcome('GET', `/strict?a${invisible.map(encodeURIComponent).join('b')}c=1`);
+
+        expect(hidden.error?.message).toBe('Invalid query parameters: "a\\u2028b\\u202eb\\u009bb\\u0085c".');
+        for (const char of invisible) expect(hidden.error?.message).not.toContain(char);
+
         const many = await outcome('GET', '/strict?k1=1&k2=1&k3=1&k4=1&k5=1&k6=1');
 
         expect(many.error?.message).toBe('Invalid query parameters: "k1", "k2", "k3", "k4", "k5", ….');
@@ -547,6 +560,7 @@ describe('query schema', () => {
         expect(register({ query: peopleQuery, queryOptions: 'reject' })).toThrow('queryOptions is string');
         expect(register({ query: peopleQuery, queryOptions: ['reject'] })).toThrow('queryOptions is an array');
         expect(register({ query: peopleQuery, queryOptions: null })).not.toThrow();
+        expect(register({ query: peopleQuery, queryOptions: { onInvalid: null } })).not.toThrow();
         expect(register({ query: peopleQuery, queryOptions: { onInvalid: 'reject', extra: true } })).not.toThrow();
       });
 

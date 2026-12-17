@@ -511,7 +511,7 @@ export class Route<
         `Route ${methods.join('|')} ${fullPath}: queryOptions is ${Array.isArray(queryOptions) ? 'an array' : typeof queryOptions} — use an object such as { onInvalid: 'reject' }.`,
       );
 
-    const onInvalid = (queryOptions as { onInvalid?: unknown } | null | undefined)?.onInvalid;
+    const onInvalid = (queryOptions as { onInvalid?: unknown } | null | undefined)?.onInvalid ?? undefined;
 
     if (onInvalid !== undefined && onInvalid !== 'fallback' && onInvalid !== 'redirect' && onInvalid !== 'reject') {
       const shown = typeof onInvalid === 'string' ? JSON.stringify(onInvalid) : typeof onInvalid;

@@ -28,9 +28,11 @@ export interface QueryOptions {
    * `'fallback'` (the default): an invalid field takes its default, an unknown one is ignored. `'redirect'`: the same,
    * and a GET with an invalid or unknown field is redirected (302) to its canonical URL — without them, so the address
    * bar shows what the page shows. Other methods always fall back. `'reject'`: a request of any method whose URL has a
-   * key the schema drops (invalid or unknown) answers 400 naming the keys, never the values; the `signature` and
-   * `expires` of a signed URL never count when the schema does not take a field of that name. A schema that publishes no
-   * JSON Schema and has no default for such a field is the one miss: its invalid value passes. Needs a `query` schema.
+   * key the schema drops (invalid or unknown) answers 400 naming the keys, never the values (braces, apostrophes and control characters in a key show as `\uXXXX`); the `signature` and
+   * `expires` of a signed URL never count when the schema does not take a field of that name. The one miss: a field of
+   * that name with no default that is not among the `properties` of the schema's JSON Schema (it publishes none, its
+   * converter throws or answers async, or the object sits deeper than one `anyOf`/`allOf`/`oneOf`): its invalid value
+   * passes. Needs a `query` schema.
    * See docs/requests.md#how-a-query-is-parsed.
    */
   readonly onInvalid?: 'fallback' | 'redirect' | 'reject';
@@ -549,9 +551,22 @@ function schemaFields(schema: StandardSchemaV1): ReadonlySet<string> {
         throw new TypeError('async converter');
       }
 
-      const properties = described?.properties;
+      const names = new Set<string>();
+      const collect = (node: unknown) => {
+        const properties = (node as { properties?: unknown } | null | undefined)?.properties;
 
-      fields = new Set(typeof properties === 'object' && properties !== null ? Object.keys(properties) : []);
+        if (typeof properties === 'object' && properties !== null) for (const name of Object.keys(properties)) names.add(name);
+      };
+
+      collect(described);
+      // One level of alternatives: an object under `anyOf`, `allOf` or `oneOf` publishes its fields too.
+      for (const list of ['anyOf', 'allOf', 'oneOf'] as const) {
+        const alternatives = (described as Record<string, unknown> | undefined)?.[list];
+
+        if (Array.isArray(alternatives)) alternatives.forEach(collect);
+      }
+
+      fields = names;
     } catch {
       fields = new Set();
     }
@@ -562,12 +577,20 @@ function schemaFields(schema: StandardSchemaV1): ReadonlySet<string> {
   return fields;
 }
 
+/**
+ * Control, format and line-separator characters as `\uXXXX` (JSON leaves some, U+2028, U+202E, U+0085, as they are), and the
+ * message syntax's `{`, `}` and `'` too: the text is a fallback a translator may parse, and no client text may be syntax there.
+ */
+function escapeUnsafe(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}{}']/gu, (char) => `\\u${char.codePointAt(0)!.toString(16).padStart(4, '0')}`);
+}
+
 /** The 400 of `onInvalid: 'reject'`: names at most five keys, each cut and escaped — a key is the client's text. */
 function invalidQuery(keys: readonly string[]): HttpError {
   const shown =
     keys
       .slice(0, 5)
-      .map((key) => JSON.stringify(Array.from(key).slice(0, 40).join('')))
+      .map((key) => escapeUnsafe(JSON.stringify(Array.from(key).slice(0, 40).join(''))))
       .join(', ') + (keys.length > 5 ? ', …' : '');
 
   return new HttpError(400, `Invalid query parameters: ${shown}.`, {}, { key: 'marmeon.errors.query', params: { keys: shown } });
