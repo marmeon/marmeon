@@ -221,12 +221,12 @@ describe("an island's error", () => {
 });
 
 describe('HEAD after a GET that read the body of a Response a module made once', () => {
-  it('answers 403 to the HEAD', async () => {
+  it('answers 500 to the HEAD, with neither the status nor a header of the constant', async () => {
     // The platform's own class, so the constant is native whatever a library did to the global.
     let Platform: typeof Response = Response;
 
     while (Object.getPrototypeOf(Platform) !== Function.prototype) Platform = Object.getPrototypeOf(Platform);
-    const gate = new Platform('no', { status: 403 });
+    const gate = new Platform('no', { status: 403, headers: { 'x-gate': 'closed' } });
 
     class Refuses {
       async handle(_ctx: HttpContext, next: Next<{}>) {
@@ -253,6 +253,50 @@ describe('HEAD after a GET that read the body of a Response a module made once',
     const got = await kernel.request('/gate');
 
     expect(await got.text()).toBe('no');
-    expect((await kernel.request('/gate', { method: 'HEAD' })).status).toBe(403);
+    const head = await kernel.request('/gate', { method: 'HEAD' });
+
+    expect(head.status).toBe(500);
+    expect(head.headers.get('x-gate')).toBeNull();
+    expect(await head.text()).toBe('');
+    expect(await (await kernel.request('/gate')).text()).toBe('{"message":"Server Error"}');
+  });
+});
+
+describe('a Response without a body that a middleware hands out to every request', () => {
+  it('answers 403 to GET and HEAD in any order', async () => {
+    let Platform: typeof Response = Response;
+
+    while (Object.getPrototypeOf(Platform) !== Function.prototype) Platform = Object.getPrototypeOf(Platform);
+    const gate = new Platform(null, { status: 403, headers: { 'x-gate': 'closed' } });
+
+    class Refuses {
+      async handle(_ctx: HttpContext, next: Next<{}>) {
+        await next();
+
+        return gate;
+      }
+    }
+    const application = await createApplication(
+      {
+        root: import.meta.dirname,
+        discover: false,
+        providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider],
+      },
+      {
+        env: { APP_KEY: generateKey(), NODE_ENV: 'test', LOG_LEVEL: 'silent' },
+        override: (container) =>
+          container.make(Router).load(openRoutes((Route) => Route.middleware(Refuses).get('/gate', () => 'x'))),
+      },
+    );
+
+    onTestFinished(() => application.shutdown());
+    const kernel = createHttpKernel(application);
+
+    for (const method of ['GET', 'HEAD', 'HEAD', 'GET', 'GET', 'HEAD']) {
+      const answer = await kernel.request('/gate', { method });
+
+      expect(answer.status).toBe(403);
+      expect(answer.headers.get('x-gate')).toBe('closed');
+    }
   });
 });

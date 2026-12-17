@@ -388,14 +388,15 @@ describe.each(['production', 'development'] as const)('startServer in %s', (mode
     await client.cancelled;
   });
 
-  it('a HEAD after a GET that read the whole body of a Response a module made once answers 403', async () => {
+  it('a HEAD after a GET that read the whole body of a Response a module made once answers 500', async () => {
     const client = await serve(mode);
 
     client.socket.write(get('/gate'));
     while (!client.received().includes('\r\n\r\nno')) await new Promise((resolve) => client.socket.once('data', resolve));
     client.socket.write(get('/gate', 'HEAD') + get('/second'));
     while (!client.received().includes('SECOND')) await new Promise((resolve) => client.socket.once('data', resolve));
-    expect(client.received().match(/HTTP\/1\.1 403 /g)).toHaveLength(2);
+    expect(client.received().match(/HTTP\/1\.1 403 /g)).toHaveLength(1);
+    expect(client.received().match(/HTTP\/1\.1 500 /g)).toHaveLength(1);
   });
 
   it('a listener that rejects ends the connection, and startServer logs it', async () => {
