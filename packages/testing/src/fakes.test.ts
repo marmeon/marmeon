@@ -13,7 +13,8 @@ import { DatabaseServiceProvider } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { FetchServiceProvider, HttpClient } from '@marmeon/fetch';
 import { HttpClientFake } from '@marmeon/fetch/testing';
-import { Mailer, MailServiceProvider } from '@marmeon/mail';
+import { channels } from '@marmeon/core/diagnostics';
+import { fromHtml, html, Mailer, MailServiceProvider, type Mailable } from '@marmeon/mail';
 import { MailFake } from '@marmeon/mail/testing';
 import { Notifications, NotificationServiceProvider } from '@marmeon/notifications';
 import { NotificationFake } from '@marmeon/notifications/testing';
@@ -138,7 +139,7 @@ const env = {
   DB_DRIVER: 'sqlite',
   DB_DATABASE: ':memory:',
   APP_KEY: generateKey(),
-  MAIL_FROM: 'team@example.com',
+  MAIL_FROM_ADDRESS: 'team@example.com',
   CHAT_DRIVER: 'slack',
   CHAT_WEBHOOKS: 'ops=https://hooks.slack.com/services/test-ops',
   QUEUE_DRIVER: 'sync',
@@ -287,6 +288,47 @@ describe('the optional fakes of createTestApp', () => {
     expect(() => row.get(app)).toThrow(new Error(row.real));
     for (const other of cases.filter((candidate) => candidate !== row))
       expect(other.get(app), other.name).toBeInstanceOf(other.fakeClass);
+  });
+
+  it('composes mail from MAIL_FROM_ADDRESS and reports it on the mail.send channel of the app', async () => {
+    class Hello implements Mailable {
+      envelope() {
+        return { to: 'ada@example.com', subject: 'Hello' };
+      }
+
+      content() {
+        return fromHtml(html`<p>Hello</p>`);
+      }
+    }
+
+    const seen: { from?: unknown; mailable?: unknown }[] = [];
+    const subscriber = {
+      start: () => undefined,
+      end: () => undefined,
+      asyncStart: () => undefined,
+      asyncEnd: (message: { from?: unknown; mailable?: unknown }) => void seen.push(message),
+      error: () => undefined,
+    };
+    const channel = channels.tracing('mail.send');
+
+    await using app = await createTestApp(all, { env });
+    channel.subscribe(subscriber);
+    try {
+      await app.mail.send(new Hello());
+    } finally {
+      channel.unsubscribe(subscriber);
+    }
+
+    app.mail.assertSent(Hello, (_mail, message) => message.from.address === 'team@example.com');
+    expect(seen.map((message) => [message.mailable, message.from])).toEqual([['Hello', 'team@example.com']]);
+  });
+
+  it('checks the search option before it loads @marmeon/search', async () => {
+    state.absent.add('@marmeon/search');
+    await expect(createTestApp(all, { env, search: 'bogus' as never })).rejects.toThrow(
+      new Error(`createTestApp(…, { search }) takes 'fake' or 'real', not "bogus".`),
+    );
+    expect(state.loads).not.toContain('@marmeon/search');
   });
 
   it('has every fake in place when the providers boot', async () => {

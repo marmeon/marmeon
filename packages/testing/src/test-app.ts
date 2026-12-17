@@ -55,8 +55,7 @@ import {
   type PageObject,
 } from '@marmeon/http/protocol';
 import { createHttpKernel, type HttpKernel } from '@marmeon/server';
-import { importChat } from './import-chat.ts';
-import { importSearch } from './import-search.ts';
+import { installFakes, loadFakes, settleFakes, take, type FakeSlots } from './fakes.ts';
 import { DevRequestRecorder, importRequestRecorder } from '@marmeon/server/internal';
 import { AssertionError } from 'node:assert';
 import { isIP } from 'node:net';
@@ -230,29 +229,7 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
 
   const session = await importSession();
   const database = await importDatabase();
-  const mail = options.mail === 'real' ? undefined : await importMail();
-  let mailFake: MailFake | undefined;
-  const fetch = options.http === 'real' ? undefined : await importFetch();
-  let httpFake: HttpClientFake | undefined;
-  const chat = options.chat === 'real' ? undefined : await importChat();
-  let chatFake: ChatFake | undefined;
-
-  if (options.search !== undefined && options.search !== 'fake' && options.search !== 'real')
-    throw new Error(`createTestApp(…, { search }) takes 'fake' or 'real', not ${JSON.stringify(options.search)}.`);
-  const search = options.search === 'real' ? undefined : await importSearch();
-  let searchFake: SearchFake | undefined;
-  // Why app.search has no fake, by cause; set where the choice is made.
-  // Unset with the package missing: the getter says it is needed.
-  let searchAbsent: string | undefined =
-    options.search === 'real'
-      ? "app.search has no fake: the test chose createTestApp(…, { search: 'real' }), so the configured search driver is used."
-      : undefined;
-  const queue = options.queue === 'real' ? undefined : await importQueue();
-  let queueFake: QueueFake | undefined;
-  const notifications = options.notifications === 'real' ? undefined : await importNotifications();
-  let notificationFake: NotificationFake | undefined;
-  const storage = options.storage === 'real' ? undefined : await importStorage();
-  let storageFake: StorageFake | undefined;
+  const fakes = await loadFakes(options);
   const live = await importLive();
   // Loaded once, before the boot like the others: a request and `actingAs` use this result, so a broken install fails here
   // and not after a request was handled.
@@ -307,47 +284,7 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
       // A test app that runs as production keeps every protection, CSRF too.
       if (session && options.csrf !== true && !environment.isProtected(env) && container.has(session.CsrfProtection))
         container.make(session.CsrfProtection).disable();
-      if (mail && container.has(mail.Mailer)) {
-        mailFake = new mail.MailFake(container.make(mail.MailConfig).from, container.make(Application));
-        container.instance(mail.Mailer, mailFake);
-      }
-
-      if (fetch && container.has(fetch.HttpClient)) {
-        httpFake = new fetch.HttpClientFake(container.make(fetch.FetchConfig).allowedAddresses);
-        container.instance(fetch.HttpClient, httpFake);
-      }
-
-      if (chat && container.has(chat.ChatNotifier)) {
-        chatFake = new chat.ChatFake(container);
-        container.instance(chat.ChatNotifier, chatFake);
-      }
-
-      // The database driver searches the test database, which the test has already; every other driver would reach a service.
-      if (search && !container.has(search.SearchDriver)) {
-        searchAbsent =
-          'app.search needs the provider of @marmeon/search, which the app does not register: marmeon add search (or add SearchServiceProvider to its providers).';
-      } else if (search && (options.search === 'fake' || container.make(search.SearchConfig).driver !== 'database')) {
-        searchFake = new search.SearchFake();
-        container.instance(search.SearchDriver, searchFake);
-      } else if (search) {
-        searchAbsent =
-          "app.search has no fake: with SEARCH_DRIVER=database the test searches its own database with the real driver. For the fake: createTestApp(…, { search: 'fake' }).";
-      }
-
-      if (queue && container.has(queue.Queue)) {
-        queueFake = new queue.QueueFake(container);
-        container.instance(queue.Queue, queueFake);
-      }
-
-      if (notifications && container.has(notifications.Notifications)) {
-        notificationFake = new notifications.NotificationFake(container);
-        container.instance(notifications.Notifications, notificationFake);
-      }
-
-      if (storage && container.has(storage.Storage)) {
-        storageFake = new storage.StorageFake(container);
-        container.instance(storage.Storage, storageFake);
-      }
+      installFakes(fakes, container);
 
       // Live hints are sent as in production (the streams of `app.live()` get them) — and recorded: `app.broadcast`.
       if (live && container.has(live.Broadcaster)) {
@@ -425,19 +362,7 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
           ? new scheduler.ScheduleTester(application.container.make(scheduler.Scheduler), clock)
           : undefined,
       database,
-      mail: mailFake,
-      http: httpFake,
-      chat: chatFake,
-      // A test's own override of the driver wins: app.search must not answer for a fake that nothing writes to.
-      search:
-        searchFake !== undefined && application.container.make(search!.SearchDriver) === searchFake ? searchFake : undefined,
-      searchAbsent:
-        searchFake !== undefined && application.container.make(search!.SearchDriver) !== searchFake
-          ? "app.search has no fake: the test's override binds a SearchDriver of its own."
-          : searchAbsent,
-      queue: queueFake,
-      notifications: notificationFake,
-      storage: storageFake,
+      fakes: settleFakes(fakes, application.container),
       broadcast,
       live,
       auth,
@@ -582,22 +507,8 @@ async function closeWhenTheTestEnds(app: TestApp, watch: TestWatch): Promise<voi
 interface Shared {
   readonly kernel: HttpKernel;
   readonly database: DatabaseModule | undefined;
-  /** The recording mailer, unless the app has no mail or the test chose `mail: 'real'`. */
-  readonly mail: MailFake | undefined;
-  /** The fake client for outgoing requests, unless the app has no @marmeon/fetch or the test chose `http: 'real'`. */
-  readonly http: HttpClientFake | undefined;
-  /** The fake chat notifier, unless the app has no @marmeon/chat-notifications or the test chose `chat: 'real'`. */
-  readonly chat: ChatFake | undefined;
-  /** The fake search driver, unless the app has no @marmeon/search, runs on `SEARCH_DRIVER=database` without `search: 'fake'`, the test chose `search: 'real'` or its `override` bound a driver of its own. */
-  readonly search: SearchFake | undefined;
-  /** Why `search` is unset: the message of the getter `app.search`. */
-  readonly searchAbsent: string | undefined;
-  /** The recording queue, unless the app has no queue or the test chose `queue: 'real'`. */
-  readonly queue: QueueFake | undefined;
-  /** The recording notifications, unless the app has none or the test chose `notifications: 'real'`. */
-  readonly notifications: NotificationFake | undefined;
-  /** The memory disks, unless the app has no storage or the test chose `storage: 'real'`. */
-  readonly storage: StorageFake | undefined;
+  /** What each of `app.mail`, `app.http`, `app.chat`, `app.search`, `app.queue`, `app.notifications` and `app.storage` answers with. */
+  readonly fakes: FakeSlots;
   /** What the devtools recorded, with `createTestApp(…, { devtools: true })`. */
   readonly devtools: DevtoolsTester | undefined;
   /** What the app's Broadcaster sent — when it has @marmeon/live. */
@@ -666,30 +577,6 @@ async function importDatabase(): Promise<DatabaseModule | undefined> {
   }));
 }
 
-/** @marmeon/mail is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
-async function importMail(): Promise<(typeof import('@marmeon/mail') & typeof import('@marmeon/mail/testing')) | undefined> {
-  return importOptional('@marmeon/mail', async () => ({
-    ...(await import('@marmeon/mail')),
-    ...(await import('@marmeon/mail/testing')),
-  }));
-}
-
-/** @marmeon/fetch is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
-async function importFetch(): Promise<(typeof import('@marmeon/fetch') & typeof import('@marmeon/fetch/testing')) | undefined> {
-  return importOptional('@marmeon/fetch', async () => ({
-    ...(await import('@marmeon/fetch')),
-    ...(await import('@marmeon/fetch/testing')),
-  }));
-}
-
-/** @marmeon/queue is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
-async function importQueue(): Promise<(typeof import('@marmeon/queue') & typeof import('@marmeon/queue/testing')) | undefined> {
-  return importOptional('@marmeon/queue', async () => ({
-    ...(await import('@marmeon/queue')),
-    ...(await import('@marmeon/queue/testing')),
-  }));
-}
-
 /** @marmeon/devtools is an optional peer (a dev dependency of the app) — needed only with `devtools: true`. */
 async function importDevtools(): Promise<typeof import('@marmeon/devtools/internal')> {
   try {
@@ -699,16 +586,6 @@ async function importDevtools(): Promise<typeof import('@marmeon/devtools/intern
   }
 }
 
-/** @marmeon/storage is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
-async function importStorage(): Promise<
-  (typeof import('@marmeon/storage') & typeof import('@marmeon/storage/testing')) | undefined
-> {
-  return importOptional('@marmeon/storage', async () => ({
-    ...(await import('@marmeon/storage')),
-    ...(await import('@marmeon/storage/testing')),
-  }));
-}
-
 type LiveModule = typeof import('@marmeon/live') & typeof import('@marmeon/live/testing');
 
 /** @marmeon/live is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
@@ -716,16 +593,6 @@ async function importLive(): Promise<LiveModule | undefined> {
   return importOptional('@marmeon/live', async () => ({
     ...(await import('@marmeon/live')),
     ...(await import('@marmeon/live/testing')),
-  }));
-}
-
-/** @marmeon/notifications is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
-async function importNotifications(): Promise<
-  (typeof import('@marmeon/notifications') & typeof import('@marmeon/notifications/testing')) | undefined
-> {
-  return importOptional('@marmeon/notifications', async () => ({
-    ...(await import('@marmeon/notifications')),
-    ...(await import('@marmeon/notifications/testing')),
   }));
 }
 
@@ -916,10 +783,7 @@ export class TestApp {
    * Needs @marmeon/mail in the app.
    */
   get mail(): MailFake {
-    if (!this.#shared.mail)
-      throw new Error("app.mail needs @marmeon/mail in the app (and not createTestApp(…, { mail: 'real' })).");
-
-    return this.#shared.mail;
+    return take(this.#shared.fakes.mail);
   }
 
   /**
@@ -927,10 +791,7 @@ export class TestApp {
    * `app.http.respond('https://hooks.example.com/pay', new Response('ok'))`, then `app.http.assertSent(…)`. Needs @marmeon/fetch in the app.
    */
   get http(): HttpClientFake {
-    if (!this.#shared.http)
-      throw new Error("app.http needs @marmeon/fetch in the app (and not createTestApp(…, { http: 'real' })).");
-
-    return this.#shared.http;
+    return take(this.#shared.fakes.http);
   }
 
   /**
@@ -938,10 +799,7 @@ export class TestApp {
    * Needs @marmeon/chat-notifications in the app. See `docs/fakes.md#chat`.
    */
   get chat(): ChatFake {
-    if (!this.#shared.chat)
-      throw new Error("app.chat needs @marmeon/chat-notifications in the app (and not createTestApp(…, { chat: 'real' })).");
-
-    return this.#shared.chat;
+    return take(this.#shared.fakes.chat);
   }
 
   /**
@@ -949,13 +807,7 @@ export class TestApp {
    * Needs @marmeon/search in the app and a driver other than `database` (or `search: 'fake'`), and not `search: 'real'`; a `SearchDriver` the test's `override` binds turns it off too. Without the package or its provider there is no fake either; the getter's message names the cause. See `docs/fakes.md#search`.
    */
   get search(): SearchFake {
-    if (!this.#shared.search)
-      throw new Error(
-        this.#shared.searchAbsent ??
-          'app.search needs @marmeon/search, which the app does not have: install it with marmeon add search.',
-      );
-
-    return this.#shared.search;
+    return take(this.#shared.fakes.search);
   }
 
   /**
@@ -963,10 +815,7 @@ export class TestApp {
    * `await app.queue.work()` runs them for real (injection, a scope per attempt, retries). Needs @marmeon/queue.
    */
   get queue(): QueueFake {
-    if (!this.#shared.queue)
-      throw new Error("app.queue needs @marmeon/queue in the app (and not createTestApp(…, { queue: 'real' })).");
-
-    return this.#shared.queue;
+    return take(this.#shared.fakes.queue);
   }
 
   /**
@@ -975,12 +824,7 @@ export class TestApp {
    * Needs @marmeon/notifications.
    */
   get notifications(): NotificationFake {
-    if (!this.#shared.notifications)
-      throw new Error(
-        "app.notifications needs @marmeon/notifications in the app (and not createTestApp(…, { notifications: 'real' })).",
-      );
-
-    return this.#shared.notifications;
+    return take(this.#shared.fakes.notifications);
   }
 
   /**
@@ -988,10 +832,7 @@ export class TestApp {
    * `assertCount`, `files()`. Needs @marmeon/storage.
    */
   get storage(): StorageFake {
-    if (!this.#shared.storage)
-      throw new Error("app.storage needs @marmeon/storage in the app (and not createTestApp(…, { storage: 'real' })).");
-
-    return this.#shared.storage;
+    return take(this.#shared.fakes.storage);
   }
 
   /**
