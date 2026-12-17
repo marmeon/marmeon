@@ -45,12 +45,15 @@ export function guarded(listener: RequestListener, report?: (error: unknown) => 
   };
 }
 
-/** A whole `500` while no head is out, else the connection goes. `close` ends the connection after it. */
+/**
+ * A whole `500` while no head is out, else the connection goes. `close` ends the connection after it, and says so itself: a
+ * head that failed may have removed a `connection` header, and Node then writes none of its own.
+ */
 function refuse(response: ServerResponse, close: boolean): void {
   if (response.headersSent || response.destroyed) return void response.destroy();
   try {
     if (close) response.shouldKeepAlive = false;
-    response.writeHead(500, { 'content-length': '0' }).end();
+    response.writeHead(500, close ? { 'content-length': '0', connection: 'close' } : { 'content-length': '0' }).end();
   } catch {
     response.destroy();
   }

@@ -322,8 +322,26 @@ async function send(outgoing: ServerResponse, response: Response, method: string
         ? headers
         : { ...headers, 'content-length': String(length) };
 
-    if (text === '') outgoing.writeHead(status, sent);
-    else outgoing.writeHead(status, text, sent);
+    // With a header set before the head, Node copies the route's one by one and throws at a value it refuses (a control
+    // character that Fetch takes), keeping what it copied and the route's reason: the 500 written next would carry them.
+    // Removing `date` turns `sendDate` off, so that is put back too.
+    const kept = outgoing.getHeaderNames().map((name) => [name, outgoing.getHeader(name)!] as const);
+    const { statusCode, statusMessage, sendDate } = outgoing;
+
+    try {
+      if (text === '') outgoing.writeHead(status, sent);
+      else outgoing.writeHead(status, text, sent);
+    } catch (error) {
+      if (!outgoing.headersSent) {
+        for (const name of outgoing.getHeaderNames()) outgoing.removeHeader(name);
+        for (const [name, value] of kept) outgoing.setHeader(name, value);
+        outgoing.statusCode = statusCode;
+        outgoing.statusMessage = statusMessage;
+        outgoing.sendDate = sendDate;
+      }
+
+      throw error;
+    }
   };
 
   // A HEAD, 204 or 304 has no body to send: the kernel gives a HEAD none, and a stream that is there anyway is let go, not read.
@@ -395,11 +413,12 @@ async function send(outgoing: ServerResponse, response: Response, method: string
       throw new FailedBeforeHead(error);
 
     // Before the head the answer is a whole 500 with no text, and the connection ends after it; with the head out the connection goes.
-    // The guard reports the error, redacted, and its text never reaches the client.
+    // The guard reports the error, redacted, and its text never reaches the client. The 500 names its length and its close
+    // itself: a length set before the head, or a `connection` a failed head removed, must not decide them.
     if (outgoing.headersSent) outgoing.destroy(error instanceof Error ? error : new Error('The body failed.', { cause: error }));
     else if (!outgoing.destroyed) {
       outgoing.shouldKeepAlive = false;
-      outgoing.writeHead(500, { 'content-type': DEFAULT_CONTENT_TYPE }).end();
+      outgoing.writeHead(500, { 'content-type': DEFAULT_CONTENT_TYPE, 'content-length': '0', connection: 'close' }).end();
     }
 
     throw error;
