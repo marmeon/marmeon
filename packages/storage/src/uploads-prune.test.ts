@@ -29,10 +29,24 @@ class FlakyDisk extends MemoryDisk {
   gate: Promise<void> | undefined;
   entered: Promise<void>;
   #enter!: () => void;
+  /** While set, `move` waits for it before it moves — a slow `store()`; `moving` says it got there. */
+  moveGate: Promise<void> | undefined;
+  moving: Promise<void>;
+  #move!: () => void;
 
   constructor(config: ConstructorParameters<typeof MemoryDisk>[0]) {
     super(config);
     this.entered = new Promise((resolve) => (this.#enter = resolve));
+    this.moving = new Promise((resolve) => (this.#move = resolve));
+  }
+
+  override async move(from: string, to: string): Promise<void> {
+    if (this.moveGate) {
+      this.#move();
+      await this.moveGate;
+    }
+
+    return super.move(from, to);
   }
 
   override async put(key: string, contents: FileContents, options?: PutOptions): Promise<void> {
@@ -243,6 +257,71 @@ describe.each(uploadDrivers)('uploads:prune keeps a row until its file is gone, 
     expect(await row(id)).toMatchObject({ route: 'staged:flow', field: SCOPE.field, consumed_at: null });
     expect(await uploads.staged('s', id, 'flow')).toBeInstanceOf(TemporaryUpload);
     disk.assertExists(id);
+  });
+
+  it('a store() past its consume() keeps its file through a prune with before = now, and the row goes an hour after it was used', async () => {
+    const uploads = service();
+    const { upload, id } = await checked(uploads);
+    let release!: () => void;
+
+    disk.moveGate = new Promise((resolve) => (release = resolve));
+    const storing = upload.store(disk, 'kept');
+
+    await disk.moving;
+    expect(await uploads.prune(clock.now())).toMatchObject({ pruned: 0, failed: 0 });
+    expect((await row(id))!.field).toBe(SCOPE.field);
+    disk.assertExists(id);
+    release();
+    const key = await storing;
+
+    disk.assertExists(key, CSV).assertMissing(id);
+    clock.travel({ milliseconds: HOUR - 1000 });
+    expect(await uploads.prune(clock.now())).toMatchObject({ pruned: 0, failed: 0 });
+    clock.travel({ milliseconds: 1000 });
+    expect(await uploads.prune(clock.now())).toMatchObject({ pruned: 1, failed: 0 });
+    expect(await row(id)).toBeUndefined();
+    disk.assertExists(key, CSV);
+  });
+
+  it('a kept upload used at the end of its day keeps its file through the default prune while store() moves it', async () => {
+    const uploads = service();
+    const { upload, id } = await checked(uploads);
+
+    await upload.keep({ scope: 'flow', minutes: 1440 });
+    clock.travel({ milliseconds: 24 * HOUR - 1000 });
+    const kept = (await uploads.staged('s', id, 'flow'))!;
+    let release!: () => void;
+
+    disk.moveGate = new Promise((resolve) => (release = resolve));
+    const storing = kept.store(disk, 'kept');
+
+    await disk.moving;
+    clock.travel({ milliseconds: 2000 });
+    expect(await uploads.prune(clock.now() - 24 * HOUR)).toMatchObject({ pruned: 0, failed: 0 });
+    release();
+    disk.assertExists(await storing, CSV);
+  });
+
+  it('a store() that failed after its consume() keeps its file through a prune with before = now for an hour after it was used', async () => {
+    const uploads = service();
+    const { upload, id } = await checked(uploads);
+    const destination = new FlakyDisk({
+      name: 'public',
+      visibility: 'private',
+      url: undefined,
+      temporaryUrls: NO_TEMPORARY_URLS,
+      clock,
+    });
+
+    destination.gate = Promise.reject(new Error('disk full'));
+    destination.gate.catch(() => {});
+    await expect(upload.store(destination)).rejects.toThrow('disk full');
+    disk.assertExists(id);
+    expect(await uploads.prune(clock.now())).toMatchObject({ pruned: 0, failed: 0 });
+    clock.travel({ milliseconds: HOUR });
+    expect(await uploads.prune(clock.now())).toMatchObject({ pruned: 1, failed: 0 });
+    expect(await row(id)).toBeUndefined();
+    disk.assertCount(0);
   });
 
   it('a row on a disk uploads no longer use is dropped and named', async () => {

@@ -161,6 +161,9 @@ const STAGED_PREFIX = 'staged:';
 /** What a row's field becomes while uploads:prune or discard() deletes its file: no field path is named so (`FIELD` of http.ts has no ":"), so no token resolves it. */
 const PRUNING = ':pruning';
 
+/** How long uploads:prune leaves a used upload's row alone, whatever its age: `store()` moves the file after it used the upload up, and a large copy to S3 takes minutes. */
+const USED_GRACE_MILLISECONDS = 3_600_000;
+
 const TOKEN = /^tu_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([\w-]{43})$/;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -592,8 +595,8 @@ export class TemporaryUploads {
    * Removes the uploads that expired unused and those made before `before` (epoch ms), except a kept upload that is still waiting
    * (it expires at the latest 24 hours after it was made, and goes then). It marks them in one statement — no token resolves them,
    * nothing can claim them and no file can arrive for them through `receive()` — then deletes each file and only then its row: a token not used yet either still finds
-   * its row (and its file) or is refused. A `store()` already past its `consume()` is not covered: once its row is old enough, the file can go
-   * while it is being moved. A file the uploads disk does not have counts as deleted; a row whose file could not be deleted stays
+   * its row (and its file) or is refused. A row used less than an hour ago is spared whatever its age, so a `store()` past its `consume()` keeps the
+   * file it is moving; a `store()` that takes longer than that can lose it. A file the uploads disk does not have counts as deleted; a row whose file could not be deleted stays
    * marked for the next prune, which also takes the leftovers of earlier runs. A row on another disk than the one uploads use now
    * is dropped (its file stays there) and named in `elsewhere`; with no uploads disk configured the prune throws before it marks anything.
    * Every step is one statement, so it runs on the uploads connection, which has no transactions, and a deadlock victim runs again.
@@ -620,6 +623,7 @@ export class TemporaryUploads {
               eb.not(
                 eb.and([eb('route', 'like', `${STAGED_PREFIX}%`), eb('consumed_at', 'is', null), eb('expires_at', '>', now)]),
               ),
+              eb.or([eb('consumed_at', 'is', null), eb('consumed_at', '<=', now - USED_GRACE_MILLISECONDS)]),
             ]),
           ]),
         )

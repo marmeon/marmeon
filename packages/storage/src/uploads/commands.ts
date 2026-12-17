@@ -43,7 +43,7 @@ const HOUR = 3_600_000;
 /**
  * `marmeon uploads:prune [--hours=24] [--force]`: deletes unused uploads at once when they expire (after `UPLOADS_LIFETIME_MINUTES`: the open
  * ones count against the limits of `UPLOADS_MAX_OPEN`), and every other upload — used ones — once it was made more than `--hours`
- * ago (a kept upload still waiting is spared, and goes when it expires). It marks them in one statement — no token resolves them, nothing can claim them and no file can arrive for them through the app's upload route — then deletes each file and only then its row; a file the uploads disk does not have counts as deleted, and a row whose file could not be deleted stays marked: the command ends with 1 and the next run tries again. `--hours` below `UPLOADS_LIFETIME_MINUTES` would delete
+ * ago (a kept upload still waiting is spared, and goes when it expires; an upload used less than an hour ago is spared, as `store()` may still be moving its file). It marks them in one statement — no token resolves them, nothing can claim them and no file can arrive for them through the app's upload route — then deletes each file and only then its row; a file the uploads disk does not have counts as deleted, and a row whose file could not be deleted stays marked: the command ends with 1 and the next run tries again. `--hours` below `UPLOADS_LIFETIME_MINUTES` would delete
  * uploads whose token still works (a form still open): refused unless `--force`. For the scheduler:
  * `s.command('uploads:prune').hourly().withoutOverlapping().onOneServer()` — several servers need one shared uploads disk, since
  * a server counts the files it cannot see as deleted.

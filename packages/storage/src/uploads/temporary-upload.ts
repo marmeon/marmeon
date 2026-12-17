@@ -252,7 +252,7 @@ export class TemporaryUpload {
       return key;
     }
 
-    // If the move or the put fails, the upload stays used and its row lets `uploads:prune` take the temporary file once it is old enough.
+    // If the move or the put fails, the upload stays used and its row lets `uploads:prune` take the temporary file once it is old enough and was used at least an hour ago.
     if (source === disk) {
       await source.move(this.#source.key, key);
     } else {
