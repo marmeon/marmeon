@@ -89,6 +89,7 @@ import {
   describeRouteConflict,
   formatAccessProblems,
   isLiveValidation,
+  isOwnedResponse,
   isResponse,
   knownLength,
   sizedJson,
@@ -760,7 +761,29 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     }
   };
 
+  // The `Response` objects the exception handler returned itself: a body-less constant of the app's own stays unmarked, like a route's.
+  const handlerOwn = new WeakSet<Response>();
+  const handlerResult = (result: unknown): unknown => {
+    try {
+      // The platform's own class, as for a route's answer: a library may have replaced the global `Response`.
+      if (isResponse(result)) handlerOwn.add(result);
+    } catch {
+      // One the framework refuses (from `fetch()`, used) is not the handler's own; rendering it refuses it.
+    }
+
+    return result;
+  };
+
+  /** The answer to a failed request, marked as made for it: a middleware that keeps it cannot hand it to another request. */
   const renderError = async (error: unknown, failed: Request, scope?: Container): Promise<Response> => {
+    const answer = await renderFailure(error, failed, scope);
+
+    markProducer(answer, failed, answer.body !== null || !handlerOwn.has(answer));
+
+    return answer;
+  };
+
+  const renderFailure = async (error: unknown, failed: Request, scope?: Container): Promise<Response> => {
     if (exceptions.hasSubscribers) {
       const status =
         error instanceof HttpError && isResponseStatus(error.status)
@@ -801,7 +824,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     try {
       // In the request's language, when a translator is bound (@marmeon/i18n) — the error page, its title, validation messages.
       const translator = scope?.has(Translator) ? scope.make(Translator) : undefined;
-      const result = handler.render(error, request, { debug: showsDebug(failed), translator });
+      const result = handlerResult(handler.render(error, request, { debug: showsDebug(failed), translator }));
 
       if (showsDebug(failed)) {
         const developed = await developmentError(error, result, failed, request);
@@ -828,7 +851,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       // The fallback page is the app's, rendered without the scope: a package document made earlier in this request is not the answer.
       if (scope?.has(RequestNonce)) unmarkPackageDocument(scope.make(RequestNonce));
       try {
-        return await toResponse(handler.render(error, request, { debug: showsDebug(failed) }), { request });
+        return await toResponse(handlerResult(handler.render(error, request, { debug: showsDebug(failed) })), { request });
       } catch {
         return sizedResponse('Server Error', { status: 500 });
       }
@@ -935,7 +958,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       const result =
         error instanceof ValidationError
           ? sizedJson({ message: error.message }, { status: 422 })
-          : handler.render(error, request, { debug: showsDebug(request), translator });
+          : handlerResult(handler.render(error, request, { debug: showsDebug(request), translator }));
 
       if (isResponse(result)) return result;
       if (isViewResult(result))
@@ -1027,6 +1050,14 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       // The log line is written inside the request's trace (a tracer's span: its `trace_id` in the line).
       const run = async () => {
         answer = await next();
+        try {
+          claimAnswer(answer, request);
+        } catch (error) {
+          if (!(error instanceof Error)) throw error;
+          answer = await renderError(error, request);
+        }
+
+        if (request.method === 'HEAD') answer = headAnswer(answer);
         // Built only when it goes somewhere: with LOG_LEVEL=silent (or warn) neither the line nor its redacted path.
         guardedLog(() => {
           if (logger.enabled?.('info') === false) return;
@@ -1049,7 +1080,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
 
     // In place when the request owns the response (the framework made it, or a middleware copied it already) — else one copy
     // (a response an app may hand out twice, immutable headers).
-    const response = request.method === 'HEAD' ? headAnswer(answer) : editableResponse(answer);
+    const response = request.method === 'HEAD' ? answer : editableResponse(answer);
 
     response.headers.set('x-request-id', requestId);
     const serverTiming = timing?.header(info, performance.now() - started);
@@ -1250,6 +1281,8 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
 
     try {
       response = await run(scope, state, (handler, ctx) => terminable.push([handler, ctx]));
+      // Before the kernel writes into it (queued cookies, cache headers): the kernel does not write into an answer of another request, nor send it.
+      claimAnswer(response, request);
     } catch (error) {
       response = await renderError(error, request, scope);
     }
@@ -1435,7 +1468,14 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
             route,
             { request: request, params: params },
             {
-              toResponse: (result, ctx) => toResponse(result, ctx, scope),
+              toResponse: async (result, ctx) => {
+                const made = await toResponse(result, ctx, scope);
+
+                // Marked where the route's answer is made, before any middleware outside it can keep the object for another request.
+                markProducer(made, request, made.body !== null || made !== result);
+
+                return made;
+              },
               resolve: (Class) => scope.make(Class),
               state,
               onTerminable,
@@ -1636,9 +1676,43 @@ function pageSummary(
   };
 }
 
+/** The request an answer with a body was made for, by its stream; a body-less answer of an app's own is never tracked, so a constant one may go to every request. */
+const producers = new WeakMap<ReadableStream, object>();
+/** The same by the `Response` object: it stays marked when a `clone()` replaced its stream, and a body-less answer the framework made is changed in place. */
+const makers = new WeakMap<Response, object>();
+
+/** Marks `answer`, by its stream and, with `object`, by itself, as made for `owner`, unless a request marked it already. */
+function markProducer(answer: Response, owner: object, object: boolean): void {
+  const body = answer.body;
+
+  if (body !== null && !producers.has(body)) producers.set(body, owner);
+  if (object && !makers.has(answer)) makers.set(answer, owner);
+}
+
 /**
- * The answer to a HEAD without its body (a GET route answers it too): a copy that has none, so a body that was read already is no matter.
- * Only one that says it can be released is cancelled: a disk's. An app's stream is left alone, never read or pulled. The copy
+ * Throws a `TypeError` for an answer that was read, is locked, or was made for another request: its headers (a cookie, say)
+ * belong to that request. Else marks it as `owner`'s.
+ */
+function claimAnswer(answer: Response, owner: object): void {
+  const body = answer.body;
+  const producer = body === null ? undefined : producers.get(body);
+  const maker = makers.get(answer);
+
+  if ((producer !== undefined && producer !== owner) || (maker !== undefined && maker !== owner)) refuseReuse();
+  if (answer.bodyUsed || body?.locked) refuseReuse();
+  // An answer the framework owns is changed in place by every request that gets it (queued cookies, headers): it is that request's alone.
+  markProducer(answer, owner, isOwnedResponse(answer));
+}
+
+function refuseReuse(): never {
+  throw new TypeError(
+    'A response was read, locked or made for another request. Build a Response for each request instead of keeping one in a middleware or a variable.',
+  );
+}
+
+/**
+ * The answer to a HEAD without its body (a GET route answers it too): a copy that has none. The body of the original is locked, and only one that says it can be released (a disk's) is
+ * cancelled, through that lock; an app's stream is never read or pulled. The copy
  * carries the `Content-Length` of a body the framework built from a string (`knownLength`) and none else: not for a body-less
  * answer either, because a handler may drop the body on HEAD alone (a file of unknown size), and `0` would then differ from its
  * GET. A length or `transfer-encoding` the route set stays. A copy of an answer with a body is marked for the listener's
@@ -1648,15 +1722,16 @@ function headAnswer(answer: Response): Response {
   const headers = new Headers(answer.headers);
 
   if (!headers.has('content-length') && !headers.has('transfer-encoding')) {
-    // Before the cancel below: that disturbs the body, and a disturbed body has no known length.
+    // Before the lock below: a locked body has no known length.
     const length = knownLength(answer);
 
     if (length !== undefined) headers.set('content-length', String(length));
   }
 
   const body = answer.body as (ReadableStream & { [RELEASABLE]?: boolean }) | null;
+  const reader = body?.getReader();
 
-  if (body?.[RELEASABLE]) void body.cancel().catch(() => {});
+  if (body?.[RELEASABLE]) void reader?.cancel().catch(() => {});
   const head = ownResponse(new Response(null, { status: answer.status, statusText: answer.statusText, headers }));
 
   // The listener gives it the `Content-Type` of the GET's body; an answer made by `headAnswer` already has no body of its own.
