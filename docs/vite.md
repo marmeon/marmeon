@@ -227,14 +227,22 @@ sees its modules. For each such package the plugin
 
 - adds the package to `ssr.noExternal`, so server rendering bundles it and a stylesheet it imports does not reach Node;
 - adds it to `optimizeDeps.exclude`, so the dev server serves its modules through the plugin chain instead of pre-bundling them,
-  and has Vite's dependency scan follow its client entry and views from your client entry, so the dev server finds their browser
-  dependencies before the first visit;
+  and scans its client entry and views for browser dependencies before your first visit;
 - lets the dev server serve its folder (`server.fs.allow`: added to your own list, or, when you set none, to the workspace the app lies in; `server.fs.deny` stays);
 - collects the route names its code writes out (`<Link route>`, `useRoute()`, `useAction()`; see [which routes the browser knows](urls.md#which-routes-the-browser-knows)), so they reach the browser's route manifest like
   the app's own. Only declared packages count: the code of any other package in `node_modules` stays out. A package ships compiled JSX, so the build also reads the compiled form
   `jsx(Link, { route: 'status.index' })` (`jsx`, `jsxs` and `jsxDEV` from `react/jsx-runtime` or `react/jsx-dev-runtime`, and
   `createElement` from `react`), with the component imported from `@marmeon/react` and the props written as an object literal. This needs ES module output:
   props built by a helper (`Object.assign`, `_objectSpread`) or CommonJS `require` calls are not read, and their route names are missing.
+
+You can import a component by package name, for example `status-board/components/Card`. Vite scans the component even if the
+package has no client entry. If your plugin replaces a package file through its `load` hook, return code that matches the
+file extension. For a different language, return `{ code, moduleType }` so Vite can scan it.
+
+In any app, Vite can call your plugin's `load` hook for virtual modules when the dev server starts, before the first request.
+Use a bare import or a name like `virtual:app/slots` that your plugin resolves to an ID starting with `\0`.
+If your virtual module imports a widget by absolute path, the scan follows JavaScript and TypeScript files inside your app,
+including JSX and TSX. It skips `.vue` files, files under `node_modules` and links that lead outside your app.
 
 A package with an entry gets the same treatment. Its entries, its views and the package's own modules they import pass through every
 plugin of your app: in development in the browser and in server rendering, in `marmeon build`, and in `dist/server/ssr-<namespace>.js`.

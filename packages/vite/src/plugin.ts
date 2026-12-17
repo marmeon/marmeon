@@ -14,6 +14,7 @@ import {
   defaultClientConditions,
   defaultServerConditions,
   searchForWorkspaceRoot,
+  type DevEnvironment,
   type Plugin,
   type ResolvedConfig,
   type Rolldown,
@@ -28,8 +29,9 @@ import {
   clientInputs,
   entriesFile,
   entryPackages,
-  packageScan,
   packagePages,
+  packageScan,
+  scanOnly,
   serverInputs,
   uiPackages,
   uiPackageSettings,
@@ -221,6 +223,8 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
     ...(options.test ? { test: true } : {}),
   };
   let packages: readonly PackageSurface[] = [];
+  let client: DevEnvironment | undefined;
+  let scanPlugin: Rolldown.Plugin | undefined;
   let resolveLikeApp: ReturnType<ResolvedConfig['createResolver']> | undefined;
   let appRoot = process.cwd();
   // Set in a build only: the injection transform names files relative to it there.
@@ -299,23 +303,19 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
         // each re-bundling reloads the page (a 504 "Outdated Optimize Dep"). A package's modules are excluded, so the scan stops at
         // them; it follows their client entry and views from the app's client entry instead (`packageScan`), because Vite drops
         // entries that lie under a `dist` folder.
+        scanPlugin = scanOnly(() =>
+          packageScan(
+            resolve(root, entries.client),
+            () => packages,
+            () => resolveLikeApp,
+            client,
+          ),
+        );
         result.optimizeDeps = {
           entries: [entries.client, ...PAGES],
           include: installedModules(root, PREBUNDLED),
           ...(packages.length > 0 ? { exclude: ui.names } : {}),
-          ...(entryPackages(packages).length > 0
-            ? {
-                rolldownOptions: {
-                  plugins: [
-                    packageScan(
-                      resolve(root, entries.client),
-                      () => packages,
-                      () => resolveLikeApp,
-                    ),
-                  ],
-                },
-              }
-            : {}),
+          rolldownOptions: { plugins: [scanPlugin] },
         };
       }
 
@@ -363,6 +363,18 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
       }
 
       return result;
+    },
+    configureServer(server) {
+      // The dependency scan uses the client container even if the app enables scanning for another environment.
+      client = server.environments.client;
+      // Other config hooks can append optimizer plugins. Give all of them a chance to externalize imports first.
+      const plugins = client.config.optimizeDeps.rolldownOptions?.plugins;
+
+      if (scanPlugin && Array.isArray(plugins)) {
+        const index = plugins.indexOf(scanPlugin);
+
+        if (index >= 0 && index < plugins.length - 1) plugins.push(...plugins.splice(index, 1));
+      }
     },
     configResolved(resolved) {
       resolveLikeApp = resolved.createResolver();

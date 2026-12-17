@@ -10,7 +10,8 @@ import {
   type PackageSurface,
   packageSurfaces,
 } from '@marmeon/core/internal';
-import { normalizePath, type Plugin, type ResolvedConfig, type Rolldown } from 'vite';
+import { parseSync } from 'oxc-parser';
+import { normalizePath, type DevEnvironment, type Plugin, type ResolvedConfig, type Rolldown } from 'vite';
 
 /** Vite's resolver of the client environment, which leaves the dependency scan's state alone. */
 type ResolveFn = ReturnType<ResolvedConfig['createResolver']>;
@@ -109,7 +110,7 @@ export function packagePages(packages: () => readonly PackageSurface[]): Plugin 
   };
 }
 
-/** A bare specifier: a package name, not a relative or absolute path, a URL or a virtual module. */
+/** A bare specifier has the form of a package name or subpath. A plugin can resolve it to a virtual module. */
 function isBare(source: string): boolean {
   return /^[a-z0-9@_$-]/i.test(source) && !source.includes(':') && !isAbsolute(source);
 }
@@ -120,14 +121,40 @@ function inPackage(file: string, packages: readonly PackageSurface[]): boolean {
 }
 
 /**
- * Has Vite's dependency scan in development follow the client entry and views of each package with an entry, starting from the
- * app's client entry (docs/vite.md#packages-with-pages-or-components).
+ * Vite runs configured plugins before its scanner. Add fresh hooks beside this plugin for array inputs
+ * so concurrent pre-bundles with a dependency map keep excluded imports external.
  */
+export function scanOnly(create: () => Rolldown.Plugin): Rolldown.Plugin {
+  const plugin: Rolldown.Plugin = {
+    name: 'marmeon:package-scan',
+    options(options) {
+      const plugins = options.plugins;
+
+      // Vite scans an array of entries and pre-bundles a map of dependency ids to files.
+      if (!Array.isArray(options.input) || !Array.isArray(plugins)) return;
+      // An earlier options hook can copy the plugin object while retaining the hook itself.
+      const index = plugins.findIndex(
+        (candidate) =>
+          candidate && typeof candidate === 'object' && 'options' in candidate && candidate.options === plugin.options,
+      );
+
+      if (index < 0) return;
+
+      return { ...options, plugins: plugins.toSpliced(index + 1, 0, create()) };
+    },
+  };
+
+  return plugin;
+}
+
+/** Follow package entries, views, imported components and app plugin modules (docs/vite.md#packages-with-pages-or-components). */
 export function packageScan(
   clientEntry: string,
   packages: () => readonly PackageSurface[],
   resolver: () => ResolveFn | undefined = () => undefined,
+  client?: DevEnvironment,
 ): Rolldown.Plugin {
+  const virtual = new Set<string>();
   const entry = normalizePath(clientEntry);
   let entryReal: string | undefined;
   let targets: Set<string> | undefined;
@@ -144,7 +171,33 @@ export function packageScan(
   };
 
   return {
-    name: 'marmeon:package-scan',
+    name: 'marmeon:package-imports',
+    async load(id) {
+      if (!client || (!virtual.has(id) && !inPackage(id, packages()))) return;
+      // Vite also passes a one-file array when reading a dependency's exports. Package files in the scan are imports.
+      if (this.getModuleInfo(id)?.isEntry) return;
+
+      try {
+        const loaded = await client.pluginContainer.load(id);
+
+        if (loaded && typeof loaded !== 'string' && loaded.moduleType)
+          return { code: loaded.code, moduleType: loaded.moduleType };
+
+        if (!virtual.has(id)) return typeof loaded === 'string' ? loaded : loaded?.code;
+
+        // A virtual id need not have an extension. A parse error in Rolldown discards the entire scan.
+        const code = typeof loaded === 'string' ? loaded : (loaded?.code ?? '');
+
+        for (const lang of ['js', 'jsx', 'ts', 'tsx'] as const) {
+          if (parseSync(id, code, { lang }).errors.length === 0) return { code, moduleType: lang };
+        }
+
+        return '';
+      } catch {
+        // Leave the plugin's diagnostic to the request. A failed load would discard the entire scan.
+        return '';
+      }
+    },
     transform(code, id) {
       if (!isEntry(id)) return undefined;
       const found = new Set<string>();
@@ -175,11 +228,54 @@ export function packageScan(
       // Vite's scan externalizes an absolute path that resolves to itself, so it would not follow these imports.
       if (targets?.has(source) && isEntry(importer)) return { id: source };
 
+      // A bare id can name a plugin's virtual module even when no package declares it. Vite externalizes that id.
+      if (
+        client &&
+        !source.startsWith('virtual:marmeon/') &&
+        (isBare(source) || source.startsWith('virtual:') || virtual.has(importer))
+      ) {
+        const surface = packages().find(({ package: name }) => source === name || source.startsWith(`${name}/`));
+        // Resolve as Vite's scanner does. A normal dev resolution can start optimization while the scan is still running.
+        const options = { scan: true, isEntry: false };
+
+        try {
+          const resolved = await client.pluginContainer.resolveId(source, importer, options);
+
+          if (resolved?.external) return { id: source, external: true };
+
+          if (resolved) {
+            if (resolved.id.startsWith('\0')) {
+              virtual.add(resolved.id);
+
+              return { id: resolved.id };
+            }
+
+            if ((surface || virtual.has(importer)) && isAbsolute(resolved.id)) {
+              const real = realpathSync.native(resolved.id);
+
+              if (surface ? inPackage(real, [surface]) : belongsTo(realpathSync.native(client.config.root), real)) {
+                if (/\.[cm]?[jt]sx?$/.test(real)) return { id: normalizePath(real) };
+
+                return virtual.has(importer) && isAbsolute(source) ? { id: source, external: true } : undefined;
+              }
+
+              // Falling through lets Vite resolve the rejected path again. Only ordinary dependencies
+              // in node_modules still need its scanner to record the bare import.
+              if (surface || !isBare(source) || !normalizePath(real).includes('/node_modules/'))
+                return { id: source, external: true };
+            }
+          }
+        } catch {
+          // A missing export or unreadable target must not stop discovery for the rest of the app.
+          if (surface || virtual.has(importer)) return { id: source, external: true };
+        }
+      }
+
       // The scan keeps the first copy of a bare id it resolves, and the dev server then serves that copy to every module. A copy
       // that only a package's own `node_modules` holds must not take the id away from the app's: where the app resolves the id to
       // another file, the package's import stays out of the scan. Where the app cannot resolve it, or finds the same file, the
       // scan goes on as usual (a dependency only the package has is pre-bundled).
-      if (targets === undefined || !isBare(source) || !inPackage(importer, packages())) return undefined;
+      if (!isBare(source) || !inPackage(importer, packages())) return undefined;
       const resolve = resolver();
 
       if (resolve === undefined) return undefined;

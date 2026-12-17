@@ -1,6 +1,14 @@
-import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { createServer, mergeConfig, searchForWorkspaceRoot, type ConfigEnv, type Plugin, type UserConfig } from 'vite';
+import {
+  createServer,
+  mergeConfig,
+  searchForWorkspaceRoot,
+  type ConfigEnv,
+  type Plugin,
+  type Rolldown,
+  type UserConfig,
+} from 'vite';
 import { describe, expect, it, vi } from 'vitest';
 import {
   clientInputs,
@@ -122,7 +130,7 @@ describe('the packages that declare a namespace', () => {
     expect(merged.server?.fs?.allow).not.toContain(searchForWorkspaceRoot(root));
   });
 
-  it('adds no scan plugin for a package that declares a namespace without an entry', () => {
+  it('adds the scan plugin for a package that declares a namespace without an entry', () => {
     const files = {
       'node_modules/status-board/package.json': {
         name: 'status-board',
@@ -134,11 +142,11 @@ describe('the packages that declare a namespace', () => {
     };
     const optimize = configFor(appWith(files, { 'status-board': '*' }), {}).config.optimizeDeps;
 
-    expect(optimize).not.toHaveProperty('rolldownOptions');
+    expect(optimize?.rolldownOptions?.plugins).toEqual([expect.objectContaining({ name: 'marmeon:package-scan' })]);
     expect(optimize?.exclude).toEqual(['status-board']);
   });
 
-  it('leaves an app without such a package as it was, and a vitest config alone', () => {
+  it('adds no package exclusions or server folders without a namespace, and leaves vitest alone', () => {
     const plain = appWith({}, { 'plain-lib': '*' });
     const { config } = configFor(plain, {});
 
@@ -454,13 +462,13 @@ const scanFiles = (home: string, depsAt: string) => ({
 });
 
 /** What the dev server's dependency scan found, without a request: each dependency's id with the file it was found at. */
-async function scannedSources(root: string): Promise<Record<string, string>> {
+async function scannedSources(root: string, plugins: Plugin[] = []): Promise<Record<string, string>> {
   const server = await createServer({
     root,
     configFile: false,
     logLevel: 'silent',
     appType: 'custom',
-    plugins: [marmeon()],
+    plugins: [marmeon(), ...plugins],
     server: { middlewareMode: true, hmr: false, ws: false },
   });
 
@@ -478,6 +486,296 @@ async function scannedSources(root: string): Promise<Record<string, string>> {
 const scanned = async (root: string): Promise<string[]> => Object.keys(await scannedSources(root)).sort();
 
 describe('the dependency scan of the dev server', () => {
+  it('follows a component imported by package name from an app page, even without a package entry', async () => {
+    const home = 'node_modules/@ui/board';
+    const root = appWith(
+      {
+        'bootstrap/client.tsx': 'export {};',
+        'modules/main/views/Home.tsx': "import '@ui/board/components/Card';",
+        [`${home}/package.json`]: {
+          name: '@ui/board',
+          type: 'module',
+          exports: { './components/*': './dist/*.js' },
+          marmeon: { namespace: 'board' },
+        },
+        [`${home}/dist/Card.js`]: "import 'card-dep';",
+        [`${home}/dist/Unused.js`]: "import 'unused-dep';",
+        ...packageDep('card-dep', `${home}/`),
+        ...packageDep('unused-dep'),
+      },
+      { '@ui/board': '*' },
+    );
+
+    expect(await scanned(root)).toEqual(['card-dep']);
+  });
+
+  it("follows a view's package import through a plugin module to a lazy app component", async () => {
+    const manifest = statusBoard['node_modules/status-board/package.json'];
+    const root = appWith({
+      ...statusBoard,
+      'bootstrap/client.tsx': 'export {};',
+      'node_modules/status-board/package.json': { ...manifest, exports: { ...manifest.exports, './slots': './dist/slots.js' } },
+      'node_modules/status-board/dist/views/Index.js': "import 'status-board/slots';",
+      'node_modules/status-board/dist/slots.js': "import 'slot-dep'; import 'virtual:app/slots';",
+      'components/Widget.js': "import 'widget-dep';",
+      ...packageDep('slot-dep'),
+      ...packageDep('virtual-dep'),
+      ...packageDep('widget-dep'),
+    });
+    const id = '\0virtual:app/slots';
+    const found = await scannedSources(root, [
+      {
+        name: 'app:slots',
+        resolveId(source) {
+          if (source === 'virtual:app/slots') return id;
+        },
+        load(source) {
+          if (source === id)
+            return {
+              moduleType: 'tsx',
+              code: `import 'virtual-dep'; export default (): Promise<unknown> => import(${codeString(join(root, 'components/Widget.js'))});`,
+            };
+        },
+      },
+    ]);
+
+    expect(Object.keys(found).sort()).toEqual(['slot-dep', 'virtual-dep', 'widget-dep']);
+  });
+
+  it('keeps the same package import external when Vite pre-bundles a dependency', async () => {
+    const root = appWith({
+      ...statusBoard,
+      'bootstrap/client.tsx': "import 'plain-lib';",
+      'node_modules/plain-lib/index.js': "export { default } from 'status-board/views/Index';",
+    });
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      appType: 'custom',
+      plugins: [marmeon()],
+      optimizeDeps: { holdUntilCrawlEnd: false, rolldownOptions: { plugins: [{ name: 'vite:dep-scan:resolve' }] } },
+      server: { middlewareMode: true, hmr: false, ws: false },
+    });
+
+    try {
+      const optimizer = server.environments.client.depsOptimizer!;
+
+      await optimizer.scanProcessing;
+      const dep = optimizer.metadata.discovered['plain-lib'] ?? optimizer.metadata.optimized['plain-lib'];
+
+      expect(dep).toBeDefined();
+      await dep!.processing;
+      expect(readFileSync(dep!.file, 'utf8')).toContain('status-board/views/Index');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('leaves export analysis of a manually included package file to Vite', async () => {
+    const root = appWith();
+    const id = 'status-board/views/Index';
+    const load = vi.fn(() => 'export const replacement = 1;');
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      appType: 'custom',
+      plugins: [
+        marmeon(),
+        {
+          name: 'app:replacement',
+          load(file) {
+            if (file === join(root, 'node_modules/status-board/dist/views/Index.js')) return load();
+          },
+        },
+      ],
+      optimizeDeps: { noDiscovery: true, include: [id], extensions: ['.js'] },
+      server: { middlewareMode: true, hmr: false, ws: false },
+    });
+
+    try {
+      const optimizer = server.environments.client.depsOptimizer!;
+
+      expect(optimizer.metadata.optimized[id]?.src).toBe(join(root, 'node_modules/status-board/dist/views/Index.js'));
+      expect(load).not.toHaveBeenCalled();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('scans the source a plugin supplies for a package component', async () => {
+    const root = appWith({
+      ...statusBoard,
+      'bootstrap/client.tsx': 'export {};',
+      'node_modules/status-board/dist/views/Index.js': "import 'disk-dep';",
+      ...packageDep('disk-dep'),
+      ...packageDep('plugin-dep'),
+    });
+    const found = await scannedSources(root, [
+      {
+        name: 'app:replacement',
+        load(id) {
+          if (id === join(root, 'node_modules/status-board/dist/views/Index.js'))
+            return { code: "import 'plugin-dep'; export const count: number = 1;", moduleType: 'ts' };
+        },
+      },
+    ]);
+
+    expect(Object.keys(found)).toEqual(['plugin-dep']);
+  });
+
+  it('scans virtual modules without a namespace and skips unsupported or out-of-app widgets', async () => {
+    const root = appWith(
+      {
+        'bootstrap/client.tsx': "import 'virtual:app/slots';",
+        'Local.vue': "<script>import 'vue-dep';</script>",
+        'node_modules/widget/index.js': "import 'nested-dep';",
+        ...packageDep('vue-dep'),
+        ...packageDep('nested-dep'),
+        ...packageDep('app-dep'),
+      },
+      {},
+    );
+    const other = tree({
+      'Widget.js': "import 'outside-dep';",
+      'Widget.vue': "<script>import 'outside-vue-dep';</script>",
+      ...packageDep('outside-dep'),
+      ...packageDep('outside-vue-dep'),
+    });
+    const widget = join(root, 'Widget.js');
+    const vue = join(root, 'Widget.vue');
+    const alias = join(root, 'Alias.vue');
+    const widgets = [widget, vue, alias, join(root, 'node_modules/widget/index.js')];
+
+    symlinkSync(join(root, 'Local.vue'), alias);
+    symlinkSync(join(other, 'Widget.js'), widget);
+    symlinkSync(join(other, 'Widget.vue'), vue);
+    const found = await scannedSources(root, [
+      {
+        name: 'app:slots',
+        resolveId(source) {
+          if (source === 'virtual:app/slots') return '\0slots';
+        },
+        load(id) {
+          if (id === '\0slots') return `import 'app-dep'; ${widgets.map((file) => `import(${codeString(file)});`).join(' ')}`;
+        },
+      },
+    ]);
+
+    expect(found).toEqual({ 'app-dep': join(root, 'node_modules/app-dep/index.js') });
+  });
+
+  it('keeps scanning the app when a package export is missing and a view fails to load', async () => {
+    const root = appWith({
+      ...statusBoard,
+      'bootstrap/client.tsx': "import 'status-board/missing'; import 'app-dep';",
+      ...packageDep('app-dep'),
+    });
+    const load = vi.fn((id: string) => {
+      if (id === join(root, 'node_modules/status-board/dist/views/Index.js')) throw new Error('unavailable view');
+    });
+    const found = await scannedSources(root, [{ name: 'app:failure', load }]);
+
+    expect(load.mock.results.some((result) => result.type === 'throw')).toBe(true);
+    expect(Object.keys(found)).toEqual(['app-dep']);
+  });
+
+  it.each([
+    ['TypeScript', 'export const value: number = 1;', ['app-dep', 'slot-dep']],
+    ['JSX', 'export const widget = <span />;', ['app-dep', 'react/jsx-dev-runtime', 'slot-dep']],
+    ['TSX', 'export const widget = (value: string) => <span>{value}</span>;', ['app-dep', 'react/jsx-dev-runtime', 'slot-dep']],
+    ['invalid code', 'export const = ;', ['app-dep']],
+  ])('scans %s returned as a string for a bare virtual import without losing app dependencies', async (_, code, expected) => {
+    const root = appWith(
+      {
+        'bootstrap/client.tsx': "import 'app-dep'; import 'app-slots';",
+        ...packageDep('app-dep'),
+        ...packageDep('slot-dep'),
+        ...packageDep('react'),
+        'node_modules/react/jsx-dev-runtime.js': 'export const jsxDEV = () => null;',
+      },
+      {},
+    );
+    const found = await scannedSources(root, [
+      {
+        name: 'app:slots',
+        resolveId(source) {
+          if (source === 'app-slots') return '\0slots';
+        },
+        load(id) {
+          if (id === '\0slots') return `import 'slot-dep'; ${code}`;
+        },
+      },
+    ]);
+
+    expect(Object.keys(found).sort()).toEqual(expected);
+  });
+
+  it('respects an optimizer plugin that excludes a virtual module even when configured after Marmeon', async () => {
+    const root = appWith(
+      {
+        'bootstrap/client.tsx': "import 'app-dep'; import 'virtual:slots';",
+        ...packageDep('app-dep'),
+        ...packageDep('slot-dep'),
+      },
+      {},
+    );
+    const exclude: Rolldown.Plugin = {
+      name: 'exclude-slots',
+      resolveId(source) {
+        if (source === 'virtual:slots') return { id: source, external: true };
+      },
+    };
+    const found = await scannedSources(root, [
+      {
+        name: 'app:slots',
+        config: () => ({ optimizeDeps: { rolldownOptions: { plugins: [exclude] } } }),
+        resolveId(source) {
+          if (source === 'virtual:slots') return '\0slots';
+        },
+        load(id) {
+          if (id === '\0slots') return "import 'slot-dep';";
+        },
+      },
+    ]);
+
+    expect(Object.keys(found)).toEqual(['app-dep']);
+  });
+
+  it('follows package views when Vite renames its scan resolver', async () => {
+    const root = appWith({
+      ...statusBoard,
+      'bootstrap/client.tsx': 'export {};',
+      'node_modules/status-board/dist/views/Index.js': "import 'view-dep';",
+      ...packageDep('view-dep'),
+    });
+    const rename: Rolldown.Plugin = {
+      name: 'rename-resolver',
+      options: {
+        order: 'pre',
+        handler(options) {
+          if (!Array.isArray(options.plugins)) return;
+          const plugins = options.plugins.map((plugin) =>
+            plugin && typeof plugin === 'object' && 'name' in plugin
+              ? { ...plugin, name: plugin.name === 'vite:dep-scan:resolve' ? 'another-resolver' : plugin.name }
+              : plugin,
+          );
+
+          return { ...options, plugins };
+        },
+      },
+    };
+    const found = await scannedSources(root, [
+      {
+        name: 'app:rename-resolver',
+        config: () => ({ optimizeDeps: { rolldownOptions: { plugins: [rename] } } }),
+      },
+    ]);
+
+    expect(Object.keys(found)).toEqual(['view-dep']);
+  });
+
   // The flat layout: with pnpm's `.pnpm` folder the scan finds these files even without the plugin.
   it("finds the dependencies of a package's views and client entry before any request", async () => {
     const root = tree({
