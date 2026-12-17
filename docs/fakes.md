@@ -21,13 +21,13 @@ default, as soon as the app has the package:
 
 `fakeOAuth(app)` for [social login](#social-login) is a function, not an `app.*` getter.
 
-A getter whose package the app lacks, whose fake the test turned off, or whose binding the test replaced, says so:
+A getter whose package the app lacks, whose fake the test turned off, or whose binding the test replaced or removed, says so:
 
 ```text
 app.queue needs @marmeon/queue in the app (and not createTestApp(…, { queue: 'real' })).
 ```
 
-A replaced binding is a service that your `override` (or your own code on `app.container`) binds where a fake stands, such as `c.instance(Mailer, own)` for `app.mail`. The fake then records nothing. Its getter throws instead of answering for it: `app.mail has no fake: the test bound its own Mailer.` Assert on your own stand-in, or drop the replacement and use the fake. `app.events` stands where `EventDispatcher` and `EventFake` are bound, and `app.broadcast` where `Broadcaster` and `BroadcastTester` are; they say `records nothing:` in place of `has no fake:`.
+A replaced binding is a service that your `override` (or your own code on `app.container`) binds where a fake stands, such as `c.instance(Mailer, own)` for `app.mail`. The fake then records nothing. Its getter throws instead of answering for it: `app.mail has no fake: the test bound its own Mailer.` Assert on your own stand-in, or drop the replacement and use the fake. `app.events` stands where `EventDispatcher` and `EventFake` are bound, and `app.broadcast` where `Broadcaster` and `BroadcastTester` are; they say `records nothing:` in place of `has no fake:`. A binding removed with `unbind()` says `app.mail has no fake: Mailer is no longer bound (the test unbound it).` This holds for every getter except three: the providers of `HttpClient`, `SearchDriver` and `Storage` resolve them while they boot, so an app without one of them does not start (K1) and there is no getter to read.
 
 A test reaches the fakes through `app`. The classes behind the mail, queue, notifications, chat, search, storage, HTTP client and schedule fakes (`MailFake`,
 `QueueFake`, `NotificationFake`, `ChatFake`, `SearchFake`, `StorageFake`, `HttpClientFake`, `ScheduleTester`) are in the `/testing` subpath of their package, for the one who types a
@@ -39,6 +39,8 @@ The devtools record into memory with `devtools: true`, as the [devtools](devtool
 subject of the [time](time.md) page.
 
 ## Mail
+
+To test the app without a mailer, remove its binding with `override: (c) => c.unbind(Mailer)`. A class that injects the `Mailer` then fails with K1 when it is built, the notifications have no mail channel, and `app.mail` says the `Mailer` is no longer bound. The [testing](testing.md#replacing-services) page has an example.
 
 The mail fake composes every mail as the real mailer does, so a broken template, a relative link or an invalid address fails the
 test. It keeps mails sent at once, with `mailer.send()`, apart from queued ones, with `mailer.queue()`:
@@ -443,7 +445,7 @@ A search finds a document that holds every word of the term in its fields, compa
 
 `failNext(kind, times)` makes the next searches return an `err`, of the kind `unavailable` by default or `missing-index`.
 
-With `search: 'real'`, on the `database` driver without `search: 'fake'`, when your test binds a search driver of its own, and when the app lacks `@marmeon/search` or does not register its provider, `app.search` throws, and its message says which of these it is. The [search](full-text-search.md#testing) page covers the package.
+With `search: 'real'`, on the `database` driver without `search: 'fake'`, when your test binds a search driver of its own, and when the app lacks `@marmeon/search` or does not register its provider, `app.search` throws, and its message says which of these it is. Removing the search driver with `unbind()` stops the app from starting. The [search](full-text-search.md#testing) page covers the package.
 
 ## Storage
 

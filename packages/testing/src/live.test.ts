@@ -194,6 +194,13 @@ describe('live props through the app — the page declares, the stream hints', (
     expect(app.broadcast).toBe(first);
   });
 
+  it('refuses app.broadcast, and says why, when the test unbinds the Broadcaster', async () => {
+    await using app = await createTestApp(definition, { env, override: (container) => container.unbind(Broadcaster) });
+    expect(() => app.broadcast).toThrow(
+      new Error('app.broadcast records nothing: Broadcaster is no longer bound (the test unbound it).'),
+    );
+  });
+
   it('refuses app.broadcast, and says why, when the test binds its own Broadcaster', async () => {
     await using app = await createTestApp(definition, {
       env,

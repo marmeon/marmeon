@@ -507,3 +507,195 @@ describe('Container — bindingMark', () => {
     expect(calls).toBe(0);
   });
 });
+
+describe('Container — unbind', () => {
+  class Gateway {
+    readonly id = Math.random();
+  }
+
+  class Checkout {
+    static inject = [Gateway] as const;
+    readonly gateway: Gateway;
+    constructor(gateway: Gateway) {
+      this.gateway = gateway;
+    }
+  }
+
+  const unbound = (key: string, neededBy = '') =>
+    new RegExp(`^\\[marmeon:K1\\] No binding for \\[${key}\\]${neededBy}: unbind\\(\\) removed it\\.$`);
+
+  function refused(container: Container, key: Parameters<Container['make']>[0], message: RegExp): void {
+    let caught: unknown;
+
+    try {
+      container.make(key);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(ContainerError);
+    expect((caught as ContainerError).reason).toBe('unbound');
+    expect((caught as ContainerError).message).toMatch(message);
+  }
+
+  it.each([
+    ['a singleton that was built', (c: Container) => c.singleton(Mailer, SmtpMailer).bind(Clock, FixedClock).make(Mailer)],
+    ['an instance', (c: Container) => c.instance(Mailer, { send: () => 'own' })],
+    ['a transient binding', (c: Container) => c.bind(Mailer, () => ({ send: () => 'own' }))],
+  ])('removes %s: has() is false, keys() lacks it and make() throws K1', (_name, bindIt) => {
+    const container = new Container();
+
+    bindIt(container);
+    expect(container.has(Mailer)).toBe(true);
+    expect(container.unbind(Mailer)).toBe(container);
+    expect(container.has(Mailer)).toBe(false);
+    expect(container.keys()).not.toContain(Mailer);
+    refused(container, Mailer, unbound('Mailer'));
+  });
+
+  it('leaves a singleton built before with the instance it was given', () => {
+    const container = new Container().singleton(Gateway).singleton(Checkout);
+    const checkout = container.make(Checkout);
+
+    container.unbind(Gateway);
+    expect(container.make(Checkout)).toBe(checkout);
+    expect(container.make(Checkout).gateway).toBe(checkout.gateway);
+  });
+
+  it('refuses a class that was bound, instead of autowiring it', () => {
+    const container = new Container().singleton(Gateway);
+
+    container.make(Gateway);
+    container.unbind(Gateway);
+    refused(container, Gateway, unbound('Gateway'));
+  });
+
+  it('refuses a class that was never bound, instead of autowiring a fresh one', () => {
+    const container = new Container();
+
+    container.unbind(Gateway);
+    expect(container.has(Gateway)).toBe(false);
+    refused(container, Gateway, unbound('Gateway'));
+  });
+
+  it('names the class that needs the removed one', () => {
+    const container = new Container().unbind(Gateway);
+
+    refused(container, Checkout, unbound('Gateway', ' \\(needed by Checkout\\)'));
+  });
+
+  it('is idempotent', () => {
+    const container = new Container().unbind(Mailer).unbind(Mailer);
+
+    expect(container.has(Mailer)).toBe(false);
+    refused(container, Mailer, unbound('Mailer'));
+  });
+
+  it.each([
+    ['bind', (c: Container) => c.bind(Gateway, Gateway)],
+    ['singleton', (c: Container) => c.singleton(Gateway)],
+    ['scoped', (c: Container) => c.scoped(Gateway)],
+    ['instance', (c: Container) => c.instance(Gateway, new Gateway())],
+  ])('resolves a class again after a new %s, and a second unbind refuses it again', (_name, bindAgain) => {
+    const container = new Container().unbind(Gateway);
+
+    bindAgain(container);
+    expect(container.has(Gateway)).toBe(true);
+    expect(container.createScope().make(Gateway)).toBeInstanceOf(Gateway);
+    container.unbind(Gateway);
+    expect(container.has(Gateway)).toBe(false);
+    refused(container, Gateway, unbound('Gateway'));
+  });
+
+  it.each([
+    ['bind', (c: Container) => c.bind(Mailer, () => ({ send: () => 'again' }))],
+    ['singleton', (c: Container) => c.singleton(Mailer, () => ({ send: () => 'again' }))],
+    ['scoped', (c: Container) => c.scoped(Mailer, () => ({ send: () => 'again' }))],
+    ['instance', (c: Container) => c.instance(Mailer, { send: () => 'again' })],
+  ])('resolves a token again after a new %s', (_name, bindAgain) => {
+    const container = new Container().unbind(Mailer);
+
+    bindAgain(container);
+    expect(container.createScope().make(Mailer).send('x')).toBe('again');
+  });
+
+  it('lets a scope bind the removed key itself, and leaves the root without it', () => {
+    const root = new Container().instance(Mailer, { send: () => 'root' });
+    const scope = root.createScope();
+
+    root.unbind(Mailer);
+    scope.instance(Mailer, { send: () => 'scope' });
+    expect(scope.make(Mailer).send('x')).toBe('scope');
+    expect(root.has(Mailer)).toBe(false);
+    refused(root, Mailer, unbound('Mailer'));
+  });
+
+  it('refuses undefined like make() does: K16', () => {
+    expect(() => new Container().unbind(undefined as never)).toThrow(/^\[marmeon:K16\] unbind\(\) was given undefined/);
+  });
+
+  it.each([
+    ['a string', 'Mailer', 'string'],
+    ['null', null, 'null'],
+    ['a number', 1, 'number'],
+    ['a plain object', {}, 'object'],
+    ['an object with a string key', { key: 'Mailer', name: 'Mailer' }, 'object'],
+  ])('refuses %s, which is neither a class nor a token', (_name, key, word) => {
+    const container = new Container();
+
+    expect(() => container.unbind(key as never)).toThrow(TypeError);
+    expect(() => container.unbind(key as never)).toThrow(
+      new RegExp(`^\\[marmeon:K17\\] unbind\\(\\) takes a class or a token, not ${word}\\.$`),
+    );
+  });
+
+  it('does not let a refused key make every other invalid key look removed', () => {
+    const container = new Container();
+
+    expect(() => container.unbind('Mailer' as never)).toThrow(TypeError);
+    expect(() => container.make('Other' as never)).toThrow(
+      '[marmeon:K1] No binding for [undefined]. Bind it in a service provider.',
+    );
+  });
+
+  it('refuses a scope: K17, and nothing changes', () => {
+    const root = new Container().singleton(Gateway);
+    const scope = root.createScope();
+
+    expect(() => scope.unbind(Gateway)).toThrow(TypeError);
+    expect(() => scope.unbind(Gateway)).toThrow(
+      /^\[marmeon:K17\] unbind\(\) works on the application's container, not on a scope: \[Gateway\]/,
+    );
+    expect(scope.has(Gateway)).toBe(true);
+    expect(root.has(Gateway)).toBe(true);
+    expect(scope.make(Gateway)).toBe(root.make(Gateway));
+  });
+
+  it('refuses a scope also for a key the scope bound itself', () => {
+    const scope = new Container().createScope().instance(Mailer, { send: () => 'own' });
+
+    expect(() => scope.unbind(Mailer)).toThrow(/^\[marmeon:K17\]/);
+    expect(scope.has(Mailer)).toBe(true);
+  });
+
+  it('does not hand out to a scope made before what the scope had built', () => {
+    const root = new Container().scoped(Gateway);
+    const scope = root.createScope();
+    const before = scope.make(Gateway);
+
+    expect(scope.make(Gateway)).toBe(before);
+    root.unbind(Gateway);
+    refused(scope, Gateway, unbound('Gateway'));
+  });
+
+  it('has no binding mark after it, and another one after the key is bound again', () => {
+    const container = new Container().singleton(Gateway);
+    const before = container.bindingMark(Gateway);
+
+    container.unbind(Gateway);
+    expect(container.bindingMark(Gateway)).toBeUndefined();
+    container.singleton(Gateway);
+    expect(container.bindingMark(Gateway)).toBeDefined();
+    expect(container.bindingMark(Gateway)).not.toBe(before);
+  });
+});

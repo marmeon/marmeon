@@ -19,7 +19,7 @@ import { EventFake } from '@marmeon/core/testing';
 import { channels } from '@marmeon/core/diagnostics';
 import { fromHtml, html, Mailer, MailServiceProvider, type Mailable } from '@marmeon/mail';
 import { MailFake } from '@marmeon/mail/testing';
-import { Notifications, NotificationServiceProvider } from '@marmeon/notifications';
+import { NotificationChannels, Notifications, NotificationServiceProvider } from '@marmeon/notifications';
 import { NotificationFake } from '@marmeon/notifications/testing';
 import { Queue, QueueServiceProvider } from '@marmeon/queue';
 import { QueueFake } from '@marmeon/queue/testing';
@@ -485,5 +485,62 @@ describe('a fake whose binding the test replaced', () => {
       override: (container) => container.instance(EventFake, new EventFake(container.make(EventRegistry))),
     });
     expect(() => app.events).toThrow(new Error('app.events records nothing: the test bound its own EventFake.'));
+  });
+});
+
+describe('a fake whose binding the test removed', () => {
+  // Without the providers that read every key while they boot: they would fail on the key the test removed.
+  const quiet: ApplicationDefinition = { ...all, providers: all.providers?.filter((p) => p !== Probe && p !== Early) };
+  const gone = (row: FakeCase) =>
+    new Error(`app.${row.name} has no fake: ${row.keyName} is no longer bound (the test unbound it).`);
+
+  // The providers of these packages make their service while they boot: the app refuses to start without it.
+  const needsItToStart = new Set(['http', 'search', 'storage']);
+
+  it.each(cases)('$name: the app starts without $keyName, and the getter says it is no longer bound', async (row) => {
+    const starting = createTestApp(quiet, { env, override: (container) => container.unbind(row.key) });
+
+    if (needsItToStart.has(row.name)) {
+      await expect(starting).rejects.toMatchObject({ reason: 'unbound', key: row.keyName });
+
+      return;
+    }
+
+    await using app = await starting;
+    expect(app.container.has(row.key)).toBe(false);
+    expect(() => row.get(app)).toThrow(gone(row));
+  });
+
+  it.each(cases)('$name: the getter says so when the test unbinds $keyName after the app started', async (row) => {
+    await using app = await createTestApp(quiet, { env });
+    expect(row.get(app)).toBeInstanceOf(row.fakeClass);
+    app.container.unbind(row.key);
+    expect(() => row.get(app)).toThrow(gone(row));
+  });
+
+  it.each(cases.filter((row) => !needsItToStart.has(row.name)))(
+    "$name: 'real' with the binding removed keeps the message of a fake that was never installed",
+    async (row) => {
+      await using app = await createTestApp(quiet, {
+        env,
+        [row.name]: 'real',
+        override: (container) => container.unbind(row.key),
+      });
+      expect(() => row.get(app)).toThrow(new Error(row.real));
+    },
+  );
+
+  it('starts an app without a Mailer: the notifications have no mail channel', async () => {
+    await using app = await createTestApp(quiet, { env, override: (container) => container.unbind(Mailer) });
+    expect(app.container.has(Mailer)).toBe(false);
+    expect(app.make(NotificationChannels).has('mail')).toBe(false);
+    expect(() => app.mail).toThrow(new Error('app.mail has no fake: Mailer is no longer bound (the test unbound it).'));
+  });
+
+  it('events: the getter says EventFake is no longer bound', async () => {
+    await using app = await createTestApp(quiet, { env, override: (container) => container.unbind(EventFake) });
+    expect(() => app.events).toThrow(
+      new Error('app.events records nothing: EventFake is no longer bound (the test unbound it).'),
+    );
   });
 });

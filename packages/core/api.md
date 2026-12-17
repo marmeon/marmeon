@@ -78,6 +78,7 @@ export declare class Container implements Resolver {
     scoped<C extends Concrete>(concrete: C & InjectCheck<C>): this;
     scoped<T, C extends Concrete<NoInfer<T>>>(key: Key<T>, target: Factory<NoInfer<T>> | (C & InjectCheck<C>)): this;
     instance<T>(key: Key<T>, value: NoInfer<T>): this;
+    unbind(key: Key): this;
     has(key: Key): boolean;
     keys(): Key[];
     make<K extends Key<any>>(key: K & (K extends Constructor ? InjectCheck<K> : unknown)): Resolve<K>;
@@ -1064,6 +1065,7 @@ export declare class Container implements Resolver {
     scoped<C extends Concrete>(concrete: C & InjectCheck<C>): this;
     scoped<T, C extends Concrete<NoInfer<T>>>(key: Key<T>, target: Factory<NoInfer<T>> | (C & InjectCheck<C>)): this;
     instance<T>(key: Key<T>, value: NoInfer<T>): this;
+    unbind(key: Key): this;
     has(key: Key): boolean;
     keys(): Key[];
     make<K extends Key<any>>(key: K & (K extends Constructor ? InjectCheck<K> : unknown)): Resolve<K>;

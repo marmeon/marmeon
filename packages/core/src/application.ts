@@ -83,7 +83,7 @@ export interface CreateApplicationOptions {
   container?: Container;
   /**
    * Runs after every provider registered and before any boots — the place to
-   * replace bindings, e.g. with test doubles, so even singletons see them.
+   * replace or remove bindings, e.g. with test doubles, so even singletons see them.
    */
   override?: (container: Container) => void;
 }

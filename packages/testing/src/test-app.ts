@@ -93,8 +93,8 @@ export interface TestAppOptions {
   /** Extra environment on top of `.env` and `.env.test`. */
   env?: Readonly<Record<string, string | undefined>>;
   /**
-   * Replace bindings before the app boots — even singletons see these. A fake whose binding it replaces is not in place any
-   * more: its getter throws and says why.
+   * Replace or remove (`c.unbind(Mailer)`) bindings before the app boots — even singletons see these. A fake whose binding it
+   * replaces or removes is not in place any more: its getter throws and says why.
    */
   override?: (container: Container) => void;
   /**
@@ -812,7 +812,7 @@ export class TestApp {
 
   /**
    * The search indexes, kept in memory by a fake that records every write: `app.search.assertIndexed(PageIndex, page.id)`.
-   * Needs @marmeon/search in the app and a driver other than `database` (or `search: 'fake'`), and not `search: 'real'`; a `SearchDriver` the test binds itself turns it off too: the getter then throws and says why. Without the package or its provider there is no fake either; the getter's message names the cause. See `docs/fakes.md#search`.
+   * Needs @marmeon/search in the app and a driver other than `database` (or `search: 'fake'`), and not `search: 'real'`; a `SearchDriver` the test binds itself turns it off too: the getter then throws and says why. A `SearchDriver` the test removes with `unbind()` stops the app from starting. Without the package or its provider there is no fake either; the getter's message names the cause. See `docs/fakes.md#search`.
    */
   get search(): SearchFake {
     return take(this.#shared.fakes.search, this.application.container, 'app.search has no fake:');
