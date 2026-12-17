@@ -1158,7 +1158,14 @@ async function claimOnMysql(connection: Used, args: MysqlClaim & { priority: boo
   // `reserve` and `reserveAny` refused already, before their shape check; asked again here so the guard holds for every caller. It sends no statement.
   await requireReadCommitted(connection);
 
+  const joined = joinsTransaction(connection);
+
   return ownTransaction(connection, async (db) => {
+    // A transaction this code opened on a `db` that runs inside a transaction of the app (a driver built without `inTransaction`) is a savepoint, which has no level of its own:
+    // the driver records none for it, and the claim would run at the level of the app's transaction. Fail closed; the refusal rolls the savepoint back.
+    if (!joined && isTransaction(db) && (await connection.transactionIsolation(db)) !== 'read committed')
+      throw new QueueError(CLAIM_ISOLATION);
+
     if (!args.priority) return claimWithoutPriority(sql, db, { ...args, idIndex });
 
     return claimByPriority(sql, db, { ...args, idIndex });

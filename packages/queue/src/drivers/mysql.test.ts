@@ -1304,6 +1304,26 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
       });
     });
 
+    it('refuses a driver that does not know it is inside the transaction of the app: its own transaction would be a savepoint, at the level of the app', async () => {
+      await withQueue(async ({ connections, clock, driver }) => {
+        await driver.push('q', 'a', 0);
+        const texts: string[] = [];
+        const database = new DatabaseQueueDriver(
+          { db: watched(connections!.get(), { fail: (text) => (texts.push(text), undefined) }), driver: 'mysql' },
+          { retryAfterSeconds: 90, clock },
+        );
+
+        await expect(connections!.transaction(() => database.reserve(['q']))).rejects.toThrow(CLAIM_ISOLATION);
+        expect(
+          texts.filter((text) => /\bjobs\b/.test(text)),
+          'statements on jobs',
+        ).toEqual([]);
+        expect((await driver.counts!('q')).reserved).toBe(0);
+        // Outside a transaction the same driver claims in one of its own.
+        expect((await database.reserve(['q']))?.payload).toBe('a');
+      });
+    });
+
     it('passes on the rejection of the reader once the transaction has ended: neither a refusal nor undefined', async () => {
       await withQueue(async ({ connections, clock }) => {
         const database = new DatabaseQueueDriver({ db: connections!.get(), driver: 'mysql' }, { retryAfterSeconds: 90, clock });
