@@ -1,5 +1,6 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
+import { knownBody } from '@marmeon/router/internal';
 import type { KernelConnection } from './kernel.ts';
 import { FailedBeforeHead } from './response-guard.ts';
 
@@ -306,7 +307,26 @@ export function hasDroppedBody(response: Response): boolean {
   return droppedBodies.has(response);
 }
 
-/** Writes `response` to `outgoing`. The reader is cancelled when the client goes: a body that holds a file lets it go then. */
+/**
+ * Cancels a body that is not sent. The reader stays on the stream and keeps it locked: the same `Response` sent a second time
+ * fails at `getReader()`, as after a read, instead of going out empty with the headers of the first answer.
+ */
+function letGo(body: ReadableStream | null): void {
+  if (body === null) return;
+  try {
+    void body
+      .getReader()
+      .cancel()
+      .catch(() => {});
+  } catch {
+    // Locked by someone else already: cancelling it is refused, and the body is not sent anyway.
+  }
+}
+
+/**
+ * Writes `response` to `outgoing`. A body the framework built from a string goes out whole with its length, without a reader;
+ * for any other the reader is cancelled when the client goes: a body that holds a file lets it go then.
+ */
 async function send(outgoing: ServerResponse, response: Response, method: string): Promise<void> {
   const headers: Record<string, string | string[]> = {};
   const cookies = response.headers.getSetCookie();
@@ -346,7 +366,7 @@ async function send(outgoing: ServerResponse, response: Response, method: string
 
   // A HEAD, 204 or 304 has no body to send: the kernel gives a HEAD none, and a stream that is there anyway is let go, not read.
   if (method === 'HEAD' || status === 204 || status === 304 || body === null) {
-    void body?.cancel().catch(() => {});
+    letGo(body);
     // A HEAD carries the head of its GET (RFC 9110 §9.3.2), and the GET of a body without a type gets the default below.
     if (method === 'HEAD' && status !== 204 && status !== 304 && (body !== null || droppedBodies.has(response)))
       headers['content-type'] ??= DEFAULT_CONTENT_TYPE;
@@ -358,12 +378,23 @@ async function send(outgoing: ServerResponse, response: Response, method: string
   }
 
   if (outgoing.destroyed) {
-    void body.cancel().catch(() => {});
+    letGo(body);
 
     return;
   }
 
   headers['content-type'] ??= DEFAULT_CONTENT_TYPE;
+  const known = knownBody(response);
+
+  if (known !== undefined) {
+    letGo(body);
+    head(known.length);
+    // As bytes: Node writes a string body together with the head as UTF-8, which would re-encode a header value above U+007F.
+    outgoing.end(Buffer.from(known.text));
+
+    return;
+  }
+
   const reader = body.getReader();
   const cancel = (reason?: unknown) => void reader.cancel(reason).catch(() => {});
   const chunks: Uint8Array[] = [];

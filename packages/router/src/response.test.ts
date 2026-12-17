@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { contentDisposition } from './index.ts';
-import { knownLength, sizedJson, sizedResponse } from './response.ts';
+import { knownBody, knownLength, sizedJson, sizedResponse } from './response.ts';
 
 describe('contentDisposition()', () => {
   it('names a download in an ASCII form and a UTF-8 form, and lets no character leave the parameter', () => {
@@ -51,6 +51,64 @@ describe('sizedResponse()', () => {
     expect(knownLength(new Response('other', original))).toBeUndefined();
     expect(knownLength(new Response('x'))).toBeUndefined();
     expect(knownLength(new Response(null))).toBeUndefined();
+  });
+});
+
+describe('knownBody()', () => {
+  const text = `a${String.fromCharCode(0xd800)}\u00e9`;
+
+  it('returns the text and the byte length, a lone surrogate and a multi-byte character included', async () => {
+    const bytes = (await new Response(text).arrayBuffer()).byteLength;
+    const response = sizedResponse(text);
+
+    expect(knownBody(response)).toEqual({ text, length: bytes });
+    expect((await response.arrayBuffer()).byteLength).toBe(bytes);
+  });
+
+  it('keeps both for a response made of the same body', () => {
+    const response = sizedResponse('x');
+
+    expect(knownBody(new Response(response.body, response))).toEqual({ text: 'x', length: 1 });
+  });
+
+  it('is undefined once the body was cloned, read, locked or replaced, or was never sized', async () => {
+    const cloned = sizedResponse('x');
+
+    cloned.clone();
+    expect(knownBody(cloned)).toBeUndefined();
+    const read = sizedResponse('x');
+
+    await read.text();
+    expect(knownBody(read)).toBeUndefined();
+    const locked = sizedResponse('x');
+
+    locked.body!.getReader();
+    expect(knownBody(locked)).toBeUndefined();
+    const original = sizedResponse('x');
+
+    expect(knownBody(new Response('other', original))).toBeUndefined();
+    const cancelled = sizedResponse('x');
+
+    await cancelled.body!.cancel();
+    expect(cancelled.bodyUsed).toBe(true);
+    expect(cancelled.body!.locked).toBe(false);
+    expect(knownBody(cancelled)).toBeUndefined();
+    const released = sizedResponse('x');
+    const reader = released.body!.getReader();
+
+    await reader.read();
+    reader.releaseLock();
+    expect(released.bodyUsed).toBe(true);
+    expect(released.body!.locked).toBe(false);
+    expect(knownBody(released)).toBeUndefined();
+    expect(knownBody(new Response('x'))).toBeUndefined();
+    expect(knownBody(new Response(null))).toBeUndefined();
+  });
+
+  it('holds the JSON text of sizedJson', () => {
+    const value = { a: '\u00e9', b: [1, null] };
+
+    expect(knownBody(sizedJson(value))?.text).toBe(JSON.stringify(value));
   });
 });
 

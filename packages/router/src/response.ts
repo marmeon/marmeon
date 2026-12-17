@@ -24,21 +24,22 @@ export function ownResponse<R extends Response>(response: R): R {
 }
 
 /**
- * The byte length of a body the framework built from a string, keyed by the body's stream: a length belongs to exactly those
- * bytes, so a body that was replaced (a middleware's `new Response(other, response)`), cloned or read has none. Never key it
- * by the response or a header. Weak: a stream that is gone is forgotten.
+ * The text and byte length of a body the framework built from a string, keyed by the body's stream: both belong to exactly
+ * those bytes, so a body that was replaced (a middleware's `new Response(other, response)`), cloned or read has neither. Never
+ * key it by the response or a header. Weak: a stream that is gone is forgotten. The text is the string the body already holds.
  */
-const lengths = new WeakMap<ReadableStream, number>();
+const sized = new WeakMap<ReadableStream, { readonly text: string; readonly length: number }>();
 
 /**
- * A `Response` for `text` whose length the framework knows ({@link knownLength}); `HEAD` answers with it without reading the body.
+ * A `Response` for `text` whose text and length the framework knows ({@link knownBody}); `HEAD` answers with its length and the
+ * Node listener writes its text without reading the body.
  * @internal
  */
 export function sizedResponse(text: string, init?: ResponseInit): Response {
   const response = new Response(text, init);
 
   // `Buffer.byteLength` encodes as the platform's `Response` does, a lone surrogate included (U+FFFD, 3 bytes).
-  lengths.set(response.body!, Buffer.byteLength(text));
+  sized.set(response.body!, { text, length: Buffer.byteLength(text) });
 
   return response;
 }
@@ -60,16 +61,24 @@ export function sizedJson(value: unknown, init?: ResponseInit): Response {
 }
 
 /**
- * The byte length of the body of `response` when the framework sized it ({@link sizedResponse}) and the body was neither read,
- * locked nor replaced since; else `undefined`. Never reads the body.
+ * The text and byte length of the body of `response` when the framework sized it ({@link sizedResponse}) and the body was
+ * neither read, locked nor replaced since; else `undefined`. Never reads the body.
  * @internal
  */
-export function knownLength(response: Response): number | undefined {
+export function knownBody(response: Response): { readonly text: string; readonly length: number } | undefined {
   const body = response.body;
 
   if (body === null || response.bodyUsed || body.locked) return undefined;
 
-  return lengths.get(body);
+  return sized.get(body);
+}
+
+/**
+ * The byte length of the body of `response` when the framework sized it ({@link knownBody}); else `undefined`.
+ * @internal
+ */
+export function knownLength(response: Response): number | undefined {
+  return knownBody(response)?.length;
 }
 
 /** The platform's own `Response`: what `Response` is when a realm or a library has not put a class of its own in front of it. */

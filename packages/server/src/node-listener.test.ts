@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { connect, type AddressInfo, type Socket } from 'node:net';
+import { sizedResponse } from '@marmeon/router/internal';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { KernelConnection } from './kernel.ts';
 import { DRAIN_BYTES, drain, markDroppedBody, nodeListener } from './node-listener.ts';
@@ -546,6 +547,229 @@ describe('the response', () => {
 
     expect(text).toMatch(/content-length: 5\r\n/i);
     expect(text.endsWith('\r\n\r\nhello')).toBe(true);
+  });
+
+  describe('a body the framework sized from a string', () => {
+    const headOf = (text: string) => text.slice(0, text.indexOf('\r\n\r\n'));
+
+    it('is written without reading its stream', async () => {
+      let reads = 0;
+      let sent: Response | undefined;
+      const port = await listen(() => {
+        const response = sizedResponse('h\u00e9\ud800', { headers: { 'content-type': 'text/plain' } });
+        const getReader = response.body!.getReader.bind(response.body) as () => ReadableStreamDefaultReader<Uint8Array>;
+
+        (response.body as { getReader: unknown }).getReader = () => {
+          const reader = getReader();
+          const read = reader.read.bind(reader);
+
+          reader.read = () => (reads++, read());
+
+          return reader;
+        };
+
+        sent = response;
+
+        return response;
+      });
+      const text = await raw(port, get('/'));
+
+      expect(text).toMatch(/content-length: 6\r\n/i);
+      expect(Buffer.from(text.slice(text.indexOf('\r\n\r\n') + 4), 'latin1').equals(Buffer.from('h\u00e9\ud800'))).toBe(true);
+      expect(reads).toBe(0);
+      expect(sent!.bodyUsed).toBe(true);
+    });
+
+    it('answers a whole 500, without the headers of the first answer, when the same response is sent twice', async () => {
+      const reported: unknown[] = [];
+      let cached: Response | undefined;
+      let calls = 0;
+      const port = await listen(
+        () => {
+          cached ??= sizedResponse('hello');
+          cached.headers.append('set-cookie', `visitor=${++calls}`);
+
+          return cached;
+        },
+        (error) => reported.push(error),
+      );
+      const first = await raw(port, get('/'));
+      const second = await raw(port, get('/'));
+
+      expect(statusOf(first)).toBe(200);
+      expect(first).toContain('visitor=1');
+      expect(statusOf(second)).toBe(500);
+      expect(second).not.toMatch(/set-cookie|visitor/i);
+      expect(second.endsWith('\r\n\r\n')).toBe(true);
+      expect(reported).toHaveLength(1);
+      expect(reported[0]).toBeInstanceOf(TypeError);
+    });
+
+    it('answers a whole 500 when a response is sent that was dropped for a client that had left', async () => {
+      const reported: unknown[] = [];
+      let release!: () => void;
+      let entered!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const inHandler = new Promise<void>((resolve) => (entered = resolve));
+      const cached = sizedResponse('hello');
+      let calls = 0;
+      const server = createServer(
+        guarded(
+          nodeListener(async () => {
+            if (calls++ === 0) {
+              entered();
+              await gate;
+            }
+
+            return cached;
+          }),
+          (error) => reported.push(error),
+        ),
+      );
+      const gone = new Promise<void>((resolve) => server.on('connection', (socket) => socket.once('close', () => resolve())));
+
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = (server.address() as AddressInfo).port;
+      const leaving = open(port);
+
+      leaving.socket.write(get('/'));
+      await inHandler;
+      leaving.socket.destroy();
+      await gone;
+      release();
+      await new Promise((resolve) => setImmediate(resolve));
+      const text = await raw(port, get('/'));
+
+      expect(statusOf(text)).toBe(500);
+      expect(text.endsWith('\r\n\r\n')).toBe(true);
+      expect(reported).toHaveLength(1);
+      expect(reported[0]).toBeInstanceOf(TypeError);
+    });
+
+    it('is read when a middleware replaced it', async () => {
+      const port = await listen(() => new Response('other', sizedResponse('x')));
+      const text = await raw(port, get('/'));
+
+      expect(text).toMatch(/content-length: 5\r\n/i);
+      expect(text.endsWith('\r\n\r\nother')).toBe(true);
+    });
+
+    it('never sends its text once the body was locked: a whole 500', async () => {
+      const reported: unknown[] = [];
+      const port = await listen(
+        () => {
+          const response = sizedResponse('hello');
+
+          response.body!.getReader();
+
+          return response;
+        },
+        (error) => reported.push(error),
+      );
+      const text = await raw(port, get('/'));
+
+      expect(statusOf(text)).toBe(500);
+      expect(text.endsWith('\r\n\r\n')).toBe(true);
+      expect(reported).toHaveLength(1);
+      expect(reported[0]).toBeInstanceOf(TypeError);
+    });
+
+    it('sends nothing of its text once the body was cancelled', async () => {
+      const port = await listen(() => {
+        const response = sizedResponse('hello');
+
+        void response.body!.cancel();
+
+        return response;
+      });
+      const text = await raw(port, get('/'));
+
+      expect(statusOf(text)).toBe(200);
+      expect(text).toMatch(/content-length: 0\r\n/i);
+      expect(text.endsWith('\r\n\r\n')).toBe(true);
+    });
+
+    it('sends the bytes of a header value and a status text as the reader path and a HEAD do', async () => {
+      const value = `M${String.fromCharCode(0xfc)}ller`;
+      const reason = `caf${String.fromCharCode(0xe9)}`;
+      const port = await listen(() => sizedResponse('hello', { statusText: reason, headers: { 'x-name': value } }));
+      // The head without the lines that differ by method: the date, and the length a HEAD gets from the kernel.
+      const head = (text: string) =>
+        text
+          .slice(0, text.indexOf('\r\n\r\n'))
+          .split('\r\n')
+          .filter((line) => !/^(date|content-length):/i.test(line))
+          .join('\r\n');
+      const got = await raw(port, get('/'));
+      const headed = await raw(port, 'HEAD / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n');
+
+      expect(head(got)).toContain(`x-name: ${value}`);
+      expect(head(got)).toContain(`200 ${reason}`);
+      expect(Buffer.from(head(got), 'latin1').equals(Buffer.from(head(headed), 'latin1'))).toBe(true);
+    });
+
+    it('is cut at a route Content-Length shorter than the text, and keeps the connection', async () => {
+      const port = await listen((request) =>
+        new URL(request.url).pathname === '/second'
+          ? new Response('SECOND')
+          : sizedResponse('helloSURPLUS', { headers: { 'content-length': '5' } }),
+      );
+      const client = open(port);
+
+      client.socket.write(get('/first').replace('connection: close', 'connection: keep-alive') + get('/second'));
+      await client.closed;
+      expect(client.received()).not.toContain('SURPLUS');
+      expect(client.received()).toContain('\r\n\r\nhelloHTTP/1.1 200');
+      expect(client.received()).toContain('SECOND');
+    });
+
+    it('closes the connection at a route Content-Length longer than the text', async () => {
+      const port = await listen((request) =>
+        new URL(request.url).pathname === '/second'
+          ? new Response('SECOND')
+          : sizedResponse('hi', { headers: { 'content-length': '5' } }),
+      );
+      const client = open(port);
+
+      client.socket.write(get('/first').replace('connection: close', 'connection: keep-alive') + get('/second'));
+      await client.closed;
+      expect(client.received()).not.toContain('SECOND');
+    });
+
+    it('sends no length with a transfer encoding of its own, and chunks the body', async () => {
+      const port = await listen(() => sizedResponse('whole', { headers: { 'transfer-encoding': 'chunked' } }));
+      const text = await raw(port, get('/'));
+
+      expect(headOf(text).toLowerCase()).toContain('transfer-encoding: chunked');
+      expect(headOf(text).toLowerCase()).not.toContain('content-length');
+      expect(text.endsWith('5\r\nwhole\r\n0\r\n\r\n')).toBe(true);
+    });
+  });
+
+  it('answers a whole 500 to a GET of a response that was sent to a HEAD before, without the headers of the HEAD', async () => {
+    const reported: unknown[] = [];
+    let cached: Response | undefined;
+    let calls = 0;
+    const port = await listen(
+      () => {
+        cached ??= new Response('hello');
+        cached.headers.append('set-cookie', `visitor=${++calls}`);
+
+        return cached;
+      },
+      (error) => reported.push(error),
+    );
+    const head = await raw(port, 'HEAD / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n');
+    const text = await raw(port, get('/'));
+
+    expect(statusOf(head)).toBe(200);
+    expect(head).toContain('visitor=1');
+    expect(statusOf(text)).toBe(500);
+    expect(text).not.toMatch(/set-cookie|visitor/i);
+    expect(text.endsWith('\r\n\r\n')).toBe(true);
+    expect(reported).toHaveLength(1);
+    expect(reported[0]).toBeInstanceOf(TypeError);
   });
 
   it('sends a HEAD with its Content-Length and no body', async () => {
