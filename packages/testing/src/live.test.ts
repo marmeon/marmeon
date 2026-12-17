@@ -5,6 +5,7 @@ import { Controller, HttpServiceProvider, SharedData, type HttpContext, type Nex
 import { LIVE_PATH, ServerClosing } from '@marmeon/http/internal';
 import { PROTOCOL_VERSION } from '@marmeon/http/protocol';
 import { Broadcaster, LiveServiceProvider } from '@marmeon/live';
+import { BroadcastTester } from '@marmeon/live/testing';
 import { Session, SessionServiceProvider } from '@marmeon/session';
 import { describe, expect, it } from 'vitest';
 import { createTestApp } from './index.ts';
@@ -170,6 +171,37 @@ describe('live authorizers of the modules — asked at every connection of the s
 });
 
 describe('live props through the app — the page declares, the stream hints', () => {
+  it('refuses app.broadcast, and says why, when the test binds its own BroadcastTester', async () => {
+    await using app = await createTestApp(definition, {
+      env,
+      override: (container) => container.instance(BroadcastTester, new BroadcastTester()),
+    });
+    expect(() => app.broadcast).toThrow(new Error('app.broadcast records nothing: the test bound its own BroadcastTester.'));
+  });
+
+  it('refuses app.broadcast, and says why, when the test binds its own BroadcastTester after the app started', async () => {
+    await using app = await createTestApp(definition, { env });
+    expect(app.broadcast).toBeInstanceOf(BroadcastTester);
+    app.container.instance(BroadcastTester, new BroadcastTester());
+    expect(() => app.broadcast).toThrow(new Error('app.broadcast records nothing: the test bound its own BroadcastTester.'));
+  });
+
+  it('answers app.broadcast with the same tester every time when the test binds nothing', async () => {
+    await using app = await createTestApp(definition, { env });
+    const first = app.broadcast;
+
+    expect(first).toBeInstanceOf(BroadcastTester);
+    expect(app.broadcast).toBe(first);
+  });
+
+  it('refuses app.broadcast, and says why, when the test binds its own Broadcaster', async () => {
+    await using app = await createTestApp(definition, {
+      env,
+      override: (container) => container.instance(Broadcaster, Object.create(null)),
+    });
+    expect(() => app.broadcast).toThrow(new Error('app.broadcast records nothing: the test bound its own Broadcaster.'));
+  });
+
   it('signs what a page, a layer and an island follow into their objects — a page also what every page shares', async () => {
     const app = await createTestApp(definition, { env });
     const ada = app.withSession({ who: 'ada' });

@@ -16,16 +16,18 @@ default, as soon as the app has the package:
 | `app.http` | The `HttpClient`. Answers outgoing requests from replies you register, and refuses private addresses as the real client does. | `http: 'real'` |
 | `app.storage` | `Storage`. Every disk lives in memory. | `storage: 'real'` |
 | `app.events` | Nothing. Records every event; listeners still run unless you hold them back. | `events: 'real'`, the default |
-| `app.broadcast` | Nothing. Records every live hint, which still reaches the streams. Needs `@marmeon/live`. | always in place |
+| `app.broadcast` | Nothing. Records every live hint, which still reaches the streams. Needs `@marmeon/live`. | no option; in place as long as you do not bind your own `Broadcaster` or `BroadcastTester` |
 | `app.schedule` | Nothing. Runs the schedule on the test's clock. Needs `@marmeon/scheduler`. | always in place |
 
 `fakeOAuth(app)` for [social login](#social-login) is a function, not an `app.*` getter.
 
-A getter whose package the app lacks, or whose fake the test turned off, says so:
+A getter whose package the app lacks, whose fake the test turned off, or whose binding the test replaced, says so:
 
 ```text
 app.queue needs @marmeon/queue in the app (and not createTestApp(…, { queue: 'real' })).
 ```
+
+A replaced binding is a service that your `override` (or your own code on `app.container`) binds where a fake stands, such as `c.instance(Mailer, own)` for `app.mail`. The fake then records nothing. Its getter throws instead of answering for it: `app.mail has no fake: the test bound its own Mailer.` Assert on your own stand-in, or drop the replacement and use the fake. `app.events` stands where `EventDispatcher` and `EventFake` are bound, and `app.broadcast` where `Broadcaster` and `BroadcastTester` are; they say `records nothing:` in place of `has no fake:`.
 
 A test reaches the fakes through `app`. The classes behind the mail, queue, notifications, chat, search, storage, HTTP client and schedule fakes (`MailFake`,
 `QueueFake`, `NotificationFake`, `ChatFake`, `SearchFake`, `StorageFake`, `HttpClientFake`, `ScheduleTester`) are in the `/testing` subpath of their package, for the one who types a
@@ -441,7 +443,7 @@ A search finds a document that holds every word of the term in its fields, compa
 
 `failNext(kind, times)` makes the next searches return an `err`, of the kind `unavailable` by default or `missing-index`.
 
-With `search: 'real'`, on the `database` driver without `search: 'fake'`, when your `override` binds a search driver of its own, and when the app lacks `@marmeon/search` or does not register its provider, `app.search` throws, and its message says which of these it is. The [search](full-text-search.md#testing) page covers the package.
+With `search: 'real'`, on the `database` driver without `search: 'fake'`, when your test binds a search driver of its own, and when the app lacks `@marmeon/search` or does not register its provider, `app.search` throws, and its message says which of these it is. The [search](full-text-search.md#testing) page covers the package.
 
 ## Storage
 

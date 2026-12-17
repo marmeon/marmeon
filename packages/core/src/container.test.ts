@@ -450,3 +450,60 @@ export function typeLevelTests(): void {
   // @ts-expect-error — no concrete given for an interface token.
   container.singleton(Clock);
 }
+
+describe('Container — bindingMark', () => {
+  class Service {}
+
+  it('is the same object on two calls', () => {
+    const container = new Container().singleton(Service);
+
+    expect(container.bindingMark(Service)).toBeDefined();
+    expect(container.bindingMark(Service)).toBe(container.bindingMark(Service));
+  });
+
+  it.each([
+    ['bind', (container: Container) => container.bind(Service, Service)],
+    ['singleton', (container: Container) => container.singleton(Service)],
+    ['scoped', (container: Container) => container.scoped(Service)],
+    ['instance', (container: Container) => container.instance(Service, new Service())],
+  ])('is another object after %s of the key', (_name, rebind) => {
+    const container = new Container().singleton(Service);
+    const before = container.bindingMark(Service);
+
+    rebind(container);
+    expect(container.bindingMark(Service)).toBeDefined();
+    expect(container.bindingMark(Service)).not.toBe(before);
+  });
+
+  it('is undefined for a key that is not bound, an autowirable class too', () => {
+    expect(new Container().bindingMark(Service)).toBeUndefined();
+  });
+
+  it('is the mark of the parent binding on a scope, and changes with a binding of the scope', () => {
+    const root = new Container().singleton(Service);
+    const scope = root.createScope();
+
+    expect(scope.bindingMark(Service)).toBe(root.bindingMark(Service));
+    scope.instance(Service, new Service());
+    expect(scope.bindingMark(Service)).not.toBe(root.bindingMark(Service));
+  });
+
+  it('is a frozen object that has nothing of the binding', () => {
+    const mark = new Container().singleton(Service).bindingMark(Service)!;
+
+    expect(Object.isFrozen(mark)).toBe(true);
+    expect(Reflect.ownKeys(mark)).toEqual([]);
+  });
+
+  it('builds nothing', () => {
+    let calls = 0;
+    const container = new Container().singleton(Service, () => {
+      calls++;
+
+      return new Service();
+    });
+
+    container.bindingMark(Service);
+    expect(calls).toBe(0);
+  });
+});

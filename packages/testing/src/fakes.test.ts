@@ -1,5 +1,7 @@
 import {
   defineModule,
+  EventDispatcher,
+  EventRegistry,
   type Application,
   type ApplicationDefinition,
   type Container,
@@ -13,6 +15,7 @@ import { DatabaseServiceProvider } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { FetchServiceProvider, HttpClient } from '@marmeon/fetch';
 import { HttpClientFake } from '@marmeon/fetch/testing';
+import { EventFake } from '@marmeon/core/testing';
 import { channels } from '@marmeon/core/diagnostics';
 import { fromHtml, html, Mailer, MailServiceProvider, type Mailable } from '@marmeon/mail';
 import { MailFake } from '@marmeon/mail/testing';
@@ -157,6 +160,7 @@ const stand = <T extends object>(key: Key<T>, own: T) => ({
 });
 
 interface FakeCase {
+  keyName: string;
   name: 'mail' | 'http' | 'chat' | 'search' | 'queue' | 'notifications' | 'storage';
   pkg: string;
   key: Key;
@@ -180,6 +184,7 @@ const searchMessages = {
 const cases: FakeCase[] = [
   {
     name: 'mail',
+    keyName: 'Mailer',
     pkg: '@marmeon/mail',
     key: Mailer,
     fakeClass: MailFake,
@@ -191,6 +196,7 @@ const cases: FakeCase[] = [
   },
   {
     name: 'http',
+    keyName: 'HttpClient',
     pkg: '@marmeon/fetch',
     key: HttpClient,
     fakeClass: HttpClientFake,
@@ -202,6 +208,7 @@ const cases: FakeCase[] = [
   },
   {
     name: 'chat',
+    keyName: 'ChatNotifier',
     pkg: '@marmeon/chat-notifications',
     key: ChatNotifier,
     fakeClass: ChatFake,
@@ -213,6 +220,7 @@ const cases: FakeCase[] = [
   },
   {
     name: 'search',
+    keyName: 'SearchDriver',
     pkg: '@marmeon/search',
     key: SearchDriver,
     fakeClass: SearchFake,
@@ -222,6 +230,7 @@ const cases: FakeCase[] = [
   },
   {
     name: 'queue',
+    keyName: 'Queue',
     pkg: '@marmeon/queue',
     key: Queue,
     fakeClass: QueueFake,
@@ -233,6 +242,7 @@ const cases: FakeCase[] = [
   },
   {
     name: 'notifications',
+    keyName: 'Notifications',
     pkg: '@marmeon/notifications',
     key: Notifications,
     fakeClass: NotificationFake,
@@ -244,6 +254,7 @@ const cases: FakeCase[] = [
   },
   {
     name: 'storage',
+    keyName: 'Storage',
     pkg: '@marmeon/storage',
     key: Storage,
     fakeClass: StorageFake,
@@ -341,22 +352,6 @@ describe('the optional fakes of createTestApp', () => {
     expect(app.make(row.key)).toBe(row.own);
   });
 
-  it.each(cases.filter((row) => row.name !== 'search'))(
-    '$name: after the override bound its own service, the getter still returns the fake nothing writes to (current behaviour)',
-    async (row) => {
-      await using app = await createTestApp(all, { env, override: row.bindOwn });
-      expect(row.get(app)).toBeInstanceOf(row.fakeClass);
-      expect(row.get(app)).not.toBe(row.own);
-    },
-  );
-
-  it('search: tells the getter the override bound a driver of its own', async () => {
-    const search = cases.find((row) => row.name === 'search')!;
-
-    await using app = await createTestApp(all, { env, override: search.bindOwn });
-    expect(() => app.search).toThrow(new Error("app.search has no fake: the test's override binds a SearchDriver of its own."));
-  });
-
   it.each(cases)('$name: a broken $pkg rejects createTestApp before anything boots', async (row) => {
     state.broken.add(row.pkg);
     await expect(createTestApp(all, { env })).rejects.toThrow(new Error(`${row.pkg} is broken`));
@@ -409,5 +404,86 @@ describe('the optional fakes of createTestApp', () => {
     expect(early.bootSaw).toEqual(Object.fromEntries(cases.map((row) => [row.name, true])));
     expect(probe.booted).toBe(0);
     expect(probe.shutdowns).toBe(0);
+  });
+});
+
+describe('a fake whose binding the test replaced', () => {
+  const refused = (row: FakeCase) => new Error(`app.${row.name} has no fake: the test bound its own ${row.keyName}.`);
+
+  it.each(cases)('$name: the getter throws when the override binds its own $keyName', async (row) => {
+    await using app = await createTestApp(all, { env, override: row.bindOwn });
+    expect(app.make(row.key)).toBe(row.own);
+    expect(() => row.get(app)).toThrow(refused(row));
+  });
+
+  it.each(cases)('$name: the getter throws when the test binds its own $keyName after the app started', async (row) => {
+    await using app = await createTestApp(all, { env });
+    expect(row.get(app)).toBeInstanceOf(row.fakeClass);
+    row.bindOwn(app.container);
+    expect(() => row.get(app)).toThrow(refused(row));
+  });
+
+  it.each(cases)('$name: the getter does not build a factory the override binds to $keyName', async (row) => {
+    let calls = 0;
+    // A transient binding builds on every make. The providers of some packages make their service while they boot, and
+    // Probe and Early make every key: the baseline is taken after the start.
+
+    await using app = await createTestApp(all, {
+      env,
+      override: (container) =>
+        container.bind(row.key, () => {
+          calls++;
+
+          return row.own;
+        }),
+    });
+    const afterStart = calls;
+
+    expect(() => row.get(app)).toThrow(refused(row));
+    expect(calls).toBe(afterStart);
+  });
+
+  it.each(cases)("$name: 'real' with an own binding keeps the message of a fake that was never installed", async (row) => {
+    await using app = await createTestApp(all, { env, [row.name]: 'real', override: row.bindOwn });
+    expect(() => row.get(app)).toThrow(new Error(row.real));
+  });
+
+  it.each(cases)('$name: without an override the getter answers with the fake every time', async (row) => {
+    await using app = await createTestApp(all, { env });
+    const first = row.get(app);
+
+    expect(first).toBeInstanceOf(row.fakeClass);
+    expect(row.get(app)).toBe(first);
+  });
+
+  it('events: the getter throws when the override binds its own EventDispatcher', async () => {
+    await using app = await createTestApp(all, {
+      env,
+      override: (container) => container.instance(EventDispatcher, Object.create(null)),
+    });
+    expect(() => app.events).toThrow(new Error('app.events records nothing: the test bound its own EventDispatcher.'));
+  });
+
+  it('events: the getter throws when the test binds its own EventFake after the app started', async () => {
+    await using app = await createTestApp(all, { env });
+    expect(app.events).toBeInstanceOf(EventFake);
+    app.container.instance(EventFake, new EventFake(app.container.make(EventRegistry)));
+    expect(() => app.events).toThrow(new Error('app.events records nothing: the test bound its own EventFake.'));
+  });
+
+  it('events: without an override the getter answers with the fake every time', async () => {
+    await using app = await createTestApp(all, { env });
+    const first = app.events;
+
+    expect(first).toBeInstanceOf(EventFake);
+    expect(app.events).toBe(first);
+  });
+
+  it('events: the getter throws when the override binds its own EventFake', async () => {
+    await using app = await createTestApp(all, {
+      env,
+      override: (container) => container.instance(EventFake, new EventFake(container.make(EventRegistry))),
+    });
+    expect(() => app.events).toThrow(new Error('app.events records nothing: the test bound its own EventFake.'));
   });
 });

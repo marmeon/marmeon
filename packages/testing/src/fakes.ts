@@ -1,4 +1,5 @@
-import { Application, type Container } from '@marmeon/core';
+import { Application, type Container, type Key } from '@marmeon/core';
+import { describeKey } from '@marmeon/core/internal';
 import type { ChatFake } from '@marmeon/chat-notifications/testing';
 import type { HttpClientFake } from '@marmeon/fetch/testing';
 import type { MailFake } from '@marmeon/mail/testing';
@@ -25,15 +26,23 @@ export interface Fakes {
 /** @internal */
 export type FakeName = keyof Fakes;
 
-/** What `app.<name>` answers with: the fake, or the message of the getter. @internal */
-export type FakeSlot<F> =
-  | { readonly fake: F; readonly absent?: undefined }
-  | { readonly fake?: undefined; readonly absent: string };
+/** A key the fake depends on, and the binding mark it had when the fake was bound. */
+type Mark = readonly [Key, object | undefined];
 
-/** One fake of one `createTestApp()` call: bound while the container is built, read once the app is booted. */
+/** What `app.<name>` answers with: the fake and the bindings it stands for, or the message of the getter. @internal */
+export type FakeSlot<F> =
+  | { readonly fake: F; readonly marks: readonly Mark[]; readonly absent?: undefined }
+  | { readonly fake?: undefined; readonly marks?: undefined; readonly absent: string };
+
+/** The slot of a fake that was just bound: it stands for the current binding of each of `keys`. @internal */
+export function boundFake<F>(fake: F, container: Container, keys: readonly Key[]): FakeSlot<F> {
+  return { fake, marks: keys.map((key): Mark => [key, container.bindingMark(key)]) };
+}
+
+/** One fake of one `createTestApp()` call: bound while the container is built, final once that is done. */
 interface FakeRun<F> {
   install(container: Container): void;
-  settle(container: Container): FakeSlot<F>;
+  slot(): FakeSlot<F>;
 }
 
 /** The loading and install rules of one fake. An adapter never starts or closes anything. */
@@ -110,20 +119,22 @@ function optionalFake<M, F>(spec: {
   option: FakeName;
   missing: string;
   load: () => Promise<M | undefined>;
+  /** The keys the fake stands for: the test binding one of them itself leaves the fake without a user. */
+  keys: (module: M) => readonly Key[];
   install: (module: M, container: Container) => F | undefined;
 }): FakeAdapter<F> {
   return {
     async load(options) {
       const module = options[spec.option] === 'real' ? undefined : await spec.load();
-      let fake: F | undefined;
+      let slot: FakeSlot<F> = { absent: spec.missing };
 
       return {
         install(container) {
-          if (module) fake = spec.install(module, container);
+          const fake = module ? spec.install(module, container) : undefined;
+
+          if (module && fake !== undefined) slot = boundFake(fake, container, spec.keys(module));
         },
-        settle() {
-          return fake === undefined ? { absent: spec.missing } : { fake };
-        },
+        slot: () => slot,
       };
     },
   };
@@ -133,6 +144,7 @@ const mail = optionalFake({
   option: 'mail',
   missing: "app.mail needs @marmeon/mail in the app (and not createTestApp(…, { mail: 'real' })).",
   load: importMail,
+  keys: (module) => [module.Mailer],
   install: (module, container) => {
     if (!container.has(module.Mailer)) return undefined;
     const fake = new module.MailFake(container.make(module.MailConfig).from, container.make(Application));
@@ -147,6 +159,7 @@ const http = optionalFake({
   option: 'http',
   missing: "app.http needs @marmeon/fetch in the app (and not createTestApp(…, { http: 'real' })).",
   load: importFetch,
+  keys: (module) => [module.HttpClient],
   install: (module, container) => {
     if (!container.has(module.HttpClient)) return undefined;
     const fake = new module.HttpClientFake(container.make(module.FetchConfig).allowedAddresses);
@@ -161,6 +174,7 @@ const chat = optionalFake({
   option: 'chat',
   missing: "app.chat needs @marmeon/chat-notifications in the app (and not createTestApp(…, { chat: 'real' })).",
   load: () => importChat(),
+  keys: (module) => [module.ChatNotifier],
   install: (module, container) => {
     if (!container.has(module.ChatNotifier)) return undefined;
     const fake = new module.ChatFake(container);
@@ -175,6 +189,7 @@ const queue = optionalFake({
   option: 'queue',
   missing: "app.queue needs @marmeon/queue in the app (and not createTestApp(…, { queue: 'real' })).",
   load: importQueue,
+  keys: (module) => [module.Queue],
   install: (module, container) => {
     if (!container.has(module.Queue)) return undefined;
     const fake = new module.QueueFake(container);
@@ -189,6 +204,7 @@ const notifications = optionalFake({
   option: 'notifications',
   missing: "app.notifications needs @marmeon/notifications in the app (and not createTestApp(…, { notifications: 'real' })).",
   load: importNotifications,
+  keys: (module) => [module.Notifications],
   install: (module, container) => {
     if (!container.has(module.Notifications)) return undefined;
     const fake = new module.NotificationFake(container);
@@ -203,6 +219,7 @@ const storage = optionalFake({
   option: 'storage',
   missing: "app.storage needs @marmeon/storage in the app (and not createTestApp(…, { storage: 'real' })).",
   load: importStorage,
+  keys: (module) => [module.Storage],
   install: (module, container) => {
     if (!container.has(module.Storage)) return undefined;
     const fake = new module.StorageFake(container);
@@ -223,6 +240,7 @@ const search: FakeAdapter<SearchFake> = {
       throw new Error(`createTestApp(…, { search }) takes 'fake' or 'real', not ${JSON.stringify(options.search)}.`);
     const module = options.search === 'real' ? undefined : await importSearch();
     let fake: SearchFake | undefined;
+    let slot: FakeSlot<SearchFake> | undefined;
     // Why app.search has no fake, by cause; set where the choice is made.
     // With the package missing the getter says it is needed.
     let absent =
@@ -239,19 +257,13 @@ const search: FakeAdapter<SearchFake> = {
         } else if (module && (options.search === 'fake' || container.make(module.SearchConfig).driver !== 'database')) {
           fake = new module.SearchFake();
           container.instance(module.SearchDriver, fake);
+          slot = boundFake(fake, container, [module.SearchDriver]);
         } else if (module) {
           absent =
             "app.search has no fake: with SEARCH_DRIVER=database the test searches its own database with the real driver. For the fake: createTestApp(…, { search: 'fake' }).";
         }
       },
-      settle(container) {
-        if (fake === undefined || module === undefined) return { absent };
-
-        // A test's own override of the driver wins: app.search must not answer for a fake that nothing writes to.
-        return container.make(module.SearchDriver) === fake
-          ? { fake }
-          : { absent: "app.search has no fake: the test's override binds a SearchDriver of its own." };
-      },
+      slot: () => slot ?? { absent },
     };
   },
 };
@@ -274,22 +286,28 @@ export function installFakes(runs: FakeRuns, container: Container): void {
   for (const name of FAKE_NAMES) runs[name].install(container);
 }
 
-/** What each getter answers with once the app is built. @internal */
-export function settleFakes(runs: FakeRuns, container: Container): FakeSlots {
+/** What each getter answers with once the fakes are installed. @internal */
+export function slotsOf(runs: FakeRuns): FakeSlots {
   return {
-    mail: runs.mail.settle(container),
-    http: runs.http.settle(container),
-    chat: runs.chat.settle(container),
-    search: runs.search.settle(container),
-    queue: runs.queue.settle(container),
-    notifications: runs.notifications.settle(container),
-    storage: runs.storage.settle(container),
+    mail: runs.mail.slot(),
+    http: runs.http.slot(),
+    chat: runs.chat.slot(),
+    search: runs.search.slot(),
+    queue: runs.queue.slot(),
+    notifications: runs.notifications.slot(),
+    storage: runs.storage.slot(),
   };
 }
 
-/** The fake of a slot, or the error that says why there is none. @internal */
-export function take<F>(slot: FakeSlot<F>): F {
+/**
+ * The fake of a slot, or the error that says why there is none: no fake was installed, or the test bound its own service
+ * under a key the fake stands for. Checked on every access; it builds nothing. `prefix` opens the message.
+ * @internal
+ */
+export function take<F>(slot: FakeSlot<F>, container: Container, prefix: string): F {
   if (slot.absent !== undefined) throw new Error(slot.absent);
+  for (const [key, mark] of slot.marks)
+    if (container.bindingMark(key) !== mark) throw new Error(`${prefix} the test bound its own ${describeKey(key)}.`);
 
   return slot.fake;
 }

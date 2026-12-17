@@ -3,6 +3,7 @@ import {
   Clock,
   createApplication,
   environment,
+  EventDispatcher,
   EventRegistry,
   Redactor,
   type ApplicationDefinition,
@@ -55,7 +56,7 @@ import {
   type PageObject,
 } from '@marmeon/http/protocol';
 import { createHttpKernel, type HttpKernel } from '@marmeon/server';
-import { installFakes, loadFakes, settleFakes, take, type FakeSlots } from './fakes.ts';
+import { boundFake, installFakes, loadFakes, slotsOf, take, type FakeSlot, type FakeSlots } from './fakes.ts';
 import { DevRequestRecorder, importRequestRecorder } from '@marmeon/server/internal';
 import { AssertionError } from 'node:assert';
 import { isIP } from 'node:net';
@@ -91,7 +92,10 @@ import { TestResponse, type PageNameOf, type PageSource, type PropsOf } from './
 export interface TestAppOptions {
   /** Extra environment on top of `.env` and `.env.test`. */
   env?: Readonly<Record<string, string | undefined>>;
-  /** Replace bindings before the app boots — even singletons see these. */
+  /**
+   * Replace bindings before the app boots — even singletons see these. A fake whose binding it replaces is not in place any
+   * more: its getter throws and says why.
+   */
   override?: (container: Container) => void;
   /**
    * Verify CSRF (default: false) — for a test of the protection itself: `Sec-Fetch-Site: same-origin` or the app's own
@@ -215,7 +219,7 @@ type Instance<C> = C extends abstract new (...args: never) => infer I ? I : neve
  * `bootstrap/app.ts` — and wraps it for HTTP tests.
  *
  * ```ts
- * const app = await createTestApp(application, { override: (c) => c.instance(Mailer, new FakeMailer()) });
+ * const app = await createTestApp(application, { override: (c) => c.instance(PaymentGateway, new FakePaymentGateway()) });
  * await app.get('/users/1').assertOk().assertPage('user-profile/Show');
  * ```
  */
@@ -236,10 +240,10 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
   const auth = await importAuth();
   // Before the boot like the others: a loader throws for a broken install, and nothing is started yet that would need closing.
   const scheduler = await importScheduler();
-  let broadcast: BroadcastTester | undefined;
+  let broadcast: FakeSlot<BroadcastTester> = { absent: 'app.broadcast needs @marmeon/live in the app.' };
   const devtools = options.devtools ? await importDevtools() : undefined;
   let devtoolsTester: DevtoolsTester | undefined;
-  let eventFake: EventFake | undefined;
+  let events: FakeSlot<EventFake> | undefined;
   // The devtools record in a test only when it opts in (into memory) — never into the app's storage/framework/devtools, also
   // not in a test that runs as development (`env: { NODE_ENV: 'development' }`, for Server-Timing or the error page).
   // A test app is a test (NODE_ENV=test) unless its environment names another: an `env` option without NODE_ENV would
@@ -288,15 +292,19 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
 
       // Live hints are sent as in production (the streams of `app.live()` get them) — and recorded: `app.broadcast`.
       if (live && container.has(live.Broadcaster)) {
-        broadcast = new live.BroadcastTester();
-        container.instance(live.BroadcastTester, broadcast);
+        const tester = new live.BroadcastTester();
+
+        container.instance(live.BroadcastTester, tester);
+        broadcast = boundFake(tester, container, [live.BroadcastTester, live.Broadcaster]);
       }
 
-      eventFake = new EventFake(
+      const eventFake = new EventFake(
         container.make(EventRegistry),
         options.events === 'fake' ? 'all' : options.events === undefined || options.events === 'real' ? [] : options.events,
       );
+
       container.instance(EventFake, eventFake);
+      events = boundFake(eventFake, container, [EventFake, EventDispatcher]);
       // The devtools' opt-in: a memory store, recorded from the boot on.
       if (devtools) devtoolsTester = devtools.enableDevtoolsForTests(container);
       options.override?.(container);
@@ -362,11 +370,11 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
           ? new scheduler.ScheduleTester(application.container.make(scheduler.Scheduler), clock)
           : undefined,
       database,
-      fakes: settleFakes(fakes, application.container),
+      fakes: slotsOf(fakes),
       broadcast,
       live,
       auth,
-      events: eventFake!,
+      events: events!,
       devtools: devtoolsTester,
       clock,
       ssr,
@@ -512,12 +520,12 @@ interface Shared {
   /** What the devtools recorded, with `createTestApp(…, { devtools: true })`. */
   readonly devtools: DevtoolsTester | undefined;
   /** What the app's Broadcaster sent — when it has @marmeon/live. */
-  readonly broadcast: BroadcastTester | undefined;
+  readonly broadcast: FakeSlot<BroadcastTester>;
   readonly live: LiveModule | undefined;
   /** @marmeon/auth's test side, loaded once per app — `undefined` only when @marmeon/auth is not installed (a broken install throws in createTestApp). */
   readonly auth: Awaited<ReturnType<typeof importAuth>>;
   /** Every dispatched event. */
-  readonly events: EventFake;
+  readonly events: FakeSlot<EventFake>;
   /** The app's `Clock`. */
   readonly clock: TestClock;
   /** The app's schedule, run with the test clock — when the app has @marmeon/scheduler. */
@@ -783,7 +791,7 @@ export class TestApp {
    * Needs @marmeon/mail in the app.
    */
   get mail(): MailFake {
-    return take(this.#shared.fakes.mail);
+    return take(this.#shared.fakes.mail, this.application.container, 'app.mail has no fake:');
   }
 
   /**
@@ -791,7 +799,7 @@ export class TestApp {
    * `app.http.respond('https://hooks.example.com/pay', new Response('ok'))`, then `app.http.assertSent(…)`. Needs @marmeon/fetch in the app.
    */
   get http(): HttpClientFake {
-    return take(this.#shared.fakes.http);
+    return take(this.#shared.fakes.http, this.application.container, 'app.http has no fake:');
   }
 
   /**
@@ -799,15 +807,15 @@ export class TestApp {
    * Needs @marmeon/chat-notifications in the app. See `docs/fakes.md#chat`.
    */
   get chat(): ChatFake {
-    return take(this.#shared.fakes.chat);
+    return take(this.#shared.fakes.chat, this.application.container, 'app.chat has no fake:');
   }
 
   /**
    * The search indexes, kept in memory by a fake that records every write: `app.search.assertIndexed(PageIndex, page.id)`.
-   * Needs @marmeon/search in the app and a driver other than `database` (or `search: 'fake'`), and not `search: 'real'`; a `SearchDriver` the test's `override` binds turns it off too. Without the package or its provider there is no fake either; the getter's message names the cause. See `docs/fakes.md#search`.
+   * Needs @marmeon/search in the app and a driver other than `database` (or `search: 'fake'`), and not `search: 'real'`; a `SearchDriver` the test binds itself turns it off too: the getter then throws and says why. Without the package or its provider there is no fake either; the getter's message names the cause. See `docs/fakes.md#search`.
    */
   get search(): SearchFake {
-    return take(this.#shared.fakes.search);
+    return take(this.#shared.fakes.search, this.application.container, 'app.search has no fake:');
   }
 
   /**
@@ -815,7 +823,7 @@ export class TestApp {
    * `await app.queue.work()` runs them for real (injection, a scope per attempt, retries). Needs @marmeon/queue.
    */
   get queue(): QueueFake {
-    return take(this.#shared.fakes.queue);
+    return take(this.#shared.fakes.queue, this.application.container, 'app.queue has no fake:');
   }
 
   /**
@@ -824,7 +832,7 @@ export class TestApp {
    * Needs @marmeon/notifications.
    */
   get notifications(): NotificationFake {
-    return take(this.#shared.fakes.notifications);
+    return take(this.#shared.fakes.notifications, this.application.container, 'app.notifications has no fake:');
   }
 
   /**
@@ -832,7 +840,7 @@ export class TestApp {
    * `assertCount`, `files()`. Needs @marmeon/storage.
    */
   get storage(): StorageFake {
-    return take(this.#shared.fakes.storage);
+    return take(this.#shared.fakes.storage, this.application.container, 'app.storage has no fake:');
   }
 
   /**
@@ -841,9 +849,7 @@ export class TestApp {
    * production (`app.live(path)`). Needs @marmeon/live.
    */
   get broadcast(): BroadcastTester {
-    if (!this.#shared.broadcast) throw new Error('app.broadcast needs @marmeon/live in the app.');
-
-    return this.#shared.broadcast;
+    return take(this.#shared.broadcast, this.application.container, 'app.broadcast records nothing:');
   }
 
   /**
@@ -910,7 +916,7 @@ export class TestApp {
    * (`createTestApp(…, { events: 'fake' | [Registered] })`).
    */
   get events(): EventFake {
-    return this.#shared.events;
+    return take(this.#shared.events, this.application.container, 'app.events records nothing:');
   }
 
   /**
