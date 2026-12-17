@@ -839,7 +839,8 @@ export class MarmeonDriver implements Driver {
     // would land in each other's levels. The frame's own begin, a lease that a frame handed out and a unit are subject to it (a begin whose savepoint is sent after
     // a unit opened is refused by the change counter below). Nothing is sent, nothing recorded.
     // A frame is subject to it only when its transaction can hold the unit: it owns a level below it. The outermost frame of another request (isolate() lets
-    // them share the connection) holds none, and takes no part in the unit's transaction.
+    // them share the connection) holds none, and takes no part in the unit's transaction. Refusing it would fail tests of code that is right in production,
+    // where each request has its own connection; the same goes for a `db.transaction()` that no frame handed out. They are documented (docs/database-testing.md#how-the-database-is-reset).
     const opener = chain?.open && !this.#levelOf.has(chain) ? chain : (lease?.frame ?? this.#hosts.get(executor));
     const running = depth > 0 && (opener !== undefined || this.#units.has(executor)) ? this.#runningUnit(connection) : undefined;
 
@@ -1013,6 +1014,8 @@ export class MarmeonDriver implements Driver {
     let top = this.#depth.get(connection) ?? 0;
 
     // Levels of a lease (a `db.transaction()`) or of nobody do not hide the frame below them: its rollback takes them along as well.
+    // A lease has no call-chain identity: Kysely runs the callback of `db.transaction()` in the caller's context, so work started inside it cannot be told
+    // from work started beside it, and refusing would hit both.
     while (top > 0 && (levels?.get(top) === undefined || this.#leases.has(levels.get(top) as DatabaseConnection))) top--;
     const owner = levels?.get(top);
 

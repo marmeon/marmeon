@@ -152,7 +152,7 @@ A savepoint has no isolation level of its own, so `isolationLevel` on a nested `
 
 Inside one transaction, every savepoint lives on the same connection. Two of them that run at the same time, such as both sides of a
 `Promise.all`, would interleave: a `rollback to` of one would take back statements of the other, while the other still reports
-success. So Marmeon refuses the second one with a `TransactionError` before it sends anything, when they are:
+success. So Marmeon refuses the second one with a `TransactionError` before it sends anything, when it starts while the first one is still running and you did not start it from inside the first. It does so for these:
 
 - a batch or flow of `queue.using(trx)`,
 - `transaction()`, `tryInsert()`, `tryInsertMany()` and the other calls of a repository bound with `using(trx)` that run in a
@@ -175,6 +175,11 @@ const second = await notes.tryInsert(b);
 A batch, flow, `transaction()` or other savepoint write that you start on the `trx` of `connections.transaction()` (or of a `db.transaction()`
 or `startTransaction()` begun inside it) from outside that transaction's callback, such as inside `outsideTransaction()`, is refused with a
 `TransactionError` before it sends anything. Start it inside the callback and await it there.
+
+Two cases are not refused:
+
+- A running `db.transaction()` does not itself refuse what you start beside it. A nested `transaction()`, a batch or flow, or a savepoint call lands in its savepoint and goes with its rollback. Kysely runs the callback in your call chain, so Marmeon cannot tell what you started inside it from what you started beside it. Await the `db.transaction()` first. (A nested `transaction()` below it still refuses what starts beside it.)
+- A `db.transaction()` that you start beside a running nested `transaction()` is not refused: its savepoint then lands in the nested one's, and the rollback of the nested one takes it back. Await the nested `transaction()` first.
 
 A `savepoint` or `rollback to` statement that you write as SQL is not seen by Marmeon, so it is not guarded: don't run it beside any
 of the above. A transaction of a Kysely instance that is no Marmeon connection keeps plain savepoints, without these checks.
@@ -576,7 +581,9 @@ This applies to a transaction that starts on its own connection. Inside a `trans
 ## Testing
 
 With `createTestApp(application, { database: 'refresh' })`, every test runs inside one transaction that is rolled back when the
-test ends. Your transactions become savepoints in it and work as they do in the app. Transactions that run at the same time take
+test ends. Your transactions become savepoints in it and work as they do in the app. `connections.transaction()` calls that run at the same time take
 turns on the test's one connection. Like the app's own SQLite file, that one connection makes the database cache, sessions and
 uploads throw `InfrastructureTransactionError` inside a transaction, and `outsideTransaction()` throw a `TransactionError`. The
 [database testing](database-testing.md#how-the-database-is-reset) page explains it.
+
+A `db.transaction()` or `db.startTransaction()` that you begin yourself outside `connections.transaction()`, in a worker you run in the test or in the test itself, does not take turns. On Postgres and MySQL it shares the test's connection with the requests' transactions. The savepoints of the two can interleave, and the rollback of one can take back what the other wrote, including a batch, flow or bound repository `transaction()`. Await it before you send requests, or use `database: 'isolated'`, where each has its own connection as in production. On SQLite the connection lock still makes them wait for each other.

@@ -150,7 +150,7 @@ own (`tryInsert()`, for example), made in a `Promise.all()` next to a batch or f
 The same holds for `transaction()`, `tryInsert()` and the other savepoint calls of a repository bound with `using(trx)`, and for
 `savepoint()`, `rollbackToSavepoint()` and `releaseSavepoint()` of a transaction from `db.startTransaction()`
 ([Savepoints beside each other](transactions.md#savepoints-beside-each-other)). A `savepoint` or `rollback to` statement you write
-as SQL is not guarded: don't run it beside a batch or flow.
+as SQL is not guarded: don't run it beside a batch or flow. In a refreshed test on Postgres or MySQL, a transaction that the test or a worker begins itself (outside `connections.transaction()`) shares the test's connection with the requests, and neither side is refused beside a batch or flow ([Database testing](database-testing.md#how-the-database-is-reset)).
 
 #### Dispatching from a plugin of the handle
 

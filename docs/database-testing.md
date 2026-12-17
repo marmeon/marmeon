@@ -65,6 +65,8 @@ and then inserting, passes here even without the lock that protects it, so
 [test those with `database: 'isolated'`](#testing-a-lock). A single statement that decides by itself, such as an `update … where`
 with a condition or a unique index, is as right or wrong here as in production.
 
+A `db.transaction()` or `db.startTransaction()` that the test or a worker begins itself outside `connections.transaction()` does not take part in that order on Postgres and MySQL. It shares the pinned connection with the requests' transactions, and nothing refuses a savepoint of a request that starts beside it. Await it before you send requests, or use `database: 'isolated'` ([Transactions](transactions.md#testing)). (Inside `connections.transaction()`, a `db.transaction()` is a savepoint and runs within the turn of that transaction.)
+
 > [!NOTE]
 > Only the `default` connection is reset. Rows written through another connection, such as a `system` connection of your
 > own, stay after the test. Point what tests write to `default` in `.env.test`, or set that connection's database to
