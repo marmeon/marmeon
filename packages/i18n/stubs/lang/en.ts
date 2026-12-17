@@ -21,6 +21,7 @@ export default {
     unauthorized: 'This action is unauthorized.',
     csrf: 'CSRF token mismatch.',
     cross_site: 'Cross-site request refused.',
+    query: 'Invalid query parameters: {keys}.',
     throttled: 'Too Many Attempts.',
     signature: 'Invalid signature.',
     conflict: 'Someone else changed this in the meantime.',

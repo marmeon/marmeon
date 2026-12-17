@@ -2,11 +2,41 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createApplication } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
-import { HttpServiceProvider } from '@marmeon/http';
+import { DefaultExceptionHandler, HttpServiceProvider } from '@marmeon/http';
+import { defineRequest, defineRoutes, everyone, Router } from '@marmeon/router';
 import { SessionServiceProvider } from '@marmeon/session';
+import { rules } from '@marmeon/validation';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
+import { Catalog } from './catalog.ts';
 import { I18nServiceProvider, Translator } from './index.ts';
+import { createTranslator } from './translator.ts';
+
+/** What `reject` throws for a request with the unknown key `key`. */
+function queryError(key: string): unknown {
+  const router = new Router().load(
+    defineRoutes(
+      (Root) =>
+        void Root.authorize(everyone).get(
+          '/x',
+          class Strict {
+            static request = defineRequest({
+              query: rules.query({ x: rules.string().optional() }),
+              queryOptions: { onInvalid: 'reject' },
+            });
+
+            handle() {
+              return null;
+            }
+          },
+        ),
+    ),
+  );
+
+  return router
+    .dispatch(router.routes[0]!, { request: new Request(`http://app.test/x?${encodeURIComponent(key)}=1`), params: {} })
+    .catch((caught: unknown) => caught);
+}
 
 /** An app whose language files are `files` (path → source), booted. */
 async function boot(files: Record<string, string>, env: Record<string, string> = {}) {
@@ -46,6 +76,31 @@ describe('lang/marmeon — the app rewords and translates the framework’s text
     expect(text('marmeon.status.404')).toBe('Nothing here');
     expect(text('marmeon.status.403')).toBe('Forbidden');
     expect(text('marmeon.errors.csrf')).toBe('CSRF token mismatch.');
+  });
+
+  it('words the rejected query in English and German', async () => {
+    const { text } = await boot({}, { APP_LOCALES: 'en,de' });
+
+    expect(text('marmeon.errors.query', 'en', { keys: '"srot"' })).toBe('Invalid query parameters: "srot".');
+    expect(text('marmeon.errors.query', 'de', { keys: '"srot"' })).toBe('Ungültige URL-Parameter: "srot".');
+  });
+
+  it.each([
+    ['a{keys}b', 'a\\u007bkeys\\u007db'],
+    ["'{'", '\\u0027\\u007b\\u0027'],
+    ["{'{", '\\u007b\\u0027\\u007b'],
+    ["}'}", '\\u007d\\u0027\\u007d'],
+    ["{''{", '\\u007b\\u0027\\u0027\\u007b'],
+    ["it's {#}", 'it\\u0027s \\u007b#\\u007d'],
+  ])('shows the rejected query key %j escaped, never as a message, with and without a translator', async (key, escaped) => {
+    const translator = createTranslator(new Catalog({ fallback: 'fr' }), () => 'fr', { locales: () => ['fr'] });
+    const error = await queryError(key);
+    const handler = new DefaultExceptionHandler();
+    const render = async (options: { translator?: typeof translator }) =>
+      ((await handler.render(error, new Request('http://app.test/x'), { debug: false, ...options })) as Response).json();
+
+    expect(await render({ translator })).toEqual({ message: `Invalid query parameters: "${escaped}".` });
+    expect(await render({})).toEqual({ message: `Invalid query parameters: "${escaped}".` });
   });
 
   it('rewords German over the framework’s German when APP_LOCALES spells it DE', async () => {

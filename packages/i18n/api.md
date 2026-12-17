@@ -351,6 +351,7 @@ declare const en: {
         readonly unauthorized: 'This action is unauthorized.';
         readonly csrf: 'CSRF token mismatch.';
         readonly cross_site: 'Cross-site request refused.';
+        readonly query: 'Invalid query parameters: {keys}.';
         readonly throttled: 'Too Many Attempts.';
         readonly signature: 'Invalid signature.';
         readonly conflict: 'Someone else changed this in the meantime.';

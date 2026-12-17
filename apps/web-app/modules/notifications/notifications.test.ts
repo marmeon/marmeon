@@ -254,11 +254,15 @@ describe('the bell and the list', () => {
     const forged = `${feed.meta.nextCursor!.slice(0, -2)}${feed.meta.nextCursor!.at(-2) === 'A' ? 'B' : 'A'}${feed.meta.nextCursor!.at(-1)}`;
     await app.actingAs(ada).navigating().get(`/notifications?cursor=${forged}`).assertStatus(400);
     await app.actingAs(ada).navigating().get('/notifications?cursor=not-a-cursor').assertStatus(400);
+    const rejected = await app.actingAs(ada).navigating().get('/notifications?curser=x').assertStatus(400);
+    expect(rejected.body).toContain('Invalid query parameters');
+    expect(rejected.body).toContain('curser');
   });
 
   it('is only for signed-in users', async () => {
     const { app, adas } = await seeded();
     await app.get('/notifications').assertRedirect('/login');
+    await app.get('/notifications?curser=x').assertRedirect('/login'); // authentication comes before the query check
     await app.post(`/notifications/${adas[0]}/read`, { json: {} }).assertRedirect('/login');
     await app.delete(`/notifications/${adas[0]}`, { json: {} }).assertRedirect('/login');
   });

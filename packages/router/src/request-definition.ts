@@ -19,14 +19,23 @@ export type SchemaFactory<TSchema extends StandardSchemaV1, TCtx = HttpContext> 
   ctx: TCtx,
 ) => TSchema | Promise<TSchema>;
 
+/** The keys `UrlSigner` adds to a signed URL. */
+export const SIGNED_URL_KEYS: ReadonlySet<string> = new Set(['signature', 'expires']);
+
 /** What an invalid query field does — never a 422: links outlive their pages, and people type URLs. */
 export interface QueryOptions {
   /**
    * `'fallback'` (the default): an invalid field takes its default, an unknown one is ignored. `'redirect'`: the same,
    * and a GET with an invalid or unknown field is redirected (302) to its canonical URL — without them, so the address
-   * bar shows what the page shows. Other methods always fall back.
+   * bar shows what the page shows. Other methods always fall back. `'reject'`: a request of any method whose URL has a
+   * key the schema drops (invalid or unknown) answers 400 naming the keys, never the values (braces, apostrophes and control characters in a key show as `\uXXXX`); the `signature` and
+   * `expires` of a signed URL never count when the schema does not take a field of that name. The one miss: a field of
+   * that name with no default that is not among the `properties` of the schema's JSON Schema (it publishes none, its
+   * converter throws or answers async, or the object sits deeper than one `anyOf`/`allOf`/`oneOf`): its invalid value
+   * passes. Needs a `query` schema.
+   * See docs/requests.md#how-a-query-is-parsed.
    */
-  readonly onInvalid?: 'fallback' | 'redirect';
+  readonly onInvalid?: 'fallback' | 'redirect' | 'reject';
 }
 
 /**
@@ -37,7 +46,7 @@ export interface QueryOptions {
 export interface RequestDefinition<TSchema extends StandardSchemaV1 = any, TCtx = any, TQuery extends StandardSchemaV1 = any> {
   /** The body's schema — or a function that builds it per request, for rules that need the app (see {@link SchemaFactory}). */
   readonly schema?: TSchema | SchemaFactory<TSchema, TCtx> | undefined;
-  /** The query string, parsed (`ctx.query`): every field optional or with a default — an invalid one falls back to it. */
+  /** The query string, parsed (`ctx.query`): every field optional or with a default — an invalid one falls back to it, unless `queryOptions.onInvalid` is `'reject'`. */
   readonly query?: TQuery | undefined;
   readonly queryOptions?: QueryOptions | undefined;
   /**
@@ -133,7 +142,7 @@ export type CheckQuery<TQuery extends StandardSchemaV1> =
 /**
  * Declares what an endpoint accepts ({@link RequestDefinition}); a controller attaches it with `static request = …` and its
  * `handle` takes `ContextOf<typeof …>`: `ctx.body` is the schema's output, `ctx.query` the parsed query (an invalid field falls
- * back to its default). See docs/requests.md#validated-input and docs/requests.md#query-schemas.
+ * back to its default, unless `queryOptions.onInvalid` is `'reject'`). See docs/requests.md#validated-input and docs/requests.md#query-schemas.
  */
 export function defineRequest<
   TSchema extends StandardSchemaV1 = never,
@@ -508,8 +517,88 @@ export async function buildSchema(
 }
 
 /**
- * Runs a request definition: authorize (403), then parse the query (never fails — invalid fields fall back), then
- * validate the body (422). Body and query never mix: `schema` sees `ctx.input()`, which is the body alone.
+ * `onInvalid: 'reject'`: throws the 400 when the URL has a key the query schema dropped. The `signature` and `expires` of a
+ * signed URL are exempt unless the schema takes a field of that name (known by its default or its JSON Schema). Called wherever a request is answered before its
+ * handler (an interceptor's too), so no path skips it.
+ */
+export async function refuseQuery(definition: RequestDefinition, ctx: HttpContext, parsed?: ParsedQuery): Promise<void> {
+  if (!definition.query || definition.queryOptions?.onInvalid !== 'reject') return;
+  const query = parsed ?? (await parseQuery(definition.query, ctx.query));
+  const takes = query.dropped.some((key) => SIGNED_URL_KEYS.has(key)) ? schemaFields(definition.query) : NO_FIELDS;
+  const refused = query.dropped.filter(
+    (key) => !SIGNED_URL_KEYS.has(key) || Object.hasOwn(query.defaults, key) || takes.has(key),
+  );
+
+  if (ctx.query.has('__proto__')) refused.push('__proto__');
+  if (refused.length > 0) throw invalidQuery(refused);
+}
+
+const NO_FIELDS: ReadonlySet<string> = new Set();
+const FIELDS = new WeakMap<object, ReadonlySet<string>>();
+
+/** The fields a schema publishes as JSON Schema (Standard JSON Schema); none when it publishes none, answers async or throws. */
+function schemaFields(schema: StandardSchemaV1): ReadonlySet<string> {
+  let fields = FIELDS.get(schema);
+
+  if (!fields) {
+    try {
+      const converter = (schema['~standard'] as { jsonSchema?: { input?: (options: { target: string }) => unknown } }).jsonSchema;
+      const described = converter?.input?.({ target: 'draft-2020-12' }) as { properties?: unknown } | undefined;
+
+      // An async converter is not awaited: its rejection is swallowed, and the schema counts as publishing no fields.
+      if (typeof (described as { then?: unknown } | undefined)?.then === 'function') {
+        Promise.resolve(described).catch(() => {});
+        throw new TypeError('async converter');
+      }
+
+      const names = new Set<string>();
+      const collect = (node: unknown) => {
+        const properties = (node as { properties?: unknown } | null | undefined)?.properties;
+
+        if (typeof properties === 'object' && properties !== null) for (const name of Object.keys(properties)) names.add(name);
+      };
+
+      collect(described);
+      // One level of alternatives: an object under `anyOf`, `allOf` or `oneOf` publishes its fields too.
+      for (const list of ['anyOf', 'allOf', 'oneOf'] as const) {
+        const alternatives = (described as Record<string, unknown> | undefined)?.[list];
+
+        if (Array.isArray(alternatives)) alternatives.forEach(collect);
+      }
+
+      fields = names;
+    } catch {
+      fields = new Set();
+    }
+
+    FIELDS.set(schema, fields);
+  }
+
+  return fields;
+}
+
+/**
+ * Control, format and line-separator characters as `\uXXXX` (JSON leaves some, U+2028, U+202E, U+0085, as they are), and the
+ * message syntax's `{`, `}` and `'` too: the text is a fallback a translator may parse, and no client text may be syntax there.
+ */
+function escapeUnsafe(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}{}']/gu, (char) => `\\u${char.codePointAt(0)!.toString(16).padStart(4, '0')}`);
+}
+
+/** The 400 of `onInvalid: 'reject'`: names at most five keys, each cut and escaped — a key is the client's text. */
+function invalidQuery(keys: readonly string[]): HttpError {
+  const shown =
+    keys
+      .slice(0, 5)
+      .map((key) => escapeUnsafe(JSON.stringify(Array.from(key).slice(0, 40).join(''))))
+      .join(', ') + (keys.length > 5 ? ', …' : '');
+
+  return new HttpError(400, `Invalid query parameters: ${shown}.`, {}, { key: 'marmeon.errors.query', params: { keys: shown } });
+}
+
+/**
+ * Runs a request definition: authorize (403), then parse the query (invalid fields fall back; with `onInvalid: 'reject'`
+ * a dropped key answers 400), then validate the body (422). Body and query never mix: `schema` sees `ctx.input()`, which is the body alone.
  */
 export async function validateRequest(
   definition: RequestDefinition,
@@ -519,6 +608,8 @@ export async function validateRequest(
 ): Promise<ValidatedRequest> {
   if (!authorized) await authorizeRequest(definition, ctx, resolve);
   const query = definition.query ? await parseQuery(definition.query, ctx.query) : undefined;
+
+  if (query) await refuseQuery(definition, ctx, query);
 
   if (!definition.schema) {
     if (only) throw nothingToValidate();

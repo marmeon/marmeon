@@ -143,6 +143,12 @@ describe('UrlSigner', () => {
     );
     expect(() => signer(KEY).foreverSignedRoute('nope', {})).toThrow('[marmeon:H4]');
     expect(() => signer(KEY).foreverSignedRoute('verify', { id: 7, hash: 'abc', expires: 1 })).toThrow('"expires" is reserved');
+    expect(() => signer(KEY).foreverSignedRoute('verify', { id: 7, hash: 'abc', signature: 'x' })).toThrow(
+      '"signature" is reserved',
+    );
+    expect(() => signer(KEY).signedRoute('verify', { id: 7, hash: 'abc', signature: 'x' }, { expiresIn: 60 })).toThrow(
+      '"signature" is reserved',
+    );
   });
 
   it('hasValidSignature() refuses a link without expires unless forever is set; an expired link never passes', () => {
@@ -201,6 +207,7 @@ describe('UrlSigner', () => {
       /^https:\/\/app\.example\/x\?expires=\d+&signature=/,
     );
     expect(() => signer(KEY).signedPath('/x', { query: { expires: '9' }, expiresIn: 60 })).toThrow('"expires" is reserved');
+    expect(() => signer(KEY).signedPath('/x', { query: { signature: 'x' }, expiresIn: 60 })).toThrow('"signature" is reserved');
     expect(() => signer(KEY).signedPath('x?y', { expiresIn: 60 })).toThrow('without query');
     clock.travel({ seconds: 301 });
     expect(signer(KEY).hasValidSignature(url)).toBe(false);

@@ -260,7 +260,7 @@ export type QueryFields<Q> = {
 export type QueryOf<C> = [QuerySchemaOf<RequestOf<C>>] extends [never] ? never : InferOutput<QuerySchemaOf<RequestOf<C>>>;
 // QueryOptions
 export interface QueryOptions {
-    readonly onInvalid?: 'fallback' | 'redirect';
+    readonly onInvalid?: 'fallback' | 'redirect' | 'reject';
 }
 // QueryParams
 export type QueryParams<N extends string> = [RouteQueryOf<N>] extends [never] ? Query : QueryFields<RouteQueryOf<N>>;
