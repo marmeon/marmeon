@@ -6,10 +6,11 @@ import {
   HttpServiceProvider,
   json,
   RedirectResult,
+  securityHeaders,
   type HttpContext,
 } from '@marmeon/http';
 import { PAGE_HEADER, PROTOCOL_VERSION, REGION_HEADER } from '@marmeon/http/protocol';
-import { abort, defineMiddleware } from '@marmeon/router';
+import { abort, defineMiddleware, editableResponse } from '@marmeon/router';
 import { describe, expect, it } from 'vitest';
 import { createHttpKernel } from './kernel.ts';
 import { ServerServiceProvider } from './provider.ts';
@@ -34,7 +35,7 @@ function gate() {
   return { opened, open };
 }
 
-type Station = ReturnType<typeof defineMiddleware>;
+type Station = ReturnType<typeof defineMiddleware> | ReturnType<typeof securityHeaders>;
 
 /** A middleware that keeps the first answer and hands the same object to every later request. */
 function cacheOnce() {
@@ -547,6 +548,107 @@ describe('a response that a middleware hands out to a second request', () => {
     } finally {
       await application.shutdown();
     }
+  });
+
+  describe('an answer the framework owns that a middleware keeps behind securityHeaders() or editableResponse()', () => {
+    const cookie = (ctx: HttpContext) => void ctx.cookies.set('session', 'alice');
+    const refusals = (reported: unknown[]) => reported.filter((error) => (error as Error).message === REFUSAL);
+
+    /** The second request of the pair: 500, reported as a refusal, and none of the cookies the first one queued. */
+    async function expectSecondRefused(
+      kernel: Awaited<ReturnType<typeof boot>>['kernel'],
+      reported: unknown[],
+      methods: string[],
+      path: string,
+    ) {
+      const [firstMethod, secondMethod] = methods as [string, string];
+      const first = await kernel.request(path, { method: firstMethod });
+
+      expect(first.headers.get('set-cookie')).toContain('session=');
+
+      const second = await kernel.request(path, { method: secondMethod });
+
+      expect(second.status).toBe(500);
+      expect(second.headers.get('set-cookie')).toBeNull();
+      expect(refusals(reported)).toHaveLength(1);
+    }
+
+    it.each([[['GET', 'GET']], [['GET', 'HEAD']], [['HEAD', 'GET']]])(
+      'refuses the second request for a 204 without a body: %s',
+      async (methods) => {
+        const { application, kernel, reported } = await boot([cacheOnce().middleware, securityHeaders()], (Route) =>
+          Route.get('/nobody', (ctx: HttpContext) => {
+            cookie(ctx);
+
+            return new Response(null, { status: 204 });
+          }),
+        );
+
+        try {
+          await expectSecondRefused(kernel, reported, methods, '/nobody');
+        } finally {
+          await application.shutdown();
+        }
+      },
+    );
+
+    it('refuses the second request for a copy a middleware made with editableResponse()', async () => {
+      const edit = defineMiddleware('Edit', async (_ctx: unknown, next: () => Promise<Response>) =>
+        editableResponse(await next()),
+      );
+      const { application, kernel, reported } = await boot([cacheOnce().middleware, edit], (Route) =>
+        Route.get('/nobody', (ctx: HttpContext) => {
+          cookie(ctx);
+
+          return new Response(null, { status: 204 });
+        }),
+      );
+
+      try {
+        await expectSecondRefused(kernel, reported, ['GET', 'GET'], '/nobody');
+      } finally {
+        await application.shutdown();
+      }
+    });
+
+    it('refuses the second request for a 303 a middleware builds without a body', async () => {
+      const redirecting = defineMiddleware('Redirecting', async (ctx: HttpContext) => {
+        cookie(ctx);
+
+        return new Response(null, { status: 303, headers: { location: '/elsewhere' } });
+      });
+      const { application, kernel, reported } = await boot([cacheOnce().middleware, securityHeaders(), redirecting]);
+
+      try {
+        await expectSecondRefused(kernel, reported, ['GET', 'GET'], '/page');
+      } finally {
+        await application.shutdown();
+      }
+    });
+
+    it('refuses the second request for a body-less answer the exception handler made fresh', async () => {
+      class Fresh extends DefaultExceptionHandler {
+        override render(...args: Parameters<DefaultExceptionHandler['render']>) {
+          return args[0] instanceof TypeError ? super.render(...args) : new Response(null, { status: 503 });
+        }
+      }
+      const { application, kernel, reported } = await boot(
+        [cacheOnce().middleware, securityHeaders()],
+        (Route) =>
+          Route.get('/fails', (ctx: HttpContext) => {
+            cookie(ctx);
+
+            throw new Error('the route failed');
+          }),
+        Fresh,
+      );
+
+      try {
+        await expectSecondRefused(kernel, reported, ['GET', 'GET'], '/fails');
+      } finally {
+        await application.shutdown();
+      }
+    });
   });
 
   it('refuses an error page rendered for the first request when a second one overtakes it', async () => {

@@ -5,6 +5,14 @@
 const owned = new WeakSet<Response>();
 
 /**
+ * Whether `response` is one the framework made or copied for a request ({@link ownResponse}), so a middleware may change its headers in place.
+ * @internal
+ */
+export function isOwnedResponse(response: Response): boolean {
+  return owned.has(response);
+}
+
+/**
  * Marks `response` as made for this request alone: middleware may set its headers in place ({@link editableResponse}). Only for a
  * response just constructed with mutable headers — never one an app could hand out twice (a module-level constant), one from
  * `fetch()` or `Response.redirect()`.

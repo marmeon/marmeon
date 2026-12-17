@@ -26,7 +26,7 @@ export { anonymousRestOf, matchParams, tokenizePattern } from './pattern.ts';
 export { localLocation } from './local-location.ts';
 export { addsOf, answersJsonOnly, isMiddlewareClass, markJsonAnswering } from './middleware.ts';
 export { withQueuedCookies } from './cookies.ts';
-export { isResponse, knownLength, sizedJson, sizedResponse } from './response.ts';
+export { isOwnedResponse, isResponse, knownLength, sizedJson, sizedResponse } from './response.ts';
 export { keepFromSharedCaches, keptFromSharedCaches, SharedCacheWarnings } from './cache-control.ts';
 export { clientIp, createRequestState, dropProtoKeys, requestBytes } from './request.ts';
 export { buildSchema, messageOf, NOT_LIVE } from './request-definition.ts';

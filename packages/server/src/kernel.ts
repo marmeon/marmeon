@@ -89,6 +89,7 @@ import {
   describeRouteConflict,
   formatAccessProblems,
   isLiveValidation,
+  isOwnedResponse,
   isResponse,
   knownLength,
   sizedJson,
@@ -1280,7 +1281,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
 
     try {
       response = await run(scope, state, (handler, ctx) => terminable.push([handler, ctx]));
-      // Before the kernel writes into it (queued cookies, cache headers): an answer of another request is not changed, nor sent.
+      // Before the kernel writes into it (queued cookies, cache headers): the kernel does not write into an answer of another request, nor send it.
       claimAnswer(response, request);
     } catch (error) {
       response = await renderError(error, request, scope);
@@ -1699,7 +1700,8 @@ function claimAnswer(answer: Response, owner: object): void {
 
   if ((producer !== undefined && producer !== owner) || (maker !== undefined && maker !== owner)) refuseReuse();
   if (answer.bodyUsed || body?.locked) refuseReuse();
-  markProducer(answer, owner, false);
+  // An answer the framework owns is changed in place by every request that gets it (queued cookies, headers): it is that request's alone.
+  markProducer(answer, owner, isOwnedResponse(answer));
 }
 
 function refuseReuse(): never {
