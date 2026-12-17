@@ -1,21 +1,18 @@
 import cluster from 'node:cluster';
 import type { ProviderMigrations } from '@marmeon/database';
 import {
-  afterCommit,
-  afterRollback,
   Application,
   Clock,
   currentRequest,
   EnvironmentConfig,
   HealthChecks,
   Logger,
-  outsideTransaction,
   Redactor,
   type Container,
   type Resolver,
   type ServiceProvider,
 } from '@marmeon/core';
-import { CLUSTER_WORKER, guardedLog, withCode } from '@marmeon/core/internal';
+import { CLUSTER_WORKER, afterTransactionEnds, guardedLog, withCode } from '@marmeon/core/internal';
 import type { CommandClass } from 'marmeon';
 import { EncryptionConfig } from '@marmeon/encryption';
 import { defineRoutes, LiveAudience, Router, type LiveAuthorizerClass } from '@marmeon/http';
@@ -121,25 +118,19 @@ function connectionOf(container: Resolver): string | undefined {
 }
 
 /**
- * Runs `send` once the transaction around the caller is over — committed or rolled back, since a session that ended stays ended
- * (as `Auth` announces it) — and at once outside a transaction. A failure goes to `onError`, never to the caller's `transaction()`. Written on the infrastructure connection, which an open
- * transaction on SQLite would refuse. Only once, though a savepoint's rollback and the final commit both come.
+ * Runs `send` once the outermost transaction around the caller is over — committed or rolled back, since a session that ended
+ * stays ended (as `Auth` announces it) — and at once outside a transaction. A failure goes to `onError`, never to the caller's
+ * `transaction()`. Written on the infrastructure connection, which an open transaction on SQLite would refuse.
  */
 async function afterTransaction(send: () => Promise<void>, onError: (error: unknown) => void): Promise<void> {
-  let done = false;
-  const run = async () => {
-    if (done) return;
+  await afterTransactionEnds(async () => {
     try {
-      await outsideTransaction(send);
-      done = true;
+      await send();
     } catch (error) {
       // Logged, never thrown: a hook that throws would replace the error of the app's own rollback.
       onError(error);
     }
-  };
-
-  await afterRollback(run);
-  await afterCommit(run);
+  });
 }
 
 type RedisModule = typeof import('@marmeon/redis');

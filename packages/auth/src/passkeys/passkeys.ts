@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { clientKey, RateLimiter } from '@marmeon/cache';
-import { afterCommit, afterRollback, err, ok, type Clock, type EventDispatcher, type Logger, type Result } from '@marmeon/core';
+import { err, ok, type Clock, type EventDispatcher, type Logger, type Result } from '@marmeon/core';
+import { afterTransactionEnds } from '@marmeon/core/internal';
 import { logQuietly } from '../quiet-log.ts';
 import type { Connections } from '@marmeon/database';
 import { ClientInfo } from '@marmeon/http';
@@ -685,10 +686,10 @@ export class Passkeys {
       if (verified.error.kind === 'clone-suspected') {
         // The counter is not written: the stored one stays the last that was honest. The passkey is suspended — it signs nobody in until
         // its owner releases it with the password — and the owner is told.
-        await this.#store.suspend(record.id);
         // Every session of the account ends, this one too, whatever the copy started must not outlive the suspicion: at once, or — inside an app
-        // transaction — after it, so the owner is told first.
+        // transaction — after it, so the owner is told first. Registered before the suspension is written: when that fails, the sessions still end.
         await this.#endSessionsOfClone(record);
+        await this.#store.suspend(record.id);
         // A logger that throws never skips the suspension, an ending or the owner's notice, and never changes the refusal.
         logQuietly(
           this.#logger,
@@ -719,8 +720,9 @@ export class Passkeys {
 
   /**
    * `AccountSessions.end()` must run outside a database transaction, and an app may call this inside one. In a transaction it runs once the
-   * transaction has finished, committed or rolled back. A rollback also takes the suspension back (a returned `err` rolls back), so it is
-   * written again first: a copy was seen all the same. Never throws: the event and the refusal must stand even when this fails.
+   * outermost transaction has finished, committed or rolled back. A rollback of the transaction or savepoint the sign-in ran in, or of
+   * one around it, takes the suspension back (a returned `err` rolls back), so the suspension is written first, whatever the outcome (outside a transaction it runs
+   * before the caller writes it): a copy was seen all the same. Never throws: the event and the refusal must stand even when this fails.
    */
   async #endSessionsOfClone(record: PasskeyRecord): Promise<void> {
     const end = async () => {
@@ -742,21 +744,22 @@ export class Passkeys {
       }
     };
 
-    await afterRollback(async () => {
+    await afterTransactionEnds(async () => {
+      // Whatever the outcome, the suspension comes first: outside a transaction this runs before the caller writes it, and a rollback
+      // takes it back. It is a conditional UPDATE, so writing it again changes nothing.
       try {
         await this.#store.suspend(record.id);
       } catch (error) {
         logQuietly(
           this.#logger,
           'error',
-          'A passkey looked copied, but its suspension could not be written again after a rollback',
+          'A passkey looked copied, but its suspension could not be written before its sessions were ended',
           { user: record.userId, passkey: record.id, error },
         );
       }
 
       await end();
     });
-    await afterCommit(end);
   }
 
   /** The seconds to wait when this address failed too often a minute ago, else `undefined`. */

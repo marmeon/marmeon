@@ -824,4 +824,128 @@ describe('runInSavepoint', () => {
       await expect(runInSavepoint(frame, () => Promise.reject(boom))).rejects.toBe(boom);
     });
   });
+
+  it('keeps after-commit work in its registration order when addAfterCommitOf and afterCommit of one level reach the same transaction', async () => {
+    const seen: string[] = [];
+
+    await inTransactionOn((host) =>
+      runInSavepoint(host, async () => {
+        addAfterCommitOf(host, () => seen.push('index'));
+        await afterCommit(() => seen.push('sync'));
+      }),
+    );
+
+    expect(seen).toEqual(['index', 'sync']);
+  });
+
+  it('keeps after-commit work in its registration order also when the two reach the transaction on different paths', async () => {
+    const seen: string[] = [];
+
+    await inTransactionOn((host) =>
+      runTransaction({}, 'other', () =>
+        runInSavepoint(host, async () => {
+          await afterCommit(() => seen.push('b'));
+          addAfterCommitOf(host, () => seen.push('a'));
+        }),
+      ),
+    );
+
+    expect(seen).toEqual(['b', 'a']);
+  });
+
+  it('keeps the order of after-commit work and of after-rollback work across a committed nested transaction', async () => {
+    const committed: string[] = [];
+    const rolledBack: string[] = [];
+
+    await inTransactionOn(async () => {
+      await afterCommit(() => committed.push('x'));
+      await afterRollback(() => rolledBack.push('x'));
+      await runTransaction(owner, 'conn', async () => {
+        await afterCommit(() => committed.push('y'));
+        await afterRollback(() => rolledBack.push('y'));
+      });
+      await afterCommit(() => committed.push('z'));
+      await afterRollback(() => rolledBack.push('z'));
+    });
+    await inTransactionOn(async () => {
+      await afterRollback(() => rolledBack.push('x'));
+      await runTransaction(owner, 'conn', () => afterRollback(() => rolledBack.push('y')));
+      await afterRollback(() => rolledBack.push('z'));
+      throw boom;
+    }).catch(() => undefined);
+
+    expect(committed).toEqual(['x', 'y', 'z']);
+    expect(rolledBack).toEqual(['x', 'y', 'z']);
+  });
+
+  it('appends registrations without sorting the list again', async () => {
+    const sort = vi.spyOn(Array.prototype, 'sort');
+    let sorted = -1;
+
+    try {
+      await inTransactionOn(async () => {
+        for (let i = 0; i < 2000; i++) await afterCommit(() => undefined);
+        sorted = sort.mock.calls.length;
+      });
+    } finally {
+      sort.mockRestore();
+    }
+
+    expect(sorted).toBe(0);
+  });
+
+  it('drops work for a host that a transaction handed to the host, when the transaction around the level it ran in rolls back', async () => {
+    const work = vi.fn();
+
+    await inTransactionOn(async (outer) => {
+      await runTransaction({}, 'g', async () => {
+        await runInSavepoint(outer, () =>
+          runTransaction({}, 'h', (host) => runInSavepoint(host, async () => addAfterCommitOf(host, work))),
+        );
+        throw boom;
+      }).catch(() => undefined);
+    });
+
+    expect(work).not.toHaveBeenCalled();
+  });
+
+  it('hands work for the host over without going through the whole list each time', async () => {
+    const levels = 1000;
+    const push = vi.spyOn(Array.prototype, 'push');
+    let pushed = -1;
+
+    try {
+      await inTransactionOn(async (host) => {
+        for (let i = 0; i < levels; i++) {
+          await runInSavepoint(host, async () => {
+            addAfterCommitOf(host, () => undefined);
+            await afterCommit(() => undefined);
+          });
+        }
+
+        pushed = push.mock.calls.length;
+      });
+    } finally {
+      push.mockRestore();
+    }
+
+    // Each hand-over touches the few entries newer than the one it brings, not every entry registered so far.
+    expect(pushed).toBeLessThan(levels * 20);
+  });
+
+  it('keeps registration order when work for the host and work of the level are interleaved', async () => {
+    const seen: string[] = [];
+
+    await inTransactionOn((host) =>
+      runInSavepoint(host, async () => {
+        addAfterCommitOf(host, () => seen.push('a'));
+        await afterCommit(() => seen.push('b'));
+        addAfterCommitOf(host, () => seen.push('c'));
+        await afterCommit(() => seen.push('d'));
+        addAfterCommitOf(host, () => seen.push('e'));
+      }),
+    );
+
+    expect(seen).toEqual(['a', 'b', 'c', 'd', 'e']);
+  });
 });

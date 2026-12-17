@@ -63,6 +63,7 @@ export { sourceComments, stringLiterals } from './string-literals.ts';
 export {
   TransactionFrame,
   addAfterCommitOf,
+  afterTransactionEnds,
   anyTransactionOf,
   bindTransaction,
   errOfRollback,

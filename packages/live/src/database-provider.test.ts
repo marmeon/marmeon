@@ -329,20 +329,22 @@ describe('LIVE_DRIVER=database: the backend the provider builds', () => {
     },
   );
 
-  describe.each(['outside a transaction', 'inside one that commits', 'inside one that rolls back'] as const)(
-    'a sign-out in one app, %s',
-    (where) => {
-      it('closes the stream another app holds, through the shared file', async () => {
-        const { target } = sqliteDirectory();
-        const setup = connectionsAt(target);
+  describe.each([
+    'outside a transaction',
+    'inside one that commits',
+    'inside one that rolls back',
+    'inside a nested transaction() that rolls back, in one that commits',
+  ] as const)('a sign-out in one app, %s', (where) => {
+    it('closes the stream another app holds, through the shared file', async () => {
+      const { target } = sqliteDirectory();
+      const setup = connectionsAt(target);
 
-        await migrate(setup);
-        await setup.destroy();
-        await signOutReachesOtherApp(target, where);
-        expect(errors).toEqual([]);
-      });
-    },
-  );
+      await migrate(setup);
+      await setup.destroy();
+      await signOutReachesOtherApp(target, where);
+      expect(errors).toEqual([]);
+    });
+  });
 });
 
 /** App A ends a session inside a transaction while the backend cannot write (the table is gone): the failure is logged once and the app's `transaction()` is not told. */
@@ -362,7 +364,11 @@ async function failingSignOut(target: LiveTarget, outcome: 'commits' | 'rolls ba
   expect(errors).toEqual(['The streams of a session that ended could not be closed (the live backend failed)']);
 }
 
-type Where = 'outside a transaction' | 'inside one that commits' | 'inside one that rolls back';
+type Where =
+  | 'outside a transaction'
+  | 'inside one that commits'
+  | 'inside one that rolls back'
+  | 'inside a nested transaction() that rolls back, in one that commits';
 
 /** App A ends a session (as `StartSession` does), possibly inside a transaction; the stream app B holds closes, and A's connection was never asked to write inside it. */
 async function signOutReachesOtherApp(target: LiveTarget, where: Where): Promise<void> {
@@ -381,7 +387,19 @@ async function signOutReachesOtherApp(target: LiveTarget, where: Where): Promise
 
   class Rollback extends Error {}
   if (where === 'outside a transaction') await end();
-  else {
+  else if (where.startsWith('inside a nested')) {
+    const connections = a.container.make(Connections);
+
+    // The streams are closed once the outermost transaction is over, not at the rollback of the nested one, which still holds the connection.
+    await connections.transaction(async () => {
+      await expect(
+        connections.transaction(async () => {
+          await end();
+          throw new Rollback();
+        }),
+      ).rejects.toBeInstanceOf(Rollback);
+    });
+  } else {
     const run = a.container.make(Connections).transaction(async () => {
       await end();
       if (where === 'inside one that rolls back') throw new Rollback();
@@ -566,15 +584,17 @@ describe.runIf(PGSQL_URL !== undefined)('LIVE_DRIVER=database on Postgres', () =
     expect(errors).toEqual([]);
   });
 
-  describe.each(['outside a transaction', 'inside one that commits', 'inside one that rolls back'] as const)(
-    'a sign-out in one app, %s',
-    (where) => {
-      it('closes the stream another app holds, through the shared database', async () => {
-        await signOutReachesOtherApp(await fresh(), where);
-        expect(errors).toEqual([]);
-      });
-    },
-  );
+  describe.each([
+    'outside a transaction',
+    'inside one that commits',
+    'inside one that rolls back',
+    'inside a nested transaction() that rolls back, in one that commits',
+  ] as const)('a sign-out in one app, %s', (where) => {
+    it('closes the stream another app holds, through the shared database', async () => {
+      await signOutReachesOtherApp(await fresh(), where);
+      expect(errors).toEqual([]);
+    });
+  });
 
   it.each(['commits', 'rolls back'] as const)(
     'a sign-out whose end cannot be written, inside a transaction that %s: logged once, never thrown',
