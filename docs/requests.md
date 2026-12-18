@@ -173,7 +173,10 @@ required`.
 
 A `GET` with an invalid or unknown field can go to its clean URL instead. `queryOptions: { onInvalid: 'redirect' }` answers it with
 a 302 to the same path with only the valid fields that differ from their defaults, so the address bar shows what the page shows.
-Requests of other methods always fall back.
+Requests of other methods always fall back. The `signature` and `expires` of a [signed URL](urls.md#signed-urls) do not
+trigger the redirect, so a valid signed link reaches the handler. A signed link with an invalid or unknown field answers 400
+like `'reject'`, because a redirect would change the query and break the signature. As with `'reject'`, the exemption does not
+apply when the schema takes a field of that name. The miss described under `'reject'` below applies too: an invalid value of such a field falls back without a redirect.
 
 `queryOptions: { onInvalid: 'reject' }` answers a 400 when the URL has a key the schema drops, whether the key is unknown
 (`?srot=name`) or its value is invalid (`?sort=nmae`). The message names the keys, never the values, and shows braces, apostrophes and control characters of a key as `\uXXXX` escapes.

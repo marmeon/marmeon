@@ -26,10 +26,13 @@ export const SIGNED_URL_KEYS: ReadonlySet<string> = new Set(['signature', 'expir
 export interface QueryOptions {
   /**
    * `'fallback'` (the default): an invalid field takes its default, an unknown one is ignored. `'redirect'`: the same,
-   * and a GET with an invalid or unknown field is redirected (302) to its canonical URL — without them, so the address
-   * bar shows what the page shows. Other methods always fall back. `'reject'`: a request of any method whose URL has a
-   * key the schema drops (invalid or unknown) answers 400 naming the keys, never the values (braces, apostrophes and control characters in a key show as `\uXXXX`); the `signature` and
-   * `expires` of a signed URL never count when the schema does not take a field of that name. The one miss: a field of
+   * and a GET or HEAD with an invalid or unknown field is redirected (302) to its canonical URL — without them, so the
+   * address bar shows what the page shows. The `signature` and `expires` of a signed URL never count when the schema does
+   * not take a field of that name, and a signed URL with another invalid or unknown key answers 400 like `'reject'`, since
+   * a redirect would break its signature. Other methods always fall back. `'reject'`: a request of any method whose URL
+   * has a key the schema drops (invalid or unknown) answers 400 naming the keys, never the values (braces, apostrophes
+   * and control characters in a key show as `\uXXXX`); the `signature` and `expires` of a signed URL never count when the
+   * schema does not take a field of that name. The one miss: a field of
    * that name with no default that is not among the `properties` of the schema's JSON Schema (it publishes none, its
    * converter throws or answers async, or the object sits deeper than one `anyOf`/`allOf`/`oneOf`): its invalid value
    * passes. Needs a `query` schema.
@@ -524,13 +527,36 @@ export async function buildSchema(
 export async function refuseQuery(definition: RequestDefinition, ctx: HttpContext, parsed?: ParsedQuery): Promise<void> {
   if (!definition.query || definition.queryOptions?.onInvalid !== 'reject') return;
   const query = parsed ?? (await parseQuery(definition.query, ctx.query));
-  const takes = query.dropped.some((key) => SIGNED_URL_KEYS.has(key)) ? schemaFields(definition.query) : NO_FIELDS;
-  const refused = query.dropped.filter(
-    (key) => !SIGNED_URL_KEYS.has(key) || Object.hasOwn(query.defaults, key) || takes.has(key),
-  );
+  const refused = [...droppedKeys(definition.query, query).keys];
 
   if (ctx.query.has('__proto__')) refused.push('__proto__');
   if (refused.length > 0) throw invalidQuery(refused);
+}
+
+/**
+ * `onInvalid: 'redirect'`: whether the GET goes to its canonical URL. The `signature` and `expires` of a signed URL do not
+ * count (same rule as `'reject'`). A URL with an exempt `signature` and another dropped key throws the 400 of `'reject'`: a
+ * redirect would change the query, and the signature covers it.
+ */
+export function redirectsQuery(definition: RequestDefinition, query: ParsedQuery): boolean {
+  if (!definition.query || query.dropped.length === 0) return false;
+  const { keys, signed } = droppedKeys(definition.query, query);
+
+  if (keys.length === 0) return false;
+  if (signed) throw invalidQuery(keys);
+
+  return true;
+}
+
+/** The dropped keys that count, and whether an exempt `signature` is among the dropped ones (the schema takes no field of that name). */
+function droppedKeys(schema: StandardSchemaV1, query: ParsedQuery): { keys: string[]; signed: boolean } {
+  const takes = query.dropped.some((key) => SIGNED_URL_KEYS.has(key)) ? schemaFields(schema) : NO_FIELDS;
+  const exempt = (key: string) => SIGNED_URL_KEYS.has(key) && !Object.hasOwn(query.defaults, key) && !takes.has(key);
+
+  return {
+    keys: query.dropped.filter((key) => !exempt(key)),
+    signed: query.dropped.some((key) => key === 'signature' && exempt(key)),
+  };
 }
 
 const NO_FIELDS: ReadonlySet<string> = new Set();

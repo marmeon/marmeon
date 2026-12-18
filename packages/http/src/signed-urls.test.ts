@@ -2,9 +2,10 @@ import { createHmac } from 'node:crypto';
 import { createApplication, defineModule } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { EncryptionConfig, EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
-import { defineRoutes, Router } from '@marmeon/router';
+import { defineRequest, defineRoutes, Router } from '@marmeon/router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HttpServiceProvider } from './provider.ts';
+import { openRoutes } from './test-helpers/open-routes.ts';
 import { signed, UrlSigner, ValidateSignature, withoutCsrfSignature } from './signed-urls.ts';
 
 const routes = defineRoutes((Route) => {
@@ -286,6 +287,62 @@ describe('signed() middleware', () => {
     expect(await run(strict, expiring)).toBe(403);
     expect(await run(lenient, expiring)).toBe(403);
     expect(await run(lenient, forever)).toBe(200);
+  });
+});
+
+describe("signed() in front of a controller with onInvalid: 'redirect'", () => {
+  // A Standard Schema by hand: this package has no schema library.
+  const sortSchema = {
+    '~standard': {
+      version: 1,
+      vendor: 'test',
+      validate: (input: unknown) => {
+        const sort = (input as { sort?: unknown } | undefined)?.sort ?? 'name';
+
+        return sort === 'name' || sort === '-name' ? { value: { sort } } : { issues: [{ message: 'invalid', path: ['sort'] }] };
+      },
+    },
+  } as never;
+  const Request_ = defineRequest({
+    query: sortSchema,
+    queryOptions: { onInvalid: 'redirect' },
+  });
+  let handled = 0;
+
+  class ListController {
+    static request = Request_;
+    handle() {
+      handled++;
+
+      return { ok: true };
+    }
+  }
+
+  const app: Router = new Router({
+    resolve: (cls) =>
+      ((cls as unknown) === ValidateSignature
+        ? new ValidateSignature(new UrlSigner(app, { key: keyOf(KEY), previousKeys: [] } as unknown as EncryptionConfig, clock))
+        : new (cls as unknown as new () => unknown)()) as never,
+  }).load(
+    openRoutes((Route) => {
+      Route.middleware(signed()).get('/list', ListController).name('list');
+    }),
+  );
+  const appSigner = new UrlSigner(app, { key: keyOf(KEY), previousKeys: [] } as unknown as EncryptionConfig, clock);
+  const send = (href: string) => app.dispatch(app.routes[0]!, { request: new Request(`http://app.test${href}`), params: {} });
+
+  it('runs the handler for a valid signed link and answers 400, not a redirect, for one with an invalid field', async () => {
+    handled = 0;
+    const link = appSigner.signedRoute('list', { sort: '-name' }, { expiresIn: 60 });
+    const response = await send(link);
+
+    expect(response.status).toBe(200);
+    expect(handled).toBe(1);
+
+    const broken = appSigner.signedRoute('list', { sort: 'nope' }, { expiresIn: 60 });
+
+    await expect(send(broken)).rejects.toMatchObject({ status: 400, message: 'Invalid query parameters: "sort".' });
+    expect(handled).toBe(1);
   });
 });
 
