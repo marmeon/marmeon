@@ -1,4 +1,4 @@
-import type { HttpContext, LiveAudience, LiveAuthorizer } from '@marmeon/http';
+import { ownResponse, type HttpContext, type LiveAudience, type LiveAuthorizer } from '@marmeon/http';
 import { isLiveChannel, LIVE_VERSION } from '@marmeon/http/internal';
 import type { Logger, Redactor } from '@marmeon/core';
 import { guardedLog } from '@marmeon/core/internal';
@@ -13,7 +13,7 @@ const refuse = (status: number, message: string) =>
   new Response(message, { status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
 
 /** The answer to a stream of another protocol version: nothing, so the browser stops its own reconnecting (the tab still asks again later). */
-const unversioned = () => new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
+const unversioned = () => ownResponse(new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } }));
 
 /** When a failed sign-in check was last logged. Per process, not per controller: the controller is built per request, and every reconnecting tab would log. */
 let lastCheckLog = 0;
@@ -170,7 +170,7 @@ export class LiveStreamController {
     }
 
     // A HEAD is checked like a GET and answers with the headers alone: a HEAD needs no stream, and the abort after it is nothing to lean on.
-    if (ctx.request.method === 'HEAD') return new Response(null, { status: 200, headers: STREAM_HEADERS });
+    if (ctx.request.method === 'HEAD') return ownResponse(new Response(null, { status: 200, headers: STREAM_HEADERS }));
 
     // The hub counts the streams of the process and of the session itself (503, 429) — atomically, in `open()`.
     return this.#hub.open({

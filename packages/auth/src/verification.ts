@@ -4,6 +4,7 @@ import { UrlSigner } from '@marmeon/http';
 import {
   addVary,
   EXPECTS_JSON_VARY,
+  ownResponse,
   Router,
   type CheckRouteName,
   type HttpContext,
@@ -113,7 +114,7 @@ export function verified<const N extends RouteNameInput = never>(
       if (ctx.expectsJson())
         return Response.json({ message: 'Your e-mail address is not verified.' }, { status: 403, headers: VARY });
 
-      return new Response(null, { status: 302, headers: { location: urlFor(this.#router, noticeRoute), ...VARY } });
+      return ownResponse(new Response(null, { status: 302, headers: { location: urlFor(this.#router, noticeRoute), ...VARY } }));
     }
   };
 

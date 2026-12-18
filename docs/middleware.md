@@ -318,7 +318,7 @@ in.
 
 A response may not be the request's own to change. A controller can return the same `Response` without a body to every request,
 such as `Response.redirect()` or `new Response(null, { status: 204 })`. A `new Response('')` has a body, even an empty one. A
-`Response` with a body can be read once, so build it per request. A second request that gets one is answered with `500`, as
+`Response` with a body can be read once, so build it per request. A second request that gets one is refused at the layer that hands it over, a middleware or the route. The middleware outside it never get the response, and the request answers `500`, as
 [Other results](responses.md#other-results) explains. The headers of some responses cannot change at all.
 `editableResponse()` hands you a response
 whose headers you may set:
@@ -341,6 +341,8 @@ When the framework made the response for this request, such as a page, a redirec
 `editableResponse()` returns it as it is. Any other response is copied once, and the copy belongs to the request from then on. So
 however many middleware add headers, a response is copied at most once.
 
+A response with a body, or one the framework made, belongs to the first request that returns it. A request that gets it second is refused at the layer that hands it over, a middleware or the route. The answer of the error handler is claimed the same way. A body-less response that you build yourself, in a route or a middleware, is not tracked. Neither is a clone: `cached.clone()` is a new response with the headers the original had, and it goes to every request. A middleware that keeps a response and changes it before handing it out again changes it for the first request too.
+
 > [!WARNING]
 > Never set a header or a cookie on a response you did not get from `editableResponse()`. A constant response without a body that a
 > controller hands out to every request would carry the header, or the cookie of one visitor, to the next.
@@ -353,6 +355,8 @@ copy. Never mark a response that could be handed out twice.
 An error thrown in a middleware becomes a response at that layer: the exception handler renders it, and the middleware outside of
 it still runs on the way out. So a 403 from `RequireBetaAccess` still passes the session, the cookies and `securityHeaders()`, and
 the error page carries the same headers as every other page.
+
+A refused response (read, locked or made for another request) and a value that is not a `Response` of the platform (a `Response` of another library or realm, say; `new Response(body, init)` builds one from it) become an error at that layer, like a thrown one.
 
 ## After the response
 

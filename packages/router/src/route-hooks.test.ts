@@ -4,6 +4,9 @@ import { GLOBAL } from './middleware-groups.ts';
 import { Router } from './router.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
+const REFUSAL =
+  'A response was read, locked or made for another request. Build a Response for each request instead of keeping one in a middleware or a variable.';
+
 const request = (path: string) => ({ request: new Request(`http://app.test${path}`), params: {} });
 
 function setup() {
@@ -40,6 +43,22 @@ describe('Router.beforeMiddleware', () => {
     await router.dispatch(router.findByName('page')!, request('/page'));
     expect(log).toEqual(['hook /page', 'global']);
     expect(seen).toEqual([['global']]);
+  });
+
+  it('refuses an onError answer kept from one request for the next, and one that is no Response', async () => {
+    const { router } = setup();
+    const kept = new Response('alice', { status: 500, headers: { 'set-cookie': 'e=alice' } });
+
+    router.beforeMiddleware(() => {
+      throw new Error('refused');
+    });
+    const route = router.findByName('page')!;
+
+    expect((await router.dispatch(route, request('/page'), { onError: () => kept })).headers.get('set-cookie')).toBe('e=alice');
+    await expect(router.dispatch(route, request('/page'), { onError: () => kept })).rejects.toThrow(REFUSAL);
+    await expect(router.dispatch(route, request('/page'), { onError: (() => undefined) as never })).rejects.toThrow(
+      'The error handler returned undefined, which is not a platform Response',
+    );
   });
 
   it('answers with what the hook throws, through onError, and runs no middleware', async () => {

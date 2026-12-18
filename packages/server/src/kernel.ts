@@ -89,9 +89,10 @@ import {
   describeRouteConflict,
   formatAccessProblems,
   isLiveValidation,
-  isOwnedResponse,
   isResponse,
+  claimResponse,
   knownLength,
+  markResponse,
   sizedJson,
   sizedResponse,
   keepFromSharedCaches,
@@ -778,7 +779,29 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   const renderError = async (error: unknown, failed: Request, scope?: Container): Promise<Response> => {
     const answer = await renderFailure(error, failed, scope);
 
-    markProducer(answer, failed, answer.body !== null || !handlerOwn.has(answer));
+    try {
+      // A handler that keeps its answer would hand one request's headers (a cookie) to the next: claimed like every answer.
+      claimResponse(answer, failed);
+    } catch (refusal) {
+      // Reported once, and the handler is not asked again: a fresh 500 of this request's own.
+      try {
+        giveToReporters(refusal, failed);
+      } catch (failure) {
+        guardedLog(() =>
+          logger.warn('Reporting an error failed', {
+            exception: redactor.text(printableMessage(failure)),
+          }),
+        );
+      }
+
+      const fresh = sizedResponse('Server Error', { status: 500 });
+
+      markResponse(fresh, failed, true);
+
+      return fresh;
+    }
+
+    markResponse(answer, failed, answer.body !== null || !handlerOwn.has(answer));
 
     return answer;
   };
@@ -1051,7 +1074,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       const run = async () => {
         answer = await next();
         try {
-          claimAnswer(answer, request);
+          claimResponse(answer, request);
         } catch (error) {
           if (!(error instanceof Error)) throw error;
           answer = await renderError(error, request);
@@ -1281,8 +1304,8 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
 
     try {
       response = await run(scope, state, (handler, ctx) => terminable.push([handler, ctx]));
-      // Before the kernel writes into it (queued cookies, cache headers): the kernel does not write into an answer of another request, nor send it.
-      claimAnswer(response, request);
+      // The router claimed every layer's answer already; this is the second check for an answer that did not pass the router, before the kernel writes into it (queued cookies, cache headers) or sends it.
+      claimResponse(response, request);
     } catch (error) {
       response = await renderError(error, request, scope);
     }
@@ -1472,7 +1495,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
                 const made = await toResponse(result, ctx, scope);
 
                 // Marked where the route's answer is made, before any middleware outside it can keep the object for another request.
-                markProducer(made, request, made.body !== null || made !== result);
+                markResponse(made, request, made.body !== null || made !== result);
 
                 return made;
               },
@@ -1674,40 +1697,6 @@ function pageSummary(
     ...(shared.length > 0 ? { shared } : {}),
     ...(optional.length > 0 ? { optional } : {}),
   };
-}
-
-/** The request an answer with a body was made for, by its stream; a body-less answer of an app's own is never tracked, so a constant one may go to every request. */
-const producers = new WeakMap<ReadableStream, object>();
-/** The same by the `Response` object: it stays marked when a `clone()` replaced its stream, and a body-less answer the framework made is changed in place. */
-const makers = new WeakMap<Response, object>();
-
-/** Marks `answer`, by its stream and, with `object`, by itself, as made for `owner`, unless a request marked it already. */
-function markProducer(answer: Response, owner: object, object: boolean): void {
-  const body = answer.body;
-
-  if (body !== null && !producers.has(body)) producers.set(body, owner);
-  if (object && !makers.has(answer)) makers.set(answer, owner);
-}
-
-/**
- * Throws a `TypeError` for an answer that was read, is locked, or was made for another request: its headers (a cookie, say)
- * belong to that request. Else marks it as `owner`'s.
- */
-function claimAnswer(answer: Response, owner: object): void {
-  const body = answer.body;
-  const producer = body === null ? undefined : producers.get(body);
-  const maker = makers.get(answer);
-
-  if ((producer !== undefined && producer !== owner) || (maker !== undefined && maker !== owner)) refuseReuse();
-  if (answer.bodyUsed || body?.locked) refuseReuse();
-  // An answer the framework owns is changed in place by every request that gets it (queued cookies, headers): it is that request's alone.
-  markProducer(answer, owner, isOwnedResponse(answer));
-}
-
-function refuseReuse(): never {
-  throw new TypeError(
-    'A response was read, locked or made for another request. Build a Response for each request instead of keeping one in a middleware or a variable.',
-  );
 }
 
 /**

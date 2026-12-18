@@ -1,4 +1,5 @@
 import { defineRoutes, HttpError, Router, ValidationError } from '@marmeon/router';
+import { claimResponse } from '@marmeon/router/internal';
 import { describe, expect, it } from 'vitest';
 import { DefaultExceptionHandler } from './errors.ts';
 import { RedirectResult } from './redirect.ts';
@@ -126,7 +127,28 @@ describe('DefaultExceptionHandler back to the form', () => {
   });
 });
 
+/** Whether `response` belongs to one request: claimed for one owner, a second owner is refused (an untracked response goes to both). */
+function belongsToOneRequest(response: Response): boolean {
+  claimResponse(response, { first: true });
+
+  try {
+    claimResponse(response, { second: true });
+
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 describe('DefaultExceptionHandler without a body', () => {
+  it('answers 204, 205 and 304 as the response of one request, so a kept one is not handed on with its headers', () => {
+    for (const status of [204, 205, 304]) {
+      const response = handler.render(new HttpError(status, undefined, { etag: '"alice"' }), request({}), options) as Response;
+
+      expect([status, belongsToOneRequest(response)]).toEqual([status, true]);
+    }
+  });
+
   for (const status of [204, 205, 304]) {
     for (const [kind, accept] of [
       ['page', 'text/html'],
