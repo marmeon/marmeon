@@ -56,6 +56,7 @@ import {
   printable,
   readPackageAt,
   readScopePackageJson,
+  PackageRefusal,
   refusalMessage,
   installedPackage,
   resolveNodeEntry,
@@ -1065,7 +1066,7 @@ function walk(
 
   /** Looks `dep` up; one that is installed but out of reach is noted under `who` (only the hard `dependencies` of a package are). */
   const find = (dep: string, from: string, who: { name: string; unreached: string[] } | undefined) => {
-    // Lenient: a package.json Node refuses to load is refused only where Node loads the package (a listed package with a `marmeon` field, or the home of an injected class).
+    // Lenient: a package.json Node refuses to load stops the start only where Node loads the package for discovery (a listed package with a `marmeon` field); the home of an injected class is unresolvable instead.
     const { found, stopped, above, outside, installedAt, shadowed } = lookupPackage(dep, from, bound, { lenient: true });
 
     // Node takes this folder for `dep` and it is no package, or it cannot be read: no copy further out is taken in its place.
@@ -1689,7 +1690,11 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
               );
             }
 
-            found = readPackageAt(packageName, near.dir, shownIn(pkg, join(near.at, 'package.json'), limit));
+            try {
+              found = readPackageAt(packageName, near.dir, shownIn(pkg, join(near.at, 'package.json'), limit));
+            } catch (cause) {
+              throw refusedWhileInjecting(cause, where, context);
+            }
           }
         } else {
           let looked;
@@ -1699,7 +1704,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
             // loads it), the answer is that the owner does not list it, never a start error about its file.
             looked = lookupPackage(packageName, peerOnly && !installed ? context.bound.app : pkg.dir, context.bound);
           } catch (cause) {
-            if (listed) throw cause;
+            if (listed) throw refusedWhileInjecting(cause, where, context);
             throw unlisted();
           }
 
@@ -1755,7 +1760,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
         types = js && typesEntryOf(home, subpath, js);
       } catch (cause) {
         // A subpath whose target discovery does not take: the class is not bound, and the start goes on.
-        throw refusedWhileInjecting(cause, where);
+        throw refusedWhileInjecting(cause, where, context);
       }
 
       declared = types ? reader.read(types, home).exports.get(name) : undefined;
@@ -1779,7 +1784,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
   try {
     ref = publicRef(home, declared, reader, conditions);
   } catch (cause) {
-    throw refusedWhileInjecting(cause, where);
+    throw refusedWhileInjecting(cause, where, context);
   }
 
   if (!ref) {
@@ -1793,8 +1798,23 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
   return ref;
 }
 
-/** What a subpath whose target discovery does not take means for an injected class: it cannot be bound, and the start goes on. Any other error stays as it is. */
-function refusedWhileInjecting(cause: unknown, where: string): unknown {
+/**
+ * What a subpath whose target discovery does not take, or a package.json Node refuses to load, means for an injected class: it cannot be
+ * bound, and the start goes on. Any other error stays as it is. A package whose package.json Node refuses is not imported.
+ */
+function refusedWhileInjecting(cause: unknown, where: string, context: ResolveContext): unknown {
+  if (cause instanceof PackageRefusal) {
+    const { name, file, reason, digest, shown } = cause.details;
+
+    // The package is not read again once it is refused, and resolution may have found it where the walk did not: its file is watched here, so a repair is noticed.
+    context.nearer.set(file, digest);
+
+    // The manifest holds no absolute path: the file is named from the app, as the neighbouring messages name a folder.
+    return new DiscoveryError(
+      `Cannot inject ${where}: ${withoutCode(refusalMessage(name, file, reason, shown ?? shownFolder(context.bound, file)))}`,
+    );
+  }
+
   if (cause instanceof SubpathRefusal || isExportsRefusal(cause)) {
     return new DiscoveryError(`Cannot inject ${where}: ${withoutCode(cause.message)}`);
   }
