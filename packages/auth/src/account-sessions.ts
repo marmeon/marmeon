@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { afterCommit, err, inTransaction, ok, type Result } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 import { EverySessionEnded } from './events.ts';
+import { accountForgottenHooks } from './forget-hooks.ts';
 import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import { APP_GUARD_NAMES } from './guard-names.ts';
 import { forgetResetLinks } from './password-reset.ts';
@@ -308,7 +309,7 @@ export class AccountSessions {
 
   /**
    * Ends what belongs to an account whose row is deleted: its sign-ins (remember-me tokens with them), API tokens, password-reset links
-   * (the address in both forms), pending change of address, second factors, recovery codes and passkeys at once, its stored sessions, live streams and the counters keyed by its id (sign-ins, password checks, second-factor codes, passkey confirmation) once the transaction commits (with a second pass over what a request stored meanwhile).
+   * (the address in both forms), pending change of address, second factors, recovery codes and passkeys at once, what other packages keep under the id (the linked provider accounts of `@marmeon/oauth`; a hook that throws reaches the caller, and inside a transaction rolls the delete back, and inside a transaction each hook runs again after the commit, where a failure is logged and a link a new account with the same id makes in the moment before that run is removed too: it can only take access away, and linking again works), its stored sessions, live streams and the counters keyed by its id (sign-ins, password checks, second-factor codes, passkey confirmation) once the transaction commits (with a second pass over what a request stored meanwhile).
    * Call it inside the transaction that deletes the row, right after the delete. Answers `exists`, with nothing written, while
    * `UserProvider.findById()` still finds the id (use `end()` for an account that stays). Throws a `TypeError` for an argument that is
    * not an id and an address (`email: null` for none), and error A6 before writing anything when a store lacks a method it needs; a
@@ -363,6 +364,8 @@ export class AccountSessions {
     // which finds no account once the delete committed (and takes what it stored out again): no second pass here.
     await factors.removeAll(forgotten);
     await passkeysOutside?.removeAll(forgotten);
+    // Last of the writes, in the caller's transaction when there is one: what other packages keep under the id (their own tables) goes with the rest; a throw reaches the caller of `forget()`.
+    for (const hook of accountForgottenHooks(this.#guard.reauthenticationRoot())) await hook({ userId: forgotten });
 
     const logger = () => this.#guard.logger();
 
@@ -407,6 +410,22 @@ export class AccountSessions {
               error,
             },
           );
+        }
+
+        // A link another package wrote between its hook and the commit (it does not see the rows of this transaction, nor this transaction its row) is taken now.
+        for (const hook of accountForgottenHooks(this.#guard.reauthenticationRoot())) {
+          try {
+            await hook({ userId: forgotten });
+          } catch (error) {
+            logQuietly(
+              logger(),
+              'error',
+              'What another package keeps for a deleted account could not be deleted after the commit',
+              {
+                error,
+              },
+            );
+          }
         }
       }
 

@@ -9,7 +9,7 @@ import { ServerServiceProvider } from '@marmeon/server';
 import { SessionServiceProvider } from '@marmeon/session';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
-import { drivers, PGSQL_URL } from '../__fixtures__/databases.ts';
+import { drivers, MYSQL_URL, PGSQL_URL } from '../__fixtures__/databases.ts';
 import { marked } from '../test-helpers/social-accounts.ts';
 import { SocialAccountsServiceProvider } from './provider.ts';
 import { SocialAccountStore } from './store.ts';
@@ -140,24 +140,32 @@ describe.each(drivers)(
       hooks.ran.length = 0;
       sink.info = undefined;
       sink.lines.length = 0;
-      // Postgres: a database of its own per run and the pool of the app, so the removal has to join the transaction of the reset to roll back with it.
+      // Postgres and MySQL: a database of its own per run and the pool of the app, so the removal has to join the transaction of the reset to roll back with it.
       let database: Record<string, string> = { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' };
 
-      if (driver === 'pgsql') {
-        const name = `marmeon_oauth_reset_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+      if (driver !== 'sqlite') {
+        // A database of its own per run (the prefix the test run's cleanup drops), in the collation `migratedConnections` uses.
+        const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_oauth_reset_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+        const base = driver === 'pgsql' ? PGSQL_URL! : MYSQL_URL!;
         const admin = new Connections({
-          connections: { default: { driver: 'pgsql', url: PGSQL_URL! } },
+          connections: { default: { driver, url: base, poolMax: 1 } },
           root: '/',
           logger: new ConsoleLogger(),
         });
 
-        await sql`create database ${sql.id(name)}`.execute(admin.get());
-        const url = new URL(PGSQL_URL!);
+        await (
+          driver === 'pgsql'
+            ? sql`create database ${sql.id(name)}`
+            : sql`create database ${sql.id(name)} default character set utf8mb4 collate utf8mb4_0900_ai_ci`
+        ).execute(admin.get());
+        const url = new URL(base);
 
         url.pathname = `/${name}`;
-        database = { DB_DRIVER: 'pgsql', DB_URL: url.href };
+        database = { DB_DRIVER: driver, DB_URL: url.href };
         dropDatabase = async () => {
-          await sql`drop database ${sql.id(name)} with (force)`.execute(admin.get());
+          await (
+            driver === 'pgsql' ? sql`drop database ${sql.id(name)} with (force)` : sql`drop database ${sql.id(name)}`
+          ).execute(admin.get());
           await admin.destroy();
         };
       }

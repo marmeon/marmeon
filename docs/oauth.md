@@ -585,7 +585,7 @@ account that is linked already needs no binding. A bound class that cannot be bu
    `providerVerified` says whether the provider vouched for the address. The link is written and the address is looked up again in one
    transaction: when the user no longer has it, or no longer has it verified, the transaction is rolled back, nothing is dispatched and the
    answer is `account-exists`. Nothing is linked: the person signs in the usual way and links
-   the provider account from their settings. A user with a second factor never signs in around it.
+   the provider account from their settings. A user with a second factor never signs in around it. After the commit the address is looked up once more: when the account was deleted meanwhile, its address is no longer the one the link was made through or no longer verified, or the lookup fails, the link is deleted again, nothing is dispatched, nobody is signed in and the answer is `account-exists`. A `forget()` of the account that is still open does not see that link, so when `forget()` ran inside a transaction it runs its removal of the links a second time after that transaction commits.
 3. **Otherwise a new user is made.** With `OAUTH_REGISTRATION=false` the answer is `registration-closed` and nothing is created.
    The user and the link are written in one transaction. A provider account taken in the meantime undoes the user as well, and the answer is
    `account-exists`.
@@ -818,7 +818,7 @@ account, and the e-mail address and nickname the provider reported last. Two uni
 one user (`provider`, `provider_id`), and one user links one account per provider (`user_id`, `provider`). A provider account is never moved
 to another user: creating a link for an account that exists is refused with `taken`, and a second account at one provider with
 `provider-linked`. A provider ID is at most 255 characters, the limit of an OpenID Connect `sub`; the store throws a `TypeError` for a longer
-one or an empty one and never cuts it. Deleting a user deletes their rows.
+one or an empty one and never cuts it. Deleting a user deletes their rows: the foreign key of the migration does it, and where your table has none, [`AccountSessions.forget()`](authentication.md#after-an-account-is-deleted) deletes the rows of the account, in your transaction and without a `SocialAccountUnlinked` event.
 
 The migration of the table ships with the package. It goes into the `system` module of your app, with a fresh timestamp, so it sorts after the migration that makes `users`.
 A fresh `marmeon add oauth` copies it and records it in `marmeon-stubs.json`.

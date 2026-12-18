@@ -588,9 +588,44 @@ export class SocialAccounts {
       return known === undefined ? refused : this.#enter(known, social, providerVerified);
     }
 
+    // After the commit, before the event and before any session is bound: the account may have been deleted, or its id taken by a new account
+    // with another address, since the check above. A `forget()` that is still open does not see the link, and its second run after its own
+    // commit takes it; this check refuses the sign-in in the meantime and takes the link out when the account no longer fits.
+    if (!(await this.#stillHas(userId, email))) {
+      await this.#dropLink(written.value.userId, written.value.id, subject.provider);
+
+      return refused;
+    }
+
     await this.#events.dispatch(new SocialAccountLinked(local.user, subject.provider, subject.email, social.nickname));
 
     return this.#enterAs(local.user, written.value, refused, false);
+  }
+
+  /** The check of the transaction, asked again after the commit: `address` still finds the user `userId`, with a verified address. A lookup that fails cannot say, so it says no. */
+  async #stillHas(userId: AuthUserId, address: string): Promise<boolean> {
+    try {
+      const now = await this.#socialUsers().findByEmail(address);
+
+      return now !== undefined && now !== null && now.emailVerified === true && String(idOf(now.user)) === String(userId);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Takes the link `id` just written out again, and only it. Best effort: a failure is logged and the sign-in is refused all the same. */
+  async #dropLink(userId: AuthUserId, id: number, provider: string): Promise<void> {
+    try {
+      await removeLinkById(this.#connections, userId, id, provider);
+    } catch (error) {
+      // Guarded: a sink that fails must not replace the refusal, nor leave a rejection nobody handles.
+      guardedLog(() =>
+        this.#logger.error(
+          'A provider account was linked to an account that was deleted or changed its address meanwhile, and taking the link out again failed: the link may stay on without its owner having added it',
+          { user: userId, provider, error },
+        ),
+      );
+    }
   }
 
   /** Rule 3: the user and the link in one transaction. An address taken in the meantime rolls the user back. */

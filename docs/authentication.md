@@ -1197,15 +1197,17 @@ The row and the rest then commit or roll back together. `forget()` ends, at once
 
 | After `forget({ id, email })` | |
 | --- | --- |
-| Ended in your transaction | the sign-ins and remember-me tokens of the id, its API tokens (always, there is no owner left to keep them for), the reset links of the address in both forms (as you pass it, and trimmed and in lower case), a pending change of address, its second factors (the authenticator app and the recovery codes) and its passkeys |
+| Ended in your transaction | the sign-ins and remember-me tokens of the id, its API tokens (always, there is no owner left to keep them for), the reset links of the address in both forms (as you pass it, and trimmed and in lower case), a pending change of address, its second factors (the authenticator app and the recovery codes), its passkeys and, with `@marmeon/oauth`, its linked provider accounts |
 | Ended after the commit | the stored sessions of the id (the `database` driver), the account's open live streams, and the counters keyed by its id: sign-ins, password checks, second-factor codes and passkey confirmations |
 | Kept by `forget()` | nothing the guard's own tables hold. Rows of your own tables that hang on the id are yours to delete in the same transaction |
 
-The starter kit's tables cascade from `users`, so the rows of the factors, passkeys, API tokens and sign-ins go with the account there; `forget()` is the call for a table without that foreign key (an app with string ids, say), where they would stay and be found again by a new account with the same id.
+The starter kit's tables cascade from `users`, so the rows of the factors, passkeys, API tokens, sign-ins and linked provider accounts go with the account there; `forget()` is the call for a table without that foreign key (an app with string ids, say), where they would stay and be found again by a new account with the same id.
 
 Pass `email: null` for an account that had no address. Leaving `email` out is an error, since a reset link of the address would stay.
 `forget()` throws a `TypeError` for an argument that is not an id and an address, and error A6 before it writes anything when a store lacks a method it
 needs (`TwoFactorState.removeAll()` and, for a passkey store your own `TwoFactorState` does not list, `PasskeyStore.removeAll()` included).
+
+The removal of the linked provider accounts runs in your transaction too: when it throws (error A10 for an id in another form than the table stores it, say), the error reaches the caller of `forget()`, and inside a transaction it rolls the delete back. Inside a transaction, each hook runs again after the commit for a link a request wrote meanwhile; a failure of that run is logged. A link that a new account with the same id makes in the moment between the commit and that second run is removed too: that can only take access away, and linking again works.
 
 It answers `exists`, with nothing written, while `UserProvider.findById()` still finds the id: a wrong id, a delete that rolled back, or a provider that reads on another connection than your transaction.
 Use `end()` for an account that stays. A provider must read what the transaction wrote, as `findById()` already must, or `forget()` answers `exists` for an account you deleted.
