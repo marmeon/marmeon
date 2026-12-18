@@ -232,7 +232,7 @@ const storage = optionalFake({
 
 /**
  * Search has rules of its own: an option that is checked before the load, a missing provider, `SEARCH_DRIVER=database` (the
- * test's database is searched with the real driver unless `search: 'fake'`), and a driver the test's override binds itself.
+ * test's database is searched with the real driver unless `search: 'fake'`), and a driver the test's override binds itself (removing it stops the app from starting).
  */
 const search: FakeAdapter<SearchFake> = {
   async load(options) {
@@ -306,8 +306,11 @@ export function slotsOf(runs: FakeRuns): FakeSlots {
  */
 export function take<F>(slot: FakeSlot<F>, container: Container, prefix: string): F {
   if (slot.absent !== undefined) throw new Error(slot.absent);
-  for (const [key, mark] of slot.marks)
-    if (container.bindingMark(key) !== mark) throw new Error(`${prefix} the test bound its own ${describeKey(key)}.`);
+  for (const [key, mark] of slot.marks) {
+    if (container.bindingMark(key) === mark) continue;
+    if (!container.has(key)) throw new Error(`${prefix} ${describeKey(key)} is no longer bound (the test unbound it).`);
+    throw new Error(`${prefix} the test bound its own ${describeKey(key)}.`);
+  }
 
   return slot.fake;
 }

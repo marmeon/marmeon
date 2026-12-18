@@ -155,7 +155,7 @@ does not pass `devtools: true`, also in one that runs as development. The
 | Option | Default | Effect |
 | --- | --- | --- |
 | `env` | none | Variables on top of the app's environment. `undefined` removes one: `{ APP_URL: undefined }`. |
-| `override` | none | `(container) => …` replaces bindings before the app boots. Even singletons see the replacement. A fake whose binding it replaces is not in place any more: its getter throws and says why. |
+| `override` | none | `(container) => …` replaces or removes bindings before the app boots. Even singletons see the change. A fake whose binding it replaces or removes is not in place any more: its getter throws and says why. |
 | `database` | none | `'refresh'`: a migrated database for each test worker, and each test in a transaction that is rolled back. `'isolated'`: the same database on the app's real pool, with every table emptied before and after, for [testing a lock](database-testing.md#testing-a-lock). |
 | `seed` | `false` | With a `database`, runs the modules' seeders for every test. |
 | `csrf` | `false` | `true` checks requests for CSRF as the app does. |
@@ -270,7 +270,24 @@ it('shows an empty search', async () => {
 });
 ```
 
-A fake that `createTestApp()` puts in place stops being in place when your `override` binds your own service where the fake stands: `Mailer` for `app.mail`, `Queue` for `app.queue`, `Broadcaster` or `BroadcastTester` for `app.broadcast`, `EventDispatcher` or `EventFake` for `app.events`, and so on. Its getter then throws and says why, because nothing writes to the fake any more. Assert on your own stand-in instead. The [fakes](fakes.md#introduction) page lists the getters.
+A fake that `createTestApp()` puts in place stops being in place when your `override` binds your own service where the fake stands, or removes the binding with `unbind()`: `Mailer` for `app.mail`, `Queue` for `app.queue`, `Broadcaster` or `BroadcastTester` for `app.broadcast`, `EventDispatcher` or `EventFake` for `app.events`, and so on. Its getter then throws and says why, because nothing writes to the fake any more. The exception is a removed `HttpClient`, `SearchDriver` or `Storage`: the app does not start without them. Assert on your own stand-in instead. The [fakes](fakes.md#introduction) page lists the getters.
+
+To test the app without a service, remove its binding. The app starts without a mailer, and code that checks `container.has(Mailer)` finds none:
+
+```ts title="modules/notifications/without-mail.test.ts"
+import { Mailer } from '@marmeon/mail';
+import { createTestApp } from '@marmeon/testing';
+import { expect, it } from 'vitest';
+import application from '../../bootstrap/app.ts';
+
+it('starts without a mailer', async () => {
+  await using app = await createTestApp(application, { override: (container) => container.unbind(Mailer) });
+
+  expect(app.container.has(Mailer)).toBe(false);
+});
+```
+
+A class that injects the removed service then fails with K1 when it is built, and `app.mail` throws and says the `Mailer` is no longer bound. The providers of `HttpClient`, `SearchDriver` and `Storage` resolve them while they boot, so an app without one of these does not start: `createTestApp()` rejects with K1, and no getter is left to read.
 
 The [service providers](providers.md#testing) page explains when a replacement takes effect.
 

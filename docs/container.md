@@ -146,6 +146,24 @@ Binding a key again replaces the earlier binding, and a singleton built from it 
 `container.has(key)` tells whether a key is bound, and `container.keys()` lists every key. Prefer constructor injection to
 `make()`: the dependencies then show in the constructor, and tests replace them without knowing where they are used.
 
+### Removing a binding
+
+`container.unbind(key)` removes a binding. `has()` then answers `false` and `make()` throws K1. A class is not built by itself any more either: it comes back only when you bind it again. A service built before
+keeps what it got. `unbind()` works on the application's container only; on a scope it throws K17. In a test, call it in `override`.
+
+```ts title="modules/notes/without-search.test.ts"
+import { createTestApp } from '@marmeon/testing';
+import { expect, it } from 'vitest';
+import application from '../../bootstrap/app.ts';
+import { NoteSearch } from './NoteSearch.ts';
+
+it('starts without a search', async () => {
+  await using app = await createTestApp(application, { override: (container) => container.unbind(NoteSearch) });
+
+  expect(app.container.has(NoteSearch)).toBe(false);
+});
+```
+
 ### Interfaces and tokens
 
 An interface has no value when the app runs, so it cannot be a key by itself. Declare a token of the same name next to it. One
@@ -185,13 +203,13 @@ A `ContainerError` names what failed, why, and who asked for it. Its `reason` is
 
 | `reason` | Means | The fix |
 | --- | --- | --- |
-| `unbound` | A token has no binding. | Bind it in a provider's `register()`, or install the package that does. |
+| `unbound` | A token has no binding, or `unbind()` removed the key. | Bind it in a provider's `register()`, or install the package that does. After `unbind()`, bind the key again, or do not remove it. |
 | `scoped` | A scoped service was resolved outside a scope, or by a singleton. | Inject it into a controller, middleware, listener or job instead. A singleton that needs it becomes scoped. |
 | `no-injection-list` | A class has constructor parameters but no list. The error says what the loader could not inject. | Inject classes and tokens only. Values come from a config definition. |
 | `circular` | `A` needs `B`, and `B` needs `A`. | Move what both need into a third class. |
-| `undefined-dependency` | An entry of a class's list is `undefined` (or `make()` is given `undefined`): the class it names was not defined yet when this one was. The error names the class and the parameter. Usually two modules import each other. | Let one module read what the other [exposes](queries.md#module-boundaries) instead of importing its class. |
+| `undefined-dependency` | An entry of a class's list is `undefined` (or `make()` or `unbind()` is given `undefined`): the class it names was not defined yet when this one was. The error names the class and the parameter. Usually two modules import each other. | Let one module read what the other [exposes](queries.md#module-boundaries) instead of importing its class. |
 
-Each message starts with its [code](errors.md#server-error-codes): `unbound` is K1, `scoped` K2, `no-injection-list` K3, `circular` K4 and `undefined-dependency` K16.
+Each message starts with its [code](errors.md#server-error-codes): `unbound` is K1, `scoped` K2, `no-injection-list` K3, `circular` K4 and `undefined-dependency` K16. `unbind()` on a scope, or given anything but a class or a token, throws K17.
 
 The path in the message shows the chain, outermost first: `(needed by ShowNoteController → NoteSearch)`. On the development
 error page each reason comes with its solution.
@@ -213,6 +231,8 @@ it('searches through the fake', async () => {
   // …
 });
 ```
+
+To start the app without a service, remove its binding in `override` with `c.unbind(NoteSearch)`; the [testing](testing.md#replacing-services) page shows it.
 
 `app.container` resolves services in a test. The [fakes](fakes.md) page shows the fakes the framework brings for mail, the queue,
 storage and more.

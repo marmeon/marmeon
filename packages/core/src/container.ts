@@ -35,7 +35,7 @@ export interface ContainerErrorDetails {
   readonly path: readonly string[];
   /** For `no-injection-list`: why the injection transform could not derive the list, if it said. */
   readonly injection?: string;
-  /** For `undefined-dependency`: `make()` itself was given `undefined`, rather than a class's injection list holding it. */
+  /** For `undefined-dependency`: `make()` or `unbind()` itself was given `undefined`, rather than a class's injection list holding it. */
   readonly madeUndefined?: boolean;
 }
 
@@ -49,7 +49,7 @@ export class ContainerError extends Error {
   readonly path: readonly string[];
   /** For `no-injection-list`: the injection transform's reason. */
   readonly injection: string | undefined;
-  /** For `undefined-dependency`: `make()` was given `undefined` directly. */
+  /** For `undefined-dependency`: `make()` or `unbind()` was given `undefined` directly. */
   readonly madeUndefined: boolean;
 
   constructor(message: string, details?: ContainerErrorDetails) {
@@ -92,6 +92,8 @@ export class Container implements Resolver {
   readonly #parent: Container | undefined;
   readonly #bindings = new Map<unknown, Binding>();
   readonly #instances = new Map<unknown, unknown>();
+  /** The keys `unbind()` removed and nothing has bound since: `make` refuses them, a class too, instead of autowiring it. */
+  readonly #unbound = new Set<unknown>();
   /** On the root: the chain of the build running right now. A `make` a factory kept and calls later continues from it. */
   #active: readonly Key[] = [];
   /** Root only: the classes whose injection warnings were reported, and who hears about them. */
@@ -163,19 +165,48 @@ export class Container implements Resolver {
     const id = idOf(key);
 
     this.#instances.set(id, value);
+    this.#unbound.delete(id);
     this.#bindings.set(id, { key, lifetime: 'instance', owner: this, create: () => value, mark: Object.freeze({}) });
 
     return this;
   }
 
-  /** Whether `key` is bound here or in a parent. Unbound classes can still be autowired by `make`. */
+  /**
+   * Removes the binding of `key`: `make(key)` then throws, a class too, until the key is bound again. A service built before
+   * keeps what it was given. On a scope, or given anything but a class or a token, it throws K17. See `docs/container.md#removing-a-binding`.
+   */
+  unbind(key: Key): this {
+    if (key === undefined) throw undefinedKey([], 'unbind');
+    if (typeof key !== 'function' && (typeof key !== 'object' || key === null || typeof key.key !== 'symbol')) {
+      throw new TypeError(withCode('K17', `unbind() takes a class or a token, not ${key === null ? 'null' : typeof key}.`));
+    }
+
+    if (this.isScope) {
+      throw new TypeError(
+        withCode(
+          'K17',
+          `unbind() works on the application's container, not on a scope: [${describeKey(key)}] stays bound for every scope. In a test, unbind in createTestApp(…, { override }).`,
+        ),
+      );
+    }
+
+    const id = idOf(key);
+
+    this.#bindings.delete(id);
+    this.#instances.delete(id);
+    this.#unbound.add(id);
+
+    return this;
+  }
+
+  /** Whether `key` is bound here or in a parent. A class never bound can still be autowired by `make`; one removed with `unbind()` cannot. */
   has(key: Key): boolean {
     return this.#findBinding(idOf(key)) !== undefined;
   }
 
   /**
    * @internal What `make(key)` would use now, as an opaque mark: the same object until the key is bound again, `undefined`
-   * when it is not bound. Builds nothing.
+   * when it is not bound or was unbound. Builds nothing.
    */
   bindingMark(key: Key): object | undefined {
     return this.#findBinding(idOf(key))?.mark;
@@ -228,6 +259,16 @@ export class Container implements Resolver {
     const chain = [...path, key];
 
     if (!binding) {
+      const root = this.#root();
+
+      if (root.#unbound.size > 0 && root.#unbound.has(id)) {
+        throw new ContainerError(withCode('K1', `No binding for [${describeKey(key)}]${neededBy(path)}: unbind() removed it.`), {
+          reason: 'unbound',
+          key: describeKey(key),
+          path: path.map(describeKey),
+        });
+      }
+
       if (typeof key === 'function') return this.#within(chain, () => this.#build(key as Concrete, chain));
       throw new ContainerError(
         withCode('K1', `No binding for [${describeKey(key)}]${neededBy(path)}. Bind it in a service provider.`),
@@ -392,6 +433,7 @@ export class Container implements Resolver {
     const id = idOf(key);
 
     this.#instances.delete(id); // re-binding replaces a cached singleton
+    this.#unbound.delete(id);
     this.#bindings.set(id, { key, lifetime, owner: this, create, mark: Object.freeze({}) });
 
     return this;
@@ -408,12 +450,12 @@ function idOf(key: Key): unknown {
   return typeof key === 'function' ? key : key.key;
 }
 
-/** `make(undefined)`: the class passed in was not defined yet when it was imported — an import cycle. */
-function undefinedKey(path: readonly Key[]): ContainerError {
+/** `make(undefined)` or `unbind(undefined)`: the class passed in was not defined yet when it was imported — an import cycle. */
+function undefinedKey(path: readonly Key[], method: 'make' | 'unbind' = 'make'): ContainerError {
   return new ContainerError(
     withCode(
       'K16',
-      `make() was given undefined${neededBy(path)}: the class was not defined yet when it was imported. Usually two modules import each other; let one read what the other exposes instead.`,
+      `${method}() was given undefined${neededBy(path)}: the class was not defined yet when it was imported. Usually two modules import each other; let one read what the other exposes instead.`,
     ),
     { reason: 'undefined-dependency', key: 'undefined', path: path.map(describeKey), madeUndefined: true },
   );

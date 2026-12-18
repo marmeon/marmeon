@@ -81,7 +81,7 @@ the app's types](package-pages.md#extending-the-apps-types)).
 | --- | --- |
 | `env` | The environment to check the configuration against, instead of `.env` and the real environment. For tests and scripts. |
 | `phase` | `'build'` registers the providers and boots none (what `marmeon build` needs). Default: `'run'`. |
-| `override` | A function that replaces bindings after every provider registered and before any boots. For tests. |
+| `override` | A function that replaces or removes bindings after every provider registered and before any boots. For tests. |
 
  `app.shutdown()` stops the app again: every provider's `shutdown()` runs and closes its pools and connections. Code
 that needs the booted app outside of a request, such as a maintenance script, belongs in a [console
