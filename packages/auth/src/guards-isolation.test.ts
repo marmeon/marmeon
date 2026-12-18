@@ -18,6 +18,7 @@ import { CsrfProtection, SessionEndings, SessionServiceProvider, sessionKey, Ses
 import { accountScope } from '@marmeon/session/internal';
 import { describe, expect, it, vi } from 'vitest';
 import { AUTH_SESSION_KEYS } from './auth.ts';
+import { PENDING_ENDS_KEY } from './session-keys.ts';
 import * as appEvents from './events.ts';
 import { defineGuard, type GuardAccountSessions, type GuardAuth } from './define-guard.ts';
 import {
@@ -34,6 +35,7 @@ import {
 } from './index.ts';
 import { guardNames } from './guard-names.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
+import { DelegatingSignIns } from './test-helpers/stores.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -465,6 +467,119 @@ describe('a package guard next to the app guard, with the same id in both tables
     await b.send('office', 'logout');
     expect(await b.send('app', 'who')).toMatchObject({ id: null });
     expect(b.jar.has('marmeon_remember.office')).toBe(false);
+  });
+
+  it("keeps the app's sign-in rows still to end over the office's sign-out, and only the app ends them", async () => {
+    const { browser, rows } = await boot();
+    const b = browser();
+
+    await b.send('app', 'login', { 'x-remember': 'yes' });
+    await b.send('office', 'login');
+    const row = (await rows('sign_ins'))[0]!.id;
+
+    // As a sign-out of the app whose sign-in store refused to delete the row leaves it.
+    await b.edit((data) => void (data[PENDING_ENDS_KEY] = [{ guard: 'web', userId: 1, id: row }]));
+    await b.send('office', 'logout');
+    expect((await b.stored())[PENDING_ENDS_KEY], "the office's sign-out empties the session, not the app's rows to end").toEqual([
+      { guard: 'web', userId: 1, id: row },
+    ]);
+    expect(await rows('sign_ins'), 'the office does not touch them').toHaveLength(1);
+    await b.send('app', 'who');
+    expect(await rows('sign_ins')).toHaveLength(0);
+    expect((await b.stored())[PENDING_ENDS_KEY]).toBeUndefined();
+  });
+
+  it("leaves an entry of the office to the office: the app's lookup does not end a row the entry names", async () => {
+    const { browser, rows } = await boot();
+    const other = browser();
+
+    await other.send('app', 'login');
+    const row = (await rows('sign_ins'))[0]!.id;
+    const b = browser();
+
+    await b.send('app', 'login');
+    const entry = { guard: 'office', userId: 1, id: row };
+
+    await b.edit((data) => void (data[PENDING_ENDS_KEY] = [entry]));
+    expect(await b.send('app', 'who')).toMatchObject({ id: 1 });
+    expect(await rows('sign_ins'), "the app's row of the other browser stays").toHaveLength(2);
+    expect((await b.stored())[PENDING_ENDS_KEY]).toEqual([entry]);
+    expect(await other.send('app', 'who')).toMatchObject({ id: 1 });
+  });
+
+  it.each([
+    [
+      'entries of the wrong shape',
+      (row: string) => [null, 'x', [], { guard: 'web', userId: {}, id: row }, { guard: 'web', userId: 1, id: row }],
+    ],
+    ['a value that is no list', () => ({ guard: 'web', userId: 1 })],
+  ])('reads only well-formed rows to end, and a lookup with %s answers', async (_, value) => {
+    const { browser, rows } = await boot();
+    const other = browser();
+
+    await other.send('app', 'login');
+    const row = (await rows('sign_ins'))[0]!.id;
+    const b = browser();
+    const stored = value(row);
+
+    await b.send('app', 'login');
+    await b.edit((data) => void (data[PENDING_ENDS_KEY] = stored));
+    expect(await b.send('app', 'who')).toMatchObject({ id: 1 });
+    expect(await rows('sign_ins'), 'only a well-formed entry ends a row').toHaveLength(Array.isArray(stored) ? 1 : 2);
+  });
+
+  /** The rows of 8 sign-ins of the app in other browsers, noted as a browser's rows to end: the store still has them. */
+  const eightRows = async (booted: Awaited<ReturnType<typeof boot>>) => {
+    for (let i = 0; i < 8; i++) await booted.browser().send('app', 'login');
+
+    return (await booted.rows('sign_ins')).map((row) => ({ guard: 'web', userId: 1, id: row.id }));
+  };
+
+  it('pushes no row to end out for a delete that then succeeds', async () => {
+    const booted = await boot();
+    const { browser, rows, container } = booted;
+    const old = await eightRows(booted);
+    const failing = new Set(old.map((end) => end.id));
+    const b = browser();
+
+    await b.send('app', 'login');
+    await b.edit((data) => void (data[PENDING_ENDS_KEY] = old));
+    container.instance(
+      SignInStore,
+      new (class extends DelegatingSignIns {
+        override async end(userId: number, id: string): Promise<boolean> {
+          if (failing.has(id)) throw new Error('these rows still fail');
+
+          return super.end(userId as never, id);
+        }
+      })(container.make(SignInStore)),
+    );
+    expect(await b.send('app', 'logout')).toEqual({ ok: true });
+    expect(await rows('sign_ins'), "b's row is gone, the 8 others stay").toHaveLength(8);
+    expect((await b.stored())[PENDING_ENDS_KEY]).toEqual(old);
+  });
+
+  it('keeps at most 8 rows to end per guard, the newest, while the store refuses them', async () => {
+    const booted = await boot();
+    const { browser, rows, container } = booted;
+    const old = await eightRows(booted);
+    const b = browser();
+
+    await b.send('app', 'login');
+    const row = (await rows('sign_ins')).find((found) => !old.some((end) => end.id === found.id))!.id;
+    const office = { guard: 'office', userId: 1, id: 'y'.repeat(22) };
+
+    await b.edit((data) => void (data[PENDING_ENDS_KEY] = [office, ...old]));
+    container.instance(
+      SignInStore,
+      new (class extends DelegatingSignIns {
+        override async end(): Promise<boolean> {
+          throw new Error('sign-in store down');
+        }
+      })(container.make(SignInStore)),
+    );
+    expect(await b.send('app', 'logout')).toEqual({ ok: true }); // a row that cannot be ended is logged, the sign-out stands
+    expect((await b.stored())[PENDING_ENDS_KEY]).toEqual([office, ...old.slice(1), { guard: 'web', userId: 1, id: row }]);
   });
 
   it('keeps the password confirmation of each guard apart', async () => {

@@ -467,6 +467,21 @@ The language the visitor chose outlives the session it was stored in, because th
 
 A sign-out whose session cannot be saved answers with the error (on a client-side visit or action, the `409` that reloads the page) and still expires the session and remember-me cookies (see [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails)).
 
+The sign-in store can fail during a sign-out while the session store works. The user is signed out on this device all the same: the session is replaced, the remember-me cookie expires and `SignedOut` is dispatched.
+
+- If the store cannot delete the remember-me token, `signOut()` then throws that error.
+- If it cannot delete the [sign-in row](#sign-ins) (and the token was removed), `signOut()` returns and logs the error.
+
+Either way the row, and the token it may hold, can stay. A copy of the remember-me cookie taken before the sign-out would then still sign in. So the session of this browser notes the row before deleting it, and keeps the note until the delete has committed. The next request of the browser that looks up the user (`auth.user()`, `authenticate()`, `guest()`) and may write its session deletes a noted row once the store works again. A sign-out or a sign-in over another sign-in whose transaction rolls back keeps the note the same way. The retry itself waits for the end of the request's transaction, so a rollback cannot bring back a row it deleted.
+
+Until the row is deleted, a copy of the cookie still signs in. The row is not deleted at all in these cases, and a token on it then lasts until it expires (at most `AUTH_REMEMBER_DAYS` days):
+
+- The browser does not come back before its session expires (`SESSION_LIFETIME_MINUTES`).
+- Its only requests are read-only ones, such as an island, a live stream or an upload.
+- The session store fails as well, or the app empties the session itself.
+- A transaction around the session's middleware rolls back a delete of the row that ran before the request's first lookup, and the sign-in store then fails as well.
+- More than 8 rows of one guard are waiting in one session. The oldest is dropped, and the error log says so.
+
 The response also tells the browser to forget the site's storage with `Clear-Site-Data: "storage"`, and
 the next page loads in full. A sign-out from the client side answers `409` with `x-marmeon-location` and `x-marmeon-reload: history`:
 that is the full reload, not an error. The browser still logs that `409` in the console, as it does every `409`; see [navigation](navigation.md#a-new-version-of-the-app). The other tabs of the same browser follow by themselves. The
@@ -1375,7 +1390,7 @@ A page shows `await auth.signIns()` with a button per entry that is not `current
 Rows are deleted wherever a device is signed out or a sign-in does not stand, so the list does not keep a browser that has
 been signed out already or never got in:
 
-- `signOut()` ends the row of this browser, and a sign-in over another sign-in ends the row it replaces.
+- `signOut()` ends the row of this browser, and a sign-in over another sign-in ends the row it replaces. When the sign-in store fails at that, or the request's transaction rolls back, the browser's session keeps the row, and a later request ends it ([signing out](#signing-out)).
 - A new password with `updatePassword()` (which needs a recent confirmation) and `updateSessionKey()` end the rows of every other device, tokens with them, and keep the
   current one (a new password takes its token off, since the user typed the password again). The rows go before the new key or hash is stored, in the same transaction for a password: if a store
   cannot end them, nothing is changed and the call throws, because a token that survives would sign the other device in again.
@@ -1507,7 +1522,7 @@ the other's session, cookie or counter. The app guard keeps the names it always 
 | API tokens (with `accessTokens: true`) | `personal_access_tokens`, hashed under `marmeon-access-token:v2:` | `office_personal_access_tokens`, hashed under a domain of `office`: a token of one never finds a row of the other |
 | Events | the `auth.*` events | the guard's own classes, `OfficeGuard.events.SignedIn` and the rest (the queueable ones named `office.auth.*`): a listener of the app never hears a sign-in of the guard |
 
-What stays shared is the browser's session cookie, the CSRF token, the `Hasher` and `APP_KEY`. A guard also reads the
+What stays shared is the browser's session cookie, the CSRF token, the `Hasher` and `APP_KEY`. The sign-in rows that a sign-out could not delete ([signing out](#signing-out)) wait under one session key for every guard as well: each entry names its guard, and only that guard ends it. A guard also reads the
 `AUTH_*` limits the app set, and `settings` overrides them for the guard alone, each within the limits of the variable it replaces:
 `rememberDays` (0 to 30), `sessionMaxHours` (1 to 720), `passwordTimeoutSeconds`, `loginAttemptsPerMinute` (1 to 60),
 `accountSignInsPerDay` (10 to 100000), `deviceCookieDays` (0 to 365), `resetMinutes` (1 to 1440) and `resetThrottleSeconds`. Give
@@ -1567,8 +1582,8 @@ can change them. Before `OfficeGuard.register(container)` the container has no b
 
 ### Signing out
 
-`signOut()` of any guard ends the browser's session, so the browser is signed out of every guard. So does every other end of a guard's sign-in that the guard notices: an ended sign-in row, `AccountSessions.end()`, a new password, a passkey that looks copied, `sessionMaxHours` running out. The user of another guard in that browser is signed out with it; the same user in another browser is not. The remember-me cookie is the
-one exception: the guard's own `signOut()` deletes it, and no other guard's does. Someone who chose "Keep me signed in" for the
+`signOut()` of any guard ends the browser's session, so the browser is signed out of every guard. So does every other end of a guard's sign-in that the guard notices: an ended sign-in row, `AccountSessions.end()`, a new password, a passkey that looks copied, `sessionMaxHours` running out. The user of another guard in that browser is signed out with it; the same user in another browser is not. The remember-me cookie and the sign-in rows a guard could not delete are the
+exceptions: the guard's own `signOut()` deletes the cookie, and no other guard's does; the rows stay in the new session until their own guard's `Auth` ends them. Someone who chose "Keep me signed in" for the
 back office is signed in there again after signing out of the app, until they sign out of the back office itself.
 
 ### Events of a guard

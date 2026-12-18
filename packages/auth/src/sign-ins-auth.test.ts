@@ -613,7 +613,7 @@ describe('sign-ins tracked by Auth', () => {
     expect(guest.jar.has('marmeon_remember')).toBe(false);
   });
 
-  it('logout signs out although the store cannot end the row', async () => {
+  it('logout signs out although the store cannot end the row, and a later request of the browser ends it', async () => {
     const { browser, rows } = await boot();
     const b = browser();
 
@@ -626,12 +626,14 @@ describe('sign-ins tracked by Auth', () => {
 
     try {
       expect((await b.send('/logout')).status).toBe(200);
+      expect(await b.who()).toMatchObject({ id: null });
+      expect(await rows(), 'the store still refuses').toHaveLength(1);
     } finally {
       DatabaseSignIns.prototype.end = original;
     }
 
     expect(await b.who()).toMatchObject({ id: null });
-    expect(await rows()).toHaveLength(1); // left for prune
+    expect(await rows()).toHaveLength(0);
   });
 
   it('logout whose token cannot be removed still signs out for good: the row is gone, so the cookie signs nobody in', async () => {
