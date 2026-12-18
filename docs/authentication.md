@@ -2309,7 +2309,8 @@ stay in the browser after a sign-out: set your own header only on answers that h
 `SignedIn` and `SignedOut` are dispatched after the route, once the session is saved, before the answer goes out. A listener of
 `SignedIn` hears a sign-in only when the request's session is written. A sign-in and a sign-out in the same request are heard as
 both, in that order, when the session is written. A new session that keeps nothing after the sign-out is not written, and only the
-sign-out is heard. A listener of `SignedOut` hears a sign-out once the store has destroyed the signed-in session, also when writing
+sign-out is heard. When the route empties the session after the sign-in, with `flush()`, `invalidate()` or another guard's
+sign-out, the sign-in is still heard while its row ends, and no `SignedOut` of its guard follows. A listener of `SignedOut` hears a sign-out once the store has destroyed the signed-in session, also when writing
 the new session then fails. When the store fails before that, the request answers
 with the error and the event is not dispatched ([when saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails)).
 The session is saved by then, so a listener cannot change its data: no `put()`, `forget()` or flash, no sign-out, no sign-in and no
