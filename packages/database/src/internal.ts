@@ -16,7 +16,16 @@ export { tableHasColumn } from './schema-columns.ts';
 export { isMigratorTable } from './migration-state.ts';
 export { driverOf, nowOf } from './schema-resolver.ts';
 export { requireDriver, unknownDriver } from './supported-driver.ts';
-export { requireMysqlTables, requireMysqlTableKeys, type MysqlColumnShape, type MysqlTableShape } from './mysql-table-shape.ts';
+export {
+  requireMysqlTables,
+  requireMysqlTableKeys,
+  requireMysqlStoreTables,
+  type MysqlColumnShape,
+  type MysqlStoreFeature,
+  type MysqlStoreKey,
+  type MysqlStoreTable,
+  type MysqlTableShape,
+} from './mysql-table-shape.ts';
 export { DEADLOCK_ATTEMPTS, isLockUnavailable, isRetryableDeadlock, markEndedIsolation, retryDeadlock } from './deadlock.ts';
 export { catalogRunner, underCatalogPath } from './catalog-path.ts';
 export {
