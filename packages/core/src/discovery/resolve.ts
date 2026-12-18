@@ -412,7 +412,25 @@ function topLevelMembers(text: string): { key: string; raw: string }[] {
 class NodeRefusal extends Error {}
 
 /** The K7 error for a package whose package.json Node refuses to load: discovery turns it into an unresolvable injection where the package is the home of a class. */
-export class PackageRefusal extends Error {}
+export class PackageRefusal extends Error {
+  /**
+   * `name` is the package, `file` the real path of its package.json, `reason` why Node refuses it, `digest` the sha256 of the bytes read and
+   * `shown` the path as the message says it, when the lookup hides the real one. A caller that words its own message uses these, not
+   * `message`, which holds the path of the lookup.
+   */
+  readonly details: {
+    readonly name: string;
+    readonly file: string;
+    readonly reason: string;
+    readonly digest: string;
+    readonly shown?: string;
+  };
+
+  constructor(message: string, details: PackageRefusal['details'], options?: ErrorOptions) {
+    super(message, options);
+    this.details = details;
+  }
+}
 
 /**
  * A package.json, given as its bytes, parsed with the `exports` and `main` values Node takes from it, or `undefined` when its JSON is no
@@ -563,7 +581,19 @@ function readPackage(name: string, candidate: string, lenient = false, shown?: s
     bytes = readFileSync(join(found, 'package.json'));
     ({ json, refused, selfName } = lenient ? readPackageJson(bytes) : parseNodePackageJson(bytes, false));
   } catch (cause) {
-    if (cause instanceof NodeRefusal) throw new PackageRefusal(refusalMessage(name, candidate, cause.message, shown), { cause });
+    if (cause instanceof NodeRefusal) {
+      throw new PackageRefusal(
+        refusalMessage(name, candidate, cause.message, shown),
+        {
+          name,
+          file: join(found!, 'package.json'),
+          reason: cause.message,
+          digest: createHash('sha256').update(bytes!).digest('hex'),
+          ...(shown === undefined ? {} : { shown }),
+        },
+        { cause },
+      );
+    }
 
     // The text of a parser error quotes the file, which may be someone else's: only the code or the fact that it is no JSON is said.
     const why = cause instanceof SyntaxError ? 'it is no JSON' : ((cause as NodeJS.ErrnoException).code ?? 'unknown error');

@@ -6647,7 +6647,7 @@ console.log(JSON.stringify(out));
       };
       const REFUSED = `{"name":"@acme/dep","version":"1.0.0","type":null,"main":"index.js","types":"index.d.ts"}`;
       const REASON =
-        /^Cannot inject .*: The package\.json of @acme\/dep \(.*\) is one Node refuses to load: its "type" is not a string\.$/;
+        /^Cannot inject .*: The package\.json of @acme\/dep \((?:@acme\/svc\/)?node_modules\/@acme\/dep\/package\.json\) is one Node refuses to load: its "type" is not a string\.$/;
 
       it.each(['hoisted', 'nested'] as const)(
         'makes a class injected from a package Node refuses unresolvable and starts, imports nothing of it (%s)',
@@ -6670,6 +6670,65 @@ console.log(JSON.stringify(out));
           lookupPackage('@acme/dep', join(root, 'node_modules/@acme/svc'), undefined, { lenient: true }).found?.refused,
         ).toBe('its "type" is not a string');
         expect(unresolvable(root)).toEqual([expect.stringMatching(REASON)]);
+      });
+
+      it('names the file of a refused home from the app, not by its absolute path, when the owner lies in the workspace', () => {
+        const root = realpathSync(tempDir('marmeon-inject-'));
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': 'link:./pkgs/svc' } });
+        svc(join(root, 'pkgs/svc'), { dependencies: { '@acme/dep': '1.0.0' } });
+        mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+        symlinkSync(join(root, 'pkgs/svc'), join(root, 'node_modules/@acme/svc'), 'dir');
+        dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-ran'), { type: null });
+
+        const [text] = unresolvable(root);
+
+        expect(text).toMatch(
+          /^Cannot inject .*: The package\.json of @acme\/dep \(node_modules\/@acme\/dep\/package\.json\) is one Node refuses to load: its "type" is not a string\.$/,
+        );
+        expect(text).not.toContain(root);
+        expect(JSON.stringify(generateManifest({ root, conditions: PROD }).manifest)).not.toContain(root);
+      });
+
+      it('notices the repair of a refused home that only resolution found, and binds the class', async () => {
+        const root = realpathSync(tempDir('marmeon-inject-'));
+        const dir = join(root, 'node_modules/@acme/svc');
+        const home = join(root, 'pkgs/dep');
+        const entryOf = () =>
+          (JSON.parse(readFileSync(manifestPath(root, PROD), 'utf8')) as { injections: object[] }).injections[0];
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        write(
+          dir,
+          {
+            name: '@acme/svc',
+            version: '1.0.0',
+            type: 'module',
+            main: 'dist/index.js',
+            types: 'dist/index.d.ts',
+            dependencies: { '@acme/dep': '1.0.0' },
+            marmeon: {},
+          },
+          {},
+        );
+        mkdirSync(join(dir, 'dist/node_modules/@acme'), { recursive: true });
+        writeFileSync(join(dir, 'dist/index.js'), 'export class Svc {}\n');
+        writeFileSync(
+          join(dir, 'dist/index.d.ts'),
+          "import { Dep } from '@acme/dep';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n",
+        );
+        dependency(home, '@acme/dep', join(root, 'dep-ran'), { type: null });
+        symlinkSync(home, join(dir, 'dist/node_modules/@acme/dep'), 'dir');
+
+        expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(true);
+        expect(entryOf()).toHaveProperty('unresolvable');
+        expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(false);
+        writeFileSync(
+          join(home, 'package.json'),
+          JSON.stringify({ name: '@acme/dep', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts' }),
+        );
+        expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(true);
+        expect(entryOf()).toHaveProperty('inject');
       });
 
       it.each([
