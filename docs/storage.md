@@ -364,9 +364,10 @@ controller, the [validation](validation.md#uploads) page the rule, and the [form
   file. Each item is a token of its own, checked like a single file, and its errors are shown at its place (`photos.2`). The same
   token twice in one list is refused the second time. A list that its own `.min()` or `.max()` refuses gets that message, and a
   list longer than `UPLOADS_MAX_OPEN` gets one 422 at the field (`marmeon.validation.upload.count`): a session never holds more
-  open uploads. In both cases no token is looked up. A list of lists or of objects with a file, an optional list, a file inside
-  an optional or nullable object, in a union or in `.when()` fields stops the start when the routes load (error S2), and the
-  message names the field. (A form without JavaScript is not supported either.)
+  open uploads. In both cases no token is looked up. A list of lists or of objects with a file, an optional list, a
+  comma-separated `r.list(upload(…))` (it splits a string only after the tokens are checked), a file inside an optional or
+  nullable object, in a union or in `.when()` fields stops the start when the routes load (error S2), and the message names the
+  field. (A form without JavaScript is not supported either.)
   A schema built [per request](validation.md#a-schema-built-per-request) is read with the request instead: its unsupported shape answers 500 then.
 
 On S3, the browser sends the file straight to the bucket with a presigned POST that limits its size. The bucket then needs CORS

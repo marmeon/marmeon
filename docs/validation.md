@@ -523,7 +523,7 @@ first bytes, never from its name: HTML sent as `.png` is refused. `upload({ maxB
 format, no markup at the start, no NUL byte (see [storage](storage.md#uploads) for what that does not promise). Nothing chosen is "Choose a file.". A file needs a field of its own, and several files a list of their own:
 `photos: r.array(upload({ maxBytes: 2_000_000 })).max(10)` checks each item like a single file. The list is never optional:
 an empty list means no file. A list longer than a session's open uploads (`UPLOADS_MAX_OPEN`) gets the message
-`marmeon.validation.upload.count`. An `upload()` in a list of lists or of objects, in an optional list, a union or an optional object stops the start. The [requests](requests.md#files) page shows a whole controller.
+`marmeon.validation.upload.count`. An `upload()` in a list of lists or of objects, in an optional list, in an `r.list()` (use `r.array()`), a union or an optional object stops the start. The [requests](requests.md#files) page shows a whole controller.
 
 A browser decodes an image into every one of its pixels, however few bytes the file has: 33 bytes can state 100 000 × 100 000
 pixels. To refuse such a file before any code decodes it, add `dimensions` to an image rule:

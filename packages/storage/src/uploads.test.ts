@@ -394,6 +394,16 @@ describe('upload() — the rule of an upload field', () => {
       '`photos` holds a file in a list of lists or of objects',
     ],
     [
+      'a comma-separated list of files',
+      r.object({ photos: r.list(file()) }),
+      '`photos` holds a comma-separated list of files (r.list), which uploads do not support yet — use r.array(upload(…))',
+    ],
+    [
+      'a comma-separated list of files in an optional object',
+      r.object({ album: r.object({ photos: r.list(file()) }).optional() }),
+      '`album.photos` holds a comma-separated list of files (r.list), which uploads do not support yet — use r.array(upload(…))',
+    ],
+    [
       'a list of files that is optional',
       r.object({ photos: r.array(file()).optional() }),
       '`photos` holds a list of files that is optional, nullable or has a default (an empty list already means no file)',
@@ -493,12 +503,11 @@ describe('upload() — the rule of an upload field', () => {
         scans: r.array(file()).min(1).max(3),
         drafts: r.array(file().nullable()),
         sheets: r.array(file()).custom(() => true),
-        csv: r.list(file()),
         album: r.object({ pages: r.array(file()) }),
       }),
     );
 
-    expect([...found.keys()]).toEqual(['photos', 'scans', 'drafts', 'sheets', 'csv', 'album.pages']);
+    expect([...found.keys()]).toEqual(['photos', 'scans', 'drafts', 'sheets', 'album.pages']);
     for (const field of found.values()) expect(field).toMatchObject({ rule, list: true });
     // The list's own sizes, for the hook: a length they refuse is never looked up.
     const scans = found.get('scans')!;

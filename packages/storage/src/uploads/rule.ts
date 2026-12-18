@@ -317,15 +317,21 @@ export type UploadField =
   | { readonly rule: UploadRule; readonly list: false }
   | { readonly rule: UploadRule; readonly list: true; readonly fits: (length: number) => boolean };
 
-/** The `upload()` rule of the items of `node` when `node` is a list of files. */
+/** The `upload()` rule of the items of `node` when `node` is a list of files (`r.array()`; `r.list()` splits a string too late). */
 function listUploadRule(node: unknown): UploadRule | undefined {
   const contents = contentsOf(node);
 
-  return contents?.kind === 'list' ? uploadRuleOf(contents.item) : undefined;
+  return contents?.kind === 'list' && !contents.separated ? uploadRuleOf(contents.item) : undefined;
 }
 
 /** Why a list of files may not be optional, nullable or have a default: the form starts it as a list and sends one. */
 const OPTIONAL_LIST = 'a list of files that is optional, nullable or has a default (an empty list already means no file)';
+
+/**
+ * Why `r.list(upload())` is refused: it splits a comma-separated string while it validates, after the tokens are verified, so
+ * the tokens of such a string would never be. A form sends its files as a list.
+ */
+const SEPARATED_LIST = 'a comma-separated list of files (r.list)';
 
 /**
  * The upload fields of a body schema — an object of rules (`r.object`) — by path (`avatar`, `profile.photo`): its fields, and
@@ -343,7 +349,9 @@ export function uploadFields(schema: unknown): Map<string, UploadField> {
     const remedy =
       unsupported === OPTIONAL_LIST
         ? 'make the list required and start it as [] in the form'
-        : 'give each file a field of its own, or a list of files a field of its own, in an object that is always there';
+        : unsupported === SEPARATED_LIST
+          ? 'use r.array(upload(…)): a form sends its files as a list'
+          : 'give each file a field of its own, or a list of files a field of its own, in an object that is always there';
 
     throw new StorageSetupError(
       withCode(
@@ -402,6 +410,7 @@ export function uploadFields(schema: unknown): Map<string, UploadField> {
 
         break;
       case 'list':
+        if (contents.separated && uploadRuleOf(contents.item)) refuse(path, reason(unsupported, SEPARATED_LIST));
         walk(contents.item, path, depth, reason(unsupported, NESTED));
         break;
       case 'union':
