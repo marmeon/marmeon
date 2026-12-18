@@ -6,6 +6,7 @@ import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import { APP_GUARD_NAMES } from './guard-names.ts';
 import { forgetResetLinks } from './password-reset.ts';
 import { logQuietly } from './quiet-log.ts';
+import { factorSources, type TwoFactorState } from './two-factor/state.ts';
 import { idOf, UserProvider, type AuthUserId, type Credentials } from './user.ts';
 
 /** The error for a claim on the account's row that failed while the session still fits the account: the provider's `updateSessionKey(id, k, k)` did not return `true`. */
@@ -307,7 +308,7 @@ export class AccountSessions {
 
   /**
    * Ends what belongs to an account whose row is deleted: its sign-ins (remember-me tokens with them), API tokens, password-reset links
-   * (the address in both forms) and pending change of address at once, its stored sessions and live streams once the transaction commits (with a second pass over what a request stored meanwhile).
+   * (the address in both forms), pending change of address, second factors, recovery codes and passkeys at once, its stored sessions, live streams and the counters keyed by its id (sign-ins, password checks, second-factor codes, passkey confirmation) once the transaction commits (with a second pass over what a request stored meanwhile).
    * Call it inside the transaction that deletes the row, right after the delete. Answers `exists`, with nothing written, while
    * `UserProvider.findById()` still finds the id (use `end()` for an account that stays). Throws a `TypeError` for an argument that is
    * not an id and an address (`email: null` for none), and error A6 before writing anything when a store lacks a method it needs; a
@@ -339,6 +340,15 @@ export class AccountSessions {
     const changes = this.#guard.emailChanges();
 
     if (changes && typeof changes.forget !== 'function') throw missingEmailChangeMethod(caller, 'forget');
+    const factors = this.#guard.factors();
+
+    if (typeof factors.removeAll !== 'function') throw refuseStore(caller, 'TwoFactorState', 'removeAll');
+    const passkeys = this.#guard.passkeyStore() as TwoFactorState | undefined;
+    // A store the state lists as a source is emptied by `factors.removeAll()`; one it does not list (an app's own state) is reached by its handle.
+    const passkeysOutside = passkeys !== undefined && !factorSources(factors).includes(passkeys) ? passkeys : undefined;
+
+    if (passkeysOutside !== undefined && typeof passkeysOutside.removeAll !== 'function')
+      throw refuseStore(caller, 'PasskeyStore', 'removeAll');
     // No key is rotated: there is no row to hold one. An account that is still there is refused rather than half-ended with `end()`'s
     // steps: dropping its tokens but leaving its session would look like a sign-out and is not one.
     if ((await this.#guard.users().findById(id as never)) !== undefined) return err({ kind: 'exists' });
@@ -349,6 +359,10 @@ export class AccountSessions {
     await access?.revokeAll(forgotten);
     if (resets && email !== null) await forgetResetLinks(resets, { email });
     await changes?.forget(forgotten);
+    // A factor, a passkey, a setup or new recovery codes are stored under a claim on the account's row and checked again after the commit,
+    // which finds no account once the delete committed (and takes what it stored out again): no second pass here.
+    await factors.removeAll(forgotten);
+    await passkeysOutside?.removeAll(forgotten);
 
     const logger = () => this.#guard.logger();
 
@@ -396,6 +410,8 @@ export class AccountSessions {
         }
       }
 
+      // After the commit, so that a delete that rolls back keeps the count the owner may still need.
+      await this.#guard.signInThrottle.clearDeletedAccount(forgotten);
       await this[ANNOUNCE_ENDED](id);
     });
 

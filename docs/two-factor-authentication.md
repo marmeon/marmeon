@@ -120,6 +120,7 @@ unconfirmed key.
 
 `begin()` throws when no source of factors is bound (`TwoFactorState` is still the default that knows none), and for an account
 without a password: turning the factor on asks for it, and signs the other devices out with a new session key.
+It throws too when the session ends while the setup is stored: another device changed the password or signed the others out, a reset ran, `AccountSessions.end()` ran, or the account was deleted. Nothing is kept. `regenerateRecoveryCodes()` throws then as well. If the session ended before its write, nothing changes. If it ended after the commit, the new codes are taken out again and the old ones, replaced by that commit, are gone: the account has no recovery codes until its owner makes new ones. On MySQL both refuse inside a transaction of yours.
 
 The user types the first code the app shows and the account's password into one form: `confirm(code, password)`. It returns a
 [`Result`](errors.md#results): `ok` with `recoveryCodes`, or an `err` of kind `not-started`, `invalid-password`, `invalid-code` or
@@ -191,7 +192,7 @@ asks the URL with a `GET` that must not show them. Do not redirect with them in 
 
 `challenge({ recoveryCode })` accepts a code typed in lower case or with spaces. A spent code is refused. `status()` returns
 `recoveryCodesLeft`, and the example app asks for new ones when three or fewer remain. `regenerateRecoveryCodes(password)` makes ten new
-codes in place of all the old ones, spent or not; it needs a recent confirmation (password or passkey, `confirmedPassword()`) within 15 minutes by default, like `begin()`, and the password typed now, since a passkey alone can confirm sudo mode and must not void the owner's codes. An empty password counts as none and uses up no try. It returns a `Result`: `invalid-password` and `throttled` (counted per sign-in and account, [see](authentication.md#sudo-mode)) change nothing.
+codes in place of all the old ones, spent or not; it needs a recent confirmation (password or passkey, `confirmedPassword()`) within 15 minutes by default, like `begin()`, and the password typed now, since a passkey alone can confirm sudo mode and must not void the owner's codes. An empty password counts as none and uses up no try. It returns a `Result`: `invalid-password` and `throttled` (counted per sign-in and account, [see](authentication.md#sudo-mode)) change nothing. It throws when the session ends while the codes are stored (see `begin()` above).
 
 Recovery codes belong to the account, not to the authenticator app: they stay when another factor is added and go with the last
 one. They work even when the secret of the authenticator can no longer be decrypted.

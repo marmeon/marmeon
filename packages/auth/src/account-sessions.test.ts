@@ -17,6 +17,7 @@ import {
   DatabaseEmailChanges,
   EmailChangeStore,
   PasswordResetTokenStore,
+  TwoFactorState,
   UserProvider,
   type AuthUser,
   type Credentials,
@@ -587,6 +588,7 @@ describe('AccountSessions.forget()', () => {
     ['PasswordResetTokenStore', 'forget', (c: Container) => c.make(PasswordResetTokenStore)],
     ['AccessTokenStore', 'revokeAll', (c: Container) => c.make(AccessTokenStore)],
     ['EmailChange', 'forget', (c: Container) => c.make(EmailChangeStore)],
+    ['TwoFactorState', 'removeAll', (c: Container) => c.make(TwoFactorState)],
   ])('refuses a %s without %s() with code A6, before it writes anything', async (store, method, find) => {
     const booted = await setup();
     const target = find(booted.application.container) as unknown as Record<string, unknown>;

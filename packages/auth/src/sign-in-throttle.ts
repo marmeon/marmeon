@@ -6,7 +6,10 @@ import type { EncryptionConfig } from '@marmeon/encryption';
 import type { SessionConfig } from '@marmeon/session';
 import type { AuthConfig } from './config.ts';
 import { APP_GUARD_NAMES, type GuardNames } from './guard-names.ts';
-import { idOf, type Credentials } from './user.ts';
+import { confirmKey } from './passkey-counters.ts';
+import { accountCheckKeys } from './password-throttle.ts';
+import { twoFactorCounterKeys } from './two-factor/counters.ts';
+import { idOf, type AuthUserId, type Credentials } from './user.ts';
 
 const CLIENT_SECONDS = 60;
 const ACCOUNT_SECONDS = 86_400;
@@ -130,6 +133,22 @@ export class SignInThrottle {
     const key = this.#accountKey('', userId);
 
     await this.#clear([key, `${key}|notice`]);
+  }
+
+  /**
+   * The account is deleted (`AccountSessions.forget()`): every counter keyed by its id starts over — the sign-ins, the password checks, the
+   * second-factor codes and the passkey confirmations — so that a new account with the same id inherits no lock. Best effort, as {@link clearAccount}.
+   */
+  async clearDeletedAccount(userId: AuthUserId): Promise<void> {
+    const key = this.#accountKey('', userId);
+
+    await this.#clear([
+      key,
+      `${key}|notice`,
+      ...accountCheckKeys(userId, this.#names),
+      ...twoFactorCounterKeys(userId, this.#names),
+      confirmKey(userId, this.#names),
+    ]);
   }
 
   /** The name of the device cookie: `__Host-` over HTTPS, like the remember-me cookie. */

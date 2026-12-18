@@ -36,6 +36,7 @@ import { FACTOR_CHANGE_MAX_AGE_SECONDS, secondFactorProvenWithin } from '../two-
 import { generateRecoveryCodes, hashRecoveryCode } from '../two-factor/recovery-codes.ts';
 import { dispatchForGuard, GUARD_FEATURE, GUARD_PASSKEYS, GuardContext, type GuardPasskeyKit } from '../guard-context.ts';
 import type { GuardNames } from '../guard-names.ts';
+import { confirmKey } from '../passkey-counters.ts';
 import {
   NoTwoFactorState,
   VERIFY_SECOND_FACTOR,
@@ -478,7 +479,7 @@ export class Passkeys {
   async confirm(response: AuthenticationResponseJSON): Promise<Result<void, PasskeyError>> {
     const user = await this.#requireUser('confirm');
     const id = idOf(user);
-    const key = this.#names.limiterKey(`passkey-confirm:${id}`);
+    const key = confirmKey(id, this.#names);
 
     if (!(await this.#limiter.attempt(key, { maxAttempts: CONFIRM_WINDOW.attempts, decay: CONFIRM_WINDOW.seconds })))
       return err({ kind: 'throttled', retryAfterSeconds: Math.max(1, await this.#limiter.availableInSeconds(key)) });

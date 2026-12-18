@@ -40,7 +40,7 @@ export abstract class TwoFactorState {
   /**
    * Removes every factor the source holds for the account, recovery codes included — what the reset of an account with an unconfirmed
    * address does (`NewPassword`) and the operator's reset command. Dispatches nothing. A source that keeps a factor here leaves it standing
-   * through such a reset: the reset logs an error then.
+   * through such a reset: the reset logs an error then. `AccountSessions.forget()` calls it as well, and throws error A6 before it writes when it is missing.
    */
   abstract removeAll(userId: AuthUserId): Promise<void>;
 }
