@@ -416,7 +416,8 @@ keeps working until its token expires, at most `AUTH_REMEMBER_DAYS` days after t
 (a database session store during a database outage).
 
 A failed save of an ordinary request, without a new session id, also answers 500 and keeps the session cookie, so a short outage
-of the store signs nobody out. A request that gives the session a new id is no ordinary request: signing in or out (also when
+of the store signs nobody out. The exception is a session signed in before `sign_ins` rows existed: it gets its row on its next
+request, and when the store reports a failure for a write that landed all the same, that row is ended and the session signs out. A request that gives the session a new id is no ordinary request: signing in or out (also when
 auth ends a session that is over) and confirming a password or a re-authentication lose their session cookie when the store fails. Cookies that the request set for the new session, such as a new `XSRF-TOKEN`, are still expired.
 
 The `SignedIn` event of a sign-in whose new session is not written is not dispatched. The `SignedOut` event of a sign-out is

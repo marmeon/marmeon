@@ -1601,7 +1601,7 @@ describe('remember me', () => {
       });
 
       it.each(['flush', 'invalidate'])(
-        'ends the row and the token of a sign-in whose new session the route throws away with %s()',
+        'ends the row and the token of a sign-in whose new session, made in this request, the route throws away with %s()',
         async (how) => {
           const { add, browser, application } = await boot();
 
@@ -1622,6 +1622,50 @@ describe('remember me', () => {
           expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
         },
       );
+
+      it.each(['flush', 'invalidate'])(
+        'keeps the row and the token when the route empties a session that was stored before the sign-in with %s(): the boundary of the undo',
+        async (how) => {
+          const { add, browser, application } = await boot();
+
+          await add(ada);
+          const laptop = browser();
+
+          await laptop.send('/token'); // a stored guest session
+          const answered = await laptop.send(`/sign-in-then/${how}`, { method: 'POST' });
+
+          expect(answered.status).toBe(200);
+          expect(await signInRows(application)).toBe(1);
+          expect(await tokenCount(application)).toBe(1);
+        },
+      );
+
+      it('adds no row per request when the session of a sign-in without a row cannot be saved', async () => {
+        const { add, browser, store, application } = await boot();
+
+        await add(ada);
+        const laptop = browser();
+
+        await login(laptop.send);
+        const id = await application.container
+          .make(Encrypter)
+          .decrypt(decodeURIComponent(laptop.cookie().split('=')[1]!), 'cookie:marmeon_session');
+        const read = (await store.read(sessionKey(id)))!;
+        const data = JSON.parse(read.data) as Record<string, unknown>;
+
+        delete data[AUTH_SESSION_KEYS.signIn]; // a session that predates the rows
+        await store.write(sessionKey(id), JSON.stringify(data), { expectedVersion: read.version, lifetimeSeconds: 7200 });
+        expect(await signInRows(application)).toBe(1);
+        const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+
+        try {
+          for (let request = 0; request < 3; request++) expect((await laptop.send('/who')).status).toBe(500);
+        } finally {
+          write.mockRestore();
+        }
+
+        expect(await signInRows(application), 'the made rows are ended again').toBe(1);
+      });
 
       it('ends the row of the second factor whose session cannot be saved', async () => {
         const { add, browser, store, application } = await boot({ factors: new Map<number, SecondFactor[]>([[1, ['totp']]]) });

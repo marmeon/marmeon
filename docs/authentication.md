@@ -1382,7 +1382,7 @@ been signed out already or never got in:
 - A password reset ends every row of the user, since it has no session of its own to keep.
 - Each of these also closes the account's open live streams, after the commit of the request's transaction.
 - [`AccountSessions.end()`](#ending-every-session-of-a-user) ends every row of the user.
-- A sign-in whose session is not stored ends its own row, its token with it, so the list does not keep a browser that did not get in. When the sign-in store fails at that, the error is logged. The row then stays listed until it ages out, or for a remember-me row until its token expires (at most `AUTH_REMEMBER_DAYS` days). Then `auth:prune-tokens` deletes it. A sign-in by the remember-me cookie keeps its row.
+- A sign-in whose session cannot be saved, or whose new session the route throws away before it is saved, ends its own row, its token with it, so the list does not keep a browser that did not get in. A stored session that the route empties afterwards keeps the row: `signOut()` takes a sign-in back. When the sign-in store fails at that, the error is logged. The row then stays listed until it ages out, or for a remember-me row until its token expires (at most `AUTH_REMEMBER_DAYS` days). Then `auth:prune-tokens` deletes it. A sign-in by the remember-me cookie keeps its row.
 - A copied remember-me cookie ends every row of the user, as it ends all their sessions. A token refused for its age (`AUTH_REMEMBER_DAYS`) or for predating the second factor takes its row with it. A token past its end is only taken off its row, which stays while its session lives; a row ended from the list takes its token with it.
 
 `UserSessions.end()` alone does not touch the rows.

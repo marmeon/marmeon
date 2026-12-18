@@ -1091,8 +1091,9 @@ export class Auth {
     const viaRemember = via === 'remember';
     const previous = this.#ownSignIn(); // the row of the sign-in this one replaces
 
-    // Queued before any store write: a session that refuses it (locked, read-only) throws before a row or token exists. A sign-in by the
-    // remember-me cookie queues nothing: its rotated cookie is unbound and is the browser's only working credential, so its row must stay.
+    // Queued before any store write: a session that refuses it (locked, read-only) throws before a row or token exists. It ends the row
+    // only for a session that is not written; a stored session the route empties afterwards keeps it (`signOut()` takes a sign-in back).
+    // A sign-in by the remember-me cookie queues nothing: its rotated cookie is unbound and is the browser's only working credential, so its row must stay.
     let made: { readonly userId: AuthUserId; readonly id: string } | undefined;
 
     if (resumed === undefined) this.#session.unlessSaved(() => this.#endUnsavedSignIn(made));
@@ -1274,10 +1275,16 @@ export class Auth {
       // A session made without a row (`actingAs()` in a test, a session that predates the rows): its row is made now. Only a session
       // without a key gets one — a session whose row was ended has the key and takes the branch below.
       if (!this.#session.readOnly) {
-        this.#write(
-          'signIn',
-          await this.#guard.signIns().create({ userId: idOf(found.user), userAgent: this.#request.userAgent }),
-        );
+        // Queued first, like in `#completeSignIn`: a session that is not saved leaves no row behind, so a failing store adds none per request.
+        // Unlike there, the browser already holds this session's cookie: a write that landed although the store reported a failure
+        // ends the row the stored session now names, and the next request signs out. Failing closed beats a row per failed request.
+        let made: { readonly userId: AuthUserId; readonly id: string } | undefined;
+
+        this.#session.unlessSaved(() => this.#endUnsavedSignIn(made));
+        const id = await this.#guard.signIns().create({ userId: idOf(found.user), userAgent: this.#request.userAgent });
+
+        made = { userId: idOf(found.user), id };
+        this.#write('signIn', id);
       }
     } else if (
       typeof signIn !== 'string' ||
@@ -1493,8 +1500,9 @@ export class Auth {
   }
 
   /**
-   * Ends the row of a sign-in whose session was not stored, its token with it, so the token is worthless even when its cookie reached the
-   * browser (a settlement that writes nothing still delivers it; a failed save expires it). Only if the store fails here too does the row
+   * Ends the row of a session that was not written (a failed save, or a new session the route threw away), its token with it, so the token
+   * is worthless even when its cookie reached the browser (a settlement that writes nothing still delivers it). A session that is stored,
+   * even empty, keeps its row: `signOut()` is how a sign-in is taken back. Only if the store fails here too does the row
    * stay: listed until it ages out (a remember-me row: until its token expires), then `prune` removes it. Never throws.
    */
   async #endUnsavedSignIn(row: { readonly userId: AuthUserId; readonly id: string } | undefined): Promise<void> {
