@@ -20,6 +20,7 @@ import { answeredMethods, shownMethods } from './route-table.ts';
 import {
   authorizeRequest,
   nothingToValidate,
+  redirectsQuery,
   refuseQuery,
   unauthorized,
   validateRequest,
@@ -1117,11 +1118,11 @@ export class Router {
                 if (query) {
                   const method = finalCtx.request.method;
 
-                  // A URL with an invalid or unknown field may go to its canonical form instead (GET only).
+                  // A URL with an invalid or unknown field may go to its canonical form instead (GET and HEAD); a signed URL with such a key answers 400 (see `redirectsQuery`).
                   if (
-                    query.dropped.length > 0 &&
                     action.request.queryOptions?.onInvalid === 'redirect' &&
-                    (method === 'GET' || method === 'HEAD')
+                    (method === 'GET' || method === 'HEAD') &&
+                    redirectsQuery(action.request, query, finalCtx.query)
                   ) {
                     return canonicalRedirect(finalCtx.request, query.canonical);
                   }

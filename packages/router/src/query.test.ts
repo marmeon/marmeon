@@ -30,6 +30,58 @@ class ListPeopleController {
   }
 }
 
+const DatedRequest = defineRequest({
+  query: v.object({ expires: v.optional(v.picklist(['soon', 'late']), 'soon') }),
+  queryOptions: { onInvalid: 'redirect' },
+});
+
+const SealedRequest = defineRequest({
+  query: v.object({ signature: v.optional(v.picklist(['one', 'two']), 'one') }),
+  queryOptions: { onInvalid: 'redirect' },
+});
+
+class SealedController {
+  static request = SealedRequest;
+  handle(ctx: ContextOf<typeof SealedRequest>) {
+    return { query: ctx.query };
+  }
+}
+
+// The types refuse a loose object as a query schema; an untyped caller can still pass one.
+const LooseRequest = defineRequest({
+  query: v.looseObject({ sort: v.optional(v.picklist(['name', '-name']), 'name') }) as never,
+  queryOptions: { onInvalid: 'redirect' },
+});
+
+class LooseController {
+  static request = LooseRequest;
+  handle() {
+    return null;
+  }
+}
+
+/** A field named like a signed-URL key, with no default, published through a JSON Schema converter. */
+const publishing = (name: string) => {
+  const schema = v.object({ [name]: v.optional(v.picklist(['one', 'two'])) });
+  const standard = schema['~standard'];
+
+  return {
+    '~standard': {
+      version: standard.version,
+      vendor: standard.vendor,
+      validate: standard.validate,
+      jsonSchema: { input: () => ({ properties: { [name]: {} } }) },
+    },
+  } as unknown as typeof schema;
+};
+
+class DatedController {
+  static request = DatedRequest;
+  handle(ctx: ContextOf<typeof DatedRequest>) {
+    return { query: ctx.query };
+  }
+}
+
 const StrictPeopleRequest = defineRequest({ query: peopleQuery, queryOptions: { onInvalid: 'reject' } });
 const ForbiddenStrictRequest = defineRequest({
   query: peopleQuery,
@@ -193,6 +245,110 @@ describe('query schema', () => {
       expect((await dispatch('GET', '/members?sort=nope')).headers.get('location')).toBe('/members');
       // Valid (an explicit default is no error): no redirect.
       expect((await dispatch('GET', '/members?sort=name&q=ada')).status).toBe(200);
+    });
+
+    describe("onInvalid: 'redirect' on a signed URL", () => {
+      const HEX = 'a'.repeat(64);
+      const SIGNED = `expires=1&signature=${HEX}`;
+      const invalid = (keys: string) => expect.objectContaining({ status: 400, message: `Invalid query parameters: ${keys}.` });
+
+      it('lets a signed link with valid fields through — no redirect, handler runs', async () => {
+        const response = await dispatch('GET', `/members?sort=-name&${SIGNED}`);
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ query: { q: '', sort: '-name', page: 1, archived: false, tag: [] } });
+      });
+
+      it('answers 400 naming the key of a signed link with an invalid field, never a 302', async () => {
+        await expect(dispatch('GET', `/members?sort=nope&${SIGNED}`)).rejects.toEqual(invalid('"sort"'));
+      });
+
+      it('answers 400 for a signed HEAD with an invalid field', async () => {
+        const members = router.routes.find((r) => r.path === '/members')!;
+        const head = router.dispatch(members, {
+          request: new Request(`http://app.test/members?sort=nope&${SIGNED}`, { method: 'HEAD' }),
+          params: {},
+        });
+
+        await expect(head).rejects.toEqual(invalid('"sort"'));
+      });
+
+      it('answers 400 for a signed link with an unknown key', async () => {
+        await expect(dispatch('GET', `/members?signature=${HEX}&nope=1`)).rejects.toEqual(invalid('"nope"'));
+      });
+
+      it('still redirects an unsigned URL with an invalid field', async () => {
+        const response = await dispatch('GET', '/members?sort=nope&q=ada');
+
+        expect(response.status).toBe(302);
+        expect(response.headers.get('location')).toBe('/members?q=ada');
+      });
+
+      it('takes only the signature for a signed link: expires alone still redirects', async () => {
+        const response = await dispatch('GET', '/members?sort=nope&expires=1');
+
+        expect(response.status).toBe(302);
+        expect(response.headers.get('location')).toBe('/members');
+      });
+
+      it('takes the signature without expires for a signed link (a forever link): 400', async () => {
+        await expect(dispatch('GET', `/members?sort=nope&signature=${HEX}`)).rejects.toEqual(invalid('"sort"'));
+      });
+
+      it('answers 400, not a redirect, for a signed link to a schema that keeps unknown keys', async () => {
+        const loose = new Router().load(openRoutes((Route) => Route.get('/loose', LooseController)));
+        const send = (search: string) =>
+          loose.dispatch(loose.routes[0]!, { request: new Request(`http://app.test/loose${search}`), params: {} });
+
+        await expect(send(`?sort=nope&${SIGNED}`)).rejects.toEqual(invalid('"sort"'));
+        // Without a signature the kept `expires` is a plain value: the redirect keeps it.
+        expect((await send('?sort=nope&expires=1')).headers.get('location')).toBe('/loose?expires=1');
+        expect((await send(`?sort=-name&${SIGNED}`)).status).toBe(204);
+      });
+
+      describe('a schema that takes the field', () => {
+        it.each(['signature', 'expires'])(
+          'counts an invalid %s without a default as dropped when its JSON Schema publishes it',
+          async (name) => {
+            class Publishing {
+              static request = defineRequest({ query: publishing(name), queryOptions: { onInvalid: 'redirect' } });
+              handle() {
+                return null;
+              }
+            }
+            const taking = new Router().load(openRoutes((Route) => Route.get('/p', Publishing)));
+            const response = await taking.dispatch(taking.routes[0]!, {
+              request: new Request(`http://app.test/p?${name}=bad`),
+              params: {},
+            });
+
+            expect(response.status).toBe(302);
+            expect(response.headers.get('location')).toBe('/p');
+          },
+        );
+
+        it('counts an invalid expires as dropped: a redirect, and a 400 when the link carries a signature', async () => {
+          const taking = new Router().load(openRoutes((Route) => Route.get('/dated', DatedController)));
+          const send = (search: string) =>
+            taking.dispatch(taking.routes[0]!, { request: new Request(`http://app.test/dated${search}`), params: {} });
+          const response = await send('?expires=bad');
+
+          expect(response.status).toBe(302);
+          expect(response.headers.get('location')).toBe('/dated');
+          await expect(send(`?expires=bad&signature=${HEX}`)).rejects.toEqual(invalid('"expires"'));
+        });
+
+        it('counts an invalid signature as dropped: a redirect, never skipped as a signed key', async () => {
+          const taking = new Router().load(openRoutes((Route) => Route.get('/sealed', SealedController)));
+          const response = await taking.dispatch(taking.routes[0]!, {
+            request: new Request('http://app.test/sealed?signature=bad'),
+            params: {},
+          });
+
+          expect(response.status).toBe(302);
+          expect(response.headers.get('location')).toBe('/sealed');
+        });
+      });
     });
 
     it('redirects a canonical query to this site even when the request path begins with several slashes', async () => {
