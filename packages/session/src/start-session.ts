@@ -127,7 +127,10 @@ export class StartSession {
       const failures = await this.#run(effects);
 
       for (const failure of failures)
-        this.#report('A listener that runs once the session is settled failed as well', failure.error);
+        this.#report(
+          'An effect that runs once the session is settled (a SignedIn or SignedOut listener, or an unlessSaved() effect) failed as well',
+          failure.error,
+        );
       throw error;
     }
 
@@ -137,7 +140,10 @@ export class StartSession {
 
     if (failure !== undefined) {
       for (const other of more)
-        this.#report('A further listener that runs once the session is settled failed as well', other.error);
+        this.#report(
+          'A further effect that runs once the session is settled (a SignedIn or SignedOut listener, or an unlessSaved() effect) failed as well',
+          other.error,
+        );
       void response.body?.cancel().catch(() => {});
       throw failure.error;
     }
@@ -157,7 +163,7 @@ export class StartSession {
 
     this.#session.lock((what) => {
       throw new Error(
-        `${what} in a listener of SignedIn or SignedOut: the session is saved already and takes no more writes — refuse a sign-in in the route or the UserProvider, not in a listener`,
+        `${what} in a listener of SignedIn or SignedOut, or in an unlessSaved() effect: the session is saved already and takes no more writes — refuse a sign-in in the route or the UserProvider, not in a listener`,
       );
     });
 
@@ -251,6 +257,7 @@ export class StartSession {
           }
         } catch (error) {
           // The settlement itself threw (a programming error): nothing of the new session holds, and the browser keeps no id of it.
+          effects.push(...this.#session.takeUnsaved());
           this.#expireCookies(ctx, cookie, this.#session.boundCookies, true);
           throw error;
         }

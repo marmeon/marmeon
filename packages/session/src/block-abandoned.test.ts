@@ -232,6 +232,50 @@ describe.each(storeKinds)('a block() route that cannot save the session, on the 
     expect(logged.map(({ message }) => message)).toContain('The route failed as well, after the session could not be saved');
   });
 
+  /** The middleware called directly with a route that queues an undo for a session that is not saved. */
+  async function undoRan({ application: booted, id }: { application: { container: Container }; id: string }, route: unknown) {
+    const ran: string[] = [];
+    const scope = booted.container.createScope();
+    const session = scope.make(Session);
+    const ctx = {
+      cookies: new CookieJar(`marmeon_session=${id}; bound_one=v`),
+      request: new Request('http://localhost/undo', { method: 'POST' }),
+      route,
+    } as unknown as HttpContext;
+    const outcome = scope.make(StartSession).handle(ctx, async () => {
+      session.put('mark', MARK);
+      session.afterSave(async () => void ran.push('saved'));
+      session.unlessSaved(async () => void ran.push('unsaved'));
+
+      return new Response('ok');
+    });
+
+    return { outcome, ran };
+  }
+
+  it.each(['race', 'foreign'] as const)(
+    'runs unlessSaved on a block() route whose save fails (%s: abandoned or overtaken), and afterSave does not run',
+    async (interference) => {
+      const booted = await boot(interference);
+      const { outcome, ran } = await undoRan(booted, {
+        blocking: { lockSeconds: 5, waitSeconds: 1 },
+        routeName: 'blocked.undo',
+        path: '/blocked-undo',
+      });
+
+      await expect(outcome).rejects.toThrow('blocked.undo');
+      expect(ran).toEqual(['unsaved']);
+    },
+  );
+
+  it('runs unlessSaved without block() when another request rewrote the session unreadably (overtaken, not-written)', async () => {
+    const booted = await boot('foreign');
+    const { outcome, ran } = await undoRan(booted, undefined);
+
+    expect((await outcome).status).toBe(200);
+    expect(ran).toEqual(['unsaved']);
+  });
+
   it('a session another request rewrote in a format this version does not read: 500 that says so, and the rewrite stays', async () => {
     const { post, logged, real, key } = await boot('foreign');
     const response = await post('/blocked');
