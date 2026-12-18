@@ -57,7 +57,7 @@ const withoutEpoch = (html: string) => html.replace(/"epoch":"[^"]+"/, '"epoch":
 
 /** The document of the test renderer around the page object `page` and the markup `app`. */
 const documentOf = (page: string, app: string) =>
-  `<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><title>Marmeon</title><script type="application/json" id="marmeon-page">${page}</script>\n</head>\n  <body><div id="app">${app}</div></body>\n</html>`;
+  `<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>Marmeon</title><script type="application/json" id="marmeon-page">${page}</script>\n</head>\n  <body><div id="app">${app}</div></body>\n</html>`;
 
 describe('a package entry in the kernel', () => {
   it("renders each view in its own document: the package's page in the package's, the app's in the app's", async () => {

@@ -6,10 +6,14 @@ import { PAGE_SCRIPT_ID, scriptJson } from '@marmeon/http/internal';
 export const HEAD_OUTLET = '<!--app-head-->';
 export const HTML_OUTLET = '<!--app-html-->';
 
-/** Minimal template used when no app template is configured (tests, API-only apps). */
+/**
+ * The template of a package entry's document, and of the shell renderer a kernel uses when it is given no renderer (tests, API-only apps).
+ * Like a new app's `index.html` it has `<meta charset>` and `<meta name="viewport">`: without the viewport tag a phone lays the page out
+ * 980 pixels wide.
+ */
 export const FALLBACK_TEMPLATE = `<!doctype html>
 <html lang="en">
-  <head><meta charset="utf-8" /><title>Marmeon</title>${HEAD_OUTLET}</head>
+  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>Marmeon</title>${HEAD_OUTLET}</head>
   <body><div id="app">${HTML_OUTLET}</div></body>
 </html>`;
 

@@ -45,6 +45,13 @@ describe('packageTemplate', () => {
     expect(nonced.indexOf('pkg-status-a.js')).toBeLessThan(nonced.indexOf('<!--app-head-->'));
   });
 
+  it('carries the viewport tag of a new app, once, so a phone lays the page out at its own width', () => {
+    expect(html.match(/<meta name="viewport"[^>]*>/g)).toEqual([
+      '<meta name="viewport" content="width=device-width, initial-scale=1" />',
+    ]);
+    expect(html.indexOf('name="viewport"')).toBeLessThan(html.indexOf('<!--app-head-->'));
+  });
+
   it('writes no nonce attribute without one', () => {
     expect(withNonce(html, undefined)).not.toContain('nonce');
   });

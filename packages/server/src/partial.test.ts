@@ -11,7 +11,7 @@ const withoutEpoch = (html: string) => html.replace(/"epoch":"[^"]+"/, '"epoch":
 
 /** The document of the test renderer around the page object `page` and the markup `app`. */
 const documentOf = (page: string, app: string) =>
-  `<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><title>Marmeon</title><script type="application/json" id="marmeon-page">${page}</script>\n</head>\n  <body><div id="app">${app}</div></body>\n</html>`;
+  `<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>Marmeon</title><script type="application/json" id="marmeon-page">${page}</script>\n</head>\n  <body><div id="app">${app}</div></body>\n</html>`;
 
 describe('createHttpKernel — partial reloads and deferred props', async () => {
   const computed: Record<string, number> = {};
