@@ -325,8 +325,8 @@ export class Passkeys {
       return err(created.error);
     }
 
-    // Once more now that the passkey is committed, with a fresh read and no lock (also for an account without a session key, whose row
-    // could not be locked): an ending that landed in between takes it out again. Before the second sign-out below, which writes the key anew.
+    // Once more now that the passkey is committed, with a fresh read and no lock (also for a provider whose compare-and-set takes
+    // no lock): an ending that landed in between takes it out again. Before the second sign-out below, which writes the key anew.
     if (!(await this.#auth[ACCOUNT_STILL_CLAIMED]())) {
       try {
         await this.#store.remove(id, created.value.id, { lastFactorAllowed: true });

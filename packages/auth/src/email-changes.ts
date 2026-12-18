@@ -57,7 +57,7 @@ export abstract class EmailChangeStore {
 
   /**
    * Remembers that the account `userId` wants `email`, and returns the token for the link (32 random bytes, base64url). `sessionKey` is the
-   * session key of the account that the asking session was checked against (`null`: the account has none): the change is stored only while
+   * session key of the account that the asking session was checked against (a signed-in session always has one; `null` matches only an account without one): the change is stored only while
    * that key is still the account's, in one statement — a request that runs next to a new password or the end of the sessions cannot leave a
    * change behind. Answers `undefined`, storing nothing, when the key has changed. Replaces an older change of the account in the same
    * statement, so that two requests at once leave one change and the link of the older one dead. Only the SHA-256 of the token is stored.

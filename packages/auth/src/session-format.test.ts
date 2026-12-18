@@ -19,11 +19,13 @@ const FIXTURE_KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 const NEW = { expectedVersion: undefined, lifetimeSeconds: 600 };
 
 const ada: AuthUser = { id: 1, name: 'Ada', email: 'ada@example.com' };
+/** The session key the fingerprint of the `-session-key` fixtures is made over. */
+const ADA_KEY = 'fixture-session-key-'.padEnd(43, 'x');
 
 class Users extends MemoryUsers<AuthUser> {
-  constructor() {
+  constructor(key: string | null) {
     super();
-    this.add(ada);
+    this.add(ada, null, key);
   }
 }
 
@@ -66,7 +68,8 @@ afterAll(async () => {
 });
 
 /** A browser signed in as Ada, and the means to put another payload into the store entry its session lives in. */
-async function signedIn(env: Record<string, string> = {}) {
+async function signedIn(env: Record<string, string> = {}, accountKey: string | null = ADA_KEY) {
+  const users = new Users(accountKey);
   const application = await createApplication(
     {
       root: workspaceTempDir('marmeon-session-format-'),
@@ -97,7 +100,7 @@ async function signedIn(env: Record<string, string> = {}) {
       },
       override: (container: Container) => {
         container.make(CsrfProtection).disable();
-        container.instance(UserProvider, new Users());
+        container.instance(UserProvider, users);
       },
     },
   );
@@ -139,7 +142,7 @@ async function signedIn(env: Record<string, string> = {}) {
     return (await store.read(key))!;
   };
 
-  return { send, replace, store, key, jar };
+  return { send, replace, store, key, jar, users };
 }
 
 describe('a signed-in session by its format', () => {
@@ -147,7 +150,7 @@ describe('a signed-in session by its format', () => {
     const { send, replace } = await signedIn();
 
     expect(await (await send('/who')).json()).toEqual({ check: true, id: 1 });
-    const fixtures = readdirSync(FIXTURES).filter((file) => /^v\d+-auth-fingerprint-v2/.test(file));
+    const fixtures = readdirSync(FIXTURES).filter((file) => /^v\d+-auth-fingerprint-v2-session-key\.json$/.test(file));
 
     expect(fixtures.length).toBeGreaterThan(0);
     for (const file of fixtures) {
@@ -158,7 +161,7 @@ describe('a signed-in session by its format', () => {
   });
 
   it('makes Ada a guest under another APP_KEY, signs her in when the key is in APP_PREVIOUS_KEYS, and refuses a fingerprint without the key', async () => {
-    const fixture = readFileSync(new URL('v1-auth-fingerprint-v2.json', FIXTURES), 'utf8');
+    const fixture = readFileSync(new URL('v1-auth-fingerprint-v2-session-key.json', FIXTURES), 'utf8');
     const other = generateKey();
     const rotated = await signedIn({ APP_KEY: other });
 
@@ -171,11 +174,21 @@ describe('a signed-in session by its format', () => {
     // The SHA-256 of id and key that anybody can compute from the database: no key of the app, no match.
     const forged = JSON.parse(fixture) as Record<string, unknown>;
 
-    forged._auth_password = createHash('sha256').update('marmeon-auth-session-v2:["1",null]').digest('base64url');
+    forged._auth_password = createHash('sha256').update(`marmeon-auth-session-v2:["1","${ADA_KEY}"]`).digest('base64url');
     const app = await signedIn();
 
     await app.replace(JSON.stringify(forged));
     expect(await (await app.send('/who')).json(), 'a fingerprint made without the key').toEqual({ check: false, id: null });
+  });
+
+  it('makes Ada a guest when her account has no session key — a session bound to an account without one is refused once', async () => {
+    const { send, replace, users } = await signedIn();
+
+    // The first fixture binds the session to no key at all: whatever stored it, an account without a key matches none.
+    users.rows.get(1)!.key = null;
+    await replace(readFileSync(new URL('v1-auth-fingerprint-v2.json', FIXTURES), 'utf8'));
+    expect(await (await send('/who')).json()).toEqual({ check: false, id: null });
+    expect((await send('/me')).status).toBe(401);
   });
 
   it('makes Ada a guest when the session holds the fingerprint of the release before — no transition, every sign-in ends once', async () => {
@@ -192,10 +205,9 @@ describe('a signed-in session by its format', () => {
 
   it('makes Ada a guest when the session is of a newer format with a valid sign-in in it — and leaves the entry alone', async () => {
     const { send, replace, store, key } = await signedIn();
-    const signedInPayload = JSON.parse(readFileSync(new URL('v1-auth-fingerprint-v2.json', FIXTURES), 'utf8')) as Record<
-      string,
-      unknown
-    >;
+    const signedInPayload = JSON.parse(
+      readFileSync(new URL('v1-auth-fingerprint-v2-session-key.json', FIXTURES), 'utf8'),
+    ) as Record<string, unknown>;
     const before = await replace(JSON.stringify({ ...signedInPayload, _v: 3, _auth_reauth_only: true }));
 
     expect(await (await send('/who')).json()).toEqual({ check: false, id: null });
@@ -206,10 +218,9 @@ describe('a signed-in session by its format', () => {
 
   it('makes Ada a guest when the session carries no mark (a session of the release before) with a valid sign-in in it', async () => {
     const { send, replace, store, key } = await signedIn();
-    const { _v, ...unmarked } = JSON.parse(readFileSync(new URL('v1-auth-fingerprint-v2.json', FIXTURES), 'utf8')) as Record<
-      string,
-      unknown
-    >;
+    const { _v, ...unmarked } = JSON.parse(
+      readFileSync(new URL('v1-auth-fingerprint-v2-session-key.json', FIXTURES), 'utf8'),
+    ) as Record<string, unknown>;
 
     void _v;
     const before = await replace(JSON.stringify(unmarked));

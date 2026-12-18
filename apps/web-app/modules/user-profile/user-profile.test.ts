@@ -401,7 +401,8 @@ describe('user-profile module', () => {
     };
     class StubUserRepository extends UserRepository {
       override async findById(id: number) {
-        return id === stub.id ? { user: stub, passwordHash: null, sessionKey: null } : undefined;
+        // A stub with a key: actingAs() writes one into an account without it, and this repository keeps nothing.
+        return id === stub.id ? { user: stub, passwordHash: null, sessionKey: 'k'.repeat(43) } : undefined;
       }
       override async list() {
         return [{ id: stub.id, name: stub.name }];

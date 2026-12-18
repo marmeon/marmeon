@@ -237,10 +237,8 @@ export class SocialAccounts {
    * user (else a `TypeError`: another user's flow is a programming error here, unlike in `confirm()`), a recent confirmation of the user (`confirmation-required`: the middleware is not what guards it) and an
    * address of the user that the app has confirmed (`email-unconfirmed`, asked of {@link SocialUserProvider.emailConfirmed}).
    * An account that belongs to another user is `taken` and never moves; a second account at one provider is `provider-linked`. The link
-   * is written under the same claim of the account as a new passkey: a session that ended meanwhile links nothing (`signed-out`), for
-   * an account with a session key (one without cannot be locked: its link can exist until the check after the commit takes it out
-   * again). The claim locks the account's row, which protects against an ended session, not against the address changing: an address
-   * that becomes unconfirmed after the read under the claim keeps the link, with or without a session key. Throws an A5 error when the `UserProvider` refuses the claim for the key the session holds (see docs/errors.md#server-error-codes),
+   * is written under the same claim of the account as a new passkey: a session that ended meanwhile links nothing (`signed-out`). The claim locks the account's row, which protects against an ended session, not against the address changing: an address
+   * that becomes unconfirmed after the read under the claim keeps the link. Throws an A5 error when the `UserProvider` refuses the claim for the key the session holds (see docs/errors.md#server-error-codes),
    * throws when called inside a database transaction (the check after the commit assumes the outermost one), and rethrows a failed
    * take-out of a link after logging it. See docs/oauth.md#linking-and-unlinking.
    */
@@ -316,7 +314,7 @@ export class SocialAccounts {
     }
 
     const { record, created } = written.value;
-    // Once more now that the link is committed, with a fresh read and no lock (also for an account without a session key): an ending that
+    // Once more now that the link is committed, with a fresh read and no lock (for a provider whose compare-and-set takes no lock too): an ending that
     // landed in between takes a link written now out again, and so does a check that throws. A link that was there before stays.
     let claimed: boolean;
 

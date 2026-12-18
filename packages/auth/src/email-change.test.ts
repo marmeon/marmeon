@@ -137,8 +137,8 @@ interface Options {
   readonly privateRegistration?: boolean;
   readonly factors?: boolean;
   readonly store?: boolean;
-  /** The session key both accounts hold (`null`: none). */
-  readonly key?: string | null;
+  /** The session key both accounts hold: a session is bound to a key, so an account without one is given one at its sign-in. */
+  readonly key?: string;
   /** `AUTH_EMAIL_CHANGE_THROTTLE_SECONDS`; 0 unless a test is about the pause. */
   readonly throttle?: number;
 }
@@ -146,7 +146,7 @@ interface Options {
 async function boot(options: Options = {}) {
   reset();
   const users = new MemoryUsers<AuthUser>();
-  const key = options.key ?? null;
+  const key = options.key ?? 'k-default';
 
   users.add(ada, null, key);
   users.add(grace, null, key);

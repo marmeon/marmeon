@@ -881,13 +881,14 @@ describe('sign-ins tracked by Auth', () => {
 
       await login(b);
       const hash = users.hash;
+      const key = users.keys.get(1) ?? null; // written by the sign-in
       const before = RecordPasswordChanged.count;
 
       expect(await b.act('password')).toEqual({ threw: 'store down' });
       expect(RecordPasswordChanged.count).toBe(before);
       expect(users.hash, 'the old password stands').toBe(hash);
       expect(await b.act('key')).toEqual({ threw: 'store down' });
-      expect(users.keys.get(1) ?? null, 'and so does the old key').toBeNull();
+      expect(users.keys.get(1) ?? null, 'and so does the old key').toBe(key);
       expect(await b.who()).toMatchObject({ id: 1 });
     });
 

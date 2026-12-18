@@ -221,12 +221,13 @@ describe('AccountSessions.end()', () => {
 
     await laptop.send('/as/1', { method: 'POST' });
     const cookie = laptop.jar.get('marmeon_remember')!;
+    const key = users.rows.get(1)!.key; // written by the sign-in
 
     for (const id of [Number.NaN, '', Number.MAX_SAFE_INTEGER + 2, 1.5, 99]) {
       expect(await accounts.end(id as never), String(id)).toEqual(err({ kind: 'missing' }));
     }
 
-    expect(users.rows.get(1)!.key, 'no key written').toBeNull();
+    expect(users.rows.get(1)!.key, 'no key written').toBe(key);
     expect((await laptop.send('/me')).status).toBe(200);
     expect(await rememberWho(browser, cookie), 'the tokens stay').toEqual({ id: 1 });
   });
@@ -240,9 +241,10 @@ describe('AccountSessions.end()', () => {
 
     await laptop.send('/as/1', { method: 'POST' });
     const cookie = laptop.jar.get('marmeon_remember')!;
+    const key = users.rows.get(1)!.key; // written by the sign-in
 
     await expect(connections.transaction(() => accounts.end(1))).rejects.toThrow(/outside a database transaction/);
-    expect(users.rows.get(1)!.key).toBeNull();
+    expect(users.rows.get(1)!.key).toBe(key);
     expect(await rememberWho(browser, cookie), 'the tokens stay').toEqual({ id: 1 });
   });
 
@@ -267,7 +269,8 @@ describe('AccountSessions.end()', () => {
   it('throws before it writes anything when the provider cannot store a session key', async () => {
     const users = new KeylessUsers();
 
-    users.add(ada);
+    // The account has a key: a provider that cannot store one cannot sign in an account without one.
+    users.add(ada, null, 'k'.repeat(43));
     const { browser, accounts } = await boot(users as never, 'database');
     const laptop = browser();
 
@@ -434,6 +437,8 @@ describe('AccountSessions.forget()', () => {
     const { users, accounts, connections, browser, cookie, heard } = booted;
     const marker = new Error('delete failed');
 
+    const key = users.rows.get(1)!.key;
+
     users.rows.delete(1);
     await expect(
       connections.transaction(async () => {
@@ -449,7 +454,7 @@ describe('AccountSessions.forget()', () => {
     expect(await changeOwners(booted)).toEqual(['1', '2']);
     expect(await sessionOwners(booted)).toEqual(['1', '2']);
     expect(heard).toEqual([]);
-    users.add(ada);
+    users.add(ada, null, key); // the app's own rollback brings the row back as it was
     expect(await rememberWho(browser, cookie), 'the cookie signs in again').toEqual({ id: 1 });
   });
 

@@ -348,8 +348,8 @@ export class TwoFactor {
       recoveryCodes === null
         ? null
         : recoveryCodes.map((recoveryCode) => hashRecoveryCode(this.#names.recoveryCodeContext(id), recoveryCode));
-    // The session is checked against the account in the transaction that stores the factor (with a session key, the account's row stays
-    // locked until the commit): a session that ended meanwhile stores nothing. Here the key's compare-and-set decides (the key was renewed above); the level of the claim only matters for an account without one.
+    // The session is checked against the account in the transaction that stores the factor (the account's row stays locked until the
+    // commit): a session that ended meanwhile stores nothing. Here the key's compare-and-set decides (the key was renewed above).
     // `rerun`: the work writes only the database (the confirmed authenticator and its codes); its calls into the app are the claim's compare-and-set of the `UserProvider`
     // to the same key and its read `findById()`, and the secret and the codes are made before it, so a run after a deadlock repeats nothing outside the rolled-back transaction.
     const stored = await claimTransaction(
@@ -370,8 +370,8 @@ export class TwoFactor {
     }
 
     if (!stored.value) return err({ kind: 'not-started' });
-    // Once more now that the factor is committed, with a fresh read and no lock (also for an account without a session key, whose row
-    // could not be locked): an ending that landed in between takes the factor out again. Before the second sign-out below, which
+    // Once more now that the factor is committed, with a fresh read and no lock (also for a provider whose compare-and-set takes
+    // no lock): an ending that landed in between takes the factor out again. Before the second sign-out below, which
     // writes the key anew.
     if (!(await this.#auth[ACCOUNT_STILL_CLAIMED]())) {
       try {

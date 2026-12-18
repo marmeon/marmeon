@@ -94,14 +94,14 @@ export function servedRouteOf(auth: Auth): string | undefined {
 export const CLAIM_ACCOUNT = Symbol('marmeon.auth.claimAccount');
 
 /**
- * The check of `CLAIM_ACCOUNT` without the lock: runs after every commit of what the caller stored (an account without a session key
- * cannot be locked), and after a rollback that `CLAIM_ACCOUNT` asked for. `false`: the session ended meanwhile and is signed out; the
+ * The check of `CLAIM_ACCOUNT` without the lock: runs after every commit of what the caller stored (a provider whose compare-and-set takes no lock
+ * needs it), and after a rollback that `CLAIM_ACCOUNT` asked for. `false`: the session ended meanwhile and is signed out; the
  * caller takes out what it stored. It assumes the caller's transaction was the outermost one. Shared through `@marmeon/auth/internal`
  * as `CLAIM_ACCOUNT` is.
  */
 export const ACCOUNT_STILL_CLAIMED = Symbol('marmeon.auth.accountStillClaimed');
 
-/** The session key of the account this request verified (package-internal): `string`, or `null` for an account without one. Throws without a verified sign-in. */
+/** The session key of the account this request verified (package-internal): `string` (a verified sign-in always has one; `null` only defensively). Throws without a verified sign-in. */
 export const VERIFIED_SESSION_KEY = Symbol('marmeon.auth.verifiedSessionKey');
 
 /**
@@ -289,7 +289,7 @@ export class Auth {
    * session waits for the factor (`pendingSecondFactor()`), and an app that does not handle that case shows a failed sign-in at worst.
    * See `docs/errors.md#results`. There is one kind for an unknown identifier, a wrong password and an
    * account without a password alike — in the same time (`dummyVerify`), so neither the answer nor its duration
-   * tells which addresses have an account. Rehashes the password when the costs changed — only over the hash it verified (see `UserProvider.updatePasswordHash()`); a reset that landed meanwhile makes it `invalid-credentials`. Both `findForSignIn()` and `findById()` must
+   * tells which addresses have an account. An account without a session key gets one (`updateSessionKey(id, key, null)`) before it is signed in. Rehashes the password when the costs changed — only over the hash it verified (see `UserProvider.updatePasswordHash()`); a reset that landed meanwhile makes it `invalid-credentials`. Both `findForSignIn()` and `findById()` must
    * hand back `sessionKey` when the account has one; a provider that returns it from only one makes `attempt()` throw.
    */
   async attempt(identifier: string, password: string, options: SignInOptions = {}): Promise<Result<AuthUser, AttemptError>> {
@@ -350,13 +350,23 @@ export class Auth {
       return err({ kind: 'invalid-credentials' });
     }
 
+    // An account without a session key gets one first: a binding over none could not be told apart from one of a deleted account. A key
+    // written meanwhile by another request is the same race as a change during the check.
+    const keyed = await this.#withSessionKey(current, 'auth.attempt()');
+
+    if (!keyed) {
+      await this.#emit(new SignInFailed(identifier, credentials.user));
+
+      return err({ kind: 'invalid-credentials' });
+    }
+
     // The password was right: the minute of this client starts over (the account's count is cleared by the sign-in, or below when a factor holds it).
     await this.#guard.signInThrottle.clearClient(identifier, ip);
     // The one fork for every password sign-in: an account with a factor is never signed in here, whatever the caller does with the err.
-    const factors = await this.#passwordSignIn(current, options, 'attempt');
+    const factors = await this.#passwordSignIn(keyed, options, 'attempt');
 
     if (factors.length > 0) {
-      await this.#guard.signInThrottle.clearAccount(idOf(current.user));
+      await this.#guard.signInThrottle.clearAccount(idOf(keyed.user));
 
       return err({ kind: 'two-factor-required', factors });
     }
@@ -381,10 +391,14 @@ export class Auth {
   /**
    * Signs `user` in (after registration, say): new session id and CSRF token, fingerprint of the account's id and current session key. `'signed-in'`, or
    * `'two-factor-required'` for an account with a second factor — then nobody is signed in, exactly as with `attempt()`. For a new
-   * authentication only: called in a request that is signed in already, it reads the account anew and binds the session to it.
+   * authentication only: called in a request that is signed in already, it reads the account anew and binds the session to it. An account without a
+   * session key gets one (`updateSessionKey(id, key, null)`) before it is signed in.
    */
   async signIn(user: AuthUser, options: SignInOptions = {}): Promise<'signed-in' | 'two-factor-required'> {
-    const factors = await this.#passwordSignIn(await this.#credentials(user), options, 'app');
+    const read = await this.#credentials(user);
+    // A key written meanwhile by another request wins: the app vouches for the user now, so the account is read once more and bound as it stands.
+    const keyed = (await this.#withSessionKey(read, 'auth.signIn()')) ?? (await this.#credentials(user));
+    const factors = await this.#passwordSignIn(keyed, options, 'app');
 
     return factors.length > 0 ? 'two-factor-required' : 'signed-in';
   }
@@ -493,9 +507,12 @@ export class Auth {
     const found = await this.#guard.users().findById(verifiedUserId as never);
 
     if (!found) return err({ kind: 'expired' });
-    if (checkedAgainst !== undefined && !this.#guard.fingerprints.matches(this.#guard.fingerprints.of(found), checkedAgainst))
+    if (checkedAgainst !== undefined && !this.#guard.fingerprints.sameState(found, checkedAgainst))
       return err({ kind: 'expired' });
-    (await this.#completeSignIn(checkedAgainst ?? found, { remember: options.remember === true }, 'passkey')).announce();
+    const keyed = await this.#withSessionKey(checkedAgainst ?? found, 'Passkeys.signIn()');
+
+    if (!keyed) return err({ kind: 'expired' });
+    (await this.#completeSignIn(keyed, { remember: options.remember === true }, 'passkey')).announce();
     this.#write('confirmedAt', this.#now());
     this.#write('twoFactorAt', this.#now());
 
@@ -817,8 +834,8 @@ export class Auth {
    * (`AccountSessions.end()`, a password change or a key rotation elsewhere) and the caller rolls back. It ends nothing itself — the
    * caller runs `ACCOUNT_STILL_CLAIMED` after the rollback, so that dropping the device's remember-me token is not rolled back too.
    * Invariant: what the caller stored stays only while the session still fits the account. With an account that has a session key, the same-key compare-and-set takes the row's lock until the commit (on the connection of the
-   * transaction), so an ending cannot land between this check and what is stored. A `null` key is never rotated and cannot be locked
-   * (a rotation would sign the other devices out). Every ending writes the account's row (the key, which every new password writes too, or the row itself), so a
+   * transaction), so an ending cannot land between this check and what is stored. A verified session always has a key, so the
+   * branch for none is defensive (it cannot be locked, and a rotation would sign the other devices out). Every ending writes the account's row (the key, which every new password writes too, or the row itself), so a
    * fresh read sees each ending that committed before it.
    */
   async [CLAIM_ACCOUNT](): Promise<boolean> {
@@ -847,8 +864,8 @@ export class Auth {
   /**
    * @internal
    * The check of `CLAIM_ACCOUNT` without a lock: the whole fingerprint (id and key) is read afresh, the row too, and a session that no longer fits
-   * is signed out (outside any transaction, so it stays ended). Callers run it after the factor is committed — it also covers an
-   * account without a session key and a provider whose compare-and-set takes no lock for this transaction — and after a rollback
+   * is signed out (outside any transaction, so it stays ended). Callers run it after the factor is committed — it also covers a
+   * provider whose compare-and-set takes no lock for this transaction — and after a rollback
    * that `CLAIM_ACCOUNT` asked for. `false`: the session ended meanwhile.
    */
   async [ACCOUNT_STILL_CLAIMED](): Promise<boolean> {
@@ -880,13 +897,13 @@ export class Auth {
       if (again !== undefined && again.sessionKey === undefined) throw contract('findForSignIn', 'findById');
     }
 
-    return this.#guard.fingerprints.matches(this.#guard.fingerprints.of(current), credentials);
+    return this.#guard.fingerprints.sameState(current, credentials);
   }
 
   async #fits(verified: Credentials): Promise<boolean> {
     const found = await this.#guard.users().findById(idOf(verified.user) as never);
 
-    return found !== undefined && this.#guard.fingerprints.matches(this.#guard.fingerprints.of(found), verified);
+    return found !== undefined && this.#guard.fingerprints.sameState(found, verified);
   }
 
   /**
@@ -1738,6 +1755,18 @@ export class Auth {
     const user = await this.user();
 
     return user === undefined ? undefined : this.#guard.users().findById(idOf(user) as never);
+  }
+
+  /**
+   * `credentials`, with a session key: an account without one gets a fresh one (`updateSessionKey(id, key, null)`, which only writes over
+   * none), because a binding over no key could not be told apart from one of a deleted account that had the same id. `undefined` when
+   * another request wrote a key first.
+   */
+  async #withSessionKey(credentials: Credentials, caller: string): Promise<Credentials | undefined> {
+    if (typeof credentials.sessionKey === 'string') return credentials;
+    const rotated = await rotateSessionKey(this.#guard.users(), idOf(credentials.user), null, caller);
+
+    return rotated.kind === 'rotated' ? { ...credentials, sessionKey: rotated.key } : undefined;
   }
 
   async #credentials(user: AuthUser): Promise<Credentials> {

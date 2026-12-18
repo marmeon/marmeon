@@ -516,6 +516,8 @@ async function boot(
     end?: () => Promise<boolean>;
     /** Runs every request in one transaction around the session's middleware (a global middleware). */
     requestTransaction?: boolean;
+    /** The session key `add()` gives the accounts: a provider that cannot store a key cannot sign in an account without one. */
+    key?: string;
   } = {},
 ) {
   const users = options.users ?? new MemoryUsers();
@@ -601,7 +603,7 @@ async function boot(
   const kernel = createHttpKernel(application);
   const hasher = application.container.make(Hasher);
   const add = async (user: TestUser, password = 'secret') =>
-    users.rows.set(user.id, { user, hash: await hasher.make(password), key: null });
+    users.rows.set(user.id, { user, hash: await hasher.make(password), key: options.key ?? null });
 
   /** A tiny browser: keeps the session cookie between requests. */
   const browser = (jar: Map<string, string> = new Map()) => {
@@ -2043,7 +2045,7 @@ describe('remember me', () => {
     });
 
     it('with 0 a cookie issued earlier signs nobody in and its token is deleted', async () => {
-      const { add, users, browser, application } = await boot({ env: { AUTH_REMEMBER_DAYS: '0' } });
+      const { add, users, browser, application } = await boot({ env: { AUTH_REMEMBER_DAYS: '0' }, key: 'k'.repeat(43) });
 
       await add(ada);
       // A token a higher value issued: valid by its row, encrypted like the app's own cookie.
@@ -2738,7 +2740,7 @@ describe('remember me', () => {
 
     it('announces once and deletes the tokens when a rollback brought them back and the provider cannot end sessions', async () => {
       const users = Object.assign(new MemoryUsers(), { updateSessionKey: undefined }) as unknown as MemoryUsers;
-      const { add, browser, kernel } = await boot({ users });
+      const { add, browser, kernel } = await boot({ users, key: 'k'.repeat(43) });
 
       await add(ada);
       const owner = browser();
@@ -2784,6 +2786,7 @@ describe('remember me', () => {
     it('says the sessions were not ended when the provider cannot end them', async () => {
       const { reused } = await reuse({
         users: Object.assign(new MemoryUsers(), { updateSessionKey: undefined }) as unknown as MemoryUsers,
+        key: 'k'.repeat(43),
       });
 
       expect(reused).toHaveLength(1);
@@ -2824,6 +2827,7 @@ describe('remember me', () => {
     const { add, browser } = await boot({
       users: Object.assign(new MemoryUsers(), { updateSessionKey: undefined }) as unknown as MemoryUsers,
       logger,
+      key: 'k'.repeat(43),
     });
 
     await add(ada);

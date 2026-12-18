@@ -630,7 +630,7 @@ the provider's label. Both changes need a recent confirmation of the user (`auth
 - `taken`: the provider account belongs to another user. A provider account is never moved.
 - `provider-linked`: the user has an account at this provider already.
 
-The link is written under the same claim of the account as a new passkey: a session that ended meanwhile (another device changed the password, `AccountSessions.end()` ran, a password reset) links nothing, and the answer is `signed-out`. That holds for an account with a session key; an account without one cannot be locked, so its link can exist for a moment until the check after the commit takes it out again. `link()` throws when it runs inside a database transaction.
+The link is written under the same claim of the account as a new passkey: a session that ended meanwhile (another device changed the password, `AccountSessions.end()` ran, a password reset) links nothing, and the answer is `signed-out`. The claim locks the account's row on its session key, and a check after the commit takes out a link that an ending wrote past. `link()` throws when it runs inside a database transaction.
 
 Linking an account the user holds already adds nothing and dispatches no event, but it updates the address, the nickname, the time and the
 tokens, as a sign-in does.
@@ -911,7 +911,7 @@ transactions (rule 2 links by address, rule 3 registers) run once, because they 
 `Registered`. A deadlock there reaches you as an error, and the transaction is rolled back with the user it made. Treat it as an error to retry: a new sign-in finds the
 account as the other side left it, and when a parallel sign-in linked it, it signs its owner in. Inside a transaction of yours the deadlock goes to you, because InnoDB has rolled the whole transaction back. The read under a lock happens without the migration's metadata (a `managed: false` connection), and on a table whose (`user_id`, `provider`) index is the older one.
 The claim locks the account's row, which protects against an ended session, not against the address changing: an address that becomes
-unconfirmed after that read keeps the link, with or without a session key.
+unconfirmed after that read keeps the link.
 
 ## The generated module
 

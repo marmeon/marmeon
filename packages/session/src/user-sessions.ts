@@ -8,7 +8,7 @@ import type { SessionStore } from './store.ts';
  *
  * `end(id)` removes the user's sessions from a store that knows whose a session is (`database`: the `user_id` column). Every
  * other store keeps them until they expire — harmless for a deleted account: the guard of `@marmeon/auth` finds no user at their
- * next request and ends them then (and a new account that got the same id has another password fingerprint).
+ * next request and ends them then (and a new account that got the same id has another session key, or none yet, so the old session's fingerprint does not fit it).
  *
  * It does not touch remember-me cookies, which sign the user in again. To end every session of an account that still exists,
  * remember-me cookies included, use `AccountSessions` of `@marmeon/auth`.
