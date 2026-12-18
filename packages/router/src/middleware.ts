@@ -142,15 +142,7 @@ export function runPipeline<TCtx extends object>(
     return Promise.reject(new TypeError('runPipeline needs the request it answers as `owner`.'));
 
   // A response a layer returns is claimed before the layer outside it sees it: one made for another request is refused here.
-  const claimed = (value: unknown, who: string): Response => {
-    if (!isPlatformResponse(value))
-      throw new TypeError(
-        `${who} returned ${describeValue(value)}, which is not a platform Response. Return the response next() gives you, or a Response of your own; new Response(body, init) builds one from a response of another library or realm.`,
-      );
-    claimResponse(value, owner);
-
-    return value;
-  };
+  const claimed = (value: unknown, who: string): Response => claimedAnswer(value, owner, who);
 
   const guard = (run: () => Response | Promise<Response>, current: TCtx, who: string): Promise<Response> => {
     // Wrapping in a promise turns synchronous throws into rejections (including from constructors).
@@ -222,6 +214,21 @@ export function runPipeline<TCtx extends object>(
   };
 
   return dispatch(0, Object.isFrozen(ctx) ? ctx : Object.freeze({ ...ctx }));
+}
+
+/**
+ * `value` as the answer of `who` to the request `owner`: throws a `TypeError` unless it is a platform `Response` that was not made
+ * for another request, and claims it for `owner`. Every answer of the router's error handler passes it.
+ * @internal
+ */
+export function claimedAnswer(value: unknown, owner: object, who: string): Response {
+  if (!isPlatformResponse(value))
+    throw new TypeError(
+      `${who} returned ${describeValue(value)}, which is not a platform Response. Return the response next() gives you, or a Response of your own; new Response(body, init) builds one from a response of another library or realm.`,
+    );
+  claimResponse(value, owner);
+
+  return value;
 }
 
 /** Classes carry `handle` on their prototype; `defineMiddleware` objects carry it themselves. */

@@ -341,7 +341,7 @@ When the framework made the response for this request, such as a page, a redirec
 `editableResponse()` returns it as it is. Any other response is copied once, and the copy belongs to the request from then on. So
 however many middleware add headers, a response is copied at most once.
 
-A response with a body, or one the framework made, belongs to the first request that returns it. A request that gets it second is refused at the layer that hands it over, a middleware or the route. The answer of the error handler is claimed the same way. A body-less response that you build yourself, in a route or a middleware, is not tracked. A middleware that keeps a response and changes it before handing it out again changes it for the first request too.
+A response with a body, or one the framework made, belongs to the first request that returns it. A request that gets it second is refused at the layer that hands it over, a middleware or the route. The answer of the error handler is claimed the same way. A body-less response that you build yourself, in a route or a middleware, is not tracked. Neither is a clone: `cached.clone()` is a new response with the headers the original had, and it goes to every request. A middleware that keeps a response and changes it before handing it out again changes it for the first request too.
 
 > [!WARNING]
 > Never set a header or a cookie on a response you did not get from `editableResponse()`. A constant response without a body that a

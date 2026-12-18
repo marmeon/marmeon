@@ -12,7 +12,7 @@ import {
 import { ANSWER_SLOT, AnswerSlot, closeAnswerSlot } from './after-authorize-answer.ts';
 import { buildWithNew } from './default-resolver.ts';
 import { HttpError } from './errors.ts';
-import { addsConflicts, addsOf, runPipeline, type AddsConflict } from './middleware.ts';
+import { addsConflicts, addsOf, claimedAnswer, runPipeline, type AddsConflict } from './middleware.ts';
 import { GLOBAL, MiddlewareGroups } from './middleware-groups.ts';
 import { createRequestState, lowerBodyLimit, type RequestState } from './request.ts';
 import { isLiveValidation, liveValidationFields, VALIDATED_HEADER } from './live-validation.ts';
@@ -1161,22 +1161,27 @@ export class Router {
         { owner: input.request, resolve, onTerminable: options.onTerminable, onError: options.onError },
       );
     // Before the first middleware, so whatever a package decides about the route holds for the global middleware too.
+    // The answer of `onError` is claimed like the ones inside the pipeline: a handler that keeps its answer cannot hand it to a second request.
+    const answerError = (error: unknown): Promise<Response> =>
+      options.onError
+        ? Promise.resolve()
+            .then(() => options.onError!(error, ctx))
+            .then((answer) => claimedAnswer(answer, input.request, 'The error handler'))
+        : Promise.reject(error);
     const start = () => {
       const pipeline = this.middlewareFor(route);
 
       try {
         for (const hook of this.#startHooks) hook(route, pipeline, resolve);
       } catch (error) {
-        return options.onError ? Promise.resolve(options.onError(error, ctx)) : Promise.reject(error);
+        return answerError(error);
       }
 
       return run();
     };
 
     // A declared length over the limit, or a body read before the match that is over it, ends the request with the 413 before any middleware.
-    return tooLarge
-      ? tooLarge.then(start, (error: unknown) => (options.onError ? options.onError(error, ctx) : Promise.reject(error)))
-      : start();
+    return tooLarge ? tooLarge.then(start, answerError) : start();
   }
 
   /**
