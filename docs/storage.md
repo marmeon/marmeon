@@ -606,7 +606,7 @@ or large files in one session raise the first two. Every open upload counts for 
 run into the limits. A file larger than a limit could ever take gets a 422 with the real maximum, never a 429.
 
 `uploads:prune` deletes every unused upload whose token has expired (`UPLOADS_LIFETIME_MINUTES`) and every upload made more than a day
-ago, used or not. It first makes the rows unusable, then deletes each file and only then its row. A file it cannot delete keeps its row, the command ends with exit code 1, and the next run tries again; a file the uploads disk does not have counts as deleted. Rows on another disk than the one `UPLOADS_DISK` names now are dropped with a warning that names the disk, and their files stay there. With no uploads disk configured, the command fails before it touches a row. `--hours` changes the age, and a value below `UPLOADS_LIFETIME_MINUTES` would delete uploads
+ago, used or not. It first makes the rows unusable, then deletes each file and only then its row. A file it cannot delete keeps its row, the command ends with exit code 1, and the next run tries again; a file the uploads disk does not have counts as deleted. Last it lists the root of the uploads disk and deletes each file named like an upload key (a lowercase v4 UUID with no extension) that has no row and was last written more than a day ago, whatever `--hours` says. A file with a row is never touched by this sweep. A disk that cannot be listed keeps all its files, and so does a file whose time or delete fails; the command ends with exit code 1 and the next run tries again. Rows on another disk than the one `UPLOADS_DISK` names now are dropped with a warning that names the disk, and their files stay there. With no uploads disk configured, the command fails before it touches a row. `--hours` changes the age, and a value below `UPLOADS_LIFETIME_MINUTES` would delete uploads
 whose form is still open, so it needs `--force`. A blank `--hours=` is a wrong call (exit code 2), not 0 hours. An upload kept for a later request is spared while it waits, whatever `--hours` says. An upload that `store()` used less than an hour ago is spared too, because `store()` may still be moving its file. A `store()` that takes longer than an hour can still lose its file. Unsent files stay on the disk until it runs, so schedule it every hour:
 
 ```ts title="modules/system/schedule.ts"
@@ -617,8 +617,26 @@ export const schedule = defineSchedule((s) => {
 });
 ```
 
-On several servers, give them one shared uploads disk, such as S3 or a shared volume. With a local uploads disk on each server,
-a server counts the files of the others as deleted: the first prune takes their rows, and those files stay for good.
+The root of the uploads disk belongs to uploads: keep your own files off it, or at least never name them like a v4 UUID, because the
+sweep deletes such a file a day after it was last written. Give each uploads table an uploads disk of its own. Two apps, or staging
+and production, must not share one bucket and root, or each deletes the other's files.
+
+On several servers, give them one shared uploads disk, such as S3 or a shared volume, and run the command on one server. With a
+local uploads disk on each server, schedule it on every server without `onOneServer()` and without `withoutOverlapping()`: with a
+shared [cache](cache.md) (`database` or `redis`) every server takes the same lock, so the others would skip:
+
+```ts title="modules/system/schedule.ts"
+import { defineSchedule } from '@marmeon/scheduler';
+
+export const schedule = defineSchedule((s) => {
+  s.command('uploads:prune').hourly();
+});
+```
+
+The first prune takes the rows of the other servers' files, and each server deletes those files from its own disk a day after they
+were written. Prunes at the same time are safe: every step is one conditional statement, and the sweep deletes only files without
+a row. The same holds for a volume that was not mounted during a prune: the prune counts its files as deleted, and the first prune
+after the volume is back deletes those of its files that were last written more than a day ago.
 
 #### MySQL
 

@@ -1,0 +1,635 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { TestClock } from '@marmeon/core/testing';
+import { sql, type Connections } from '@marmeon/database';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeS3 } from './__fixtures__/s3-fake.ts';
+import { uploadDrivers, uploadsDatabase, type UploadsDatabase } from './__fixtures__/uploads-db.ts';
+import type { Disk, ListOptions } from './disk.ts';
+import { LocalDisk } from './drivers/local.ts';
+import { MemoryDisk } from './drivers/memory.ts';
+import { S3Disk } from './drivers/s3.ts';
+import { FileNotFoundError } from './errors.ts';
+import { UPLOADS_TABLE } from './index.ts';
+import { NO_TEMPORARY_URLS } from './temporary.ts';
+import { PruneUploadsCommand } from './uploads/commands.ts';
+import { TemporaryUploads } from './uploads/service.ts';
+import { TemporaryUpload } from './uploads/temporary-upload.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
+
+const HOUR = 3_600_000;
+const LIFETIME = 2 * HOUR;
+const DAY = 24 * HOUR;
+const CSV = new TextEncoder().encode('name;email\nAda;ada@example.com\n');
+const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+const SCOPE = { session: 's', route: 'import.preview', field: 'file' };
+
+/** A memory disk that records what the sweep asks of it and fails on demand. */
+class ProbeDisk extends MemoryDisk {
+  readonly calls: { method: 'list' | 'lastModified' | 'delete'; key: string; options?: ListOptions | undefined }[] = [];
+  listError: unknown;
+  /** Runs after the keys are listed and before `list` returns them. */
+  afterList: ((keys: string[]) => Promise<void>) | undefined;
+  /** What `lastModified` answers instead of the real time: a date, or an error to throw. */
+  timeOf = new Map<string, Date | Error>();
+  deleteError: unknown;
+  /** Deletes that fail with `disk unavailable`. */
+  failures = 0;
+  /** While set, `move` waits for it — a slow `store()`; `moving` says it got there. */
+  moveGate: Promise<void> | undefined;
+  moving: Promise<void>;
+  #move!: () => void;
+
+  constructor(config: ConstructorParameters<typeof MemoryDisk>[0]) {
+    super(config);
+    this.moving = new Promise((resolve) => (this.#move = resolve));
+  }
+
+  override async list(directory?: string, options?: ListOptions): Promise<string[]> {
+    this.calls.push({ method: 'list', key: directory ?? '', options });
+    if (this.listError !== undefined) throw this.listError;
+    const keys = await super.list(directory, options);
+
+    await this.afterList?.(keys);
+
+    return keys;
+  }
+
+  override async lastModified(key: string): Promise<Date> {
+    this.calls.push({ method: 'lastModified', key });
+    const planned = this.timeOf.get(key);
+
+    if (planned instanceof Error) throw planned;
+
+    return planned ?? super.lastModified(key);
+  }
+
+  override async delete(key: string): Promise<boolean> {
+    this.calls.push({ method: 'delete', key });
+    if (this.deleteError !== undefined) throw this.deleteError;
+    if (this.failures > 0) {
+      this.failures--;
+      throw new Error('disk unavailable');
+    }
+
+    return super.delete(key);
+  }
+
+  override async move(from: string, to: string): Promise<void> {
+    if (this.moveGate) {
+      this.#move();
+      await this.moveGate;
+    }
+
+    return super.move(from, to);
+  }
+
+  keysOf(method: 'list' | 'lastModified' | 'delete'): string[] {
+    return this.calls.filter((call) => call.method === method).map((call) => call.key);
+  }
+}
+
+// Runs on Postgres when MARMEON_TEST_PGSQL_URL is set (`pnpm test:pgsql`) and on MySQL when MARMEON_TEST_MYSQL_URL is (`pnpm test:mysql`).
+describe.each(uploadDrivers)('uploads:prune sweeps the uploads disk for files without a row, on %s', (driver) => {
+  let directory: string;
+  let connections: Connections;
+  let database: UploadsDatabase;
+  let clock: TestClock;
+
+  beforeEach(async () => {
+    directory = tempDir('marmeon-uploads-orphans-');
+    clock = new TestClock();
+    clock.freeze();
+    database = await uploadsDatabase(driver, directory);
+    connections = database.connections;
+  });
+  afterEach(async () => {
+    await database.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const config = (name = 'uploads') => ({
+    name,
+    visibility: 'private' as const,
+    url: undefined,
+    temporaryUrls: NO_TEMPORARY_URLS,
+  });
+  const probe = () => new ProbeDisk({ ...config(), clock });
+  const local = (name: string) => new LocalDisk({ ...config(), root: join(directory, name) });
+  /** The statements that read rows (`selectFrom`) since the test began. */
+  let reads = 0;
+  const counted = () => {
+    const found = database.db();
+
+    return {
+      driver: found.driver,
+      db: new Proxy(found.db, {
+        get(target, key) {
+          if (key === 'selectFrom') reads++;
+          const value = Reflect.get(target, key, target);
+
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }),
+    };
+  };
+  const service = (disk: Disk) =>
+    new TemporaryUploads({
+      sql,
+      db: counted as never,
+      disk: () => disk,
+      clock,
+      keys: [new Uint8Array(32).fill(7)],
+      lifetimeMilliseconds: LIFETIME,
+      sendWithinSeconds: 900,
+      maxOpen: 20,
+      maxOpenBytes: 1024 * 1024 * 1024,
+      maxOpenTotalBytes: 0,
+      receiveUrl: (id) => `/_marmeon/uploads/${id}`,
+    });
+  const stream = (contents: Uint8Array) =>
+    new ReadableStream<Uint8Array>({ start: (controller) => (controller.enqueue(contents), controller.close()) });
+  const target = (uploads: TemporaryUploads, size = CSV.byteLength) =>
+    uploads.target({
+      route: SCOPE.route,
+      field: SCOPE.field,
+      rule: { maxBytes: 1000, mime: undefined },
+      session: 's',
+      name: 'data.csv',
+      size,
+    });
+  const rowOf = async (id: string) =>
+    connections
+      .get()
+      .selectFrom(UPLOADS_TABLE as never)
+      .selectAll()
+      .where('id' as never, '=', id as never)
+      .executeTakeFirst();
+  /** The only hand-made rows of this file: a row for `id` that no prune of the row phase touches. */
+  const rowValues = (id: string, diskName = 'uploads') => ({
+    id,
+    session: 's',
+    route: SCOPE.route,
+    field: SCOPE.field,
+    disk: diskName,
+    key: id,
+    name: 'data.csv',
+    max_bytes: 1000,
+    size: 10,
+    created_at: clock.now(),
+    expires_at: clock.now() + 100 * DAY,
+    started_at: null,
+    uploaded_at: null,
+    consumed_at: null,
+  });
+  const insertRows = async (ids: string[], diskName = 'uploads') => {
+    for (let from = 0; from < ids.length; from += 50) {
+      await connections
+        .get()
+        .insertInto(UPLOADS_TABLE as never)
+        .values(ids.slice(from, from + 50).map((id) => rowValues(id, diskName)) as never)
+        .execute();
+    }
+  };
+
+  /** An upload sent and checked, as the request that received the form sees it. */
+  async function checked(uploads: TemporaryUploads) {
+    const { token } = await target(uploads);
+    const id = token.slice(3, 39);
+
+    await uploads.receive(id, 's', stream(CSV), undefined);
+    const found = await uploads.resolve(token, SCOPE);
+
+    expect(found).toBeInstanceOf(TemporaryUpload);
+
+    return { upload: found as TemporaryUpload, token, id };
+  }
+
+  const prune = (uploads: TemporaryUploads, hours = 24) => uploads.prune(clock.now() - hours * HOUR);
+
+  /** Runs the command and returns what it printed and its exit code. */
+  async function run(uploads: TemporaryUploads, options: Record<string, unknown> = {}) {
+    const command = new PruneUploadsCommand(uploads, clock, { lifetimeMinutes: 120 } as never);
+    const lines: string[] = [];
+    const output = {
+      success: (line: string) => lines.push(`success: ${line}`),
+      warn: (line: string) => lines.push(`warn: ${line}`),
+      error: (line: string) => lines.push(`error: ${line}`),
+    };
+    const code = await command.handle({ options, args: [], output } as never);
+
+    return { lines, code };
+  }
+
+  it('a file left on one server whose row another server took is deleted from its own disk a day after it was written', async () => {
+    const diskA = local('a');
+    const diskB = local('b');
+    const [a, b] = [service(diskA), service(diskB)];
+    const { id } = await checked(b);
+    const file = join(diskB.root, id);
+
+    expect(existsSync(file)).toBe(true);
+    clock.travel({ milliseconds: LIFETIME + 1000 });
+    expect(await prune(a)).toMatchObject({ pruned: 1, failed: 0 });
+    expect(existsSync(file)).toBe(true);
+    clock.travel({ milliseconds: 23 * HOUR - LIFETIME - 1000 });
+    expect(await prune(b)).toMatchObject({ orphans: { deleted: 0, failed: 0 } });
+    expect(existsSync(file)).toBe(true);
+    clock.travel({ milliseconds: 2 * HOUR });
+    expect(await prune(b)).toMatchObject({ orphans: { deleted: 1, failed: 0 } });
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it('a volume that was not mounted during a prune: its rows go at once, its files a day after they were written', async () => {
+    const real = local('volume');
+    const { id } = await checked(service(real));
+    const file = join(real.root, id);
+    const unmounted = service(local('not-mounted'));
+
+    clock.travel({ milliseconds: LIFETIME + 1000 });
+    expect(await prune(unmounted)).toMatchObject({ pruned: 1, failed: 0, orphans: { deleted: 0, failed: 0 } });
+    expect(await rowOf(id)).toBeUndefined();
+    expect(existsSync(file)).toBe(true);
+    clock.travel({ milliseconds: DAY });
+    expect(await prune(service(real))).toMatchObject({ pruned: 0, failed: 0, orphans: { deleted: 1, failed: 0 } });
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it('only a key of exactly the upload form is dated or deleted, and only the root is listed', async () => {
+    const disk = probe();
+    const uuid = randomUUID();
+    const kept = [
+      randomUUID().toUpperCase(),
+      `${randomUUID()}.png`,
+      `${randomUUID()}.tmp`,
+      `x/${randomUUID()}`,
+      `${randomUUID()}/x`,
+      '3b1f6f0a-8c1e-1a2b-8c3d-4e5f60718293',
+      '3b1f6f0a-8c1e-4a2b-cc3d-4e5f60718293',
+      'abcdefghijklmnopqrstuvwxyz.png',
+      'notes.txt',
+    ];
+
+    for (const key of [...kept, uuid]) await disk.put(key, CSV);
+    clock.travel({ milliseconds: 2 * DAY });
+    expect(await prune(service(disk))).toMatchObject({ orphans: { deleted: 1, failed: 0 } });
+    expect(disk.calls.filter((call) => call.method === 'list')).toEqual([{ method: 'list', key: '', options: undefined }]);
+    expect(disk.keysOf('lastModified')).toEqual([uuid]);
+    expect(disk.keysOf('delete')).toEqual([uuid]);
+    disk.assertMissing(uuid);
+    for (const key of kept) disk.assertExists(key);
+  });
+
+  it('a leftover temporary file of a local disk stays, and a file of the upload form next to it goes', async () => {
+    const disk = local('temporary');
+    const orphan = randomUUID();
+    const leftover = `.marmeon-tmp-${randomUUID()}`;
+    const old = new Date(clock.now() - 2 * DAY);
+
+    await disk.put(orphan, CSV);
+    writeFileSync(join(disk.root, leftover), 'x');
+    for (const name of [orphan, leftover]) utimesSync(join(disk.root, name), old, old);
+    expect(await prune(service(disk))).toMatchObject({ orphans: { deleted: 1, failed: 0 } });
+    expect(existsSync(join(disk.root, orphan))).toBe(false);
+    expect(existsSync(join(disk.root, leftover))).toBe(true);
+  });
+
+  describe('a key with a row is never touched, whatever its age', () => {
+    it('a row marked for deletion whose file could not be deleted keeps both through the sweep, and the next prune takes both', async () => {
+      const disk = probe();
+      const uploads = service(disk);
+      const { id } = await checked(uploads);
+
+      clock.travel({ milliseconds: LIFETIME + 1000 });
+      disk.failures = 1;
+      expect(await prune(uploads)).toMatchObject({ pruned: 0, failed: 1 });
+      clock.travel({ milliseconds: 2 * DAY });
+      disk.failures = 1;
+      disk.calls.length = 0;
+      expect(await prune(uploads)).toMatchObject({ pruned: 0, failed: 1, orphans: { deleted: 0, failed: 0 } });
+      expect(disk.keysOf('lastModified')).toEqual([]);
+      disk.assertExists(id);
+      expect(await rowOf(id)).toMatchObject({ field: ':pruning' });
+      expect(await prune(uploads)).toMatchObject({ pruned: 1, failed: 0 });
+      disk.assertMissing(id);
+      expect(await rowOf(id)).toBeUndefined();
+    });
+
+    it('an upload that store() still moves after a day keeps its file', async () => {
+      const disk = probe();
+      const uploads = service(disk);
+      const { upload, id } = await checked(uploads);
+      let release!: () => void;
+
+      disk.moveGate = new Promise((resolve) => (release = resolve));
+      const storing = upload.store(disk, 'kept');
+
+      await disk.moving;
+      clock.travel({ milliseconds: 2 * DAY });
+      disk.calls.length = 0;
+      expect(await prune(uploads, 1000)).toMatchObject({ pruned: 0, orphans: { deleted: 0, failed: 0 } });
+      expect(disk.keysOf('lastModified')).toEqual([]);
+      disk.assertExists(id);
+      release();
+      disk.assertExists(await storing, CSV);
+    });
+
+    it('a kept upload that still waits is not even dated', async () => {
+      const disk = probe();
+      const uploads = service(disk);
+      const { upload, id } = await checked(uploads);
+
+      await upload.keep({ scope: 'flow', minutes: 1440 });
+      // A row waits at most a day by itself; push its expiry out so it still waits when the file is older than a day.
+      await connections
+        .get()
+        .updateTable(UPLOADS_TABLE as never)
+        .set({ expires_at: clock.now() + 100 * DAY } as never)
+        .where('id' as never, '=', id as never)
+        .execute();
+      clock.travel({ milliseconds: 25 * HOUR });
+      disk.calls.length = 0;
+      expect(await prune(uploads, 1000)).toMatchObject({ pruned: 0, orphans: { deleted: 0, failed: 0 } });
+      expect(disk.keysOf('lastModified')).toEqual([]);
+      expect(disk.keysOf('delete')).toEqual([]);
+      disk.assertExists(id);
+      expect(await rowOf(id)).toMatchObject({ route: 'staged:flow' });
+    });
+  });
+
+  it('the rows are looked up after the files are listed: a row that appears in between spares its file', async () => {
+    const disk = probe();
+    const late = randomUUID();
+    const orphan = randomUUID();
+
+    await disk.put(late, CSV);
+    await disk.put(orphan, CSV);
+    clock.travel({ milliseconds: 2 * DAY });
+    disk.afterList = async () => insertRows([late]);
+    expect(await prune(service(disk), 1000)).toMatchObject({ orphans: { deleted: 1, failed: 0 } });
+    disk.assertExists(late);
+    disk.assertMissing(orphan);
+    expect(disk.keysOf('lastModified')).toEqual([orphan]);
+  });
+
+  it('a row of another disk with the same id spares the file: the lookup has no disk filter', async () => {
+    const disk = probe();
+    const key = randomUUID();
+
+    await disk.put(key, CSV);
+    await insertRows([key], 'elsewhere');
+    clock.travel({ milliseconds: 2 * DAY });
+    expect(await prune(service(disk), 1000)).toMatchObject({ orphans: { deleted: 0, failed: 0 } });
+    disk.assertExists(key);
+    expect(disk.keysOf('lastModified')).toEqual([]);
+  });
+
+  it('1201 files across the batches of the row lookup: three lookups, the ones with a row stay, the others go', async () => {
+    const disk = probe();
+    const keys = Array.from({ length: 1201 }, () => randomUUID());
+    const withRow = keys.filter((_, at) => at % 2 === 1);
+
+    for (const key of keys) await disk.put(key, CSV);
+    await insertRows(withRow);
+    clock.travel({ milliseconds: 2 * DAY });
+    reads = 0;
+    expect(await prune(service(disk), 1000)).toMatchObject({ orphans: { deleted: 601, failed: 0 } });
+    // One read for the marked rows of the row phase, then 500 + 500 + 201 ids.
+    expect(reads).toBe(4);
+    expect(disk.files().sort()).toEqual([...withRow].sort());
+    expect(disk.keysOf('lastModified')).toHaveLength(601);
+  });
+
+  describe('fails closed', () => {
+    it('a disk that cannot be listed deletes nothing, still prunes the expired rows and ends the command with 1', async () => {
+      const disk = probe();
+      const uploads = service(disk);
+      const orphan = randomUUID();
+
+      await checked(uploads);
+      await disk.put(orphan, CSV);
+      clock.travel({ milliseconds: 2 * DAY });
+      disk.listError = new Error('listing refused');
+      const { lines, code } = await run(uploads);
+
+      expect(code).toBe(1);
+      expect(lines).toEqual([
+        'success: Pruned 1 temporary upload.',
+        'error: The uploads disk could not be listed (listing refused): files without a row stay until a later uploads:prune.',
+      ]);
+      disk.assertExists(orphan);
+      expect(disk.keysOf('delete')).not.toContain(orphan);
+    });
+
+    it.each([
+      [
+        'the disk cannot be listed',
+        (disk: ProbeDisk) => {
+          disk.listError = new Error('listing refused');
+          disk.failures = 1;
+        },
+        'error: The uploads disk could not be listed (listing refused): files without a row stay until a later uploads:prune.',
+      ],
+      [
+        'a file without a row cannot be deleted',
+        (disk: ProbeDisk) => {
+          disk.failures = 2;
+        },
+        'error: 1 file without a row stays on the uploads disk: its age could not be read or it could not be deleted (disk unavailable). The next uploads:prune tries again.',
+      ],
+    ])(
+      'a row whose file cannot be deleted and a sweep that fails when %s: both lines, exit 1',
+      async (_name, break_, sweepLine) => {
+        const disk = probe();
+        const uploads = service(disk);
+
+        await checked(uploads);
+        await disk.put(randomUUID(), CSV);
+        clock.travel({ milliseconds: 2 * DAY });
+        break_(disk);
+        expect(await run(uploads)).toEqual({
+          lines: [
+            'success: Pruned 0 temporary uploads.',
+            'error: 1 temporary upload keeps its row: its file could not be deleted (disk unavailable). The next uploads:prune tries again.',
+            sweepLine,
+          ],
+          code: 1,
+        });
+      },
+    );
+
+    it('the outcome keeps the error of a disk that cannot be listed, and no failed file', async () => {
+      const disk = probe();
+      const failure = new Error('listing refused');
+
+      disk.listError = failure;
+      const outcome = await prune(service(disk));
+
+      expect(outcome.orphans.error).toBe(failure);
+      expect(outcome.orphans).toMatchObject({ deleted: 0, failed: 0 });
+    });
+
+    it.each([
+      ['an error', () => new Error('stat failed'), 'stat failed'],
+      ['the epoch', () => new Date(0), 'gave no time'],
+      ['an invalid date', () => new Date(Number.NaN), 'gave no time'],
+    ])('a time that is %s keeps the file and counts it as failed', async (_name, planned, message) => {
+      const disk = probe();
+      const key = randomUUID();
+
+      await disk.put(key, CSV);
+      clock.travel({ milliseconds: 2 * DAY });
+      disk.timeOf.set(key, planned());
+      const outcome = await prune(service(disk));
+
+      expect(outcome.orphans).toMatchObject({ deleted: 0, failed: 1 });
+      expect((outcome.orphans.error as Error).message).toContain(message);
+      disk.assertExists(key);
+    });
+
+    it('a delete that fails keeps the file, goes on with the next one and the command ends with 1', async () => {
+      const disk = probe();
+      const keys = [randomUUID(), randomUUID()];
+
+      for (const key of keys) await disk.put(key, CSV);
+      clock.travel({ milliseconds: 2 * DAY });
+      disk.failures = 1;
+      const { lines, code } = await run(service(disk));
+
+      expect(code).toBe(1);
+      expect(lines).toEqual([
+        'success: Pruned 0 temporary uploads.',
+        'success: Deleted 1 file without a row from the uploads disk (last written more than a day ago).',
+        'error: 1 file without a row stays on the uploads disk: its age could not be read or it could not be deleted (disk unavailable). The next uploads:prune tries again.',
+      ]);
+      expect(disk.files()).toHaveLength(1);
+    });
+
+    it.each(['lastModified', 'delete'] as const)(
+      'a file that is gone when %s asks for it is skipped, not counted, exit 0',
+      async (step) => {
+        const disk = probe();
+        const key = randomUUID();
+
+        await disk.put(key, CSV);
+        clock.travel({ milliseconds: 2 * DAY });
+        if (step === 'lastModified') disk.timeOf.set(key, new FileNotFoundError('uploads', key));
+        else disk.deleteError = new FileNotFoundError('uploads', key);
+        const { lines, code } = await run(service(disk));
+
+        expect(code).toBe(0);
+        expect(lines).toEqual(['success: Pruned 0 temporary uploads.']);
+      },
+    );
+  });
+
+  it('--force --hours=0 does not shorten the day: a file without a row written an hour ago stays', async () => {
+    const disk = probe();
+    const key = randomUUID();
+
+    await disk.put(key, CSV);
+    clock.travel({ milliseconds: HOUR });
+    const { lines, code } = await run(service(disk), { hours: '0', force: true });
+
+    expect(code).toBe(0);
+    expect(lines).toEqual(['success: Pruned 0 temporary uploads.']);
+    disk.assertExists(key);
+    expect(disk.keysOf('lastModified')).toEqual([key]);
+  });
+
+  it.each([
+    [
+      1,
+      [
+        'success: Pruned 0 temporary uploads.',
+        'success: Deleted 1 file without a row from the uploads disk (last written more than a day ago).',
+      ],
+    ],
+    [
+      2,
+      [
+        'success: Pruned 0 temporary uploads.',
+        'success: Deleted 2 files without a row from the uploads disk (last written more than a day ago).',
+      ],
+    ],
+  ])('the command names the %i file(s) without a row it deleted and ends with 0', async (count, expected) => {
+    const disk = probe();
+
+    for (let made = 0; made < count; made++) await disk.put(randomUUID(), CSV);
+    clock.travel({ milliseconds: 2 * DAY });
+    expect(await run(service(disk))).toEqual({ lines: expected, code: 0 });
+    disk.assertCount(0);
+  });
+
+  describe('on S3', () => {
+    const options = {
+      driver: 's3' as const,
+      bucket: 'uploads',
+      region: 'us-east-1',
+      endpoint: 'http://store.test',
+      credentials: { accessKeyId: 'a', secretAccessKey: 's' },
+      root: 'files',
+      visibility: 'private' as const,
+    };
+    const age = (fake: FakeS3, id: string, hours: number) => {
+      fake.objects.get(`uploads/files/${id}`)!.modified = new Date(clock.now() - hours * HOUR);
+    };
+
+    function s3() {
+      const fake = new FakeS3();
+      const disk = new S3Disk({ ...config(), options, clock, load: fake.load });
+
+      vi.spyOn(disk, 'presignedPost').mockResolvedValue({ url: 'http://store.test/uploads', fields: {} });
+      fake.listPageSize = 2;
+
+      return { fake, disk, uploads: service(disk) };
+    }
+
+    it('an object a browser posted after a forced prune took its row goes a day later, across several list pages', async () => {
+      const { fake, uploads } = s3();
+      const { token } = await target(uploads);
+      const id = token.slice(3, 39);
+      const others = [randomUUID(), randomUUID(), randomUUID()];
+
+      expect(await run(uploads, { hours: '0', force: true })).toMatchObject({ code: 0 });
+      expect(await rowOf(id)).toBeUndefined();
+      fake.post('uploads', `files/${id}`, PNG);
+      for (const other of others) fake.post('uploads', `files/${other}`, PNG);
+      for (const key of [id, ...others]) age(fake, key, 25);
+      fake.calls.length = 0;
+      expect(await prune(uploads)).toMatchObject({ orphans: { deleted: 4, failed: 0 } });
+      expect(fake.calledWith('ListObjectsV2').length).toBeGreaterThan(1);
+      expect([...fake.objects.keys()]).toEqual([]);
+    });
+
+    it('an object outside the root prefix of the disk is never listed, dated or deleted', async () => {
+      const { fake, uploads } = s3();
+      const outside = [randomUUID(), randomUUID()];
+
+      fake.post('uploads', `other/${outside[0]}`, PNG);
+      fake.post('uploads', outside[1]!, PNG);
+      for (const id of ['uploads/other/' + outside[0], 'uploads/' + outside[1]]) {
+        fake.objects.get(id)!.modified = new Date(clock.now() - 2 * DAY);
+      }
+
+      expect(await prune(uploads)).toMatchObject({ orphans: { deleted: 0, failed: 0 } });
+      const named = [...fake.calledWith('HeadObject'), ...fake.calledWith('DeleteObject')].map((input) => String(input.Key));
+
+      expect(named.filter((key) => outside.some((id) => key.includes(id)))).toEqual([]);
+      expect(fake.objects.size).toBe(2);
+    });
+
+    it('an object answered without a LastModified stays, and counts as failed', async () => {
+      const { fake, uploads } = s3();
+      const key = randomUUID();
+
+      fake.post('uploads', `files/${key}`, PNG);
+      fake.objects.get(`uploads/files/${key}`)!.modified = undefined;
+      const outcome = await prune(uploads);
+
+      expect(outcome.orphans).toMatchObject({ deleted: 0, failed: 1 });
+      expect(fake.objects.has(`uploads/files/${key}`)).toBe(true);
+    });
+  });
+});
