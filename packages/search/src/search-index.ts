@@ -98,8 +98,9 @@ export interface AnyDocument {
 
 /**
  * The base of a search index: the statics say what is searched, `source()` which rows, `includes()` whether a row belongs in the
- * index and `toDocument()` what of it is searched. Registered in a module's `searchIndexes` or a provider's `static searchIndexes`,
- * and built by the container. See `docs/full-text-search.md#defining-an-index`.
+ * index and `toDocument()` what of it is searched. Search may call the three methods more than once for the same row, so they
+ * must be free of side effects. Registered in a module's `searchIndexes` or a provider's `static searchIndexes`, and built by the
+ * container. See `docs/full-text-search.md#defining-an-index`.
  */
 export abstract class SearchIndex<Row extends object = Record<string, unknown>> {
   /**

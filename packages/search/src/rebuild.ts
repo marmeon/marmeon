@@ -648,9 +648,11 @@ export class Rebuilder {
    * insert a missing key between the read and the write until the batch commits. A key that is held makes the batch give way as above,
    * at once, and so does a lock wait that ran out inside the batch (a write of the driver). A batch that InnoDB still picks as a
    * deadlock victim, through the writes of the driver, runs again, at most `DEADLOCK_ATTEMPTS` times in all: the batch owns its
-   * transaction. Before each new try, after giving way or after a deadlock, the run renews its lock outside the batch: a failed try
-   * rolled its own heartbeat back, and a lock wait of the server can last as long as the lock. When another run holds the lock the run
-   * is lost; when the lock ran out and nobody took it, the run stops with an error and releases it.
+   * transaction. Every try runs `work` again, so the app code in it, `source()`, `includes()` and `toDocument()`, must be free of
+   * side effects (`docs/full-text-search.md#defining-an-index`). Before each new try, after giving way or after a deadlock, the run
+   * renews its lock outside the batch: a failed try rolled its own heartbeat back, and a lock wait of the server can last as long as
+   * the lock. When another run holds the lock the run is lost; when the lock ran out and nobody took it, the run stops with an error
+   * and releases it.
    */
   async #lockedBatch<T>(index: string, me: string, keys: readonly SearchKey[], work: () => Promise<T>): Promise<T> {
     const connections = this.#parts.connections();
