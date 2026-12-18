@@ -411,6 +411,9 @@ function topLevelMembers(text: string): { key: string; raw: string }[] {
 /** A package.json that Node refuses to load; `message` is the reason (lower case, no full stop). */
 class NodeRefusal extends Error {}
 
+/** The K7 error for a package whose package.json Node refuses to load: discovery turns it into an unresolvable injection where the package is the home of a class. */
+export class PackageRefusal extends Error {}
+
 /**
  * A package.json, given as its bytes, parsed with the `exports` and `main` values Node takes from it, or `undefined` when its JSON is no
  * object. The bytes are decoded as UTF-8 the way Node does: one leading byte order mark is dropped, a second one is no JSON. Throws what
@@ -560,7 +563,7 @@ function readPackage(name: string, candidate: string, lenient = false, shown?: s
     bytes = readFileSync(join(found, 'package.json'));
     ({ json, refused, selfName } = lenient ? readPackageJson(bytes) : parseNodePackageJson(bytes, false));
   } catch (cause) {
-    if (cause instanceof NodeRefusal) throw new Error(refusalMessage(name, candidate, cause.message, shown), { cause });
+    if (cause instanceof NodeRefusal) throw new PackageRefusal(refusalMessage(name, candidate, cause.message, shown), { cause });
 
     // The text of a parser error quotes the file, which may be someone else's: only the code or the fact that it is no JSON is said.
     const why = cause instanceof SyntaxError ? 'it is no JSON' : ((cause as NodeJS.ErrnoException).code ?? 'unknown error');

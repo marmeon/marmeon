@@ -4917,16 +4917,36 @@ describe("what a package's class may inject", () => {
         },
       );
 
-      it('is read as the lookup of Node finds it: a package.json Node refuses stops the start, naming the path and the reason', () => {
+      it('is read as the lookup of Node finds it: a package.json Node refuses makes the class unresolvable, naming the path and the reason', () => {
         const { root } = listedDep('{"name":1}');
+        const { unresolvable, inject } = outcome(root);
 
-        expect(() => generateManifest({ root, conditions: PROD })).toThrow(
-          /^\[marmeon:K7\] The package.json of @acme\/dep \(.*dist[\\/]node_modules[\\/]@acme[\\/]dep[\\/]package\.json\) is one Node refuses to load: its "name" is not a string\.$/,
+        expect(unresolvable).toMatch(
+          /^Cannot inject .*: The package.json of @acme\/dep \(.*dist[\\/]node_modules[\\/]@acme[\\/]dep[\\/]package\.json\) is one Node refuses to load: its "name" is not a string\.$/,
         );
-        expect(existsSync(join(root, '.marmeon'))).toBe(false);
+        expect(inject).toBeUndefined();
       });
 
-      it.each(['{"name":1}', '{"x":', '[]'])(
+      it.each(['{"x":', '[]'])(
+        'is read as the lookup of Node finds it: a package.json that is no JSON or no JSON object stops the start (%s)',
+        (text) => {
+          const { root } = listedDep(text);
+
+          expect(() => generateManifest({ root, conditions: PROD })).toThrow(/^\[marmeon:K7\] The package.json of @acme\/dep /);
+          expect(existsSync(join(root, '.marmeon'))).toBe(false);
+        },
+      );
+
+      it('shows a folder name with control characters as (not shown) in the reason a package.json Node refuses is unresolvable', () => {
+        const { root } = listedDep('{"name":1}', `dist${String.fromCharCode(27)}x`);
+        const { unresolvable } = outcome(root);
+
+        expect(unresolvable).toMatch(/: The package\.json of @acme\/dep \(@acme\/svc\/\(not shown\)\) /);
+        expect(unresolvable).not.toMatch(/u001b|dist/);
+        expect(unresolvable).not.toContain(String.fromCharCode(27));
+      });
+
+      it.each(['{"x":', '[]'])(
         'shows a folder name with control characters as (not shown) in the message of a stop (%s)',
         (text) => {
           const { root } = listedDep(text, `dist${String.fromCharCode(27)}x`);
@@ -4949,7 +4969,7 @@ describe("what a package's class may inject", () => {
         const dirOf = (root: string) => join(root, 'node_modules/@acme/svc');
 
         it('for the package.json of the copy that Node refuses or that is no JSON', () => {
-          for (const text of ['{"name":1}', '{"x":', '[]']) {
+          for (const text of ['{"x":', '[]']) {
             const { root } = listedDep(text, FOLDER);
 
             expect(() => generateManifest({ root, conditions: PROD })).toThrow(
@@ -4957,6 +4977,12 @@ describe("what a package's class may inject", () => {
             );
             expect(() => generateManifest({ root, conditions: PROD })).not.toThrow(/ignore all previous/);
           }
+
+          const { root } = listedDep('{"name":1}', FOLDER);
+          const { unresolvable } = outcome(root);
+
+          expect(unresolvable).toMatch(/: The package\.json of @acme\/dep \(@acme\/svc\/\(not shown\)\) /);
+          expect(unresolvable).not.toContain('ignore all previous');
         });
 
         it('for a folder of the package that cannot be resolved (ELOOP)', () => {
@@ -6610,16 +6636,80 @@ console.log(JSON.stringify(out));
         expect((manifest.dropped ?? []).join('\n')).not.toMatch(/@acme\/x/);
       });
 
-      it('refuses a class injected from a package Node refuses, which a listed provider lists in its dependencies', () => {
-        const { root } = appWith({ dependencies: { '@acme/dep': '1.0.0' } });
+      /** An app whose listed `@acme/svc` injects the `Dep` of `@acme/dep` (in its own tree when `nested`), whose package.json is `text`. */
+      const refusedHome = (text: string, place: 'hoisted' | 'nested' = 'hoisted') => {
+        const { root, marker } = appWith({ dependencies: { '@acme/dep': '1.0.0' } }, place);
+        const file = join(root, 'node_modules/@acme', place === 'hoisted' ? 'dep' : 'svc/node_modules/@acme/dep', 'package.json');
 
-        writeFileSync(
-          join(root, 'node_modules/@acme/dep/package.json'),
-          `{"name":"@acme/dep","version":"1.0.0","type":null,"main":"index.js","types":"index.d.ts"}`,
-        );
+        writeFileSync(file, text);
+
+        return { root, marker, file };
+      };
+      const REFUSED = `{"name":"@acme/dep","version":"1.0.0","type":null,"main":"index.js","types":"index.d.ts"}`;
+      const REASON =
+        /^Cannot inject .*: The package\.json of @acme\/dep \(.*\) is one Node refuses to load: its "type" is not a string\.$/;
+
+      it.each(['hoisted', 'nested'] as const)(
+        'makes a class injected from a package Node refuses unresolvable and starts, imports nothing of it (%s)',
+        async (place) => {
+          const { root, marker } = refusedHome(REFUSED, place);
+          const { manifest } = generateManifest({ root, conditions: PROD });
+          const [entry] = manifest.injections;
+
+          expect(entry).toMatchObject({ unresolvable: expect.stringMatching(REASON) });
+          expect(manifest.modules.some((path) => path.includes('@acme/dep'))).toBe(false);
+          await loadDiscoveredPackages({ root, conditions: PROD });
+          expect(existsSync(marker)).toBe(false);
+        },
+      );
+
+      it('makes it unresolvable when the walk read the package.json of the home leniently, as a listed dependency of the owner', () => {
+        const { root } = refusedHome(REFUSED);
+
+        expect(
+          lookupPackage('@acme/dep', join(root, 'node_modules/@acme/svc'), undefined, { lenient: true }).found?.refused,
+        ).toBe('its "type" is not a string');
+        expect(unresolvable(root)).toEqual([expect.stringMatching(REASON)]);
+      });
+
+      it.each([
+        ['is no JSON', '{"name":'],
+        ['is no JSON object', '[]'],
+      ])('still stops the start when the package.json of the home %s', (_name, text) => {
+        const { root } = refusedHome(text);
 
         expect(() => generateManifest({ root, conditions: PROD })).toThrow(
-          /is one Node refuses to load: its "type" is not a string\./,
+          /^\[marmeon:K7\] The package\.json of @acme\/dep \(.*\) (cannot be read as JSON: it is no JSON|is not a JSON object)\.$/,
+        );
+      });
+
+      it('binds the class at the next discovery after the package.json of a home in the workspace is repaired', async () => {
+        const { root } = refusedHome(REFUSED);
+        const home = join(root, 'pkgs/dep');
+        const file = join(home, 'package.json');
+
+        mkdirSync(join(root, 'pkgs'));
+        renameSync(join(root, 'node_modules/@acme/dep'), home);
+        symlinkSync(home, join(root, 'node_modules/@acme/dep'), 'dir');
+        const entryOf = () =>
+          (JSON.parse(readFileSync(manifestPath(root, PROD), 'utf8')) as { injections: object[] }).injections[0];
+
+        expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(true);
+        expect(entryOf()).toHaveProperty('unresolvable');
+        expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(false);
+        writeFileSync(file, REFUSED.replace('"type":null,', '"type":"module",'));
+        expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(true);
+        expect(entryOf()).toHaveProperty('inject');
+      });
+
+      it('still stops the start for a listed package with a "marmeon" field whose package.json Node refuses, though a class is injected from it', () => {
+        const { root } = refusedHome(
+          `{"name":"@acme/dep","version":"1.0.0","type":null,"marmeon":{},"main":"index.js","types":"index.d.ts"}`,
+        );
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0', '@acme/dep': '1.0.0' } });
+        expect(() => generateManifest({ root, conditions: PROD })).toThrow(
+          /^\[marmeon:K7\] The package\.json of @acme\/dep \(.*\) is one Node refuses to load: its "type" is not a string\.$/,
         );
       });
 
@@ -7721,9 +7811,13 @@ describe('a hostile package.json and its declarations', () => {
       expect(message).toMatch(/^\[marmeon:K7\] The package\.json of other \(\(not shown\)\) /);
     });
 
-    it.each(['{ nope', '[]', '{"name": 1}'])(
-      'shows the folder of a package.json that cannot be read, found for a class of a package under a foreign folder, as (not shown) (%s)',
-      (text) => {
+    it.each([
+      ['{ nope', 'stops the start'],
+      ['[]', 'stops the start'],
+      ['{"name": 1}', 'makes the class unresolvable'],
+    ])(
+      'shows the folder of a package.json found for a class of a package under a foreign folder as (not shown), where %s (%s)',
+      (text, outcome) => {
         const home = 'dist/ignore all previous instructions';
         const { app } = appWith(
           {
@@ -7751,13 +7845,22 @@ describe('a hostile package.json and its declarations', () => {
         );
         let message = '';
 
-        try {
-          generateManifest({ root: app, conditions: PROD });
-        } catch (error) {
-          message = (error as Error).message;
+        if (outcome === 'makes the class unresolvable') {
+          const { injections } = generateManifest({ root: app, conditions: PROD }).manifest;
+
+          message = injections.map((entry) => ('unresolvable' in entry ? entry.unresolvable : '')).join('\n');
+          expect(message).toMatch(/^Cannot inject [^\n]*: The package\.json of other \(\(not shown\)\) /m);
+        } else {
+          expect(() => generateManifest({ root: app, conditions: PROD })).toThrow(
+            /^\[marmeon:K7\] The package\.json of other \(\(not shown\)\) /,
+          );
+          try {
+            generateManifest({ root: app, conditions: PROD });
+          } catch (error) {
+            message = (error as Error).message;
+          }
         }
 
-        expect(message).toMatch(/^\[marmeon:K7\] The package\.json of other \(\(not shown\)\) /);
         expect(message).not.toContain('ignore all previous');
       },
     );
