@@ -246,7 +246,7 @@ calls it inside its transaction, so a store on the database joins it. `revokeEve
 A `personal_access_tokens` table of your own needs what the starter kit's migration gives it: `token_hash` as a 64-character
 `secret()` column with a unique index (`DatabaseAccessTokens` finds a token by it), `abilities` as JSON, and `user_id` with
 `cascadeOnDelete()`, so a deleted user's tokens go with the account. The primary key may be a number or a UUID: `AccessToken.id` is
-`number | string`.
+`number | string`. On MySQL the store refuses a table without that unique index, and one that is not InnoDB, with [D6](errors.md#server-error-codes) before it creates, finds or lists a token; revoking and pruning still work.
 
 Tokens with a `|`, the form issued before, are no longer valid, and no code reads them. The starter kit's migration creates the
 unique index. A table of your own gets the same by hand: delete the old rows (they were hashed another way and match no new

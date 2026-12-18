@@ -21,8 +21,6 @@ export {
   requireMysqlTableKeys,
   requireMysqlStoreTables,
   type MysqlColumnShape,
-  type MysqlStoreFeature,
-  type MysqlStoreKey,
   type MysqlStoreTable,
   type MysqlTableShape,
 } from './mysql-table-shape.ts';

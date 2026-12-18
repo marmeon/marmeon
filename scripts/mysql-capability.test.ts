@@ -323,6 +323,8 @@ interface Feature {
   readonly migration: readonly string[];
   /** The source that calls `requireMysqlTables`, and the test that holds its golden shape against the server; none for a package that checks columns only. */
   readonly shape?: { readonly source: string; readonly test: string };
+  /** The source that calls `requireMysqlStoreTables` for tables the app owns, and the test that holds its refusals against the server. */
+  readonly storeTables?: { readonly source: string; readonly test: string };
   /** The docs page and the anchor of the heading whose section holds the paragraph on MySQL. */
   readonly docs: { readonly page: string; readonly anchor: string };
 }
@@ -397,6 +399,7 @@ const FEATURES: Readonly<Record<string, Feature>> = {
       'packages/auth/src/tokens.test.ts',
     ],
     migration: ['packages/auth/src/mysql-migrations.test.ts', 'packages/auth/src/kit-migrations.test.ts'],
+    storeTables: { source: 'packages/auth/src/store-drivers.ts', test: 'packages/auth/src/mysql-tables.test.ts' },
     docs: { page: 'docs/authentication.md', anchor: 'mysql' },
   },
   notifications: {
@@ -628,7 +631,12 @@ describe('the capability matrix: the drivers each feature runs on', () => {
 });
 
 describe('the capability matrix: the proof of each feature on MySQL', () => {
-  const proofsOf = (feature: Feature) => [...feature.store, ...feature.migration, ...(feature.shape ? [feature.shape.test] : [])];
+  const proofsOf = (feature: Feature) => [
+    ...feature.store,
+    ...feature.migration,
+    ...(feature.shape ? [feature.shape.test] : []),
+    ...(feature.storeTables ? [feature.storeTables.test] : []),
+  ];
 
   it.each(Object.entries(FEATURES))(
     '%s: its tests are selected for test:mysql and read the URL; the docs have the paragraph',
@@ -644,6 +652,11 @@ describe('the capability matrix: the proof of each feature on MySQL', () => {
         expect(scans.get(feature.shape.source)?.words, `${feature.shape.source} calls requireMysqlTables`).toContain(
           'requireMysqlTables',
         );
+      if (feature.storeTables)
+        expect(
+          scans.get(feature.storeTables.source)?.words,
+          `${feature.storeTables.source} calls requireMysqlStoreTables`,
+        ).toContain('requireMysqlStoreTables');
       const paragraph = section(feature.docs.page, feature.docs.anchor);
 
       expect(paragraph, `${feature.docs.page} has the heading #${feature.docs.anchor}`).toBeDefined();
@@ -701,6 +714,17 @@ describe('the capability matrix: the proof of each feature on MySQL', () => {
       'packages/session/src/stores/database.ts',
       'packages/storage/src/uploads/service.ts',
     ]);
+  });
+
+  it('knows every package that checks the tables of its stores on MySQL', () => {
+    const owners = Object.keys(
+      where(
+        (found) => (found.words.includes('requireMysqlStoreTables') ? 1 : 0),
+        (count) => count > 0,
+      ),
+    ).filter((path) => !path.startsWith('packages/database/'));
+
+    expect(owners).toEqual(['packages/auth/src/store-drivers.ts']);
   });
 });
 

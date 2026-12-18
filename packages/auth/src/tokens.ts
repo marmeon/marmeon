@@ -3,7 +3,7 @@ import { crc32 } from 'node:zlib';
 import { Clock, ContainerError, durationToSeconds, type Duration } from '@marmeon/core';
 import { Connections, secretEquals, type Generated, type JsonColumn, type Secret } from '@marmeon/database';
 import { mysqlTransaction, onMysql } from './mysql.ts';
-import { storeDatabase } from './store-drivers.ts';
+import { CUSTOM_TABLE_MIGRATION, KIT_MIGRATION, StoreTableCheck, storeDatabase } from './store-drivers.ts';
 import { AuthConfig } from './config.ts';
 import type { AuthUserId, IdOf } from './user.ts';
 import { assertTableName } from './table-names.ts';
@@ -183,6 +183,7 @@ export class DatabaseAccessTokens extends AccessTokenStore {
   readonly #prefix: string;
   readonly #clock: Clock;
   readonly #table: typeof ACCESS_TOKEN_TABLE;
+  readonly #tables: StoreTableCheck;
   readonly #guard: string | undefined;
   readonly #domain: string;
 
@@ -202,6 +203,15 @@ export class DatabaseAccessTokens extends AccessTokenStore {
     this.#clock = clock;
     // The statements are typed on the default name; the name given here is checked and reaches them as an identifier only.
     this.#table = assertTableName('DatabaseAccessTokens', options.table ?? ACCESS_TOKEN_TABLE) as typeof ACCESS_TOKEN_TABLE;
+    this.#tables = new StoreTableCheck(connections, 'the access-token store', [
+      {
+        table: this.#table,
+        migration: this.#table === ACCESS_TOKEN_TABLE ? KIT_MIGRATION : CUSTOM_TABLE_MIGRATION,
+        unique: [
+          { columns: ['token_hash'], why: 'a token is found by its hash, so two rows with one hash would make one token two' },
+        ],
+      },
+    ]);
 
     if (options.guard !== undefined) {
       guardNames(options.guard); // throws the TypeError for a name that is none
@@ -223,7 +233,7 @@ export class DatabaseAccessTokens extends AccessTokenStore {
 
   async create(userId: AuthUserId, name: string, options: AccessTokenOptions) {
     const { abilities, expiresIn } = checkOptions(options);
-    const db = this.#db(); // the driver first: one the stores have no SQL for is refused before anything is generated
+    const db = await this.#db(); // the driver first: one the stores have no SQL for is refused before anything is generated
     const secret = Array.from({ length: 40 }, () => ALPHABET[randomInt(ALPHABET.length)]).join('');
     const now = new Date(this.#clock.now());
     const values = {
@@ -271,7 +281,9 @@ export class DatabaseAccessTokens extends AccessTokenStore {
     // whole under a domain of its own, so it matches no row. The hash is not the sender's to choose, so finding it in the index
     // tells nothing about it.
     const parsed = parseAccessToken(plainText, this.#prefix);
-    const row = await this.#db()
+    const row = await (
+      await this.#db()
+    )
       .selectFrom(this.#table)
       .select(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at'])
       .where((eb) =>
@@ -291,7 +303,9 @@ export class DatabaseAccessTokens extends AccessTokenStore {
 
   async touch(token: AccessToken): Promise<void> {
     if (token.lastUsedAt !== null && this.#clock.now() - new Date(token.lastUsedAt).getTime() < 60_000) return;
-    await this.#db()
+    await (
+      await this.#db()
+    )
       .updateTable(this.#table)
       .set({ last_used_at: new Date(this.#clock.now()) })
       .where('id', '=', token.id)
@@ -299,7 +313,9 @@ export class DatabaseAccessTokens extends AccessTokenStore {
   }
 
   async list(userId: AuthUserId): Promise<AccessToken[]> {
-    const rows = await this.#db()
+    const rows = await (
+      await this.#db()
+    )
       .selectFrom(this.#table)
       .select(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at'])
       .where('user_id', '=', userId)
@@ -310,13 +326,17 @@ export class DatabaseAccessTokens extends AccessTokenStore {
   }
 
   async revoke(userId: AuthUserId, id: AccessTokenId): Promise<boolean> {
-    const result = await this.#db().deleteFrom(this.#table).where('id', '=', id).where('user_id', '=', userId).executeTakeFirst();
+    const result = await this.#withoutCheck()
+      .deleteFrom(this.#table)
+      .where('id', '=', id)
+      .where('user_id', '=', userId)
+      .executeTakeFirst();
 
     return result.numDeletedRows > 0n;
   }
 
   async revokeAll(userId: AuthUserId): Promise<number> {
-    const db = this.#db(); // a driver the stores have no SQL for is refused before any work
+    const db = this.#withoutCheck(); // a driver the stores have no SQL for is refused before any work
 
     // MySQL: one `delete … where user_id = ?` can scan the table when the account owns most of it, and then locks the tokens of other accounts until the commit. The covering read
     // stays on the index of `user_id` that the kit's foreign key gives the table; the deletes go by id, in the id order of the read. Only database statements run, so the
@@ -344,11 +364,11 @@ export class DatabaseAccessTokens extends AccessTokenStore {
   }
 
   async revokeEveryone(): Promise<number> {
-    return Number((await this.#db().deleteFrom(this.#table).executeTakeFirst()).numDeletedRows);
+    return Number((await this.#withoutCheck().deleteFrom(this.#table).executeTakeFirst()).numDeletedRows);
   }
 
   async prune(graceSeconds = 0): Promise<number> {
-    const result = await this.#db()
+    const result = await this.#withoutCheck()
       .deleteFrom(this.#table)
       .where('expires_at', 'is not', null)
       .where('expires_at', '<=', new Date(this.#clock.now() - graceSeconds * 1000))
@@ -357,8 +377,17 @@ export class DatabaseAccessTokens extends AccessTokenStore {
     return Number(result.numDeletedRows);
   }
 
-  #db() {
+  /** The connection of a call that only removes what is stored (a row, or a remember-me token), which the table check never gates: a table it refuses must still let a password change, an account deletion and a sign-out end what is stored. */
+  #withoutCheck() {
     return storeDatabase<{ [ACCESS_TOKEN_TABLE]: AccessTokenTable }>(this.#connections, 'The access-token store');
+  }
+
+  async #db() {
+    const db = this.#withoutCheck();
+
+    await this.#tables.pass();
+
+    return db;
   }
 }
 

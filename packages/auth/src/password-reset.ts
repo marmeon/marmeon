@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Clock, commitAnyway, ContainerError, err, EventDispatcher, ok, type Result } from '@marmeon/core';
 import { Connections, secret, secretEquals, type Secret } from '@marmeon/database';
 import { mysqlTransaction, onMysql, textKey } from './mysql.ts';
-import { storeDatabase } from './store-drivers.ts';
+import { CUSTOM_TABLE_MIGRATION, KIT_MIGRATION, StoreTableCheck, storeDatabase } from './store-drivers.ts';
 import { PasswordReset } from './events.ts';
 import { assertHashable, Hasher } from './hashing.ts';
 import { AccountClaimLost, type NewPassword } from './new-password.ts';
@@ -98,6 +98,7 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
   readonly #connections: Connections;
   readonly #clock: Clock;
   readonly #table: typeof PASSWORD_RESET_TABLE;
+  readonly #tables: StoreTableCheck;
 
   /** @internal Built by the container. `table`: the table of the tokens (default `password_reset_tokens`, a plain lower-case name). */
   constructor(connections: Connections, clock: Clock, options: { readonly table?: string } = {}) {
@@ -109,6 +110,13 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
       'DatabasePasswordResetTokens',
       options.table ?? PASSWORD_RESET_TABLE,
     ) as typeof PASSWORD_RESET_TABLE;
+    this.#tables = new StoreTableCheck(connections, 'the password-reset store', [
+      {
+        table: this.#table,
+        migration: this.#table === PASSWORD_RESET_TABLE ? KIT_MIGRATION : CUSTOM_TABLE_MIGRATION,
+        unique: [{ columns: ['email'], why: 'a new reset link replaces the older one of the address' }],
+      },
+    ]);
   }
 
   /** @internal The table the tokens are in; the readiness check waits for it. */
@@ -117,7 +125,7 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
   }
 
   async create(email: string, throttleSeconds: number): Promise<Result<string, { readonly kind: 'throttled' }>> {
-    const db = this.#db();
+    const db = await this.#db();
 
     textKey(this.#connections, email, 'The e-mail address of a reset link');
     const existing = await db.selectFrom(this.#table).select('created_at').where('email', '=', email).executeTakeFirst();
@@ -142,7 +150,7 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
 
   async consume(email: string, value: string, maxAgeSeconds: number): Promise<Result<void, { readonly kind: 'invalid-token' }>> {
     if (!TOKEN.test(value)) return err({ kind: 'invalid-token' }); // malformed: no query
-    const db = this.#db();
+    const db = await this.#db();
 
     textKey(this.#connections, email, 'The e-mail address of a reset link');
     const hash = sha256(value);
@@ -179,15 +187,15 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
 
   async forget(email: string): Promise<void> {
     textKey(this.#connections, email, 'The e-mail address of a reset link');
-    await this.#db().deleteFrom(this.#table).where('email', '=', email).execute();
+    await this.#withoutCheck().deleteFrom(this.#table).where('email', '=', email).execute();
   }
 
   async forgetEveryone(): Promise<number> {
-    return Number((await this.#db().deleteFrom(this.#table).executeTakeFirst()).numDeletedRows);
+    return Number((await this.#withoutCheck().deleteFrom(this.#table).executeTakeFirst()).numDeletedRows);
   }
 
   async prune(maxAgeSeconds: number): Promise<number> {
-    const result = await this.#db()
+    const result = await this.#withoutCheck()
       .deleteFrom(this.#table)
       .where('created_at', '<=', new Date(this.#clock.now() - maxAgeSeconds * 1000))
       .executeTakeFirst();
@@ -195,8 +203,17 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
     return Number(result.numDeletedRows);
   }
 
-  #db() {
+  /** The connection of a call that only removes what is stored (a row, or a remember-me token), which the table check never gates: a table it refuses must still let a password change, an account deletion and a sign-out end what is stored. */
+  #withoutCheck() {
     return storeDatabase<{ [PASSWORD_RESET_TABLE]: PasswordResetTokenTable }>(this.#connections, 'The password-reset store');
+  }
+
+  async #db() {
+    const db = this.#withoutCheck();
+
+    await this.#tables.pass();
+
+    return db;
   }
 }
 

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Clock, ContainerError } from '@marmeon/core';
 import { Connections, isUniqueViolation, secretEquals, sql, type Secret } from '@marmeon/database';
 import { mysqlTransaction, onMysql, textKey } from './mysql.ts';
-import { storeDatabase } from './store-drivers.ts';
+import { KIT_MIGRATION, StoreTableCheck, storeDatabase } from './store-drivers.ts';
 import { assertTableName } from './table-names.ts';
 import type { AuthUserId } from './user.ts';
 import { withCode } from '@marmeon/core/internal';
@@ -92,6 +92,7 @@ export class DatabaseEmailChanges extends EmailChangeStore {
   readonly #connections: Connections;
   readonly #clock: Clock;
   readonly #users: string;
+  readonly #tables: StoreTableCheck;
 
   /** `usersTable`: the table with the accounts' `id` and `session_key` columns (default `users`, a plain lower-case name). */
   constructor(connections: Connections, clock: Clock, options: { readonly usersTable?: string } = {}) {
@@ -102,6 +103,13 @@ export class DatabaseEmailChanges extends EmailChangeStore {
     this.#connections = connections;
     this.#clock = clock;
     this.#users = usersTable;
+    this.#tables = new StoreTableCheck(connections, 'the email-change store', [
+      {
+        table: EMAIL_CHANGES_TABLE,
+        migration: KIT_MIGRATION,
+        unique: [{ columns: ['user_id'], why: 'an account has one pending change, and a second request replaces it' }],
+      },
+    ]);
   }
 
   async create(userId: AuthUserId, email: string, expiresAt: Date, sessionKey: string | null): Promise<string | undefined> {
@@ -119,7 +127,7 @@ export class DatabaseEmailChanges extends EmailChangeStore {
       select ${id}, ${email}, ${sha256(value)}, session_key, ${expiresAt}, ${new Date(this.#clock.now())}
       from ${sql.id(this.#users)} where id = ${id} and ${keyIs}
       on conflict (user_id) do update set email = excluded.email, token_hash = excluded.token_hash, session_key = excluded.session_key, expires_at = excluded.expires_at, created_at = excluded.created_at`.execute(
-      this.#db(),
+      await this.#db(),
     );
 
     return Number(result.numAffectedRows ?? 0) > 0 ? value : undefined;
@@ -128,7 +136,9 @@ export class DatabaseEmailChanges extends EmailChangeStore {
   async pending(userId: AuthUserId, email: string, value: string): Promise<Date | undefined> {
     if (!TOKEN.test(value)) return undefined; // malformed: no query
     textKey(this.#connections, email, 'The address of a change');
-    const row = await this.#db()
+    const row = await (
+      await this.#db()
+    )
       .selectFrom(EMAIL_CHANGES_TABLE)
       .select('expires_at')
       .where('user_id', '=', userId as string | number)
@@ -142,7 +152,9 @@ export class DatabaseEmailChanges extends EmailChangeStore {
   }
 
   async waiting(userId: AuthUserId): Promise<{ readonly email: string; readonly expiresAt: Date } | undefined> {
-    const row = await this.#db()
+    const row = await (
+      await this.#db()
+    )
       .selectFrom(EMAIL_CHANGES_TABLE)
       .select(['email', 'expires_at'])
       .where('user_id', '=', userId as string | number)
@@ -157,7 +169,9 @@ export class DatabaseEmailChanges extends EmailChangeStore {
     if (!TOKEN.test(value)) return undefined; // malformed: no query
     if (onMysql(this.#connections)) return this.#claimOnMysql(userId as string | number, value, now);
     // One statement decides: the row of this account, with this token, not expired — and it is gone with the answer.
-    const row = await this.#db()
+    const row = await (
+      await this.#db()
+    )
       .deleteFrom(EMAIL_CHANGES_TABLE)
       .where('user_id', '=', userId as string | number)
       .where((eb) => secretEquals(eb, 'token_hash', sha256(value)))
@@ -170,7 +184,7 @@ export class DatabaseEmailChanges extends EmailChangeStore {
   }
 
   async forget(userId: AuthUserId): Promise<void> {
-    await this.#db()
+    await this.#withoutCheck()
       .deleteFrom(EMAIL_CHANGES_TABLE)
       .where('user_id', '=', userId as string | number)
       .execute();
@@ -178,12 +192,13 @@ export class DatabaseEmailChanges extends EmailChangeStore {
 
   async prune(now: Date): Promise<number> {
     return Number(
-      (await this.#db().deleteFrom(EMAIL_CHANGES_TABLE).where('expires_at', '<=', now).executeTakeFirst()).numDeletedRows,
+      (await this.#withoutCheck().deleteFrom(EMAIL_CHANGES_TABLE).where('expires_at', '<=', now).executeTakeFirst())
+        .numDeletedRows,
     );
   }
 
   async forgetEveryone(): Promise<number> {
-    return Number((await this.#db().deleteFrom(EMAIL_CHANGES_TABLE).executeTakeFirst()).numDeletedRows);
+    return Number((await this.#withoutCheck().deleteFrom(EMAIL_CHANGES_TABLE).executeTakeFirst()).numDeletedRows);
   }
 
   /**
@@ -203,7 +218,7 @@ export class DatabaseEmailChanges extends EmailChangeStore {
     keyIs: ReturnType<typeof sql>,
     value: string,
   ): Promise<string | undefined> {
-    const db = this.#db();
+    const db = await this.#db();
     const hash = sha256(value);
     const users = sql.id(this.#users);
     const now = new Date(this.#clock.now());
@@ -254,7 +269,7 @@ export class DatabaseEmailChanges extends EmailChangeStore {
    * commit and finds no row. The share lock on the account comes after the lock on the change, the order in which a new password takes them.
    */
   async #claimOnMysql(id: string | number, value: string, now: Date): Promise<string | undefined> {
-    const db = this.#db();
+    const db = await this.#db();
     const hash = sha256(value);
 
     return mysqlTransaction(this.#connections, async () => {
@@ -294,8 +309,17 @@ export class DatabaseEmailChanges extends EmailChangeStore {
     return sql<boolean>`(exists (select 1 from ${users} where ${users}.id = ${id}${share}) and ((${sql.ref('session_key')} is null and ${account} is null) or ${sql.ref('session_key')} = ${account}))`;
   }
 
-  #db() {
+  /** The connection of a call that only removes what is stored (a row, or a remember-me token), which the table check never gates: a table it refuses must still let a password change, an account deletion and a sign-out end what is stored. */
+  #withoutCheck() {
     return storeDatabase<{ [EMAIL_CHANGES_TABLE]: EmailChangeTable }>(this.#connections, 'The email-change store');
+  }
+
+  async #db() {
+    const db = this.#withoutCheck();
+
+    await this.#tables.pass();
+
+    return db;
   }
 }
 

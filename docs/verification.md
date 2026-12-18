@@ -192,7 +192,7 @@ With private registration, a new address on the security page waits beside the o
 - **One link, one request.** The table `email_changes` keeps the pending address, the SHA-256 hash of the link's token and when it
   expires, 60 minutes after the request. `users` holds none of it, so no other module that reads `users` sees an address its owner
   has not confirmed. A newer request replaces the link. The link works only for the signed-in account it names, only
-  once and only before it expires, and only while the account's sessions have not been ended since the request.
+  once and only before it expires, and only while the account's sessions have not been ended since the request. On MySQL the store refuses a table that is not InnoDB or has no unique index on `user_id` with [D6](errors.md#server-error-codes) ([MySQL](authentication.md#mysql)).
 - **A repeated request changes nothing.** Asking again for the address that already waits leaves the change and its link as they are and
   sends no second mail, with the same answer as any request. An account also waits a minute (`AUTH_EMAIL_CHANGE_THROTTLE_SECONDS`) after a
   request that sent a link.

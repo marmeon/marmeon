@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Clock, commitAnyway, ContainerError, err, ok, type Result } from '@marmeon/core';
 import { Connections, secret, secretEquals, sql, type Generated, type Secret } from '@marmeon/database';
 import { mysqlTransaction, onMysql } from './mysql.ts';
-import { storeDatabase } from './store-drivers.ts';
+import { CUSTOM_TABLE_MIGRATION, StoreTableCheck, storeDatabase } from './store-drivers.ts';
 import type { DeviceDescription } from './device.ts';
 import { assertTableName } from './table-names.ts';
 import type { AuthUserId } from './user.ts';
@@ -228,6 +228,7 @@ export class DatabaseSignIns extends SignInStore {
   readonly #connections: Connections;
   readonly #clock: Clock;
   readonly #table: typeof SIGN_INS_TABLE;
+  readonly #tables: StoreTableCheck;
 
   /** @internal Built by the container. `table`: the table of the rows (default `sign_ins`, a plain lower-case name). */
   constructor(connections: Connections, clock: Clock, options: { readonly table?: string } = {}) {
@@ -236,6 +237,13 @@ export class DatabaseSignIns extends SignInStore {
     this.#clock = clock;
     // The statements are typed on the default name; the name given here is checked and reaches them as an identifier only.
     this.#table = assertTableName('DatabaseSignIns', options.table ?? SIGN_INS_TABLE) as typeof SIGN_INS_TABLE;
+    this.#tables = new StoreTableCheck(connections, 'the sign-in store', [
+      {
+        table: this.#table,
+        migration: this.#table === SIGN_INS_TABLE ? 'the migration of `marmeon make:sign-ins-table`' : CUSTOM_TABLE_MIGRATION,
+        unique: [],
+      },
+    ]);
   }
 
   /** @internal The table the rows are in; the readiness check waits for it. */
@@ -247,7 +255,9 @@ export class DatabaseSignIns extends SignInStore {
     const id = randomBytes(16).toString('base64url');
     const now = this.#now();
 
-    await this.#db()
+    await (
+      await this.#db()
+    )
       .insertInto(this.#table)
       .values({
         id,
@@ -265,7 +275,7 @@ export class DatabaseSignIns extends SignInStore {
 
   async seen(userId: AuthUserId, id: string, touch: boolean): Promise<boolean> {
     if (!ID.test(id)) return false;
-    const db = this.#db();
+    const db = await this.#db();
     const find = db.selectFrom(this.#table).select('last_seen_at').where('id', '=', id).where('user_id', '=', userId);
     // MySQL: this read decides whether the sign-in still exists, and inside a transaction of the app a plain read would show the snapshot, where an ended sign-in is still there.
     // A read that may write next takes the write lock at once: two requests of one session would otherwise both hold a share lock and deadlock on the upgrade.
@@ -291,7 +301,9 @@ export class DatabaseSignIns extends SignInStore {
 
   async list(userId: AuthUserId, window: SignInWindow): Promise<readonly SignInRecord[]> {
     const now = this.#clock.now();
-    const rows = await this.#db()
+    const rows = await (
+      await this.#db()
+    )
       .selectFrom(this.#table)
       .select(['id', 'user_id', 'user_agent', 'remember_until', 'signed_in_at', 'last_seen_at', 'created_at'])
       .where('user_id', '=', userId)
@@ -317,7 +329,11 @@ export class DatabaseSignIns extends SignInStore {
 
   async end(userId: AuthUserId, id: string): Promise<boolean> {
     if (!ID.test(id)) return false;
-    const result = await this.#db().deleteFrom(this.#table).where('id', '=', id).where('user_id', '=', userId).executeTakeFirst();
+    const result = await this.#withoutCheck()
+      .deleteFrom(this.#table)
+      .where('id', '=', id)
+      .where('user_id', '=', userId)
+      .executeTakeFirst();
 
     return result.numDeletedRows > 0n;
   }
@@ -327,7 +343,7 @@ export class DatabaseSignIns extends SignInStore {
   }
 
   async endEveryone(): Promise<number> {
-    const db = this.#db();
+    const db = this.#withoutCheck();
 
     // MySQL: the plain delete scans the table in primary-key order, the order of rows `endAll()` uses too, but it takes each row before its `user_id` index entry while `endAll()` takes the
     // index entry first, so the two can still deadlock and InnoDB rolls one side back. MySQL refuses a subquery on the table a statement writes.
@@ -346,7 +362,7 @@ export class DatabaseSignIns extends SignInStore {
 
   async prune(window: SignInWindow, rememberMaxAgeDays: number): Promise<number> {
     const now = this.#clock.now();
-    const db = this.#db();
+    const db = this.#withoutCheck();
     const tokenLimit = new Date(now - rememberMaxAgeDays * 86_400_000);
 
     // The conditions are written once per branch: a callback shared by both cannot be typed without `kysely`, and the contract suites run both branches.
@@ -417,7 +433,9 @@ export class DatabaseSignIns extends SignInStore {
     const now = this.#now();
     // Named by id and user: a sign-in of another account never gets a token, and a cookie is handed out only for a row that holds it.
     const result = ID.test(id)
-      ? await this.#db()
+      ? await (
+          await this.#db()
+        )
           .updateTable(this.#table)
           .set({
             remember_selector: selector,
@@ -442,7 +460,7 @@ export class DatabaseSignIns extends SignInStore {
 
   async dropToken(userId: AuthUserId, id: string): Promise<void> {
     if (!ID.test(id)) return;
-    await this.#db()
+    await this.#withoutCheck()
       .updateTable(this.#table)
       .set({ ...NO_TOKEN, updated_at: this.#now() })
       .where('id', '=', id)
@@ -454,7 +472,7 @@ export class DatabaseSignIns extends SignInStore {
     const parts = parseCookie(cookie);
 
     if (!parts) return err({ kind: 'invalid' }); // malformed: no query
-    const db = this.#db();
+    const db = await this.#db();
     const first = db
       .selectFrom(this.#table)
       .select((eb) => [
@@ -587,7 +605,7 @@ export class DatabaseSignIns extends SignInStore {
     const parts = parseCookie(cookie);
 
     if (!parts) return false;
-    const find = this.#db()
+    const find = (await this.#db())
       .selectFrom(this.#table)
       .select('id')
       .where(selectorIs(parts.selector))
@@ -605,7 +623,7 @@ export class DatabaseSignIns extends SignInStore {
 
     if (!parts) return;
     // On MySQL the row is found through the selector index first and deleted by its primary key (see `#byPrimaryKey`): a delete through the index takes the index record before the row.
-    const remove = this.#db().deleteFrom(this.#table).where(selectorIs(parts.selector));
+    const remove = this.#withoutCheck().deleteFrom(this.#table).where(selectorIs(parts.selector));
 
     await this.#byPrimaryKey(parts.selector, (id) => (id === undefined ? remove : remove.where('id', '=', id)).execute());
   }
@@ -614,7 +632,7 @@ export class DatabaseSignIns extends SignInStore {
     const parts = parseCookie(cookie);
 
     if (!parts) return err({ kind: 'invalid' });
-    const db = this.#db();
+    const db = await this.#db();
     // Scoped to the user: a cookie of another account's device is never re-stamped for this one.
     const first = db
       .selectFrom(this.#table)
@@ -676,7 +694,7 @@ export class DatabaseSignIns extends SignInStore {
    */
   async #byPrimaryKey<R>(selector: string, read: (id: string | undefined) => Promise<R>): Promise<R | undefined> {
     if (!onMysql(this.#connections)) return read(undefined);
-    const found = await this.#db().selectFrom(this.#table).select('id').where(selectorIs(selector)).executeTakeFirst();
+    const found = await this.#withoutCheck().selectFrom(this.#table).select('id').where(selectorIs(selector)).executeTakeFirst();
 
     if (found !== undefined) return read(found.id);
 
@@ -699,7 +717,7 @@ export class DatabaseSignIns extends SignInStore {
    * MySQL and, at REPEATABLE READ or SERIALIZABLE (at READ COMMITTED InnoDB releases the rows that do not match), hold every row of other accounts until the commit. Inside a transaction of the app at REPEATABLE READ or SERIALIZABLE the gaps around the account's index entries stay locked until its commit. A request that comes second waits for the first one's commit and reads no rows.
    */
   async #removeAllOf(userId: number | string, keep?: string): Promise<readonly string[]> {
-    const db = this.#db();
+    const db = this.#withoutCheck();
 
     if (!onMysql(this.#connections)) {
       const mine = db.selectFrom(this.#table).select('id').where('user_id', '=', userId).orderBy('id', 'asc').forUpdate();
@@ -727,8 +745,17 @@ export class DatabaseSignIns extends SignInStore {
     return new Date(this.#clock.now());
   }
 
-  #db() {
+  /** The connection of a call that only removes what is stored (a row, or a remember-me token), which the table check never gates: a table it refuses must still let a password change, an account deletion and a sign-out end what is stored. */
+  #withoutCheck() {
     return storeDatabase<{ [SIGN_INS_TABLE]: SignInsTable }>(this.#connections, 'The sign-in store');
+  }
+
+  async #db() {
+    const db = this.#withoutCheck();
+
+    await this.#tables.pass();
+
+    return db;
   }
 }
 
