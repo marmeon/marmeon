@@ -140,15 +140,16 @@ export class SignInThrottle {
   /**
    * A device cookie for the browser of `credentials`' owner, who just proved the password (a sign-in, a completed reset): signed under a
    * key from `APP_KEY` and bound to the account's id and its current session key, so a new password, `AccountSessions.end()` and
-   * `endEveryone()` (each writes a new key) make every earlier one worthless. `undefined` when `AUTH_DEVICE_COOKIE_DAYS` is `0`.
+   * `endEveryone()` (each writes a new key) make every earlier one worthless. `undefined` when `AUTH_DEVICE_COOKIE_DAYS` is `0` or the
+   * account has no session key: a cookie over no key could not be told apart from one of a deleted account with the same id.
    */
   issueDevice(credentials: Credentials): DeviceCookie | undefined {
-    if (this.#deviceDays === 0) return undefined;
+    if (this.#deviceDays === 0 || typeof credentials.sessionKey !== 'string') return undefined;
     const issued = Math.floor(this.#clock.now() / 1000);
     const payload = Buffer.from(
       JSON.stringify([String(idOf(credentials.user)), randomBytes(16).toString('base64url'), issued]),
     ).toString('base64url');
-    const value = `${payload}.${this.#sign(this.#deviceKeys[0]!, payload, credentials)}`;
+    const value = `${payload}.${this.#sign(this.#deviceKeys[0]!, payload, credentials.sessionKey)}`;
 
     return {
       name: this.deviceCookieName,
@@ -165,10 +166,10 @@ export class SignInThrottle {
 
   /**
    * The nonce of the device cookie when `value` is a valid, unexpired one for exactly this account (its id and current session key), else
-   * `undefined` — for a forged, expired, foreign or stale cookie and for none alike, so nothing tells which it was.
+   * `undefined` — for a forged, expired, foreign or stale cookie, an account without a session key and for none alike, so nothing tells which it was.
    */
   deviceNonce(value: unknown, credentials: Credentials): string | undefined {
-    if (this.#deviceDays === 0 || typeof value !== 'string') return undefined;
+    if (this.#deviceDays === 0 || typeof value !== 'string' || typeof credentials.sessionKey !== 'string') return undefined;
     const [payload, mac, ...rest] = value.split('.');
 
     if (payload === undefined || mac === undefined || rest.length > 0) return undefined;
@@ -176,7 +177,7 @@ export class SignInThrottle {
     let genuine = false;
 
     for (const key of this.#deviceKeys) {
-      const expected = Buffer.from(this.#sign(key, payload, credentials));
+      const expected = Buffer.from(this.#sign(key, payload, credentials.sessionKey));
 
       if (given.byteLength === expected.byteLength && timingSafeEqual(given, expected)) genuine = true;
     }
@@ -196,9 +197,9 @@ export class SignInThrottle {
     }
   }
 
-  #sign(key: Uint8Array, payload: string, credentials: Credentials): string {
+  #sign(key: Uint8Array, payload: string, sessionKey: string): string {
     return createHmac('sha256', key)
-      .update(`marmeon-auth-device-v1:${JSON.stringify([payload, credentials.sessionKey ?? null])}`)
+      .update(`marmeon-auth-device-v1:${JSON.stringify([payload, sessionKey])}`)
       .digest('base64url');
   }
 

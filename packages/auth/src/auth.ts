@@ -876,7 +876,7 @@ export class Auth {
   }
 
   /**
-   * Whether the account is still what `findForSignIn()` verified: `false` for a real change (the session key) during the check. Throws when
+   * Whether the account is still what `findForSignIn()` verified: `false` for a real change (the session key, the password hash) during the check. Throws when
    * the provider hands the session key back from only one of `findForSignIn()` and `findById()` — that is the provider's contract, not a race.
    */
   async #sameAccount(identifier: string, credentials: Credentials, current: Credentials): Promise<boolean> {
@@ -896,6 +896,11 @@ export class Auth {
 
       if (again !== undefined && again.sessionKey === undefined) throw contract('findForSignIn', 'findById');
     }
+
+    // An account created under the id of the one that was verified (a delete and a new row during the slow check) has no other trace
+    // when neither has a key, the one case `sameState()` cannot tell apart: its password hash is not the one that was verified.
+    if (credentials.sessionKey === null && current.sessionKey === null && current.passwordHash !== credentials.passwordHash)
+      return false;
 
     return this.#guard.fingerprints.sameState(current, credentials);
   }
@@ -1760,13 +1765,19 @@ export class Auth {
   /**
    * `credentials`, with a session key: an account without one gets a fresh one (`updateSessionKey(id, key, null)`, which only writes over
    * none), because a binding over no key could not be told apart from one of a deleted account that had the same id. `undefined` when
-   * another request wrote a key first.
+   * another request wrote a key first, or when the account read back after the write is not the one that was read: a delete and a new
+   * account under the same id before the write puts the key on the new row, where its password hash tells it apart.
    */
   async #withSessionKey(credentials: Credentials, caller: string): Promise<Credentials | undefined> {
     if (typeof credentials.sessionKey === 'string') return credentials;
     const rotated = await rotateSessionKey(this.#guard.users(), idOf(credentials.user), null, caller);
 
-    return rotated.kind === 'rotated' ? { ...credentials, sessionKey: rotated.key } : undefined;
+    if (rotated.kind !== 'rotated') return undefined;
+    const { read } = rotated;
+
+    if (read === undefined || read.sessionKey !== rotated.key || read.passwordHash !== credentials.passwordHash) return undefined;
+
+    return { ...credentials, sessionKey: rotated.key };
   }
 
   async #credentials(user: AuthUser): Promise<Credentials> {

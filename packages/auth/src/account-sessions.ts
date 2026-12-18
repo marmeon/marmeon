@@ -6,7 +6,7 @@ import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import { APP_GUARD_NAMES } from './guard-names.ts';
 import { forgetResetLinks } from './password-reset.ts';
 import { logQuietly } from './quiet-log.ts';
-import { idOf, UserProvider, type AuthUserId } from './user.ts';
+import { idOf, UserProvider, type AuthUserId, type Credentials } from './user.ts';
 
 /** The error for a claim on the account's row that failed while the session still fits the account: the provider's `updateSessionKey(id, k, k)` did not return `true`. */
 export function claimRefused(caller: string): Error {
@@ -96,14 +96,17 @@ export function writeRefused(caller: string): Error {
  * Replaces the session key of the account `id` by a new random one, so every other session's fingerprint stops matching.
  * `expected` is a string or `null` (compare-and-set: only while the stored key is that, `conflict` otherwise), or `undefined` to
  * write regardless — only for ending every session of an account. Throws when the provider cannot store a key, answers with the
- * old contract (no boolean), or does not hand the column back from `findById()`, since nobody would be signed out.
+ * old contract (no boolean), or does not hand the column back from `findById()`, since nobody would be signed out. `read` is the account as `findById()` answered after the
+ * write (`undefined`: gone), for a caller that must know it is still the account it meant to write to.
  */
 export async function rotateSessionKey(
   users: UserProvider,
   id: string | number,
   expected: string | null | undefined,
   caller: string,
-): Promise<{ readonly kind: 'rotated'; readonly key: string } | { readonly kind: 'conflict' }> {
+): Promise<
+  { readonly kind: 'rotated'; readonly key: string; readonly read: Credentials | undefined } | { readonly kind: 'conflict' }
+> {
   if (typeof users.updateSessionKey !== 'function') throw missingSessionKeyMethod(caller);
   const notReturned = () =>
     new Error(
@@ -126,7 +129,7 @@ export async function rotateSessionKey(
     return { kind: 'conflict' };
   }
 
-  if (credentials === undefined) return { kind: 'rotated', key };
+  if (credentials === undefined) return { kind: 'rotated', key, read: undefined };
   // A string that is not ours is a later rotation by somebody else, which ends the sessions as well. The old key, or none, means
   // the provider said it wrote and did not (or does not hand the column back).
   if (
@@ -136,7 +139,7 @@ export async function rotateSessionKey(
     throw notReturned();
   }
 
-  return { kind: 'rotated', key };
+  return { kind: 'rotated', key, read: credentials };
 }
 
 /** The error for a sign-in store without a method that ends sign-ins (JavaScript, a cast; a TypeScript store cannot leave it out). */

@@ -1,4 +1,4 @@
-import { Container, createApplication, defineModule, listen, type ServiceProvider } from '@marmeon/core';
+import { Container, createApplication, defineModule, err, listen, type ServiceProvider } from '@marmeon/core';
 import { CacheServiceProvider } from '@marmeon/cache';
 import { Connections, DatabaseServiceProvider, Migrator } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
@@ -8,7 +8,16 @@ import { CsrfProtection, SessionServiceProvider } from '@marmeon/session';
 import { afterAll, describe, expect, it } from 'vitest';
 import { COMPLETE_PENDING, READ_PENDING, SIGN_IN_VERIFIED } from './auth.ts';
 import { defineGuard, type GuardAuth } from './define-guard.ts';
-import { Auth, AuthServiceProvider, Hasher, SignInFailed, TwoFactorState, UserProvider, type AuthUser } from './index.ts';
+import {
+  Auth,
+  AuthServiceProvider,
+  Hasher,
+  PasswordBroker,
+  SignInFailed,
+  TwoFactorState,
+  UserProvider,
+  type AuthUser,
+} from './index.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { twoFactorState } from './test-helpers/stores.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
@@ -28,7 +37,30 @@ class AppUsers extends MemoryUsers<AuthUser> {
   /** What `updateSessionKey(…, null)` does: write (the contract), claim to write and not, or lose to a key somebody else wrote first. */
   firstKey: 'writes' | 'forgets' | 'loses' = 'writes';
 
+  /** Runs once before the next `findById()` reads its row: another request landing in the middle of a slow sign-in. */
+  beforeRead: (() => void) | undefined;
+
+  override async findById(id: number) {
+    const hook = this.beforeRead;
+
+    this.beforeRead = undefined;
+    hook?.();
+    const found = await super.findById(id);
+
+    return this.omitHash && found ? { ...found, passwordHash: null } : found;
+  }
+
+  /** Runs once before the next first key write: another request landing between the read of the account and the write. */
+  beforeKeyWrite: (() => void) | undefined;
+
   override async updateSessionKey(id: number, key: string, expected: string | null | undefined): Promise<boolean> {
+    if (expected === null) {
+      const hook = this.beforeKeyWrite;
+
+      this.beforeKeyWrite = undefined;
+      hook?.();
+    }
+
     if (expected === null && this.firstKey === 'forgets') return true;
     if (expected === null && this.firstKey === 'loses') {
       this.firstKey = 'writes';
@@ -37,8 +69,23 @@ class AppUsers extends MemoryUsers<AuthUser> {
       return false;
     }
 
-    return super.updateSessionKey(id, key, expected);
+    const wrote = await super.updateSessionKey(id, key, expected);
+
+    if (expected === null && wrote) {
+      const hook = this.afterKeyWrite;
+
+      this.afterKeyWrite = undefined;
+      hook?.();
+    }
+
+    return wrote;
   }
+
+  /** Runs once right after the next first key write, before `findById()` reads it back. */
+  afterKeyWrite: (() => void) | undefined;
+
+  /** A provider whose `findById()` leaves the password hash out. */
+  omitHash = false;
 }
 
 const app = new AppUsers();
@@ -161,6 +208,10 @@ type Guard = 'app' | 'office';
 async function boot(driver: 'memory' | 'file', options: { factor?: boolean } = {}) {
   app.rows.clear();
   app.firstKey = 'writes';
+  app.beforeRead = undefined;
+  app.beforeKeyWrite = undefined;
+  app.afterKeyWrite = undefined;
+  app.omitHash = false;
   office.rows.clear();
   Failures.seen = [];
   const application = await createApplication(
@@ -238,7 +289,10 @@ async function boot(driver: 'memory' | 'file', options: { factor?: boolean } = {
     return { send, jar };
   };
 
-  return { hasher, browser, signInRows };
+  const broker = (guard: Guard) =>
+    application.container.make(guard === 'app' ? PasswordBroker : (OfficeGuard.PasswordBroker as never)) as PasswordBroker;
+
+  return { hasher, browser, signInRows, broker };
 }
 
 const GUEST = { check: false, id: null, email: null };
@@ -441,5 +495,149 @@ describe('a passkey sign-in of an account without a session key', () => {
     expect((await device.send('app', 'passkey')).body).toEqual({ ok: true });
     expect((await device.send('app', 'who')).body).toEqual({ check: true, id: 7, email: OLD.email });
     expect(app.rows.get(7)!.key).toEqual(expect.stringMatching(/^[\w-]{43}$/));
+  });
+});
+
+describe.each(['app', 'office'] as const)('a reset link of a deleted account, the %s guard', (guard) => {
+  const { users } = usersOf(guard);
+
+  /** Account 7 asks for a link, its row is deleted (the link row stays), and another account takes the id and the address. */
+  async function reuse(newKey: string | null) {
+    const booted = await boot('memory');
+    const newHash = await booted.hasher.make('new password');
+
+    users.add(OLD, await booted.hasher.make('old password'));
+    const issued = await booted.broker(guard).createToken(OLD.email);
+
+    expect(issued.ok, 'the link is made').toBe(true);
+    const token = issued.ok ? issued.value.token : '';
+
+    users.rows.delete(7);
+    users.add({ ...NEW, email: OLD.email }, newHash, newKey);
+
+    return { ...booted, token, before: users.rows.get(7)!.hash };
+  }
+
+  it('does not set the password of the new account with the same id and address', async () => {
+    const { broker, token, before } = await reuse(null);
+
+    expect(await broker(guard).reset(OLD.email, token, 'taken over')).toEqual(err({ kind: 'invalid-token' }));
+    expect(users.rows.get(7)!.hash, 'the password of the new account').toBe(before);
+  });
+
+  it('does not set it when the new account holds a key of its own either', async () => {
+    const { broker, token, before } = await reuse('n'.repeat(43));
+
+    expect(await broker(guard).reset(OLD.email, token, 'taken over')).toEqual(err({ kind: 'invalid-token' }));
+    expect(users.rows.get(7)!.hash).toBe(before);
+    expect(users.rows.get(7)!.key).toBe('n'.repeat(43));
+  });
+});
+
+describe('a sign-in whose password check spans the deletion of its account', () => {
+  it('does not sign the holder of the old password into a new account that took the id, and writes no key for it', async () => {
+    const { hasher, browser } = await boot('memory');
+    const newHash = await hasher.make('new password');
+
+    app.add(OLD, await hasher.make('old password'));
+    // The slow check has verified the old password; the account is deleted and another one, without a key either, takes the id.
+    app.beforeRead = () => {
+      app.rows.delete(7);
+      app.add(NEW, newHash);
+    };
+
+    const device = browser();
+
+    expect((await device.send('app', 'login', login(OLD.email, 'old password'))).body).toEqual({
+      ok: false,
+      kind: 'invalid-credentials',
+    });
+    expect(Failures.seen).toEqual([OLD.email]);
+    expect((await device.send('app', 'who')).body).toEqual(GUEST);
+    expect(app.rows.get(7)!.key, 'no key is written for the new account').toBeNull();
+  });
+});
+
+describe('the first key write of an account that is replaced just before it', () => {
+  it('signs nobody in when a new account with another password took the id between the read and the write', async () => {
+    const { hasher, browser } = await boot('memory');
+    const newHash = await hasher.make('new password');
+
+    app.add(OLD, await hasher.make('old password'));
+    app.beforeKeyWrite = () => {
+      app.rows.delete(7);
+      app.add(NEW, newHash);
+    };
+
+    const device = browser();
+
+    expect((await device.send('app', 'login', login(OLD.email, 'old password'))).body).toEqual({
+      ok: false,
+      kind: 'invalid-credentials',
+    });
+    expect(Failures.seen).toEqual([OLD.email]);
+    expect((await device.send('app', 'who')).body).toEqual(GUEST);
+  });
+
+  it('makes no reset link for the account that was read, and consumes its own row', async () => {
+    const { hasher, broker } = await boot('memory');
+
+    app.add(OLD, await hasher.make('old password'));
+    const newHash = await hasher.make('new password');
+
+    app.beforeKeyWrite = () => {
+      app.rows.delete(7);
+      app.add({ ...NEW, email: OLD.email }, newHash);
+    };
+
+    expect(await broker('app').createTokenForTrustedCaller(OLD.email)).toEqual(err({ kind: 'not-found' }));
+    expect(await broker('app').createTokenForTrustedCaller(OLD.email), 'no row throttles the next request').toMatchObject({
+      ok: true,
+    });
+  });
+});
+
+describe('the account read back after the first key write', () => {
+  it.each([
+    ['is gone', (hook: () => void) => (app.afterKeyWrite = hook), () => app.rows.delete(7)],
+    [
+      'holds another key than the one written',
+      (hook: () => void) => (app.afterKeyWrite = hook),
+      () => (app.rows.get(7)!.key = 'z'.repeat(43)),
+    ],
+  ] as const)(
+    'signs nobody in and makes no reset link when it %s, and its own row is consumed',
+    async (_name, install, change) => {
+      const { hasher, browser, broker } = await boot('memory');
+
+      app.add(OLD, await hasher.make('old password'));
+      install(() => void change());
+      const device = browser();
+
+      expect((await device.send('app', 'login', login(OLD.email, 'old password'))).body).toEqual({
+        ok: false,
+        kind: 'invalid-credentials',
+      });
+      expect((await device.send('app', 'who')).body).toEqual(GUEST);
+
+      app.rows.clear();
+      app.add(OLD, await hasher.make('old password'));
+      install(() => void change());
+      expect(await broker('app').createTokenForTrustedCaller(OLD.email)).toEqual(err({ kind: 'not-found' }));
+      app.rows.clear();
+      app.add(OLD, await hasher.make('old password'));
+      expect(await broker('app').createTokenForTrustedCaller(OLD.email), 'no row throttles the next request').toMatchObject({
+        ok: true,
+      });
+    },
+  );
+
+  it('still signs a keyed account in when findById() leaves the password hash out', async () => {
+    const { hasher, browser } = await boot('memory');
+
+    app.add(OLD, await hasher.make('old password'), 'k'.repeat(43));
+    app.omitHash = true;
+
+    expect((await browser().send('app', 'login', login(OLD.email, 'old password'))).body).toEqual({ ok: true });
   });
 });

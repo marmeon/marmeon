@@ -65,8 +65,14 @@ class Users {
     return true;
   }
 
-  async updateSessionKey() {
-    return false;
+  /** Compare-and-set, as the contract says: a reset link of an account without a key writes one first. */
+  async updateSessionKey(id: number, key: string, expected: string | null | undefined) {
+    const account = this.accounts.get(Number(id));
+
+    if (account === undefined || (expected !== undefined && account.key !== expected)) return false;
+    account.key = key;
+
+    return true;
   }
 
   async updateEverySessionKey() {

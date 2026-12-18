@@ -132,7 +132,7 @@ your own that leaves one out does not compile.
 `Credentials` is `{ user, passwordHash, sessionKey }`: the hash travels next to the user, never inside it, so it cannot reach a page by
 accident. A user who cannot sign in with a password has `passwordHash: null`. The `sessionKey` is a value of
 the account that ends its other sessions when it changes, as [signing out without a password](#signing-out-other-devices-without-a-password)
-explains; it is `null` for an account that has none yet. The first sign-in writes one with `updateSessionKey(id, key, null)`. A session, a remember-me token or a waiting second factor never fits an account without a key. So a session of a deleted account never opens a new account with the same id. A provider that does not store the key `updateSessionKey()` wrote, or does not hand it back from `findById()`, fails that sign-in with error A5. Both `findById()` and `findForSignIn()` must return it: a `findForSignIn()` that
+explains; it is `null` for an account that has none yet. The first sign-in or the first reset link writes one with `updateSessionKey(id, key, null)`. A session, a remember-me token, a waiting second factor, a reset link or a device cookie never fits an account without a key. So a session of a deleted account never opens a new account with the same id. A provider that does not store the key `updateSessionKey()` wrote, or does not hand it back from `findById()`, fails that sign-in or `createToken()` with error A5. Both `findById()` and `findForSignIn()` must return it: a `findForSignIn()` that
 leaves out a key `findById()` returns makes `attempt()` throw, and a bad sign-in is not what it reports. `findForSignIn()` gets what the person typed after
 the request's schema normalized it; the starter kit's schema trims the address and makes it lower case. Compare it exactly (binary,
 case-sensitive) with the stored, normalized address: a database collation that treats `é` and `e`, or trailing spaces, as equal finds
@@ -149,7 +149,7 @@ The framework reads it back after the write and refuses a provider that ignored 
 codes](errors.md#server-error-codes)). The answer must be a boolean: a provider that returns nothing is refused with the same error at
 the first write, since it could turn a reset back without anyone noticing.
 
-A new password of the signed-in user (`updatePassword()`) also passes `expectedSessionKey`, the key its session was checked against, and so does a reset, with the key its link was sealed against (`null` only for a link sealed over no key). With `sessionKey`, write only where the stored key equals it, in the **same** statement
+A new password of the signed-in user (`updatePassword()`) also passes `expectedSessionKey`, the key its session was checked against, and so does a reset, with the key its link was sealed against. With `sessionKey`, write only where the stored key equals it, in the **same** statement
 (`session_key IS NULL` for `null`, else `session_key = ?`), and return `false` otherwise: an `AccountSessions.end()` that landed after the
 session was checked has replaced the key, and a password change must not write over it, or the session `end()` just ended would come
 back. A `false` there is no contract break: `updatePassword()` signs this session out and throws, and a reset ends with `invalid-token` and its link used up. That holds for a reset when the account is gone or its key is not the one the link was sealed against; a `false` over an unchanged key stays error A5 (inside a transaction of yours on MySQL every `false` of a reset ends it with `invalid-token`: [MySQL](#mysql)). **A provider must evaluate
@@ -346,7 +346,8 @@ Anyone who knows only an address can use up the account's ceiling and so keep it
 password reset, gets a signed, long-lived cookie (`marmeon_device`, with the `__Host-` prefix over HTTPS; `HttpOnly`, `SameSite`
 and `Secure` as the session's cookies). It holds the account's id, a random nonce and the date, signed with an HMAC under a key
 derived from `APP_KEY` and bound to the account's session key, so a new password, `AccountSessions.end()` and `endEveryone()` make
-every earlier cookie worthless when the provider keeps a session key (with `null` the cookies survive, as do the sessions). The browser that
+every earlier cookie worthless. A cookie is issued only for an account that has a session key (the first sign-in or the first reset
+link writes one), and no cookie counts for an account without one. The browser that
 changed the password gets a new cookie from `auth.deviceCookie()`, and so does one that finishes a second factor after a typed password. `AUTH_DEVICE_COOKIE_DAYS` sets how long it lasts (default 90, `0` turns it off). With a valid cookie for
 exactly the account found, an attempt does not count against the shared ceiling but against the cookie's own limit of ten an hour; past
 it, the cookie counts as none until the hour is over. The limit per client always applies. A cookie that does not fit (none, forged,
@@ -391,7 +392,7 @@ to the session:
 - **A fingerprint, not the key.** The session keeps an HMAC-SHA256 of the account's id and session key, under a key derived from
   `APP_KEY`, never the session key itself. Whoever reads the database cannot compute one, so a stolen copy of the table is no way into
   a session store. The password hash is not part of it, so a rehash at sign-in ends no session. Two accounts never share one. An
-  account without a key matches none. Its first sign-in writes the key. **Rotating `APP_KEY`:** move the old key to `APP_PREVIOUS_KEYS`, and the fingerprints made under it stay valid; without
+  account without a key matches none. Its first sign-in or first reset link writes the key. **Rotating `APP_KEY`:** move the old key to `APP_PREVIOUS_KEYS`, and the fingerprints made under it stay valid; without
   it, every session and every remember-me token of every account ends once.
 - **A fresh page.** The browser loads the next page in full, so no page kept in its memory from before the sign-in comes back. A
   sign-in by the remember-me cookie continues the same person's session and skips this.
@@ -1211,8 +1212,7 @@ A failure of the session store is logged and not thrown, inside a transaction an
 Outside a transaction, after the delete committed, everything runs at once, and a failing sign-in, token or link store throws and leaves the later steps for a second call: `forget()` is safe to repeat. Inside a transaction, the sessions
 store and the live streams follow the commit, and nothing of that runs after a rollback. After the commit `forget()` also deletes the sign-ins, API tokens,
 reset links and pending change of address that a request stored since, which narrows the following window and does not close it: a request that read the account before the
-delete committed can still store a reset link after that. That link is bound to the deleted account's id and session key, so it opens no account made later under the address, as long as that account
-has a session key or your ids are never reused ([the link](passwords.md#the-link)). It holds the address's resend lock (`AUTH_RESET_THROTTLE_SECONDS`,
+delete committed can still store a reset link after that. That link is bound to the deleted account's id and session key, so it opens no account made under the address after the link was made, even one with the same id ([the link](passwords.md#the-link)); the one window is a delete and a new account with the same id while the request that makes the link runs, and the mail goes to that address anyway. It holds the address's resend lock (`AUTH_RESET_THROTTLE_SECONDS`,
 60 seconds by default) and stays in the table until `marmeon auth:prune-tokens` deletes it once `AUTH_RESET_MINUTES` have passed, or a new link replaces it.
 Delete the links of an address in the transaction that invites the same address again, so a new invitation is not throttled by it.
 

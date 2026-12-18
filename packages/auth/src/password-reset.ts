@@ -9,7 +9,8 @@ import { AccountClaimLost, type NewPassword } from './new-password.ts';
 import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import type { DeviceCookie } from './sign-in-throttle.ts';
 import { assertTableName } from './table-names.ts';
-import { assertSignInFinder, idOf, type AuthUser } from './user.ts';
+import { rotateSessionKey } from './account-sessions.ts';
+import { assertSignInFinder, idOf, type AuthUser, type Credentials, type UserProvider } from './user.ts';
 import { withCode } from '@marmeon/core/internal';
 
 /** The table the app's migration creates (`make:auth` writes it) — see {@link PasswordResetTokenTable}. */
@@ -220,26 +221,27 @@ export class PasswordBroker {
 
   /**
    * A token (`<value>.<seal>`; it opens only the account it was made for, while that account keeps its session key: see `docs/passwords.md#the-link`) for `email` (trimmed and lower-case, as the starter kit's `SendPasswordResetLinkRequest` makes it: the store keys links by it, and ending sessions or a new password deletes the link under that form), or an `err` of kind `unavailable`. There is one kind for an unknown e-mail and for
-   * one within `AUTH_RESET_THROTTLE_SECONDS` of the last token, so the answer never tells whether an account exists. A trusted caller that must tell the two apart uses `createTokenForTrustedCaller()`. Throws when `findForSignIn()` returns a `sessionKey` that is neither a string nor `null`.
+   * one within `AUTH_RESET_THROTTLE_SECONDS` of the last token, so the answer never tells whether an account exists. A trusted caller that must tell the two apart uses `createTokenForTrustedCaller()`. An account without a session key gets one when its link is made. Throws when `findForSignIn()` returns a `sessionKey` that is neither a string nor `null`.
    */
   async createToken(email: string): Promise<Result<{ user: AuthUser; token: string }, { readonly kind: 'unavailable' }>> {
-    const issued = await this.#issue(email);
+    const issued = await this.#issue(email, 'PasswordBroker.createToken()');
 
     // Rebuilt, never forwarded: one kind, so the answer never tells whether an account exists.
     return issued.ok ? issued : err({ kind: 'unavailable' });
   }
 
   /**
-   * Like `createToken()` (its token is sealed to the account just the same), but tells an address without an account (`not-found`) from one whose last link is too young (`throttled`). Its answer must never reach a response of a public form or of an API anyone can call, since it tells whether an account exists. Pass the address trimmed and in lower case, as for `createToken()`: links are stored and deleted under that form. See `docs/passwords.md#from-a-trusted-caller`. Throws like `createToken()` for a `sessionKey` that is neither a string nor `null`.
+   * Like `createToken()` (its token is sealed to the account just the same), but tells an address without an account (`not-found`) from one whose last link is too young (`throttled`). Its answer must never reach a response of a public form or of an API anyone can call, since it tells whether an account exists. Pass the address trimmed and in lower case, as for `createToken()`: links are stored and deleted under that form. See `docs/passwords.md#from-a-trusted-caller`. An account without a session key gets one, as for `createToken()`. Throws like `createToken()` for a `sessionKey` that is neither a string nor `null`.
    */
   async createTokenForTrustedCaller(
     email: string,
   ): Promise<Result<{ user: AuthUser; token: string }, { readonly kind: 'not-found' } | { readonly kind: 'throttled' }>> {
-    return this.#issue(email);
+    return this.#issue(email, 'PasswordBroker.createTokenForTrustedCaller()');
   }
 
   async #issue(
     email: string,
+    caller: string,
   ): Promise<Result<{ user: AuthUser; token: string }, { readonly kind: 'not-found' } | { readonly kind: 'throttled' }>> {
     const users = this.#guard.users();
 
@@ -258,8 +260,58 @@ export class PasswordBroker {
     const created = await this.#guard.passwordResets().create(email, this.#guard.settings.resetThrottleSeconds);
 
     if (!created.ok) return err({ kind: 'throttled' });
+    const bound = await this.#keyed(users, email, found, caller);
 
-    return ok({ user: found.user, token: `${created.value}.${this.#guard.fingerprints.resetSeal(created.value, found)}` });
+    if (bound === undefined) {
+      // The account this request read is gone or was replaced: no link may leave for it. Only this request's own row goes, so it does
+      // not throttle the new account's first link, and a link stored meanwhile for that account (an invitation) stays.
+      await this.#guard.passwordResets().consume(email, created.value, this.#guard.settings.resetMinutes * 60);
+
+      return err({ kind: 'not-found' });
+    }
+
+    return ok({ user: found.user, token: `${created.value}.${this.#guard.fingerprints.resetSeal(created.value, bound)}` });
+  }
+
+  /**
+   * The account with a session key a link can be sealed to. An account that has none gets one: the write is a compare-and-set over
+   * `null` only, so an anonymous request can never replace a key, and an account without a key has no live binding to end. Another
+   * request that wrote first wins, and its key is the one the link is sealed to. `undefined` when the account is gone, another one holds its
+   * address now, the provider's two reads disagree (no key after a lost write) or its password hash changed.
+   */
+  async #keyed(users: UserProvider, email: string, found: Credentials, caller: string): Promise<Credentials | undefined> {
+    if (found.sessionKey !== null) return found;
+    const rotated = await rotateSessionKey(users, idOf(found.user), null, caller);
+
+    if (rotated.kind === 'rotated') {
+      // The row read back after the write is the account that was read: a new one under the same id, written before, holds our key now.
+      const { read } = rotated;
+
+      if (read === undefined || read.sessionKey !== rotated.key || read.passwordHash !== found.passwordHash) return undefined;
+
+      return { ...found, sessionKey: rotated.key };
+    }
+
+    const again = await users.findForSignIn(email);
+
+    // The same account, not one created under its id meanwhile: its password hash is the one this request read (none equals none).
+    if (
+      again === undefined ||
+      again.sessionKey === null ||
+      String(idOf(again.user)) !== String(idOf(found.user)) ||
+      again.passwordHash !== found.passwordHash
+    )
+      return undefined;
+    if (typeof again.sessionKey !== 'string')
+      throw new Error(
+        withCode(
+          'A5',
+          `auth: ${users.constructor.name}.findForSignIn() returned no sessionKey, but findById() returns one for this account. ` +
+            'Hand the stored key back from both methods (see docs/authentication.md#the-user-type-and-where-users-come-from).',
+        ),
+      );
+
+    return again;
   }
 
   /**
@@ -276,7 +328,7 @@ export class PasswordBroker {
 
   /**
    * Sets `password` if `token` (`<value>.<seal>`) belongs to `email`, to the account it was made for (its id and session key still the same), and is unused and fresh: `ok` with the user. One answer — an `err` of
-   * kind `invalid-token` — for an unknown e-mail and a wrong, used or expired token, or a link not sealed to this account (malformed, made for an account that is gone or has a new session key), so the answer never tells whether an account exists. With
+   * kind `invalid-token` — for an unknown e-mail and a wrong, used or expired token, or a link not sealed to this account (malformed, made for an account that is gone, has a new session key or has none now), so the answer never tells whether an account exists. With
    * `AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE=true`, or when the address is not confirmed (`email_verified_at` is `null`), every API token
    * of the user is revoked in the transaction of the new hash.
    */
@@ -298,7 +350,7 @@ export class PasswordBroker {
     const found = await users.findForSignIn(email);
 
     // The link opens the account it was issued for, not whichever one holds the address now (it may have been deleted and registered again).
-    if (!found || !validSessionKey(found.sessionKey) || !this.#guard.fingerprints.resetSealMatches(seal, part, found))
+    if (!found || typeof found.sessionKey !== 'string' || !this.#guard.fingerprints.resetSealMatches(seal, part, found))
       return commitAnyway(err({ kind: 'invalid-token' })); // the token is used up for good
     const hash = await this.#hasher.make(password);
     let stored: Awaited<ReturnType<NewPassword['store']>>;

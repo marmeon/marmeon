@@ -140,7 +140,7 @@ describe('deleting an account of the guard of a package', () => {
     expect(await invitedAgain(eve.email)).toBe(true);
   });
 
-  it('opens no editor invited again under the address with a link stored after the delete committed, and the invitation’s own link works', async () => {
+  it('makes no link when the editor is deleted and invited again under the address meanwhile, and the invitation’s own link works', async () => {
     const broker = app.make(OfficeGuard.PasswordBroker);
     const original = OfficeUserRepository.prototype.findForSignIn;
     let invited: number | undefined;
@@ -160,11 +160,11 @@ describe('deleting an account of the guard of a package', () => {
     });
     const created = await broker.createToken(eve.email);
 
-    if (!created.ok) throw new Error('no token');
-    expect(spy).toHaveBeenCalledOnce();
+    expect(spy, 'the lookup and the read after the lost key write').toHaveBeenCalledTimes(2);
     expect(invited, 'the replaced lookup ran: the editor was deleted and invited again').toBeDefined();
     expect(invited).not.toBe(eve.id);
-    expect(await count('office_password_reset_tokens', ['email', eve.email]), 'the link was written after the delete').toBe(1);
+    expect(created, 'no link leaves for the account that was read').toStrictEqual({ ok: false, error: { kind: 'unavailable' } });
+    expect(await count('office_password_reset_tokens', ['email', eve.email]), 'the link written meanwhile is removed').toBe(0);
     const read = () =>
       app
         .make(Connections)
@@ -173,14 +173,8 @@ describe('deleting an account of the guard of a package', () => {
         .select((eb) => ['id', secret(eb, 'password'), secret(eb, 'session_key')])
         .where('id', '=', invited!)
         .executeTakeFirstOrThrow();
-    const before = await read();
 
-    expect(await broker.reset(eve.email, created.value.token, 'a new password that is long enough')).toStrictEqual({
-      ok: false,
-      error: { kind: 'invalid-token' },
-    });
-    expect(await read(), 'the invited editor is unchanged').toEqual(before);
-    expect(await count('office_password_reset_tokens', ['email', eve.email]), 'the link is spent').toBe(0);
+    expect((await read()).session_key, 'the invited editor has no key written for it').toBeNull();
 
     const invitation = await broker.createTokenForTrustedCaller(eve.email);
 
