@@ -57,6 +57,7 @@ export type {
 export { useAction, usePendingSubmissions } from './use-action.ts';
 export type {
   ActionError,
+  ActionErrorKey,
   ActionField,
   ActionReload,
   ActionResultOf,

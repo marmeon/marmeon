@@ -72,6 +72,9 @@ function Profile({ links, activity }: { links: Link[]; activity: string }) {
       </button>
       <p data-testid="pending">{String(remove.pending)}</p>
       <p data-testid="errors">{JSON.stringify(add.errors)}</p>
+      <button type="button" data-testid="clear-path" onClick={() => add.clearErrors('items.0.name')}>
+        clear
+      </button>
       <p data-testid="exception">{remove.exception?.type === 'server' ? remove.exception.status : ''}</p>
       <p data-testid="conflict">{JSON.stringify(remove.conflict ?? null)}</p>
       <p data-testid="activity">{activity}</p>
@@ -303,6 +306,25 @@ describe('useAction', () => {
     await until(() => expect($('errors').textContent).toBe('{"label":"Taken."}'));
     expect($('errors').textContent).toBe('{"label":"Taken."}');
     expect(container.querySelectorAll('[data-testid="ghost"]')).toHaveLength(0);
+  });
+
+  it('keys a 422 by path: errors reads `a.0.b`, and clearErrors(path) removes only that key', async () => {
+    await mount(profile(['Notes']));
+    server = () =>
+      respond(
+        {
+          message: 'The given data was invalid.',
+          errors: { 'items.0.name': ['Taken.'], 'items.1.name': ['Too short.'], _: ['Check the whole.'] },
+        },
+        422,
+      );
+    await click('add');
+    await until(() =>
+      expect($('errors').textContent).toBe('{"items.0.name":"Taken.","items.1.name":"Too short.","_":"Check the whole."}'),
+    );
+
+    await click('clear-path');
+    expect($('errors').textContent).toBe('{"items.1.name":"Too short.","_":"Check the whole."}');
   });
 
   it('revalidateOnBack: Back shows the profile from memory at once, then reloads only `activity` — the view says so', async () => {

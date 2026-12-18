@@ -15,7 +15,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import { MarmeonApp } from './app.tsx';
 import type { ResolvePage } from './pages.ts';
 import { refusal, testWindow } from './testing-server.ts';
-import type { ActionField } from './use-action.ts';
+import type { ActionErrorKey } from './use-action.ts';
 
 // The History fallback: a test window has no Navigation API, and the navigator warns in every test without it.
 const HISTORY = [await loadHistoryFallback()];
@@ -68,7 +68,7 @@ export type TestActionAnswer<N extends string> =
       : never)
   | {
       readonly kind: 'invalid';
-      readonly errors: Partial<Record<ActionField<N>, string | readonly string[]>>;
+      readonly errors: Partial<Record<ActionErrorKey<N>, string | readonly string[]>>;
       readonly message?: string;
     }
   | (ActionConflicts<N> extends true
