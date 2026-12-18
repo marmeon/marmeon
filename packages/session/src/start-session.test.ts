@@ -1240,6 +1240,7 @@ describe('when the store fails while the session is settled', () => {
       if (failing) throw failing;
     });
     session.afterEnd(async () => void order.push(`ended: ${await stored()}`));
+    session.unlessSaved(async () => void order.push(`unsaved: ${await stored()}`));
   };
 
   it('runs afterSave once the new session is written and afterEnd once the old id is destroyed, in the order queued', async () => {
@@ -1251,7 +1252,7 @@ describe('when the store fails while the session is settled', () => {
     expect(order).toEqual(['saved: new stored, old gone', 'ended: new stored, old gone']);
   });
 
-  it('runs afterEnd but not afterSave when the new session cannot be written', async () => {
+  it('runs afterEnd and unlessSaved but not afterSave when the new session cannot be written', async () => {
     const { application, id, store } = await visitor();
     const order: string[] = [];
     const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
@@ -1264,10 +1265,10 @@ describe('when the store fails while the session is settled', () => {
       write.mockRestore();
     }
 
-    expect(order).toEqual(['ended: new missing, old gone']);
+    expect(order).toEqual(['ended: new missing, old gone', 'unsaved: new missing, old gone']);
   });
 
-  it('runs neither while the old id is still stored', async () => {
+  it('runs only unlessSaved while the old id is still stored', async () => {
     const { application, id, store } = await visitor();
     const order: string[] = [];
     const destroy = vi.spyOn(store, 'destroy').mockRejectedValue(new Error('store down'));
@@ -1280,7 +1281,79 @@ describe('when the store fails while the session is settled', () => {
       destroy.mockRestore();
     }
 
-    expect(order).toEqual([]);
+    expect(order).toEqual(['unsaved: new missing, old stored']);
+  });
+
+  it('runs unlessSaved when a new session has nothing to keep and is not written', async () => {
+    const { application } = await visitor();
+    const ran: string[] = [];
+    const { session, outcome } = await callDirectly(
+      application,
+      '',
+      (session) => {
+        session.regenerate();
+        session.unlessSaved(async () => void ran.push('unsaved'));
+      },
+      SUCCEEDS,
+    );
+
+    expect((await outcome).status).toBe(200);
+    expect(ran).toEqual(['unsaved']);
+    expect(session.readOnly).toBe(true);
+  });
+
+  it('runs unlessSaved and answers with the error when the settlement itself throws', async () => {
+    const { application, id } = await visitor();
+    const ran: string[] = [];
+    const settle = vi.spyOn(Session.prototype, 'settle').mockRejectedValue(new Error('bug'));
+
+    try {
+      const { outcome } = await callDirectly(
+        application,
+        id,
+        (session) => {
+          session.regenerate();
+          session.afterSave(async () => void ran.push('saved'));
+          session.afterEnd(async () => void ran.push('ended'));
+          session.unlessSaved(async () => void ran.push('unsaved'));
+        },
+        SUCCEEDS,
+      );
+
+      await expect(outcome).rejects.toThrow('bug');
+    } finally {
+      settle.mockRestore();
+    }
+
+    expect(ran).toEqual(['unsaved']);
+  });
+
+  it('answers with the store error and reports an unlessSaved effect that fails as well', async () => {
+    const { application, id, store, logged } = await visitor();
+    const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+
+    try {
+      const { outcome } = await callDirectly(
+        application,
+        id,
+        (session) => {
+          session.regenerate();
+          session.put('visits', 7);
+          session.unlessSaved(async () => {
+            throw new Error('undo broke');
+          });
+        },
+        SUCCEEDS,
+      );
+
+      await expect(outcome).rejects.toThrow('store down');
+    } finally {
+      write.mockRestore();
+    }
+
+    expect(logged).toContain(
+      'warn An effect that runs once the session is settled (a SignedIn or SignedOut listener, or an unlessSaved() effect) failed as well',
+    );
   });
 
   it('answers with the error of an effect that fails, runs the others all the same, and the session stays saved', async () => {
@@ -1322,7 +1395,7 @@ describe('when the store fails while the session is settled', () => {
 
     await expect(outcome).rejects.toThrow('first broke');
     expect(ran).toEqual(['first', 'second', 'third']);
-    expect(logged.filter((line) => line.startsWith('warn A further listener'))).toHaveLength(1);
+    expect(logged.filter((line) => line.startsWith('warn A further effect'))).toHaveLength(1);
   });
 
   it('refuses a write of an effect with an error, and locks the session as before afterwards', async () => {
@@ -1361,7 +1434,9 @@ describe('when the store fails while the session is settled', () => {
 
     await expect(outcome).rejects.toThrow('route broke');
     expect(order).toEqual(['saved: new stored, old gone', 'ended: new stored, old gone']);
-    expect(logged).toContain('warn A listener that runs once the session is settled failed as well');
+    expect(logged).toContain(
+      'warn An effect that runs once the session is settled (a SignedIn or SignedOut listener, or an unlessSaved() effect) failed as well',
+    );
   });
 
   it('afterSave and afterEnd on a locked session throw instead of queueing what never runs', async () => {
@@ -1375,6 +1450,7 @@ describe('when the store fails while the session is settled', () => {
     session.lock(() => false);
     expect(() => session.afterSave(late)).toThrow(/afterSave\(\) on a session that is saved already/);
     expect(() => session.afterEnd(late)).toThrow(/afterEnd\(\) on a session that is saved already/);
+    expect(() => session.unlessSaved(late)).toThrow(/unlessSaved\(\) on a session that is saved already/);
     expect((await session.settle()).effects).toEqual([]);
     expect(late).not.toHaveBeenCalled();
   });

@@ -32,12 +32,12 @@ export interface SessionLease {
   confirm(): Promise<boolean>;
 }
 
-/** @internal Work that holds only once the session is settled (`afterSave()`, `afterEnd()`): `StartSession` awaits it then. */
+/** @internal Work that holds only once the session is settled (`afterSave()`, `afterEnd()`, `unlessSaved()`): `StartSession` awaits it then. */
 export type SessionEffect = () => Promise<void>;
 
 /**
  * @internal What `settle()` did — the one answer `StartSession` sets the cookie and runs the after-effects by. `effects`: what
- * `afterSave()` and `afterEnd()` queued and this settlement made true, in the order they were queued.
+ * `afterSave()`, `afterEnd()` and `unlessSaved()` queued and this settlement made true, in the order they were queued.
  */
 export type SessionSettlement = SettledOutcome & { readonly effects: readonly SessionEffect[] };
 
@@ -193,8 +193,12 @@ export class Session {
   #failure: { readonly error: unknown; readonly rotation: boolean } | undefined;
   /** The cookies this request queued that hold only with the session it writes. */
   readonly #bound = new Map<string, BoundCookie>();
-  /** What `afterSave()` and `afterEnd()` queued; `ends`: the ids that must be destroyed first (`afterEnd()`), none for `afterSave()`. */
-  readonly #effects: { readonly run: SessionEffect; readonly ends: readonly string[] | undefined }[] = [];
+  /** What `afterSave()`, `afterEnd()` and `unlessSaved()` queued; `ends`: the ids that must be destroyed first (`afterEnd()`). */
+  readonly #effects: (
+    | { readonly run: SessionEffect; readonly kind: 'saved' }
+    | { readonly run: SessionEffect; readonly kind: 'ended'; readonly ends: readonly string[] }
+    | { readonly run: SessionEffect; readonly kind: 'unsaved' }
+  )[] = [];
 
   /** @internal Built by the container. */
   constructor(store: SessionStore, config: SessionConfig, codec: SessionCodec, redactor?: Redactor) {
@@ -850,10 +854,17 @@ export class Session {
 
   /**
    * `settle()` without the settlement: resolves whether it wrote, and throws what the store or codec threw — the same error
-   * from every later call of this instance, which does not touch the store.
+   * from every later call of this instance, which does not touch the store. It refuses, before it writes, a session with an
+   * `unlessSaved()` effect queued.
    * @internal
    */
   async save(): Promise<boolean> {
+    // `save()` drops the effects: an `unlessSaved()` undo would be lost without a word, so it refuses before it writes anything.
+    if (this.#effects.some(({ kind }) => kind === 'unsaved'))
+      throw new Error(
+        'session.save() drops what unlessSaved() queued, so the undo would never run: settle the session with StartSession instead',
+      );
+
     const settled = await this.settle();
 
     if (settled.outcome === 'failed') throw settled.error;
@@ -895,7 +906,7 @@ export class Session {
   afterSave(effect: SessionEffect): void {
     this.#ensureStarted();
     this.#refuseWhenLocked('afterSave()');
-    this.#effects.push({ run: effect, ends: undefined });
+    this.#effects.push({ run: effect, kind: 'saved' });
   }
 
   /**
@@ -907,7 +918,30 @@ export class Session {
   afterEnd(effect: SessionEffect): void {
     this.#ensureStarted();
     this.#refuseWhenLocked('afterEnd()');
-    this.#effects.push({ run: effect, ends: [...this.#obsolete] });
+    this.#effects.push({ run: effect, kind: 'ended', ends: [...this.#obsolete] });
+  }
+
+  /**
+   * Queues `effect` for when this session is not written: a failed save, or a settlement that writes nothing. It never runs for a
+   * written session. Throws once the session is locked, like `afterSave()`.
+   * @internal
+   */
+  unlessSaved(effect: SessionEffect): void {
+    this.#ensureStarted();
+    this.#refuseWhenLocked('unlessSaved()');
+    this.#effects.push({ run: effect, kind: 'unsaved' });
+  }
+
+  /**
+   * Takes the whole queue and returns what `unlessSaved()` queued: for a settlement that threw, where nothing of the new session
+   * holds.
+   * @internal
+   */
+  takeUnsaved(): readonly SessionEffect[] {
+    return this.#effects
+      .splice(0)
+      .filter(({ kind }) => kind === 'unsaved')
+      .map(({ run }) => run);
   }
 
   /**
@@ -926,7 +960,7 @@ export class Session {
    * another request's write.
    * A conflict whose re-read finds the session there but unreadable (a newer format, no valid mark, a payload the codec does not open)
    * is `overtaken`: nothing written, the stored session left as it is. A session gone meanwhile is neither.
-   * See `docs/session.md#how-sessions-are-stored`. What `afterSave()` and `afterEnd()` queued is taken by the first call: its
+   * See `docs/session.md#how-sessions-are-stored`. What `afterSave()`, `afterEnd()` and `unlessSaved()` queued is taken by the first call: its
    * `effects` are the ones the outcome made true.
    * @internal
    */
@@ -934,8 +968,12 @@ export class Session {
     const settled = await this.#settle();
     const queued = this.#effects.splice(0);
     const effects = queued
-      .filter(({ ends }) =>
-        ends === undefined ? settled.outcome === 'written' : ends.length > 0 && ends.every((id) => settled.ended.includes(id)),
+      .filter((effect) =>
+        effect.kind === 'saved'
+          ? settled.outcome === 'written'
+          : effect.kind === 'unsaved'
+            ? settled.outcome !== 'written'
+            : effect.ends.length > 0 && effect.ends.every((id) => settled.ended.includes(id)),
       )
       .map(({ run }) => run);
 

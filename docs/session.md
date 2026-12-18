@@ -405,14 +405,19 @@ sign-out; the cookie expiries, the private marking and, for a sign-out, `Clear-S
 failed is heard by nobody: its streams end at the latest after `LIVE_MAX_STREAM_SECONDS` (15 minutes, see [Real-time Updates](realtime.md#configuration)). The new session is not
 written, and no session cookie with a value is set. The browser's session cookie is expired instead, together with the cookies that
 belong to the new session, such as `XSRF-TOKEN` and the remember-me cookie of a sign-in with `remember: true`. A sign-in by the
-remember-me cookie itself is the exception: it keeps the rotated cookie it sets, because that is the only one that still works. If the
-store failed before it destroyed an old id, that session stays in the store until it expires, but the browser no longer holds its
-cookie. A copy of that cookie elsewhere keeps working until then. A copy of the remember-me cookie keeps working until its token
-expires, at most `AUTH_REMEMBER_DAYS` days after the sign-in, when the sign-in row cannot be ended either (a database session store
-during a database outage).
+remember-me cookie itself is the exception: it keeps the rotated cookie it sets, because that is the only one that still works. The
+sign-in's row in `sign_ins` is ended as well, its remember-me token with it, so `auth.signIns()` does not list a browser that never
+signed in; a sign-in by the remember-me cookie keeps its row. When the sign-in store fails at that too, the error is logged and the row
+stays listed until it ages out, a remember-me row until its token expires (at most `AUTH_REMEMBER_DAYS` days), and `auth:prune-tokens` then deletes it.
+A leftover token signs nobody in: its cookie was expired in the answer, and a sign-in without remember has no token.
+If the store failed before it destroyed an old id, that session stays in the store until it expires, but the browser no longer holds its
+cookie. A copy of that cookie elsewhere keeps working until then. After a failed sign-out, a copy of the remember-me cookie made before
+keeps working until its token expires, at most `AUTH_REMEMBER_DAYS` days after the sign-in, when the sign-in row cannot be ended either
+(a database session store during a database outage).
 
 A failed save of an ordinary request, without a new session id, also answers 500 and keeps the session cookie, so a short outage
-of the store signs nobody out. A request that gives the session a new id is no ordinary request: signing in or out (also when
+of the store signs nobody out. The exception is a session signed in before `sign_ins` rows existed: it gets its row on its next
+request, and when the store reports a failure for a write that landed all the same, that row is ended and the session signs out. A request that gives the session a new id is no ordinary request: signing in or out (also when
 auth ends a session that is over) and confirming a password or a re-authentication lose their session cookie when the store fails. Cookies that the request set for the new session, such as a new `XSRF-TOKEN`, are still expired.
 
 The `SignedIn` event of a sign-in whose new session is not written is not dispatched. The `SignedOut` event of a sign-out is

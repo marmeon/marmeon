@@ -1373,6 +1373,20 @@ describe('Session', () => {
     });
   });
 
+  it('save() refuses a session with an unlessSaved() effect queued, before it writes anything', async () => {
+    const store = new MemorySessionStore();
+    const session = new Session(store, config, plainSessionCodec);
+    const undo = vi.fn(async () => {});
+
+    await session.start(undefined);
+    session.put('visits', 1);
+    session.unlessSaved(undo);
+
+    await expect(session.save()).rejects.toThrow(/save\(\) drops what unlessSaved\(\) queued/);
+    expect(await store.read(sessionKey(session.id))).toBeUndefined();
+    expect(undo).not.toHaveBeenCalled();
+  });
+
   it('invalidates everything on logout', async () => {
     const store = new MemorySessionStore();
     const before = await request(store, undefined, (session) => session.put('user_id', '1'));
