@@ -157,10 +157,11 @@ export type FieldPath<F, Depth extends unknown[] = [], Seen = never> = Depth['le
     [K in keyof F & string]: K | (Enter<F[K], Seen | F, Depth> extends infer Deeper extends string ? `${K}.${Deeper}` : never);
 }[keyof F & string];
 // FileInput
-export declare function FileInput({ field, onChange, ...attributes }: FileInputProps): import("react").JSX.Element;
+export declare function FileInput<Kind extends UploadFieldKind = UploadFieldKind>({ field, onChange, multiple, ...attributes }: FileInputProps<Kind>): import("react").JSX.Element;
 // FileInputProps
-export interface FileInputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'defaultValue' | 'onChange' | 'multiple' | 'name'> {
-    readonly field: FormField;
+export interface FileInputProps<Kind extends UploadFieldKind = UploadFieldKind> extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'defaultValue' | 'onChange' | 'multiple' | 'name'> {
+    readonly field: FormField<Kind>;
+    readonly multiple?: [Kind] extends ['list'] ? boolean : false;
     readonly onChange?: (file: File) => void;
 }
 // FlashHandler
@@ -173,9 +174,10 @@ export interface FormConflict<C = unknown> {
     readonly current: C | undefined;
 }
 // FormField
-export interface FormField {
+export interface FormField<Kind extends UploadFieldKind = UploadFieldKind> {
     readonly form: Pick<RouteForm<Record<string, unknown>>, 'data' | 'set' | 'method' | 'url'>;
     readonly name: string;
+    readonly '~kind'?: Kind;
 }
 // FormFieldsOf
 export type FormFieldsOf<N extends string> = [MethodOf<N>] extends ['get'] ? QueryFieldsOf<N> : RouteFormFields<N> extends Record<string, unknown> ? string extends keyof RouteFormFields<N> ? {} : RouteFormFields<N> : RouteFormFields<N>;
@@ -520,7 +522,7 @@ export interface RouteForm<F, C = unknown> extends FormState<F, C> {
     readonly url: string;
     validate<const K extends string>(field?: CheckLiveField<F, K>): void;
     validating<const K extends string>(field?: CheckLiveField<F, K>): boolean;
-    field<const K extends string>(name: CheckUploadField<F, K>): FormField;
+    field<const K extends string>(name: CheckUploadField<F, K>): FormField<UploadKindOf<F, K>>;
 }
 // RouteFormFields
 export type RouteFormFields<N extends string> = [RouteFormOf<N>] extends [never] ? Record<string, unknown> : SchemaFields<RouteFormOf<N>, RouteFormOutputOf<N>>;
@@ -549,6 +551,8 @@ export interface TwitterCard {
 }
 // TypedVisitOptions
 export type TypedVisitOptions<T = unknown> = Omit<VisitOptions, keyof PartialReloadOptions> & PartialReloadOptions<T>;
+// UploadFieldKind
+export type UploadFieldKind = 'single' | 'list';
 // UseBlockerOptions
 export interface UseBlockerOptions {
     when: boolean;
@@ -982,6 +986,8 @@ type Step<T, Seen, Depth extends unknown[]> = Depth['length'] extends 0 | 1 | 2 
 type SubmitArgs<N extends string, RequiresParams extends boolean> = {} extends ActionSubmitOptions<N, RequiresParams> ? [options?: ActionSubmitOptions<N, RequiresParams>] : [options: ActionSubmitOptions<N, RequiresParams>];
 // TakesMissing
 type TakesMissing<V> = undefined extends V ? true : null extends V ? true : false;
+// UploadKindOf
+type UploadKindOf<F, K extends string> = string extends keyof F ? never : K extends keyof F ? [Exclude<F[K], undefined>] extends [readonly unknown[]] ? 'list' : 'single' : never;
 // ViewAction
 type ViewAction = {
     handle: (...args: never[]) => unknown;

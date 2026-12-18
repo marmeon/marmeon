@@ -421,13 +421,19 @@ export class TemporaryUploads {
     return size;
   }
 
+  /** How many open uploads one session may hold (`UPLOADS_MAX_OPEN`) — no list of files can hold more valid tokens. */
+  get maxOpen(): number {
+    return this.#options.maxOpen;
+  }
+
   /**
    * What an upload field's token stands for — for this session, route and field — verified, with the file's type read from its
    * bytes; or why it is refused (the same `invalid` for a forged token, another session's, another field's, one never sent).
+   * `path` names the upload in its errors: the field, or an item of a list field (`photos.2`).
    */
   async resolve(
     value: string,
-    scope: { session: string; route: string; field: string },
+    scope: { session: string; route: string; field: string; path?: string },
   ): Promise<TemporaryUpload | RejectedUpload> {
     const match = TOKEN.exec(value);
 
@@ -441,7 +447,7 @@ export class TemporaryUploads {
     if (row.consumed_at !== null) return new RejectedUpload('used');
     if (Number(row.expires_at) <= this.#options.clock.now()) return new RejectedUpload('expired');
 
-    return this.#open(row);
+    return this.#open(row, undefined, scope.path);
   }
 
   /**
@@ -475,7 +481,7 @@ export class TemporaryUploads {
   }
 
   /** The upload of a row that passed its checks, with the file's type read from its bytes — or why the file is refused. */
-  async #open(row: UploadRow, pinned?: string): Promise<TemporaryUpload | RejectedUpload> {
+  async #open(row: UploadRow, pinned?: string, path = row.field): Promise<TemporaryUpload | RejectedUpload> {
     const id = row.id;
     const disk = this.#named(row.disk);
     let size: number;
@@ -507,7 +513,7 @@ export class TemporaryUploads {
     const { mime, extension } = sniff(head);
 
     return new TemporaryUpload(
-      { id, field: row.field, name: row.name, size, mime, extension, plainText: isPlainText(head, size) },
+      { id, field: path, name: row.name, size, mime, extension, plainText: isPlainText(head, size) },
       {
         disk,
         key: row.key,
@@ -796,6 +802,10 @@ export class TemporaryUploads {
 
   #verify(id: string, signature: string): boolean {
     const given = Buffer.from(signature, 'base64url');
+
+    // One spelling per token: base64url ignores the spare bits of the last character, so four strings decode to these bytes.
+    // Only the one `#sign()` wrote is taken, or a list could hold one upload twice.
+    if (given.toString('base64url') !== signature) return false;
     // Every key is tried, constant-time: the time tells nothing about which nearly matched.
     let valid = false;
 

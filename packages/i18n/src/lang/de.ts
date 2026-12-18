@@ -46,6 +46,7 @@ export default {
       pixels: 'Das Bild darf höchstens {max} Pixel haben.',
       unreadable: 'Die Größe dieses Bildes lässt sich nicht lesen — speichere es noch einmal als {types}.',
       encoding: 'Die Datei ist kein UTF-8-Text — speichere sie als UTF-8.',
+      count: 'Es lassen sich höchstens {max} Dateien auf einmal senden.',
     },
     more: '(und {count, plural, one {# weiterer Fehler} other {# weitere Fehler}})',
     // Die Regeln von @marmeon/validation.

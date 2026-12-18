@@ -235,8 +235,10 @@ export interface Upload {
   toJSON(): string;
 }
 
-/** The fields of form data `F` an `upload()` rule takes (their input is an {@link Upload}). */
-export type UploadField<F> = keyof { [K in keyof F & string as [Extract<F[K], Upload>] extends [never] ? never : K]: true } &
+/** The fields of form data `F` an `upload()` rule takes (their input is an {@link Upload}, or a list of them for `r.array(upload(…))`). */
+export type UploadField<F> = keyof {
+  [K in keyof F & string as [Extract<F[K], Upload | readonly (Upload | null)[]>] extends [never] ? never : K]: true;
+} &
   string;
 
 /** `K` when it is an upload field of form data `F`; otherwise the message the compiler shows as the expected type. */

@@ -2,8 +2,8 @@ import type { Container, Resolver } from '@marmeon/core';
 import { HttpError, type ClassResolver, type HttpContext, type RequestDefinition, type StandardSchemaV1 } from '@marmeon/router';
 import { buildSchema, FRAMEWORK_ROUTES, isControllerClass } from '@marmeon/router/internal';
 import { RejectedUpload, TemporaryUpload } from './temporary-upload.ts';
-import { isDimensionMime, MEASURED, uploadFields } from './rule.ts';
-import type { TemporaryUploads } from './service.ts';
+import { isDimensionMime, MEASURED, uploadFields, type UploadRule } from './rule.ts';
+import { uploadError, type TemporaryUploads } from './service.ts';
 
 type Http = typeof import('@marmeon/http');
 type Internal = typeof import('@marmeon/http/internal');
@@ -53,7 +53,7 @@ function locate(input: Record<string, unknown>, path: string): { holder: Record<
  *    the field's `upload()` rule decides the limit. No such rule: 404.
  * 2. **The bytes** — `PUT /_marmeon/uploads/<id>` behind a signature, for the session the target was made for.
  * 3. **The submit** — before the body schema runs, every upload field's token is replaced by the verified upload (or why it
- *    is refused), which the `upload()` rule then checks.
+ *    is refused), which the `upload()` rule then checks. A list field's tokens each so, in their order.
  */
 export function registerUploads(
   http: Http,
@@ -80,7 +80,7 @@ export function registerUploads(
       const route = ctx.route.routeName;
       const rule =
         FIELD.test(field) && method !== 'GET' && method !== 'HEAD' && route
-          ? uploadFields(await bodySchema(request, ctx, resolve)).get(field)
+          ? uploadFields(await bodySchema(request, ctx, resolve)).get(field)?.rule
           : undefined;
 
       if (!rule || !route) throw new HttpError(404);
@@ -108,23 +108,59 @@ export function registerUploads(
     const route = ctx.route.routeName;
     const session = sessionScope(internal, resolve as (key: unknown) => unknown);
 
-    for (const [field, rule] of fields) {
+    // One token: the verified upload, or why it is refused. The header is read here, before any rule or controller sees the
+    // file; `upload()` judges the result. Only the types the rule measures: a PDF of a mixed rule is not read.
+    const verify = async (value: unknown, field: string, rule: UploadRule, path: string) => {
+      if (value === null || value === undefined || value === '') return value; // nothing chosen: the rule says "required"
+      const found =
+        typeof value === 'string' && route !== undefined && session !== undefined
+          ? await uploads().resolve(value, { session, route, field, path })
+          : new RejectedUpload('invalid'); // a file in the body, a list, an object: never an upload
+
+      if (rule.dimensions && found instanceof TemporaryUpload && isDimensionMime(found.mime))
+        MEASURED.set(found, (await found.dimensions()) ?? null);
+
+      return found;
+    };
+
+    for (const [field, found] of fields) {
       const place = locate(input, field);
 
       if (!place || !Object.hasOwn(place.holder, place.key)) continue;
       const value = place.holder[place.key];
+      const { rule } = found;
 
-      if (value === null || value === undefined || value === '') continue; // nothing chosen: the rule says "required"
-      const found =
-        typeof value === 'string' && route !== undefined && session !== undefined
-          ? await uploads().resolve(value, { session, route, field })
-          : new RejectedUpload('invalid'); // a file in the body, a list, an object: never an upload
+      if (!found.list) {
+        place.holder[place.key] = await verify(value, field, rule, field);
+        continue;
+      }
 
-      // The header is read here, before any rule or controller sees the file; `upload()` judges the result.
-      // Only the types the rule measures: a PDF of a mixed rule is not read.
-      if (rule.dimensions && found instanceof TemporaryUpload && isDimensionMime(found.mime))
-        MEASURED.set(found, (await found.dimensions()) ?? null);
-      place.holder[place.key] = found;
+      // Anything but a list, and a list its own `.min()`/`.max()` refuses, is left as it is: the list's rule refuses it before
+      // its items, and `upload()` refuses every item that is no verified upload. No token of it is looked up.
+      if (!Array.isArray(value) || !found.fits(value.length)) continue;
+
+      // A session holds at most this many open uploads: a longer list cannot be valid, and is refused before any token is looked up.
+      const max = uploads().maxOpen;
+
+      if (value.length > max)
+        throw uploadError(field, 'marmeon.validation.upload.count', 'At most {max} files can be sent at once.', { max });
+
+      const seen = new Set<unknown>();
+      const verified: unknown[] = [];
+
+      for (const [index, item] of value.entries()) {
+        // The same token twice would be one file stored twice, or a submit that fails half way: the second is refused. (A token
+        // has one spelling: `resolve()` refuses a signature that is not written canonically.)
+        if (typeof item === 'string' && item !== '' && seen.has(item)) {
+          verified.push(new RejectedUpload('invalid'));
+          continue;
+        }
+
+        seen.add(item);
+        verified.push(await verify(item, field, rule, `${field}.${index}`));
+      }
+
+      place.holder[place.key] = verified;
     }
   });
 

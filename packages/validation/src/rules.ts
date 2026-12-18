@@ -366,7 +366,7 @@ export const rules = {
             container: true,
           },
         ),
-        { kind: 'list', item },
+        { kind: 'list', item, separated: true },
       ),
     ),
 };

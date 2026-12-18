@@ -520,8 +520,10 @@ schema: r.object({ avatar: upload({ maxBytes: 2_000_000, mime: ['image/png', 'im
 
 `ctx.body.avatar` is then a `TemporaryUpload`, and an optional file is `upload(…).nullable()`. The type is read from the file's
 first bytes, never from its name: HTML sent as `.png` is refused. `upload({ maxBytes, text: true })` takes a text file of any format, a CSV for one: no known binary
-format, no markup at the start, no NUL byte (see [storage](storage.md#uploads) for what that does not promise). Nothing chosen is "Choose a file.". A file needs a field of its own: an `upload()` in a list, a
-union or an optional object stops the start. The [requests](requests.md#files) page shows a whole controller.
+format, no markup at the start, no NUL byte (see [storage](storage.md#uploads) for what that does not promise). Nothing chosen is "Choose a file.". A file needs a field of its own, and several files a list of their own:
+`photos: r.array(upload({ maxBytes: 2_000_000 })).max(10)` checks each item like a single file. The list is never optional:
+an empty list means no file. A list longer than a session's open uploads (`UPLOADS_MAX_OPEN`) gets the message
+`marmeon.validation.upload.count`. An `upload()` in a list of lists or of objects, in an optional list, in an `r.list()` (use `r.array()`), a union or an optional object stops the start. The [requests](requests.md#files) page shows a whole controller.
 
 A browser decodes an image into every one of its pixels, however few bytes the file has: 33 bytes can state 100 000 × 100 000
 pixels. To refuse such a file before any code decodes it, add `dimensions` to an image rule:
@@ -618,7 +620,7 @@ export const AnswersRequest = defineRequest({
   How errors reach fields whose keys the rows decide is in [errors at nested and dynamic fields](forms.md#errors-at-nested-and-dynamic-fields).
 - **The types follow the built schema.** `ContextOf` and `FormOf` read the schema the function returns, not its promise. A
   schema with keys that only the rows know is typed as a record (`Record<string, string>`), and `useForm()` gets that record.
-- **Uploads in it are checked per request.** The start cannot read a schema that is built later, so a form shape it would refuse (a list of files, a file in an optional object; see [storage](storage.md#uploads)) is found when the request builds it, and answers 500.
+- **Uploads in it are checked per request.** The start cannot read a schema that is built later, so a form shape it would refuse (a list of objects with a file, a file in an optional object; see [storage](storage.md#uploads)) is found when the request builds it, and answers 500.
 - **It runs for every request.** Build as little as the schema needs, and keep rows in a repository that can cache them.
 - **Live validation** of a schema built by `rules` works as for a static one. A schema of [another library](#other-libraries) is
   still left out unless the request says `live: true`.

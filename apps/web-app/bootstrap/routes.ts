@@ -60,6 +60,7 @@ import type { RevokeAccessTokenController } from '../modules/auth/controllers/Re
 import type { SearchHandbookController } from '../modules/handbook/controllers/SearchHandbookController.ts';
 import type { SearchProfileLinksController } from '../modules/user-profile/controllers/SearchProfileLinksController.ts';
 import type { SendPasswordResetLinkController } from '../modules/auth/controllers/SendPasswordResetLinkController.ts';
+import type { SendSupportMessageController } from '../modules/support/controllers/SendSupportMessageController.ts';
 import type { ShowAboutController } from '../modules/about/controllers/ShowAboutController.ts';
 import type { ShowAccessTokensController } from '../modules/auth/controllers/ShowAccessTokensController.ts';
 import type { ShowConfirmButtonsController } from '../modules/oauth/controllers/ShowConfirmButtonsController.ts';
@@ -230,6 +231,7 @@ declare module '@marmeon/router' {
     'office.two-factor.verify.store': { method: 'post'; path: '/office/two-factor-verify' };
     'status.index': { method: 'get'; path: '/status' };
     'support.contact': { method: 'get'; path: '/:locale/help/contact'; controller: typeof ShowContactController; localized: true };
+    'support.contact.send': { method: 'post'; path: '/:locale/help/contact'; controller: typeof SendSupportMessageController; localized: true };
     'talks.ask': { method: 'post'; path: '/talks/:talk/questions'; controller: typeof AskQuestionController };
     'talks.show': { method: 'get'; path: '/talks/:talk'; controller: typeof ShowTalkController };
     'user-profile.avatar.update': { method: 'put'; path: '/users/:user/avatar'; controller: typeof UpdateAvatarController };

@@ -600,7 +600,7 @@ export interface Upload {
 }
 // UploadField
 export type UploadField<F> = keyof {
-    [K in keyof F & string as [Extract<F[K], Upload>] extends [never] ? never : K]: true;
+    [K in keyof F & string as [Extract<F[K], Upload | readonly (Upload | null)[]>] extends [never] ? never : K]: true;
 } & string;
 // UploadToken
 export type UploadToken = string & {
@@ -2851,7 +2851,7 @@ export interface Upload {
 }
 // UploadField
 export type UploadField<F> = keyof {
-    [K in keyof F & string as [Extract<F[K], Upload>] extends [never] ? never : K]: true;
+    [K in keyof F & string as [Extract<F[K], Upload | readonly (Upload | null)[]>] extends [never] ? never : K]: true;
 } & string;
 // UploadToken
 export type UploadToken = string & {

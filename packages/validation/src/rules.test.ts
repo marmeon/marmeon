@@ -955,7 +955,8 @@ describe('contentsOf — the rules inside a rule', () => {
   it('names an object’s fields, a list’s item, a union’s options and what a modifier wraps', () => {
     expect(contentsOf(r.object({ a: item }))).toMatchObject({ kind: 'object', fields: { a: item } });
     expect(contentsOf(r.array(item))).toEqual({ kind: 'list', item });
-    expect(contentsOf(r.list(item))).toEqual({ kind: 'list', item });
+    // A comma-separated list says so: a reader that handles the list before it is split (uploads) can refuse it.
+    expect(contentsOf(r.list(item))).toEqual({ kind: 'list', item, separated: true });
     expect(contentsOf(r.union([item, r.literal('x')]))).toMatchObject({ kind: 'union', options: [item, expect.anything()] });
     const object = r.object({ a: item });
 

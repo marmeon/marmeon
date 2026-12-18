@@ -1023,7 +1023,8 @@ export function metaOf(rule: unknown, key: symbol): unknown {
 /** What a rule holds besides its own checks — the rules inside it. */
 export type RuleContents =
   | { readonly kind: 'object'; readonly fields: Shape; readonly conditional: readonly Shape[] }
-  | { readonly kind: 'list'; readonly item: Rule<any, any> }
+  /** `separated`: `r.list()`, which also takes a comma-separated string and splits it while it validates. */
+  | { readonly kind: 'list'; readonly item: Rule<any, any>; readonly separated?: true }
   | { readonly kind: 'union'; readonly options: readonly Rule<any, any>[] }
   /** `.optional()`, `.nullable()` or `.default()` of `rule`. */
   | { readonly kind: 'modified'; readonly rule: Rule<any, any> };
@@ -1046,6 +1047,11 @@ export function contentsOf(rule: unknown): RuleContents | undefined {
   const base = (rule as { readonly '~rule'?: RuleDefinition } | null | undefined)?.['~rule']?.base;
 
   return base === undefined ? undefined : CONTENTS.get(base);
+}
+
+/** The size rules of a list (`.min()`, `.max()`, `.between()`): each tests a length. None for a rule that is no list. */
+export function listSizesOf(rule: unknown): readonly engine.SizeGate[] {
+  return (rule as { readonly '~rule'?: RuleDefinition } | null | undefined)?.['~rule']?.sizes ?? [];
 }
 
 function objectParts(rule: Rule<any, any>): ObjectParts {
