@@ -371,8 +371,14 @@ class Users {
     return false;
   }
 
-  async updateSessionKey() {
-    return false;
+  /** Compare-and-set, as a provider's `UPDATE … WHERE session_key = expected`. */
+  async updateSessionKey(id: number, key: string, expected: string | null | undefined) {
+    const account = this.accounts.get(id);
+
+    if (!account || (expected !== undefined && account.key !== expected)) return false;
+    account.key = key;
+
+    return true;
   }
 
   async updateEverySessionKey() {

@@ -17,10 +17,12 @@ import {
   DatabaseEmailChanges,
   EmailChangeStore,
   PasswordResetTokenStore,
+  TwoFactorState,
   UserProvider,
   type AuthUser,
   type Credentials,
 } from './index.ts';
+import { onAccountForgotten } from './forget-hooks.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
@@ -87,7 +89,13 @@ const routes = openRoutes((Route) => {
 
 const ada: AuthUser = { id: 1, name: 'Ada', email: 'ada@example.com' };
 
-async function boot(users: UserProvider, driver: 'memory' | 'database' = 'memory', withEmailChanges = false) {
+async function boot(
+  users: UserProvider,
+  driver: 'memory' | 'database' = 'memory',
+  withEmailChanges = false,
+  claim?: (container: Container) => void,
+  logger?: Logger,
+) {
   const application = await createApplication(
     {
       root: workspaceTempDir('marmeon-account-sessions-'),
@@ -125,6 +133,8 @@ async function boot(users: UserProvider, driver: 'memory' | 'database' = 'memory
         container.make(CsrfProtection).disable();
         container.instance(UserProvider, users);
         if (withEmailChanges) container.singleton(EmailChangeStore, DatabaseEmailChanges);
+        claim?.(container);
+        if (logger) container.instance(Logger, logger);
       },
     },
   );
@@ -221,12 +231,13 @@ describe('AccountSessions.end()', () => {
 
     await laptop.send('/as/1', { method: 'POST' });
     const cookie = laptop.jar.get('marmeon_remember')!;
+    const key = users.rows.get(1)!.key; // written by the sign-in
 
     for (const id of [Number.NaN, '', Number.MAX_SAFE_INTEGER + 2, 1.5, 99]) {
       expect(await accounts.end(id as never), String(id)).toEqual(err({ kind: 'missing' }));
     }
 
-    expect(users.rows.get(1)!.key, 'no key written').toBeNull();
+    expect(users.rows.get(1)!.key, 'no key written').toBe(key);
     expect((await laptop.send('/me')).status).toBe(200);
     expect(await rememberWho(browser, cookie), 'the tokens stay').toEqual({ id: 1 });
   });
@@ -240,9 +251,10 @@ describe('AccountSessions.end()', () => {
 
     await laptop.send('/as/1', { method: 'POST' });
     const cookie = laptop.jar.get('marmeon_remember')!;
+    const key = users.rows.get(1)!.key; // written by the sign-in
 
     await expect(connections.transaction(() => accounts.end(1))).rejects.toThrow(/outside a database transaction/);
-    expect(users.rows.get(1)!.key).toBeNull();
+    expect(users.rows.get(1)!.key).toBe(key);
     expect(await rememberWho(browser, cookie), 'the tokens stay').toEqual({ id: 1 });
   });
 
@@ -267,7 +279,8 @@ describe('AccountSessions.end()', () => {
   it('throws before it writes anything when the provider cannot store a session key', async () => {
     const users = new KeylessUsers();
 
-    users.add(ada);
+    // The account has a key: a provider that cannot store one cannot sign in an account without one.
+    users.add(ada, null, 'k'.repeat(43));
     const { browser, accounts } = await boot(users as never, 'database');
     const laptop = browser();
 
@@ -434,6 +447,8 @@ describe('AccountSessions.forget()', () => {
     const { users, accounts, connections, browser, cookie, heard } = booted;
     const marker = new Error('delete failed');
 
+    const key = users.rows.get(1)!.key;
+
     users.rows.delete(1);
     await expect(
       connections.transaction(async () => {
@@ -449,7 +464,7 @@ describe('AccountSessions.forget()', () => {
     expect(await changeOwners(booted)).toEqual(['1', '2']);
     expect(await sessionOwners(booted)).toEqual(['1', '2']);
     expect(heard).toEqual([]);
-    users.add(ada);
+    users.add(ada, null, key); // the app's own rollback brings the row back as it was
     expect(await rememberWho(browser, cookie), 'the cookie signs in again').toEqual({ id: 1 });
   });
 
@@ -469,6 +484,133 @@ describe('AccountSessions.forget()', () => {
     expect(await sessionOwners(booted)).toEqual(['2']);
     expect(heard, "the account scope, never Bob's").toContain(accountScope(1));
     expect(heard).not.toContain(accountScope(2));
+  });
+
+  describe('the hooks of other packages', () => {
+    /** Boots like `setup()`, with `hooks` claimed on the app's container; Ada (1) has a sign-in, Bob (2) too. */
+    async function withHooks(hooks: Record<string, (input: { readonly userId: unknown }) => Promise<void>>, logger?: Logger) {
+      const users = new Users();
+
+      users.add(ada);
+      users.add(bob);
+      const booted = await boot(
+        users,
+        'memory',
+        true,
+        (container) => {
+          for (const [name, hook] of Object.entries(hooks)) onAccountForgotten(container, name, hook as never);
+        },
+        logger,
+      );
+
+      await booted.browser().send('/as/1', { method: 'POST' });
+      await booted.browser().send('/as/2', { method: 'POST' });
+
+      return { users, ...booted };
+    }
+
+    it("runs each hook once with the id, after the guard's own deletes and inside the transaction, in the order claimed", async () => {
+      const seen: unknown[] = [];
+      const booted = await withHooks({
+        first: async ({ userId }) => {
+          seen.push({
+            first: userId,
+            inTransaction: booted_().connections.inTransaction(),
+            signIns: await signInOwners(booted_()),
+          });
+        },
+        second: async ({ userId }) => void seen.push({ second: userId }),
+      });
+      const booted_ = () => booted;
+
+      booted.users.rows.delete(1);
+      await booted.connections.transaction(async () => {
+        expect(await booted.accounts.forget({ id: 1, email: null })).toEqual(ok());
+      });
+      // The first two entries are the run in the transaction; the rest is the second run after the commit.
+      expect(seen.slice(0, 2)).toEqual([{ first: 1, inTransaction: true, signIns: ['2'] }, { second: 1 }]);
+    });
+
+    it('runs each hook a second time after the commit of the transaction, and only once outside one', async () => {
+      const seen: boolean[] = [];
+      const booted = await withHooks({ one: async () => void seen.push(booted_().connections.inTransaction()) });
+      const booted_ = () => booted;
+
+      booted.users.rows.delete(1);
+      await booted.connections.transaction(async () => {
+        await booted.accounts.forget({ id: 1, email: null });
+        expect(seen, 'before the commit').toEqual([true]);
+      });
+      expect(seen, 'in the transaction, then after its commit').toEqual([true, false]);
+
+      seen.length = 0;
+      booted.users.rows.delete(2);
+      await booted.accounts.forget({ id: 2, email: null });
+      expect(seen, 'no transaction, no second run').toEqual([false]);
+    });
+
+    it('logs a failure of the run after the commit and does not throw it', async () => {
+      let runs = 0;
+      const errors: string[] = [];
+      const logger = {
+        debug() {},
+        info() {},
+        warn() {},
+        error: (message: string) => void errors.push(message),
+        child() {
+          return logger;
+        },
+      } as unknown as Logger;
+      const booted = await withHooks(
+        {
+          one: async () => {
+            runs += 1;
+            if (runs === 2) throw new Error('second run failed');
+          },
+        },
+        logger,
+      );
+
+      booted.users.rows.delete(1);
+      await booted.connections.transaction(async () => {
+        expect(await booted.accounts.forget({ id: 1, email: null })).toEqual(ok());
+      });
+      expect(runs).toBe(2);
+      expect(errors).toEqual(['What another package keeps for a deleted account could not be deleted after the commit']);
+    });
+
+    it('refuses a claim once the auth provider booted', async () => {
+      const booted = await withHooks({});
+
+      expect(() => onAccountForgotten(booted.application.container, 'late', async () => {})).toThrow(
+        /A12.*after the auth provider booted/,
+      );
+    });
+
+    it('runs no hook for an account that is still there', async () => {
+      let ran = 0;
+      const booted = await withHooks({ one: async () => void (ran += 1) });
+
+      expect(await booted.accounts.forget({ id: 1, email: null })).toEqual(err({ kind: 'exists' }));
+      expect(ran).toBe(0);
+    });
+
+    it('throws what a hook throws and, inside the transaction, leaves the sign-ins and everything the delete wrote in place', async () => {
+      const marker = new Error('hook failed');
+      const booted = await withHooks({
+        one: async () => {
+          throw marker;
+        },
+      });
+
+      booted.users.rows.delete(1);
+      await expect(
+        booted.connections.transaction(async () => {
+          await booted.accounts.forget({ id: 1, email: null });
+        }),
+      ).rejects.toBe(marker);
+      expect(await signInOwners(booted)).toEqual(['1', '2']);
+    });
   });
 
   it('deletes a reset link stored after forget() and before the commit', async () => {
@@ -582,6 +724,7 @@ describe('AccountSessions.forget()', () => {
     ['PasswordResetTokenStore', 'forget', (c: Container) => c.make(PasswordResetTokenStore)],
     ['AccessTokenStore', 'revokeAll', (c: Container) => c.make(AccessTokenStore)],
     ['EmailChange', 'forget', (c: Container) => c.make(EmailChangeStore)],
+    ['TwoFactorState', 'removeAll', (c: Container) => c.make(TwoFactorState)],
   ])('refuses a %s without %s() with code A6, before it writes anything', async (store, method, find) => {
     const booted = await setup();
     const target = find(booted.application.container) as unknown as Record<string, unknown>;

@@ -4,6 +4,7 @@
  */
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import { cbor } from './cbor.ts';
+import { rotateSessionKey } from './account-sessions.ts';
 import { Clock, type Container } from '@marmeon/core';
 import { SessionConfig, sessionCookieName } from '@marmeon/session';
 import type { GuardDefinition } from './define-guard.ts';
@@ -97,9 +98,17 @@ export async function authenticatedSession(
             label: ` of the guard '${guarded.name}'`,
           };
         })();
-  const credentials = await target.users.findById(id as never);
+  let credentials = await target.users.findById(id as never);
 
   if (!credentials) throw new Error(`actingAs(): there is no user ${id}${target.label} — create it first (e.g. with a factory).`);
+  // As at a real sign-in: a session is bound to the account's session key, so an account without one gets it now.
+  if (typeof credentials.sessionKey !== 'string') {
+    await rotateSessionKey(target.users, id, null, 'actingAs()');
+    credentials = await target.users.findById(id as never);
+    if (!credentials)
+      throw new Error(`actingAs(): there is no user ${id}${target.label} — create it first (e.g. with a factory).`);
+  }
+
   const keys = target.names.session;
   const session: Record<string, unknown> = { [keys.id]: id, [keys.password]: target.fingerprints.of(credentials) };
 

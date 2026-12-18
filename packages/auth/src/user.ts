@@ -43,6 +43,7 @@ export interface Credentials<U = AuthUser> {
    * A value of the account that ends its other sessions when it changes — a `session_key` column the app keeps. Every new password
    * (`auth.updatePassword()`, a reset) and `auth.updateSessionKey()` replace it; a rehash at sign-in does not.
    * The session fingerprint is made of the account's id and this key only: a hash you write yourself ends no session. `null` while the account has none (seeded or imported accounts).
+   * The first sign-in or the first reset link writes one with `updateSessionKey(id, key, null)`. A session, a remember-me token or a waiting second factor never fits an account without a key.
    */
   readonly sessionKey: string | null;
 }
@@ -63,7 +64,7 @@ export interface UserProvider<U = AuthUser> {
    * Without `expected` it writes regardless (a reset, a new password) and returns `true` once it wrote. With `sessionKey` the **same**
    * statement stores that session key as well (see `updateSessionKey()`), so the hash and the key never stand apart. A new password
    * (`auth.updatePassword()`, a reset) always passes one, and `findById()` must hand it back: it is what ends the other sessions. A rehash
-   * at sign-in passes none and ends nothing. A change of the signed-in user passes `expectedSessionKey` too (`null`: none), and so does a reset, with the key its link was sealed against: with
+   * at sign-in passes none and ends nothing. A change of the signed-in user passes `expectedSessionKey` too (the key its session was checked against), and so does a reset, with the key its link was sealed against: with
    * `sessionKey`, write only where the stored key equals it (`IS NULL` for `null`), in the **same** statement, and return `false` otherwise —
    * an `AccountSessions.end()` that landed since the session was checked must not be written over, or the session it ended would come back (a reset ends with `invalid-token` then).
    * An answer that is not a boolean is refused: a provider that does not say whether it wrote could put an old hash back unnoticed.
@@ -74,7 +75,7 @@ export interface UserProvider<U = AuthUser> {
     options?: { readonly expected?: PasswordHash; readonly sessionKey?: string; readonly expectedSessionKey?: string | null },
   ): Promise<boolean>;
   /**
-   * Stores a new session key (`auth.updateSessionKey()`, `AccountSessions`); `findById()` and `findForSignIn()` hand it back as
+   * Stores a new session key (`auth.updateSessionKey()`, `AccountSessions`, and the sign-in or first reset link of an account that has none: `expected` is `null`); `findById()` and `findForSignIn()` hand it back as
    * `sessionKey`. Compare-and-set: write `key` only when the stored key equals `expected` (`null`: none), in **one** statement
    * (`UPDATE … WHERE session_key = expected`), and return whether it wrote. Two callers that read the same key must not both win.
    * `expected === undefined` writes regardless of the stored key: `AccountSessions.end()` passes it, to end every session of an

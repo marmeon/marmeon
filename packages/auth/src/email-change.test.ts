@@ -137,8 +137,8 @@ interface Options {
   readonly privateRegistration?: boolean;
   readonly factors?: boolean;
   readonly store?: boolean;
-  /** The session key both accounts hold (`null`: none). */
-  readonly key?: string | null;
+  /** The session key both accounts hold: a session is bound to a key, so an account without one is given one at its sign-in. */
+  readonly key?: string;
   /** `AUTH_EMAIL_CHANGE_THROTTLE_SECONDS`; 0 unless a test is about the pause. */
   readonly throttle?: number;
 }
@@ -146,7 +146,7 @@ interface Options {
 async function boot(options: Options = {}) {
   reset();
   const users = new MemoryUsers<AuthUser>();
-  const key = options.key ?? null;
+  const key = options.key ?? 'k-default';
 
   users.add(ada, null, key);
   users.add(grace, null, key);
@@ -520,6 +520,23 @@ describe('EmailChange.confirm()', () => {
     expect(await rows()).toEqual([]);
     expect((await first.confirm('1', token)).result).toMatchObject({ ok: false, error: { kind: 'invalid' } });
     expect(world.applied).toHaveLength(1);
+  });
+
+  it('refuses a link that was stored over no key when the users table holds none, and applies nothing', async () => {
+    const { browser, rows, application, clock } = await boot();
+    const db = application.container.make(Connections).get<any>();
+    const store = application.container.make(EmailChangeStore);
+
+    // A row stored for a keyless account, which the next account with the same id finds in the table.
+    await db.updateTable('users').set({ session_key: null }).where('id', '=', 1).execute();
+    const token = await store.create(1, 'stolen@example.com', new Date(clock.now() + 3_600_000), null);
+
+    expect(token, 'the stale row was stored').toBeDefined();
+    const first = await browser(1);
+
+    expect((await first.confirm('1', token!)).result).toMatchObject({ ok: false, error: { kind: 'invalid' } });
+    expect(world.applied).toEqual([]);
+    expect(await rows(), 'the row stays unclaimed').toEqual([{ user_id: 1, email: 'stolen@example.com' }]);
   });
 
   it('refuses the link for another account and keeps it for the right one', async () => {

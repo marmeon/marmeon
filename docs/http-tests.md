@@ -96,7 +96,7 @@ input a `422` with the errors instead of a redirect back.
 
 ## Sessions and signing in
 
-`actingAs(user)` writes a session as a sign-in leaves it and sends its cookie. `withSession(data)` writes a session that holds
+`actingAs(user)` writes a session as a sign-in leaves it and sends its cookie. A user without a session key gets one, as at a sign-in. `withSession(data)` writes a session that holds
 `data`. Both use the session driver `.env.test` sets with `SESSION_DRIVER=memory`.
 
 A view made by `actingAs()` or `withSession()` keeps one session id across its requests, so what binds to a session, such as an

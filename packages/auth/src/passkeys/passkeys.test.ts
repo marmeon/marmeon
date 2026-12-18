@@ -37,6 +37,7 @@ import { NoTwoFactorState } from '../two-factor/state.ts';
 import { RECOVERY_CODES_TABLE } from '../two-factor/store.ts';
 import { TwoFactor } from '../two-factor/two-factor.ts';
 import { Passkeys, type RegisterError } from './passkeys.ts';
+import { SignInThrottle } from '../sign-in-throttle.ts';
 import { PasskeyServiceProvider } from './provider.ts';
 import { AccountSessions } from '../account-sessions.ts';
 import { PASSKEYS_TABLE, PasskeyStore } from './store.ts';
@@ -1679,6 +1680,55 @@ describe('Passkeys: confirming sudo mode', () => {
     expect(await b.pk('sign-in', { response: authenticator.authenticate(options) })).toMatchObject({ ok: true });
     expect(await b.pk('confirmed')).toMatchObject({ confirmed: true });
     expect(await b.send('/sudo')).toEqual({ page: true });
+  });
+
+  it('signs nobody in when the account is replaced under its id between the passkey check and the key write', async () => {
+    const booted = await boot();
+    const authenticator = device();
+
+    await enrolled(booted, authenticator);
+    // Ada has no password and no session key; her row is replaced by another one of the same kind, and her passkeys go with the old row.
+    booted.users.rows.set(ada.id, { user: ada, hash: null });
+    booted.users.keys.delete(ada.id);
+    const write = booted.users.updateSessionKey.bind(booted.users);
+
+    booted.users.updateSessionKey = async (id, key, expected) => {
+      booted.users.rows.set(id, { user: { ...ada, name: 'New Ada' }, hash: null });
+      await booted.connections.get<any>().deleteFrom(PASSKEYS_TABLE).execute();
+
+      return write(id, key, expected);
+    };
+
+    const throttle = booted.application.container.make(SignInThrottle);
+    const cleared = vi.spyOn(throttle, 'clearAccount');
+
+    // The account's count of password sign-ins stands at two.
+    for (let i = 0; i < 2; i++) expect(await throttle.takeAccount('ada@example.com', ada.id)).toBeUndefined();
+    const signedInBefore = events.filter((event) => event instanceof SignedIn).length;
+    const b = booted.browser();
+    const options = await b.pk('sign-in-options');
+
+    expect(await b.pk('sign-in', { response: authenticator.authenticate(options) })).toMatchObject({
+      ok: false,
+      kind: 'invalid',
+    });
+    expect(await b.pk('who')).toEqual({ id: null });
+    expect(events.filter((event) => event instanceof SignedIn).length, 'no SignedIn event').toBe(signedInBefore);
+    expect(cleared, 'the count of the account is not cleared').not.toHaveBeenCalled();
+  });
+
+  it('still signs in when nothing replaced the account', async () => {
+    const booted = await boot();
+    const authenticator = device();
+
+    await enrolled(booted, authenticator);
+    booted.users.rows.set(ada.id, { user: ada, hash: null });
+    booted.users.keys.delete(ada.id);
+    const b = booted.browser();
+    const options = await b.pk('sign-in-options');
+
+    expect(await b.pk('sign-in', { response: authenticator.authenticate(options) })).toMatchObject({ ok: true });
+    expect(await b.pk('who')).toEqual({ id: ada.id });
   });
 
   it('keeps a route behind confirmedPassword() closed until the passkey confirmed, and opens it after', async () => {

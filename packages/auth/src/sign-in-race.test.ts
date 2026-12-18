@@ -644,7 +644,7 @@ describe('a remember-me token is bound to the account state it was issued under'
     const world = await boot({ hold: 'issue' });
 
     world.arm();
-    await during(world, attempt(world, true), async () => void (await world.users.updateSessionKey(1, 'another-key', null)));
+    await during(world, attempt(world, true), async () => void (await world.users.updateSessionKey(1, 'another-key', undefined)));
     await expectRefused(world, world.jar, world.send);
   });
 
@@ -739,7 +739,7 @@ describe('a remember-me token is bound to the account state it was issued under'
     const device = world.browser();
 
     device.jar.set('marmeon_remember', world.jar.get('marmeon_remember')!);
-    expect(await world.users.updateSessionKey(1, 'another-key', null)).toBe(true);
+    expect(await world.users.updateSessionKey(1, 'another-key', undefined)).toBe(true);
     expect(await world.tokenCount()).toBe(1);
     expect((await device.send('/me')).status).toBe(401);
     expect(await world.tokenCount()).toBe(0);

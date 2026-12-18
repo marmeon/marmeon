@@ -36,6 +36,7 @@ import { FACTOR_CHANGE_MAX_AGE_SECONDS, secondFactorProvenWithin } from '../two-
 import { generateRecoveryCodes, hashRecoveryCode } from '../two-factor/recovery-codes.ts';
 import { dispatchForGuard, GUARD_FEATURE, GUARD_PASSKEYS, GuardContext, type GuardPasskeyKit } from '../guard-context.ts';
 import type { GuardNames } from '../guard-names.ts';
+import { confirmKey } from '../passkey-counters.ts';
 import {
   NoTwoFactorState,
   VERIFY_SECOND_FACTOR,
@@ -325,8 +326,8 @@ export class Passkeys {
       return err(created.error);
     }
 
-    // Once more now that the passkey is committed, with a fresh read and no lock (also for an account without a session key, whose row
-    // could not be locked): an ending that landed in between takes it out again. Before the second sign-out below, which writes the key anew.
+    // Once more now that the passkey is committed, with a fresh read and no lock (also for a provider whose compare-and-set takes
+    // no lock): an ending that landed in between takes it out again. Before the second sign-out below, which writes the key anew.
     if (!(await this.#auth[ACCOUNT_STILL_CLAIMED]())) {
       try {
         await this.#store.remove(id, created.value.id, { lastFactorAllowed: true });
@@ -405,7 +406,9 @@ export class Passkeys {
     // Only the account state the assertion was checked against is signed in: a reset or an ending in between makes it `expired` (and so `invalid` here).
     const signedIn =
       checked.ok && account.credentials !== undefined
-        ? await this.#auth[SIGN_IN_VERIFIED](checked.value.userId, options, account.credentials)
+        ? await this.#auth[SIGN_IN_VERIFIED](checked.value.userId, options, account.credentials, () =>
+            this.#stillTheirs(checked.value),
+          )
         : undefined;
 
     if (checked.ok && signedIn?.ok) return ok(signedIn.value);
@@ -413,6 +416,16 @@ export class Passkeys {
     await this.#limiter.hit(this.#signInKey(), SIGN_IN_WINDOW.seconds);
 
     return checked.ok ? err({ kind: 'invalid' }) : checked;
+  }
+
+  /**
+   * Whether `passkey` is still that account's: the account may have been replaced under its id while the session key was written (an
+   * account without a password and without a key looks the same to the key write), and then its passkey is gone or another row's.
+   */
+  async #stillTheirs(passkey: PasskeyRecord): Promise<boolean> {
+    const still = await this.#store.findByCredentialId(passkey.credentialId);
+
+    return still !== undefined && still.id === passkey.id && String(still.userId) === String(passkey.userId);
   }
 
   /**
@@ -478,7 +491,7 @@ export class Passkeys {
   async confirm(response: AuthenticationResponseJSON): Promise<Result<void, PasskeyError>> {
     const user = await this.#requireUser('confirm');
     const id = idOf(user);
-    const key = this.#names.limiterKey(`passkey-confirm:${id}`);
+    const key = confirmKey(id, this.#names);
 
     if (!(await this.#limiter.attempt(key, { maxAttempts: CONFIRM_WINDOW.attempts, decay: CONFIRM_WINDOW.seconds })))
       return err({ kind: 'throttled', retryAfterSeconds: Math.max(1, await this.#limiter.availableInSeconds(key)) });

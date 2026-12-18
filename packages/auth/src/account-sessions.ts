@@ -2,11 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { afterCommit, err, inTransaction, ok, type Result } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 import { EverySessionEnded } from './events.ts';
+import { accountForgottenHooks } from './forget-hooks.ts';
 import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import { APP_GUARD_NAMES } from './guard-names.ts';
 import { forgetResetLinks } from './password-reset.ts';
 import { logQuietly } from './quiet-log.ts';
-import { idOf, UserProvider, type AuthUserId } from './user.ts';
+import { factorSources, type TwoFactorState } from './two-factor/state.ts';
+import { idOf, UserProvider, type AuthUserId, type Credentials } from './user.ts';
 
 /** The error for a claim on the account's row that failed while the session still fits the account: the provider's `updateSessionKey(id, k, k)` did not return `true`. */
 export function claimRefused(caller: string): Error {
@@ -96,14 +98,17 @@ export function writeRefused(caller: string): Error {
  * Replaces the session key of the account `id` by a new random one, so every other session's fingerprint stops matching.
  * `expected` is a string or `null` (compare-and-set: only while the stored key is that, `conflict` otherwise), or `undefined` to
  * write regardless — only for ending every session of an account. Throws when the provider cannot store a key, answers with the
- * old contract (no boolean), or does not hand the column back from `findById()`, since nobody would be signed out.
+ * old contract (no boolean), or does not hand the column back from `findById()`, since nobody would be signed out. `read` is the account as `findById()` answered after the
+ * write (`undefined`: gone), for a caller that must know it is still the account it meant to write to.
  */
 export async function rotateSessionKey(
   users: UserProvider,
   id: string | number,
   expected: string | null | undefined,
   caller: string,
-): Promise<{ readonly kind: 'rotated'; readonly key: string } | { readonly kind: 'conflict' }> {
+): Promise<
+  { readonly kind: 'rotated'; readonly key: string; readonly read: Credentials | undefined } | { readonly kind: 'conflict' }
+> {
   if (typeof users.updateSessionKey !== 'function') throw missingSessionKeyMethod(caller);
   const notReturned = () =>
     new Error(
@@ -126,7 +131,7 @@ export async function rotateSessionKey(
     return { kind: 'conflict' };
   }
 
-  if (credentials === undefined) return { kind: 'rotated', key };
+  if (credentials === undefined) return { kind: 'rotated', key, read: undefined };
   // A string that is not ours is a later rotation by somebody else, which ends the sessions as well. The old key, or none, means
   // the provider said it wrote and did not (or does not hand the column back).
   if (
@@ -136,7 +141,7 @@ export async function rotateSessionKey(
     throw notReturned();
   }
 
-  return { kind: 'rotated', key };
+  return { kind: 'rotated', key, read: credentials };
 }
 
 /** The error for a sign-in store without a method that ends sign-ins (JavaScript, a cast; a TypeScript store cannot leave it out). */
@@ -304,7 +309,7 @@ export class AccountSessions {
 
   /**
    * Ends what belongs to an account whose row is deleted: its sign-ins (remember-me tokens with them), API tokens, password-reset links
-   * (the address in both forms) and pending change of address at once, its stored sessions and live streams once the transaction commits (with a second pass over what a request stored meanwhile).
+   * (the address in both forms), pending change of address, second factors, recovery codes and passkeys at once, what other packages keep under the id (the linked provider accounts of `@marmeon/oauth`; a hook that throws reaches the caller, and inside a transaction rolls the delete back, and inside a transaction each hook runs again after the commit, where a failure is logged and a link a new account with the same id makes in the moment before that run is removed too: it can only take access away, and linking again works), its stored sessions, live streams and the counters keyed by its id (sign-ins, password checks, second-factor codes, passkey confirmation) once the transaction commits (with a second pass over what a request stored meanwhile).
    * Call it inside the transaction that deletes the row, right after the delete. Answers `exists`, with nothing written, while
    * `UserProvider.findById()` still finds the id (use `end()` for an account that stays). Throws a `TypeError` for an argument that is
    * not an id and an address (`email: null` for none), and error A6 before writing anything when a store lacks a method it needs; a
@@ -336,6 +341,15 @@ export class AccountSessions {
     const changes = this.#guard.emailChanges();
 
     if (changes && typeof changes.forget !== 'function') throw missingEmailChangeMethod(caller, 'forget');
+    const factors = this.#guard.factors();
+
+    if (typeof factors.removeAll !== 'function') throw refuseStore(caller, 'TwoFactorState', 'removeAll');
+    const passkeys = this.#guard.passkeyStore() as TwoFactorState | undefined;
+    // A store the state lists as a source is emptied by `factors.removeAll()`; one it does not list (an app's own state) is reached by its handle.
+    const passkeysOutside = passkeys !== undefined && !factorSources(factors).includes(passkeys) ? passkeys : undefined;
+
+    if (passkeysOutside !== undefined && typeof passkeysOutside.removeAll !== 'function')
+      throw refuseStore(caller, 'PasskeyStore', 'removeAll');
     // No key is rotated: there is no row to hold one. An account that is still there is refused rather than half-ended with `end()`'s
     // steps: dropping its tokens but leaving its session would look like a sign-out and is not one.
     if ((await this.#guard.users().findById(id as never)) !== undefined) return err({ kind: 'exists' });
@@ -346,6 +360,12 @@ export class AccountSessions {
     await access?.revokeAll(forgotten);
     if (resets && email !== null) await forgetResetLinks(resets, { email });
     await changes?.forget(forgotten);
+    // A factor, a passkey, a setup or new recovery codes are stored under a claim on the account's row and checked again after the commit,
+    // which finds no account once the delete committed (and takes what it stored out again): no second pass here.
+    await factors.removeAll(forgotten);
+    await passkeysOutside?.removeAll(forgotten);
+    // Last of the writes, in the caller's transaction when there is one: what other packages keep under the id (their own tables) goes with the rest; a throw reaches the caller of `forget()`.
+    for (const hook of accountForgottenHooks(this.#guard.reauthenticationRoot())) await hook({ userId: forgotten });
 
     const logger = () => this.#guard.logger();
 
@@ -391,8 +411,26 @@ export class AccountSessions {
             },
           );
         }
+
+        // A link another package wrote between its hook and the commit (it does not see the rows of this transaction, nor this transaction its row) is taken now.
+        for (const hook of accountForgottenHooks(this.#guard.reauthenticationRoot())) {
+          try {
+            await hook({ userId: forgotten });
+          } catch (error) {
+            logQuietly(
+              logger(),
+              'error',
+              'What another package keeps for a deleted account could not be deleted after the commit',
+              {
+                error,
+              },
+            );
+          }
+        }
       }
 
+      // After the commit, so that a delete that rolls back keeps the count the owner may still need.
+      await this.#guard.signInThrottle.clearDeletedAccount(forgotten);
       await this[ANNOUNCE_ENDED](id);
     });
 

@@ -258,13 +258,16 @@ describe('what ends the sign-ins of the other devices', () => {
     expect((await b.send('/me')).status).toBe(401);
   });
 
-  it('an account without a session key gets one with its first new password', async () => {
+  it('an account without a session key gets one at its first sign-in, and its first new password replaces it', async () => {
     const world = await boot();
-    const { a, b } = await twoDevices(world);
 
     expect(world.users.rows.get(1)!.key).toBeNull();
+    const { a, b } = await twoDevices(world);
+    const first = world.users.rows.get(1)!.key;
+
+    expect(first, 'written at the sign-in').toEqual(expect.stringMatching(/^[\w-]{43}$/));
     await a.send('/change-password', {});
-    expect(world.users.rows.get(1)!.key).not.toBeNull();
+    expect(world.users.rows.get(1)!.key).not.toBe(first);
     expect((await b.send('/me')).status).toBe(401);
   });
 });

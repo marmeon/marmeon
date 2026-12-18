@@ -178,6 +178,12 @@ class ActController extends Controller {
 
           case 'tf-begin':
             return { secret: (await this.#twoFactor.begin()).secret };
+          case 'tf-regenerate': {
+            const done = await this.#twoFactor.regenerateRecoveryCodes(body.password);
+
+            return done.ok ? { ok: true } : { ok: false, ...done.error };
+          }
+
           case 'tf-confirm': {
             const done = await this.#twoFactor.confirm(body.code, body.password);
 
@@ -432,22 +438,42 @@ describe.runIf(MYSQL_URL !== undefined)('the claims of the services on MySQL', (
 
     // The refusal is at the entry of the method: no password check, no challenge taken, no new session key.
     it('TwoFactor.confirm() refuses inside a transaction of the app before it does anything, and works outside one afterwards', async () => {
+      const keyBefore = await keyOfAccount(); // the sign-in wrote the account's first key
       const { secret } = await act('tf-begin');
       const answer = await act('tf-confirm', { code: twoFactorCode(secret), password: 'secret', inTransaction: true });
 
       expect(answer.threw).toMatch(/^TwoFactor\.confirm\(\) must run outside a database transaction on MySQL/);
-      expect(await keyOfAccount(), 'the session key is not renewed').toBeNull();
+      expect(await keyOfAccount(), 'the session key is not renewed').toBe(keyBefore);
       expect((await act('who')).id, 'the session stands').toBe(1);
       expect(await act('tf-confirm', { code: twoFactorCode(secret), password: 'secret' })).toEqual({ ok: true });
     });
 
+    it('TwoFactor.begin() refuses inside a transaction of the app before it does anything, and works outside one afterwards', async () => {
+      const answer = await act('tf-begin', { inTransaction: true });
+
+      expect(answer.threw).toMatch(/^TwoFactor\.begin\(\) must run outside a database transaction on MySQL/);
+      expect(await rows(TWO_FACTOR_TABLE), 'nothing is stored').toEqual([]);
+      expect((await act('tf-begin')).secret).toEqual(expect.any(String));
+    });
+
+    it('TwoFactor.regenerateRecoveryCodes() refuses inside a transaction of the app before it does anything, and works outside one afterwards', async () => {
+      const { secret } = await act('tf-begin');
+
+      expect(await act('tf-confirm', { code: twoFactorCode(secret), password: 'secret' })).toEqual({ ok: true });
+      const answer = await act('tf-regenerate', { password: 'secret', inTransaction: true });
+
+      expect(answer.threw).toMatch(/^TwoFactor\.regenerateRecoveryCodes\(\) must run outside a database transaction on MySQL/);
+      expect(await act('tf-regenerate', { password: 'secret' })).toEqual({ ok: true });
+    });
+
     it('Passkeys.register() refuses inside a transaction of the app before it does anything, and works outside one afterwards', async () => {
+      const keyBefore = await keyOfAccount();
       const device = softAuthenticator({ origin: ORIGIN, rpId: 'localhost', algorithm: 'ES256', synced: false });
       const response = device.register(await act('pk-options'));
       const answer = await act('pk-register', { response, name: 'Phone', password: 'secret', inTransaction: true });
 
       expect(answer.threw).toMatch(/^Passkeys\.register\(\) must run outside a database transaction on MySQL/);
-      expect(await keyOfAccount()).toBeNull();
+      expect(await keyOfAccount()).toBe(keyBefore);
       expect((await act('who')).id).toBe(1);
       // The challenge of the options was not taken by the refused call: the same response still registers.
       expect(await act('pk-register', { response, name: 'Phone', password: 'secret' })).toEqual({ ok: true });
@@ -552,10 +578,11 @@ describe.runIf(MYSQL_URL !== undefined)('the claims of the services on MySQL', (
     });
 
     it('EmailChange.request() refuses inside a transaction of the app before it sets the pause, and sends the link outside one afterwards', async () => {
+      const keyBefore = await keyOfAccount();
       const answer = await act('email-request', { email: 'new@example.com', password: 'secret', inTransaction: true });
 
       expect(answer.threw).toMatch(/^EmailChange\.request\(\) must run outside a database transaction on MySQL/);
-      expect(await keyOfAccount()).toBeNull();
+      expect(await keyOfAccount()).toBe(keyBefore);
       expect((await act('who')).id).toBe(1);
       expect(world.delivered).toEqual([]);
       expect(await act('email-request', { email: 'new@example.com', password: 'secret' }), 'the pause was not set').toEqual({

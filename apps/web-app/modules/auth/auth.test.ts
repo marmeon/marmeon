@@ -1395,13 +1395,13 @@ const storedHash = async (id: number) =>
 
 describe('the session key', () => {
   it('a new key signs out every session of the account but leaves other accounts alone', async () => {
-    // An account from before registrations gave a key: its key is NULL.
+    // An account from before registrations gave a key: its key is NULL, and its first sign-in writes one.
     const ada = await app.factory(UserFactory).create({ session_key: null });
     const grace = await app.factory(UserFactory).create();
     const phone = await app.post('/login', credentialsOf(ada));
     const other = await app.post('/login', credentialsOf(grace));
     await app.withCookie(SESSION, phone.cookie(SESSION)!).expectingJson().get('/dashboard').assertOk();
-    await app.make(UserRepository).updateSessionKey(ada.id, 'a-new-key-of-at-least-32-characters', null);
+    await app.make(UserRepository).updateSessionKey(ada.id, 'a-new-key-of-at-least-32-characters', undefined);
     await app.withCookie(SESSION, phone.cookie(SESSION)!).expectingJson().get('/dashboard').assertUnauthorized();
     await app.withCookie(SESSION, other.cookie(SESSION)!).expectingJson().get('/dashboard').assertOk();
     // The account signs in again: its fingerprint carries the new key.

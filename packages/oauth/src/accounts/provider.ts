@@ -1,5 +1,5 @@
 import { Auth, AuthConfig, TwoFactorState, UserProvider } from '@marmeon/auth';
-import { onPasswordReset, reauthenticator } from '@marmeon/auth/internal';
+import { onAccountForgotten, onPasswordReset, reauthenticator } from '@marmeon/auth/internal';
 import { Clock, EventDispatcher, Logger, type Application, type Container, type ServiceProvider } from '@marmeon/core';
 import { guardedLog } from '@marmeon/core/internal';
 import { Connections, SchemaRequirements } from '@marmeon/database';
@@ -11,7 +11,7 @@ import { SOCIAL_ACCOUNT_COLUMNS, SOCIAL_ACCOUNTS_TABLE, SocialAccountStore } fro
 
 /**
  * Registers `SocialAccountStore` and `SocialAccounts` (per request), has the password reset of an account with an unconfirmed address
- * remove its links, and reads `OAUTH_REGISTRATION` and `OAUTH_STORE_TOKENS`. Readiness waits for the `social_accounts` table, whose
+ * and `AccountSessions.forget()` remove its links, and reads `OAUTH_REGISTRATION` and `OAUTH_STORE_TOKENS`. Readiness waits for the `social_accounts` table, whose
  * migration comes with `marmeon add oauth`, or with `marmeon make:social-accounts-table` where `add` did not install the package. See docs/oauth.md#storing-tokens.
  */
 export class SocialAccountsServiceProvider implements ServiceProvider {
@@ -40,6 +40,11 @@ export class SocialAccountsServiceProvider implements ServiceProvider {
               accounts: removed,
             }),
         );
+    });
+    // A deleted account's links stay in a table without a foreign key (string ids, an app that deleted the row some other way), and a new account that takes
+    // the id over would be signed in through them. No event: `SocialAccountUnlinked` is for a user who is still there.
+    onAccountForgotten(container, 'oauth', async ({ userId }) => {
+      await container.make(SocialAccountStore).removeAll(userId);
     });
     container.scoped(
       SocialAccounts,

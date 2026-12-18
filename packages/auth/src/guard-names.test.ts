@@ -198,7 +198,7 @@ describe('guardNames()', () => {
 });
 
 describe('what a guard keeps apart', () => {
-  const credentials = { user: { id: 1, name: 'Ada', email: 'ada@example.com' }, passwordHash: null, sessionKey: null };
+  const credentials = { user: { id: 1, name: 'Ada', email: 'ada@example.com' }, passwordHash: null, sessionKey: 'k'.repeat(43) };
   const secret = { key: new Uint8Array(32).fill(3), previousKeys: [] };
 
   it('does not accept a fingerprint of the same id and session key under another guard', () => {
