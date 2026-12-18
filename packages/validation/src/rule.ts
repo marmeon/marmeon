@@ -1048,6 +1048,11 @@ export function contentsOf(rule: unknown): RuleContents | undefined {
   return base === undefined ? undefined : CONTENTS.get(base);
 }
 
+/** The size rules of a list (`.min()`, `.max()`, `.between()`): each tests a length. None for a rule that is no list. */
+export function listSizesOf(rule: unknown): readonly engine.SizeGate[] {
+  return (rule as { readonly '~rule'?: RuleDefinition } | null | undefined)?.['~rule']?.sizes ?? [];
+}
+
 function objectParts(rule: Rule<any, any>): ObjectParts {
   // The object's parts belong to its base; steps added later (`.custom()`) keep the base.
   const parts = PARTS.get(rule['~rule'].base as never);

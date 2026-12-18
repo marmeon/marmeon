@@ -301,7 +301,9 @@ describe('upload() — the rule of an upload field', () => {
       }),
     );
 
-    expect(Object.fromEntries(found)).toEqual({ avatar: rule, cv: rule, 'profile.photo': rule });
+    const one = { rule, list: false };
+
+    expect(Object.fromEntries(found)).toEqual({ avatar: one, cv: one, 'profile.photo': one });
   });
 
   describe('with text: true', () => {
@@ -377,21 +379,50 @@ describe('upload() — the rule of an upload field', () => {
     });
 
     it('is found by path with its mark', () => {
-      expect(Object.fromEntries(uploadFields(textual))).toEqual({ file: { maxBytes: 5_000_000, mime: undefined, text: true } });
+      expect(Object.fromEntries(uploadFields(textual))).toEqual({
+        file: { rule: { maxBytes: 5_000_000, mime: undefined, text: true }, list: false },
+      });
     });
   });
 
   const file = () => upload({ maxBytes: 5 });
 
   it.each([
-    ['a list of files', r.object({ photos: r.array(file()) }), '`photos` holds a list of files'],
-    ['a comma-separated list of files', r.object({ photos: r.list(file()) }), '`photos` holds a list of files'],
+    [
+      'a list of lists of files',
+      r.object({ photos: r.array(r.array(file())) }),
+      '`photos` holds a file in a list of lists or of objects',
+    ],
+    [
+      'a list of files that is optional',
+      r.object({ photos: r.array(file()).optional() }),
+      '`photos` holds a list of files that is optional, nullable or has a default (an empty list already means no file)',
+    ],
+    [
+      'a list of files that is nullable',
+      r.object({ photos: r.array(file()).nullable() }),
+      '`photos` holds a list of files that is optional, nullable or has a default (an empty list already means no file)',
+    ],
+    [
+      'a list of files with a default',
+      r.object({ photos: r.array(file()).default([]) }),
+      '`photos` holds a list of files that is optional, nullable or has a default (an empty list already means no file)',
+    ],
     [
       'a list of objects with a file',
       r.object({ photos: r.array(r.object({ file: file() })) }),
-      '`photos.file` holds a list of files',
+      '`photos.file` holds a file in a list of lists or of objects',
     ],
-    ['a list that is optional', r.object({ photos: r.array(file()).optional() }), '`photos` holds a list of files'],
+    [
+      'a list of files in an optional object',
+      r.object({ album: r.object({ photos: r.array(file()) }).optional() }),
+      '`album.photos` holds a file in an optional or nullable rule',
+    ],
+    [
+      'a list of files in a union',
+      r.object({ photos: r.union([r.array(file()), r.literal('none')]) }),
+      '`photos` holds a file in a union',
+    ],
     [
       'an optional object with a file',
       r.object({ profile: r.object({ photo: file() }).optional() }),
@@ -433,7 +464,7 @@ describe('upload() — the rule of an upload field', () => {
       r.object({ kind: r.in(['a', 'b']) }).when((data) => data.kind === 'b', { photo: file() }),
       '`photo` holds a file in fields that apply only under a condition',
     ],
-    ['a body that is a list of files', r.array(file()), 'The body holds a list of files'],
+    ['a body that is a list of files', r.array(file()), 'The body holds a file in a list of lists or of objects'],
   ])('refuses %s, naming the field', (_name, schema, message) => {
     expect(() => uploadFields(schema)).toThrow(message);
     expect(() => uploadFields(schema)).toThrow('docs/storage.md#uploads');
@@ -452,6 +483,30 @@ describe('upload() — the rule of an upload field', () => {
     );
 
     expect([...found.keys()]).toEqual(['cv', 'avatar', 'profile.photo', 'profile.nested.scan']);
+  });
+
+  it('takes a list of files as a field of its own — with a size, a check or nullable items; the rule is its items’', () => {
+    const rule = { maxBytes: 5, mime: undefined };
+    const found = uploadFields(
+      r.object({
+        photos: r.array(file()),
+        scans: r.array(file()).min(1).max(3),
+        drafts: r.array(file().nullable()),
+        sheets: r.array(file()).custom(() => true),
+        csv: r.list(file()),
+        album: r.object({ pages: r.array(file()) }),
+      }),
+    );
+
+    expect([...found.keys()]).toEqual(['photos', 'scans', 'drafts', 'sheets', 'csv', 'album.pages']);
+    for (const field of found.values()) expect(field).toMatchObject({ rule, list: true });
+    // The list's own sizes, for the hook: a length they refuse is never looked up.
+    const scans = found.get('scans')!;
+
+    expect(scans.list && [0, 1, 3, 4].map(scans.fits)).toEqual([false, true, true, false]);
+    const photos = found.get('photos')!;
+
+    expect(photos.list && photos.fits(1000)).toBe(true);
   });
 });
 

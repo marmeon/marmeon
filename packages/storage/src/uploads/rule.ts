@@ -2,7 +2,7 @@ import type { Upload } from '@marmeon/http/page';
 import { translatable, type JoinNames } from '@marmeon/router';
 import { withCode } from '@marmeon/core/internal';
 import { metaOf, rules as r, type Rule } from '@marmeon/validation';
-import { contentsOf } from '@marmeon/validation/internal';
+import { contentsOf, listSizesOf } from '@marmeon/validation/internal';
 import { StorageSetupError } from '../errors.ts';
 import type { ImageDimensions } from './dimensions.ts';
 import { isActiveType, UPLOAD_TYPES, type UploadMime } from './sniff.ts';
@@ -310,15 +310,48 @@ function holdsUpload(node: unknown, seen: WeakSet<object>): boolean {
 }
 
 /**
- * The upload fields of a body schema — an object of rules (`r.object`) — by path (`avatar`, `profile.photo`): its fields, and
- * the fields of objects in it. An `upload()` anywhere else — in a list, in a union, in an optional or nullable object, in
- * fields that apply only under a condition — throws a {@link StorageSetupError}: the form could never send it.
+ * An upload field of a body schema: its rule, and for a list of files (`r.array(upload(…))`) whether a length passes the list's
+ * own `.min()`, `.max()` and `.between()`.
  */
-export function uploadFields(schema: unknown): Map<string, UploadRule> {
-  const found = new Map<string, UploadRule>();
+export type UploadField =
+  | { readonly rule: UploadRule; readonly list: false }
+  | { readonly rule: UploadRule; readonly list: true; readonly fits: (length: number) => boolean };
+
+/** The `upload()` rule of the items of `node` when `node` is a list of files. */
+function listUploadRule(node: unknown): UploadRule | undefined {
+  const contents = contentsOf(node);
+
+  return contents?.kind === 'list' ? uploadRuleOf(contents.item) : undefined;
+}
+
+/** Why a list of files may not be optional, nullable or have a default: the form starts it as a list and sends one. */
+const OPTIONAL_LIST = 'a list of files that is optional, nullable or has a default (an empty list already means no file)';
+
+/**
+ * The upload fields of a body schema — an object of rules (`r.object`) — by path (`avatar`, `profile.photo`): its fields, and
+ * the fields of objects in it. A field may be one file or a list of files (`photos: r.array(upload(…))`, never optional). An
+ * `upload()` anywhere else — in a list of lists or of objects, in a union, in an optional or nullable object, in fields that apply
+ * only under a condition, a body that is a list — throws a {@link StorageSetupError}: the form could never send it.
+ */
+export function uploadFields(schema: unknown): Map<string, UploadField> {
+  const found = new Map<string, UploadField>();
   const OPTIONAL = 'a file in an optional or nullable rule';
+  const NESTED = 'a file in a list of lists or of objects';
   // A list or a union says more than the optional rule around it.
   const reason = (outer: string | undefined, own: string) => (outer === undefined || outer === OPTIONAL ? own : outer);
+  const refuse = (path: string, unsupported: string) => {
+    const remedy =
+      unsupported === OPTIONAL_LIST
+        ? 'make the list required and start it as [] in the form'
+        : 'give each file a field of its own, or a list of files a field of its own, in an object that is always there';
+
+    throw new StorageSetupError(
+      withCode(
+        'S2',
+        `${path === '' ? 'The body' : `\`${path}\``} holds ${unsupported}, which uploads do not support yet — ${remedy} (docs/storage.md#uploads).`,
+      ),
+    );
+  };
   const walk = (node: unknown, path: string, depth: number, unsupported: string | undefined) => {
     // Depth counts the fields of objects; an upload found below the cap is refused, not skipped.
     if (depth > 10) {
@@ -336,16 +369,20 @@ export function uploadFields(schema: unknown): Map<string, UploadRule> {
     const rule = uploadRuleOf(node);
 
     if (rule) {
-      if (unsupported !== undefined) {
-        throw new StorageSetupError(
-          withCode(
-            'S2',
-            `${path === '' ? 'The body' : `\`${path}\``} holds ${unsupported}, which uploads do not support yet — give each file a field of its own in an object that is always there (docs/storage.md#uploads).`,
-          ),
-        );
-      }
+      if (unsupported !== undefined) refuse(path, unsupported);
+      if (path !== '') found.set(path, { rule, list: false });
 
-      if (path !== '') found.set(path, rule);
+      return;
+    }
+
+    // A list of files as a field of its own: each item is one upload.
+    const itemRule = listUploadRule(node);
+
+    if (itemRule && path !== '') {
+      if (unsupported !== undefined) refuse(path, unsupported);
+      const sizes = listSizesOf(node);
+
+      found.set(path, { rule: itemRule, list: true, fits: (length) => sizes.every((size) => size.test(length)) });
 
       return;
     }
@@ -365,12 +402,14 @@ export function uploadFields(schema: unknown): Map<string, UploadRule> {
 
         break;
       case 'list':
-        walk(contents.item, path, depth, reason(unsupported, 'a list of files'));
+        walk(contents.item, path, depth, reason(unsupported, NESTED));
         break;
       case 'union':
         for (const option of contents.options) walk(option, path, depth, reason(unsupported, 'a file in a union'));
         break;
       case 'modified':
+        // The browser holds a list field as a list from the start: one that may be missing would hold a single file instead.
+        if (unsupported === undefined && path !== '' && listUploadRule(contents.rule)) refuse(path, OPTIONAL_LIST);
         walk(contents.rule, path, depth, unsupported ?? OPTIONAL);
         break;
     }

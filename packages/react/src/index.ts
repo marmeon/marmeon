@@ -80,6 +80,7 @@ export type {
   RouteForm,
   RouteFormFields,
   RouteFormOptions,
+  UploadFieldKind,
 } from './use-form.ts';
 export { useRoute } from './routes.ts';
 export type { RouteFunction } from './routes.ts';

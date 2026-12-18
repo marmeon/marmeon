@@ -45,6 +45,7 @@ export default {
       pixels: 'The image may have at most {max} pixels.',
       unreadable: 'The size of this image cannot be read — save it again as {types}.',
       encoding: 'The file is not UTF-8 text — save it as UTF-8.',
+      count: 'At most {max} files can be sent at once.',
     },
     more: '(and {count, plural, one {# more error} other {# more errors}})',
     // The rules of @marmeon/validation — the same English as its VALIDATION_TEXTS (a test keeps them equal).

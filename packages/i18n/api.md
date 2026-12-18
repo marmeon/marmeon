@@ -375,6 +375,7 @@ declare const en: {
             readonly pixels: 'The image may have at most {max} pixels.';
             readonly unreadable: 'The size of this image cannot be read — save it again as {types}.';
             readonly encoding: 'The file is not UTF-8 text — save it as UTF-8.';
+            readonly count: 'At most {max} files can be sent at once.';
         };
         readonly more: '(and {count, plural, one {# more error} other {# more errors}})';
         readonly required: 'The {attribute} field is required.';

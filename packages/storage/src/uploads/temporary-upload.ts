@@ -60,7 +60,7 @@ function randomName(): string {
 export class TemporaryUpload {
   /** The upload's id (not its token). */
   readonly id: string;
-  /** The field it was uploaded for (`avatar`). */
+  /** The field it was uploaded for (`avatar`); from a submit of a list field, with its place (`photos.2`): where its errors are shown. */
   readonly field: string;
   /** The file name the browser sent (at most 255 characters, counted in code points) — for showing it; never a path, never where it is stored. */
   readonly name: string;

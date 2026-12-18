@@ -387,11 +387,38 @@ export interface Form<T> extends FormState<FormFields<T>, ControllerConflictOf<T
  */
 export type FormPart<C, K extends keyof FormFields<C> & string> = Omit<FormState<Pick<FormFields<C>, K>>, 'setData'>;
 
-/** A field of a route form, bound to an input — what `<FileInput field>` takes: `form.field('avatar')`. */
-export interface FormField {
+/**
+ * The newest data of a form, as `set()` wrote it before the next render — what a list of uploads changes from callbacks that
+ * outlive the render they started in. Within this package only.
+ */
+export const LATEST_DATA = Symbol('marmeon.form.latest-data');
+
+/** The newest data of `form`: from {@link LATEST_DATA} when the form is one of `useForm`, else its render's `data`. */
+export const latestData = (form: FormField['form']): Record<string, unknown> =>
+  (form as { [LATEST_DATA]?: () => Record<string, unknown> })[LATEST_DATA]?.() ?? form.data;
+
+/** What an upload field holds: one file (`upload()`), or a list of files (`r.array(upload())`). See docs/forms.md#several-files. */
+export type UploadFieldKind = 'single' | 'list';
+
+/**
+ * A field of a route form, bound to an input — what `<FileInput field>` takes: `form.field('avatar')`. `Kind` says whether it holds
+ * one file or a list; plain `FormField` takes either, and a field of an untyped form leaves it open (`never`).
+ */
+export interface FormField<Kind extends UploadFieldKind = UploadFieldKind> {
   readonly form: Pick<RouteForm<Record<string, unknown>>, 'data' | 'set' | 'method' | 'url'>;
   readonly name: string;
+  /** For the compiler only, never there at run time: which kind of upload field this is. */
+  readonly '~kind'?: Kind;
 }
+
+/** The kind of upload field `K` of form data `F`: a list when its value is one, open (`never`) on an untyped form. */
+type UploadKindOf<F, K extends string> = string extends keyof F
+  ? never
+  : K extends keyof F
+    ? [Exclude<F[K], undefined>] extends [readonly unknown[]]
+      ? 'list'
+      : 'single'
+    : never;
 
 /** A form for a named route: it knows method, URL and fields — `form.submit()`. */
 export interface RouteForm<F, C = unknown> extends FormState<F, C> {
@@ -409,9 +436,9 @@ export interface RouteForm<F, C = unknown> extends FormState<F, C> {
   /**
    * An upload field (its rule is `upload()`), bound for `<FileInput field={form.field('avatar')} />`. The field's value is
    * then the {@link Upload} — `form.data.avatar?.uploading`, `.progress`, `.preview`, `.error`, `.cancel()` — and goes to the
-   * server as its token.
+   * server as its token. A list field (`r.array(upload(…))`, started as `[]`) holds one `Upload` per file.
    */
-  field<const K extends string>(name: CheckUploadField<F, K>): FormField;
+  field<const K extends string>(name: CheckUploadField<F, K>): FormField<UploadKindOf<F, K>>;
 }
 
 type Instance<C> = C extends abstract new (...args: never) => infer I ? I : never;
@@ -630,8 +657,13 @@ export function useForm(...args: unknown[]): unknown {
     return send(submitArgs[0] as VisitMethod, submitArgs[1] as string, submitArgs[2] as FormSubmitOptions | undefined);
   };
 
-  const form: Form<Record<string, unknown>> & { method?: VisitMethod; url?: string } = {
+  const form: Form<Record<string, unknown>> & {
+    method?: VisitMethod;
+    url?: string;
+    [LATEST_DATA]: () => Record<string, unknown>;
+  } = {
     data,
+    [LATEST_DATA]: () => dataRef.current,
     set: (field, value) => {
       setData({ ...dataRef.current, [field]: value }, (current) => ({ ...current, [field]: value }));
       live?.changed(field);

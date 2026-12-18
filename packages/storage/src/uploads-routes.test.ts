@@ -58,7 +58,16 @@ function boot(schema: Parameters<typeof defineRequest>[0]['schema']) {
 
 describe('upload fields are read when the routes load', () => {
   it.each([
-    ['a list of files', () => r.object({ photos: r.array(file()) }), '`photos` holds a list of files'],
+    [
+      'a list of lists of files',
+      () => r.object({ photos: r.array(r.array(file())) }),
+      '`photos` holds a file in a list of lists or of objects',
+    ],
+    [
+      'an optional list of files',
+      () => r.object({ photos: r.array(file()).optional() }),
+      '`photos` holds a list of files that is optional',
+    ],
     [
       'a file in an optional object',
       () => r.object({ profile: r.object({ photo: file() }).optional() }),
@@ -75,7 +84,7 @@ describe('upload fields are read when the routes load', () => {
   });
 
   it('a schema built by a factory boots, and its submit answers 500 — not a 422 that says nothing', async () => {
-    const app = await boot(() => r.object({ photos: r.array(file()) }));
+    const app = await boot(() => r.object({ photos: r.array(r.array(file())) }));
     const answer = await createHttpKernel(app).request('/form', {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -120,7 +129,9 @@ describe('upload fields are read when the routes load', () => {
   });
 
   it('a start with the supported shapes works', async () => {
-    const app = await boot(r.object({ cv: file().nullable(), profile: r.object({ photo: file() }), name: r.string() }));
+    const app = await boot(
+      r.object({ cv: file().nullable(), profile: r.object({ photo: file() }), photos: r.array(file()), name: r.string() }),
+    );
 
     expect(app).toBeDefined();
   });

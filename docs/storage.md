@@ -358,10 +358,15 @@ controller, the [validation](validation.md#uploads) page the rule, and the [form
   [public and private files](#public-and-private-files)); an app that shows or converts it another way escapes it, or decodes it
   strictly, itself. `text` and `mime` together are a type error: they are two statements about one file. The upload's `mime`
   stays `application/octet-stream` and `store()` names the file `….bin`.
-- **One file per field.** A file belongs in a field of its own, in the body or in an object that is always there; the field
-  itself may be `upload(…).nullable()`. A list of files, a file inside an optional or nullable object, in a union or in
-  `.when()` fields stops the start when the routes load (error S2), and the message names the field. (A form without JavaScript is not
-  supported either.)
+- **One file or a list per field.** A file belongs in a field of its own, in the body or in an object that is always there; the field
+  itself may be `upload(…).nullable()`. Several files are a list in a field of its own, `r.array(upload(…))`, which may have
+  `.min()`, `.max()` and `.custom()`. The list itself is never optional, nullable or defaulted: an empty list already means no
+  file. Each item is a token of its own, checked like a single file, and its errors are shown at its place (`photos.2`). The same
+  token twice in one list is refused the second time. A list that its own `.min()` or `.max()` refuses gets that message, and a
+  list longer than `UPLOADS_MAX_OPEN` gets one 422 at the field (`marmeon.validation.upload.count`): a session never holds more
+  open uploads. In both cases no token is looked up. A list of lists or of objects with a file, an optional list, a file inside
+  an optional or nullable object, in a union or in `.when()` fields stops the start when the routes load (error S2), and the
+  message names the field. (A form without JavaScript is not supported either.)
   A schema built [per request](validation.md#a-schema-built-per-request) is read with the request instead: its unsupported shape answers 500 then.
 
 On S3, the browser sends the file straight to the bucket with a presigned POST that limits its size. The bucket then needs CORS

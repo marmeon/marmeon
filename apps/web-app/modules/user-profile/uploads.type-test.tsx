@@ -1,8 +1,9 @@
 import type { ContextOf } from '@marmeon/http';
 import type { Upload } from '@marmeon/http/page';
-import { FileInput, useForm } from '@marmeon/react';
+import { FileInput, useForm, type FormField } from '@marmeon/react';
 import { upload, type TemporaryUpload } from '@marmeon/storage';
 import type { TestApp } from '@marmeon/testing';
+import type { SendSupportMessageRequest } from '../support/controllers/SendSupportMessageController.ts';
 import type { UpdateAvatarRequest } from './controllers/UpdateAvatarController.ts';
 
 // Uploads as types — checked by `pnpm typecheck`, never run.
@@ -76,7 +77,38 @@ export function ClientTypes() {
   avatar.field('avatr');
   // @ts-expect-error — an upload field takes an Upload, never a string
   avatar.set('avatar', 'tu_…');
+  // @ts-expect-error — `multiple` needs a list field; this one holds one file
+  void (<FileInput field={avatar.field('avatar')} multiple />);
+  const tokens = useForm('auth.tokens.store', { name: '', abilities: [], current_password: '' });
+  // @ts-expect-error — a list of strings is no upload field
+  tokens.field('abilities');
   return <FileInput field={avatar.field('avatar')} accept="image/png" />;
+}
+
+/** A list of files (`r.array(upload(…))`): a list of verified uploads on the server, a list of `Upload`s in the browser. */
+export function listTypes(ctx: ContextOf<typeof SendSupportMessageRequest>) {
+  const screenshots: TemporaryUpload[] = ctx.body.screenshots;
+  void screenshots;
+  // @ts-expect-error — the items are the verified uploads, not their tokens
+  const tokens: string[] = ctx.body.screenshots;
+  void tokens;
+}
+
+export function ClientListTypes() {
+  const form = useForm('support.contact.send', { message: '', screenshots: [] });
+  // @ts-expect-error — a list field starts as a list: an empty one means no file
+  useForm('support.contact.send', { message: '' });
+  const list: readonly (Upload | null)[] = form.data.screenshots;
+  void list;
+  // @ts-expect-error — `message` is no upload field
+  form.field('message');
+  // @ts-expect-error — the list holds uploads, never tokens
+  form.set('screenshots', ['tu_…']);
+  // A component of the app's own takes any upload field as a plain `FormField`.
+  const single: FormField = useForm('user-profile.avatar.update', { avatar: null }, { params: { user: 1 } }).field('avatar');
+  const listed: FormField = form.field('screenshots');
+  void [single, listed];
+  return <FileInput field={form.field('screenshots')} multiple accept="image/png" />;
 }
 
 /** In tests: `app.upload(route, field, file)` — the field must be one of the route's upload fields. */
@@ -88,4 +120,9 @@ export async function testTypes(app: TestApp) {
   await app.upload('user-profile.update', 'bio', file, { user: 1 });
   // @ts-expect-error — the route takes a user
   await app.upload('user-profile.avatar.update', 'avatar', file);
+  // @ts-expect-error — a list of strings is no upload field
+  await app.upload('auth.tokens.store', 'abilities', file);
+  // A list field takes one file per call: each its own token.
+  const listed: string = await app.upload('support.contact.send', 'screenshots', file, { locale: 'en' });
+  void listed;
 }

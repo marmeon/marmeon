@@ -636,6 +636,91 @@ delete the old file in the right order, and how to keep a file private until its
 need JavaScript, because the upload field accepts only the token of a file uploaded ahead. The upload code loads when the first
 `<FileInput>` renders.
 
+### Several files
+
+A field that takes several files is a list on both sides. The route's schema wraps the rule in `r.array()`, and the form starts
+the field as an empty list. The list is never optional, because an empty list already means no file:
+
+```ts title="modules/media/controllers/StorePhotosController.ts"
+import { can } from '@marmeon/auth';
+import { Controller, defineRequest, type ContextOf } from '@marmeon/http';
+import { Storage, upload } from '@marmeon/storage';
+import { rules as r } from '@marmeon/validation';
+import { MediaPolicy } from '../policies/MediaPolicy.ts';
+
+export const StorePhotosRequest = defineRequest({
+  schema: r.object({ photos: r.array(upload({ maxBytes: 5_000_000, mime: ['image/png', 'image/jpeg'] })).min(1).max(20) }),
+  authorize: can(MediaPolicy, 'create'),
+});
+
+export class StorePhotosController extends Controller {
+  static request = StorePhotosRequest;
+
+  readonly #storage: Storage;
+
+  constructor(storage: Storage) {
+    super();
+    this.#storage = storage;
+  }
+
+  async handle(ctx: ContextOf<typeof StorePhotosRequest>) {
+    for (const photo of ctx.body.photos) await photo.store(this.#storage.disk('public'), 'photos');
+    return this.redirect().route('media.index');
+  }
+}
+```
+
+```tsx title="modules/media/views/Upload.tsx"
+import { FileInput, useForm } from '@marmeon/react';
+
+export default function Upload() {
+  const form = useForm('media.photos.store', { photos: [] });
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void form.submit();
+      }}
+    >
+      <FileInput field={form.field('photos')} multiple accept="image/png,image/jpeg" />
+      <ul>
+        {form.data.photos.map(
+          (photo, index) =>
+            photo && (
+              <li key={index}>
+                {photo.name} {photo.uploading && <progress value={photo.progress} max={1} />}
+                {(form.errors[`photos.${index}`] ?? photo.error) && <span role="alert">{form.errors[`photos.${index}`] ?? photo.error}</span>}
+                <button type="button" onClick={() => photo.cancel()}>Remove</button>
+              </li>
+            ),
+        )}
+      </ul>
+      <button disabled={form.data.photos.some((photo) => photo?.status !== 'uploaded') || form.processing}>Save</button>
+    </form>
+  );
+}
+```
+
+Each chosen file is uploaded on its own and added to the list as its own `Upload`, with its progress, preview and error. A file
+chosen later is added too, never swapped in. `cancel()` stops that upload and takes it out of the list. An upload that a
+`reset()` took out of the list stops at its next change. The form sends the list of tokens, and the controller gets a
+`TemporaryUpload` for each. `useUpload()` on a list field adds the file the same way. `multiple` on a field that holds one file
+is a type error, and it throws at run time, because a single field keeps only the last file. The
+[storage](storage.md#uploads) page lists the server's checks of a list.
+
+`form.field()` knows whether the field holds one file or a list. A component of your own that wraps `<FileInput>` keeps that
+knowledge with a type parameter, so `multiple` stays allowed for a list field only:
+
+```tsx
+import { FileInput, type FileInputProps, type UploadFieldKind } from '@marmeon/react';
+
+export function PhotoInput<K extends UploadFieldKind>(props: FileInputProps<K>) {
+  return <FileInput {...props} className="photo-input" />;
+}
+```
+
+A component that takes a plain `FormField` accepts either kind of field, but cannot pass `multiple` on.
+
 ## Testing
 
 A form test sends the request the form would send and checks the redirect, the errors and the database. The
