@@ -3,7 +3,7 @@ import { TestClock } from '@marmeon/core/testing';
 import { errorCodeOf } from '@marmeon/core';
 import { sql, type Connections } from '@marmeon/database';
 import { AesGcmEncrypter, generateKey } from '@marmeon/encryption';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { MYSQL_URL, migratedConnections } from '../__fixtures__/databases.ts';
 import type { SocialUser } from '../definition.ts';
 import { removeLinkById, SocialAccountStore } from './store.ts';
@@ -11,7 +11,6 @@ import { removeLinkById, SocialAccountStore } from './store.ts';
 // Runs on MySQL: the variable MARMEON_TEST_MYSQL_URL of `pnpm test:mysql`; this mention selects the file for it.
 const WHAT = 'the social accounts store';
 const USER = 1 as AuthUserId;
-const closers: (() => Promise<void>)[] = [];
 
 const social = (overrides: Partial<SocialUser> = {}): SocialUser => ({
   provider: 'github',
@@ -30,15 +29,11 @@ describe.runIf(MYSQL_URL !== undefined)('the social_accounts table on MySQL', ()
   const clock = new TestClock();
   const encrypter = new AesGcmEncrypter(Buffer.from(generateKey().replace('base64:', ''), 'base64'));
 
-  afterAll(async () => {
-    for (const close of closers) await close();
-  }, 60_000);
-
   /** A migrated database with the user 1 and a store on it. */
   const fresh = async () => {
     const { connections, close } = await migratedConnections('mysql');
 
-    closers.push(close);
+    onTestFinished(close);
     await sql`insert into users (id) values (1)`.execute(connections.get<any>());
 
     return {

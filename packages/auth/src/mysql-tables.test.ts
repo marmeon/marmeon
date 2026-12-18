@@ -1,7 +1,7 @@
 import { ConsoleLogger, errorCodeOf, type Logger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, sql } from '@marmeon/database';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { freshMysqlDatabase, hashShapeMigrations, migratedConnections, MYSQL_URL } from './__fixtures__/databases.ts';
 import { newAppKit } from './__fixtures__/kit.ts';
 import type { AuthConfig } from './config.ts';
@@ -58,7 +58,6 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
   let dropBad: () => Promise<void>;
   let kit: URL;
   let hashShape: URL;
-  const closers: (() => Promise<void>)[] = [];
   const db = () => bad.get<any>();
   const run = (statement: string) => sql.raw(statement).execute(db());
   const count = async (table: string) =>
@@ -80,7 +79,6 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
   afterAll(async () => {
     await bad.destroy();
     await dropBad();
-    for (const close of closers) await close();
   }, 60_000);
 
   /** The message an operation is refused with. */
@@ -249,7 +247,7 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
       async (_name, which) => {
         const { connections, close } = await migratedConnections('mysql', which === 'kit' ? kit : undefined);
 
-        closers.push(close);
+        onTestFinished(close);
         if (which === 'kit')
           await sql`insert into users (id, name, email, password, created_at, updated_at) values (1, 'Ada', 'ada@example.test', 'x', now(), now())`.execute(
             connections.get<any>(),
@@ -267,7 +265,7 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
         new URL('./__fixtures__/uuid-migrations/', import.meta.url),
       );
 
-      closers.push(close);
+      onTestFinished(close);
       const store = new DatabaseAccessTokens(connections, config, clock);
       const { plainText, token } = await store.create(1, 'cli', { abilities: ['*'], expiresIn: null });
 
@@ -279,7 +277,7 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
     it('lets the stores run on the tables of a guard with its own prefix', async () => {
       const { connections, close } = await migratedConnections('mysql', undefined, undefined, true);
 
-      closers.push(close);
+      onTestFinished(close);
       const signIns = new DatabaseSignIns(connections, clock, { table: 'office_sign_ins' });
       const resets = new DatabasePasswordResetTokens(connections, clock, { table: 'office_password_reset_tokens' });
       const tokens = new DatabaseAccessTokens(connections, config, clock, {
@@ -476,7 +474,7 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
     const migrated = async (which: 'fixture' | 'hash' | 'kit') => {
       const { connections, close } = await migratedConnections('mysql', { fixture: FIXTURE, hash: hashShape, kit }[which]);
 
-      closers.push(close);
+      onTestFinished(close);
       if (which === 'kit')
         await sql`insert into users (id, name, email, password, created_at, updated_at) values (1, 'Ada', 'ada@example.test', 'x', now(), now())`.execute(
           connections.get<any>(),
@@ -716,7 +714,8 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
       await twoFactor.replaceRecoveryCodes(1, ['a']);
       await dropUnique(connections, 'passkeys', 'credential_id');
       await dropUnique(connections, 'two_factor_authentications', 'user_id');
-      await sql.raw('alter table two_factor_recovery_codes engine = MyISAM').execute(connections.get<any>());
+      // Refused, yet InnoDB: a server with GTID consistency refuses a MyISAM table in the transaction of removeAll().
+      await idOnlyIndexed(connections, 'two_factor_recovery_codes');
 
       // Stores built anew: the ones above have passed their check and keep it.
       const refusing = stores(connections);
@@ -746,7 +745,7 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
       it('writes and reads back on the tables of a guard, and names the migration that creates a table of another name when one is dropped', async () => {
         const { connections, close } = await migratedConnections('mysql', undefined, undefined, true);
 
-        closers.push(close);
+        onTestFinished(close);
         await sql`insert into users (id, session_key) values (1, null)`.execute(connections.get<any>());
         const { twoFactor, passkeys } = officeStores(connections);
 
@@ -831,7 +830,7 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
     it('does not make a caller inside a transaction wait for a check another call started', async () => {
       const { connections, close } = await migratedConnections('mysql');
 
-      closers.push(close);
+      onTestFinished(close);
       let release!: () => void;
       let asked = 0;
       const gate = new Promise<void>((resolve) => (release = resolve));
@@ -859,7 +858,7 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
     it('is not failed by the transaction of another caller that started the check and ended first', async () => {
       const { connections, close } = await migratedConnections('mysql');
 
-      closers.push(close);
+      onTestFinished(close);
       let release!: () => void;
       let asked = 0;
       const gate = new Promise<void>((resolve) => (release = resolve));
