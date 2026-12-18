@@ -1737,6 +1737,8 @@ export class Auth {
       await this.#guard.signIns().end(row.userId, row.id);
     } catch (error) {
       this.#dropQueuedCookie(row);
+      // A row that `signOut()` noted (see `#endSignIn`) is tried again by the next requests, and that failure said so: no second, contradicting line.
+      if (this.#pendingEnds().some((end) => end.id === row.id)) return;
       logQuietly(
         this.#logger,
         'error',

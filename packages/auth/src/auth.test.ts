@@ -412,6 +412,13 @@ class SignInThenSessionController extends Controller {
     }
 
     if (how === 'write-then-sign-in') this.#session.put('probe', 1); // a written session, whatever the sign-in does
+    if (how === 'sign-out') {
+      await this.#auth.signIn(found!.user as never, { remember: true });
+      await this.#auth.signOut();
+
+      return { result: null };
+    }
+
     if (how === 'plain-flush') {
       await this.#auth.signIn(found!.user as never);
       this.#session.flush();
@@ -2097,6 +2104,44 @@ describe('remember me', () => {
         const copy = browser(delivered === undefined ? new Map() : new Map([['marmeon_remember', delivered]]));
 
         expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+      });
+
+      it('logs once and delivers no working remember-me cookie when a sign-in is signed out in the same request and the store fails, and ends the row on the next request', async () => {
+        const lines: string[] = [];
+        const { add, browser, application } = await boot({ logger: recordingLogger(lines) });
+
+        await add(ada);
+        const real = application.container.make(SignInStore);
+        let failing = true;
+
+        application.container.instance(
+          SignInStore,
+          new (class extends DelegatingSignIns {
+            override async end(userId: Parameters<SignInStore['end']>[0], id: string): Promise<boolean> {
+              if (failing) throw new Error('sign-in store down');
+
+              return super.end(userId, id);
+            }
+          })(real),
+        );
+        const laptop = browser();
+
+        await laptop.send('/token'); // a stored guest session
+        expect((await laptop.send('/sign-in-then/sign-out', { method: 'POST' })).status).toBe(200);
+        expect(
+          lines.filter((line) => line.includes('could not be ended')),
+          'one line, the one that says it is tried again',
+        ).toHaveLength(1);
+        expect(lines.join('\n')).toContain('try again');
+        expect(await signInRows(application), 'the row stays until the retry').toBe(1);
+        const delivered = laptop.jar.get('marmeon_remember');
+        const copy = browser(delivered === undefined ? new Map() : new Map([['marmeon_remember', delivered]]));
+
+        expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+        failing = false;
+        await laptop.send('/who');
+        expect(await signInRows(application)).toBe(0);
+        expect(await tokenCount(application)).toBe(0);
       });
 
       it('keeps the cookie of a later sign-in of the same request when the store fails to end the dropped row of an earlier one', async () => {
