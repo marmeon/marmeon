@@ -29,6 +29,7 @@ describe('the time of a failed sign-in', () => {
       put() {},
       forget() {},
       afterSave() {},
+      unlessSaved() {},
     } as unknown as Session;
     const auth = new Auth(
       guardContext({

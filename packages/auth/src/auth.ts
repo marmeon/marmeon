@@ -1091,6 +1091,12 @@ export class Auth {
     const viaRemember = via === 'remember';
     const previous = this.#ownSignIn(); // the row of the sign-in this one replaces
 
+    // Queued before any store write: a session that refuses it (locked, read-only) throws before a row or token exists. A sign-in by the
+    // remember-me cookie queues nothing: its rotated cookie is unbound and is the browser's only working credential, so its row must stay.
+    let made: { readonly userId: AuthUserId; readonly id: string } | undefined;
+
+    if (resumed === undefined) this.#session.unlessSaved(() => this.#endUnsavedSignIn(made));
+
     // The writes that can fail come first, before the session says anything: a store that throws leaves no half sign-in behind
     // (the session is saved even when the request fails, and a signed-in session without a row would be given one lazily).
     // One token per device, and a guest carrying the cookie of another sign-in must not end up with two live rows: the cookie's row
@@ -1098,6 +1104,8 @@ export class Auth {
     if (!viaRemember) await this.#forgetDevice();
     // The row first, then its token: a token never exists without the row that is its authority.
     const signIn = resumed ?? (await this.#guard.signIns().create({ userId: idOf(user), userAgent }));
+
+    if (resumed === undefined) made = { userId: idOf(user), id: signIn };
     let token: string | undefined;
     let expiresAt: Date | undefined;
 
@@ -1481,6 +1489,26 @@ export class Auth {
       await this.#guard.signIns().end(signIn.userId, signIn.id);
     } catch (error) {
       logQuietly(this.#logger, 'error', 'A sign-in row could not be ended', { error });
+    }
+  }
+
+  /**
+   * Ends the row of a sign-in whose session was not stored, its token with it, so the token is worthless even when its cookie reached the
+   * browser (a settlement that writes nothing still delivers it; a failed save expires it). Only if the store fails here too does the row
+   * stay: listed until it ages out (a remember-me row: until its token expires), then `prune` removes it. Never throws.
+   */
+  async #endUnsavedSignIn(row: { readonly userId: AuthUserId; readonly id: string } | undefined): Promise<void> {
+    if (row === undefined) return;
+
+    try {
+      await this.#guard.signIns().end(row.userId, row.id);
+    } catch (error) {
+      logQuietly(
+        this.#logger,
+        'error',
+        'The sign-in row of a sign-in whose session could not be saved could not be ended: it stays listed until it ages out (a remember-me token: until it expires), and auth:prune-tokens then deletes it',
+        { error },
+      );
     }
   }
 

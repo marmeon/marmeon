@@ -291,6 +291,33 @@ class LoginAsController extends Controller {
   }
 }
 
+class SignInThenSessionController extends Controller {
+  static readonly inject = [Auth, UserProvider, Session] as const;
+  readonly #auth: Auth;
+  readonly #users: UserProvider;
+  readonly #session: Session;
+  constructor(auth: Auth, users: UserProvider, session: Session) {
+    super();
+    this.#auth = auth;
+    this.#users = users;
+    this.#session = session;
+  }
+
+  async handle(ctx: HttpContext) {
+    const { how } = ctx.params as { how: string };
+    const found = await this.#users.findById(1 as never);
+
+    // `locked`: a session that refuses writes, like the one of a read-only request. `flush`: a route that throws the new session away.
+    if (how === 'locked') this.#session.lock(() => false);
+    const result = await this.#auth.signIn(found!.user as never, { remember: true });
+
+    if (how === 'flush') this.#session.flush();
+    if (how === 'invalidate') this.#session.invalidate();
+
+    return { result };
+  }
+}
+
 class PendingController extends Controller {
   readonly #auth: Auth;
   constructor(auth: Auth) {
@@ -367,6 +394,7 @@ const routes = openRoutes((Route) => {
   Route.post('/logout', LogoutController);
   Route.post('/login-ignoring', IgnoringLoginController);
   Route.post('/login-as/:id', LoginAsController);
+  Route.post('/sign-in-then/:how', SignInThenSessionController);
   Route.get('/pending', PendingController);
   Route.post('/complete-pending', CompletePendingController);
   Route.get('/token', TokenController);
@@ -626,6 +654,7 @@ describe('Auth (session guard)', () => {
         put() {},
         forget() {},
         afterSave() {},
+        unlessSaved() {},
       } as unknown as Session;
       const auth = new Auth(
         guardContext({
@@ -690,6 +719,7 @@ describe('Auth (session guard)', () => {
         put() {},
         forget() {},
         afterSave() {},
+        unlessSaved() {},
       } as unknown as Session;
       const auth = new Auth(
         guardContext({
@@ -794,6 +824,7 @@ describe('Auth (session guard)', () => {
       put() {},
       forget() {},
       afterSave() {},
+      unlessSaved() {},
     } as unknown as Session;
     const dispatched: unknown[] = [];
     const events = { dispatch: async (event: unknown) => void dispatched.push(event) } as never;
@@ -1201,6 +1232,26 @@ describe('remember me', () => {
       response.headers.getSetCookie().some((header) => header.startsWith(`${name}=;`) && /Max-Age=0/i.test(header));
     const values = (response: Response, name: string) =>
       response.headers.getSetCookie().filter((header) => new RegExp(`^${name}=[^;]`).test(header));
+    const signInRows = async (application: Awaited<ReturnType<typeof boot>>['application']) =>
+      (
+        await application.container
+          .make(Connections)
+          .get<any>()
+          .selectFrom('sign_ins')
+          .select('id')
+          .where('user_id', '=', 1)
+          .execute()
+      ).length;
+    const tokenCount = async (application: Awaited<ReturnType<typeof boot>>['application']) =>
+      (
+        await application.container
+          .make(Connections)
+          .get<any>()
+          .selectFrom('sign_ins')
+          .select('id')
+          .where('remember_selector', 'is not', null)
+          .execute()
+      ).length;
 
     it('sends no remember-me cookie for a sign-in whose write fails, and the old session id is dead', async () => {
       const { add, browser, store } = await boot();
@@ -1403,7 +1454,7 @@ describe('remember me', () => {
     });
 
     it("leaves the rotated cookie of a remember-me sign-in alone when its write fails: it is the browser's only valid credential", async () => {
-      const { add, browser, store } = await boot();
+      const { add, browser, store, application } = await boot();
 
       await add(ada);
       const first = browser();
@@ -1425,6 +1476,167 @@ describe('remember me', () => {
       expect(events.filter((event) => event instanceof SignedIn)).toEqual([]);
       expect(values(failed, 'marmeon_remember')).toHaveLength(1);
       expect(deletes(failed, 'marmeon_remember')).toBe(false);
+      expect(await signInRows(application), 'the row of a sign-in by the cookie continues').toBe(1);
+      expect(await (await reopened.send('/who')).json()).toEqual({ id: 1, viaRemember: true });
+    });
+
+    describe('the sign-in row', () => {
+      const failingWrite = async <T>(store: SessionStore, run: () => Promise<T>): Promise<T> => {
+        const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+
+        try {
+          return await run();
+        } finally {
+          write.mockRestore();
+        }
+      };
+
+      it('ends the sign-in row and its token when the session of a remember-me sign-in cannot be saved', async () => {
+        const { add, browser, store, application } = await boot();
+
+        await add(ada);
+        await rememberLogin(browser().send); // the phone, signed in before
+        expect(await signInRows(application)).toBe(1);
+        expect(await tokenCount(application)).toBe(1);
+        const laptop = browser();
+        const failed = await failingWrite(store, () => rememberLogin(laptop.send));
+
+        expect(failed.status).toBe(500);
+        expect(await signInRows(application), 'only the phone keeps its row').toBe(1);
+        expect(await tokenCount(application)).toBe(1);
+      });
+
+      it('ends the sign-in row of a sign-in without remember-me whose session cannot be saved', async () => {
+        const { add, browser, store, application } = await boot();
+
+        await add(ada);
+        await login(browser().send);
+        expect(await signInRows(application)).toBe(1);
+        const failed = await failingWrite(store, () => login(browser().send));
+
+        expect(failed.status).toBe(500);
+        expect(await signInRows(application)).toBe(1);
+      });
+
+      it('keeps the original error and logs once when the sign-in store also fails to end the row', async () => {
+        const lines: string[] = [];
+        const { add, browser, store, application } = await boot({ logger: recordingLogger(lines) });
+
+        await add(ada);
+        const real = application.container.make(SignInStore);
+
+        application.container.instance(
+          SignInStore,
+          new (class extends DelegatingSignIns {
+            override async end(): Promise<boolean> {
+              throw new Error('sign-in store down');
+            }
+          })(real),
+        );
+        const issue = vi.spyOn(real, 'issueToken');
+        const laptop = browser();
+        const failed = await failingWrite(store, () => rememberLogin(laptop.send));
+
+        expect(failed.status).toBe(500);
+        const cookie = (await issue.mock.results[0]!.value) as string;
+        const [selector, validator] = cookie.split('.') as [string, string];
+        const logged = lines.join('\n');
+
+        expect(selector.length).toBeGreaterThan(8);
+        for (const secret of [cookie, selector, validator]) expect(logged).not.toContain(secret);
+        expect(lines.filter((line) => line.includes('sign-in whose session could not be saved could not be ended'))).toHaveLength(
+          1,
+        );
+        expect(
+          lines.some((line) => line.includes('store down') && !line.includes('sign-in store down')),
+          'the original error',
+        ).toBe(true);
+        expect(deletes(failed, 'marmeon_remember')).toBe(true);
+        expect(await signInRows(application), 'the row stays until it ages out').toBe(1);
+      });
+
+      it('a sign-in whose session is saved keeps its row and does not end it', async () => {
+        const { add, browser, application } = await boot();
+
+        await add(ada);
+        const end = vi.spyOn(application.container.make(SignInStore), 'end');
+        const response = await rememberLogin(browser().send);
+
+        expect(response.status).toBe(303);
+        expect(end).not.toHaveBeenCalled();
+        expect(await signInRows(application)).toBe(1);
+        expect(await tokenCount(application)).toBe(1);
+      });
+
+      it('ends the row of a sign-in by Auth.signIn() whose session cannot be saved', async () => {
+        const { add, browser, store, application } = await boot();
+
+        await add(ada);
+        const failed = await failingWrite(store, () => browser().send('/login-as/1', { method: 'POST' }));
+
+        expect(failed.status).toBe(500);
+        expect(await signInRows(application)).toBe(0);
+        expect(await tokenCount(application)).toBe(0);
+      });
+
+      it('refuses a sign-in on a locked session before any row or token exists', async () => {
+        const lines: string[] = [];
+        const { add, browser, application } = await boot({ logger: recordingLogger(lines) });
+
+        await add(ada);
+        const real = application.container.make(SignInStore);
+        const create = vi.spyOn(real, 'create');
+        const issue = vi.spyOn(real, 'issueToken');
+        const failed = await browser().send('/sign-in-then/locked', { method: 'POST' });
+
+        expect(failed.status).toBe(500);
+        expect(
+          lines.some((line) => line.includes('unlessSaved()')),
+          'the refusal of unlessSaved()',
+        ).toBe(true);
+        expect(create).not.toHaveBeenCalled();
+        expect(issue).not.toHaveBeenCalled();
+        expect(await signInRows(application)).toBe(0);
+        expect(await tokenCount(application)).toBe(0);
+      });
+
+      it.each(['flush', 'invalidate'])(
+        'ends the row and the token of a sign-in whose new session the route throws away with %s()',
+        async (how) => {
+          const { add, browser, application } = await boot();
+
+          await add(ada);
+          const issue = vi.spyOn(application.container.make(SignInStore), 'issueToken');
+          const laptop = browser();
+          const answered = await laptop.send(`/sign-in-then/${how}`, { method: 'POST' });
+
+          expect(issue).toHaveBeenCalledTimes(1);
+          expect(answered.status).toBe(200);
+          expect(await signInRows(application)).toBe(0);
+          expect(await tokenCount(application)).toBe(0);
+          const delivered = laptop.jar.get('marmeon_remember');
+
+          expect(delivered, 'the cookie reached the browser').toBeDefined();
+          const copy = browser(new Map([['marmeon_remember', delivered!]]));
+
+          expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+        },
+      );
+
+      it('ends the row of the second factor whose session cannot be saved', async () => {
+        const { add, browser, store, application } = await boot({ factors: new Map<number, SecondFactor[]>([[1, ['totp']]]) });
+
+        await add(ada);
+        const laptop = browser();
+
+        await laptop.send('/login', { method: 'POST', json: { email: ada.email, password: 'secret', remember: true } });
+        expect(await signInRows(application)).toBe(0);
+        const failed = await failingWrite(store, () => laptop.send('/complete-pending', { method: 'POST', json: {} }));
+
+        expect(failed.status).toBe(500);
+        expect(await signInRows(application)).toBe(0);
+        expect(await tokenCount(application)).toBe(0);
+      });
     });
   });
 

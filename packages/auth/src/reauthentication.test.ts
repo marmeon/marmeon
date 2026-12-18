@@ -68,6 +68,8 @@ class FakeSession {
 
   afterSave(): void {}
 
+  unlessSaved(): void {}
+
   afterEnd(): void {}
 }
 

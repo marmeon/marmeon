@@ -513,7 +513,7 @@ to stay signed in after a browser restart: the session cookie ends when the brow
 gets a cookie, `marmeon_remember`, that is encrypted, `HttpOnly`, and `Secure` and `SameSite` like the session cookie. When cookies are `Secure` both cookies carry the `__Host-` prefix, which makes a browser refuse them unless they are `Secure`, have `Path=/` and no `Domain`. `rememberCookieName(authConfig, sessionConfig)` returns the name; only that name is read, never the bare one beside it. It is valid for
 `AUTH_REMEMBER_DAYS` days from the sign-in (30 at most) and using it never extends it.
 
-If the session store fails while a sign-in with `remember: true` is saved, the request answers with the error (a `409` reload on a client-side visit or action) and the browser gets no remember-me cookie. A sign-in by the cookie itself still sets its rotated cookie, because after the grace period of the old validator it is the only one that works. See [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails).
+If the session store fails while a sign-in with `remember: true` is saved, the request answers with the error (a `409` reload on a client-side visit or action) and the browser gets no remember-me cookie. The sign-in's row and token are ended ([what else ends rows](#what-else-ends-rows)). A sign-in by the cookie itself still sets its rotated cookie, because after the grace period of the old validator it is the only one that works. See [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails).
 
 `AUTH_REMEMBER_DAYS=0` turns remember me off: `remember: true` still signs in, without a token or cookie, and the starter kit
 hides the checkbox. No cookie signs in any more, and a cookie that is presented has its token deleted. The bound also holds for
@@ -1372,8 +1372,8 @@ A page shows `await auth.signIns()` with a button per entry that is not `current
 
 ### What else ends rows
 
-The rows of the other devices are deleted wherever the other devices are signed out, so the list never shows a browser that has
-been signed out already:
+Rows are deleted wherever a device is signed out or a sign-in does not stand, so the list does not keep a browser that has
+been signed out already or never got in:
 
 - `signOut()` ends the row of this browser, and a sign-in over another sign-in ends the row it replaces.
 - A new password with `updatePassword()` (which needs a recent confirmation) and `updateSessionKey()` end the rows of every other device, tokens with them, and keep the
@@ -1382,6 +1382,7 @@ been signed out already:
 - A password reset ends every row of the user, since it has no session of its own to keep.
 - Each of these also closes the account's open live streams, after the commit of the request's transaction.
 - [`AccountSessions.end()`](#ending-every-session-of-a-user) ends every row of the user.
+- A sign-in whose session is not stored ends its own row, its token with it, so the list does not keep a browser that did not get in. When the sign-in store fails at that, the error is logged. The row then stays listed until it ages out, or for a remember-me row until its token expires (at most `AUTH_REMEMBER_DAYS` days). Then `auth:prune-tokens` deletes it. A sign-in by the remember-me cookie keeps its row.
 - A copied remember-me cookie ends every row of the user, as it ends all their sessions. A token refused for its age (`AUTH_REMEMBER_DAYS`) or for predating the second factor takes its row with it. A token past its end is only taken off its row, which stays while its session lives; a row ended from the list takes its token with it.
 
 `UserSessions.end()` alone does not touch the rows.
