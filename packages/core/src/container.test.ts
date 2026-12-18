@@ -136,6 +136,60 @@ describe('Container — scopes', () => {
     expect(() => root.make(Handler)).toThrow(/No binding for \[Request\] \(needed by Handler\)/);
   });
 
+  it.each([
+    ['scoped() again', (root: Container) => root.scoped(Counter)],
+    ['unbind() and scoped()', (root: Container) => root.unbind(Counter).scoped(Counter)],
+  ])('builds a scoped service anew in an open scope after the root binds it with %s', (_name, bindAgain) => {
+    const root = new Container().scoped(Counter);
+    const scope = root.createScope();
+    const before = scope.make(Counter);
+
+    bindAgain(root);
+
+    const after = scope.make(Counter);
+
+    expect(after).toBeInstanceOf(Counter);
+    expect(after).not.toBe(before);
+    expect(scope.make(Counter)).toBe(after);
+  });
+
+  it('builds a scoped service anew in an open scope after the root binds its key to another class', () => {
+    const Service = token<object>('RebindScopedService');
+
+    class First {}
+    class Second {}
+    const root = new Container().scoped(Service, First);
+    const scope = root.createScope();
+
+    expect(scope.make(Service)).toBeInstanceOf(First);
+
+    root.scoped(Service, Second);
+
+    expect(scope.make(Service)).toBeInstanceOf(Second);
+  });
+
+  it('keeps a scope its own scoped service when the root binds the key again, and renews the other scopes', () => {
+    const root = new Container().scoped(Counter);
+    const scope = root.createScope().scoped(Counter);
+    const other = root.createScope();
+    const own = scope.make(Counter);
+    const inherited = other.make(Counter);
+
+    root.scoped(Counter);
+
+    expect(scope.make(Counter)).toBe(own);
+    expect(other.make(Counter)).not.toBe(inherited);
+  });
+
+  it('builds a scoped service anew after the scope binds its own key again', () => {
+    const scope = new Container().createScope().scoped(Counter);
+    const before = scope.make(Counter);
+
+    scope.scoped(Counter);
+
+    expect(scope.make(Counter)).not.toBe(before);
+  });
+
   it('builds singletons once, even when first requested from a scope', () => {
     const root = new Container().singleton(Counter);
 

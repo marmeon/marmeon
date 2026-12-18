@@ -92,6 +92,11 @@ export class Container implements Resolver {
   readonly #parent: Container | undefined;
   readonly #bindings = new Map<unknown, Binding>();
   readonly #instances = new Map<unknown, unknown>();
+  /**
+   * A scope's built `scoped` services, keyed by the binding that built them: binding the key again builds anew. Weak, so a
+   * long-lived scope lets go of a service whose binding was replaced.
+   */
+  readonly #scoped = new WeakMap<Binding, unknown>();
   /** The keys `unbind()` removed and nothing has bound since: `make` refuses them, a class too, instead of autowiring it. */
   readonly #unbound = new Set<unknown>();
   /** On the root: the chain of the build running right now. A `make` a factory kept and calls later continues from it. */
@@ -247,7 +252,7 @@ export class Container implements Resolver {
     // track, nothing to allocate (the request path resolves dozens of these per request). Only what is built below can be circular.
     if (binding?.lifetime === 'instance') return binding.owner.#instances.get(id);
     if (binding?.lifetime === 'singleton' && binding.owner.#instances.has(id)) return binding.owner.#instances.get(id);
-    if (binding?.lifetime === 'scoped' && this.#instances.has(id)) return this.#instances.get(id);
+    if (binding?.lifetime === 'scoped' && this.#scoped.has(binding)) return this.#scoped.get(binding);
     if (path.some((seen) => idOf(seen) === id)) {
       throw new ContainerError(withCode('K4', `Circular dependency: ${[...path, key].map(describeKey).join(' → ')}.`), {
         reason: 'circular',
@@ -309,13 +314,13 @@ export class Container implements Resolver {
           );
         }
 
-        if (!this.#instances.has(id))
-          this.#instances.set(
-            id,
+        if (!this.#scoped.has(binding))
+          this.#scoped.set(
+            binding,
             this.#within(chain, () => binding.create(this, chain)),
           );
 
-        return this.#instances.get(id);
+        return this.#scoped.get(binding);
       }
     }
   }
