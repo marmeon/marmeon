@@ -45,13 +45,18 @@ const HOUR = 3_600_000;
  * ones count against the limits of `UPLOADS_MAX_OPEN`), and every other upload — used ones — once it was made more than `--hours`
  * ago (a kept upload still waiting is spared, and goes when it expires; an upload used less than an hour ago is spared, as `store()` may still be moving its file). It marks them in one statement — no token resolves them, nothing can claim them and no file can arrive for them through the app's upload route — then deletes each file and only then its row; a file the uploads disk does not have counts as deleted, and a row whose file could not be deleted stays marked: the command ends with 1 and the next run tries again. `--hours` below `UPLOADS_LIFETIME_MINUTES` would delete
  * uploads whose token still works (a form still open): refused unless `--force`. For the scheduler:
- * `s.command('uploads:prune').hourly().withoutOverlapping().onOneServer()` — several servers need one shared uploads disk, since
- * a server counts the files it cannot see as deleted.
+ * `s.command('uploads:prune').hourly().withoutOverlapping().onOneServer()` — with one shared uploads disk on several servers, run it
+ * on one; with a local uploads disk on each server, run it on every server without `onOneServer()` and without
+ * `withoutOverlapping()` (with a shared cache, `database` or `redis`, its lock is shared by every server, so the others would skip), and each one deletes the files
+ * whose rows another took, a day after they were written. Prunes at once are safe: every step is one conditional statement, and the
+ * sweep deletes only files without a row. Last it sweeps the root of the uploads disk: a file named like an upload
+ * key (a lowercase v4 UUID, no extension) that has no row and was last written more than a day ago is deleted, whatever `--hours`
+ * says, except when the uploads disk is the default disk or may share storage with another disk. Each uploads table needs an uploads disk of its own. See `docs/storage.md#the-uploads-table`.
  */
 export class PruneUploadsCommand {
   static command = 'uploads:prune';
   static description =
-    'Delete unused expired temporary uploads at once and the rest after a day, retrying files that could not be deleted';
+    'Delete expired and old temporary uploads and files left without a row, retrying what could not be deleted';
 
   static usage = '[--hours=24] [--force]';
   static options = { hours: { type: 'string' }, force: { type: 'boolean' } } as const;
@@ -88,7 +93,7 @@ export class PruneUploadsCommand {
       return 1;
     }
 
-    const { pruned, failed, error, elsewhere } = await this.#uploads.prune(this.#clock.now() - hours * HOUR);
+    const { pruned, failed, error, elsewhere, orphans } = await this.#uploads.prune(this.#clock.now() - hours * HOUR);
 
     output.success(`Pruned ${pruned} temporary ${pruned === 1 ? 'upload' : 'uploads'}.`);
     for (const [disk, count] of elsewhere) {
@@ -97,16 +102,41 @@ export class PruneUploadsCommand {
       );
     }
 
-    if (failed === 0) return 0;
-    const reason = error instanceof Error ? error.message : String(error);
+    if (orphans.skipped !== undefined) {
+      const { reason, disk, cause } = orphans.skipped;
 
-    output.error(
-      `${failed} temporary ${failed === 1 ? 'upload keeps its row' : 'uploads keep their rows'}: ${failed === 1 ? 'its file' : 'their files'} could not be deleted (${reason}). The next uploads:prune tries again.`,
-    );
+      output.warn(
+        `Files without a row were not swept from the uploads disk: ${reason}${disk === undefined ? '' : ` "${disk}"`}${cause === undefined ? '' : ` (${cause})`}. Give uploads a disk of their own (UPLOADS_DISK) to sweep it.`,
+      );
+    }
 
-    return 1;
+    if (orphans.deleted > 0) {
+      output.success(
+        `Deleted ${orphans.deleted} ${orphans.deleted === 1 ? 'file' : 'files'} without a row from the uploads disk (last written more than a day ago).`,
+      );
+    }
+
+    if (failed > 0) {
+      output.error(
+        `${failed} temporary ${failed === 1 ? 'upload keeps its row' : 'uploads keep their rows'}: ${failed === 1 ? 'its file' : 'their files'} could not be deleted (${reasonOf(error)}). The next uploads:prune tries again.`,
+      );
+    }
+
+    if (orphans.failed > 0) {
+      output.error(
+        `${orphans.failed} ${orphans.failed === 1 ? 'file without a row stays' : 'files without a row stay'} on the uploads disk: ${orphans.failed === 1 ? 'its age could not be read or it' : 'their age could not be read or they'} could not be deleted (${reasonOf(orphans.error)}). The next uploads:prune tries again.`,
+      );
+    } else if (!orphans.listed) {
+      output.error(
+        `The uploads disk could not be listed (${reasonOf(orphans.error)}): files without a row stay until a later uploads:prune.`,
+      );
+    }
+
+    return failed > 0 || orphans.failed > 0 || !orphans.listed ? 1 : 0;
   }
 }
+
+const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** `2`, `0.5`, `1.25` — hours as a short number. */
 function formatHours(hours: number): string {

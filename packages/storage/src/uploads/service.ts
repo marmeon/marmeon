@@ -4,7 +4,8 @@ import type { Connection, sql as Sql } from '@marmeon/database';
 import type { MysqlTableShape } from '@marmeon/database/internal';
 import { HttpError, ValidationError } from '@marmeon/router';
 import type { Disk } from '../disk.ts';
-import { FileNotFoundError, StorageSetupError } from '../errors.ts';
+import type { SweepConflict } from '../storage.ts';
+import { FileNotFoundError, StorageError, StorageSetupError } from '../errors.ts';
 import { ObjectChangedError, S3Disk } from '../drivers/s3.ts';
 import { formatBytes, type UploadRule } from './rule.ts';
 import { isActiveType, isPlainText, SNIFF_BYTES, sniff } from './sniff.ts';
@@ -120,6 +121,12 @@ export interface UploadsOptions {
   readonly db: () => { readonly db: Connection<Tables>; readonly driver: UploadDriver };
   /** The private disk of temporary uploads. */
   readonly disk: () => Disk;
+  /**
+   * Why `uploads:prune` must not sweep the uploads disk (it is the default disk, or its storage overlaps another disk's); `undefined`
+   * when nothing says so. A function that throws counts as a conflict. Boot hands it in; a caller that wants the sweep says so
+   * with `() => undefined`.
+   */
+  readonly sweepConflict: () => SweepConflict | undefined;
   readonly clock: Clock;
   /** HMAC keys of the tokens: the first signs, all verify (APP_KEY and APP_PREVIOUS_KEYS, derived). */
   readonly keys: readonly Uint8Array[];
@@ -147,6 +154,19 @@ export interface PruneOutcome {
   readonly error?: unknown;
   /** Rows dropped whose disk uploads no longer use (UPLOADS_DISK), by disk name — their files stay there. */
   readonly elsewhere: ReadonlyMap<string, number>;
+  /** The sweep of the uploads disk: files in the form of an upload key, without a row, last written more than a day ago. */
+  readonly orphans: {
+    /** `false` when the disk could not be listed (`error` says why): nothing was swept, and the command ends with 1. */
+    readonly listed: boolean;
+    /** Why the sweep did not run: the uploads disk could share storage with another disk. Nothing was swept, and that is no failure. */
+    readonly skipped?: SweepConflict;
+    /** Files deleted. */
+    readonly deleted: number;
+    /** Files kept because their age could not be read or their delete failed — the next prune tries again. */
+    readonly failed: number;
+    /** The first error of the sweep — also when the disk could not be listed (nothing deleted then, `failed` 0). */
+    readonly error?: unknown;
+  };
 }
 
 /** Every open upload counts for at least this many bytes in the sums, so files of 0 or 1 byte still run into the limits (a row costs more than its file). */
@@ -163,6 +183,19 @@ const PRUNING = ':pruning';
 
 /** How long uploads:prune leaves a used upload's row alone, whatever its age: `store()` moves the file after it used the upload up, and a large copy to S3 takes minutes. */
 const USED_GRACE_MILLISECONDS = 3_600_000;
+
+/** The key of an upload's file: the row's id, a v4 UUID from `randomUUID()`, at the root of the uploads disk. */
+const UPLOAD_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/**
+ * How long a file without a row must rest before uploads:prune deletes it. Never below `UPLOADS_SEND_WITHIN_MINUTES` at its
+ * maximum (1440): a presigned POST works that long, so a file last written longer ago cannot be followed by another write. It
+ * also covers the longest a row waits unused and the clock skew between the app and the store.
+ */
+const ORPHAN_AGE_MILLISECONDS = 86_400_000;
+
+/** How many ids one row lookup of the sweep names: under every driver's limit on statement variables. */
+const ORPHAN_BATCH = 500;
 
 const TOKEN = /^tu_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([\w-]{43})$/;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -606,6 +639,11 @@ export class TemporaryUploads {
    * marked for the next prune, which also takes the leftovers of earlier runs. A row on another disk than the one uploads use now
    * is dropped (its file stays there) and named in `elsewhere`; with no uploads disk configured the prune throws before it marks anything.
    * Every step is one statement, so it runs on the uploads connection, which has no transactions, and a deadlock victim runs again.
+   * Last it sweeps the root of the uploads disk: a file named like an upload key (a lowercase v4 UUID, no extension) that has no row,
+   * whatever its state, and was last written more than a day ago is deleted — the day outlasts every token, receive URL and
+   * presigned POST, and the longest a row waits unused. A key with any row is never touched; a disk that cannot be listed, or a
+   * file whose age or delete fails, keeps its files. It does not run when the uploads disk is the default disk or its storage could
+   * overlap another disk's (`sweepConflict`).
    */
   async prune(before: number): Promise<PruneOutcome> {
     const now = this.#options.clock.now();
@@ -670,7 +708,68 @@ export class TemporaryUploads {
       if (!here) elsewhere.set(row.disk, (elsewhere.get(row.disk) ?? 0) + 1);
     }
 
-    return { pruned, failed, ...(failed > 0 ? { error } : {}), elsewhere };
+    const orphans = await this.#sweep(db, disk, now);
+
+    return { pruned, failed, ...(failed > 0 ? { error } : {}), elsewhere, orphans };
+  }
+
+  /** Deletes the files at the root of `disk` that are in upload-key form, have no row and were last written more than a day before `now`. */
+  async #sweep(db: Connection<Tables>, disk: Disk, now: number): Promise<PruneOutcome['orphans']> {
+    let skipped: SweepConflict | undefined;
+
+    try {
+      skipped = this.#options.sweepConflict();
+    } catch (cause) {
+      skipped = {
+        reason: 'its storage could not be compared with the other disks',
+        cause: cause instanceof Error ? cause.message : String(cause),
+      };
+    }
+
+    if (skipped !== undefined) return { listed: true, skipped, deleted: 0, failed: 0 };
+    let listed: string[];
+
+    try {
+      listed = await disk.list('');
+    } catch (error) {
+      return { listed: false, deleted: 0, failed: 0, error };
+    }
+
+    const candidates = listed.filter((key) => UPLOAD_KEY.test(key));
+    let deleted = 0;
+    let failed = 0;
+    let error: unknown;
+    const fail = (cause: unknown) => {
+      if (failed === 0) error = cause;
+      failed++;
+    };
+
+    for (let from = 0; from < candidates.length; from += ORPHAN_BATCH) {
+      const batch = candidates.slice(from, from + ORPHAN_BATCH);
+      // After the list: a row committed before this lookup is seen. A file for a key is written only after target() handed out its URL, which comes after the row's last insert, so a row that is gone never comes back.
+      const found = await db.selectFrom(UPLOADS_TABLE).select('id').where('id', 'in', batch).execute();
+      const withRow = new Set(found.map((row) => row.id));
+
+      for (const key of batch) {
+        if (withRow.has(key)) continue;
+
+        try {
+          const time = (await disk.lastModified(key)).getTime();
+
+          if (!Number.isFinite(time) || time <= 0) {
+            fail(new StorageError(`The uploads disk gave no time for "${key}", so its age is unknown; the file stays.`));
+            continue;
+          }
+
+          if (time >= now - ORPHAN_AGE_MILLISECONDS) continue;
+          if (await disk.delete(key)) deleted++;
+        } catch (cause) {
+          if (!(cause instanceof FileNotFoundError)) fail(cause);
+        }
+      }
+    }
+
+    return { listed: true, deleted, failed, ...(failed > 0 ? { error } : {}) };
   }
 
   /** Deletes the row of this call's own upload, which has no token yet; a deadlock waits and tries again. `false` when it never went through. */
@@ -714,6 +813,7 @@ export class TemporaryUploads {
       maxOpenTotalBytes === 0
         ? sql`1 = 1`
         : sql`(select coalesce(sum(${charge}), 0) from ${sql.table(UPLOADS_TABLE)} where ${open}) + ${row.charge} <= ${maxOpenTotalBytes}`;
+    // The key is the id: the sweep of uploads:prune finds a file's row by its id.
     const result = await sql`
       insert into ${sql.table(UPLOADS_TABLE)}
         (id, session, route, field, disk, "key", name, max_bytes, size, created_at, expires_at, started_at, uploaded_at, consumed_at)
