@@ -92,6 +92,7 @@ import type { ShowUserProfileController } from '../modules/user-profile/controll
 import type { ShowVerifyEmailNoticeController } from '../modules/auth/controllers/ShowVerifyEmailNoticeController.ts';
 import type { StoreAccessTokenController } from '../modules/auth/controllers/StoreAccessTokenController.ts';
 import type { StoreBookmarkController } from '../modules/bookmarks/controllers/StoreBookmarkController.ts';
+import type { StoreNestedErrorsLabController } from '../modules/lab/controllers/NestedErrorsLabController.ts';
 import type { TwoFactorChallengeController } from '../modules/auth/controllers/TwoFactorChallengeController.ts';
 import type { TwoFactorVerifyController } from '../modules/auth/controllers/TwoFactorVerifyController.ts';
 import type { UnfeatureProfileLinkController } from '../modules/user-profile/controllers/UnfeatureProfileLinkController.ts';
@@ -174,6 +175,7 @@ declare module '@marmeon/router' {
     'handbook.mcp': { method: 'post'; path: '/api/handbook/mcp'; browser: false };
     'handbook.search': { method: 'get'; path: '/handbook/search'; controller: typeof SearchHandbookController };
     'help.page': { method: 'get'; path: '/:locale/help/:path*'; controller: typeof ShowHelpPageController; localized: true };
+    'lab.nested-errors': { method: 'post'; path: '/lab/nested-errors'; controller: typeof StoreNestedErrorsLabController };
     'locale.update': { method: 'post'; path: '/locale'; controller: typeof UpdateLocaleController };
     'members.directory': { method: 'get'; path: '/members/directory'; controller: typeof ListMembersController };
     'members.exports': { method: 'get'; path: '/members/exports'; controller: typeof ExportMembersController };

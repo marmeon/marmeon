@@ -28,12 +28,21 @@ import type {
 import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useRouterContext } from './app.tsx';
 import { pageUrlOptions, RoutesContext } from './routes.ts';
-import type { ActionFields, RouteFormFields } from './use-form.ts';
+import type { ActionFields, FieldPath, RouteFormFields } from './use-form.ts';
 
 export type { ActionError } from '@marmeon/http/client';
 
 /** The fields of an action's body (its request schema's input), by name — any string without a schema. */
 export type ActionField<N extends string> = [ActionBodyOf<N>] extends [never] ? string : keyof ActionBodyOf<N> & string;
+
+/**
+ * What an action's `errors` and `clearErrors` are keyed by: the body's fields, every path into them and `_` — any string without a
+ * schema. See `docs/actions.md#the-result`. The paths are typed eight levels deep; `docs/forms.md#errors-at-nested-and-dynamic-fields`
+ * shows how to read a deeper one.
+ */
+export type ActionErrorKey<N extends string> = [ActionBodyOf<N>] extends [never]
+  ? string
+  : ActionField<N> | FieldPath<ActionBodyOf<N>> | '_';
 
 /**
  * How an action of route `N` ended, typed by its controller: `data` (what JSON made of its `this.json(…)`), `redirect`
@@ -58,7 +67,7 @@ export type ActionResultOf<N extends string> =
   | {
       readonly ok: false;
       readonly kind: 'invalid';
-      readonly errors: Partial<Record<ActionField<N>, string>>;
+      readonly errors: Partial<Record<ActionErrorKey<N>, string>>;
       readonly message: string | undefined;
     }
   | (ActionConflicts<N> extends true
@@ -145,14 +154,14 @@ export interface ClientAction<N extends string, RequiresParams extends boolean =
   readonly result: ActionResultOf<N> | undefined;
   /** The data of the last call that succeeded with data. */
   readonly data: ([ActionDataOf<N>] extends [never] ? never : ActionDataOf<N>) | undefined;
-  /** The first message per field of the last call's validation errors (422). */
-  readonly errors: Partial<Record<ActionField<N>, string>>;
+  /** The first message per field or path (`items.0.name`, `_`) of the last call's validation errors (422). */
+  readonly errors: Partial<Record<ActionErrorKey<N>, string>>;
   readonly hasErrors: boolean;
   /** Why the last call failed — offline, or the server's status (401/419: signed out). Cleared by the next call. */
   readonly exception: ActionError | undefined;
   /** The `current` of the last call's conflict (`conflict(current)`: someone saved first) — compare it with the local draft. Gone once the next call ends otherwise; also `undefined` for a conflict that has no `current`, so ask `result?.kind === 'conflict'`. */
   readonly conflict: ActionConflictOf<N> | undefined;
-  clearErrors(...fields: ActionField<N>[]): void;
+  clearErrors(...fields: ActionErrorKey<N>[]): void;
   /** Aborts this component's calls under way: each ends `cancelled`, its patches rolled back. */
   cancel(): void;
 }

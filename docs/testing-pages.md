@@ -470,7 +470,7 @@ An answer is one of these kinds. It is typed by the route's controller: a kind i
 | --- | --- | --- |
 | `{ kind: 'data', data }` | `200` with `data` as JSON; `status` may be another 2xx except 204 and 205, and without `data` the answer is a `204` | `kind: 'data'` |
 | `{ kind: 'redirect', redirect }` | `204` that points to `redirect` | `kind: 'redirect'`, never followed |
-| `{ kind: 'invalid', errors }` | `422` with the errors by field | `kind: 'invalid'`, the first message per field |
+| `{ kind: 'invalid', errors }` | `422` with the errors keyed by field, by path (`items.0.name`) or by `_` | `kind: 'invalid'`, the first message per key |
 | `{ kind: 'conflict', current, message }` | `409` with the conflict marker | `kind: 'conflict'` |
 | `{ kind: 'exception', exception }` | a failure status, or no answer at all (`{ type: 'network' }`) | `kind: 'exception'` |
 

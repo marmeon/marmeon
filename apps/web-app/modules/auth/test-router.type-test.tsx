@@ -36,6 +36,18 @@ export function Answers() {
       {/* The errors are the fields of the request schema: 'title' is not one of 'label' | 'url'. */}
       {/* @ts-expect-error */}
       <TestRouter routes={routes} actions={{ 'user-profile.links.store': { kind: 'invalid', errors: { title: 'x' } } }} />
+      <TestRouter
+        routes={routes}
+        actions={{
+          'lab.nested-errors': {
+            kind: 'invalid',
+            errors: { 'items.0.name': ['Taken.'], 'items.1.name': 'Short.', _: 'Check the list.' },
+          },
+        }}
+      />
+      {/* A path the body does not have: Object literal may only specify known properties, and ''items.0.nme'' does not exist in type 'Partial<Record<"_" | "items" | `items.${number}` | `items.${number}.name`, …>>'. */}
+      {/* @ts-expect-error */}
+      <TestRouter routes={routes} actions={{ 'lab.nested-errors': { kind: 'invalid', errors: { 'items.0.nme': 'x' } } }} />
       {/* Object literal may only specify known properties: 'auth.tokens.destory' is not a route name. */}
       {/* @ts-expect-error */}
       <TestRouter routes={routes} actions={{ 'auth.tokens.destory': { kind: 'data', data: {} } }} />

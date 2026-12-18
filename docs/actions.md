@@ -130,7 +130,7 @@ if (result.ok && result.kind === 'data') console.log(result.data.pinned);
 | --- | --- | --- |
 | `data` | `true` | The controller answered `this.json(…)`. `data` is that value as JSON made it. |
 | `redirect` | `true` | The controller redirected. `redirect` is the URL. |
-| `invalid` | `false` | The request schema refused the input. `errors` has the first message per field. |
+| `invalid` | `false` | The request schema refused the input. `errors` has the first message per field. A nested or listed field is keyed by its path (`items.0.name`), and a message that belongs to no field by `_`, as [`useForm()`](forms.md#errors-at-nested-and-dynamic-fields) keys them. |
 | `conflict` | `false` | The controller answered `conflict(current)`: the save was stale. `current` is that value as JSON made it, `message` says so in the request's language. |
 | `exception` | `false` | Offline, or a status such as 403, 404 or 500. `exception` says which; see below. |
 | `cancelled` | `false` | `cancel()`, a newer call with the same `key`, a no to `confirm`, or the page was left. |
@@ -159,7 +159,7 @@ A missing record that a user can run into is an expected answer, not a failure: 
 | `submissions` | This component's calls under way, oldest first. |
 | `result` | How the last finished call ended. |
 | `data` | The data of the last call that answered with data. |
-| `errors`, `hasErrors`, `clearErrors(...fields)` | The validation errors of the last call. `errors` has no prototype: ask `Object.hasOwn(errors, field)`. |
+| `errors`, `hasErrors`, `clearErrors(...fields)` | The validation errors of the last call, keyed by field, path and `_`; `clearErrors('items.0.name')` removes that one key. `errors` has no prototype: ask `Object.hasOwn(errors, field)`. |
 | `conflict` | The `current` of the last call's conflict, until the next call ends otherwise. |
 | `exception` | Why the last call failed, until the next one. |
 | `cancel()` | Aborts this component's calls under way and rolls back their patches. |

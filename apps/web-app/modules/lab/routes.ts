@@ -57,14 +57,15 @@ import {
   StoreContactLabController,
   StoreNewsletterLabController,
 } from './controllers/FormsOnOnePageLabController.ts';
+import { StoreNestedErrorsLabController } from './controllers/NestedErrorsLabController.ts';
 import {
   RaceValidationLabController,
   ShowValidationLabController,
   StoreValidationLabController,
 } from './controllers/ValidationLabController.ts';
 
-// Unnamed on purpose: they are not part of the app (no route names in bootstrap/routes.ts, nothing in the browser's
-// manifest). `LabOnly` is the first middleware of every `/lab` chain below (after `credentialPage()` where the path is a credential): a
+// Unnamed on purpose, except `lab.nested-errors` below, which `useAction()` needs by name: they are not part of the
+// app, with no route names in bootstrap/routes.ts and nothing in the browser's manifest. The named one is in both. `LabOnly` is the first middleware of every `/lab` chain below (after `credentialPage()` where the path is a credential): a
 // request answers 404 unless the lab is on before the route's own limit counts, its binder looks a record up or a guest is sent to sign in.
 // The global and the web group's middleware run first. The routes of the local provider (`/_dev/oidc`) follow their own rule, below.
 export default defineRoutes((Route) => {
@@ -89,6 +90,8 @@ export default defineRoutes((Route) => {
   lab.get('/validation', ShowValidationLabController);
   lab.post('/validation', StoreValidationLabController);
   lab.post('/validation/race', RaceValidationLabController);
+  // The one named route of the lab: an action whose body is a list of objects, so its 422 has errors at paths (`items.0.name`).
+  lab.post('/nested-errors', StoreNestedErrorsLabController).name('lab.nested-errors');
   // Two forms with the same field: each names itself (`_form`), so a rejected submit shows its errors only in its own form.
   lab.get('/forms-on-one-page', ShowFormsOnOnePageLabController);
   lab.post('/forms-on-one-page/contact', StoreContactLabController);

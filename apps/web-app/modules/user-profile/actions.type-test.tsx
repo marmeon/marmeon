@@ -25,7 +25,39 @@ export function Actions() {
     if (removed.ok) expectTypeOf(removed.kind).toEqualTypeOf<'redirect'>();
     // Errors by the fields of the request schema.
     const added = await add.submit({ data: { label: 'Blog', url: 'https://blog.example' } });
-    if (added.kind === 'invalid') expectTypeOf(added.errors).toEqualTypeOf<Partial<Record<'label' | 'url', string>>>();
+    if (added.kind === 'invalid') expectTypeOf(added.errors).toEqualTypeOf<Partial<Record<'label' | 'url' | '_', string>>>();
+    // The errors of one field are read and cleared by its name, and `_` is the message that belongs to no field.
+    expectTypeOf(add.errors.label).toEqualTypeOf<string | undefined>();
+    expectTypeOf(add.errors._).toEqualTypeOf<string | undefined>();
+    add.clearErrors('label', '_');
+    // Argument of type '"lable"' is not assignable to parameter of type '"_" | "label" | "url"'.
+    // @ts-expect-error
+    add.clearErrors('lable');
+    // Property 'label.0' does not exist on type 'Partial<Record<"_" | "label" | "url", string>>'.
+    // @ts-expect-error
+    void add.errors['label.0'];
+    // A list of objects: its errors sit at paths, typed as `useForm()` types them.
+    const rows = useAction('lab.nested-errors');
+    const index: number = 2;
+    expectTypeOf(rows.errors['items.0.name']).toEqualTypeOf<string | undefined>();
+    expectTypeOf(rows.errors[`items.${index}.name`]).toEqualTypeOf<string | undefined>();
+    expectTypeOf(rows.errors.items).toEqualTypeOf<string | undefined>();
+    expectTypeOf(rows.errors._).toEqualTypeOf<string | undefined>();
+    rows.clearErrors('items.0.name', `items.${index}`, 'items', '_');
+    const saved = await rows.submit({ data: { items: [{ name: 'a' }] } });
+    if (saved.kind === 'invalid') {
+      expectTypeOf(saved.errors['items.0.name']).toEqualTypeOf<string | undefined>();
+      expectTypeOf(saved.errors._).toEqualTypeOf<string | undefined>();
+      // Element implicitly has an 'any' type because expression of type '"items.0.nme"' can't be used to index type 'Partial<Record<"_" | "items" | `items.${number}` | `items.${number}.name`, string>>'.
+      // @ts-expect-error
+      void saved.errors['items.0.nme'];
+    }
+    // Argument of type '"items.0.nme"' is not assignable to parameter of type '"_" | "items" | `items.${number}` | `items.${number}.name`'.
+    // @ts-expect-error
+    rows.clearErrors('items.0.nme');
+    // Element implicitly has an 'any' type because expression of type '"items.x.name"' can't be used to index type 'Partial<Record<"_" | "items" | `items.${number}` | `items.${number}.name`, string>>'.
+    // @ts-expect-error
+    void rows.errors['items.x.name'];
     expectTypeOf(usePendingSubmissions('user-profile.links.store')[0]!.input).toEqualTypeOf<{ label: string; url: string }>();
     expectTypeOf(usePendingSubmissions('auth.passkeys.destroy')[0]!.input.password).toEqualTypeOf<string | undefined>();
     // An action's own submissions hold the data they were passed, so a call's input goes back into submit().

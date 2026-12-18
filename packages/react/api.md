@@ -11,6 +11,8 @@ Types from other packages: `react`, `react-dom`
 ```ts
 // ActionError
 export type { ActionError } from '@marmeon/http/client';
+// ActionErrorKey
+export type ActionErrorKey<N extends string> = [ActionBodyOf<N>] extends [never] ? string : ActionField<N> | FieldPath<ActionBodyOf<N>> | '_';
 // ActionField
 export type ActionField<N extends string> = [ActionBodyOf<N>] extends [never] ? string : keyof ActionBodyOf<N> & string;
 // ActionFields
@@ -34,7 +36,7 @@ export type ActionResultOf<N extends string> = ([ActionDataOf<N>] extends [never
 } : never) | {
     readonly ok: false;
     readonly kind: 'invalid';
-    readonly errors: Partial<Record<ActionField<N>, string>>;
+    readonly errors: Partial<Record<ActionErrorKey<N>, string>>;
     readonly message: string | undefined;
 } | (ActionConflicts<N> extends true ? {
     readonly ok: false;
@@ -72,11 +74,11 @@ export interface ClientAction<N extends string, RequiresParams extends boolean =
     readonly submissions: readonly PendingSubmission<N, ActionFields<ActionBodyOf<N>>>[];
     readonly result: ActionResultOf<N> | undefined;
     readonly data: ([ActionDataOf<N>] extends [never] ? never : ActionDataOf<N>) | undefined;
-    readonly errors: Partial<Record<ActionField<N>, string>>;
+    readonly errors: Partial<Record<ActionErrorKey<N>, string>>;
     readonly hasErrors: boolean;
     readonly exception: ActionError | undefined;
     readonly conflict: ActionConflictOf<N> | undefined;
-    clearErrors(...fields: ActionField<N>[]): void;
+    clearErrors(...fields: ActionErrorKey<N>[]): void;
     cancel(): void;
 }
 // ClientRouter
@@ -1992,7 +1994,7 @@ export type TestActionAnswer<N extends string> = ([ActionDataOf<N>] extends [nev
     readonly flash?: readonly FlashMessage[];
 } : never) | {
     readonly kind: 'invalid';
-    readonly errors: Partial<Record<ActionField<N>, string | readonly string[]>>;
+    readonly errors: Partial<Record<ActionErrorKey<N>, string | readonly string[]>>;
     readonly message?: string;
 } | (ActionConflicts<N> extends true ? {
     readonly kind: 'conflict';
@@ -2060,8 +2062,36 @@ export type TestRouterProps = TestRouterBase & {
 ### Experimental, referenced (not exported)
 
 ```ts
+// ActionErrorKey
+export type ActionErrorKey<N extends string> = [ActionBodyOf<N>] extends [never] ? string : ActionField<N> | FieldPath<ActionBodyOf<N>> | '_';
 // ActionField
 export type ActionField<N extends string> = [ActionBodyOf<N>] extends [never] ? string : keyof ActionBodyOf<N> & string;
+// ArrayPath
+type ArrayPath<F extends readonly unknown[], Item, Seen, Depth extends unknown[]> = {
+    items: Items<Item, Seen, Depth>;
+    positions: PositionPath<F, Seen, Depth>;
+    none: never;
+}[ArrayShape<F>];
+// ArrayShape
+type ArrayShape<F extends readonly unknown[]> = number extends F['length'] ? 'items' : '0' extends keyof F ? 'positions' : F extends readonly [] ? 'none' : 'items';
+// Enter
+type Enter<T, Seen, Depth extends unknown[]> = T extends unknown ? FieldPath<T, [...Depth, ...Step<T, Seen, Depth>], Seen> : never;
+// FieldPath
+export type FieldPath<F, Depth extends unknown[] = [], Seen = never> = Depth['length'] extends 8 | 9 | 10 ? never : F extends Primitive ? never : F extends readonly (infer Item)[] ? ArrayPath<F, Item, Seen, Depth> : {
+    [K in keyof F & string]: K | (Enter<F[K], Seen | F, Depth> extends infer Deeper extends string ? `${K}.${Deeper}` : never);
+}[keyof F & string];
+// Items
+type Items<Item, Seen, Depth extends unknown[]> = `${number}` | `${number}.${Enter<Item, Seen, Depth> & string}`;
+// PositionPath
+type PositionPath<F, Seen, Depth extends unknown[]> = {
+    [I in keyof F & `${number}`]: I | `${I}.${Enter<F[I], Seen, Depth> & string}`;
+}[keyof F & `${number}`];
+// Primitive
+type Primitive = string | number | boolean | bigint | symbol | null | undefined | Date | Blob;
+// Reenters
+type Reenters<T, Seen> = Seen extends unknown ? (<G>() => G extends T ? 1 : 2) extends <G>() => (G extends Seen ? 1 : 2) ? true : never : never;
+// Step
+type Step<T, Seen, Depth extends unknown[]> = Depth['length'] extends 0 | 1 | 2 | 3 | 4 ? [0] : [Reenters<NonNullable<T>, Seen>] extends [never] ? [0] : [0, 0, 0];
 // TestRouterBase
 interface TestRouterBase {
     readonly children?: ReactNode;
