@@ -1,15 +1,17 @@
 import { ConsoleLogger, errorCodeOf, type Logger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, sql } from '@marmeon/database';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { freshMysqlDatabase, migratedConnections, MYSQL_URL } from './__fixtures__/databases.ts';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { freshMysqlDatabase, hashShapeMigrations, migratedConnections, MYSQL_URL } from './__fixtures__/databases.ts';
 import { newAppKit } from './__fixtures__/kit.ts';
 import type { AuthConfig } from './config.ts';
 import { DatabaseEmailChanges } from './email-changes.ts';
+import { PasskeyStore } from './passkeys/store.ts';
 import { DatabasePasswordResetTokens } from './password-reset.ts';
 import { DatabaseSignIns } from './sign-ins.ts';
 import { StoreTableCheck } from './store-drivers.ts';
 import { DatabaseAccessTokens } from './tokens.ts';
+import { TwoFactorStore } from './two-factor/store.ts';
 
 const silent: Logger = Object.assign(new ConsoleLogger(), { debug() {}, info() {} });
 const FUTURE = new Date('2036-01-01T00:00:00Z');
@@ -55,6 +57,7 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
   let bad: Connections;
   let dropBad: () => Promise<void>;
   let kit: URL;
+  let hashShape: URL;
   const closers: (() => Promise<void>)[] = [];
   const db = () => bad.get<any>();
   const run = (statement: string) => sql.raw(statement).execute(db());
@@ -63,6 +66,7 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
 
   beforeAll(async () => {
     kit = newAppKit();
+    hashShape = hashShapeMigrations();
     clock.freeze(Date.now());
     const fresh = await freshMysqlDatabase();
 
@@ -395,6 +399,283 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
     await expect(spec.make(bad, 'office_resets').write()).rejects.toThrow(
       /run the migration that creates it, for a package's table the one `marmeon publish` copies into the app \(marmeon migrate\)\./,
     );
+  });
+
+  describe('the two-factor and passkey stores', () => {
+    const FIXTURE = new URL('./__fixtures__/migrations/', import.meta.url);
+    const passkey = (credentialId: string) => ({
+      userId: 1,
+      userHandle: 'h'.repeat(43),
+      credentialId,
+      publicKey: 'pk',
+      algorithm: -7,
+      signCount: 0,
+      transports: ['internal'],
+      aaguid: '0'.repeat(36),
+      backupEligible: false,
+      backedUp: false,
+      name: 'key',
+    });
+    /** A migrated database with the account 1: the fixture's passkey tables (no hash), the same with the hash (`hash`), or the kit's. */
+    const migrated = async (which: 'fixture' | 'hash' | 'kit') => {
+      const { connections, close } = await migratedConnections('mysql', { fixture: FIXTURE, hash: hashShape, kit }[which]);
+
+      closers.push(close);
+      if (which === 'kit')
+        await sql`insert into users (id, name, email, password, created_at, updated_at) values (1, 'Ada', 'ada@example.test', 'x', now(), now())`.execute(
+          connections.get<any>(),
+        );
+      else await sql`insert into users (id, session_key) values (1, null)`.execute(connections.get<any>());
+
+      return connections;
+    };
+    const stores = (connections: Connections) => ({
+      twoFactor: new TwoFactorStore(connections, clock),
+      passkeys: new PasskeyStore(connections, clock),
+    });
+    const rows = async (connections: Connections, table: string) =>
+      Number((await sql<{ n: number }>`select count(*) as n from ${sql.id(table)}`.execute(connections.get<any>())).rows[0]!.n);
+    /** The name of the unique index that covers only `column` of `table`. */
+    const uniqueOn = async (connections: Connections, table: string, column: string) => {
+      const found = (
+        await sql<{ Key_name: string; Column_name: string; Non_unique: number }>`show index from ${sql.id(table)}`.execute(
+          connections.get<any>(),
+        )
+      ).rows.filter((row) => row.Column_name === column && Number(row.Non_unique) === 0);
+
+      expect(found, `a unique index on ${table}.${column}`).toHaveLength(1);
+
+      return found[0]!.Key_name;
+    };
+    const dropUnique = async (connections: Connections, table: string, column: string) => {
+      await sql
+        .raw(`alter table \`${table}\` drop index \`${await uniqueOn(connections, table, column)}\``)
+        .execute(connections.get<any>());
+    };
+    const refusal = (table: string, column: string, store: string) =>
+      new RegExp(`^\\[marmeon:D6\\] The table ${table} has no unique index on ${column}, and ${store} on MySQL needs one`);
+
+    it.each([
+      ['the fixture migrations (a passkey is found by its whole credential id)', 'fixture'],
+      ['the fixture migrations with the hash table', 'hash'],
+      ['the starter kit migrations', 'kit'],
+    ] as const)(
+      'lets both stores write and read back on %s',
+      async (_name, which) => {
+        const connections = await migrated(which);
+        const { twoFactor, passkeys } = stores(connections);
+
+        await twoFactor.startSetup(1, 'encrypted');
+        expect(await twoFactor.find(1)).toMatchObject({ confirmed: false });
+        await twoFactor.replaceRecoveryCodes(1, ['a', 'b']);
+        expect(await twoFactor.remainingRecoveryCodes(1)).toBe(2);
+        const created = await passkeys.create(passkey('credential-1'));
+
+        expect(created.ok).toBe(true);
+        expect((await passkeys.findByCredentialId('credential-1'))?.credentialId).toBe('credential-1');
+        expect(await passkeys.forUser(1)).toHaveLength(1);
+        expect(await passkeys.create(passkey('credential-1'))).toMatchObject({ ok: false, error: { kind: 'duplicate' } });
+      },
+      60_000,
+    );
+
+    it('refuses the passkey store on a hash table without its unique index, naming credential_id_hash, and writes no row', async () => {
+      const connections = await migrated('hash');
+      const { passkeys } = stores(connections);
+
+      await dropUnique(connections, 'passkeys', 'credential_id_hash');
+      await expect(passkeys.create(passkey('credential-1'))).rejects.toThrow(
+        refusal('passkeys', 'credential_id_hash', 'the passkey store'),
+      );
+      await expect(passkeys.forUser(1)).rejects.toThrow(/\[marmeon:D6\]/);
+      expect(await rows(connections, 'passkeys')).toBe(0);
+    }, 60_000);
+
+    it('refuses the passkey store on a table without the hash and without a unique index on credential_id, naming credential_id', async () => {
+      const connections = await migrated('fixture');
+      const { passkeys } = stores(connections);
+
+      await dropUnique(connections, 'passkeys', 'credential_id');
+      await expect(passkeys.create(passkey('credential-1'))).rejects.toThrow(
+        refusal('passkeys', 'credential_id', 'the passkey store'),
+      );
+      expect(await rows(connections, 'passkeys')).toBe(0);
+    }, 60_000);
+
+    it('asks again at the next call when the schema metadata is not settled (keep: false), and refuses what changed meanwhile', async () => {
+      const connections = await migrated('hash');
+      const { passkeys } = stores(connections);
+      const fresh = vi.spyOn(connections.metadata('default'), 'fresh', 'get').mockReturnValue(false);
+
+      try {
+        await passkeys.forUser(1);
+        await dropUnique(connections, 'passkeys', 'credential_id_hash');
+        await expect(passkeys.forUser(1)).rejects.toThrow(refusal('passkeys', 'credential_id_hash', 'the passkey store'));
+      } finally {
+        fresh.mockRestore();
+      }
+    }, 60_000);
+
+    it('does not ask again once the metadata is settled and the check passed (the counterpart of the keep: false test above)', async () => {
+      const connections = await migrated('hash');
+      const { passkeys } = stores(connections);
+
+      await passkeys.forUser(1);
+      await dropUnique(connections, 'passkeys', 'credential_id_hash');
+      await expect(passkeys.forUser(1)).resolves.toEqual([]);
+    }, 60_000);
+
+    it('refuses the two-factor store without the unique index on user_id and writes no row', async () => {
+      const connections = await migrated('fixture');
+      const { twoFactor } = stores(connections);
+
+      await dropUnique(connections, 'two_factor_authentications', 'user_id');
+      await expect(twoFactor.startSetup(1, 'encrypted')).rejects.toThrow(
+        refusal('two_factor_authentications', 'user_id', 'the two-factor store'),
+      );
+      await expect(twoFactor.find(1)).rejects.toThrow(/\[marmeon:D6\]/);
+      expect(await rows(connections, 'two_factor_authentications')).toBe(0);
+    }, 60_000);
+
+    it('refuses the two-factor store when the recovery codes table is not InnoDB, with the statement that mends it', async () => {
+      const connections = await migrated('fixture');
+      const { twoFactor } = stores(connections);
+
+      await sql.raw('alter table two_factor_recovery_codes engine = MyISAM').execute(connections.get<any>());
+      const message = await refusedWith(() => twoFactor.replaceRecoveryCodes(1, ['a']));
+
+      expect(message).toMatch(
+        /^\[marmeon:D6\] The table two_factor_recovery_codes uses the engine "MyISAM", not InnoDB, and the two-factor store on MySQL needs InnoDB's transactions and row locks\./,
+      );
+      expect(await rows(connections, 'two_factor_recovery_codes')).toBe(0);
+      await sql.raw(statementOf(message)).execute(connections.get<any>());
+      await twoFactor.replaceRecoveryCodes(1, ['a']);
+      expect(await rows(connections, 'two_factor_recovery_codes')).toBe(1);
+    }, 60_000);
+
+    it('refuses the two-factor store with a table missing, naming the migration', async () => {
+      const connections = await migrated('fixture');
+      const { twoFactor } = stores(connections);
+
+      await sql.raw('drop table two_factor_recovery_codes').execute(connections.get<any>());
+      await expect(twoFactor.startSetup(1, 'encrypted')).rejects.toThrow(
+        /^\[marmeon:D6\] The table two_factor_recovery_codes is missing, which the two-factor store needs: run the migration of `marmeon make:auth` \(marmeon migrate\)\.$/,
+      );
+    }, 60_000);
+
+    it('lets the passkey store register and find a passkey while the two-factor tables are missing', async () => {
+      const connections = await migrated('fixture');
+      const { passkeys } = stores(connections);
+
+      await sql.raw('drop table two_factor_authentications').execute(connections.get<any>());
+      await sql.raw('drop table two_factor_recovery_codes').execute(connections.get<any>());
+      expect((await passkeys.create(passkey('credential-1'))).ok).toBe(true);
+      expect((await passkeys.findByCredentialId('credential-1'))?.credentialId).toBe('credential-1');
+    }, 60_000);
+
+    it('lets both stores delete on tables they refuse', async () => {
+      const connections = await migrated('fixture');
+      const { twoFactor, passkeys } = stores(connections);
+
+      expect((await passkeys.create(passkey('credential-1'))).ok).toBe(true);
+      await twoFactor.startSetup(1, 'encrypted');
+      await twoFactor.replaceRecoveryCodes(1, ['a']);
+      await dropUnique(connections, 'passkeys', 'credential_id');
+      await dropUnique(connections, 'two_factor_authentications', 'user_id');
+      await sql.raw('alter table two_factor_recovery_codes engine = MyISAM').execute(connections.get<any>());
+
+      // Stores built anew: the ones above have passed their check and keep it.
+      const refusing = stores(connections);
+
+      await expect(refusing.passkeys.forUser(1)).rejects.toThrow(/\[marmeon:D6\]/);
+      await expect(refusing.twoFactor.find(1)).rejects.toThrow(/\[marmeon:D6\]/);
+      await refusing.passkeys.removeAll(1);
+      await refusing.twoFactor.removeAll(1);
+      expect(await rows(connections, 'passkeys')).toBe(0);
+      expect(await rows(connections, 'two_factor_authentications')).toBe(0);
+      expect(await rows(connections, 'two_factor_recovery_codes')).toBe(0);
+    }, 60_000);
+
+    describe('under table names of their own and on a table the passkey store judges as optional', () => {
+      const OFFICE = {
+        passkeys: 'office_passkeys',
+        twoFactor: 'office_two_factor_authentications',
+        recoveryCodes: 'office_two_factor_recovery_codes',
+      } as const;
+      const phrase =
+        /run the migration that creates it, for a package's table the one `marmeon publish` copies into the app \(marmeon migrate\)\.$/;
+      const officeStores = (connections: Connections) => ({
+        twoFactor: new TwoFactorStore(connections, clock, { tables: OFFICE }),
+        passkeys: new PasskeyStore(connections, clock, { tables: OFFICE }),
+      });
+
+      it('writes and reads back on the tables of a guard, and names the migration that creates a table of another name when one is dropped', async () => {
+        const { connections, close } = await migratedConnections('mysql', undefined, undefined, true);
+
+        closers.push(close);
+        await sql`insert into users (id, session_key) values (1, null)`.execute(connections.get<any>());
+        const { twoFactor, passkeys } = officeStores(connections);
+
+        await twoFactor.startSetup(1, 'encrypted');
+        expect(await twoFactor.find(1)).toMatchObject({ confirmed: false });
+        expect((await passkeys.create(passkey('credential-1'))).ok).toBe(true);
+        expect((await passkeys.findByCredentialId('credential-1'))?.credentialId).toBe('credential-1');
+        expect(await rows(connections, 'office_passkeys')).toBe(1);
+
+        await sql.raw('drop table office_passkeys').execute(connections.get<any>());
+        await expect(officeStores(connections).passkeys.create(passkey('credential-2'))).rejects.toThrow(
+          new RegExp(`^\\[marmeon:D6\\] The table office_passkeys is missing, which the passkey store needs: ${phrase.source}`),
+        );
+        await sql.raw('drop table office_two_factor_recovery_codes').execute(connections.get<any>());
+        await expect(officeStores(connections).twoFactor.startSetup(1, 'encrypted')).rejects.toThrow(
+          new RegExp(
+            `^\\[marmeon:D6\\] The table office_two_factor_recovery_codes is missing, which the two-factor store needs: ${phrase.source}`,
+          ),
+        );
+        await sql.raw('drop table office_two_factor_authentications').execute(connections.get<any>());
+        await expect(officeStores(connections).twoFactor.startSetup(1, 'encrypted')).rejects.toThrow(
+          new RegExp(
+            `^\\[marmeon:D6\\] The table office_two_factor_authentications is missing, which the two-factor store needs: ${phrase.source}`,
+          ),
+        );
+      }, 60_000);
+
+      it('refuses passkey calls that write or decide while an existing two-factor table is not InnoDB, with the exact engine message', async () => {
+        const connections = await migrated('fixture');
+        const { passkeys } = stores(connections);
+
+        await sql.raw('alter table two_factor_authentications engine = MyISAM').execute(connections.get<any>());
+        const engine = new RegExp(
+          `^\\[marmeon:D6\\] The table two_factor_authentications uses the engine "MyISAM", not InnoDB, and the passkey store on MySQL needs InnoDB's transactions and row locks\\. To make it so, run alter table two_factor_authentications engine = InnoDB\\.$`,
+        );
+
+        await expect(passkeys.create(passkey('credential-1'))).rejects.toThrow(engine);
+        await expect(passkeys.remove(1, 1, { lastFactorAllowed: true })).rejects.toThrow(engine);
+        expect(await rows(connections, 'passkeys')).toBe(0);
+      }, 60_000);
+
+      it.each([
+        ['confirm', (s: ReturnType<typeof stores>) => s.twoFactor.confirm(1, 1, 'x', null)],
+        ['useStep', (s: ReturnType<typeof stores>) => s.twoFactor.useStep(1, 1, 'x')],
+        ['consumeRecoveryCode', (s: ReturnType<typeof stores>) => s.twoFactor.consumeRecoveryCode(1, 'h')],
+        ['the passkey remove', (s: ReturnType<typeof stores>) => s.passkeys.remove(1, 1, { lastFactorAllowed: true })],
+      ] as const)(
+        'refuses %s on a refused table',
+        async (name, call) => {
+          const connections = await migrated('fixture');
+
+          await dropUnique(
+            connections,
+            name === 'the passkey remove' ? 'passkeys' : 'two_factor_authentications',
+            name === 'the passkey remove' ? 'credential_id' : 'user_id',
+          );
+          await expect(call(stores(connections))).rejects.toThrow(
+            /^\[marmeon:D6\] The table (passkeys|two_factor_authentications) has no unique index on /,
+          );
+        },
+        60_000,
+      );
+    });
   });
 
   describe('the first call of a store', () => {

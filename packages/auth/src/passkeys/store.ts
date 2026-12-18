@@ -3,7 +3,7 @@ import { Clock, err, ok, type Result } from '@marmeon/core';
 import { Connections, Repository, type Generated, type RowOf } from '@marmeon/database';
 import { tableHasColumn } from '@marmeon/database/internal';
 import { mysqlTransaction, onMysql, textKey } from '../mysql.ts';
-import { storeDatabase } from '../store-drivers.ts';
+import { CUSTOM_TABLE_MIGRATION, KIT_MIGRATION, StoreTableCheck, storeDatabase } from '../store-drivers.ts';
 import { TwoFactorState, type SecondFactor } from '../two-factor/state.ts';
 import { deleteRecoveryCodes, RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE } from '../two-factor/store.ts';
 import { assertTableName } from '../table-names.ts';
@@ -163,6 +163,7 @@ export class PasskeyStore extends TwoFactorState {
   readonly #recoveryCodes: typeof RECOVERY_CODES_TABLE;
   readonly #rows: ReturnType<typeof rowsIn>;
   readonly #hashedRows: ReturnType<typeof hashedRowsIn>;
+  readonly #tables: StoreTableCheck;
   #hashShape: boolean | undefined;
 
   /**
@@ -188,18 +189,57 @@ export class PasskeyStore extends TwoFactorState {
     ) as typeof RECOVERY_CODES_TABLE;
     this.#rows = rowsIn(this.#passkeys);
     this.#hashedRows = hashedRowsIn(this.#passkeys);
+    this.#tables = new StoreTableCheck(connections, 'the passkey store', async () => {
+      // The key the store relies on is the one of the shape the table has; an answer that may not be remembered (the schema is changing) is asked again at the next call.
+      const { found, keep } = await this.#hashLookup();
+      const twoFactorMigration = (table: string, standard: string) =>
+        table === standard ? KIT_MIGRATION : CUSTOM_TABLE_MIGRATION;
+
+      return {
+        keep,
+        tables: [
+          {
+            table: this.#passkeys,
+            migration: this.#passkeys === PASSKEYS_TABLE ? KIT_MIGRATION : CUSTOM_TABLE_MIGRATION,
+            unique: [
+              found
+                ? { columns: [HASH_COLUMN], why: 'a credential is found by its hash, and belongs to one account' }
+                : {
+                    columns: ['credential_id'],
+                    why: 'a credential is found by its id, and belongs to one account (the statement below works while credential_id is at most 768 characters on the default row format; a longer one needs the column credential_id_hash instead, see docs/passkeys.md#the-credential-id-hash)',
+                  },
+            ],
+          },
+          // Only `remove()` reads and deletes them: a table that is not there stops that call, not the registration of a passkey.
+          {
+            table: this.#twoFactor,
+            migration: twoFactorMigration(this.#twoFactor, TWO_FACTOR_TABLE),
+            unique: [],
+            optional: true,
+          },
+          {
+            table: this.#recoveryCodes,
+            migration: twoFactorMigration(this.#recoveryCodes, RECOVERY_CODES_TABLE),
+            unique: [],
+            optional: true,
+          },
+        ],
+      };
+    });
   }
 
   /** `['passkey']` when the account has at least one passkey. */
   async factors(userId: AuthUserId): Promise<readonly SecondFactor[]> {
-    const row = await this.#db().selectFrom(this.#passkeys).select('id').where('user_id', '=', userId).executeTakeFirst();
+    const row = await (await this.#db()).selectFrom(this.#passkeys).select('id').where('user_id', '=', userId).executeTakeFirst();
 
     return row === undefined ? [] : ['passkey'];
   }
 
   /** The registration of the account's oldest passkey. */
   async enabledSince(userId: AuthUserId): Promise<Date | undefined> {
-    const row = await this.#db()
+    const row = await (
+      await this.#db()
+    )
       .selectFrom(this.#passkeys)
       .select('created_at')
       .where('user_id', '=', userId)
@@ -217,7 +257,9 @@ export class PasskeyStore extends TwoFactorState {
    * with another one could not sign in. An account may therefore end up with two handles after a race; that is harmless.
    */
   async userHandle(userId: AuthUserId): Promise<string> {
-    const row = await this.#db()
+    const row = await (
+      await this.#db()
+    )
       .selectFrom(this.#passkeys)
       .select('user_handle')
       .where('user_id', '=', userId)
@@ -230,7 +272,7 @@ export class PasskeyStore extends TwoFactorState {
   async create(passkey: NewPasskey): Promise<Result<PasskeyRecord, { kind: 'duplicate' }>> {
     // The driver first: a driver the stores have no SQL for is refused before the repository takes a connection. The
     // repository keeps `Connections` (no `using(db)`), so its transaction goes through `Connections.transaction()` and its lock.
-    this.#db();
+    await this.#db();
     const now = this.#now();
     const values = {
       user_id: passkey.userId,
@@ -274,7 +316,7 @@ export class PasskeyStore extends TwoFactorState {
   /** @internal The usable (not suspended) passkey with this credential id, of any account — the caller checks that it belongs to the one expected. */
   async findByCredentialId(credentialId: string): Promise<PasskeyRecord | undefined> {
     textKey(this.#connections, credentialId, 'The credential id of a passkey');
-    const db = this.#db();
+    const db = await this.#db();
 
     // A suspended passkey is not found: it signs nobody in until it is released.
     if (await this.#hashed()) {
@@ -301,7 +343,9 @@ export class PasskeyStore extends TwoFactorState {
 
   /** The account's passkeys, oldest first. */
   async forUser(userId: AuthUserId): Promise<readonly PasskeyRecord[]> {
-    const rows = await this.#db()
+    const rows = await (
+      await this.#db()
+    )
       .selectFrom(this.#passkeys)
       .selectAll()
       .where('user_id', '=', userId)
@@ -318,7 +362,9 @@ export class PasskeyStore extends TwoFactorState {
    */
   async updateCounter(id: number, previous: number, next: number, backedUp: boolean): Promise<boolean> {
     const now = this.#now();
-    const result = await this.#db()
+    const result = await (
+      await this.#db()
+    )
       .updateTable(this.#passkeys)
       .set({ sign_count: next, backed_up: backedUp, last_used_at: now, updated_at: now })
       .where('id', '=', id)
@@ -331,7 +377,9 @@ export class PasskeyStore extends TwoFactorState {
   /** @internal Suspends a passkey (a possible clone); `false` if it was already suspended or is gone. */
   async suspend(id: number): Promise<boolean> {
     const now = this.#now();
-    const result = await this.#db()
+    const result = await (
+      await this.#db()
+    )
       .updateTable(this.#passkeys)
       .set({ suspended_at: now, updated_at: now })
       .where('id', '=', id)
@@ -343,7 +391,9 @@ export class PasskeyStore extends TwoFactorState {
 
   /** @internal Lets the account's suspended passkey sign in again; `false` when it has none that is suspended. The caller has checked the password. */
   async release(userId: AuthUserId, id: number): Promise<boolean> {
-    const result = await this.#db()
+    const result = await (
+      await this.#db()
+    )
       .updateTable(this.#passkeys)
       .set({ suspended_at: null, updated_at: this.#now() })
       .where('id', '=', id)
@@ -356,7 +406,9 @@ export class PasskeyStore extends TwoFactorState {
 
   /** @internal Renames the account's passkey; `false` when it has none with this id. */
   async rename(userId: AuthUserId, id: number, name: string): Promise<boolean> {
-    const result = await this.#db()
+    const result = await (
+      await this.#db()
+    )
       .updateTable(this.#passkeys)
       .set({ name, updated_at: this.#now() })
       .where('id', '=', id)
@@ -379,7 +431,7 @@ export class PasskeyStore extends TwoFactorState {
     id: number,
     { lastFactorAllowed }: { lastFactorAllowed: boolean },
   ): Promise<Result<{ lastFactor: boolean }, { kind: 'not-found' } | { kind: 'last-factor' }>> {
-    const db = this.#db();
+    const db = await this.#db();
     const mysql = onMysql(this.#connections);
     const work = async () => {
       // The account's rows are locked in id order on every driver. Postgres locks in the order its plan delivers rows, and after an update a sequential scan and an index scan
@@ -411,7 +463,7 @@ export class PasskeyStore extends TwoFactorState {
 
   /** Removes every passkey of the account (the operator's reset); the recovery codes are the caller's. */
   async removeAll(userId: AuthUserId): Promise<void> {
-    const db = this.#db();
+    const db = this.#withoutCheck();
     const work = async () => {
       // Locked in id order, as `remove()` does, and deleted by id in that order: one statement by `user_id` deletes in the order of its plan, which can be the opposite one.
       const ids = (
@@ -426,23 +478,38 @@ export class PasskeyStore extends TwoFactorState {
 
   /** Whether the table has `credential_id_hash`: what the app's migrations say, remembered only while the schema metadata is settled. */
   async #hashed(): Promise<boolean> {
-    if (this.#hashShape !== undefined) return this.#hashShape;
+    return (await this.#hashLookup()).found;
+  }
+
+  /** {@link #hashed} and whether the answer is remembered (`keep`): the table check asks again at its next call when it is not. */
+  async #hashLookup(): Promise<{ readonly found: boolean; readonly keep: boolean }> {
+    if (this.#hashShape !== undefined) return { found: this.#hashShape, keep: true };
     const { found, keep } = await tableHasColumn(this.#connections, 'default', this.#passkeys, HASH_COLUMN);
 
     if (keep) this.#hashShape = found;
 
-    return found;
+    return { found, keep };
   }
 
   #now(): Date {
     return new Date(this.#clock.now());
   }
 
+  /** The same connection as {@link #db}, typed on the hash shape; the caller has been through `#db()`, which made the table check. */
   #hashedDb() {
     return storeDatabase<HashedTables>(this.#connections, 'The passkey store');
   }
 
-  #db() {
+  /** The connection of a call that only removes what is stored (the account's passkeys), which the table check does not gate. The framework's flows that end passkeys read the factors first, through the gated `factors()`, and stop with D6 on a refused table. */
+  #withoutCheck() {
     return storeDatabase<Tables>(this.#connections, 'The passkey store');
+  }
+
+  async #db() {
+    const db = this.#withoutCheck();
+
+    await this.#tables.pass();
+
+    return db;
   }
 }
