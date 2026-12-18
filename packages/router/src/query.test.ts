@@ -47,6 +47,34 @@ class SealedController {
   }
 }
 
+// The types refuse a loose object as a query schema; an untyped caller can still pass one.
+const LooseRequest = defineRequest({
+  query: v.looseObject({ sort: v.optional(v.picklist(['name', '-name']), 'name') }) as never,
+  queryOptions: { onInvalid: 'redirect' },
+});
+
+class LooseController {
+  static request = LooseRequest;
+  handle() {
+    return null;
+  }
+}
+
+/** A field named like a signed-URL key, with no default, published through a JSON Schema converter. */
+const publishing = (name: string) => {
+  const schema = v.object({ [name]: v.optional(v.picklist(['one', 'two'])) });
+  const standard = schema['~standard'];
+
+  return {
+    '~standard': {
+      version: standard.version,
+      vendor: standard.vendor,
+      validate: standard.validate,
+      jsonSchema: { input: () => ({ properties: { [name]: {} } }) },
+    },
+  } as unknown as typeof schema;
+};
+
 class DatedController {
   static request = DatedRequest;
   handle(ctx: ContextOf<typeof DatedRequest>) {
@@ -267,7 +295,38 @@ describe('query schema', () => {
         await expect(dispatch('GET', `/members?sort=nope&signature=${HEX}`)).rejects.toEqual(invalid('"sort"'));
       });
 
+      it('answers 400, not a redirect, for a signed link to a schema that keeps unknown keys', async () => {
+        const loose = new Router().load(openRoutes((Route) => Route.get('/loose', LooseController)));
+        const send = (search: string) =>
+          loose.dispatch(loose.routes[0]!, { request: new Request(`http://app.test/loose${search}`), params: {} });
+
+        await expect(send(`?sort=nope&${SIGNED}`)).rejects.toEqual(invalid('"sort"'));
+        // Without a signature the kept `expires` is a plain value: the redirect keeps it.
+        expect((await send('?sort=nope&expires=1')).headers.get('location')).toBe('/loose?expires=1');
+        expect((await send(`?sort=-name&${SIGNED}`)).status).toBe(204);
+      });
+
       describe('a schema that takes the field', () => {
+        it.each(['signature', 'expires'])(
+          'counts an invalid %s without a default as dropped when its JSON Schema publishes it',
+          async (name) => {
+            class Publishing {
+              static request = defineRequest({ query: publishing(name), queryOptions: { onInvalid: 'redirect' } });
+              handle() {
+                return null;
+              }
+            }
+            const taking = new Router().load(openRoutes((Route) => Route.get('/p', Publishing)));
+            const response = await taking.dispatch(taking.routes[0]!, {
+              request: new Request(`http://app.test/p?${name}=bad`),
+              params: {},
+            });
+
+            expect(response.status).toBe(302);
+            expect(response.headers.get('location')).toBe('/p');
+          },
+        );
+
         it('counts an invalid expires as dropped: a redirect, and a 400 when the link carries a signature', async () => {
           const taking = new Router().load(openRoutes((Route) => Route.get('/dated', DatedController)));
           const send = (search: string) =>

@@ -28,8 +28,9 @@ export interface QueryOptions {
    * `'fallback'` (the default): an invalid field takes its default, an unknown one is ignored. `'redirect'`: the same,
    * and a GET or HEAD with an invalid or unknown field is redirected (302) to its canonical URL — without them, so the
    * address bar shows what the page shows. The `signature` and `expires` of a signed URL never count when the schema does
-   * not take a field of that name, and a signed URL with another invalid or unknown key answers 400 like `'reject'`, since
-   * a redirect would break its signature. Other methods always fall back. `'reject'`: a request of any method whose URL
+   * not take a field of that name. A URL with a `signature` key counts as signed when the schema takes no field of that
+   * name, whether or not the route checks it: with another invalid or unknown key it answers 400 like `'reject'`, since a
+   * redirect would break its signature. Other methods always fall back. `'reject'`: a request of any method whose URL
    * has a key the schema drops (invalid or unknown) answers 400 naming the keys, never the values (braces, apostrophes
    * and control characters in a key show as `\uXXXX`); the `signature` and `expires` of a signed URL never count when the
    * schema does not take a field of that name. The one miss: a field of
@@ -535,28 +536,31 @@ export async function refuseQuery(definition: RequestDefinition, ctx: HttpContex
 
 /**
  * `onInvalid: 'redirect'`: whether the GET goes to its canonical URL. The `signature` and `expires` of a signed URL do not
- * count (same rule as `'reject'`). A URL with an exempt `signature` and another dropped key throws the 400 of `'reject'`: a
- * redirect would change the query, and the signature covers it.
+ * count (same rule as `'reject'`). A URL with a `signature` key (the schema takes no field of that name) and another
+ * dropped key throws the 400 of `'reject'`: a redirect would change the query, and the signature covers it. "Signed" is read
+ * from the URL, not from the dropped keys, because a schema that keeps unknown keys drops nothing of the sort.
  */
-export function redirectsQuery(definition: RequestDefinition, query: ParsedQuery): boolean {
+export function redirectsQuery(definition: RequestDefinition, query: ParsedQuery, search: URLSearchParams): boolean {
   if (!definition.query || query.dropped.length === 0) return false;
-  const { keys, signed } = droppedKeys(definition.query, query);
+  const keys = droppedKeys(definition.query, query).keys;
 
   if (keys.length === 0) return false;
-  if (signed) throw invalidQuery(keys);
+  if (search.has('signature') && !takesField(definition.query, query, 'signature')) throw invalidQuery(keys);
 
   return true;
 }
 
-/** The dropped keys that count, and whether an exempt `signature` is among the dropped ones (the schema takes no field of that name). */
-function droppedKeys(schema: StandardSchemaV1, query: ParsedQuery): { keys: string[]; signed: boolean } {
+/** Whether the schema takes a field of that name: known by its default or by its JSON Schema. */
+function takesField(schema: StandardSchemaV1, query: ParsedQuery, name: string): boolean {
+  return Object.hasOwn(query.defaults, name) || schemaFields(schema).has(name);
+}
+
+/** The dropped keys that count: the `signature` and `expires` of a signed URL are left out unless the schema takes a field of that name. */
+function droppedKeys(schema: StandardSchemaV1, query: ParsedQuery): { keys: string[] } {
   const takes = query.dropped.some((key) => SIGNED_URL_KEYS.has(key)) ? schemaFields(schema) : NO_FIELDS;
   const exempt = (key: string) => SIGNED_URL_KEYS.has(key) && !Object.hasOwn(query.defaults, key) && !takes.has(key);
 
-  return {
-    keys: query.dropped.filter((key) => !exempt(key)),
-    signed: query.dropped.some((key) => key === 'signature' && exempt(key)),
-  };
+  return { keys: query.dropped.filter((key) => !exempt(key)) };
 }
 
 const NO_FIELDS: ReadonlySet<string> = new Set();

@@ -1122,7 +1122,7 @@ export class Router {
                   if (
                     action.request.queryOptions?.onInvalid === 'redirect' &&
                     (method === 'GET' || method === 'HEAD') &&
-                    redirectsQuery(action.request, query)
+                    redirectsQuery(action.request, query, finalCtx.query)
                   ) {
                     return canonicalRedirect(finalCtx.request, query.canonical);
                   }
