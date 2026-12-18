@@ -2,7 +2,7 @@ import type { Container } from '@marmeon/core';
 import type { CheckDiskName, DefaultDiskName, DiskFor, DiskNameInput, DiskOptions } from './config.ts';
 import type { Disk } from './disk.ts';
 import type { ExpectedContents } from './drivers/memory.ts';
-import { type Storage, StorageManager } from './storage.ts';
+import { type Storage, StorageManager, type SweepConflict } from './storage.ts';
 import { StorageSetup } from './setup.ts';
 
 /** A disk of the fake: the configured disk's type plus the memory disk's assertions. */
@@ -61,6 +61,11 @@ export class StorageFake implements Storage {
    */
   named(name: string): Disk {
     return this.#manager.named(name);
+  }
+
+  /** @internal Used by the storage provider. */
+  sweepConflict(name: string): SweepConflict | undefined {
+    return this.#manager.sweepConflict(name);
   }
 
   /**

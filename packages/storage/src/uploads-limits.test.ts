@@ -63,6 +63,7 @@ describe('temporary uploads: what may wait unsent', () => {
     on: () => Disk = () => disk,
   ): TemporaryUploads {
     return new TemporaryUploads({
+      sweepConflict: () => undefined,
       sql,
       db: (() => ({ db: db(), driver: 'sqlite' })) as never,
       disk: on,

@@ -51,7 +51,7 @@ const HOUR = 3_600_000;
  * whose rows another took, a day after they were written. Prunes at once are safe: every step is one conditional statement, and the
  * sweep deletes only files without a row. Last it sweeps the root of the uploads disk: a file named like an upload
  * key (a lowercase v4 UUID, no extension) that has no row and was last written more than a day ago is deleted, whatever `--hours`
- * says. Each uploads table needs an uploads disk of its own. See `docs/storage.md#the-uploads-table`.
+ * says, except when the uploads disk is the default disk or may share storage with another disk. Each uploads table needs an uploads disk of its own. See `docs/storage.md#the-uploads-table`.
  */
 export class PruneUploadsCommand {
   static command = 'uploads:prune';
@@ -102,6 +102,14 @@ export class PruneUploadsCommand {
       );
     }
 
+    if (orphans.skipped !== undefined) {
+      const { reason, disk, cause } = orphans.skipped;
+
+      output.warn(
+        `Files without a row were not swept from the uploads disk: ${reason}${disk === undefined ? '' : ` "${disk}"`}${cause === undefined ? '' : ` (${cause})`}. Give uploads a disk of their own (UPLOADS_DISK) to sweep it.`,
+      );
+    }
+
     if (orphans.deleted > 0) {
       output.success(
         `Deleted ${orphans.deleted} ${orphans.deleted === 1 ? 'file' : 'files'} without a row from the uploads disk (last written more than a day ago).`,
@@ -118,13 +126,13 @@ export class PruneUploadsCommand {
       output.error(
         `${orphans.failed} ${orphans.failed === 1 ? 'file without a row stays' : 'files without a row stay'} on the uploads disk: ${orphans.failed === 1 ? 'its age could not be read or it' : 'their age could not be read or they'} could not be deleted (${reasonOf(orphans.error)}). The next uploads:prune tries again.`,
       );
-    } else if (orphans.error !== undefined) {
+    } else if (!orphans.listed) {
       output.error(
         `The uploads disk could not be listed (${reasonOf(orphans.error)}): files without a row stay until a later uploads:prune.`,
       );
     }
 
-    return failed > 0 || orphans.error !== undefined ? 1 : 0;
+    return failed > 0 || orphans.failed > 0 || !orphans.listed ? 1 : 0;
   }
 }
 

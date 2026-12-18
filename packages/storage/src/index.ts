@@ -167,7 +167,14 @@ export class StorageServiceProvider implements ServiceProvider {
   #uploads:
     | Omit<
         ConstructorParameters<typeof TemporaryUploads>[0],
-        'disk' | 'clock' | 'lifetimeMilliseconds' | 'sendWithinSeconds' | 'maxOpen' | 'maxOpenBytes' | 'maxOpenTotalBytes'
+        | 'disk'
+        | 'sweepConflict'
+        | 'clock'
+        | 'lifetimeMilliseconds'
+        | 'sendWithinSeconds'
+        | 'maxOpen'
+        | 'maxOpenBytes'
+        | 'maxOpenTotalBytes'
       >
     | undefined;
 
@@ -225,6 +232,7 @@ export class StorageServiceProvider implements ServiceProvider {
 
           return storage.named(config.disk);
         },
+        sweepConflict: () => (c.make(Storage) as unknown as StorageManager).sweepConflict(config.disk),
         clock: c.make(Clock),
         lifetimeMilliseconds: config.lifetimeMinutes * 60_000,
         sendWithinSeconds: config.sendWithinMinutes * 60,

@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, resolve, sep } from 'node:path';
 import { token, type Clock, type Resolver } from '@marmeon/core';
 import type {
@@ -278,6 +278,126 @@ function nests(a: string, b: string): boolean {
   return a === b || a.startsWith(withSep(b)) || b.startsWith(withSep(a));
 }
 
+/** Why uploads:prune must not sweep the uploads disk, the other disk it could share storage with, and what stopped the comparison. */
+export interface SweepConflict {
+  /** A phrase that takes the disk's name after it (`it shares its directory with the disk`), or stands alone without `disk`. */
+  readonly reason: string;
+  readonly disk?: string;
+  /** What went wrong, when the comparison itself failed. */
+  readonly cause?: string;
+}
+
+/** Whether `inner` is `outer` or lies below it. */
+function within(inner: string, outer: string): boolean {
+  return inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
+}
+
+/** What the file system calls a directory: its device and inode (`undefined` for a path that is not there). */
+type DirectoryId = (path: string) => { readonly dev: bigint; readonly ino: bigint } | undefined;
+
+const directoryId: DirectoryId = (path) => statSync(path, { bigint: true, throwIfNoEntry: false });
+
+/**
+ * Whether `outer` is one of the directories `inners` (paths of one root, as written and as resolved) or a parent of one, under another
+ * name (a case-insensitive or bind-mounted path that `realpath` keeps apart): the same device and inode. An error other than a
+ * missing path, or an inode of 0, proves nothing and throws.
+ */
+function sameDirectoryAbove(inners: readonly string[], outer: string, idOf: DirectoryId): boolean {
+  const idAt = (path: string) => {
+    try {
+      const id = idOf(path);
+
+      if (id !== undefined && id.ino === 0n) throw new StorageError(`the inode of ${path} is not known`);
+
+      return id;
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined;
+      throw error;
+    }
+  };
+  const wanted = idAt(outer);
+
+  if (wanted === undefined) return false;
+
+  for (const inner of inners) {
+    for (let path = inner; ; path = dirname(path)) {
+      const found = idAt(path);
+
+      if (found?.dev === wanted.dev && found?.ino === wanted.ino) return true;
+      if (dirname(path) === path) break;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Whether the sweep of `uploads:prune` (it deletes files in the form of an upload key at the root of the uploads disk) could reach
+ * files of another disk: the uploads disk is the default disk, or another disk's storage is the uploads root or above it (a local root
+ * compared by its resolved path, its real path and its device and inode; an S3 bucket of the same name, whatever its endpoint, with a
+ * prefix equal to the uploads prefix or above it). A disk of a driver that is not built in, or a comparison that fails, counts as a
+ * conflict: nothing is proved, so nothing is swept. Reads the configuration and, for local roots, the file system; no disk is built.
+ */
+export function sweepConflict(
+  options: StorageOptions,
+  appRoot: string,
+  name: string,
+  idOf: DirectoryId = directoryId,
+): SweepConflict | undefined {
+  if (options.default === name) return { reason: 'it is the default disk' };
+  const uploads = options.disks[name];
+
+  if (uploads === undefined) return { reason: 'it is not configured' };
+  const builtIn = (disk: DiskOptions) => (BUILT_IN_DISK_DRIVERS as readonly string[]).includes(disk.driver);
+
+  if (!builtIn(uploads)) {
+    return { reason: 'its driver is not built in, so its storage cannot be compared with the other disks' };
+  }
+
+  for (const [other, disk] of Object.entries(options.disks)) {
+    if (other === name) continue;
+    if (!builtIn(disk)) {
+      return {
+        reason: 'its storage cannot be compared with the disk',
+        disk: other,
+        cause: `the driver "${String(disk.driver)}" is not built in`,
+      };
+    }
+
+    try {
+      if (uploads.driver === 'local' && disk.driver === 'local') {
+        const [inner, outer] = [localRoot(appRoot, uploads.root), localRoot(appRoot, disk.root)];
+
+        const [realInner, realOuter] = [realOrSelf(inner), realOrSelf(outer)];
+
+        if (within(inner, outer) || within(realInner, realOuter) || sameDirectoryAbove([inner, realInner], outer, idOf)) {
+          return { reason: 'it shares its directory with the disk', disk: other };
+        }
+      } else if (uploads.driver === 's3' && disk.driver === 's3') {
+        if (!uploads.bucket || !disk.bucket) {
+          return { reason: 'its storage cannot be compared with the disk', disk: other, cause: 'a bucket is not set' };
+        }
+
+        // The same bucket name counts whatever the endpoints say: one store can be written as `undefined`, an AWS URL or a port.
+        if (uploads.bucket !== disk.bucket) continue;
+        const [inner, outer] = [normalizeDirectory(uploads.root ?? ''), normalizeDirectory(disk.root ?? '')];
+
+        if (outer === '' || inner === outer || inner.startsWith(`${outer}/`)) {
+          return { reason: 'it shares its bucket and prefix with the disk', disk: other };
+        }
+      }
+    } catch (error) {
+      return {
+        reason: 'its storage cannot be compared with the disk',
+        disk: other,
+        cause: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  return undefined;
+}
+
 /**
  * Checks the configuration at startup: the default disk exists, every driver is known (built in, or one of `drivers` — the names
  * providers bring), a private disk has no `url`, a public local disk's `url` is a path or an absolute URL — and **no private local disk shares a directory with a public
@@ -426,6 +546,11 @@ export class StorageManager implements Storage {
     for (const [name, options] of Object.entries(this.#options.disks)) {
       if (!(BUILT_IN_DISK_DRIVERS as readonly string[]).includes(options.driver)) this.named(name);
     }
+  }
+
+  /** @internal Why `uploads:prune` must not sweep the disk `name`, if it could share storage with another disk; `undefined` when nothing says so. */
+  sweepConflict(name: string): SweepConflict | undefined {
+    return sweepConflict(this.#options, this.#dependencies.root, name);
   }
 
   /** The configuration of the disk `name` — or a {@link StorageError} with the known names. */

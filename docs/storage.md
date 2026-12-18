@@ -621,6 +621,20 @@ The root of the uploads disk belongs to uploads: keep your own files off it, or 
 sweep deletes such a file a day after it was last written. Give each uploads table an uploads disk of its own. Two apps, or staging
 and production, must not share one bucket and root, or each deletes the other's files.
 
+The command skips the sweep, prints a warning that names the reason and the other disk, and still ends with exit code 0 when it
+can show that the uploads disk shares its storage: the uploads disk is the default disk (`default` of `defineStorage()`), or another
+disk of yours has a local root that is the uploads root or a directory above it (compared by resolved path, by real path, so a link
+counts, and by device and inode, so a directory under two names counts), or an S3 disk of the same bucket whose prefix is the uploads
+prefix or above it (an S3 disk with an empty root is the whole bucket, so it always counts). The endpoints are not compared: one
+store can be written as no endpoint, an AWS URL or a URL with a port. Nothing is skipped when the uploads root is above the other
+disk's, because the sweep reads only the files directly in the root. A disk of a custom driver, a bucket that is not set, or a root
+the command cannot inspect (an error other than a missing directory) cannot be compared, so the sweep is skipped as well. Two apps
+that share a bucket are not seen by this check, and neither are your own UUID-named files directly in the root of a disk that only
+uploads use: the sweep deletes them.
+
+On S3 the sweep lists the root prefix of the disk, so the credentials of the uploads disk need `s3:ListBucket` on the bucket in
+addition to the object permissions. Without it the listing fails, the sweep deletes nothing and the command ends with exit code 1.
+
 On several servers, give them one shared uploads disk, such as S3 or a shared volume, and run the command on one server. With a
 local uploads disk on each server, schedule it on every server without `onOneServer()` and without `withoutOverlapping()`: with a
 shared [cache](cache.md) (`database` or `redis`) every server takes the same lock, so the others would skip:

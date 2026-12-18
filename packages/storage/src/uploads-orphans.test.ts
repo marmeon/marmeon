@@ -12,6 +12,8 @@ import { MemoryDisk } from './drivers/memory.ts';
 import { S3Disk } from './drivers/s3.ts';
 import { FileNotFoundError } from './errors.ts';
 import { UPLOADS_TABLE } from './index.ts';
+import type { DiskOptions, StorageOptions } from './config.ts';
+import { sweepConflict, type SweepConflict } from './storage.ts';
 import { NO_TEMPORARY_URLS } from './temporary.ts';
 import { PruneUploadsCommand } from './uploads/commands.ts';
 import { TemporaryUploads } from './uploads/service.ts';
@@ -29,6 +31,8 @@ const SCOPE = { session: 's', route: 'import.preview', field: 'file' };
 class ProbeDisk extends MemoryDisk {
   readonly calls: { method: 'list' | 'lastModified' | 'delete'; key: string; options?: ListOptions | undefined }[] = [];
   listError: unknown;
+  /** Which call rejects with `undefined` (a disk that gives no reason). */
+  rejectsWithNothing: 'list' | 'delete' | undefined;
   /** Runs after the keys are listed and before `list` returns them. */
   afterList: ((keys: string[]) => Promise<void>) | undefined;
   /** What `lastModified` answers instead of the real time: a date, or an error to throw. */
@@ -48,6 +52,7 @@ class ProbeDisk extends MemoryDisk {
 
   override async list(directory?: string, options?: ListOptions): Promise<string[]> {
     this.calls.push({ method: 'list', key: directory ?? '', options });
+    if (this.rejectsWithNothing === 'list') return Promise.reject();
     if (this.listError !== undefined) throw this.listError;
     const keys = await super.list(directory, options);
 
@@ -67,6 +72,7 @@ class ProbeDisk extends MemoryDisk {
 
   override async delete(key: string): Promise<boolean> {
     this.calls.push({ method: 'delete', key });
+    if (this.rejectsWithNothing === 'delete') return Promise.reject();
     if (this.deleteError !== undefined) throw this.deleteError;
     if (this.failures > 0) {
       this.failures--;
@@ -134,11 +140,12 @@ describe.each(uploadDrivers)('uploads:prune sweeps the uploads disk for files wi
       }),
     };
   };
-  const service = (disk: Disk) =>
+  const service = (disk: Disk, sweepConflict: () => SweepConflict | undefined = () => undefined) =>
     new TemporaryUploads({
       sql,
       db: counted as never,
       disk: () => disk,
+      sweepConflict,
       clock,
       keys: [new Uint8Array(32).fill(7)],
       lifetimeMilliseconds: LIFETIME,
@@ -399,6 +406,130 @@ describe.each(uploadDrivers)('uploads:prune sweeps the uploads disk for files wi
     expect(reads).toBe(4);
     expect(disk.files().sort()).toEqual([...withRow].sort());
     expect(disk.keysOf('lastModified')).toHaveLength(601);
+  });
+
+  describe('does not sweep a disk that can share storage with another', () => {
+    it('lists nothing, deletes nothing and says why, with exit 0; the row phase still runs', async () => {
+      const disk = probe();
+      const uploads = service(disk, () => ({ reason: 'it shares its directory with the disk', disk: 'public' }));
+      const orphan = randomUUID();
+
+      await checked(uploads);
+      await disk.put(orphan, CSV);
+      clock.travel({ milliseconds: 2 * DAY });
+      const { lines, code } = await run(uploads);
+
+      expect(code).toBe(0);
+      expect(lines).toEqual([
+        'success: Pruned 1 temporary upload.',
+        'warn: Files without a row were not swept from the uploads disk: it shares its directory with the disk "public". Give uploads a disk of their own (UPLOADS_DISK) to sweep it.',
+      ]);
+      expect(disk.keysOf('list')).toEqual([]);
+      expect(disk.keysOf('delete')).not.toContain(orphan);
+      disk.assertExists(orphan);
+    });
+
+    const warning = (reason: string) =>
+      `warn: Files without a row were not swept from the uploads disk: ${reason}. Give uploads a disk of their own (UPLOADS_DISK) to sweep it.`;
+    const s3Disk = (bucket: string | undefined, root?: string): DiskOptions => ({ driver: 's3', bucket, root });
+    const named = (disks: Record<string, DiskOptions>, standard = 'main'): StorageOptions => ({
+      default: standard,
+      disks: { main: { driver: 'memory' }, ...disks },
+    });
+    const denied = () => {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    };
+
+    it.each([
+      ['the default disk', named({ uploads: { driver: 'memory' } }, 'uploads'), undefined, 'it is the default disk'],
+      [
+        'a shared directory',
+        named({ uploads: { driver: 'local', root: 'a/b' }, other: { driver: 'local', root: 'a' } }),
+        undefined,
+        'it shares its directory with the disk "other"',
+      ],
+      [
+        'a shared bucket and prefix',
+        named({ uploads: s3Disk('files', 'x'), other: s3Disk('files') }),
+        undefined,
+        'it shares its bucket and prefix with the disk "other"',
+      ],
+      [
+        'a custom driver on the other disk',
+        named({ uploads: { driver: 'memory' }, other: { driver: 'gcs' } as never }),
+        undefined,
+        'its storage cannot be compared with the disk "other" (the driver "gcs" is not built in)',
+      ],
+      [
+        'a custom driver on the uploads disk',
+        named({ uploads: { driver: 'gcs' } as never }),
+        undefined,
+        'its driver is not built in, so its storage cannot be compared with the other disks',
+      ],
+      [
+        'a bucket that is not set',
+        named({ uploads: s3Disk(undefined), other: s3Disk('files') }),
+        undefined,
+        'its storage cannot be compared with the disk "other" (a bucket is not set)',
+      ],
+      [
+        'a comparison that fails',
+        named({ uploads: { driver: 'local', root: 'a' }, other: { driver: 'local', root: 'b' } }),
+        denied,
+        'its storage cannot be compared with the disk "other" (permission denied)',
+      ],
+    ])('the warning for %s names the reason, the disk and the cause', async (_name, options, idOf, text) => {
+      const disk = probe();
+      const uploads = service(disk, () => sweepConflict(options, '/app', 'uploads', idOf));
+
+      clock.travel({ milliseconds: 2 * DAY });
+      expect(await run(uploads)).toEqual({ lines: ['success: Pruned 0 temporary uploads.', warning(text)], code: 0 });
+    });
+
+    it('a check that throws counts as a conflict', async () => {
+      const disk = probe();
+      const orphan = randomUUID();
+
+      await disk.put(orphan, CSV);
+      clock.travel({ milliseconds: 2 * DAY });
+      const { lines, code } = await run(
+        service(disk, () => {
+          throw new Error('no storage');
+        }),
+      );
+
+      expect(code).toBe(0);
+      expect(lines).toEqual([
+        'success: Pruned 0 temporary uploads.',
+        warning('its storage could not be compared with the other disks (no storage)'),
+      ]);
+      disk.assertExists(orphan);
+      expect(disk.keysOf('list')).toEqual([]);
+    });
+
+    it('a check that finds nothing lets the sweep run', async () => {
+      const disk = probe();
+
+      await disk.put(randomUUID(), CSV);
+      clock.travel({ milliseconds: 2 * DAY });
+      expect(await prune(service(disk, () => undefined))).toMatchObject({ orphans: { deleted: 1, failed: 0 } });
+    });
+  });
+
+  describe.each(['list', 'delete'] as const)('a rejection without a value when the disk %ss', (step) => {
+    it('ends the command with 1', async () => {
+      const disk = probe();
+
+      await disk.put(randomUUID(), CSV);
+      clock.travel({ milliseconds: 2 * DAY });
+      disk.rejectsWithNothing = step;
+      const { lines, code } = await run(service(disk));
+
+      expect(code).toBe(1);
+      expect(lines.at(-1)).toMatch(
+        step === 'list' ? /^error: The uploads disk could not be listed/ : /^error: 1 file without a row stays/,
+      );
+    });
   });
 
   describe('fails closed', () => {

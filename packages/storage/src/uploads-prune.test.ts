@@ -105,6 +105,7 @@ describe.each(uploadDrivers)('uploads:prune keeps a row until its file is gone, 
 
   const service = (limits: { maxOpen?: number } = {}, on: () => Disk = () => disk) =>
     new TemporaryUploads({
+      sweepConflict: () => undefined,
       sql,
       db: database.db as never,
       disk: on,
