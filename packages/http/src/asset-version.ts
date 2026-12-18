@@ -1,5 +1,5 @@
 import { token } from '@marmeon/core';
-import type { HttpContext, Next } from '@marmeon/router';
+import { ownResponse, type HttpContext, type Next } from '@marmeon/router';
 import { localLocation } from '@marmeon/router/internal';
 import { LOCATION_HEADER, PAGE_HEADER, RELOAD_HEADER, speaksProtocol, VERSION_HEADER } from './protocol.ts';
 
@@ -41,14 +41,16 @@ export class CheckAssetVersion {
     if (!stale) return next();
     const url = new URL(request.url);
 
-    return new Response(null, {
-      status: 409,
-      headers: {
-        [LOCATION_HEADER]: localLocation(url.pathname, url.search),
-        [RELOAD_HEADER]: 'version',
-        'cache-control': 'no-store',
-        vary: `${PAGE_HEADER}, ${VERSION_HEADER}`,
-      },
-    });
+    return ownResponse(
+      new Response(null, {
+        status: 409,
+        headers: {
+          [LOCATION_HEADER]: localLocation(url.pathname, url.search),
+          [RELOAD_HEADER]: 'version',
+          'cache-control': 'no-store',
+          vary: `${PAGE_HEADER}, ${VERSION_HEADER}`,
+        },
+      }),
+    );
   }
 }

@@ -1,5 +1,5 @@
 import { token, type Translator } from '@marmeon/core';
-import { addVary, expectsJson, EXPECTS_JSON_VARY, HttpError, statusText, ValidationError } from '@marmeon/router';
+import { addVary, expectsJson, EXPECTS_JSON_VARY, HttpError, ownResponse, statusText, ValidationError } from '@marmeon/router';
 import { ERROR_PAGE, type ErrorPageProps } from './page-support.ts';
 import { PAGE_HEADER } from './protocol.ts';
 import { isVisit } from './protocol-request.ts';
@@ -61,7 +61,7 @@ export class DefaultExceptionHandler implements ExceptionHandler {
     const headers = addVary(http ? error.headers : {}, ['Accept', PAGE_HEADER]);
 
     // These statuses carry no body: a page or JSON answer would be refused (view()) or malformed, so the status goes out alone.
-    if (status === 204 || status === 205 || status === 304) return new Response(null, { status, headers });
+    if (status === 204 || status === 205 || status === 304) return ownResponse(new Response(null, { status, headers }));
     if (wantsPage(request)) {
       const props: ErrorPageProps = { status, title, message, exception };
 

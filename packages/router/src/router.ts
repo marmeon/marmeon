@@ -28,7 +28,7 @@ import {
   type RequestDefinition,
   type ValidationHook,
 } from './request-definition.ts';
-import { isResponse, sizedJson, sizedResponse } from './response.ts';
+import { isResponse, ownResponse, sizedJson, sizedResponse } from './response.ts';
 import { isFallbackDefinition, Route, type RegistrarAudit } from './route.ts';
 import { RouteDefinition } from './route-definition.ts';
 import type { UrlLocales } from './url-locales.ts';
@@ -201,7 +201,7 @@ export interface LoadOptions {
 /** Turns an action's result into a response: a `Response` as it is, nothing as 204, a string as text, an `Html` as HTML, everything else as JSON. */
 export const defaultToResponse: ResponseFactory = (result) => {
   if (isResponse(result)) return result;
-  if (result === undefined || result === null) return new Response(null, { status: 204 });
+  if (result === undefined || result === null) return ownResponse(new Response(null, { status: 204 }));
   // A string is text, never markup: a route that echoes input must not become reflected XSS. Markup is an `Html`.
   if (typeof result === 'string') return sizedResponse(result, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   if (result instanceof Html)
@@ -912,7 +912,7 @@ export class Router {
       if (found.kind === 'redirect') {
         return this.dispatchGlobal(
           given.request,
-          () => new Response(null, { status: 301, headers: { location: found.location } }),
+          () => ownResponse(new Response(null, { status: 301, headers: { location: found.location } })),
           options,
         );
       }
@@ -986,10 +986,12 @@ export class Router {
       () => {
         if (path === undefined || (method !== 'GET' && method !== 'HEAD')) throw new HttpError(404);
 
-        return new Response(null, {
-          status: 301,
-          headers: { location: localLocation(path, new URL(input.request.url).search), 'cache-control': 'max-age=3600' },
-        });
+        return ownResponse(
+          new Response(null, {
+            status: 301,
+            headers: { location: localLocation(path, new URL(input.request.url).search), 'cache-control': 'max-age=3600' },
+          }),
+        );
       },
       options,
     );
@@ -1032,6 +1034,7 @@ export class Router {
     const toResponse = options.toResponse ?? defaultToResponse;
     const resolve = options.resolve ?? this.#resolve;
 
+    // The kernel marks and claims answers with this same `Request`, so a layer's answer is claimed for the token the kernel checks.
     const run = () =>
       runPipeline(
         ctx,
@@ -1096,10 +1099,12 @@ export class Router {
                 authorized: true,
               });
 
-              return new Response(null, {
-                status: 204,
-                headers: { [VALIDATED_HEADER]: live.join(','), 'cache-control': 'no-store' },
-              });
+              return ownResponse(
+                new Response(null, {
+                  status: 204,
+                  headers: { [VALIDATED_HEADER]: live.join(','), 'cache-control': 'no-store' },
+                }),
+              );
             }
 
             let result: unknown;
@@ -1153,7 +1158,7 @@ export class Router {
             closeAnswerSlot(afterMiddleware);
           }
         },
-        { resolve, onTerminable: options.onTerminable, onError: options.onError },
+        { owner: input.request, resolve, onTerminable: options.onTerminable, onError: options.onError },
       );
     // Before the first middleware, so whatever a package decides about the route holds for the global middleware too.
     const start = () => {
@@ -1198,6 +1203,7 @@ export class Router {
     const ctx = Object.freeze({ ...state, request, params: Object.freeze({}) }) as unknown as HttpContext;
 
     return runPipeline(ctx, this.middleware.get(GLOBAL), async (afterMiddleware) => answer(afterMiddleware), {
+      owner: request,
       resolve: options.resolve ?? this.#resolve,
       onTerminable: options.onTerminable,
       onError: options.onError,
@@ -1497,14 +1503,16 @@ async function redirectToLocale(
     locale,
   });
 
-  return new Response(null, {
-    status: 302,
-    headers: {
-      location: path + new URL(ctx.request.url).search,
-      'cache-control': 'private, no-store',
-      vary: 'accept-language, cookie',
-    },
-  });
+  return ownResponse(
+    new Response(null, {
+      status: 302,
+      headers: {
+        location: path + new URL(ctx.request.url).search,
+        'cache-control': 'private, no-store',
+        vary: 'accept-language, cookie',
+      },
+    }),
+  );
 }
 
 /** 302 to the same path with only the valid, non-default fields of the query. */
@@ -1512,7 +1520,9 @@ function canonicalRedirect(request: Request, canonical: Readonly<Record<string, 
   const search = toSearchParams(canonical as Query).toString();
   const { pathname } = new URL(request.url);
 
-  return new Response(null, { status: 302, headers: { location: localLocation(pathname, search ? `?${search}` : '') } });
+  return ownResponse(
+    new Response(null, { status: 302, headers: { location: localLocation(pathname, search ? `?${search}` : '') } }),
+  );
 }
 
 /** H11 for the first scoped binding of `route` whose binder does not say it reads `binding.scope`; none when all do. */

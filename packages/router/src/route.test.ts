@@ -157,7 +157,7 @@ describe('MiddlewareGroups.append() and runPipeline() holes', () => {
     });
     const list = [undefined, later] as unknown as Parameters<typeof runPipeline>[1];
 
-    await expect(runPipeline({}, list, async () => new Response('ok'))).rejects.toThrow(TypeError);
+    await expect(runPipeline({}, list, async () => new Response('ok'), { owner: {} })).rejects.toThrow(TypeError);
     expect(reached).toBe(false);
   });
 });

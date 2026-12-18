@@ -2,11 +2,23 @@ import * as v from 'valibot';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
 import { HttpError } from './errors.ts';
 import { defineRequest, ValidationError, parseQuery, queryInput, type ContextOf, type QueryOf } from './request-definition.ts';
+import { claimResponse } from './response.ts';
 import { Route } from './route.ts';
 import { Router, type ResponseContext } from './router.ts';
 import type { EmptyObject, HttpContext } from './types.ts';
 import { toSearchParams, type Query } from './url.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
+
+/** Whether `response` belongs to the request that got it from the router: another request is refused (an untracked response goes to both). */
+function belongsToOneRequest(response: Response): boolean {
+  try {
+    claimResponse(response, {});
+
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 const SORTS = ['name', '-name', 'last_login', '-last_login'] as const;
 
@@ -235,6 +247,10 @@ describe('query schema', () => {
 
       expect(response.status).toBe(200);
       expect(((await response.json()) as { query: { sort: string } }).query.sort).toBe('name');
+    });
+
+    it('answers the redirect to the canonical URL as the response of one request', async () => {
+      expect(belongsToOneRequest(await dispatch('GET', '/members?sort=nope&token=alice'))).toBe(true);
     });
 
     it("onInvalid: 'redirect' → 302 to the canonical URL, without the broken or unknown keys (GET only)", async () => {

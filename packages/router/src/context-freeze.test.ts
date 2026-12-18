@@ -137,11 +137,16 @@ describe('the context is frozen at every step', () => {
     let seen: object | undefined;
     const plain = { request: request() };
 
-    await runPipeline(plain, [], async (ctx) => {
-      seen = ctx;
+    await runPipeline(
+      plain,
+      [],
+      async (ctx) => {
+        seen = ctx;
 
-      return new Response('ok');
-    });
+        return new Response('ok');
+      },
+      { owner: plain.request },
+    );
 
     expect(Object.isFrozen(seen)).toBe(true);
     expect(Object.isFrozen(plain)).toBe(false);

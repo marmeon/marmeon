@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { claimResponse } from '@marmeon/router/internal';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { freshDirectory, recordingUrls, removeDirectories } from './__fixtures__/disks.ts';
 import { LocalDisk } from './drivers/local.ts';
@@ -10,6 +11,19 @@ import { frameworkDisk, managerOf } from './test-helpers/framework-disk.ts';
 import { serveFile } from './serve.ts';
 
 afterAll(removeDirectories);
+
+/** Whether `response` belongs to one request: claimed for one owner, a second owner is refused (an untracked response goes to both). */
+function belongsToOneRequest(response: Response): boolean {
+  claimResponse(response, { first: true });
+
+  try {
+    claimResponse(response, { second: true });
+
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 const options = { cacheControl: 'private' };
 const get = (headers: Record<string, string> = {}, method = 'GET') =>
@@ -77,6 +91,29 @@ describe('the length serveFile announces', () => {
 
     expect(notModified.status).toBe(304);
     expect([unchanged.state.pulls, unchanged.state.cancelled]).toEqual([0, 1]);
+  });
+});
+
+describe('the answers that carry the headers of a file and no body', () => {
+  it('belong to the request they were built for: 304, 412 and 416', async () => {
+    const notModified = await serveFile(
+      handMade(5).disk,
+      'a.txt',
+      get({ 'if-modified-since': new Date().toUTCString() }),
+      options,
+    );
+    const failed = await serveFile(slicing().disk, 'a.html', ranged('bytes=2-4', { 'if-match': '"abc"' }), withRanges);
+    const unsatisfiable = await serveFile(slicing().disk, 'a.txt', ranged('bytes=10-'), withRanges);
+
+    expect([notModified.status, failed.status, unsatisfiable.status]).toEqual([304, 412, 416]);
+    expect([notModified, failed, unsatisfiable].map(belongsToOneRequest)).toEqual([true, true, true]);
+  });
+
+  it('belong to the request they were built for: the HEAD answer', async () => {
+    const head = await serveFile(handMade(5).disk, 'a.txt', get({}, 'HEAD'), options);
+
+    expect(head.status).toBe(200);
+    expect(belongsToOneRequest(head)).toBe(true);
   });
 });
 

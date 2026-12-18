@@ -23,6 +23,46 @@ export function ownResponse<R extends Response>(response: R): R {
   return response;
 }
 
+/** The request an answer with a body was made for, by its stream; a body-less answer of an app's own is never tracked, so a constant one may go to every request. */
+const producers = new WeakMap<ReadableStream, object>();
+/** The same by the `Response` object: it stays marked when a `clone()` replaced its stream, and a body-less answer the framework made is changed in place. */
+const makers = new WeakMap<Response, object>();
+
+/**
+ * Marks `answer`, by its stream and, with `object`, by itself, as made for `owner`, unless a request marked it already.
+ * @internal
+ */
+export function markResponse(answer: Response, owner: object, object: boolean): void {
+  const body = answer.body;
+
+  if (body !== null && !producers.has(body)) producers.set(body, owner);
+  if (object && !makers.has(answer)) makers.set(answer, owner);
+}
+
+/**
+ * Throws a `TypeError` for an answer that was read, is locked, has no usable body, or was made for another request: its headers (a
+ * cookie, say) belong to that request. Else marks it as `owner`'s.
+ * @internal
+ */
+export function claimResponse(answer: Response, owner: object): void {
+  const body = answer.body;
+
+  if (body !== null && typeof body !== 'object') refuseReuse();
+  const producer = body === null ? undefined : producers.get(body);
+  const maker = makers.get(answer);
+
+  if ((producer !== undefined && producer !== owner) || (maker !== undefined && maker !== owner)) refuseReuse();
+  if (answer.bodyUsed || body?.locked) refuseReuse();
+  // An answer the framework owns is changed in place by every request that gets it (queued cookies, headers): it is that request's alone.
+  markResponse(answer, owner, body !== null || isOwnedResponse(answer));
+}
+
+function refuseReuse(): never {
+  throw new TypeError(
+    'A response was read, locked or made for another request. Build a Response for each request instead of keeping one in a middleware or a variable.',
+  );
+}
+
 /**
  * The text and byte length of a body the framework built from a string, keyed by the body's stream: both belong to exactly
  * those bytes, so a body that was replaced (a middleware's `new Response(other, response)`), cloned or read has neither. Never
@@ -98,6 +138,19 @@ const platformResponse = (() => {
 })();
 
 /**
+ * Whether `value` is a `Response` of the platform, a subclass or a clone included, whatever its state. `false` for anything else,
+ * a revoked Proxy included.
+ * @internal
+ */
+export function isPlatformResponse(value: unknown): value is Response {
+  try {
+    return typeof value === 'object' && value !== null && platformResponse.prototype.isPrototypeOf(value);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether `value` is a `Response` that a route may return: one that is not from `fetch()`, also a subclass or a clone of one. Throws a
  * `TypeError` for one it must not pass on: from `fetch()` or its clone, `Response.error()`, and one whose body is used or locked.
  * `false` means `value` is no `Response` of the platform at all. Never `instanceof`: a class that wraps `Response` (a
@@ -105,7 +158,7 @@ const platformResponse = (() => {
  * @internal
  */
 export function isResponse(value: unknown): value is Response {
-  if (!platformResponse.prototype.isPrototypeOf(value as object)) return false;
+  if (!isPlatformResponse(value)) return false;
   const response = value as Response;
 
   if (response.type !== 'default' || response.bodyUsed || response.body?.locked) {

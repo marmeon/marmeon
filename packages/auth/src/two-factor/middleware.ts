@@ -4,6 +4,7 @@ import {
   addVary,
   EXPECTS_JSON_VARY,
   HttpError,
+  ownResponse,
   Router,
   type CheckRouteName,
   type HttpContext,
@@ -118,7 +119,7 @@ export function twoFactorFor(
         this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
       }
 
-      return new Response(null, { status: 302, headers: { location: urlFor(this.#router, route), ...VARY } });
+      return ownResponse(new Response(null, { status: 302, headers: { location: urlFor(this.#router, route), ...VARY } }));
     }
   };
 

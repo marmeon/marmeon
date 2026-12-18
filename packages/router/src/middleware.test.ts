@@ -20,7 +20,7 @@ function run(
   middleware: Parameters<typeof runPipeline<HttpContext>>[1],
   destination: (ctx: HttpContext) => Promise<Response> = ok,
 ) {
-  return runPipeline(context, middleware, destination, { onError: errorResponse });
+  return runPipeline(context, middleware, destination, { owner: context.request, onError: errorResponse });
 }
 
 describe('next(extension)', () => {
@@ -73,11 +73,16 @@ describe('next(extension)', () => {
     const user = defineMiddleware('user', (_ctx, next) => next({ user: 'ada' }));
     const team = defineMiddleware('team', (_ctx, next) => next({ team: 'core', token: 't' }));
 
-    const response = await runPipeline(context, [user, team], async (ctx) => {
-      seen = ctx;
+    const response = await runPipeline(
+      context,
+      [user, team],
+      async (ctx) => {
+        seen = ctx;
 
-      return new Response('ok');
-    });
+        return new Response('ok');
+      },
+      { owner: context.request },
+    );
 
     expect(response.status).toBe(200);
     expect(seen).toMatchObject({ user: 'ada', team: 'core', token: 't' });
@@ -156,11 +161,16 @@ describe('next(extension)', () => {
     });
     let seen: { user?: string } | undefined;
 
-    await runPipeline(context, [user, swap], async (ctx) => {
-      seen = ctx as typeof seen;
+    await runPipeline(
+      context,
+      [user, swap],
+      async (ctx) => {
+        seen = ctx as typeof seen;
 
-      return new Response('ok');
-    });
+        return new Response('ok');
+      },
+      { owner: context.request },
+    );
 
     expect(assigned).toBeInstanceOf(TypeError);
     expect(seen?.user).toBe('ada');
