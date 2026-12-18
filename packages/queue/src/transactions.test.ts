@@ -5,6 +5,7 @@ import { TestClock } from '@marmeon/core/testing';
 import {
   Connections,
   DatabaseServiceProvider,
+  InfrastructureTransactionError,
   Repository,
   sql,
   TransactionFinishedError,
@@ -409,6 +410,30 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       expect(await queue.dispatch(ContextJob, { n: 24 }, { unique: 'savepoint-k' })).toEqual(expect.any(String));
       expect(await queue.size()).toBe(1);
     });
+
+    // A rollback of the savepoint could not free the key on the file the outer transaction holds: the dispatch must never take it.
+    it.runIf(kind === 'sqlite')(
+      'refuses a unique job inside such a savepoint before it takes the key, with the cache on the same SQLite file',
+      async () => {
+        await using application = await app({ CACHE_DRIVER: 'database' });
+        const queue = application.container.make(Queue);
+        const connections = application.container.make(Connections);
+        const handled = new Handled(connections as never);
+
+        await connections.transaction(async (trx) => {
+          await expect(
+            handled
+              .using(trx as Transaction<any>)
+              .transaction(() =>
+                queue.using(trx as Transaction<any>).dispatch(ContextJob, { n: 25 }, { unique: 'savepoint-file-k' }),
+              ),
+          ).rejects.toBeInstanceOf(InfrastructureTransactionError);
+        });
+        expect(QueuedRecorder.seen).toEqual([]);
+        expect(await queue.size()).toBe(0);
+        expect(await queue.dispatch(ContextJob, { n: 26 }, { unique: 'savepoint-file-k' })).toEqual(expect.any(String));
+      },
+    );
   });
 
   it('refuses a dispatch started inside a transaction that runs after it finished', async () => {
