@@ -10,6 +10,7 @@ export {
   type ReauthenticationProof,
   type Reauthenticator,
 } from './reauthentication.ts';
+export { onAccountForgotten } from './forget-hooks.ts';
 export { onPasswordReset } from './reset-hooks.ts';
 export { idOf } from './user.ts';
 /**

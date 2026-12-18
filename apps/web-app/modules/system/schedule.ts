@@ -16,8 +16,11 @@ export const schedule = defineSchedule((s) => {
     .timeZone('Europe/Berlin')
     .withoutOverlapping()
     .onOneServer();
-  // Uploads older than a day — used, expired or never sent: their rows first, then their files on the `uploads` disk. One
-  // server here: the uploads disk is local to this machine (with several, run it on each — without onOneServer).
+  // Uploads older than a day — used, expired or never sent: their rows first, then their files on the `uploads` disk, and
+  // files there that no row names. One server here: the uploads disk is local to this machine. With several servers and a
+  // local disk on each, run it on each — without onOneServer and withoutOverlapping, whose lock a shared cache gives
+  // every server. The first prune takes the rows of the others' files, and each server deletes the files whose rows
+  // another took from its own disk.
   s.command('uploads:prune').hourly().withoutOverlapping().onOneServer();
   // The devtools' ring — on a developer's machine only (APP_ENV local, the default with NODE_ENV=development), where they
   // record (their package is a dev dependency, absent in production). Each writing process keeps it within 50 MB / 24 h by itself;

@@ -293,7 +293,7 @@ The framework's tables grow until something prunes them. Schedule these commands
 | `queue:prune-failed --hours=168` | Failed jobs older than a week. | [Queues](queues.md#failed-jobs) |
 | `queue:prune-batches --hours=24` | Finished batches older than a day (with a failed job: a week) and expired job results. | [Queues](queues.md#pruning-batches-and-results) |
 | `notifications:prune` | Notifications read long ago. | [Notifications](notifications.md#the-notifications-table) |
-| `uploads:prune` | Uploads that were never used, or used up. | [File storage](storage.md#the-uploads-table) |
+| `uploads:prune` | Uploads that were never used, or used up, and files left on the uploads disk without a row. | [File storage](storage.md#the-uploads-table) |
 | `auth:prune-tokens` | Expired reset and API tokens, remember-me tokens that expired or are older than `AUTH_REMEMBER_DAYS` (taken off their sign-ins), the sign-ins that are over, and, where the app binds an `EmailChangeStore`, changes of address nobody confirmed in time. It also prunes the reset links, sign-ins and, for a guard defined with `accessTokens: true`, the expired API tokens of every [guard of a package](authentication.md#operator-commands-for-a-guard-of-a-package). | [Remember me](authentication.md#remember-me), [sign-ins](authentication.md#pruning-sign-ins) |
 
 An app that uses batches or job results schedules `queue:prune-batches` next to `queue:prune-failed`, with no `--force`; give its `--failed-hours` (168 by default) at least the `--hours` of `queue:prune-failed`, so a batch outlives the failed jobs that can still be retried into it ([Queues](queues.md#pruning-batches-and-results)):

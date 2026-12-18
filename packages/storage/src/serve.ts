@@ -1,3 +1,4 @@
+import { ownResponse } from '@marmeon/router';
 import type { ByteRange, Disk, OpenedFile } from './disk.ts';
 import { FileNotFoundError, InvalidKeyError } from './errors.ts';
 import { basename } from './keys.ts';
@@ -136,7 +137,7 @@ export async function serveFile(disk: Disk, key: string, request: Request, optio
       snap.headers.set('content-length', '0');
       snap.headers.set('cache-control', 'no-store');
 
-      return new Response(null, { status: 412, headers: snap.headers });
+      return ownResponse(new Response(null, { status: 412, headers: snap.headers }));
     };
 
     if (failed(current)) return await refused(current);
@@ -146,7 +147,7 @@ export async function serveFile(disk: Disk, key: string, request: Request, optio
       await release(body);
       if (ranges && current.claims) current.headers.set('accept-ranges', 'bytes');
 
-      return new Response(null, { status: 304, headers: current.headers });
+      return ownResponse(new Response(null, { status: 304, headers: current.headers }));
     }
 
     if (range !== undefined && ifRange !== null) {
@@ -194,7 +195,7 @@ export async function serveFile(disk: Disk, key: string, request: Request, optio
       headers.set('content-length', '0');
       headers.set('cache-control', 'no-store');
 
-      return new Response(null, { status: 416, headers });
+      return ownResponse(new Response(null, { status: 416, headers }));
     }
 
     if (answer !== undefined) {
@@ -210,7 +211,7 @@ export async function serveFile(disk: Disk, key: string, request: Request, optio
     if (request.method === 'HEAD') {
       await release(body);
 
-      return new Response(null, { status: 200, headers });
+      return ownResponse(new Response(null, { status: 200, headers }));
     }
 
     return new Response(body, { status: 200, headers });

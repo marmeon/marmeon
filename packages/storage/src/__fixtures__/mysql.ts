@@ -97,6 +97,7 @@ export function mysqlUploads(
   wrap: <T>(db: T) => T = (db) => db,
 ): TemporaryUploads {
   return new TemporaryUploads({
+    sweepConflict: () => undefined,
     sql,
     // The connection the provider hands the service: single statements on a connection of their own, no transactions.
     db: () => ({ db: wrap(connections.infrastructure('default', UPLOADS_INFRASTRUCTURE)), driver: 'mysql' }),

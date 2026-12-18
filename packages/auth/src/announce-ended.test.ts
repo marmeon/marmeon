@@ -175,13 +175,14 @@ describe('the sign-ins of the account are ended once more after the keys', () =>
 describe('forget(): the live streams hear it once, after the commit', () => {
   const silent = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent } as unknown as Logger;
   const gone = () => users({ findById: async () => undefined });
+  const signInThrottle = { clearDeletedAccount: async () => {} } as never;
   const open = () =>
     new Connections({ connections: { default: { driver: 'sqlite', database: ':memory:' } }, root: '/', logger: silent });
 
   it('announces the account scope once under the given id, after the transaction committed', async () => {
     const { endings, heard } = endingsSpy();
     const connections = open();
-    const accounts = new AccountSessions(guardContext({ users: gone(), signIns, endings }));
+    const accounts = new AccountSessions(guardContext({ users: gone(), signIns, endings, signInThrottle }));
 
     try {
       await connections.transaction(async () => {
@@ -198,7 +199,7 @@ describe('forget(): the live streams hear it once, after the commit', () => {
   it('announces nothing when the transaction rolls back, and nothing for an account that still exists', async () => {
     const { endings, heard } = endingsSpy();
     const connections = open();
-    const accounts = new AccountSessions(guardContext({ users: gone(), signIns, endings }));
+    const accounts = new AccountSessions(guardContext({ users: gone(), signIns, endings, signInThrottle }));
     const marker = new Error('rolled back');
 
     try {
@@ -227,7 +228,9 @@ describe('forget(): the live streams hear it once, after the commit', () => {
         throw new Error('store down');
       },
     } as unknown as UserSessions;
-    const accounts = new AccountSessions(guardContext({ users: gone(), signIns, userSessions: sessions, endings, logger }));
+    const accounts = new AccountSessions(
+      guardContext({ users: gone(), signIns, userSessions: sessions, endings, logger, signInThrottle }),
+    );
 
     expect((await accounts.forget({ id: 7, email: null })).ok).toBe(true);
     expect(error).toHaveBeenCalledTimes(1);

@@ -107,3 +107,9 @@ export function clearPasswordCheck(limiter: RateLimiter, scope: PasswordCheckSco
 export async function clearGuardPasswordCheck(limiter: RateLimiter, scope: PasswordCheckScope, names: Names): Promise<void> {
   await limiter.clear(sessionKey('minute', scope, names));
 }
+
+/** Every counter of the password checks that is keyed by the account's id. */
+export const accountCheckKeys = (userId: number | string, names: Names): string[] => [
+  accountKey(userId, names),
+  accountDayKey(userId, names),
+];

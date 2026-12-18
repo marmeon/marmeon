@@ -401,9 +401,9 @@ export class SocialAccountStore {
 
   /**
    * Deletes every account of the user, whatever it is worth as a way in. It joins the transaction it is called in: the password reset of
-   * an account with an unconfirmed address calls it in its own. Resolves with how many rows went. Throws an `OAuthSetupError` (A10), and
+   * an account with an unconfirmed address and `AccountSessions.forget()` call it in their own. Resolves with how many rows went. Throws an `OAuthSetupError` (A10), and
    * deletes nothing, when `userId` is not in the form the users table stores it and the database still matches it to the user's rows (a
-   * number as text with a leading zero): a reset that could not take the links away does not go through. A form it matches to no row reads as
+   * number as text with a leading zero): a reset or a `forget()` that could not take the links away does not go through. A form it matches to no row reads as
    * no accounts, so the ids your providers hand out must be the stored form (docs/oauth.md#storing-tokens). It does not check the table first (see {@link SocialAccountStore}).
    */
   async removeAll(userId: AuthUserId): Promise<number> {

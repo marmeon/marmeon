@@ -21,14 +21,15 @@ export class Limit {
 
   /**
    * `decay` is how long a window lasts: whole seconds, or `{ minutes: 1 }` — a fraction of a second is a `RangeError`. `maxAttempts`
-   * is a positive finite number; anything else is a `TypeError`, so a limit never silently counts as none. Infinity is only the
-   * limit of `Limit.none()`, with a window of 0.
+   * is a finite number of 1 or more; anything else is a `TypeError`, so a limit never silently counts as none, and never as one no
+   * attempt can pass. A fraction is rounded down (2.5 allows 2), so the headers and the queue see the count that is enforced.
+   * Infinity is only the limit of `Limit.none()`, with a window of 0.
    * @internal Made by the factories (`Limit.perMinute(5)`).
    */
   constructor(maxAttempts: number, decay: Duration, key = '') {
     if (maxAttempts !== Number.POSITIVE_INFINITY && !isAttemptCount(maxAttempts)) {
       throw new TypeError(
-        `A limit needs a positive finite number of attempts, not ${typeof maxAttempts === 'string' ? JSON.stringify(maxAttempts) : String(maxAttempts)}.`,
+        `A limit needs a finite number of attempts of 1 or more, not ${typeof maxAttempts === 'string' ? JSON.stringify(maxAttempts) : String(maxAttempts)}.`,
       );
     }
 
@@ -39,12 +40,14 @@ export class Limit {
         `A limit's window is a whole number of seconds (the key of its counter), not ${JSON.stringify(decay)}.`,
       );
     if (maxAttempts === Number.POSITIVE_INFINITY && decaySeconds !== 0)
-      throw new TypeError('A limit needs a positive finite number of attempts, not Infinity. For no limit, use Limit.none().');
+      throw new TypeError(
+        'A limit needs a finite number of attempts of 1 or more, not Infinity. For no limit, use Limit.none().',
+      );
     if (decaySeconds <= 0 && Number.isFinite(maxAttempts))
       throw new RangeError(
         `A limit with a finite number of attempts needs a window longer than 0 seconds, not ${JSON.stringify(decay)}.`,
       );
-    this.maxAttempts = maxAttempts;
+    this.maxAttempts = Math.floor(maxAttempts);
     this.decaySeconds = decaySeconds;
     this.key = key;
   }
@@ -86,7 +89,7 @@ export class Limit {
 /** The factories never make `Limit.none()`, whatever window they are given: Infinity is `none()`'s alone. */
 function finiteAttempts(maxAttempts: number): number {
   if (maxAttempts === Number.POSITIVE_INFINITY)
-    throw new TypeError('A limit needs a positive finite number of attempts, not Infinity. For no limit, use Limit.none().');
+    throw new TypeError('A limit needs a finite number of attempts of 1 or more, not Infinity. For no limit, use Limit.none().');
 
   return maxAttempts;
 }
@@ -100,7 +103,7 @@ export interface LimitNumbers {
 
 /**
  * @internal The numbers of a {@link Limit} — `undefined` for anything that is not one, or whose numbers
- * break the rules of the constructor (an instance changed afterwards): a count that is no positive finite number and not `none()`'s infinity
+ * break the rules of the constructor (an instance changed afterwards): a count that is no whole number of 1 or more and not `none()`'s infinity
  * with a window of 0, a window that is no positive whole number (0 only for `none()`'s infinity), a key that is no string. The check is `instanceof` in this package, so a
  * plain object with the same fields never counts as a limit.
  */
@@ -110,7 +113,13 @@ export function limitOf(value: unknown): LimitNumbers | undefined {
 
   if (typeof key !== 'string') return undefined;
   if (maxAttempts === Number.POSITIVE_INFINITY) return decaySeconds === 0 ? { maxAttempts, decaySeconds, key } : undefined;
-  if (!isAttemptCount(maxAttempts) || typeof decaySeconds !== 'number' || !Number.isInteger(decaySeconds) || decaySeconds <= 0)
+  if (
+    !isAttemptCount(maxAttempts) ||
+    !Number.isInteger(maxAttempts) ||
+    typeof decaySeconds !== 'number' ||
+    !Number.isInteger(decaySeconds) ||
+    decaySeconds <= 0
+  )
     return undefined;
 
   return { maxAttempts, decaySeconds, key };
@@ -155,14 +164,18 @@ function kindOf(value: unknown): string {
         : `${typeof value === 'object' ? 'an' : 'a'} ${typeof value}`;
 }
 
-/** A number of attempts a limit can hold: positive and finite. The one rule of `Limit` and `RateLimiter.attempt()`. */
+/**
+ * A number of attempts a limit can hold: finite and 1 or more. The one rule of `Limit` and `RateLimiter.attempt()`. Below 1, the first
+ * attempt of a window is already over the limit, so every attempt would be refused. A fraction above 1 is allowed: it lets through the
+ * whole number below it (`Limit` stores that number).
+ */
 function isAttemptCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1;
 }
 
 /**
  * The numbers of `RateLimiter.attempt()`, checked at run time: a positional call `attempt(key, 5, 60)` from untyped code, or a count that
- * is zero, negative, not a number or infinite, would otherwise count against a limit nobody meant. Fails closed, before any count.
+ * is below 1, not a number or infinite, would otherwise count against a limit nobody meant. Fails closed, before any count.
  */
 function checkedLimit(limit: unknown): { maxAttempts: number; decay: Duration } {
   const form = '`attempt(key, { maxAttempts: 5, decay: 60 })`';
@@ -176,23 +189,29 @@ function checkedLimit(limit: unknown): { maxAttempts: number; decay: Duration } 
   const { maxAttempts, decay } = limit as { maxAttempts?: unknown; decay?: unknown };
 
   if (!isAttemptCount(maxAttempts)) {
-    throw new TypeError(`RateLimiter.attempt() needs maxAttempts to be a positive finite number: ${form}.`);
+    throw new TypeError(`RateLimiter.attempt() needs maxAttempts to be a finite number of 1 or more: ${form}.`);
   }
 
-  if (decay === undefined || decay === null)
-    throw new TypeError(`RateLimiter.attempt() needs a decay, the length of the window: ${form}.`);
+  return { maxAttempts, decay: checkedDecay(decay, 'RateLimiter.attempt()', form) };
+}
+
+/**
+ * The window of `RateLimiter.hit()` and `attempt()`, checked at run time: without one the counter would never expire (a lock for good),
+ * and a window of 0 or less would end before the next attempt, so nothing would ever be over the limit. Fails closed, before any count.
+ */
+function checkedDecay(decay: unknown, call: string, form: string): Duration {
+  if (decay === undefined || decay === null) throw new TypeError(`${call} needs a decay, the length of the window: ${form}.`);
   let seconds: number;
 
   try {
     seconds = durationToSeconds(decay as Duration);
   } catch {
-    throw new TypeError(`RateLimiter.attempt() needs decay to be whole seconds or a duration such as { minutes: 1 }: ${form}.`);
+    throw new TypeError(`${call} needs decay to be whole seconds or a duration such as { minutes: 1 }: ${form}.`);
   }
 
-  if (!Number.isFinite(seconds) || seconds <= 0)
-    throw new TypeError(`RateLimiter.attempt() needs decay to be longer than 0 seconds: ${form}.`);
+  if (!Number.isFinite(seconds) || seconds <= 0) throw new TypeError(`${call} needs decay to be longer than 0 seconds: ${form}.`);
 
-  return { maxAttempts, decay: decay as Duration };
+  return decay as Duration;
 }
 
 /**
@@ -310,16 +329,18 @@ export class RateLimiter {
 
   /**
    * Counts one attempt against `key` and returns the attempts in the current window, this one included — atomically.
-   * The first attempt opens a window of `decay`; later ones do not extend it.
+   * The first attempt opens a window of `decay`; later ones do not extend it. A `decay` that is missing, not a duration, or not longer
+   * than 0 seconds rejects with a `TypeError` before anything is counted.
    */
-  hit(key: string, decay: Duration): Promise<number> {
-    return this.#cache.increment(`limiter:${key}`, 1, decay);
+  async hit(key: string, decay: Duration): Promise<number> {
+    return this.#cache.increment(`limiter:${key}`, 1, checkedDecay(decay, 'RateLimiter.hit()', '`hit(key, 60)`'));
   }
 
   /**
    * Counts one attempt and says whether it is within `limit.maxAttempts` — one atomic step, so concurrent attempts can never
    * all slip through. A refused attempt counts too (the window does not restart). `limit` is `{ maxAttempts: 5, decay: 60 }`:
-   * a limit that is not a positive finite number of attempts and a window throws a `TypeError` before anything is counted.
+   * a limit that is not a finite number of attempts of 1 or more and a window longer than 0 seconds rejects with a `TypeError` before
+   * anything is counted.
    */
   async attempt(key: string, limit: { maxAttempts: number; decay: Duration }): Promise<boolean> {
     const { maxAttempts, decay } = checkedLimit(limit);

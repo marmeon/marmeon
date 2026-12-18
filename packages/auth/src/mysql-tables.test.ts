@@ -206,12 +206,18 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
       seed: `insert into email_changes (user_id, email, token_hash, session_key, expires_at, created_at) values (1, '${ADDRESS}', 'h', null, '2000-01-01', now())`,
       make: (connections) => {
         const store = new DatabaseEmailChanges(connections, clock);
+        // A change holds only under the account's session key, and an account without one takes none.
+        const create = async () => {
+          await sql`update users set session_key = 'key-1' where id = 1`.execute(connections.get<any>());
+
+          return store.create(1, ADDRESS, FUTURE, 'key-1');
+        };
 
         return {
           read: () => store.waiting(1),
-          write: () => store.create(1, ADDRESS, FUTURE, null),
+          write: create,
           exercise: async () => {
-            const value = await store.create(1, ADDRESS, FUTURE, null);
+            const value = await create();
 
             expect(typeof value).toBe('string');
             expect(await store.waiting(1)).toMatchObject({ email: ADDRESS });

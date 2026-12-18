@@ -237,10 +237,8 @@ export class SocialAccounts {
    * user (else a `TypeError`: another user's flow is a programming error here, unlike in `confirm()`), a recent confirmation of the user (`confirmation-required`: the middleware is not what guards it) and an
    * address of the user that the app has confirmed (`email-unconfirmed`, asked of {@link SocialUserProvider.emailConfirmed}).
    * An account that belongs to another user is `taken` and never moves; a second account at one provider is `provider-linked`. The link
-   * is written under the same claim of the account as a new passkey: a session that ended meanwhile links nothing (`signed-out`), for
-   * an account with a session key (one without cannot be locked: its link can exist until the check after the commit takes it out
-   * again). The claim locks the account's row, which protects against an ended session, not against the address changing: an address
-   * that becomes unconfirmed after the read under the claim keeps the link, with or without a session key. Throws an A5 error when the `UserProvider` refuses the claim for the key the session holds (see docs/errors.md#server-error-codes),
+   * is written under the same claim of the account as a new passkey: a session that ended meanwhile links nothing (`signed-out`). The claim locks the account's row, which protects against an ended session, not against the address changing: an address
+   * that becomes unconfirmed after the read under the claim keeps the link. Throws an A5 error when the `UserProvider` refuses the claim for the key the session holds (see docs/errors.md#server-error-codes),
    * throws when called inside a database transaction (the check after the commit assumes the outermost one), and rethrows a failed
    * take-out of a link after logging it. See docs/oauth.md#linking-and-unlinking.
    */
@@ -316,7 +314,7 @@ export class SocialAccounts {
     }
 
     const { record, created } = written.value;
-    // Once more now that the link is committed, with a fresh read and no lock (also for an account without a session key): an ending that
+    // Once more now that the link is committed, with a fresh read and no lock (for a provider whose compare-and-set takes no lock too): an ending that
     // landed in between takes a link written now out again, and so does a check that throws. A link that was there before stays.
     let claimed: boolean;
 
@@ -590,9 +588,44 @@ export class SocialAccounts {
       return known === undefined ? refused : this.#enter(known, social, providerVerified);
     }
 
+    // After the commit, before the event and before any session is bound: the account may have been deleted, or its id taken by a new account
+    // with another address, since the check above. A `forget()` that is still open does not see the link, and its second run after its own
+    // commit takes it; this check refuses the sign-in in the meantime and takes the link out when the account no longer fits.
+    if (!(await this.#stillHas(userId, email))) {
+      await this.#dropLink(written.value.userId, written.value.id, subject.provider);
+
+      return refused;
+    }
+
     await this.#events.dispatch(new SocialAccountLinked(local.user, subject.provider, subject.email, social.nickname));
 
     return this.#enterAs(local.user, written.value, refused, false);
+  }
+
+  /** The check of the transaction, asked again after the commit: `address` still finds the user `userId`, with a verified address. A lookup that fails cannot say, so it says no. */
+  async #stillHas(userId: AuthUserId, address: string): Promise<boolean> {
+    try {
+      const now = await this.#socialUsers().findByEmail(address);
+
+      return now !== undefined && now !== null && now.emailVerified === true && String(idOf(now.user)) === String(userId);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Takes the link `id` just written out again, and only it. Best effort: a failure is logged and the sign-in is refused all the same. */
+  async #dropLink(userId: AuthUserId, id: number, provider: string): Promise<void> {
+    try {
+      await removeLinkById(this.#connections, userId, id, provider, this.#store.tableCheck);
+    } catch (error) {
+      // Guarded: a sink that fails must not replace the refusal, nor leave a rejection nobody handles.
+      guardedLog(() =>
+        this.#logger.error(
+          'A provider account was linked to an account that was deleted or changed its address meanwhile, and taking the link out again failed: the link may stay on without its owner having added it',
+          { user: userId, provider, error },
+        ),
+      );
+    }
   }
 
   /** Rule 3: the user and the link in one transaction. An address taken in the meantime rolls the user back. */

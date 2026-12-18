@@ -1,3 +1,4 @@
+import { createHmac, hkdfSync } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -70,7 +71,8 @@ class KeyedUsers extends MemoryUsers<AuthUser> {
 function plainUsers(): UserProvider {
   const users = new KeyedUsers();
 
-  users.rows.set(2, { user: { id: 2, name: 'Link', email: 'link@example.com' }, hash: null, key: null });
+  // The account has a key: a provider that cannot store one cannot sign in an account without one.
+  users.rows.set(2, { user: { id: 2, name: 'Link', email: 'link@example.com' }, hash: null, key: 'k'.repeat(43) });
 
   return Object.assign(users, { updateSessionKey: undefined }) as never;
 }
@@ -338,18 +340,47 @@ const zelda: AuthUser = { id: 3, name: 'Zelda', email: 'zelda@example.com' };
 const fingerprints = new SessionFingerprints({ key: new Uint8Array(32).fill(1), previousKeys: [] });
 
 describe('the fingerprint of an account', () => {
-  it('differs between two accounts without a password, and changes with the session key — not with the hash', () => {
-    const of = (user: AuthUser, passwordHash: PasswordHash | null, sessionKey: string | null = null) =>
+  it('differs between two accounts, and changes with the session key — not with the hash', () => {
+    const of = (user: AuthUser, passwordHash: PasswordHash | null, sessionKey: string) =>
       fingerprints.of({ user, passwordHash, sessionKey });
 
-    expect(of(link, null), 'two passwordless accounts').not.toBe(of(zelda, null));
+    expect(of(link, null, 'key-1'), 'two passwordless accounts').not.toBe(of(zelda, null, 'key-1'));
     expect(of(link, null, 'key-1')).not.toBe(of(link, null, 'key-2'));
-    expect(of(link, null, 'key-1')).not.toBe(of(link, null));
     // A rehash (another hash, the same key) leaves it as it is; the key never goes into the session as it is.
     expect(of(link, '$argon2id$a' as PasswordHash, 'key-1')).toBe(of(link, '$argon2id$b' as PasswordHash, 'key-1'));
-    expect(of(link, '$argon2id$a' as PasswordHash)).toBe(of(link, null));
     expect(of(link, null, 'key-1')).not.toContain('key-1');
-    expect(of(link, null)).toBe(of(link, null, null));
+  });
+
+  it('is made over a session key only: an account without one has none, and matches none', () => {
+    const keyless: Credentials = { user: link, passwordHash: null, sessionKey: null };
+    const keyed: Credentials = { ...keyless, sessionKey: 'key-1' };
+
+    expect(() => fingerprints.of(keyless)).toThrow(
+      /session is bound to the account's session key.*updateSessionKey\(id, key, null\)/s,
+    );
+    expect(fingerprints.matches(fingerprints.of(keyed), keyed)).toBe(true);
+    expect(
+      fingerprints.matches(fingerprints.of(keyed), keyless),
+      'a fingerprint made under a key never opens a keyless account',
+    ).toBe(false);
+    // What a session of a keyless account held before: the same HMAC over the id and no key. It is genuine, and still opens nothing.
+    const derived = new Uint8Array(hkdfSync('sha256', new Uint8Array(32).fill(1), new Uint8Array(0), 'marmeon:auth-session', 32));
+    const overNoKey = createHmac('sha256', derived)
+      .update(`marmeon-auth-session-v2:${JSON.stringify([String(link.id), null])}`)
+      .digest('base64url');
+
+    expect(fingerprints.matches(overNoKey, keyless), 'a fingerprint over no key opens no account without one').toBe(false);
+  });
+
+  it('tells whether the account is the same state: the same id and key, none equal to none', () => {
+    const keyless: Credentials = { user: link, passwordHash: null, sessionKey: null };
+    const keyed: Credentials = { ...keyless, sessionKey: 'key-1' };
+
+    expect(fingerprints.sameState(keyless, { ...keyless })).toBe(true);
+    expect(fingerprints.sameState(keyed, { ...keyed, passwordHash: '$argon2id$a' as PasswordHash })).toBe(true);
+    expect(fingerprints.sameState(keyless, keyed)).toBe(false);
+    expect(fingerprints.sameState(keyed, { ...keyed, sessionKey: 'key-2' })).toBe(false);
+    expect(fingerprints.sameState(keyed, { ...keyed, user: zelda })).toBe(false);
   });
 
   it('types: the session key and updateSessionKey are required — a provider without them is none', () => {
@@ -515,15 +546,26 @@ describe('auth.updateSessionKey() fails loudly', () => {
 
   it('when findById() does not hand the stored key back as sessionKey', async () => {
     class ForgetfulUsers extends KeyedUsers {
+      /** Set by the write of a key: a provider that forgets the key before then fails the sign-in already. */
+      forgets = false;
+
+      override async updateSessionKey(id: number, key: string, expected: string | null | undefined): Promise<boolean> {
+        const wrote = await super.updateSessionKey(id, key, expected);
+
+        this.forgets = true;
+
+        return wrote;
+      }
+
       override async findById(id: number): Promise<Credentials | undefined> {
         const found = await super.findById(id);
 
-        return found && ({ user: found.user, passwordHash: found.passwordHash } as never);
+        return found && (this.forgets ? ({ user: found.user, passwordHash: found.passwordHash } as never) : found);
       }
     }
     const users = new ForgetfulUsers();
 
-    users.rows.set(2, { user: link, hash: null, key: null });
+    users.rows.set(2, { user: link, hash: null, key: 'k'.repeat(43) });
     const { browser } = await boot(drivers[0]!, users);
     const laptop = browser();
 
@@ -590,7 +632,7 @@ describe('the compare-and-set contract of updateSessionKey', () => {
     }
     const users = new OldContract();
 
-    users.rows.set(2, { user: link, hash: null, key: null });
+    users.rows.set(2, { user: link, hash: null, key: 'k'.repeat(43) });
     const { browser } = await boot(drivers[0]!, users);
     const laptop = browser();
 
@@ -654,19 +696,24 @@ describe('what a provider answers after the key was written', () => {
 
   it('a conflict whose stored key the provider does not hand back is an error, not a silent sign-out', async () => {
     class Hiding extends KeyedUsers {
+      /** Set by the refused write: from then on the stored key is not handed back. */
+      hides = false;
+
       override async findById(id: number): Promise<Credentials | undefined> {
         const found = await super.findById(id);
 
-        return found && { user: found.user, passwordHash: found.passwordHash, sessionKey: found.sessionKey };
+        return found && { user: found.user, passwordHash: found.passwordHash, sessionKey: this.hides ? null : found.sessionKey };
       }
 
       override async updateSessionKey(): Promise<boolean> {
+        this.hides = true;
+
         return false;
       }
     }
     const users = new Hiding();
 
-    users.rows.set(2, { user: link, hash: null, key: null });
+    users.rows.set(2, { user: link, hash: null, key: 'k'.repeat(43) });
     const { browser } = await boot(drivers[0]!, users);
     const laptop = browser();
 

@@ -92,6 +92,23 @@ async function send(name: string, request: Request, serverLimit?: number): Promi
   return { status: response.status, body: await response.json().catch(() => undefined) };
 }
 
+describe('the answer of onError to a body over the limit', () => {
+  const REFUSAL =
+    'A response was read, locked or made for another request. Build a Response for each request instead of keeping one in a middleware or a variable.';
+  const route = router.routes.find((candidate) => candidate.routeName === 'small')!;
+  const over = () => ({ request: post('/small', 'a='.padEnd(2 * KB, 'x'), { 'content-length': String(2 * KB) }), params: {} });
+
+  it('is refused for a second request when a handler keeps it, and when it is no Response', async () => {
+    const kept = new Response('alice', { status: 413, headers: { 'set-cookie': 'e=alice' } });
+
+    expect((await router.dispatch(route, over(), { onError: () => kept })).status).toBe(413);
+    await expect(router.dispatch(route, over(), { onError: () => kept })).rejects.toThrow(REFUSAL);
+    await expect(router.dispatch(route, over(), { onError: (() => undefined) as never })).rejects.toThrow(
+      'The error handler returned undefined, which is not a platform Response',
+    );
+  });
+});
+
 describe('Route.maxBodyBytes()', () => {
   it("refuses a body over the route's limit with a 413 and lets one within it pass", async () => {
     const refused = await send('small', post('/small', 'a='.padEnd(2 * KB, 'x')));

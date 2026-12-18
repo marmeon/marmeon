@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { defineMiddleware, defineRoutes, everyone, Router, type RouteDefinition, type RouteDefinitions } from './index.ts';
 import { FRAMEWORK_ROUTES } from './internal.ts';
+import { claimResponse } from './response.ts';
 import { GLOBAL } from './middleware-groups.ts';
 import { createRequestState } from './request.ts';
 import type { UrlLocales } from './url-locales.ts';
@@ -29,6 +30,18 @@ const addressOf = (router: Router, path: string): RouteDefinition =>
 const request = (path: string, method = 'GET') => new Request(`http://localhost${path}`, { method });
 const send = (router: Router, route: RouteDefinition, path: string, params: Record<string, string>, method = 'GET') =>
   router.dispatch(route, { request: request(path, method), params });
+
+/** Whether `response` belongs to the request that got it from the router: another request is refused (an untracked response goes to both). */
+function belongsToOneRequest(response: Response): boolean {
+  try {
+    claimResponse(response, {});
+
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 const show = (response: Response) => [response.status, response.headers.get('location')];
 
 describe('the address of the unprefixed locale', () => {
@@ -155,6 +168,12 @@ describe('the prefix of the unprefixed locale', () => {
     expect(show(response)).toEqual([301, '/about?x=1']);
     expect(response.headers.get('cache-control')).toBe('max-age=3600');
     expect(response.headers.has('vary')).toBe(false);
+  });
+
+  it('answers the redirect to the address as the response of one request, so a kept one is not handed on with its query', async () => {
+    const router = bound('de', about);
+
+    expect(belongsToOneRequest(await prefixed(router, '/:locale/about', '/de/about?token=alice', { locale: 'de' }))).toBe(true);
   });
 
   it('sends a HEAD the same way', async () => {

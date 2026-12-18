@@ -109,12 +109,23 @@ describe.each(drivers)('changes of address on %s', (driver) => {
       expect(await changes.create(99, 'new@example.com', expiry(), null)).toBeUndefined();
     });
 
-    it('claims a change while the account holds the key it was asked under, with or without one', async () => {
+    it('claims a change while the account holds the key it was asked under', async () => {
       const keyed = await make(1, 'new@example.com', expiry());
-      const keyless = await make(3, 'other@example.com', expiry());
 
       expect(await changes.claim(1, keyed, new Date(clock.now()))).toBe('new@example.com');
-      expect(await changes.claim(3, keyless, new Date(clock.now()))).toBe('other@example.com');
+    });
+
+    it('never applies a change that was asked under no key, to an account without one either', async () => {
+      // A row stored for a keyless account: a deleted account's, and the next account with its id has no key either.
+      const stale = await make(3, 'stolen@example.com', expiry());
+
+      expect(await changes.pending(3, 'stolen@example.com', stale)).toBeUndefined();
+      expect(await changes.waiting(3)).toBeUndefined();
+      expect(await changes.claim(3, stale, new Date(clock.now()))).toBeUndefined();
+      expect(
+        (await rows()).map((row) => row.email),
+        'the row stays unclaimed',
+      ).toEqual(['stolen@example.com']);
     });
 
     it('does not claim, or show as pending, a change once the key of the account was replaced without a forget', async () => {

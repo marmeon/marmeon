@@ -142,7 +142,8 @@ A factory may keep the resolver and call it later, for example to build a servic
 running at that moment; when none runs, it starts a new chain, so a service that needs the factory's own key is no circular dependency.
 A cycle that closes while a build runs is still reported. An async factory's `make` continues its own chain until its promise settles.
 
-Binding a key again replaces the earlier binding, and a singleton built from it already. `container.make(key)` resolves a service,
+Binding a key again replaces the earlier binding, and the services built from it already: the next `make()` builds the singleton
+anew, and each open scope its scoped service. `container.make(key)` resolves a service,
 `container.has(key)` tells whether a key is bound, and `container.keys()` lists every key. Prefer constructor injection to
 `make()`: the dependencies then show in the constructor, and tests replace them without knowing where they are used.
 

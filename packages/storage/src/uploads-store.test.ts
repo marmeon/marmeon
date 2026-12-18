@@ -40,6 +40,7 @@ describe.each(uploadDrivers)('store() checks its target before it uses the uploa
     uploadsDisk = memory('uploads');
     database = await uploadsDatabase(driver, directory);
     uploads = new TemporaryUploads({
+      sweepConflict: () => undefined,
       sql,
       db: database.db as never,
       disk: () => uploadsDisk,

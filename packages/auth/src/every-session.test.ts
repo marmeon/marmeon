@@ -435,11 +435,14 @@ describe('AccountSessions.endEveryone()', () => {
     });
 
     await browser().send('/as/1', { method: 'POST' });
+    // The sign-in wrote the key of account 1; the refusal writes none.
+    const keys = [...users.rows.values()].map((row) => row.key);
+
     await expect(accounts.endEveryone()).rejects.toThrow(
       /^\[marmeon:A6\] .*PasswordResetTokenStore\.forgetEveryone\(\).*--keep-reset-tokens.*Nothing was changed/s,
     );
     expect(await count(SIGN_INS_TABLE), 'the sign-ins stay').toBe(1);
-    expect([...users.rows.values()].map((row) => row.key)).toEqual([null, null, null]);
+    expect([...users.rows.values()].map((row) => row.key)).toEqual(keys);
     expect(await accounts.endEveryone({ resetTokens: false }), 'kept: the store is not needed').toMatchObject({ accounts: 3 });
   });
 
@@ -491,9 +494,11 @@ describe('AccountSessions.endEveryone()', () => {
     const { browser, accounts, connections, count } = await boot(memory, users);
 
     await browser().send('/as/1', { method: 'POST' });
+    const keys = [...users.rows.values()].map((row) => row.key);
+
     await expect(connections.transaction(() => accounts.endEveryone())).rejects.toThrow(/outside a database transaction/);
     expect(await count(SIGN_INS_TABLE)).toBe(1);
-    expect([...users.rows.values()].map((row) => row.key)).toEqual([null, null, null]);
+    expect([...users.rows.values()].map((row) => row.key)).toEqual(keys);
   });
 
   it('throws when the provider does not answer with a count', async () => {

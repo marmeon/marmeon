@@ -203,8 +203,12 @@ without a seal, as mailed before you upgraded, is refused: the user asks for a n
 alphabet must accept the dot. `createToken()` and `createTokenForTrustedCaller()` throw when `findForSignIn()` returns a `sessionKey` that is neither a
 string nor `null`.
 
-An account without a session key (`null`, as a seeded or imported user may have) is bound by its id alone. If your provider reuses ids
-for new accounts and the accounts have no session key, a link of the old account opens the new one; the starter kit does neither.
+An account without a session key (`null`, as a seeded or imported user may have) gets one when its first link is made: the framework
+writes it with `updateSessionKey(id, key, null)`, which only writes over `null`, so a request never replaces a key. A link therefore
+never opens an account created under the same address after the link was made, even one with the same id. Only a delete and a new account
+with the same id while the request that makes the link is running can still bind it, and the mail goes to that address anyway. A link of an
+account that has no key, for example one made before you upgraded, answers `invalid-token`: the user asks for a new one. A provider that
+does not store the key makes `createToken()` and `createTokenForTrustedCaller()` throw error A5.
 
 The link carries the token in its query. `ShowResetPasswordController` takes it out at once: it stores the address and the token
 in a cookie, and sends the browser to the same page without them:
@@ -283,7 +287,7 @@ export class ResetPasswordController extends Controller {
 ```
 
 `reset()` returns a `Result`: `ok` with the user, or an `err` of the one kind `invalid-token` for every failure alike: an unknown address, a wrong token, one used before, one
-older than `AUTH_RESET_MINUTES`, 60 minutes by default, or a link not sealed to this account (malformed or without a seal, or made for an account that is gone or has a new session key since). A token works once. Two requests with the same token cannot both succeed:
+older than `AUTH_RESET_MINUTES`, 60 minutes by default, or a link not sealed to this account (malformed or without a seal, or made for an account that is gone, has a new session key since or has none now). A token works once. Two requests with the same token cannot both succeed:
 the token is deleted with a condition on its hash, and only one delete finds it.
 
 A successful reset:

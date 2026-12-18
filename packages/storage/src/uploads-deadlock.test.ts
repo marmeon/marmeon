@@ -49,6 +49,7 @@ describe('a target InnoDB picks as a deadlock victim', () => {
 
   const service = (db: object, maxOpen = 20) =>
     new TemporaryUploads({
+      sweepConflict: () => undefined,
       sql,
       db: (() => ({ db, driver: 'sqlite' })) as never,
       disk: () => disk,

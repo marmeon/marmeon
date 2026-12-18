@@ -166,13 +166,14 @@ describe('Auth: a new password needs a fresh proof', () => {
 
     await stolen.act('as');
     const before = users.hash;
+    const key = users.key; // written by the sign-in
 
     expect(await stolen.act('password')).toEqual({
       threw:
         '[marmeon:A13] auth.updatePassword() needs a recent confirmation (a password or a passkey) — put the route POST /act/:action (act) behind confirmedPassword().',
     });
     expect(users.hash).toBe(before);
-    expect(users.key).toBeNull();
+    expect(users.key).toBe(key);
   });
 
   it('names the missing middleware and the declared route, never the request path or query, when a sign-in is ended', async () => {

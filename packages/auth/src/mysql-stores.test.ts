@@ -1114,6 +1114,33 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
       for (const table of [PASSKEYS_TABLE, TWO_FACTOR_TABLE, RECOVERY_CODES_TABLE]) await db().deleteFrom(table).execute();
     });
 
+    // The stores `AccountSessions.forget()` calls in the transaction that deletes the account: its factors, recovery codes and passkeys go in that transaction.
+    it('removes the authenticator, the recovery codes and the passkeys of an account inside a transaction of the app, and keeps them when it rolls back', async () => {
+      const passkeys = new PasskeyStore(connections, clock);
+      const twoFactor = new TwoFactorStore(connections, clock);
+      const count = async (table: string) => (await db().selectFrom(table).select('user_id').execute()).length;
+      const marker = new Error('delete failed');
+
+      await passkeys.create(passkey({}));
+      await twoFactor.startSetup(1, 'the-secret');
+      await twoFactor.replaceRecoveryCodes(1, ['code-hash']);
+      await expect(
+        connections.transaction(async () => {
+          await twoFactor.removeAll(1);
+          await passkeys.removeAll(1);
+          expect(await count(PASSKEYS_TABLE), 'inside').toBe(0);
+          throw marker;
+        }),
+      ).rejects.toBe(marker);
+      expect([await count(TWO_FACTOR_TABLE), await count(RECOVERY_CODES_TABLE), await count(PASSKEYS_TABLE)]).toEqual([1, 1, 1]);
+
+      await connections.transaction(async () => {
+        await twoFactor.removeAll(1);
+        await passkeys.removeAll(1);
+      });
+      expect([await count(TWO_FACTOR_TABLE), await count(RECOVERY_CODES_TABLE), await count(PASSKEYS_TABLE)]).toEqual([0, 0, 0]);
+    });
+
     // A transaction of the app that read before it called the store keeps that snapshot: a plain read after the lock would not see a passkey that was added since, and the removal would take the account's last factor with its recovery codes.
     it('sees a passkey that another request added after the transaction took its snapshot, when removing one', async () => {
       const store = new PasskeyStore(connections, clock);

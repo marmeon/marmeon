@@ -3,6 +3,7 @@ import { isPrefetch } from '@marmeon/http';
 import {
   addVary,
   EXPECTS_JSON_VARY,
+  ownResponse,
   Router,
   type CheckRouteName,
   type HttpContext,
@@ -107,7 +108,7 @@ export function authenticateFor(whose: MiddlewareGuard, loginRoute: string): Mid
         this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
       }
 
-      return new Response(null, { status: 302, headers: { location: urlFor(this.#router, loginRoute), ...VARY } });
+      return ownResponse(new Response(null, { status: 302, headers: { location: urlFor(this.#router, loginRoute), ...VARY } }));
     }
   };
 
@@ -158,7 +159,7 @@ export function guestFor(whose: MiddlewareGuard, home: string, isPath: boolean):
       if (!(await this.#guard.auth().check())) return next();
       const location = isPath ? home : urlFor(this.#router, home);
 
-      return new Response(null, { status: 302, headers: { location } });
+      return ownResponse(new Response(null, { status: 302, headers: { location } }));
     }
   };
 
@@ -276,7 +277,9 @@ export function confirmedPasswordFor(
           else this.#session.put(key, page);
         }
 
-        return new Response(null, { status: 302, headers: { location: urlFor(this.#router, confirmRoute), ...VARY } });
+        return ownResponse(
+          new Response(null, { status: 302, headers: { location: urlFor(this.#router, confirmRoute), ...VARY } }),
+        );
       };
 
       // The router answers it after the route's bindings and checks, or `false`: then it is answered at once. Only for a signed-in

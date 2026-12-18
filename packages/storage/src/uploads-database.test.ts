@@ -240,6 +240,7 @@ describe.skipIf(!PGSQL_URL)('temporary uploads on Postgres, beside the app’s t
     });
     const connection = app.container.make(Connections).get();
     const uploads = new TemporaryUploads({
+      sweepConflict: () => undefined,
       sql,
       db: (() => ({ db: connection, driver: 'pgsql' })) as never,
       disk: () => disk,

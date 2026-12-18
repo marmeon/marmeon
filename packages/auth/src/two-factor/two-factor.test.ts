@@ -1951,8 +1951,22 @@ describe('TwoFactor: the session must still fit the account when the factor is s
     expect(await b.tf('who')).toEqual({ id: null });
   });
 
-  it('refuses a provider that cannot take the lock instead of storing the factor unlocked', async () => {
+  it('refuses a provider that cannot take the lock instead of storing the setup unlocked, at begin()', async () => {
     const users = Object.assign(new MemoryUsers(), { updateSessionKey: undefined }) as unknown as MemoryUsers;
+
+    users.keys.set(1, 'k'.repeat(43));
+    const booted = await boot({}, { users });
+    const b = booted.browser();
+
+    await b.login();
+    expect(await b.tf('begin')).toEqual({
+      thrown: expect.stringMatching(/^\[marmeon:A5\] Auth needs UserProvider\.updateSessionKey/),
+    });
+    expect(await booted.store.find(1)).toBeUndefined();
+  });
+
+  it('refuses a provider that cannot take the lock instead of storing the factor unlocked, at confirm()', async () => {
+    const users = new MemoryUsers();
 
     users.keys.set(1, 'k'.repeat(43));
     const booted = await boot({}, { users });
@@ -1961,6 +1975,7 @@ describe('TwoFactor: the session must still fit the account when the factor is s
     await b.login();
     const setup = await b.tf('begin');
 
+    (users as unknown as { updateSessionKey: undefined }).updateSessionKey = undefined;
     expect(await b.tf('confirm', { code: twoFactorCode(setup.secret), password: 'secret' })).toEqual({
       thrown: expect.stringMatching(/^\[marmeon:A5\] auth\.updateSessionKey\(\) needs UserProvider\.updateSessionKey/),
     });

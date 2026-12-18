@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, hkdfSync } from 'node:crypto';
 import { createApplication, defineModule, listen, type Container } from '@marmeon/core';
 import { CacheServiceProvider, type RateLimiter } from '@marmeon/cache';
 import { DatabaseServiceProvider, Migrator } from '@marmeon/database';
@@ -634,6 +634,34 @@ describe('SignInThrottle', () => {
       expect(throttle.deviceNonce(cookie.value, credentials(1, 'key-two')), 'a new session key').toBeUndefined();
       expect(throttle.deviceNonce(cookie.value, credentials(1, null)), 'a session key removed').toBeUndefined();
       expect(issue(throttle, 1)).not.toEqual(cookie); // a nonce each time
+    });
+
+    it('are never made for an account without a session key, and none counts for one', () => {
+      const throttle = make(fake().limiter);
+      const keyed = issue(throttle, 7);
+
+      expect(throttle.issueDevice(credentials(7, null))).toBeUndefined();
+      expect(
+        throttle.issueDevice({ ...credentials(7), sessionKey: undefined as never }),
+        'a provider that omits it',
+      ).toBeUndefined();
+      expect(
+        throttle.deviceNonce(keyed.value, credentials(7, null)),
+        'a deleted account with a key, a new one without',
+      ).toBeUndefined();
+      expect(throttle.deviceNonce(keyed.value, credentials(7))).toBeDefined();
+    });
+
+    it('made over no key by an earlier version do not count for an account without one', () => {
+      const throttle = make(fake().limiter);
+      const device = new Uint8Array(hkdfSync('sha256', new Uint8Array(32).fill(7), new Uint8Array(0), 'marmeon:auth-device', 32));
+      const payload = Buffer.from(JSON.stringify(['7', 'nonce-of-the-old-cookie', Math.floor(now / 1000)])).toString('base64url');
+      const mac = createHmac('sha256', device)
+        .update(`marmeon-auth-device-v1:${JSON.stringify([payload, null])}`)
+        .digest('base64url');
+
+      expect(throttle.deviceNonce(`${payload}.${mac}`, credentials(7, 'key-one')), 'not for a keyed account').toBeUndefined();
+      expect(throttle.deviceNonce(`${payload}.${mac}`, credentials(7, null))).toBeUndefined();
     });
 
     it('are refused when forged, cut, dotted or not text', () => {

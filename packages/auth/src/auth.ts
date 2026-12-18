@@ -39,7 +39,14 @@ import {
 } from './events.ts';
 import { Hasher } from './hashing.ts';
 import { missingMiddleware, RequestGuard } from './guard-stamp.ts';
-import { readAuth, writeAuth, type AuthSessionKeys, type PendingSecondFactor } from './session-keys.ts';
+import {
+  PENDING_ENDS_KEY,
+  readAuth,
+  writeAuth,
+  type AuthSessionKeys,
+  type PendingSecondFactor,
+  type PendingSignInEnd,
+} from './session-keys.ts';
 import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import type { GuardNames } from './guard-names.ts';
 import type { DeviceCookie } from './sign-in-throttle.ts';
@@ -87,14 +94,14 @@ export function servedRouteOf(auth: Auth): string | undefined {
 export const CLAIM_ACCOUNT = Symbol('marmeon.auth.claimAccount');
 
 /**
- * The check of `CLAIM_ACCOUNT` without the lock: runs after every commit of what the caller stored (an account without a session key
- * cannot be locked), and after a rollback that `CLAIM_ACCOUNT` asked for. `false`: the session ended meanwhile and is signed out; the
+ * The check of `CLAIM_ACCOUNT` without the lock: runs after every commit of what the caller stored (a provider whose compare-and-set takes no lock
+ * needs it), and after a rollback that `CLAIM_ACCOUNT` asked for. `false`: the session ended meanwhile and is signed out; the
  * caller takes out what it stored. It assumes the caller's transaction was the outermost one. Shared through `@marmeon/auth/internal`
  * as `CLAIM_ACCOUNT` is.
  */
 export const ACCOUNT_STILL_CLAIMED = Symbol('marmeon.auth.accountStillClaimed');
 
-/** The session key of the account this request verified (package-internal): `string`, or `null` for an account without one. Throws without a verified sign-in. */
+/** The session key of the account this request verified (package-internal): `string` (a verified sign-in always has one; `null` only defensively). Throws without a verified sign-in. */
 export const VERIFIED_SESSION_KEY = Symbol('marmeon.auth.verifiedSessionKey');
 
 /**
@@ -113,6 +120,9 @@ export const RECORD_PENDING_FAILURE = Symbol('marmeon.auth.recordPendingFailure'
 export const SIGN_IN_VERIFIED = Symbol('marmeon.auth.signInVerified');
 
 const DROP_EXPIRED = Symbol('marmeon.auth.dropExpired');
+
+/** How many ended sign-ins a session holds while the sign-in store refuses to delete them; the oldest goes first (and is logged). */
+const MAX_PENDING_ENDS = 8;
 
 /** Whether two account ids are the same, compared in constant time. */
 const sameId = (a: string, b: string): boolean =>
@@ -279,7 +289,7 @@ export class Auth {
    * session waits for the factor (`pendingSecondFactor()`), and an app that does not handle that case shows a failed sign-in at worst.
    * See `docs/errors.md#results`. There is one kind for an unknown identifier, a wrong password and an
    * account without a password alike — in the same time (`dummyVerify`), so neither the answer nor its duration
-   * tells which addresses have an account. Rehashes the password when the costs changed — only over the hash it verified (see `UserProvider.updatePasswordHash()`); a reset that landed meanwhile makes it `invalid-credentials`. Both `findForSignIn()` and `findById()` must
+   * tells which addresses have an account. An account without a session key gets one (`updateSessionKey(id, key, null)`) before it is signed in. Rehashes the password when the costs changed — only over the hash it verified (see `UserProvider.updatePasswordHash()`); a reset that landed meanwhile makes it `invalid-credentials`. Both `findForSignIn()` and `findById()` must
    * hand back `sessionKey` when the account has one; a provider that returns it from only one makes `attempt()` throw.
    */
   async attempt(identifier: string, password: string, options: SignInOptions = {}): Promise<Result<AuthUser, AttemptError>> {
@@ -340,13 +350,23 @@ export class Auth {
       return err({ kind: 'invalid-credentials' });
     }
 
+    // An account without a session key gets one first: a binding over none could not be told apart from one of a deleted account. A key
+    // written meanwhile by another request is the same race as a change during the check.
+    const keyed = await this.#withSessionKey(current, 'auth.attempt()');
+
+    if (!keyed) {
+      await this.#emit(new SignInFailed(identifier, credentials.user));
+
+      return err({ kind: 'invalid-credentials' });
+    }
+
     // The password was right: the minute of this client starts over (the account's count is cleared by the sign-in, or below when a factor holds it).
     await this.#guard.signInThrottle.clearClient(identifier, ip);
     // The one fork for every password sign-in: an account with a factor is never signed in here, whatever the caller does with the err.
-    const factors = await this.#passwordSignIn(current, options, 'attempt');
+    const factors = await this.#passwordSignIn(keyed, options, 'attempt');
 
     if (factors.length > 0) {
-      await this.#guard.signInThrottle.clearAccount(idOf(current.user));
+      await this.#guard.signInThrottle.clearAccount(idOf(keyed.user));
 
       return err({ kind: 'two-factor-required', factors });
     }
@@ -371,10 +391,14 @@ export class Auth {
   /**
    * Signs `user` in (after registration, say): new session id and CSRF token, fingerprint of the account's id and current session key. `'signed-in'`, or
    * `'two-factor-required'` for an account with a second factor — then nobody is signed in, exactly as with `attempt()`. For a new
-   * authentication only: called in a request that is signed in already, it reads the account anew and binds the session to it.
+   * authentication only: called in a request that is signed in already, it reads the account anew and binds the session to it. An account without a
+   * session key gets one (`updateSessionKey(id, key, null)`) before it is signed in.
    */
   async signIn(user: AuthUser, options: SignInOptions = {}): Promise<'signed-in' | 'two-factor-required'> {
-    const factors = await this.#passwordSignIn(await this.#credentials(user), options, 'app');
+    const read = await this.#credentials(user);
+    // A key written meanwhile by another request wins: the app vouches for the user now, so the account is read once more and bound as it stands.
+    const keyed = (await this.#withSessionKey(read, 'auth.signIn()')) ?? (await this.#credentials(user));
+    const factors = await this.#passwordSignIn(keyed, options, 'app');
 
     return factors.length > 0 ? 'two-factor-required' : 'signed-in';
   }
@@ -474,18 +498,25 @@ export class Auth {
    * Invariant: the caller has proven a passkey of exactly this account, with user verification, a challenge used once.
    * `checkedAgainst` is the account as the caller read it before it verified the assertion: only that state is bound (see `#verified`).
    * A fresh read that no longer fits it — a reset, a new key or an ending landed meanwhile — is `expired`, as at `attempt()`.
+   * `stillHolds` is the caller's last check, asked after the session key is written and before anything is signed in: `false` is
+   * `expired` with nothing written (no sign-in, no event, no cleared count); a throw leaves nothing signed in either.
    */
   async [SIGN_IN_VERIFIED](
     verifiedUserId: AuthUserId | string | number,
     options: { readonly remember?: boolean } = {},
     checkedAgainst?: Credentials,
+    stillHolds?: () => Promise<boolean>,
   ): Promise<Result<AuthUser, { readonly kind: 'expired' }>> {
     const found = await this.#guard.users().findById(verifiedUserId as never);
 
     if (!found) return err({ kind: 'expired' });
-    if (checkedAgainst !== undefined && !this.#guard.fingerprints.matches(this.#guard.fingerprints.of(found), checkedAgainst))
+    if (checkedAgainst !== undefined && !this.#guard.fingerprints.sameState(found, checkedAgainst))
       return err({ kind: 'expired' });
-    (await this.#completeSignIn(checkedAgainst ?? found, { remember: options.remember === true }, 'passkey')).announce();
+    const keyed = await this.#withSessionKey(checkedAgainst ?? found, 'Passkeys.signIn()');
+
+    if (!keyed) return err({ kind: 'expired' });
+    if (stillHolds !== undefined && !(await stillHolds())) return err({ kind: 'expired' });
+    (await this.#completeSignIn(keyed, { remember: options.remember === true }, 'passkey')).announce();
     this.#write('confirmedAt', this.#now());
     this.#write('twoFactorAt', this.#now());
 
@@ -498,6 +529,8 @@ export class Auth {
    * (`Clear-Site-Data: "storage"`; signed-in answers are `no-store`, so the HTTP cache holds none of them) — see `ClientHistory`; an app that keeps something in
    * the browser's storage across a sign-out takes that back with `history.clear({ siteData: false })` after `signOut()`.
    * `SignedOut` is dispatched after the route, once the store has destroyed the old session (`docs/authentication.md#events`).
+   * A token the sign-in store cannot remove is thrown after all of that; a row it cannot delete is logged. The row is ended by a later
+   * request of this browser that looks up the user (`docs/authentication.md#signing-out`).
    */
   async signOut(): Promise<void> {
     const user = await this.user();
@@ -514,7 +547,7 @@ export class Auth {
       // A token that could not be removed must not sign this browser in again: its cookie goes and so does its row (which ends the token).
       if (this.#cookies.get(this.#rememberCookie) !== undefined) this.#cookies.delete(this.#rememberCookie);
       // Signed out whatever the stores do: a failing store must not keep the user signed in.
-      this.#session.invalidate();
+      this.#invalidate();
       // Heard once the store destroyed the signed-in session, also when writing the new one then fails or the token store failed; never while it is still stored.
       if (user) this.#session.afterEnd(() => this.#emit(new SignedOut(user)));
       this.#history.clear({ siteData: ['storage'] });
@@ -805,8 +838,8 @@ export class Auth {
    * (`AccountSessions.end()`, a password change or a key rotation elsewhere) and the caller rolls back. It ends nothing itself — the
    * caller runs `ACCOUNT_STILL_CLAIMED` after the rollback, so that dropping the device's remember-me token is not rolled back too.
    * Invariant: what the caller stored stays only while the session still fits the account. With an account that has a session key, the same-key compare-and-set takes the row's lock until the commit (on the connection of the
-   * transaction), so an ending cannot land between this check and what is stored. A `null` key is never rotated and cannot be locked
-   * (a rotation would sign the other devices out). Every ending writes the account's row (the key, which every new password writes too, or the row itself), so a
+   * transaction), so an ending cannot land between this check and what is stored. A verified session always has a key, so the
+   * branch for none is defensive (it cannot be locked, and a rotation would sign the other devices out). Every ending writes the account's row (the key, which every new password writes too, or the row itself), so a
    * fresh read sees each ending that committed before it.
    */
   async [CLAIM_ACCOUNT](): Promise<boolean> {
@@ -835,8 +868,8 @@ export class Auth {
   /**
    * @internal
    * The check of `CLAIM_ACCOUNT` without a lock: the whole fingerprint (id and key) is read afresh, the row too, and a session that no longer fits
-   * is signed out (outside any transaction, so it stays ended). Callers run it after the factor is committed — it also covers an
-   * account without a session key and a provider whose compare-and-set takes no lock for this transaction — and after a rollback
+   * is signed out (outside any transaction, so it stays ended). Callers run it after the factor is committed — it also covers a
+   * provider whose compare-and-set takes no lock for this transaction — and after a rollback
    * that `CLAIM_ACCOUNT` asked for. `false`: the session ended meanwhile.
    */
   async [ACCOUNT_STILL_CLAIMED](): Promise<boolean> {
@@ -847,7 +880,7 @@ export class Auth {
   }
 
   /**
-   * Whether the account is still what `findForSignIn()` verified: `false` for a real change (the session key) during the check. Throws when
+   * Whether the account is still what `findForSignIn()` verified: `false` for a real change (the session key, the password hash) during the check. Throws when
    * the provider hands the session key back from only one of `findForSignIn()` and `findById()` — that is the provider's contract, not a race.
    */
   async #sameAccount(identifier: string, credentials: Credentials, current: Credentials): Promise<boolean> {
@@ -868,13 +901,22 @@ export class Auth {
       if (again !== undefined && again.sessionKey === undefined) throw contract('findForSignIn', 'findById');
     }
 
-    return this.#guard.fingerprints.matches(this.#guard.fingerprints.of(current), credentials);
+    // An account created under the id of the one that was verified (a delete and a new row during the slow check) has no other trace
+    // when neither has a key, the one case `sameState()` cannot tell apart: its password hash is not the one that was verified.
+    if (
+      typeof credentials.sessionKey !== 'string' &&
+      typeof current.sessionKey !== 'string' &&
+      current.passwordHash !== credentials.passwordHash
+    )
+      return false;
+
+    return this.#guard.fingerprints.sameState(current, credentials);
   }
 
   async #fits(verified: Credentials): Promise<boolean> {
     const found = await this.#guard.users().findById(idOf(verified.user) as never);
 
-    return found !== undefined && this.#guard.fingerprints.matches(this.#guard.fingerprints.of(found), verified);
+    return found !== undefined && this.#guard.fingerprints.sameState(found, verified);
   }
 
   /**
@@ -910,7 +952,7 @@ export class Auth {
       await this.#forgetDevice();
     } finally {
       // Signed out whatever the stores do: a failing store must not keep the user signed in.
-      this.#session.invalidate();
+      this.#invalidate();
       this.#user = Promise.resolve(undefined);
       this.#verified = undefined;
       // A token that could not be removed must not sign this browser in again: its cookie goes and so does its row (which ends the token).
@@ -1235,6 +1277,15 @@ export class Auth {
 
   async #resolve(): Promise<AuthUser | undefined> {
     if (!this.#session.started) return undefined; // the stateless `api` group has no session
+    // Only a delete that no rollback undoes may take a row off the session: inside the app's transaction, the retry waits for its end. Whether
+    // the session may be written is decided now: a transaction around the session's middleware ends after the session is saved and locked,
+    // and the deletes must run all the same.
+    if (!this.#session.readOnly) {
+      const forgotten = await this.#forgetEndedRows();
+
+      await afterTransactionEnds(() => this.#retryPendingEnds(forgotten));
+    }
+
     const id = this.#read('id');
 
     if (id === undefined) return this.#fromRememberCookie();
@@ -1244,7 +1295,7 @@ export class Auth {
     if (!found || !this.#guard.fingerprints.matches(fingerprint, found)) {
       // Deleted, or the session key changed since this session signed in (a new password writes one): this session ends — by the next request that may
       // write it (an island's is read-only: for it, nobody is signed in).
-      if (!this.#session.readOnly) this.#session.invalidate();
+      if (!this.#session.readOnly) this.#invalidate();
 
       return undefined;
     }
@@ -1255,7 +1306,7 @@ export class Auth {
     // remember-me cookie signs in again, and `AUTH_REMEMBER_DAYS` bounds that. Unreadable times end it too (fail closed).
     if (this.#lifetimeOver(signedInAt)) {
       if (this.#session.readOnly) return undefined;
-      this.#session.invalidate();
+      this.#invalidate();
 
       return this.#fromRememberCookie();
     }
@@ -1291,7 +1342,7 @@ export class Auth {
       !(await this.#guard.signIns().seen(idOf(found.user), signIn, !this.#session.readOnly))
     ) {
       if (this.#session.readOnly) return undefined;
-      this.#session.invalidate();
+      this.#invalidate();
 
       return this.#fromRememberCookie();
     }
@@ -1490,13 +1541,187 @@ export class Auth {
 
   async #endSignIn(signIn: { readonly userId: AuthUserId; readonly id: string } | undefined): Promise<void> {
     if (signIn === undefined) return;
-    // Clean-up only: the sign-in it belonged to is over or replaced already, so a store that fails here leaves a row that `prune` removes.
+    // Noted before the delete, while the session can still be written: a row that stays keeps its remember-me token, if it has one, and a
+    // copy of the cookie would keep signing in. The session (its store may work when the sign-in store does not) then carries the row, and a
+    // later request of this browser ends it. A rollback of the request's transaction, even one after the session is saved, finds it noted.
+    const kept = this.#keepPendingEnd(signIn);
+
     // A store that throws before it returns a promise is caught as well: sign-out ends the row first and must go on.
     try {
       await this.#guard.signIns().end(signIn.userId, signIn.id);
+      // Off the session once no rollback can bring the row back. A session locked by then keeps the note; a later lookup finds the row gone.
+      await afterCommit(() => this.#dropPendingEnd(signIn.id));
     } catch (error) {
-      logQuietly(this.#logger, 'error', 'A sign-in row could not be ended', { error });
+      if (kept) this.#capPendingEnds();
+      logQuietly(
+        this.#logger,
+        'error',
+        kept
+          ? 'A sign-in row could not be ended: the next requests of this browser that look up the user try again'
+          : 'A sign-in row could not be ended: it stays until it ages out (a remember-me row: until its token expires), and auth:prune-tokens then deletes it',
+        { error },
+      );
     }
+  }
+
+  /** Takes a row off the rows to end once its delete has committed. Never throws. */
+  #dropPendingEnd(id: string): void {
+    if (this.#session.readOnly) return;
+    try {
+      const ends = this.#pendingEnds();
+
+      if (ends.some((end) => end.id === id)) this.#storePendingEnds(ends.filter((end) => end.id !== id));
+    } catch {
+      // A session that is saved already refuses the write: the note stays, and the next retry finds the row gone.
+    }
+  }
+
+  /** The rows this session still has to end, of every guard, as far as they are well-formed (the value comes from the session store). */
+  #allPendingEnds(): PendingSignInEnd[] {
+    const stored = this.#session.get(PENDING_ENDS_KEY);
+
+    if (!Array.isArray(stored)) return [];
+
+    return stored.filter(
+      (entry): entry is PendingSignInEnd =>
+        typeof entry === 'object' &&
+        entry !== null &&
+        typeof entry.guard === 'string' &&
+        (typeof entry.userId === 'string' || typeof entry.userId === 'number') &&
+        typeof entry.id === 'string',
+    );
+  }
+
+  /** The rows this guard still has to end. */
+  #pendingEnds(): PendingSignInEnd[] {
+    return this.#allPendingEnds().filter((end) => end.guard === this.#guard.names.name);
+  }
+
+  /** Writes this guard's rows still to end, the other guards' as they are; no key when none is left. */
+  #storePendingEnds(own: readonly PendingSignInEnd[]): void {
+    this.#putPendingEnds([...this.#allPendingEnds().filter((end) => end.guard !== this.#guard.names.name), ...own]);
+  }
+
+  /**
+   * Keeps at most {@link MAX_PENDING_ENDS} rows of this guard, the newest, once a delete has failed (the note made before a delete may go
+   * one over, so that a delete that then succeeds pushes no other row out). Never throws.
+   */
+  #capPendingEnds(): void {
+    try {
+      const own = this.#pendingEnds();
+
+      if (own.length <= MAX_PENDING_ENDS) return;
+      logQuietly(this.#logger, 'error', 'A sign-in row that could not be ended is no longer tried again: too many are waiting', {
+        user: own[0]!.userId,
+      });
+      this.#storePendingEnds(own.slice(-MAX_PENDING_ENDS));
+    } catch {
+      // A session that is saved already refuses the write: it keeps what it has.
+    }
+  }
+
+  /**
+   * Forgets the noted rows the store no longer has: their delete committed, but the note could not leave a session that was saved by then
+   * (a transaction around the session's middleware). Returns the rows it forgot: asked inside the request's transaction, a row deleted
+   * earlier in that transaction reads as gone too, and a rollback brings it back, so the retry deletes each of them once more after the
+   * transaction. A store that fails keeps every note. Never throws.
+   */
+  async #forgetEndedRows(): Promise<PendingSignInEnd[]> {
+    const ends = this.#pendingEnds();
+    const gone: PendingSignInEnd[] = [];
+
+    for (const end of ends) {
+      try {
+        if (!(await this.#guard.signIns().seen(end.userId as AuthUserId, end.id, false))) gone.push(end);
+      } catch {
+        return []; // the store fails: every note stays, and the deferred retry logs it
+      }
+    }
+
+    try {
+      if (gone.length > 0) this.#storePendingEnds(this.#pendingEnds().filter((end) => !gone.includes(end)));
+    } catch {
+      // A session that is saved already refuses the write: the next lookup asks again.
+    }
+
+    return gone;
+  }
+
+  #putPendingEnds(ends: readonly PendingSignInEnd[]): void {
+    if (ends.length === 0) this.#session.forget(PENDING_ENDS_KEY);
+    else this.#session.put<string>(PENDING_ENDS_KEY, ends);
+  }
+
+  /** Notes a row this session ends until its delete has committed; `false` when the session cannot take it (none, read-only, or saved already). */
+  #keepPendingEnd(signIn: { readonly userId: AuthUserId; readonly id: string }): boolean {
+    if (!this.#session.started || this.#session.readOnly) return false;
+    try {
+      const ends = this.#pendingEnds().filter((end) => end.id !== signIn.id);
+
+      this.#storePendingEnds([
+        ...ends,
+        { guard: this.#guard.names.name, userId: signIn.userId as string | number, id: signIn.id },
+      ]);
+
+      return true;
+    } catch {
+      return false; // a session that is saved already refuses the write
+    }
+  }
+
+  /**
+   * Tries again to end the rows this session carries, and the `forgotten` ones of {@link #forgetEndedRows}; a row the store still refuses
+   * stays for the next request (a forgotten one is noted again). A session locked by now keeps the rows it ended, and the next lookup
+   * finds them gone. Never throws.
+   */
+  async #retryPendingEnds(forgotten: readonly PendingSignInEnd[]): Promise<void> {
+    const noted = this.#pendingEnds();
+    const ends = [...noted, ...forgotten.filter((end) => !noted.some((other) => other.id === end.id))];
+
+    if (ends.length === 0) return;
+    const ended = new Set<string>();
+
+    for (const end of ends) {
+      try {
+        await this.#guard.signIns().end(end.userId as AuthUserId, end.id); // `false`: gone already, which is the goal too
+        ended.add(end.id);
+      } catch (error) {
+        // A forgotten row left the session already: noted again, or, in a session saved by now, logged as lost.
+        if (forgotten.includes(end) && !this.#keepPendingEnd({ userId: end.userId as AuthUserId, id: end.id })) {
+          logQuietly(
+            this.#logger,
+            'error',
+            'A sign-in row could not be ended: it stays until it ages out (a remember-me row: until its token expires), and auth:prune-tokens then deletes it',
+            { error },
+          );
+          continue;
+        }
+
+        logQuietly(
+          this.#logger,
+          'warn',
+          'A sign-in row this browser ended still could not be deleted; the next request tries again',
+          {
+            error,
+          },
+        );
+      }
+    }
+
+    try {
+      // Read again: a row noted while the deletes ran stays.
+      if (ended.size > 0) this.#storePendingEnds(this.#pendingEnds().filter((end) => !ended.has(end.id)));
+    } catch {
+      // A session that is saved already refuses the write: the rows stay noted, and the next request finds them gone.
+    }
+  }
+
+  /** `session.invalidate()`, keeping the rows still to end, every guard's: a new session of this browser must not forget them. */
+  #invalidate(): void {
+    const ends = this.#allPendingEnds();
+
+    this.#session.invalidate();
+    if (ends.length > 0) this.#putPendingEnds(ends);
   }
 
   /**
@@ -1543,6 +1768,26 @@ export class Auth {
     const user = await this.user();
 
     return user === undefined ? undefined : this.#guard.users().findById(idOf(user) as never);
+  }
+
+  /**
+   * `credentials`, with a session key: an account without one gets a fresh one (`updateSessionKey(id, key, null)`, which only writes over
+   * none), because a binding over no key could not be told apart from one of a deleted account that had the same id. `undefined` when
+   * another request wrote a key first, or when the account read back after the write is not the one that was read: a delete and a new
+   * account under the same id before the write puts the key on the new row, where its password hash tells it apart. It cannot tell two
+   * accounts apart that have neither a key nor a password (a passwordless sign-in): `Passkeys.signIn()` looks its passkey up again after the
+   * sign-in for that.
+   */
+  async #withSessionKey(credentials: Credentials, caller: string): Promise<Credentials | undefined> {
+    if (typeof credentials.sessionKey === 'string') return credentials;
+    const rotated = await rotateSessionKey(this.#guard.users(), idOf(credentials.user), null, caller);
+
+    if (rotated.kind !== 'rotated') return undefined;
+    const { read } = rotated;
+
+    if (read === undefined || read.sessionKey !== rotated.key || read.passwordHash !== credentials.passwordHash) return undefined;
+
+    return { ...credentials, sessionKey: rotated.key };
   }
 
   async #credentials(user: AuthUser): Promise<Credentials> {

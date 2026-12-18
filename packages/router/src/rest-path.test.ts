@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { defineRoutes, everyone, Router } from './index.ts';
 import { holdsDotSegment } from './pattern.ts';
+import { claimResponse } from './response.ts';
 import { restParam } from './rest-path.ts';
+
+/** Whether `response` belongs to the request that got it from the router: another request is refused (an untracked response goes to both). */
+function belongsToOneRequest(response: Response): boolean {
+  try {
+    claimResponse(response, {});
+
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 const value = (text: string) => ({ kind: 'value', value: text });
 const refused = { kind: 'refused' };
@@ -157,6 +169,10 @@ describe('the variant without a locale of a localized rest route', () => {
 
       expect([url, response.status, response.headers.get('location')]).toEqual([url, 302, location]);
     }
+  });
+
+  it('answers the redirect to the preferred locale as the response of one request', async () => {
+    expect(belongsToOneRequest(await run('/leistungen?token=alice'))).toBe(true);
   });
 
   it('answers 404 for a path that is none, and 301 for a trailing slash, before any language is chosen', async () => {

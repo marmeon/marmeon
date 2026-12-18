@@ -5,7 +5,8 @@ interface StoredObject {
   bytes: Uint8Array;
   contentType: string;
   etag: string;
-  modified: Date;
+  /** `undefined`: a store that answers without a `LastModified`. */
+  modified: Date | undefined;
 }
 
 const CHUNK = 64 * 1024;
@@ -42,6 +43,8 @@ export class FakeS3 {
   failNextGet: { name: string; status: number } | undefined;
   /** Cancels of the bodies handed out by `GetObject`. */
   cancelled = 0;
+  /** Objects per `ListObjectsV2` page — a test lowers it to force several pages. */
+  listPageSize = 1000;
   readonly load: ImportS3;
   #writes = 0;
 
@@ -212,6 +215,41 @@ export class FakeS3 {
         this.#write(id, object.bytes, input.MetadataDirective === 'REPLACE' ? String(input.ContentType) : object.contentType);
 
         return {};
+      }
+
+      case 'ListObjectsV2': {
+        const bucket = `${String(input.Bucket)}/`;
+        const prefix = typeof input.Prefix === 'string' ? input.Prefix : '';
+        const delimited = input.Delimiter === '/';
+        const after = typeof input.ContinuationToken === 'string' ? input.ContinuationToken : undefined;
+        const keys: string[] = [];
+        const prefixes = new Set<string>();
+
+        for (const id of [...this.objects.keys()].sort()) {
+          if (!id.startsWith(bucket)) continue;
+          const key = id.slice(bucket.length);
+
+          if (!key.startsWith(prefix)) continue;
+          const slash = delimited ? key.indexOf('/', prefix.length) : -1;
+
+          if (slash === -1) keys.push(key);
+          else prefixes.add(key.slice(0, slash + 1));
+        }
+
+        const start = after === undefined ? 0 : keys.findIndex((key) => key > after);
+        const page = start === -1 ? [] : keys.slice(start, start + this.listPageSize);
+        const truncated = start !== -1 && start + this.listPageSize < keys.length;
+
+        return {
+          Contents: page.map((Key) => {
+            const modified = this.objects.get(`${bucket}${Key}`)!.modified;
+
+            return { Key, ...(modified === undefined ? {} : { LastModified: modified }) };
+          }),
+          CommonPrefixes: [...prefixes].map((Prefix) => ({ Prefix })),
+          IsTruncated: truncated,
+          ...(truncated ? { NextContinuationToken: page.at(-1) } : {}),
+        };
       }
 
       case 'DeleteObject':

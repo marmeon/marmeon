@@ -3,6 +3,7 @@ import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import {
   DefaultExceptionHandler,
   ExceptionHandler,
+  contentSecurityPolicy,
   HttpServiceProvider,
   json,
   RedirectResult,
@@ -10,7 +11,7 @@ import {
   type HttpContext,
 } from '@marmeon/http';
 import { PAGE_HEADER, PROTOCOL_VERSION, REGION_HEADER } from '@marmeon/http/protocol';
-import { abort, defineMiddleware, editableResponse } from '@marmeon/router';
+import { abort, defineMiddleware, editableResponse, ownResponse } from '@marmeon/router';
 import { describe, expect, it } from 'vitest';
 import { createHttpKernel } from './kernel.ts';
 import { ServerServiceProvider } from './provider.ts';
@@ -73,6 +74,7 @@ async function boot(
   global: Station[],
   extra?: (Route: Parameters<Parameters<typeof openRoutes>[0]>[0]) => void,
   handler?: typeof DefaultExceptionHandler,
+  throwOnRefusal = false,
 ) {
   const reported: unknown[] = [];
   const info: string[] = [];
@@ -109,7 +111,10 @@ async function boot(
         container.instance(Logger, logger as unknown as Logger);
         if (handler) container.singleton(ExceptionHandler, handler);
         container.instance(ErrorReports, {
-          report: (error: unknown) => void reported.push(error),
+          report: (error: unknown) => {
+            reported.push(error);
+            if (throwOnRefusal && (error as Error).message === REFUSAL) throw new Error('the sink is down');
+          },
           async flush() {},
         } as unknown as ErrorReports);
       },
@@ -247,6 +252,95 @@ describe('a response that a middleware hands out to a second request', () => {
       expect(first.status).toBe(200);
       expect(first.headers.get('set-cookie')).toBe('session=alice; Path=/');
       expect(await first.text()).toBe('alice page');
+    } finally {
+      await application.shutdown();
+    }
+  });
+
+  it.each(['HEAD', 'GET'])(
+    'refuses a %s that overtakes a held first request for a Set-Cookie response a middleware built and kept',
+    async (method) => {
+      const hold = holdFirst();
+      let cached: Response | undefined;
+      const keeper = defineMiddleware(
+        'KeepBuilt',
+        async () =>
+          (cached ??= new Response('alice built', {
+            headers: { 'set-cookie': 'session=alice; Path=/', 'x-first': 'yes' },
+          })),
+      );
+      const { application, kernel, reported } = await boot([hold.middleware, keeper]);
+
+      try {
+        const firstRequest = kernel.request('/page');
+
+        await hold.reached;
+        await expectRefused(await kernel.request('/page', { method }), reported);
+        hold.release();
+
+        const first = await firstRequest;
+
+        expect(first.status).toBe(200);
+        expect(first.headers.get('set-cookie')).toBe('session=alice; Path=/');
+        expect(await first.text()).toBe('alice built');
+      } finally {
+        await application.shutdown();
+      }
+    },
+  );
+
+  it("keeps the first page's CSP nonce when a second request overtakes it behind contentSecurityPolicy()", async () => {
+    const hold = holdFirst();
+    const { application, kernel, reported } = await boot(
+      [contentSecurityPolicy(), hold.middleware, cacheOnce().middleware],
+      (Route) =>
+        Route.get('/document', (ctx: HttpContext) =>
+          ownResponse(
+            new Response(`<!doctype html><script nonce="${ctx.nonce()}"></script>`, {
+              headers: { 'content-type': 'text/html; charset=utf-8' },
+            }),
+          ),
+        ),
+    );
+
+    try {
+      const firstRequest = kernel.request('/document');
+
+      await hold.reached;
+
+      const second = await kernel.request('/document');
+
+      expect(second.status).toBe(500);
+      expect(reported.map((error) => (error as Error).message)).toContain(REFUSAL);
+      hold.release();
+
+      const first = await firstRequest;
+      const body = await first.text();
+      const nonce = /nonce="([^"]+)"/.exec(body)?.[1];
+
+      expect(first.status).toBe(200);
+      expect(nonce).toBeTruthy();
+      expect(first.headers.get('content-security-policy')).toContain(`'nonce-${nonce}'`);
+    } finally {
+      await application.shutdown();
+    }
+  });
+
+  it("refuses a second request for a redirect the router built, so the first visitor's query never reaches it", async () => {
+    const { application, kernel, reported } = await boot([cacheOnce().middleware], (Route) =>
+      Route.get('/docs/:path*', () => 'docs'),
+    );
+
+    try {
+      const first = await kernel.request('/docs/a/?token=alice-secret', { redirect: 'manual' });
+
+      expect([first.status, first.headers.get('location')]).toEqual([301, '/docs/a?token=alice-secret']);
+
+      const second = await kernel.request('/docs/a/?token=bob-secret', { redirect: 'manual' });
+
+      expect(second.status).toBe(500);
+      expect(second.headers.get('location')).toBeNull();
+      expect(reported.map((error) => (error as Error).message)).toEqual([REFUSAL]);
     } finally {
       await application.shutdown();
     }
@@ -450,6 +544,64 @@ describe('a response that a middleware hands out to a second request', () => {
     } finally {
       await application.shutdown();
     }
+  });
+
+  describe.each([
+    ['', false],
+    [' and a reporter that throws', true],
+  ])('an exception handler that keeps its answer%s', (_name, throwing) => {
+    it('answers a fresh 500 to a second failing request that overtakes the first', async () => {
+      let kept: Response | undefined;
+
+      class Keeping extends DefaultExceptionHandler {
+        override render() {
+          return (kept ??= new Response('alice error', { status: 503, headers: { 'set-cookie': 'e=alice; Path=/' } }));
+        }
+      }
+      const hold = holdFirst();
+      let written = 0;
+      const outer = defineMiddleware('Outer', async (_ctx: unknown, next: () => Promise<Response>) => {
+        const response = editableResponse(await next());
+
+        response.headers.set('x-order', String(++written));
+
+        return response;
+      });
+      const { application, kernel, reported } = await boot(
+        [outer, hold.middleware],
+        (Route) =>
+          Route.get('/fails', () => {
+            throw new Error('the route failed');
+          }),
+        Keeping,
+        throwing,
+      );
+
+      try {
+        const firstRequest = kernel.request('/fails');
+
+        await hold.reached;
+
+        const second = await kernel.request('/fails');
+
+        hold.release();
+
+        const first = await firstRequest;
+
+        expect(second.status).toBe(500);
+        expect(second.headers.get('set-cookie')).toBeNull();
+        expect(await second.text()).toBe('Server Error');
+        expect(reported.filter((error) => (error as Error).message === REFUSAL)).toHaveLength(1);
+        // Each request's own outer middleware wrote once, the second one first: the first answer carries its own write only.
+        expect(second.headers.get('x-order')).toBe('1');
+        expect(first.status).toBe(503);
+        expect(first.headers.get('set-cookie')).toBe('e=alice; Path=/');
+        expect(await first.text()).toBe('alice error');
+        expect(first.headers.get('x-order')).toBe('2');
+      } finally {
+        await application.shutdown();
+      }
+    });
   });
 
   it('lets a handler hand out a body-less constant to every request while the global Response is a subclass', async () => {

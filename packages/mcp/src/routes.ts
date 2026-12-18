@@ -3,7 +3,7 @@ import { Limit } from '@marmeon/cache';
 import { throttleFor } from '@marmeon/cache/internal';
 import type { HttpContext, MiddlewareClass, Next } from '@marmeon/http';
 import { markJsonAnswering } from '@marmeon/router/internal';
-import { defineRoutes, everyone, type RouteDefinitions } from '@marmeon/router';
+import { defineRoutes, everyone, ownResponse, type RouteDefinitions } from '@marmeon/router';
 import type { McpEndpointClass } from './endpoint.ts';
 import type { ServerSettings } from './define-server.ts';
 import { mcpError } from './errors.ts';
@@ -47,7 +47,7 @@ markJsonAnswering(NoStore);
 /** GET: a server that sends no events answers none, and says which method it takes. DELETE has no route: it is the router's 404, as a server without sessions has nothing to end. */
 class MethodNotAllowed {
   handle(): Response {
-    return new Response(null, { status: 405, headers: { allow: 'POST', 'cache-control': 'no-store' } });
+    return ownResponse(new Response(null, { status: 405, headers: { allow: 'POST', 'cache-control': 'no-store' } }));
   }
 }
 

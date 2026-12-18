@@ -1,4 +1,5 @@
 import type { HttpContext } from '@marmeon/router';
+import { claimResponse } from '@marmeon/router/internal';
 import { describe, expect, it } from 'vitest';
 import { AssetVersion, CheckAssetVersion } from './asset-version.ts';
 
@@ -25,6 +26,13 @@ describe('CheckAssetVersion', () => {
   it('counts the version of a package entry as current too — and refuses one no entry has', async () => {
     expect((await check('http://h/x', { version: 'pkg', others: ['pkg'] })).status).toBe(200);
     expect((await check('http://h/x', { version: 'gone', others: ['pkg'] })).status).toBe(409);
+  });
+
+  it('answers as the response of one request: a second owner is refused', async () => {
+    const response = await check('http://h/x?token=alice');
+
+    claimResponse(response, { first: true });
+    expect(() => claimResponse(response, { second: true })).toThrow(TypeError);
   });
 
   it('names only path and query, not the address a proxy forwarded to', async () => {

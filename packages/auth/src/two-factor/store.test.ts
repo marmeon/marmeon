@@ -14,6 +14,7 @@ describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setNa
   let connections: Connections;
   let close: () => Promise<void>;
   let store: TwoFactorStore;
+  const LONG = 'secret-of-the-confirmed-with-more-than-32-characters';
   const hashes = (count: number, prefix = 'h') => Array.from({ length: count }, (_, i) => `${prefix}${i}`);
   const rows = (table: string) => connections.get<any>().selectFrom(table).selectAll().execute();
 
@@ -221,6 +222,35 @@ describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setNa
       expect(await store.remainingRecoveryCodes(1)).toBe(0);
       expect(await store.factors(2)).toEqual(['totp']);
       expect(await store.remainingRecoveryCodes(2)).toBe(2);
+    });
+
+    it('removeSetup takes out the unconfirmed setup of that secret, and neither a confirmed authenticator nor another secret', async () => {
+      await store.startSetup(1, 'enc-1-of-the-setup-with-more-than-32-characters');
+      await store.removeSetup(1, 'another-secret-of-more-than-32-characters');
+      expect(await store.find(1)).toMatchObject({ encryptedSecret: 'enc-1-of-the-setup-with-more-than-32-characters' });
+      await store.removeSetup(2, 'enc-1-of-the-setup-with-more-than-32-characters');
+      expect(await store.find(1), "another account's setup is not this one").toBeDefined();
+      await store.removeSetup(1, 'enc-1-of-the-setup-with-more-than-32-characters');
+      expect(await store.find(1)).toBeUndefined();
+
+      await store.startSetup(1, LONG);
+      expect(await store.confirm(1, 100, LONG, null)).toBe(true);
+      await store.removeSetup(1, LONG);
+      expect(await store.factors(1), 'a confirmed authenticator with the same secret stays').toEqual(['totp']);
+    });
+
+    it('removeRecoveryCodes takes out the codes of these hashes only, for that account only', async () => {
+      await confirmed(1, hashes(3, 'h-of-more-than-32-characters-0000000'));
+      await confirmed(2, hashes(2, 'h-of-more-than-32-characters-0000000'));
+      await store.removeRecoveryCodes(1, [
+        'h-of-more-than-32-characters-00000000',
+        'h-of-more-than-32-characters-00000002',
+        'unknown-hash-of-more-than-32-characters-0',
+      ]);
+      expect(await store.remainingRecoveryCodes(1)).toBe(1);
+      expect(await store.remainingRecoveryCodes(2), "another account's codes of the same hashes stay").toBe(2);
+      await store.removeRecoveryCodes(1, []);
+      expect(await store.remainingRecoveryCodes(1)).toBe(1);
     });
 
     it('removeAll drops the setup, the factor and the codes', async () => {

@@ -36,6 +36,7 @@ import { idOf, type AuthUser, type AuthUserId, type UserProvider } from '../user
 import { FACTOR_CHANGE_MAX_AGE_SECONDS, secondFactorProvenWithin } from './proof.ts';
 import type { PasswordCheckError } from '../password-throttle.ts';
 import { generateRecoveryCodes, hashRecoveryCode } from './recovery-codes.ts';
+import { codeKey, RECOVERY_WINDOW, recoveryKey, TOTP_WINDOWS } from './counters.ts';
 import { qrPath, type QrPath } from './qr.ts';
 import {
   NoTwoFactorState,
@@ -48,19 +49,6 @@ import {
 } from './state.ts';
 import type { TwoFactorStore } from './store.ts';
 import { generateSecret, otpauthUri, verifyTotp } from './totp.ts';
-
-/**
- * Code attempts allowed per account: five a minute, twenty an hour and fifty a day, all counted atomically before the code is
- * checked. Constants, not settings — loosening them is a code review, not a deploy switch. A six-digit code is guessable in
- * hours without them. A success clears only the minute counter, so that hour and day keep what guessing used up.
- */
-const TOTP_WINDOWS = [
-  { name: 'minute', attempts: 5, seconds: 60 },
-  { name: 'hour', attempts: 20, seconds: 3600 },
-  { name: 'day', attempts: 50, seconds: 86_400 },
-] as const;
-/** Recovery codes have 80 bits and cannot be guessed: this counter only limits load, and exhausting the code budget does not close it. */
-const RECOVERY_WINDOW = { attempts: 10, seconds: 60 } as const;
 
 /** Why a code did not count. */
 export type ChallengeError =
@@ -269,9 +257,10 @@ export class TwoFactor {
    * Starts setting up an authenticator app: a new key, not yet in force. Needs a signed-in user with a recent confirmation
    * (`confirmedPassword()`: a password or a passkey); throws when an authenticator is already on (turn it off first), when no source of factors is bound
    * (`TwoFactorState` is still the default that knows none, so the factor would never be asked for) and for an account without a
-   * password (turning the factor on checks it, and signs the other devices out with a new session key). Replaces an earlier unconfirmed key.
+   * password (turning the factor on checks it, and signs the other devices out with a new session key), and when the session ends while the setup is stored (nothing is kept). On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql. Replaces an earlier unconfirmed key.
    */
   async begin(): Promise<TotpSetup> {
+    refuseInTransaction(this.#connections, 'TwoFactor.begin()');
     const user = await this.#requireUser('begin');
 
     // Without a bound source of factors a confirmed factor would never be asked for at sign-in: fail closed before anything is stored.
@@ -288,8 +277,15 @@ export class TwoFactor {
     await this.#requireRecentSecondFactor('begin', idOf(user));
     this.#issuer(); // before anything is stored: a missing app name leaves no half-made setup behind
     const secret = generateSecret();
+    const id = idOf(user);
+    const encrypted = await this.#encrypt(secret, id);
 
-    await this.#store.startSetup(idOf(user), await this.#encrypt(secret, idOf(user)));
+    await this.#storeForClaim(
+      'begin',
+      id,
+      () => this.#store.startSetup(id, encrypted),
+      () => this.#store.removeSetup(id, encrypted),
+    );
 
     return this.#describe(user, secret);
   }
@@ -348,8 +344,8 @@ export class TwoFactor {
       recoveryCodes === null
         ? null
         : recoveryCodes.map((recoveryCode) => hashRecoveryCode(this.#names.recoveryCodeContext(id), recoveryCode));
-    // The session is checked against the account in the transaction that stores the factor (with a session key, the account's row stays
-    // locked until the commit): a session that ended meanwhile stores nothing. Here the key's compare-and-set decides (the key was renewed above); the level of the claim only matters for an account without one.
+    // The session is checked against the account in the transaction that stores the factor (the account's row stays locked until the
+    // commit): a session that ended meanwhile stores nothing. Here the key's compare-and-set decides (the key was renewed above).
     // `rerun`: the work writes only the database (the confirmed authenticator and its codes); its calls into the app are the claim's compare-and-set of the `UserProvider`
     // to the same key and its read `findById()`, and the secret and the codes are made before it, so a run after a deadlock repeats nothing outside the rolled-back transaction.
     const stored = await claimTransaction(
@@ -370,8 +366,8 @@ export class TwoFactor {
     }
 
     if (!stored.value) return err({ kind: 'not-started' });
-    // Once more now that the factor is committed, with a fresh read and no lock (also for an account without a session key, whose row
-    // could not be locked): an ending that landed in between takes the factor out again. Before the second sign-out below, which
+    // Once more now that the factor is committed, with a fresh read and no lock (also for a provider whose compare-and-set takes
+    // no lock): an ending that landed in between takes the factor out again. Before the second sign-out below, which
     // writes the key anew.
     if (!(await this.#auth[ACCOUNT_STILL_CLAIMED]())) {
       try {
@@ -427,9 +423,11 @@ export class TwoFactor {
   /**
    * New recovery codes, replacing all the old ones (spent or not); shown once. Needs a recent confirmation (`confirmedPassword()`: a
    * password or a passkey), a factor, and the password again in the same form — a passkey alone must not be able to void the owner's
-   * codes. The check is counted per sign-in and account (see `Auth.checkPassword()`). `invalid-password` and `throttled` change nothing.
+   * codes. The check is counted per sign-in and account (see `Auth.checkPassword()`). `invalid-password` and `throttled` change nothing. Throws when the session ends while the codes are stored: if it ended
+   * before the write, nothing changes; if it ended after the commit, the new codes are taken out again and the old ones, replaced by that commit, are gone, so the owner makes new ones. On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
    */
   async regenerateRecoveryCodes(password: string): Promise<Result<readonly string[], PasswordCheckError>> {
+    refuseInTransaction(this.#connections, 'TwoFactor.regenerateRecoveryCodes()');
     const user = await this.#requireRecentPassword('regenerateRecoveryCodes');
     const id = idOf(user);
 
@@ -441,9 +439,14 @@ export class TwoFactor {
     if (!checked.ok) return err(checked.error);
     const codes = generateRecoveryCodes();
 
-    await this.#store.replaceRecoveryCodes(
+    const hashes = codes.map((recoveryCode) => hashRecoveryCode(this.#names.recoveryCodeContext(id), recoveryCode));
+
+    await this.#storeForClaim(
+      'regenerateRecoveryCodes',
       id,
-      codes.map((recoveryCode) => hashRecoveryCode(this.#names.recoveryCodeContext(id), recoveryCode)),
+      () => this.#store.replaceRecoveryCodes(id, hashes),
+      () => this.#store.removeRecoveryCodes(id, hashes),
+      'The old codes were replaced by the commit and are gone: the owner makes new ones.',
     );
     await this.#emit(new RecoveryCodesGenerated(user));
 
@@ -520,17 +523,76 @@ export class TwoFactor {
     return this.#store.useStep(userId, step, await this.#encrypt(secret, userId));
   }
 
+  /**
+   * Stores what a setup or new recovery codes need in the transaction that locks the signed-in account's row, so that a session that ended
+   * meanwhile (an account deleted and forgotten) stores nothing, and checks again after the commit, taking `undo` when the session ended in
+   * between. A session that ended throws, and the message says what holds; `leftBehind` names what the undo cannot bring back.
+   */
+  async #storeForClaim(
+    method: string,
+    id: AuthUserId,
+    write: () => Promise<void>,
+    undo: () => Promise<void>,
+    leftBehind?: string,
+  ): Promise<void> {
+    const caller = `twoFactor.${method}()`;
+    // `rerun`: the work writes only the database; the claim's calls into the app are a compare-and-set and a read.
+    const stored = await claimTransaction(
+      this.#connections,
+      async () => {
+        if (!(await this.#auth[CLAIM_ACCOUNT]())) return false;
+        await write();
+
+        return true;
+      },
+      { rerun: true },
+    );
+    const ended = (tail: string) => new Error(`${caller}: the session ended while this was stored. ${tail}`);
+
+    if (!stored) {
+      // After the rollback: ends the session for good. A session that still fits means the claim itself failed.
+      if (await this.#auth[ACCOUNT_STILL_CLAIMED]()) throw claimRefused(caller);
+
+      throw ended('Nothing was changed.');
+    }
+
+    // Once more now that it is committed, with a fresh read and no lock: an ending that landed in between takes it out again.
+    if (!(await this.#auth[ACCOUNT_STILL_CLAIMED]())) {
+      try {
+        await undo();
+      } catch (error) {
+        logQuietly(
+          this.#logger,
+          'error',
+          `${caller} stored something for a session that had ended, and taking it out again failed`,
+          {
+            user: id,
+            error,
+          },
+        );
+        throw error;
+      }
+
+      if (leftBehind !== undefined)
+        logQuietly(this.#logger, 'warn', `${caller} took the new codes out again for a session that had ended: ${leftBehind}`, {
+          user: id,
+        });
+
+      throw ended(leftBehind ?? 'What was stored was taken out again.');
+    }
+  }
+
   #now(): number {
     return Math.floor(this.#clock.now() / 1000);
   }
 
   // Per account only: a password reset, which whoever controls the mailbox can ask for, must not hand out fresh attempts.
   #codeKey(window: (typeof TOTP_WINDOWS)[number]['name'], userId: AuthUserId): string {
-    return this.#names.limiterKey(`two-factor-${window}:${userId}`);
+    return codeKey(window, userId, this.#names);
   }
 
   #recoveryKey(userId: AuthUserId): string {
-    return this.#names.limiterKey(`two-factor-recovery:${userId}`);
+    return recoveryKey(userId, this.#names);
   }
 
   /** Counts one code attempt in the three windows; the seconds to wait when any is used up, else `undefined`. */

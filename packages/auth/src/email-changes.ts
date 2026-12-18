@@ -57,7 +57,7 @@ export abstract class EmailChangeStore {
 
   /**
    * Remembers that the account `userId` wants `email`, and returns the token for the link (32 random bytes, base64url). `sessionKey` is the
-   * session key of the account that the asking session was checked against (`null`: the account has none): the change is stored only while
+   * session key of the account that the asking session was checked against (a signed-in session always has one; `null` is stored only for an account that has no key, and that change never applies): the change is stored only while
    * that key is still the account's, in one statement — a request that runs next to a new password or the end of the sessions cannot leave a
    * change behind. Answers `undefined`, storing nothing, when the key has changed. Replaces an older change of the account in the same
    * statement, so that two requests at once leave one change and the link of the older one dead. Only the SHA-256 of the token is stored.
@@ -297,7 +297,8 @@ export class DatabaseEmailChanges extends EmailChangeStore {
   /**
    * The account still holds the session key the change was asked under — the boundary that ends a link when the key is replaced by
    * anything (a sign-out of the other devices, a removed passkey), whether or not it called `forget()`. Compared in the statement that
-   * deletes, as null-safe equality in a form both dialects take.
+   * deletes. SQL equality is never true for NULL, on any dialect: a change asked under no key holds nothing, so it cannot apply to an
+   * account that has none, such as a new account with the id of a deleted one.
    */
   #keyHolds(id: string | number, locking = false) {
     const users = sql.id(this.#users);
@@ -305,8 +306,8 @@ export class DatabaseEmailChanges extends EmailChangeStore {
     const share = locking ? sql` for share` : sql``;
     const account = sql`(select ${users}.session_key from ${users} where ${users}.id = ${id}${share})`;
 
-    // An account that is gone holds no key, not even a null one.
-    return sql<boolean>`(exists (select 1 from ${users} where ${users}.id = ${id}${share}) and ((${sql.ref('session_key')} is null and ${account} is null) or ${sql.ref('session_key')} = ${account}))`;
+    // An account that is gone holds no key.
+    return sql<boolean>`(exists (select 1 from ${users} where ${users}.id = ${id}${share}) and ${sql.ref('session_key')} = ${account})`;
   }
 
   /** The connection of a call that only removes what is stored (a row, or a remember-me token), which the table check never gates: a table it refuses must still let a password change, an account deletion and a sign-out end what is stored. */

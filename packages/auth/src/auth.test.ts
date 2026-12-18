@@ -45,6 +45,7 @@ import { NO_CLIENT } from './test-helpers/client.ts';
 import { AccountSessions, ANNOUNCE_ENDED } from './account-sessions.ts';
 import { AUTH_SESSION_KEYS, MAX_FLOOR_MS, paddedTo } from './auth.ts';
 import { SIGN_INS_TABLE } from './sign-ins.ts';
+import type { AuthUserId } from './user.ts';
 import { COMPLETE_PENDING, READ_PENDING } from './auth.ts';
 import { SessionFingerprints } from './fingerprint.ts';
 import { NoTwoFactorState, TwoFactorState, type SecondFactor } from './two-factor/state.ts';
@@ -119,6 +120,91 @@ class LogoutController extends Controller {
     await this.#auth.signOut();
 
     return this.redirect('/login');
+  }
+}
+
+/** Signs out inside the app's transaction, which then rolls back: the deletes of the sign-out come back. */
+class LogoutInFailingTransactionController extends Controller {
+  readonly #auth: Auth;
+  readonly #connections: Connections;
+  constructor(auth: Auth, connections: Connections) {
+    super();
+    this.#auth = auth;
+    this.#connections = connections;
+  }
+
+  async handle() {
+    await this.#connections.transaction(async () => {
+      await this.#auth.signOut();
+      throw new Error('the route fails after signOut()');
+    });
+
+    return this.redirect('/login');
+  }
+}
+
+/** In the app's transaction, which then rolls back: ends every sign-in row of user 1 first, then looks the user up. */
+class EndAllThenWhoInFailingTransactionController extends Controller {
+  readonly #auth: Auth;
+  readonly #connections: Connections;
+  readonly #signIns: SignInStore;
+  constructor(auth: Auth, connections: Connections, signIns: SignInStore) {
+    super();
+    this.#auth = auth;
+    this.#connections = connections;
+    this.#signIns = signIns;
+  }
+
+  async handle() {
+    await this.#connections.transaction(async () => {
+      await this.#signIns.endAll(1 as AuthUserId);
+      await this.#auth.user();
+      throw new Error('the route fails after auth.user()');
+    });
+
+    return this.redirect('/login');
+  }
+}
+
+/** Signs out, then fails: inside a transaction around the whole request, the rollback comes after the session is saved. */
+class LogoutThenFailController extends Controller {
+  readonly #auth: Auth;
+  constructor(auth: Auth) {
+    super();
+    this.#auth = auth;
+  }
+
+  async handle(): Promise<Response> {
+    await this.#auth.signOut();
+    throw new Error('the route fails after signOut()');
+  }
+}
+
+const ROLL_BACK = new Error('the answer is a server error: roll back');
+
+/**
+ * A global middleware that runs the whole request, the session's middleware included, in one transaction of the app, and rolls it back
+ * when the answer is a server error (the route's error is an answer by then): the rollback comes after the session is saved.
+ */
+class RequestInTransaction {
+  readonly #connections: Connections;
+  constructor(connections: Connections) {
+    this.#connections = connections;
+  }
+
+  async handle(_ctx: HttpContext, next: () => Promise<Response>): Promise<Response> {
+    let response: Response | undefined;
+
+    try {
+      await this.#connections.transaction(async () => {
+        response = await next();
+        if (response.status >= 500) throw ROLL_BACK;
+      });
+    } catch (error) {
+      if (error !== ROLL_BACK) throw error;
+    }
+
+    return response!;
   }
 }
 
@@ -392,6 +478,9 @@ const routes = openRoutes((Route) => {
   Route.middleware(guest({ homeRoute: 'home' })).get('/join', () => 'join page');
   Route.post('/login', LoginController);
   Route.post('/logout', LogoutController);
+  Route.post('/logout-in-failing-transaction', LogoutInFailingTransactionController);
+  Route.post('/logout-then-fail', LogoutThenFailController);
+  Route.post('/end-all-then-who-in-failing-transaction', EndAllThenWhoInFailingTransactionController);
   Route.post('/login-ignoring', IgnoringLoginController);
   Route.post('/login-as/:id', LoginAsController);
   Route.post('/sign-in-then/:how', SignInThenSessionController);
@@ -425,6 +514,10 @@ async function boot(
     factors?: Map<number, SecondFactor[]>;
     consume?: (real: SignInStore) => SignInStore['consume'];
     end?: () => Promise<boolean>;
+    /** Runs every request in one transaction around the session's middleware (a global middleware). */
+    requestTransaction?: boolean;
+    /** The session key `add()` gives the accounts: a provider that cannot store a key cannot sign in an account without one. */
+    key?: string;
   } = {},
 ) {
   const users = options.users ?? new MemoryUsers();
@@ -432,6 +525,7 @@ async function boot(
     {
       root: workspaceTempDir('marmeon-auth-'),
       discover: false,
+      ...(options.requestTransaction ? { middleware: { global: [RequestInTransaction] } } : {}),
       providers: [
         EncryptionServiceProvider,
         HttpServiceProvider,
@@ -509,7 +603,7 @@ async function boot(
   const kernel = createHttpKernel(application);
   const hasher = application.container.make(Hasher);
   const add = async (user: TestUser, password = 'secret') =>
-    users.rows.set(user.id, { user, hash: await hasher.make(password), key: null });
+    users.rows.set(user.id, { user, hash: await hasher.make(password), key: options.key ?? null });
 
   /** A tiny browser: keeps the session cookie between requests. */
   const browser = (jar: Map<string, string> = new Map()) => {
@@ -1405,6 +1499,229 @@ describe('remember me', () => {
       expect(events).toEqual([expect.any(SignedOut)]);
     });
 
+    describe('a sign-out while only the sign-in store fails', () => {
+      /** A sign-in store that refuses to delete while `down` is set; everything else reaches the real one. */
+      const failingDeletes = (application: Awaited<ReturnType<typeof boot>>['application']) => {
+        const state = { down: true, ends: 0 };
+
+        application.container.instance(
+          SignInStore,
+          new (class extends DelegatingSignIns {
+            override async forgetToken(cookie: string): Promise<void> {
+              if (state.down) throw new Error('sign-in store down');
+              await super.forgetToken(cookie);
+            }
+
+            override async end(userId: AuthUserId, id: string): Promise<boolean> {
+              state.ends++;
+              if (state.down) throw new Error('sign-in store down');
+
+              return super.end(userId, id);
+            }
+          })(application.container.make(SignInStore)),
+        );
+
+        return state;
+      };
+
+      it('ends the row at the next request of the browser once the store works again, so a copied cookie signs nobody in', async () => {
+        const lines: string[] = [];
+        const { add, browser, application } = await boot({ logger: recordingLogger(lines) });
+
+        await add(ada);
+        const laptop = browser();
+
+        await rememberLogin(laptop.send);
+        const copy = browser(new Map(laptop.jar));
+        const sign = failingDeletes(application);
+        const failed = await laptop.send('/logout', { method: 'POST' });
+
+        expect(failed.status).toBe(500);
+        expect(deletes(failed, 'marmeon_remember')).toBe(true);
+        expect(lines.some((line) => line.includes('the next requests of this browser that look up the user try again'))).toBe(
+          true,
+        );
+        expect(await signInRows(application), 'nothing could delete the row yet').toBe(1);
+        sign.down = false;
+        expect(await (await laptop.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+        expect(await signInRows(application)).toBe(0);
+        expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+        const ends = sign.ends;
+
+        await laptop.send('/who');
+        expect(sign.ends, 'the session no longer carries the row').toBe(ends);
+      });
+
+      it.each(['/who-in-failing-transaction', '/who-in-rolled-back-transaction'])(
+        'ends the row for good when the retry runs in a transaction that rolls back (%s)',
+        async (path) => {
+          const { add, browser, application } = await boot();
+
+          await add(ada);
+          const laptop = browser();
+
+          await rememberLogin(laptop.send);
+          const copy = browser(new Map(laptop.jar));
+          const sign = failingDeletes(application);
+
+          expect((await laptop.send('/logout', { method: 'POST' })).status).toBe(500);
+          sign.down = false;
+          await laptop.send(path);
+          expect(await signInRows(application)).toBe(0);
+          expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+        },
+      );
+
+      it('ends a noted row that a delete earlier in the same transaction hid from the lookup, when that transaction rolls back', async () => {
+        const { add, browser, application } = await boot();
+
+        await add(ada);
+        const laptop = browser();
+
+        await rememberLogin(laptop.send);
+        const copy = browser(new Map(laptop.jar));
+        const sign = failingDeletes(application);
+
+        expect((await laptop.send('/logout', { method: 'POST' })).status).toBe(500);
+        sign.down = false;
+        expect((await laptop.send('/end-all-then-who-in-failing-transaction', { method: 'POST' })).status).toBe(500);
+        expect(await signInRows(application)).toBe(0);
+        expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+      });
+
+      it('ends the row of a sign-out whose transaction rolls back once the transaction has ended', async () => {
+        const { add, browser, application } = await boot();
+
+        await add(ada);
+        const laptop = browser();
+
+        await rememberLogin(laptop.send);
+        const copy = browser(new Map(laptop.jar));
+
+        expect((await laptop.send('/logout-in-failing-transaction', { method: 'POST' })).status).toBe(500);
+        // The rollback brings the row back; the sign-out's own lookup retries the noted row after the transaction.
+        expect(await signInRows(application)).toBe(0);
+        expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+      });
+
+      describe('in a transaction around the whole request, which ends after the session is saved', () => {
+        it('ends the row at the next request once the store works again', async () => {
+          const { add, browser, application } = await boot({ requestTransaction: true });
+
+          await add(ada);
+          const laptop = browser();
+
+          await rememberLogin(laptop.send);
+          const copy = browser(new Map(laptop.jar));
+          const sign = failingDeletes(application);
+
+          expect((await laptop.send('/logout', { method: 'POST' })).status).toBe(500);
+          sign.down = false;
+          await laptop.send('/who');
+          expect(await signInRows(application)).toBe(0);
+          expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+        });
+
+        it('takes the rows of sign-outs that succeeded off the session at the next lookup, without a false alarm', async () => {
+          const lines: string[] = [];
+          const { add, browser, application } = await boot({ requestTransaction: true, logger: recordingLogger(lines) });
+
+          await add(ada);
+          const laptop = browser();
+          const sign = failingDeletes(application);
+
+          sign.down = false;
+          for (let round = 0; round < 9; round++) {
+            expect((await login(laptop.send)).status).toBe(303);
+            await laptop.send('/logout', { method: 'POST' });
+          }
+
+          await laptop.send('/who');
+          const ends = sign.ends;
+
+          await laptop.send('/who');
+          await laptop.send('/who');
+          expect(sign.ends, 'no row is noted any more').toBe(ends);
+          expect(await signInRows(application)).toBe(0);
+          expect(lines.filter((line) => line.includes('too many are waiting'))).toEqual([]);
+        });
+
+        it('ends the row of a sign-out that the rollback brings back after the session is saved', async () => {
+          const { add, browser, application } = await boot({ requestTransaction: true });
+
+          await add(ada);
+          const laptop = browser();
+
+          await rememberLogin(laptop.send);
+          const copy = browser(new Map(laptop.jar));
+
+          expect((await laptop.send('/logout-then-fail', { method: 'POST' })).status).toBe(500);
+          expect(await signInRows(application)).toBe(0);
+          await laptop.send('/who');
+          expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+        });
+      });
+
+      it('notes the row a sign-in over a sign-in could not end, and a later request ends it', async () => {
+        const { add, browser, application } = await boot();
+
+        await add(ada);
+        const laptop = browser();
+
+        await login(laptop.send);
+        const sign = failingDeletes(application);
+
+        expect((await login(laptop.send)).status).toBe(303);
+        expect(await signInRows(application), 'the old row and the new one').toBe(2);
+        sign.down = false;
+        expect(await (await laptop.send('/who')).json()).toMatchObject({ id: 1 });
+        expect(await signInRows(application)).toBe(1);
+      });
+
+      it('keeps the row to end over a retry that fails and a new sign-in of the browser', async () => {
+        const { add, browser, application } = await boot();
+
+        await add(ada);
+        const laptop = browser();
+
+        await rememberLogin(laptop.send);
+        const copy = browser(new Map(laptop.jar));
+        const sign = failingDeletes(application);
+
+        expect((await laptop.send('/logout', { method: 'POST' })).status).toBe(500);
+        expect(await (await laptop.send('/who')).json()).toEqual({ id: null, viaRemember: false }); // the retry fails
+        expect((await login(laptop.send)).status).toBe(303);
+        sign.down = false;
+        expect(await (await laptop.send('/who')).json()).toMatchObject({ id: 1, viaRemember: false });
+        expect(await signInRows(application), 'only the new sign-in').toBe(1);
+        expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+        expect(await (await laptop.send('/who')).json(), 'the new sign-in stays').toMatchObject({ id: 1 });
+      });
+
+      it('keeps the row to end when a lookup ends the session while the store still fails', async () => {
+        const { add, browser, application } = await boot();
+
+        await add(ada);
+        const laptop = browser();
+
+        await rememberLogin(laptop.send);
+        const copy = browser(new Map(laptop.jar));
+        const db = application.container.make(Connections).get<any>();
+        const [old] = (await db.selectFrom('sign_ins').select('id').execute()) as { id: string }[];
+        const sign = failingDeletes(application);
+
+        expect((await laptop.send('/logout', { method: 'POST' })).status).toBe(500);
+        expect((await login(laptop.send)).status).toBe(303);
+        // The new sign-in's row goes behind the store's back: the next lookup finds it gone and ends the session.
+        await db.deleteFrom('sign_ins').where('id', '!=', old!.id).execute();
+        expect(await (await laptop.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+        sign.down = false;
+        await laptop.send('/who');
+        expect(await signInRows(application)).toBe(0);
+        expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+      });
+    });
+
     it('dispatches no SignedOut while the signed-in session is still stored', async () => {
       const { add, browser, store } = await boot();
 
@@ -1728,7 +2045,7 @@ describe('remember me', () => {
     });
 
     it('with 0 a cookie issued earlier signs nobody in and its token is deleted', async () => {
-      const { add, users, browser, application } = await boot({ env: { AUTH_REMEMBER_DAYS: '0' } });
+      const { add, users, browser, application } = await boot({ env: { AUTH_REMEMBER_DAYS: '0' }, key: 'k'.repeat(43) });
 
       await add(ada);
       // A token a higher value issued: valid by its row, encrypted like the app's own cookie.
@@ -2423,7 +2740,7 @@ describe('remember me', () => {
 
     it('announces once and deletes the tokens when a rollback brought them back and the provider cannot end sessions', async () => {
       const users = Object.assign(new MemoryUsers(), { updateSessionKey: undefined }) as unknown as MemoryUsers;
-      const { add, browser, kernel } = await boot({ users });
+      const { add, browser, kernel } = await boot({ users, key: 'k'.repeat(43) });
 
       await add(ada);
       const owner = browser();
@@ -2469,6 +2786,7 @@ describe('remember me', () => {
     it('says the sessions were not ended when the provider cannot end them', async () => {
       const { reused } = await reuse({
         users: Object.assign(new MemoryUsers(), { updateSessionKey: undefined }) as unknown as MemoryUsers,
+        key: 'k'.repeat(43),
       });
 
       expect(reused).toHaveLength(1);
@@ -2509,6 +2827,7 @@ describe('remember me', () => {
     const { add, browser } = await boot({
       users: Object.assign(new MemoryUsers(), { updateSessionKey: undefined }) as unknown as MemoryUsers,
       logger,
+      key: 'k'.repeat(43),
     });
 
     await add(ada);

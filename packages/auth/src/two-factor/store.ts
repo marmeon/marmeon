@@ -1,5 +1,14 @@
 import { Clock } from '@marmeon/core';
-import { Connections, isUniqueViolation, secret, sql, type Connection, type Generated, type Secret } from '@marmeon/database';
+import {
+  Connections,
+  isUniqueViolation,
+  secret,
+  secretEquals,
+  sql,
+  type Connection,
+  type Generated,
+  type Secret,
+} from '@marmeon/database';
 import { mysqlTransaction, onMysql } from '../mysql.ts';
 import { CUSTOM_TABLE_MIGRATION, KIT_MIGRATION, StoreTableCheck, storeDatabase } from '../store-drivers.ts';
 import { assertTableName } from '../table-names.ts';
@@ -365,6 +374,48 @@ export class TwoFactorStore extends TwoFactorState {
       // Two requests making new codes at once would interleave their deletes and inserts: the account's row is the lock.
       await db.selectFrom(this.#twoFactor).select('id').where('user_id', '=', userId).forUpdate().execute();
       await this.#replaceCodes(db, userId, codeHashes);
+    });
+  }
+
+  /**
+   * @internal Takes out exactly the codes of these hashes, and no other of the account: the undo of a call that stored them and then found its
+   * session ended. Codes another request made since are not touched.
+   */
+  async removeRecoveryCodes(userId: AuthUserId, codeHashes: readonly string[]): Promise<void> {
+    if (codeHashes.length === 0) return;
+    const db = this.#withoutCheck();
+
+    await this.#transaction(async () => {
+      // Locked in hash order and deleted by id, as `deleteRecoveryCodes()` does.
+      const ids = (
+        await db
+          .selectFrom(this.#recoveryCodes)
+          .select('id')
+          .where('user_id', '=', userId)
+          .where((eb) => eb.or(codeHashes.map((hash) => secretEquals(eb, 'code_hash', hash))))
+          .orderBy('code_hash', 'asc')
+          .forUpdate()
+          .execute()
+      ).map((row) => row.id);
+
+      for (const id of ids) await db.deleteFrom(this.#recoveryCodes).where('id', '=', id).where('user_id', '=', userId).execute();
+    });
+  }
+
+  /**
+   * @internal Takes out the unconfirmed setup that holds exactly this encrypted secret, and nothing else: the undo of a `startSetup()` whose
+   * session ended. An authenticator another request confirmed since stays.
+   */
+  async removeSetup(userId: AuthUserId, encryptedSecret: string): Promise<void> {
+    const db = this.#withoutCheck();
+
+    await this.#transaction(async () => {
+      await db
+        .deleteFrom(this.#twoFactor)
+        .where('user_id', '=', userId)
+        .where('confirmed_at', 'is', null)
+        .where((eb) => secretEquals(eb, 'secret', encryptedSecret))
+        .execute();
     });
   }
 
