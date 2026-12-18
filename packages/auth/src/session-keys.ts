@@ -31,6 +31,24 @@ export const AUTH_SESSION_KEYS = {
 } as const;
 
 /**
+ * The session key of the sign-in rows this browser ended whose delete has not committed (see {@link PendingSignInEnd}). One key for
+ * every guard: a sign-out empties the whole session, and each guard keeps the entries of the others when it writes its own.
+ */
+export const PENDING_ENDS_KEY = '_auth_pending_ends';
+
+/**
+ * A sign-in row this browser ended (a sign-out, a sign-in over it) whose delete has not committed: the sign-in store failed, or a rollback
+ * undid it. Its token would keep a copy of the remember-me cookie working, so the browser's session carries it and the guard's `Auth` ends
+ * it at a later request. No secret: the row's id is what the session carried before, and the cookie's selector is never kept.
+ */
+export interface PendingSignInEnd {
+  /** The guard whose sign-in store holds the row (`web` for the app's). */
+  readonly guard: string;
+  readonly userId: string | number;
+  readonly id: string;
+}
+
+/**
  * What the session keeps between the password and the second factor. It names the account, but nothing in the session
  * signs anybody in until {@link COMPLETE_PENDING} has checked it again.
  */

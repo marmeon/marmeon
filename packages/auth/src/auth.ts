@@ -39,7 +39,14 @@ import {
 } from './events.ts';
 import { Hasher } from './hashing.ts';
 import { missingMiddleware, RequestGuard } from './guard-stamp.ts';
-import { readAuth, writeAuth, type AuthSessionKeys, type PendingSecondFactor } from './session-keys.ts';
+import {
+  PENDING_ENDS_KEY,
+  readAuth,
+  writeAuth,
+  type AuthSessionKeys,
+  type PendingSecondFactor,
+  type PendingSignInEnd,
+} from './session-keys.ts';
 import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import type { GuardNames } from './guard-names.ts';
 import type { DeviceCookie } from './sign-in-throttle.ts';
@@ -113,6 +120,9 @@ export const RECORD_PENDING_FAILURE = Symbol('marmeon.auth.recordPendingFailure'
 export const SIGN_IN_VERIFIED = Symbol('marmeon.auth.signInVerified');
 
 const DROP_EXPIRED = Symbol('marmeon.auth.dropExpired');
+
+/** How many ended sign-ins a session holds while the sign-in store refuses to delete them; the oldest goes first (and is logged). */
+const MAX_PENDING_ENDS = 8;
 
 /** Whether two account ids are the same, compared in constant time. */
 const sameId = (a: string, b: string): boolean =>
@@ -498,6 +508,8 @@ export class Auth {
    * (`Clear-Site-Data: "storage"`; signed-in answers are `no-store`, so the HTTP cache holds none of them) — see `ClientHistory`; an app that keeps something in
    * the browser's storage across a sign-out takes that back with `history.clear({ siteData: false })` after `signOut()`.
    * `SignedOut` is dispatched after the route, once the store has destroyed the old session (`docs/authentication.md#events`).
+   * A token the sign-in store cannot remove is thrown after all of that; a row it cannot delete is logged. The row is ended by a later
+   * request of this browser that looks up the user (`docs/authentication.md#signing-out`).
    */
   async signOut(): Promise<void> {
     const user = await this.user();
@@ -514,7 +526,7 @@ export class Auth {
       // A token that could not be removed must not sign this browser in again: its cookie goes and so does its row (which ends the token).
       if (this.#cookies.get(this.#rememberCookie) !== undefined) this.#cookies.delete(this.#rememberCookie);
       // Signed out whatever the stores do: a failing store must not keep the user signed in.
-      this.#session.invalidate();
+      this.#invalidate();
       // Heard once the store destroyed the signed-in session, also when writing the new one then fails or the token store failed; never while it is still stored.
       if (user) this.#session.afterEnd(() => this.#emit(new SignedOut(user)));
       this.#history.clear({ siteData: ['storage'] });
@@ -910,7 +922,7 @@ export class Auth {
       await this.#forgetDevice();
     } finally {
       // Signed out whatever the stores do: a failing store must not keep the user signed in.
-      this.#session.invalidate();
+      this.#invalidate();
       this.#user = Promise.resolve(undefined);
       this.#verified = undefined;
       // A token that could not be removed must not sign this browser in again: its cookie goes and so does its row (which ends the token).
@@ -1235,6 +1247,15 @@ export class Auth {
 
   async #resolve(): Promise<AuthUser | undefined> {
     if (!this.#session.started) return undefined; // the stateless `api` group has no session
+    // Only a delete that no rollback undoes may take a row off the session: inside the app's transaction, the retry waits for its end. Whether
+    // the session may be written is decided now: a transaction around the session's middleware ends after the session is saved and locked,
+    // and the deletes must run all the same.
+    if (!this.#session.readOnly) {
+      const forgotten = await this.#forgetEndedRows();
+
+      await afterTransactionEnds(() => this.#retryPendingEnds(forgotten));
+    }
+
     const id = this.#read('id');
 
     if (id === undefined) return this.#fromRememberCookie();
@@ -1244,7 +1265,7 @@ export class Auth {
     if (!found || !this.#guard.fingerprints.matches(fingerprint, found)) {
       // Deleted, or the session key changed since this session signed in (a new password writes one): this session ends — by the next request that may
       // write it (an island's is read-only: for it, nobody is signed in).
-      if (!this.#session.readOnly) this.#session.invalidate();
+      if (!this.#session.readOnly) this.#invalidate();
 
       return undefined;
     }
@@ -1255,7 +1276,7 @@ export class Auth {
     // remember-me cookie signs in again, and `AUTH_REMEMBER_DAYS` bounds that. Unreadable times end it too (fail closed).
     if (this.#lifetimeOver(signedInAt)) {
       if (this.#session.readOnly) return undefined;
-      this.#session.invalidate();
+      this.#invalidate();
 
       return this.#fromRememberCookie();
     }
@@ -1291,7 +1312,7 @@ export class Auth {
       !(await this.#guard.signIns().seen(idOf(found.user), signIn, !this.#session.readOnly))
     ) {
       if (this.#session.readOnly) return undefined;
-      this.#session.invalidate();
+      this.#invalidate();
 
       return this.#fromRememberCookie();
     }
@@ -1490,13 +1511,187 @@ export class Auth {
 
   async #endSignIn(signIn: { readonly userId: AuthUserId; readonly id: string } | undefined): Promise<void> {
     if (signIn === undefined) return;
-    // Clean-up only: the sign-in it belonged to is over or replaced already, so a store that fails here leaves a row that `prune` removes.
+    // Noted before the delete, while the session can still be written: a row that stays keeps its remember-me token, if it has one, and a
+    // copy of the cookie would keep signing in. The session (its store may work when the sign-in store does not) then carries the row, and a
+    // later request of this browser ends it. A rollback of the request's transaction, even one after the session is saved, finds it noted.
+    const kept = this.#keepPendingEnd(signIn);
+
     // A store that throws before it returns a promise is caught as well: sign-out ends the row first and must go on.
     try {
       await this.#guard.signIns().end(signIn.userId, signIn.id);
+      // Off the session once no rollback can bring the row back. A session locked by then keeps the note; a later lookup finds the row gone.
+      await afterCommit(() => this.#dropPendingEnd(signIn.id));
     } catch (error) {
-      logQuietly(this.#logger, 'error', 'A sign-in row could not be ended', { error });
+      if (kept) this.#capPendingEnds();
+      logQuietly(
+        this.#logger,
+        'error',
+        kept
+          ? 'A sign-in row could not be ended: the next requests of this browser that look up the user try again'
+          : 'A sign-in row could not be ended: it stays until it ages out (a remember-me row: until its token expires), and auth:prune-tokens then deletes it',
+        { error },
+      );
     }
+  }
+
+  /** Takes a row off the rows to end once its delete has committed. Never throws. */
+  #dropPendingEnd(id: string): void {
+    if (this.#session.readOnly) return;
+    try {
+      const ends = this.#pendingEnds();
+
+      if (ends.some((end) => end.id === id)) this.#storePendingEnds(ends.filter((end) => end.id !== id));
+    } catch {
+      // A session that is saved already refuses the write: the note stays, and the next retry finds the row gone.
+    }
+  }
+
+  /** The rows this session still has to end, of every guard, as far as they are well-formed (the value comes from the session store). */
+  #allPendingEnds(): PendingSignInEnd[] {
+    const stored = this.#session.get(PENDING_ENDS_KEY);
+
+    if (!Array.isArray(stored)) return [];
+
+    return stored.filter(
+      (entry): entry is PendingSignInEnd =>
+        typeof entry === 'object' &&
+        entry !== null &&
+        typeof entry.guard === 'string' &&
+        (typeof entry.userId === 'string' || typeof entry.userId === 'number') &&
+        typeof entry.id === 'string',
+    );
+  }
+
+  /** The rows this guard still has to end. */
+  #pendingEnds(): PendingSignInEnd[] {
+    return this.#allPendingEnds().filter((end) => end.guard === this.#guard.names.name);
+  }
+
+  /** Writes this guard's rows still to end, the other guards' as they are; no key when none is left. */
+  #storePendingEnds(own: readonly PendingSignInEnd[]): void {
+    this.#putPendingEnds([...this.#allPendingEnds().filter((end) => end.guard !== this.#guard.names.name), ...own]);
+  }
+
+  /**
+   * Keeps at most {@link MAX_PENDING_ENDS} rows of this guard, the newest, once a delete has failed (the note made before a delete may go
+   * one over, so that a delete that then succeeds pushes no other row out). Never throws.
+   */
+  #capPendingEnds(): void {
+    try {
+      const own = this.#pendingEnds();
+
+      if (own.length <= MAX_PENDING_ENDS) return;
+      logQuietly(this.#logger, 'error', 'A sign-in row that could not be ended is no longer tried again: too many are waiting', {
+        user: own[0]!.userId,
+      });
+      this.#storePendingEnds(own.slice(-MAX_PENDING_ENDS));
+    } catch {
+      // A session that is saved already refuses the write: it keeps what it has.
+    }
+  }
+
+  /**
+   * Forgets the noted rows the store no longer has: their delete committed, but the note could not leave a session that was saved by then
+   * (a transaction around the session's middleware). Returns the rows it forgot: asked inside the request's transaction, a row deleted
+   * earlier in that transaction reads as gone too, and a rollback brings it back, so the retry deletes each of them once more after the
+   * transaction. A store that fails keeps every note. Never throws.
+   */
+  async #forgetEndedRows(): Promise<PendingSignInEnd[]> {
+    const ends = this.#pendingEnds();
+    const gone: PendingSignInEnd[] = [];
+
+    for (const end of ends) {
+      try {
+        if (!(await this.#guard.signIns().seen(end.userId as AuthUserId, end.id, false))) gone.push(end);
+      } catch {
+        return []; // the store fails: every note stays, and the deferred retry logs it
+      }
+    }
+
+    try {
+      if (gone.length > 0) this.#storePendingEnds(this.#pendingEnds().filter((end) => !gone.includes(end)));
+    } catch {
+      // A session that is saved already refuses the write: the next lookup asks again.
+    }
+
+    return gone;
+  }
+
+  #putPendingEnds(ends: readonly PendingSignInEnd[]): void {
+    if (ends.length === 0) this.#session.forget(PENDING_ENDS_KEY);
+    else this.#session.put<string>(PENDING_ENDS_KEY, ends);
+  }
+
+  /** Notes a row this session ends until its delete has committed; `false` when the session cannot take it (none, read-only, or saved already). */
+  #keepPendingEnd(signIn: { readonly userId: AuthUserId; readonly id: string }): boolean {
+    if (!this.#session.started || this.#session.readOnly) return false;
+    try {
+      const ends = this.#pendingEnds().filter((end) => end.id !== signIn.id);
+
+      this.#storePendingEnds([
+        ...ends,
+        { guard: this.#guard.names.name, userId: signIn.userId as string | number, id: signIn.id },
+      ]);
+
+      return true;
+    } catch {
+      return false; // a session that is saved already refuses the write
+    }
+  }
+
+  /**
+   * Tries again to end the rows this session carries, and the `forgotten` ones of {@link #forgetEndedRows}; a row the store still refuses
+   * stays for the next request (a forgotten one is noted again). A session locked by now keeps the rows it ended, and the next lookup
+   * finds them gone. Never throws.
+   */
+  async #retryPendingEnds(forgotten: readonly PendingSignInEnd[]): Promise<void> {
+    const noted = this.#pendingEnds();
+    const ends = [...noted, ...forgotten.filter((end) => !noted.some((other) => other.id === end.id))];
+
+    if (ends.length === 0) return;
+    const ended = new Set<string>();
+
+    for (const end of ends) {
+      try {
+        await this.#guard.signIns().end(end.userId as AuthUserId, end.id); // `false`: gone already, which is the goal too
+        ended.add(end.id);
+      } catch (error) {
+        // A forgotten row left the session already: noted again, or, in a session saved by now, logged as lost.
+        if (forgotten.includes(end) && !this.#keepPendingEnd({ userId: end.userId as AuthUserId, id: end.id })) {
+          logQuietly(
+            this.#logger,
+            'error',
+            'A sign-in row could not be ended: it stays until it ages out (a remember-me row: until its token expires), and auth:prune-tokens then deletes it',
+            { error },
+          );
+          continue;
+        }
+
+        logQuietly(
+          this.#logger,
+          'warn',
+          'A sign-in row this browser ended still could not be deleted; the next request tries again',
+          {
+            error,
+          },
+        );
+      }
+    }
+
+    try {
+      // Read again: a row noted while the deletes ran stays.
+      if (ended.size > 0) this.#storePendingEnds(this.#pendingEnds().filter((end) => !ended.has(end.id)));
+    } catch {
+      // A session that is saved already refuses the write: the rows stay noted, and the next request finds them gone.
+    }
+  }
+
+  /** `session.invalidate()`, keeping the rows still to end, every guard's: a new session of this browser must not forget them. */
+  #invalidate(): void {
+    const ends = this.#allPendingEnds();
+
+    this.#session.invalidate();
+    if (ends.length > 0) this.#putPendingEnds(ends);
   }
 
   /**
