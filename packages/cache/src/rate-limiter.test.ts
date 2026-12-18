@@ -116,6 +116,17 @@ describe('Limit', () => {
     expect(Limit.none().maxAttempts).toBe(Number.POSITIVE_INFINITY);
   });
 
+  it('refuses fewer than 1 attempt, which no attempt could ever pass, and rounds a fraction above 1 down', () => {
+    expect(() => Limit.perMinute(0.5)).toThrow(TypeError);
+    expect(() => Limit.perMinute(0.5)).toThrow('A limit needs a finite number of attempts of 1 or more, not 0.5.');
+    expect(() => Limit.perSecond(0.999)).toThrow(TypeError);
+    expect(() => Limit.perDay(Number.MIN_VALUE)).toThrow(TypeError);
+    expect(() => new Limit(0.5, 60)).toThrow(TypeError);
+    expect(Limit.perMinute(1).maxAttempts).toBe(1);
+    expect(Limit.perMinute(2.5).maxAttempts).toBe(2);
+    expect(limitOf(Limit.perMinute(2.5).by('k'))).toEqual({ maxAttempts: 2, decaySeconds: 60, key: 'k' });
+  });
+
   it('refuses a window that is not a positive whole number of seconds', () => {
     expect(() => Limit.perMinute(5, Number.NaN)).toThrow();
     expect(() => Limit.perMinute(5, 0)).toThrow(RangeError);
@@ -481,6 +492,66 @@ describe('RateLimiter.attempts()', () => {
   });
 });
 
+describe('RateLimiter.hit() and attempt() check their numbers', () => {
+  const open = () => {
+    const store = new MemoryStore();
+    const cache = new StoreCache({ store, locks: store });
+
+    return { cache, limiter: new RateLimiter(cache) };
+  };
+
+  it.each([
+    ['no decay', undefined, 'needs a decay'],
+    ['null', null, 'needs a decay'],
+    ['a window of 0', 0, 'needs decay to be longer than 0 seconds'],
+    ['a negative window', { minutes: -1 }, 'needs decay to be longer than 0 seconds'],
+    ['a negative number', -5, 'needs decay to be longer than 0 seconds'],
+    ['Infinity', Number.POSITIVE_INFINITY, 'needs decay to be whole seconds or a duration'],
+    ['NaN', Number.NaN, 'needs decay to be whole seconds or a duration'],
+    ['a text', '60', 'needs decay to be whole seconds or a duration'],
+  ])('hit() rejects %s before anything is counted', async (_name, decay, message) => {
+    const { cache, limiter } = open();
+    const hit = limiter.hit('k', decay as never);
+
+    await expect(hit).rejects.toThrow(TypeError);
+    await expect(hit).rejects.toThrow(`RateLimiter.hit() ${message}`);
+    expect(await cache.get('limiter:k')).toBeUndefined();
+  });
+
+  it('hit() counts within one window, given as seconds or as a duration', async () => {
+    const store = new MemoryStore();
+    const cache = new StoreCache({ store, locks: store });
+    const limiter = new RateLimiter(cache);
+
+    expect(await limiter.hit('k', { minutes: 1 })).toBe(1);
+    expect(await limiter.hit('k', 60)).toBe(2);
+    expect(await limiter.availableInSeconds('k')).toBe(60);
+  });
+
+  it.each([
+    ['fewer than 1 attempt', { maxAttempts: 0.5, decay: 60 }, 'needs maxAttempts to be a finite number of 1 or more'],
+    ['a window of 0', { maxAttempts: 5, decay: 0 }, 'needs decay to be longer than 0 seconds'],
+    ['no decay', { maxAttempts: 5 }, 'needs a decay'],
+  ])('attempt() rejects %s before anything is counted', async (_name, limit, message) => {
+    const { cache, limiter } = open();
+    const attempt = limiter.attempt('k', limit as never);
+
+    await expect(attempt).rejects.toThrow(TypeError);
+    await expect(attempt).rejects.toThrow(`RateLimiter.attempt() ${message}`);
+    expect(await cache.get('limiter:k')).toBeUndefined();
+  });
+
+  it('attempt() lets 1 attempt through a limit of 1, and 2 through a limit of 2.5', async () => {
+    const { limiter } = open();
+
+    expect(await limiter.attempt('one', { maxAttempts: 1, decay: 60 })).toBe(true);
+    expect(await limiter.attempt('one', { maxAttempts: 1, decay: 60 })).toBe(false);
+    expect(await limiter.attempt('two', { maxAttempts: 2.5, decay: 60 })).toBe(true);
+    expect(await limiter.attempt('two', { maxAttempts: 2.5, decay: 60 })).toBe(true);
+    expect(await limiter.attempt('two', { maxAttempts: 2.5, decay: 60 })).toBe(false);
+  });
+});
+
 describe('limitOf', () => {
   it('reads the numbers of a Limit and its key', () => {
     expect(limitOf(Limit.perMinute(5).by('user:1'))).toEqual({ maxAttempts: 5, decaySeconds: 60, key: 'user:1' });
@@ -499,6 +570,8 @@ describe('limitOf', () => {
     expect(limitOf(Object.assign(Limit.perMinute(5), { maxAttempts: Number.NaN }))).toBeUndefined();
     expect(limitOf(Object.assign(Limit.perMinute(5), { maxAttempts: '1' as never }))).toBeUndefined();
     expect(limitOf(Object.assign(Limit.perMinute(5), { maxAttempts: 0 }))).toBeUndefined();
+    expect(limitOf(Object.assign(Limit.perMinute(5), { maxAttempts: 0.5 }))).toBeUndefined();
+    expect(limitOf(Object.assign(Limit.perMinute(5), { maxAttempts: 2.5 }))).toBeUndefined();
     expect(limitOf(Object.assign(Limit.perMinute(5), { maxAttempts: -1 }))).toBeUndefined();
     expect(limitOf(Object.assign(Limit.perMinute(5), { decaySeconds: 0 }))).toBeUndefined();
     expect(limitOf(Object.assign(Limit.perMinute(5), { decaySeconds: 1.5 }))).toBeUndefined();

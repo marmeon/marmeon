@@ -290,7 +290,7 @@ export class QueueConnections {
    *
    * Throws a `QueueSetupError` (`Q4`) at once for an `options` that is no `{ connection }`, an unknown connection, `sync` (no workers), a queue name that is
    * empty, not text or `*`, a second limit for the same connection and queue — and, when `@marmeon/cache` is installed and `QueueServiceProvider` has booted, for a
-   * value that is no `Limit` of it, a key (`.by()`), fewer than one start or a window past the longest delay. `Limit.none()` sets no limit. Called earlier (a provider that
+   * value that is no `Limit` of it (or one changed after it was made), a key (`.by()`) or a window past the longest delay. `Limit.none()` sets no limit. Called earlier (a provider that
    * boots before the queue's), those last checks wait until a worker runs, before its first claim. See `docs/queues.md#limiting-a-queue`.
    */
   limit(queue: string, limit: Limit, options: { readonly connection?: string } = {}): this {
@@ -690,9 +690,6 @@ function checkedLimit(
         `${where} limits a whole queue and takes no key (\`.by('${found.key}')\`). For a limit per key or per group of jobs, use rateLimited() with Limit.by().`,
       ),
     );
-  // Fewer than one start per window could never be met: the queue would wait for ever.
-  if (found.maxAttempts < 1)
-    throw new QueueSetupError(withCode('Q4', `${where} allows at least 1 start per window, not ${found.maxAttempts}.`));
   if (found.decaySeconds > MAX_DELAY_SECONDS)
     throw new QueueSetupError(
       withCode('Q4', `${where}: a window is at most ${MAX_DELAY_SECONDS} seconds, not ${found.decaySeconds}.`),

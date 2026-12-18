@@ -1681,7 +1681,11 @@ describe('QueueConnections.limit() registration', () => {
       { maxAttempts: 5, decaySeconds: 60, key: '' },
       /needs a Limit of @marmeon\/cache \(`Limit\.perMinute\(10\)`\), not an object\./,
     ],
-    ['fewer than one start', Limit.perMinute(0.5), /at least 1 start per window/],
+    [
+      'a Limit changed to fewer than one start',
+      Object.assign(Limit.perMinute(5), { maxAttempts: 0.5 }),
+      /whose numbers were changed into ones it could not have been made with/,
+    ],
     ['a key', Limit.perMinute(5).by('x'), /takes no key.*rateLimited\(\)/],
     ['a window past the longest delay', Limit.perDay(1, 3e7), /a window is at most/],
     [

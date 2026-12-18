@@ -614,7 +614,7 @@ The limit fails closed. When the cache cannot be read or counted, or answers a c
 - an unknown connection, and the `sync` connection,
 - a queue name that is empty, not text or `*` (a limit over several queues is not available),
 - a second limit for the same connection and queue,
-- a value that is no `Limit` of `@marmeon/cache`, a limit with a key (`Limit.perMinute(5).by('x')`), a limit of fewer than one start, and a window longer than 2,147,483,647 seconds.
+- a value that is no `Limit` of `@marmeon/cache`, a limit with a key (`Limit.perMinute(5).by('x')`), and a window longer than 2,147,483,647 seconds.
 
 The last line holds once `@marmeon/cache` is installed and the queue's provider has booted. A provider that boots before it registers its limit unchecked, and the worker's `run()` rejects with the `QueueSetupError` before its first claim; that is also where a limit needs `@marmeon/cache` and its provider, and a missing one is refused. Once the queue's provider has booted, `Limit.none()` sets no limit and is no error, also when it comes twice or next to a real limit. Before that it takes the place of the queue like any limit, so a second limit for the queue is refused.
 
