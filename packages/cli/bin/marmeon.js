@@ -48,7 +48,14 @@ if (process.env.MARMEON_CHILD === '1') {
     const flags = [...(source ? [`--conditions=${SOURCE_CONDITION}`] : []), ...(watch ? ['--watch'] : [])];
     const child = spawn(process.execPath, [...flags, fileURLToPath(import.meta.url), ...args], {
       stdio: 'inherit',
-      env: { ...process.env, MARMEON_CHILD: '1', MARMEON_LAUNCH: command },
+      env: {
+        ...process.env,
+        MARMEON_CHILD: '1',
+        MARMEON_LAUNCH: command,
+        // `marmeon build` sets its own pid, this launcher's parent; the command runs in the child, which checks its own parent: the
+        // launcher rebinds the value to its own pid. A value that is not ours to pass on stays as it is.
+        ...(process.env.MARMEON_DISCOVERY_SAID === String(process.ppid) ? { MARMEON_DISCOVERY_SAID: String(process.pid) } : {}),
+      },
     });
 
     for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));

@@ -19,10 +19,14 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import * as v from 'valibot';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import { CLUSTER_WORKER, createApplication, DISCOVERY_SAID } from '../application.ts';
+import { env } from '../config/env.ts';
+import { defineConfig } from '../config/config.ts';
 import { Container } from '../container.ts';
+import { listen } from '../events.ts';
 import { Logger } from '../logger.ts';
 import { collectUnhandledRejections, failingLogger, settle, type SinkFailure } from '../test-helpers/failing-logger.ts';
 import type { Key } from '../token.ts';
@@ -2109,6 +2113,26 @@ describe('the packages an app lists', () => {
         }
       });
 
+      it('says it once when the build phase fails before the providers register, unless the parent process said it', async () => {
+        const failed = async () => {
+          const { root } = kitLayout('hoisted');
+          const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+          try {
+            await expect(createApplication({ root }, { env: { NODE_ENV: 'bogus' }, phase: 'build' })).rejects.toThrow('NODE_ENV');
+
+            return said(stderr);
+          } finally {
+            stderr.mockRestore();
+            vi.unstubAllEnvs();
+          }
+        };
+
+        expect((await failed()).split(HINT)).toHaveLength(2);
+        vi.stubEnv(DISCOVERY_SAID, String(process.ppid));
+        expect(await failed()).toBe('');
+      });
+
       it.each(['1', String(process.ppid + 1), ''])(
         'still says it with %j left in the environment, which is not the id of the parent process',
         async (left) => {
@@ -2263,6 +2287,50 @@ describe('the packages an app lists', () => {
         for (const spy of spies) spy.mockRestore();
       }
     });
+
+    class Greeting {
+      static readonly event = 'discovery.greeting';
+      static readonly schema = v.object({});
+      readonly #event = true;
+    }
+    class GreetingMail {
+      static readonly listener = 'discovery.greeting-mail';
+      static readonly queue = { queue: 'mail' };
+      handle() {}
+    }
+    const NeedsSecret = defineConfig('discoverySecret', {
+      env: env({ DISCOVERY_SECRET: env.string() }),
+      resolve: (values) => ({ secret: values.DISCOVERY_SECRET }),
+    });
+
+    it.each([
+      ['an unknown NODE_ENV', { env: { NODE_ENV: 'bogus' } }, {}, 'NODE_ENV'],
+      ['a required configuration variable that is missing', { env: {} }, { config: [NeedsSecret] }, 'DISCOVERY_SECRET'],
+      [
+        'a queued listener in an app without a queue (found after the boot)',
+        { env: {} },
+        { listeners: [listen(Greeting, GreetingMail)] },
+        'is a queued listener',
+      ],
+    ])(
+      'says what discovery found when the start fails with %s, and not a second time in the process',
+      async (_name, options, extra, message) => {
+        const { root } = kitLayout('hoisted');
+        const lines: string[] = [];
+        const spies = (['log', 'warn', 'error'] as const).map((level) =>
+          vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' '))),
+        );
+
+        try {
+          await expect(createApplication({ root, ...extra }, options)).rejects.toThrow(message);
+          expect(lines.filter((line) => line.includes(HINT))).toHaveLength(1);
+          await expect(createApplication({ root, ...extra }, options)).rejects.toThrow(message);
+          expect(lines.filter((line) => line.includes(HINT))).toHaveLength(1);
+        } finally {
+          for (const spy of spies) spy.mockRestore();
+        }
+      },
+    );
 
     it.each([
       ['github:acme/extra'],
