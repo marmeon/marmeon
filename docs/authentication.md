@@ -1397,7 +1397,7 @@ been signed out already or never got in:
 - A password reset ends every row of the user, since it has no session of its own to keep.
 - Each of these also closes the account's open live streams, after the commit of the request's transaction.
 - [`AccountSessions.end()`](#ending-every-session-of-a-user) ends every row of the user.
-- A sign-in whose session cannot be saved, or whose new session the route throws away before it is saved, ends its own row, its token with it, so the list does not keep a browser that did not get in. A stored session that the route empties afterwards keeps the row: `signOut()` takes a sign-in back. When the sign-in store fails at that, the error is logged. The row then stays listed until it ages out, or for a remember-me row until its token expires (at most `AUTH_REMEMBER_DAYS` days). Then `auth:prune-tokens` deletes it. A sign-in by the remember-me cookie keeps its row.
+- A sign-in whose session cannot be saved, or whose new session the route throws away before it is saved, ends its own row, its token with it, so the list does not keep a browser that did not get in. So does a sign-in whose saved session no longer holds it when the request ends, for example because the route emptied the session with `flush()` or `invalidate()` after the sign-in, or another guard signed out after it: empty a session before `signIn()`, not after it. `regenerate()` keeps the sign-in. When the sign-in store fails at that, the error is logged, the row stays listed until it ages out, or for a remember-me row until its token expires (at most `AUTH_REMEMBER_DAYS` days), and the response sets no remember-me cookie for it. Then `auth:prune-tokens` deletes the row. A sign-in by the remember-me cookie keeps its row.
 - A copied remember-me cookie ends every row of the user, as it ends all their sessions. A token refused for its age (`AUTH_REMEMBER_DAYS`) or for predating the second factor takes its row with it. A token past its end is only taken off its row, which stays while its session lives; a row ended from the list takes its token with it.
 
 `UserSessions.end()` alone does not touch the rows.
@@ -1585,6 +1585,7 @@ can change them. Before `OfficeGuard.register(container)` the container has no b
 `signOut()` of any guard ends the browser's session, so the browser is signed out of every guard. So does every other end of a guard's sign-in that the guard notices: an ended sign-in row, `AccountSessions.end()`, a new password, a passkey that looks copied, `sessionMaxHours` running out. The user of another guard in that browser is signed out with it; the same user in another browser is not. The remember-me cookie and the sign-in rows a guard could not delete are the
 exceptions: the guard's own `signOut()` deletes the cookie, and no other guard's does; the rows stay in the new session until their own guard's `Auth` ends them. Someone who chose "Keep me signed in" for the
 back office is signed in there again after signing out of the app, until they sign out of the back office itself.
+When one route signs the user in to the back office and then signs them out of the app, the back-office sign-in ends too, its remember-me token with it. A sign-in through the remember-me cookie keeps its row.
 
 ### Events of a guard
 

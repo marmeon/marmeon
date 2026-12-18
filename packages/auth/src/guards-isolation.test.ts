@@ -177,6 +177,27 @@ class OfficeController extends Controller {
   }
 }
 
+/** The office signs in with a remember-me token, then the app acts in the same request: `x-action` is `logout` (signs out) or `login`. */
+class OfficeThenAppController extends Controller {
+  readonly #app: Auth;
+  readonly #office: OfficeAuth;
+  constructor(app: Auth, office: OfficeAuth) {
+    super();
+    this.#app = app;
+    this.#office = office;
+  }
+
+  async handle(ctx: HttpContext) {
+    const how = ctx.request.headers.get('x-action');
+    const office = await this.#office.attempt('ada@example.com', 'secret', { remember: true });
+
+    if (how === 'logout') await this.#app.signOut();
+    if (how === 'login') await this.#app.attempt('ada@example.com', 'secret', { remember: false });
+
+    return { ok: office.ok };
+  }
+}
+
 class DeskController extends Controller {
   readonly #auth: DeskAuth;
   readonly #accounts: OfficeAccounts;
@@ -195,6 +216,7 @@ const routes = openRoutes((Route) => {
   Route.post('/desk', DeskController);
   Route.post('/app', AppController);
   Route.post('/office', OfficeController);
+  Route.post('/office-then-app', OfficeThenAppController);
 });
 
 interface BootOptions {
@@ -279,7 +301,11 @@ async function boot(options: BootOptions = {}) {
   const rows = async (table: string) => (await db.selectFrom(table).selectAll().execute()) as { id: string; user_id: number }[];
 
   const browser = (jar: Map<string, string> = new Map()) => {
-    const send = async (guard: 'app' | 'office' | 'desk', action: string, headers: Record<string, string> = {}) => {
+    const send = async (
+      guard: 'app' | 'office' | 'desk' | 'office-then-app',
+      action: string,
+      headers: Record<string, string> = {},
+    ) => {
       const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
       const response = await kernel.request(`/${guard}`, {
         method: 'POST',
@@ -580,6 +606,33 @@ describe('a package guard next to the app guard, with the same id in both tables
     );
     expect(await b.send('app', 'logout')).toEqual({ ok: true }); // a row that cannot be ended is logged, the sign-out stands
     expect((await b.stored())[PENDING_ENDS_KEY]).toEqual([office, ...old.slice(1), { guard: 'web', userId: 1, id: row }]);
+  });
+
+  it("ends the office's sign-in of the same request when the app signs out after it, its remember-me token included", async () => {
+    const { browser, rows, db } = await boot();
+    const b = browser();
+
+    await b.send('app', 'login'); // a stored session
+    expect(await b.send('office-then-app', 'logout')).toEqual({ ok: true });
+    expect(await rows('office_sign_ins')).toHaveLength(0);
+    expect(await db.selectFrom('office_sign_ins').select('id').where('remember_selector', 'is not', null).execute()).toHaveLength(
+      0,
+    );
+    expect(await rows('sign_ins')).toHaveLength(0);
+    expect(b.jar.has('marmeon_remember.office'), 'the cookie reached the browser').toBe(true);
+    expect(await b.send('office', 'who')).toMatchObject({ id: null });
+  });
+
+  it("keeps the office's sign-in of the same request when the app signs in after it", async () => {
+    const { browser, rows } = await boot();
+    const b = browser();
+
+    await b.send('app', 'login'); // a stored session
+    expect(await b.send('office-then-app', 'login')).toEqual({ ok: true });
+    expect(await rows('office_sign_ins')).toHaveLength(1);
+    expect(await rows('sign_ins'), 'the new app sign-in replaced the stored one').toHaveLength(1);
+    expect(await b.send('office', 'who')).toMatchObject({ id: 1 });
+    expect(await b.send('app', 'who')).toMatchObject({ id: 1 });
   });
 
   it('keeps the password confirmation of each guard apart', async () => {

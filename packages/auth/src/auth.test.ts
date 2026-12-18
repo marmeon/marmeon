@@ -394,11 +394,37 @@ class SignInThenSessionController extends Controller {
     const found = await this.#users.findById(1 as never);
 
     // `locked`: a session that refuses writes, like the one of a read-only request. `flush`: a route that throws the new session away.
+    // `who-then-flush`: resolves a session that predates the rows (its row is made lazily) and empties it.
     if (how === 'locked') this.#session.lock(() => false);
+    if (how === 'who-then-flush') {
+      await this.#auth.user();
+      this.#session.flush();
+
+      return { result: null };
+    }
+
+    if (how === 'twice') {
+      await this.#auth.signIn(found!.user as never, { remember: true });
+      this.#session.forget(AUTH_SESSION_KEYS.signIn); // the first sign-in's row is dropped
+      await this.#auth.signIn(found!.user as never, { remember: true });
+
+      return { result: null };
+    }
+
+    if (how === 'write-then-sign-in') this.#session.put('probe', 1); // a written session, whatever the sign-in does
+    if (how === 'plain-flush') {
+      await this.#auth.signIn(found!.user as never);
+      this.#session.flush();
+
+      return { result: null };
+    }
+
     const result = await this.#auth.signIn(found!.user as never, { remember: true });
 
     if (how === 'flush') this.#session.flush();
     if (how === 'invalidate') this.#session.invalidate();
+    if (how === 'regenerate') this.#session.regenerate();
+    if (how === 'forget') this.#session.forget(AUTH_SESSION_KEYS.signIn);
 
     return { result };
   }
@@ -1939,7 +1965,7 @@ describe('remember me', () => {
       );
 
       it.each(['flush', 'invalidate'])(
-        'keeps the row and the token when the route empties a session that was stored before the sign-in with %s(): the boundary of the undo',
+        'ends the row and the token of a sign-in whose stored session the route empties afterwards with %s()',
         async (how) => {
           const { add, browser, application } = await boot();
 
@@ -1950,10 +1976,208 @@ describe('remember me', () => {
           const answered = await laptop.send(`/sign-in-then/${how}`, { method: 'POST' });
 
           expect(answered.status).toBe(200);
-          expect(await signInRows(application)).toBe(1);
-          expect(await tokenCount(application)).toBe(1);
+          expect(await signInRows(application)).toBe(0);
+          expect(await tokenCount(application)).toBe(0);
+          const delivered = laptop.jar.get('marmeon_remember');
+
+          expect(delivered, 'the cookie reached the browser').toBeDefined();
+          const copy = browser(new Map([['marmeon_remember', delivered!]]));
+
+          expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
         },
       );
+
+      it('keeps the row and the token of a sign-in whose stored session the route regenerates afterwards', async () => {
+        const { add, browser, application } = await boot();
+
+        await add(ada);
+        const laptop = browser();
+
+        await laptop.send('/token'); // a stored guest session
+        const answered = await laptop.send('/sign-in-then/regenerate', { method: 'POST' });
+
+        expect(answered.status).toBe(200);
+        expect(await signInRows(application)).toBe(1);
+        expect(await tokenCount(application)).toBe(1);
+        const copy = browser(new Map([['marmeon_remember', laptop.jar.get('marmeon_remember')!]]));
+
+        expect(await (await copy.send('/who')).json()).toMatchObject({ id: 1, viaRemember: true });
+      });
+
+      it('ends the row and the token of a sign-in whose stored session the route makes forget the row', async () => {
+        const { add, browser, application } = await boot();
+
+        await add(ada);
+        const laptop = browser();
+
+        await laptop.send('/token'); // a stored guest session
+        const answered = await laptop.send('/sign-in-then/forget', { method: 'POST' });
+
+        expect(answered.status).toBe(200);
+        expect(await signInRows(application)).toBe(0);
+        expect(await tokenCount(application)).toBe(0);
+      });
+
+      it('logs once and keeps the row when the store fails to end the row of a sign-in its saved session dropped', async () => {
+        const lines: string[] = [];
+        const { add, browser, application } = await boot({ logger: recordingLogger(lines) });
+
+        await add(ada);
+        const real = application.container.make(SignInStore);
+
+        application.container.instance(
+          SignInStore,
+          new (class extends DelegatingSignIns {
+            override async end(): Promise<boolean> {
+              throw new Error('sign-in store down');
+            }
+          })(real),
+        );
+        const issue = vi.spyOn(real, 'issueToken');
+        const laptop = browser();
+
+        await laptop.send('/token'); // a stored guest session
+        const answered = await laptop.send('/sign-in-then/flush', { method: 'POST' });
+
+        expect(answered.status).toBe(200);
+        const cookie = (await issue.mock.results[0]!.value) as string;
+        const [selector, validator] = cookie.split('.') as [string, string];
+        const logged = lines.join('\n');
+
+        for (const secret of [cookie, selector, validator]) expect(logged).not.toContain(secret);
+        expect(lines.filter((line) => line.includes('its saved session no longer holds could not be ended'))).toHaveLength(1);
+        expect(lines.some((line) => line.includes('whose session could not be saved could not be ended'))).toBe(false);
+        expect(await signInRows(application), 'the row stays until it ages out').toBe(1);
+      });
+
+      it('does not deliver a working remember-me cookie when the store fails to end the row of a sign-in its saved session dropped', async () => {
+        const { add, browser, application } = await boot();
+
+        await add(ada);
+        const real = application.container.make(SignInStore);
+
+        application.container.instance(
+          SignInStore,
+          new (class extends DelegatingSignIns {
+            override async end(): Promise<boolean> {
+              throw new Error('sign-in store down');
+            }
+          })(real),
+        );
+        const laptop = browser();
+
+        await laptop.send('/token'); // a stored guest session
+        expect((await laptop.send('/sign-in-then/flush', { method: 'POST' })).status).toBe(200);
+        expect(await signInRows(application), 'the row stays').toBe(1);
+        const delivered = laptop.jar.get('marmeon_remember');
+        const copy = browser(delivered === undefined ? new Map() : new Map([['marmeon_remember', delivered]]));
+
+        expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+      });
+
+      it('does not deliver a working remember-me cookie when the store fails to end the row of a sign-in whose new session was thrown away', async () => {
+        const { add, browser, application } = await boot();
+
+        await add(ada);
+        const real = application.container.make(SignInStore);
+
+        application.container.instance(
+          SignInStore,
+          new (class extends DelegatingSignIns {
+            override async end(): Promise<boolean> {
+              throw new Error('sign-in store down');
+            }
+          })(real),
+        );
+        const laptop = browser();
+
+        expect((await laptop.send('/sign-in-then/flush', { method: 'POST' })).status).toBe(200);
+        expect(await signInRows(application), 'the row stays').toBe(1);
+        const delivered = laptop.jar.get('marmeon_remember');
+        const copy = browser(delivered === undefined ? new Map() : new Map([['marmeon_remember', delivered]]));
+
+        expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+      });
+
+      it('keeps the cookie of a later sign-in of the same request when the store fails to end the dropped row of an earlier one', async () => {
+        const { add, browser, application } = await boot();
+
+        await add(ada);
+        const real = application.container.make(SignInStore);
+
+        application.container.instance(
+          SignInStore,
+          new (class extends DelegatingSignIns {
+            override async end(): Promise<boolean> {
+              throw new Error('sign-in store down');
+            }
+          })(real),
+        );
+        const laptop = browser();
+
+        await laptop.send('/token'); // a stored guest session
+        expect((await laptop.send('/sign-in-then/twice', { method: 'POST' })).status).toBe(200);
+        const copy = browser(new Map([['marmeon_remember', laptop.jar.get('marmeon_remember')!]]));
+
+        expect(await (await copy.send('/who')).json()).toMatchObject({ id: 1, viaRemember: true });
+      });
+
+      it('ends nothing and logs nothing when the store cannot make the row of a sign-in over an older one', async () => {
+        const lines: string[] = [];
+        const { add, browser, application } = await boot({ logger: recordingLogger(lines) });
+
+        await add(ada);
+        const laptop = browser();
+
+        await login(laptop.send); // the older sign-in, stored
+        const real = application.container.make(SignInStore);
+        const end = vi.spyOn(real, 'end');
+        const create = vi.spyOn(real, 'create').mockRejectedValue(new Error('sign-in store down'));
+
+        try {
+          expect((await laptop.send('/sign-in-then/write-then-sign-in', { method: 'POST' })).status).toBe(500);
+        } finally {
+          create.mockRestore();
+        }
+
+        expect(end).not.toHaveBeenCalled();
+        expect(lines, 'only the error of the store that could not make the row').toHaveLength(1);
+        expect(lines[0]).toContain('sign-in store down');
+        expect(await signInRows(application), 'the older sign-in keeps its row').toBe(1);
+      });
+
+      it('ends the row and the token of a sign-in without remember-me whose stored session the route empties afterwards', async () => {
+        const { add, browser, application } = await boot();
+
+        await add(ada);
+        const laptop = browser();
+
+        await laptop.send('/token'); // a stored guest session
+        expect((await laptop.send('/sign-in-then/plain-flush', { method: 'POST' })).status).toBe(200);
+        expect(await signInRows(application)).toBe(0);
+      });
+
+      it('ends the row made lazily for a session that predates the rows when the route empties the session afterwards', async () => {
+        const { add, browser, store, application } = await boot();
+
+        await add(ada);
+        const laptop = browser();
+
+        await login(laptop.send);
+        const id = await application.container
+          .make(Encrypter)
+          .decrypt(decodeURIComponent(laptop.cookie().split('=')[1]!), 'cookie:marmeon_session');
+        const read = (await store.read(sessionKey(id)))!;
+        const data = JSON.parse(read.data) as Record<string, unknown>;
+
+        delete data[AUTH_SESSION_KEYS.signIn]; // a session that predates the rows
+        await store.write(sessionKey(id), JSON.stringify(data), { expectedVersion: read.version, lifetimeSeconds: 7200 });
+        expect(await signInRows(application)).toBe(1);
+        const answered = await laptop.send('/sign-in-then/who-then-flush', { method: 'POST' });
+
+        expect(answered.status).toBe(200);
+        expect(await signInRows(application), 'the made row is ended again').toBe(1);
+      });
 
       it('adds no row per request when the session of a sign-in without a row cannot be saved', async () => {
         const { add, browser, store, application } = await boot();

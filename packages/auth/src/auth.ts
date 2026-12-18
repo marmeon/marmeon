@@ -65,6 +65,9 @@ import { RateLimiter } from '@marmeon/cache';
 
 export { AUTH_SESSION_KEYS, type PendingSecondFactor } from './session-keys.ts';
 
+/** A sign-in row this request made, and the remember-me token it issued with it (the cookie value), if any. */
+type MadeSignIn = { readonly userId: AuthUserId; readonly id: string; token?: string };
+
 /** How long a correct password waits for the second factor, in seconds. */
 export const PENDING_SECONDS = 300;
 
@@ -213,6 +216,8 @@ export class Auth {
   readonly #cookies: CookieJar;
   readonly #sessionConfig: SessionConfig;
   readonly #rememberCookie: string;
+  /** The remember-me cookie value this request queued last: what a row that ends must not leave behind in the response. */
+  #queuedRemember: string | undefined;
   readonly #logger: Logger;
   readonly #history: ClientHistory;
   readonly #request: ClientInfo;
@@ -1103,12 +1108,15 @@ export class Auth {
     const viaRemember = via === 'remember';
     const previous = this.#ownSignIn(); // the row of the sign-in this one replaces
 
-    // Queued before any store write: a session that refuses it (locked, read-only) throws before a row or token exists. It ends the row
-    // only for a session that is not written; a stored session the route empties afterwards keeps it (`signOut()` takes a sign-in back).
+    // Queued before any store write: a session that refuses it (locked, read-only) throws before a row or token exists. The row ends
+    // when the session is not written, and when the written session no longer names it (the route emptied the session afterwards).
     // A sign-in by the remember-me cookie queues nothing: its rotated cookie is unbound and is the browser's only working credential, so its row must stay.
-    let made: { readonly userId: AuthUserId; readonly id: string } | undefined;
+    let made: MadeSignIn | undefined;
 
-    if (resumed === undefined) this.#session.unlessSaved(() => this.#endUnsavedSignIn(made));
+    if (resumed === undefined) {
+      this.#session.unlessSaved(() => this.#endUnsavedSignIn(made));
+      this.#session.afterSave(() => this.#endDroppedSignIn(made));
+    }
 
     // The writes that can fail come first, before the session says anything: a store that throws leaves no half sign-in behind
     // (the session is saved even when the request fails, and a signed-in session without a row would be given one lazily).
@@ -1163,6 +1171,7 @@ export class Auth {
 
       this.#session.bindCookie(this.#rememberCookie, { secure, sameSite });
       this.#setCookie(token, expiresAt);
+      if (made !== undefined) made.token = token;
     }
 
     this.#write('signIn', signIn);
@@ -1299,9 +1308,10 @@ export class Auth {
         // Queued first, like in `#completeSignIn`: a session that is not saved leaves no row behind, so a failing store adds none per request.
         // Unlike there, the browser already holds this session's cookie: a write that landed although the store reported a failure
         // ends the row the stored session now names, and the next request signs out. Failing closed beats a row per failed request.
-        let made: { readonly userId: AuthUserId; readonly id: string } | undefined;
+        let made: MadeSignIn | undefined;
 
         this.#session.unlessSaved(() => this.#endUnsavedSignIn(made));
+        this.#session.afterSave(() => this.#endDroppedSignIn(made));
         const id = await this.#guard.signIns().create({ userId: idOf(found.user), userAgent: this.#request.userAgent });
 
         made = { userId: idOf(found.user), id };
@@ -1696,16 +1706,15 @@ export class Auth {
 
   /**
    * Ends the row of a session that was not written (a failed save, or a new session the route threw away), its token with it, so the token
-   * is worthless even when its cookie reached the browser (a settlement that writes nothing still delivers it). A session that is stored,
-   * even empty, keeps its row: `signOut()` is how a sign-in is taken back. Only if the store fails here too does the row
-   * stay: listed until it ages out (a remember-me row: until its token expires), then `prune` removes it. Never throws.
+   * is worthless even when its cookie reached the browser (a settlement that writes nothing still delivers it). A written session that
+   * no longer names the row is `#endDroppedSignIn`'s. Only if the store fails here too does the row stay: listed until it ages out (a remember-me row: until its token expires), then `prune` removes it. Never throws.
    */
-  async #endUnsavedSignIn(row: { readonly userId: AuthUserId; readonly id: string } | undefined): Promise<void> {
+  async #endUnsavedSignIn(row: MadeSignIn | undefined): Promise<void> {
     if (row === undefined) return;
-
     try {
       await this.#guard.signIns().end(row.userId, row.id);
     } catch (error) {
+      this.#dropQueuedCookie(row);
       logQuietly(
         this.#logger,
         'error',
@@ -1713,6 +1722,38 @@ export class Auth {
         { error },
       );
     }
+  }
+
+  /**
+   * Ends the row of a sign-in that this request made when the written session no longer names it (the route emptied the session
+   * after the sign-in), its token with it; a row made lazily (a session that predates the rows) is covered as well. Reading the session
+   * after the save is exact: the in-memory payload is what was written (a sign-in writes a new session id, and a write-back keeps the
+   * merged payload in memory). Never throws.
+   */
+  async #endDroppedSignIn(row: MadeSignIn | undefined): Promise<void> {
+    if (row === undefined || this.#ownSignIn()?.id === row.id) return;
+
+    try {
+      await this.#guard.signIns().end(row.userId, row.id);
+    } catch (error) {
+      this.#dropQueuedCookie(row);
+      logQuietly(
+        this.#logger,
+        'error',
+        'The sign-in row of a sign-in that its saved session no longer holds could not be ended: it stays listed until it ages out (a remember-me token: until it expires), and auth:prune-tokens then deletes it',
+        { error },
+      );
+    }
+  }
+
+  /**
+   * Takes the remember-me cookie of a row that could not be ended out of the response: the token stays valid, and its cookie must not
+   * reach the browser (the jar still builds the response after the session's effects ran). Only the cookie this row's sign-in queued, never a later one's.
+   */
+  #dropQueuedCookie(row: MadeSignIn): void {
+    if (row.token === undefined || this.#queuedRemember !== row.token) return;
+    this.#cookies.delete(this.#rememberCookie);
+    this.#queuedRemember = undefined;
   }
 
   async #forgetDevice(): Promise<void> {
@@ -1728,6 +1769,7 @@ export class Auth {
     const maxAge = Number.isFinite(left) ? Math.max(0, left) : 0;
 
     this.#cookies.set(this.#rememberCookie, value, { httpOnly: true, secure, sameSite, maxAge });
+    this.#queuedRemember = value;
   }
 
   #now(): number {
