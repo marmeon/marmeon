@@ -291,7 +291,7 @@ export const CLUSTER_WORKER = 'MARMEON_CLUSTER_WORKER';
  * @internal Set by `marmeon build` to its own process id for the commands it runs after the first: they do not repeat what discovery
  * reported (the build phase says it once per build). A command skips the notice only when the value is the id of its parent process:
  * a value `marmeon build` did not set silences nothing unless it happens to be that id. Where the launcher starts Node a second time
- * (inside the Marmeon repository), the parent is the launcher and the notice repeats instead.
+ * (inside the Marmeon repository), it rebinds the value to its own pid for its child, the process that runs the command.
  */
 export const DISCOVERY_SAID = 'MARMEON_DISCOVERY_SAID';
 
@@ -413,105 +413,10 @@ export async function createApplication(
   const modules = definition.modules ?? [];
 
   const discovered = definition.discover === false ? undefined : await loadDiscoveredPackages({ root: definition.root });
-  const providers: ServiceProviderClass[] = [
-    ...((discovered?.providers ?? []) as ServiceProviderClass[]),
-    ...(definition.providers ?? []),
-    ...modules.flatMap((module) => module.providers ?? []),
-  ];
-
-  // Configuration from the app, its modules and every provider (packages bring their own) — and the environment, every app's.
-  const definitions = configDefinitions(definition, modules, providers);
-  // NODE_ENV resolved once for the process: the environment's, else the app's .env — `marmeon` did it already; a script
-  // that boots the app itself gets the same answer here. An app given its own `env` (a test fixture) decides for itself.
-  const resolved = options.env ? undefined : resolveEnvironment(definition.root);
-  const env = options.env ?? loadEnv(definition.root);
-
-  // An unknown NODE_ENV stops the start before anything asks it — also for an app given its own `env`.
-  environmentChecks.check(env);
   const phase = options.phase ?? 'run';
-  const { resolved: config, problems } = await validateConfig([...definitions], env);
-
-  if (problems.size > 0 && phase === 'run') throw invalidConfiguration(problems);
-  for (const [definition, value] of config) container.instance(definition, value);
-  // The build phase goes on without them — the runtime secrets a build has no business with. Whoever reads one learns why.
-  for (const [definition, issues] of problems) {
-    container.bind(definition, () => {
-      throw unavailableWhileBuilding(definition, issues);
-    });
-  }
-
-  const app = new Application({
-    root: definition.root,
-    container,
-    modules,
-    packages: discovered?.packages ?? [],
-    providers: Object.freeze([...providers]),
-    definition,
-    phase,
-  });
-
-  container.instance(Application, app);
-  container.instance(Container, container);
-  // Fields every log entry carries besides the request's or job's (@marmeon/otel: the active span's ids).
-  container.instance(LogContextSources, new LogContextSources());
-  // Fallback until a logging package (e.g. @marmeon/log) binds its own.
-  container.singleton(Logger, () => new ConsoleLogger({}, app));
-  container.singleton(Clock, () => new SystemClock());
-  // What may be shown or recorded of a value — packages add names (the session's cookie) while booting.
-  container.instance(Redactor, redactor);
-  // The solutions the development error page shows: every provider's `static solutions` (the specific ones), then the core's.
-  container.instance(
-    ErrorSolutions,
-    new ErrorSolutions([...providers.flatMap((Provider) => Provider.solutions ?? []), ...coreSolutions]),
-  );
-  // The readiness checks of `/up/ready`: the packages' (database, redis, cache, queue), then the app's and its modules'.
-  container.instance(
-    HealthChecks,
-    new HealthChecks([
-      ...providers.flatMap((Provider) => Provider.health ?? []),
-      ...(definition.health ?? []),
-      ...modules.flatMap((module) => module.health ?? []),
-    ]),
-  );
-  // Where the errors of requests, jobs, tasks and commands go: the log line, then every provider's `static errorReporters`, masked.
-  container.singleton(
-    ErrorReports,
-    () =>
-      new ErrorReports(
-        container.make(Logger),
-        container.make(Redactor),
-        container,
-        providers.flatMap((Provider) => Provider.errorReporters ?? []),
-        new Map(
-          providers.flatMap((Provider) => (Provider.errorReporters ?? []).map((Reporter) => [Reporter, Provider.name] as const)),
-        ),
-      ),
-  );
-  // A defaulted or optional constructor parameter of an injectable type is never injected: said once per class, in
-  // development — `container.warnings` keeps them for the error page.
-  if (environment.isDevelopment(env)) {
-    container.onWarning((warning) =>
-      guardedLog(() => container.make(Logger).warn(`Injection: ${warning.message}`, { class: warning.className })),
-    );
-  }
-
-  // One registry; a dispatcher per resolution, bound to the asking container (e.g. the request scope).
-  const events = new EventRegistry().add(definition.listeners ?? []).add(modules.flatMap((module) => module.listeners ?? []));
-
-  container.instance(EventRegistry, events);
-  // Queued listeners go to the app's ListenerQueue (@marmeon/queue); a test's EventFake sees every event first.
-  container.bind(
-    EventDispatcher,
-    (resolver) =>
-      new EventDispatcher(events, resolver, {
-        app,
-        queue: () => (container.has(ListenerQueue) ? container.make(ListenerQueue) : undefined),
-        ...(container.has(EventFake) ? { observer: container.make(EventFake) } : {}),
-      }),
-  );
-
-  // What discovery reports is said once per process, so it must be said once it is consumed: a provider that throws while it registers or
-  // boots would otherwise hide it, and the later loads of the process would not say it again. The core's own logger says it then.
+  // What discovery reports is said once per process, so it must be said once it is consumed: a start that fails anywhere after discovery
+  // (configuration, environment, register, boot) would otherwise hide it, and the later loads of the process would not say it again.
+  // The core's own logger says it then: the app's Logger binding may not exist yet.
   let said = false;
   const sayOnConsole = () => {
     // A worker of `marmeon start --workers=N` keeps these to itself: its primary said them once (see below).
@@ -521,61 +426,155 @@ export async function createApplication(
   };
 
   try {
+    const providers: ServiceProviderClass[] = [
+      ...((discovered?.providers ?? []) as ServiceProviderClass[]),
+      ...(definition.providers ?? []),
+      ...modules.flatMap((module) => module.providers ?? []),
+    ];
+
+    // Configuration from the app, its modules and every provider (packages bring their own) — and the environment, every app's.
+    const definitions = configDefinitions(definition, modules, providers);
+    // NODE_ENV resolved once for the process: the environment's, else the app's .env — `marmeon` did it already; a script
+    // that boots the app itself gets the same answer here. An app given its own `env` (a test fixture) decides for itself.
+    const resolved = options.env ? undefined : resolveEnvironment(definition.root);
+    const env = options.env ?? loadEnv(definition.root);
+
+    // An unknown NODE_ENV stops the start before anything asks it — also for an app given its own `env`.
+    environmentChecks.check(env);
+    const { resolved: config, problems } = await validateConfig([...definitions], env);
+
+    if (problems.size > 0 && phase === 'run') throw invalidConfiguration(problems);
+    for (const [definition, value] of config) container.instance(definition, value);
+    // The build phase goes on without them — the runtime secrets a build has no business with. Whoever reads one learns why.
+    for (const [definition, issues] of problems) {
+      container.bind(definition, () => {
+        throw unavailableWhileBuilding(definition, issues);
+      });
+    }
+
+    const app = new Application({
+      root: definition.root,
+      container,
+      modules,
+      packages: discovered?.packages ?? [],
+      providers: Object.freeze([...providers]),
+      definition,
+      phase,
+    });
+
+    container.instance(Application, app);
+    container.instance(Container, container);
+    // Fields every log entry carries besides the request's or job's (@marmeon/otel: the active span's ids).
+    container.instance(LogContextSources, new LogContextSources());
+    // Fallback until a logging package (e.g. @marmeon/log) binds its own.
+    container.singleton(Logger, () => new ConsoleLogger({}, app));
+    container.singleton(Clock, () => new SystemClock());
+    // What may be shown or recorded of a value — packages add names (the session's cookie) while booting.
+    container.instance(Redactor, redactor);
+    // The solutions the development error page shows: every provider's `static solutions` (the specific ones), then the core's.
+    container.instance(
+      ErrorSolutions,
+      new ErrorSolutions([...providers.flatMap((Provider) => Provider.solutions ?? []), ...coreSolutions]),
+    );
+    // The readiness checks of `/up/ready`: the packages' (database, redis, cache, queue), then the app's and its modules'.
+    container.instance(
+      HealthChecks,
+      new HealthChecks([
+        ...providers.flatMap((Provider) => Provider.health ?? []),
+        ...(definition.health ?? []),
+        ...modules.flatMap((module) => module.health ?? []),
+      ]),
+    );
+    // Where the errors of requests, jobs, tasks and commands go: the log line, then every provider's `static errorReporters`, masked.
+    container.singleton(
+      ErrorReports,
+      () =>
+        new ErrorReports(
+          container.make(Logger),
+          container.make(Redactor),
+          container,
+          providers.flatMap((Provider) => Provider.errorReporters ?? []),
+          new Map(
+            providers.flatMap((Provider) =>
+              (Provider.errorReporters ?? []).map((Reporter) => [Reporter, Provider.name] as const),
+            ),
+          ),
+        ),
+    );
+    // A defaulted or optional constructor parameter of an injectable type is never injected: said once per class, in
+    // development — `container.warnings` keeps them for the error page.
+    if (environment.isDevelopment(env)) {
+      container.onWarning((warning) =>
+        guardedLog(() => container.make(Logger).warn(`Injection: ${warning.message}`, { class: warning.className })),
+      );
+    }
+
+    // One registry; a dispatcher per resolution, bound to the asking container (e.g. the request scope).
+    const events = new EventRegistry().add(definition.listeners ?? []).add(modules.flatMap((module) => module.listeners ?? []));
+
+    container.instance(EventRegistry, events);
+    // Queued listeners go to the app's ListenerQueue (@marmeon/queue); a test's EventFake sees every event first.
+    container.bind(
+      EventDispatcher,
+      (resolver) =>
+        new EventDispatcher(events, resolver, {
+          app,
+          queue: () => (container.has(ListenerQueue) ? container.make(ListenerQueue) : undefined),
+          ...(container.has(EventFake) ? { observer: container.make(EventFake) } : {}),
+        }),
+    );
+
     app.register(providers);
     options.override?.(container);
+
+    // The build phase ends here: registered, not booted — no connection, no driver check, no secret needed.
+    if (phase === 'build') {
+      // What discovery reports (an unwritable .marmeon/, a dependency out of reach, a package with providers the app does not list) is said
+      // here too: `marmeon route:types` would otherwise write types for an app without those providers (no routes, no views) in silence.
+      // The core's own logger, not the app's binding: a build holds no secret, and the app's factory may read one or connect.
+      // `marmeon build` runs several of these commands: after the first it sets DISCOVERY_SAID, so the notice comes once per build.
+      if (process.env[DISCOVERY_SAID] !== String(process.ppid)) sayOnConsole();
+
+      return app;
+    }
+
+    // A worker of `marmeon start --workers=N` keeps the boot's warnings to itself: its primary said them once. Only in a
+    // node:cluster worker — the variable left in an operator's environment must not silence a single process.
+    const quiet = process.env[CLUSTER_WORKER] === '1' && cluster.isWorker ? quietWhileBooting(container) : undefined;
+
+    try {
+      await app.boot();
+      // The error reporters are built now, outside any request: what their constructors start is the app's, not a request's.
+      if (providers.some((Provider) => Provider.errorReporters?.length)) container.make(ErrorReports);
+      // An out-of-date manifest in a read-only .marmeon/: discovered in memory — said once per process, in the app's log.
+      if (discovered?.warning && !said) {
+        // Said once the app's logger took it, or the console when that logger throws — a sink that rejected may have written it, so it is not said again.
+        guardedWarn(container.make(Logger), discovered.warning);
+        said = true;
+      }
+
+      // The logger is made here, outside the guard: a factory that throws fails the start (the catch around the whole start says what discovery found).
+      // Both lines below are said once per process, so a sink that throws would lose them: they go to the console instead.
+      for (const warning of resolved?.warnings ?? []) guardedWarn(container.make(Logger), warning);
+
+      // Modules that changed since `marmeon build`: they were analysed at start — said once per process.
+      const staleInjections = takeInjectionWarning();
+
+      if (staleInjections) guardedWarn(container.make(Logger), staleInjections);
+    } finally {
+      quiet?.end();
+    }
+
+    // A queued listener in an app without a queue fails the start, not its first dispatch.
+    const queued = events.all().find((binding) => isQueuedListener(binding.listener));
+
+    if (queued && !container.has(ListenerQueue)) throw new ConfigError(missingListenerQueue(queued.listener as { name: string }));
+
+    return app;
   } catch (error) {
     if (phase !== 'build' || process.env[DISCOVERY_SAID] !== String(process.ppid)) sayOnConsole();
     throw error;
   }
-
-  // The build phase ends here: registered, not booted — no connection, no driver check, no secret needed.
-  if (phase === 'build') {
-    // What discovery reports (an unwritable .marmeon/, a dependency out of reach, a package with providers the app does not list) is said
-    // here too: `marmeon route:types` would otherwise write types for an app without those providers (no routes, no views) in silence.
-    // The core's own logger, not the app's binding: a build holds no secret, and the app's factory may read one or connect.
-    // `marmeon build` runs several of these commands: after the first it sets DISCOVERY_SAID, so the notice comes once per build.
-    if (process.env[DISCOVERY_SAID] !== String(process.ppid)) sayOnConsole();
-
-    return app;
-  }
-
-  // A worker of `marmeon start --workers=N` keeps the boot's warnings to itself: its primary said them once. Only in a
-  // node:cluster worker — the variable left in an operator's environment must not silence a single process.
-  const quiet = process.env[CLUSTER_WORKER] === '1' && cluster.isWorker ? quietWhileBooting(container) : undefined;
-
-  try {
-    await app.boot();
-    // The error reporters are built now, outside any request: what their constructors start is the app's, not a request's.
-    if (providers.some((Provider) => Provider.errorReporters?.length)) container.make(ErrorReports);
-    // An out-of-date manifest in a read-only .marmeon/: discovered in memory — said once per process, in the app's log.
-    if (discovered?.warning && !said) {
-      // Said once the app's logger took it, or the console when that logger throws — a sink that rejected may have written it, so it is not said again.
-      guardedWarn(container.make(Logger), discovered.warning);
-      said = true;
-    }
-
-    // The logger is made here, outside the guard: a factory that throws fails the start (the catch below says what discovery found).
-    // Both lines below are said once per process, so a sink that throws would lose them: they go to the console instead.
-    for (const warning of resolved?.warnings ?? []) guardedWarn(container.make(Logger), warning);
-
-    // Modules that changed since `marmeon build`: they were analysed at start — said once per process.
-    const staleInjections = takeInjectionWarning();
-
-    if (staleInjections) guardedWarn(container.make(Logger), staleInjections);
-  } catch (error) {
-    // Whatever fails while booting (a provider, the logger's factory) leaves what discovery found to the console before the error leaves.
-    sayOnConsole();
-    throw error;
-  } finally {
-    quiet?.end();
-  }
-
-  // A queued listener in an app without a queue fails the start, not its first dispatch.
-  const queued = events.all().find((binding) => isQueuedListener(binding.listener));
-
-  if (queued && !container.has(ListenerQueue)) throw new ConfigError(missingListenerQueue(queued.listener as { name: string }));
-
-  return app;
 }
 
 /** Reading configuration the build phase left out: which variables, and why the build does not have them. */
