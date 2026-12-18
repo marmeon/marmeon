@@ -424,7 +424,11 @@ export class SocialAccountStore {
       // row of other users and the end of the table until the commit: that matters in a transaction of the app that wraps the call, as the reset's own runs at READ COMMITTED.
       // Even by id, a transaction of the app at REPEATABLE READ or SERIALIZABLE keeps the gaps of the `(user_id, provider)` index around the user's entries locked until its commit.
       for (const row of owned) {
-        const result = await db.deleteFrom(SOCIAL_ACCOUNTS_TABLE).where('id', '=', row.id).executeTakeFirst();
+        const result = await db
+          .deleteFrom(SOCIAL_ACCOUNTS_TABLE)
+          .where('id', '=', row.id)
+          .where('user_id', '=', userId)
+          .executeTakeFirst();
 
         deleted += Number(result.numDeletedRows);
       }

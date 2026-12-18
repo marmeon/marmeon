@@ -350,7 +350,7 @@ export class DatabaseAccessTokens extends AccessTokenStore {
         let deleted = 0;
 
         for (const id of ids)
-          for (const result of await db.deleteFrom(this.#table).where('id', '=', id).execute())
+          for (const result of await db.deleteFrom(this.#table).where('id', '=', id).where('user_id', '=', userId).execute())
             deleted += Number(result.numDeletedRows);
 
         return deleted;

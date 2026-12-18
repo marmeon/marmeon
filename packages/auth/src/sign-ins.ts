@@ -735,7 +735,7 @@ export class DatabaseSignIns extends SignInStore {
         .map((signIn) => signIn.id)
         .filter((id) => id !== keep);
 
-      for (const id of ids) await db.deleteFrom(this.#table).where('id', '=', id).execute();
+      for (const id of ids) await db.deleteFrom(this.#table).where('id', '=', id).where('user_id', '=', userId).execute();
 
       return ids;
     });

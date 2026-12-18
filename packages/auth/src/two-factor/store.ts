@@ -85,7 +85,7 @@ export async function deleteRecoveryCodes(
     await db.selectFrom(table).select('id').where('user_id', '=', userId).orderBy('code_hash', 'asc').forUpdate().execute()
   ).map((row) => row.id);
 
-  for (const id of ids) await db.deleteFrom(table).where('id', '=', id).execute();
+  for (const id of ids) await db.deleteFrom(table).where('id', '=', id).where('user_id', '=', userId).execute();
 }
 
 /** What the store keeps for an account's authenticator: the secret still encrypted (the service decrypts it). */

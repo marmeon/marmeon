@@ -364,6 +364,33 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
     },
   );
 
+  describe.each(CASES.filter((spec) => spec.columns.includes(' primary key') && spec.columns.startsWith('id ')))(
+    '$store, a removal for one account, on a table where two accounts share an id',
+    (spec) => {
+      it('leaves the row of the other account', async () => {
+        await run(`drop table if exists \`${spec.table}\``);
+        await run(
+          `create table \`${spec.table}\` (${spec.columns.replace(' primary key', '')}, key ix_id (id)${spec.key ? `, ${spec.key.clause}` : ''}) engine = InnoDB`,
+        );
+        await run(spec.seed);
+        await run(
+          spec.table === 'sign_ins'
+            ? `insert into sign_ins (id, user_id, signed_in_at, last_seen_at, created_at, updated_at) values ('${SIGN_IN}', 2, '2000-01-01', '2000-01-01', '2000-01-01', '2000-01-01')`
+            : "insert into personal_access_tokens (id, user_id, name, token_hash, abilities, created_at, updated_at) values (1, 2, 'n', 'other', '[]', now(), now())",
+        );
+        const store = spec.make(bad);
+        const entry = store.deletes.find((candidate) => candidate.name === (spec.table === 'sign_ins' ? 'endAll' : 'revokeAll'))!;
+
+        await entry.run();
+        expect(
+          (await sql<{ user_id: number }>`select user_id from ${sql.id(spec.table)}`.execute(db())).rows.map((row) =>
+            Number(row.user_id),
+          ),
+        ).toEqual([2]);
+      });
+    },
+  );
+
   describe.each(CASES)('$store on a table that is not InnoDB', (spec) => {
     const engine = new RegExp(
       `^\\[marmeon:D6\\] The table ${spec.table} uses the engine "MyISAM", not InnoDB, and ${spec.store} on MySQL needs InnoDB's transactions and row locks\\. To make it so, run alter table ${spec.table} engine = InnoDB\\.$`,
@@ -616,6 +643,34 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
       60_000,
     );
 
+    it('leaves the recovery codes and the passkey of another account alone when an id is shared, on a table the checks refuse', async () => {
+      const connections = await migrated('fixture');
+      const { twoFactor, passkeys } = stores(connections);
+
+      await twoFactor.replaceRecoveryCodes(1, ['a']);
+      expect((await passkeys.create(passkey('credential-1'))).ok).toBe(true);
+      await idOnlyIndexed(connections, 'two_factor_recovery_codes');
+      await idOnlyIndexed(connections, 'passkeys');
+      await sql
+        .raw("insert into two_factor_recovery_codes (id, user_id, code_hash) values (1, 2, 'b')")
+        .execute(connections.get<any>());
+      await sql
+        .raw(
+          "insert into passkeys (id, user_id, user_handle, credential_id, public_key, algorithm, sign_count, transports, aaguid, backup_eligible, backed_up, name) values (1, 2, 'h', 'credential-2', 'pk', -7, 0, '[]', '0', 0, 0, 'key')",
+        )
+        .execute(connections.get<any>());
+
+      await twoFactor.removeTotp(1, { lastFactor: true });
+      await passkeys.removeAll(1);
+      const left = async (table: string) =>
+        (await sql<{ user_id: number }>`select user_id from ${sql.id(table)}`.execute(connections.get<any>())).rows.map((row) =>
+          Number(row.user_id),
+        );
+
+      expect(await left('two_factor_recovery_codes')).toEqual([2]);
+      expect(await left('passkeys')).toEqual([2]);
+    }, 60_000);
+
     it('refuses the two-factor store when the recovery codes table is not InnoDB, with the statement that mends it', async () => {
       const connections = await migrated('fixture');
       const { twoFactor } = stores(connections);
@@ -772,6 +827,34 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
       await check.pass();
       expect(asked).toBe(1);
     });
+
+    it('does not make a caller inside a transaction wait for a check another call started', async () => {
+      const { connections, close } = await migratedConnections('mysql');
+
+      closers.push(close);
+      let release!: () => void;
+      let asked = 0;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const check = new StoreTableCheck(connections, 'the access-token store', async () => {
+        // The check of the call outside a transaction waits here: it has not started its queries.
+        if (++asked === 1) await gate;
+
+        return { tables: [{ table: 'personal_access_tokens', migration: 'a migration', unique: [] }], keep: true };
+      });
+      const outside = check.pass();
+      const inside = connections.transaction(() => check.pass()).then(() => 'resolved');
+      const timeout = new Promise<string>((resolve) => setTimeout(() => resolve('waited for the other check'), 3000).unref());
+
+      try {
+        expect(await Promise.race([inside, timeout])).toBe('resolved');
+      } finally {
+        release();
+      }
+
+      await outside;
+      await check.pass();
+      expect(asked).toBe(2);
+    }, 30_000);
 
     it('is not failed by the transaction of another caller that started the check and ended first', async () => {
       const { connections, close } = await migratedConnections('mysql');

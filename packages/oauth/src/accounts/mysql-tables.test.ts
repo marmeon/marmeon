@@ -227,6 +227,28 @@ describe.runIf(MYSQL_URL !== undefined)('the social_accounts table on MySQL', ()
     );
   }, 60_000);
 
+  it('leaves the account of another user alone when removeAll() runs on a table where two users share an id', async () => {
+    const { connections, store } = await fresh();
+
+    await run(connections, 'insert into users (id) values (2)');
+    expect((await store.create(USER, social())).ok).toBe(true);
+    await run(
+      connections,
+      'alter table social_accounts modify id bigint unsigned not null auto_increment, drop primary key, add key ix_id (id)',
+    );
+    await run(
+      connections,
+      "insert into social_accounts (id, user_id, provider, provider_id, created_at, updated_at) select id, 2, 'gitlab', 'gl-1', now(), now() from social_accounts",
+    );
+
+    expect(await store.removeAll(USER)).toBe(1);
+    expect(
+      (await sql<{ user_id: number }>`select user_id from social_accounts`.execute(connections.get<any>())).rows.map((row) =>
+        Number(row.user_id),
+      ),
+    ).toEqual([2]);
+  }, 60_000);
+
   it('refuses removeLinkById() on a refused table with D6, before it deletes anything', async () => {
     const { connections, store } = await fresh();
     const created = await store.create(USER, social());

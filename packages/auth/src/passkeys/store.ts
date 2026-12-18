@@ -471,7 +471,7 @@ export class PasskeyStore extends TwoFactorState {
         await db.selectFrom(this.#passkeys).select('id').where('user_id', '=', userId).orderBy('id', 'asc').forUpdate().execute()
       ).map((row) => row.id);
 
-      for (const id of ids) await db.deleteFrom(this.#passkeys).where('id', '=', id).execute();
+      for (const id of ids) await db.deleteFrom(this.#passkeys).where('id', '=', id).where('user_id', '=', userId).execute();
     };
 
     await (onMysql(this.#connections) ? mysqlTransaction(this.#connections, work) : this.#connections.transaction(work));
