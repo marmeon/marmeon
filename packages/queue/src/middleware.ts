@@ -41,11 +41,6 @@ export function rateLimited<J extends { readonly schema: StandardSchemaV1 } = { 
       const { limitsOf } = await import('@marmeon/cache/internal');
       const limits = limitsOf(given, (reason) => new QueueError(`rateLimited() of ${context.job.name} ${reason}.`)).map(
         (found) => {
-          // Fewer than one attempt can never be met: the job would wait for ever with its attempts untouched.
-          if (found.maxAttempts < 1)
-            throw new QueueError(
-              `rateLimited() of ${context.job.name}: a limit allows at least 1 attempt per window, not ${found.maxAttempts}.`,
-            );
           if (found.decaySeconds > MAX_DELAY_SECONDS)
             throw new QueueError(
               `rateLimited() of ${context.job.name}: a window is at most ${MAX_DELAY_SECONDS} seconds, not ${found.decaySeconds}.`,

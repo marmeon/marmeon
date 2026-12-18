@@ -323,7 +323,8 @@ class HalfJob {
   static readonly job = 'rate.half';
   static readonly schema = schema;
   static readonly tries = 1;
-  static readonly middleware = [rateLimited(Limit.perMinute(0.5))];
+  // `Limit` refuses fewer than 1 attempt when it is made; one changed afterwards must not hold the job for ever either.
+  static readonly middleware = [rateLimited(Object.assign(Limit.perMinute(1), { maxAttempts: 0.5 }))];
   handle(): void {
     handled.push('half');
   }
@@ -1058,9 +1059,9 @@ describe('rateLimited()', () => {
   );
 
   it.each([
-    ['an empty list', 'rate.empty-list'],
-    ['a limit below one attempt', 'rate.half'],
-  ])('fails the attempt for %s, without calling handle(), instead of holding the job for ever', async (_name, job) => {
+    ['an empty list', 'rate.empty-list', 'needs at least one Limit'],
+    ['a limit below one attempt', 'rate.half', 'whose numbers were changed into ones it could not have been made with'],
+  ])('fails the attempt for %s, without calling handle(), instead of holding the job for ever', async (_name, job, message) => {
     const { application, driver, push, run, events } = await rig();
 
     await using _ = application;
@@ -1068,7 +1069,10 @@ describe('rateLimited()', () => {
     expect(await run()).toMatchObject({ released: 0, failed: 1 });
     expect(handled).toEqual([]);
     expect(driver.entries()).toEqual([]);
-    expect(events.find((event): event is JobFailed => event instanceof JobFailed)?.error).toBeInstanceOf(QueueError);
+    const error = events.find((event): event is JobFailed => event instanceof JobFailed)?.error;
+
+    expect(error).toBeInstanceOf(QueueError);
+    expect((error as Error).message).toContain(message);
   });
 
   it.each([
