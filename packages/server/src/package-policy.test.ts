@@ -144,7 +144,7 @@ const withoutEpoch = (html: string) => html.replace(/"epoch":"[^"]+"/, '"epoch":
 
 /** The document of the test renderer around the page object `page` and the markup `app`. */
 const documentOf = (page: string, app: string) =>
-  `<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><title>Marmeon</title><script type="application/json" id="marmeon-page">${page}</script>\n</head>\n  <body><div id="app">${app}</div></body>\n</html>`;
+  `<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>Marmeon</title><script type="application/json" id="marmeon-page">${page}</script>\n</head>\n  <body><div id="app">${app}</div></body>\n</html>`;
 
 describe("the document of a package's entry", () => {
   it("gets the strict default policy with the response's nonce when no route or app sets one", async () => {
@@ -160,7 +160,7 @@ describe("the document of a package's entry", () => {
     expect(nonceOf(body)).toBe(nonce);
     expect(body.match(new RegExp(`nonce="${nonce.replace(/[+/=]/g, '\\$&')}"`, 'g'))!.length).toBeGreaterThanOrEqual(3);
     expect(body.replaceAll(nonce, 'N').replace(/"epoch":"[^"]+"/, '"epoch":"E"')).toBe(
-      '<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><title>Marmeon</title><!--marmeon:package-entry-->\n<script type="module" async crossorigin src="/assets/pkg-status-a.js" nonce="N"></script>\n<link rel="stylesheet" crossorigin href="/assets/pkg-status-a.css" nonce="N">\n<link rel="modulepreload" crossorigin href="/assets/shared-a.js" nonce="N">\n<script type="application/json" id="marmeon-page">{"component":"status::Index","props":{},"url":"/status","version":"status-v","entry":"status","epoch":"E"}</script>\n</head>\n  <body><div id="app"><p>status::Index</p></div></body>\n</html>',
+      '<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>Marmeon</title><!--marmeon:package-entry-->\n<script type="module" async crossorigin src="/assets/pkg-status-a.js" nonce="N"></script>\n<link rel="stylesheet" crossorigin href="/assets/pkg-status-a.css" nonce="N">\n<link rel="modulepreload" crossorigin href="/assets/shared-a.js" nonce="N">\n<script type="application/json" id="marmeon-page">{"component":"status::Index","props":{},"url":"/status","version":"status-v","entry":"status","epoch":"E"}</script>\n</head>\n  <body><div id="app"><p>status::Index</p></div></body>\n</html>',
     );
     // A new response, a new nonce.
     expect(STRICT.exec((await app.request('/status', { headers: html })).headers.get('content-security-policy')!)![1]).not.toBe(

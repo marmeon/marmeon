@@ -174,6 +174,10 @@ describe('createProductionRenderer — a package entry of its own', () => {
     expect(html).toContain('<link rel="modulepreload" href="/assets/Index-f6.js" crossorigin nonce="N0NCE">');
     expect(html).not.toMatch(/index-a1|Home-b2/);
     expect(html).not.toContain('__marmeon_csp_nonce__');
+    // A phone lays the document out at its own width.
+    expect(html.match(/<meta name="viewport"[^>]*>/g)).toEqual([
+      '<meta name="viewport" content="width=device-width, initial-scale=1" />',
+    ]);
     // The nonce sits on every tag the server wrote.
     expect(
       [...html.matchAll(/<(?:script|link)\b[^>]*>/g)].filter(

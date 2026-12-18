@@ -496,7 +496,7 @@ describe('the development error page — only for the hosts the development rout
 
         expect(body).toContain('Server Error');
         expect(body.replace(/"epoch":"[^"]+"/, '"epoch":"E"')).toBe(
-          '<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><title>Marmeon</title><script type="application/json" id="marmeon-page">{"component":"system/errors/Error","props":{"status":500,"title":"Server Error","message":"Server Error","exception":null},"url":"/explode/7?secret=q1","version":null,"epoch":"E"}</script>\n</head>\n  <body><div id="app"></div></body>\n</html>',
+          '<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>Marmeon</title><script type="application/json" id="marmeon-page">{"component":"system/errors/Error","props":{"status":500,"title":"Server Error","message":"Server Error","exception":null},"url":"/explode/7?secret=q1","version":null,"epoch":"E"}</script>\n</head>\n  <body><div id="app"></div></body>\n</html>',
         );
         const json = await kernel.request('/explode/7', { headers: { accept: 'application/json', host } });
 

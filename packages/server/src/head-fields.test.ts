@@ -69,7 +69,7 @@ const withoutEpoch = (html: string) => html.replace(/"epoch":"[^"]+"/, '"epoch":
 const PROFILE = '{"component":"users/Show","props":{},"url":"/profile","version":null,"epoch":"E"}';
 /** The test renderer's document around `head` and the page object `page`. */
 const documentOf = (head: string, page: string) =>
-  `<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><title>Marmeon</title>${head}<script type="application/json" id="marmeon-page">${page}</script>\n</head>\n  <body><div id="app"><main>shell</main></div></body>\n</html>`;
+  `<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>Marmeon</title>${head}<script type="application/json" id="marmeon-page">${page}</script>\n</head>\n  <body><div id="app"><main>shell</main></div></body>\n</html>`;
 
 describe('the document head names the app, not the request', () => {
   it('builds absolute URLs from APP_URL', async () => {

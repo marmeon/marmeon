@@ -142,7 +142,7 @@ async function boot({ env = {}, override }: { env?: Record<string, string>; over
 
 /** The `/hello` document for a locale, as `normalized` leaves it: the per-request epoch is a placeholder and the CSRF token is removed. */
 const helloDocument = (locale: 'en' | 'de', props: string) =>
-  `<!doctype html>\n<html lang="${locale}">\n  <head><meta charset="utf-8" /><title>Marmeon</title><script type="application/json" id="marmeon-page">{"component":"shop/Hello","props":{${props}},"url":"/hello","version":null,"locale":"${locale}","fallbackLocale":"en","epoch":"EPOCH"}</script>\n</head>\n  <body><div id="app"></div></body>\n</html>`;
+  `<!doctype html>\n<html lang="${locale}">\n  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>Marmeon</title><script type="application/json" id="marmeon-page">{"component":"shop/Hello","props":{${props}},"url":"/hello","version":null,"locale":"${locale}","fallbackLocale":"en","epoch":"EPOCH"}</script>\n</head>\n  <body><div id="app"></div></body>\n</html>`;
 const normalized = (html: string) => html.replace(/"epoch":"[^"]*"/, '"epoch":"EPOCH"').replace(/,"csrf":"[^"]*"/, '');
 const EN_PROPS =
   '"errors":{},"_old":null,"_conflict":null,"_form":null,"greeting":"Hello Ada","cart":"2 items in your cart","html":"Use \\u003cb>bold\\u003c/b> & \\u003cimg src=x onerror=alert(1)>"';
