@@ -208,6 +208,7 @@ export class DatabaseAccessTokens extends AccessTokenStore {
         table: this.#table,
         migration: this.#table === ACCESS_TOKEN_TABLE ? KIT_MIGRATION : CUSTOM_TABLE_MIGRATION,
         unique: [
+          { columns: ['id'], why: 'a token is touched and revoked by its id, which must name one row' },
           { columns: ['token_hash'], why: 'a token is found by its hash, so two rows with one hash would make one token two' },
         ],
       },

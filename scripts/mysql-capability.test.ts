@@ -445,6 +445,7 @@ const WITHOUT_LIST: Readonly<
       'packages/oauth/src/accounts/store.test.ts',
       'packages/oauth/src/accounts/stub-migration.test.ts',
       'packages/oauth/src/accounts/social-accounts.test.ts',
+      'packages/oauth/src/accounts/mysql-tables.test.ts',
     ],
     docs: { page: 'docs/oauth.md', anchor: 'mysql' },
   },

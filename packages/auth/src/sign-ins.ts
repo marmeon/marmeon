@@ -241,7 +241,7 @@ export class DatabaseSignIns extends SignInStore {
       {
         table: this.#table,
         migration: this.#table === SIGN_INS_TABLE ? 'the migration of `marmeon make:sign-ins-table`' : CUSTOM_TABLE_MIGRATION,
-        unique: [],
+        unique: [{ columns: ['id'], why: 'a sign-in is read, written and ended by its id, which must name one row' }],
       },
     ]);
   }

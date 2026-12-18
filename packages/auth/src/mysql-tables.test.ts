@@ -335,6 +335,35 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
     });
   });
 
+  describe.each(CASES.filter((spec) => spec.columns.includes(' primary key') && spec.columns.startsWith('id ')))(
+    '$store on a table whose id is only an index',
+    (spec) => {
+      const why =
+        spec.table === 'sign_ins'
+          ? 'a sign-in is read, written and ended by its id, which must name one row'
+          : 'a token is touched and revoked by its id, which must name one row';
+      const message = `[marmeon:D6] The table ${spec.table} has no unique index on id, and ${spec.store} on MySQL needs one: ${why}. To make it so, run alter table ${spec.table} add unique (\`id\`); it fails while two rows share those values.`;
+      const remakeWithPlainId = async () => {
+        await run(`drop table if exists \`${spec.table}\``);
+        await run(
+          `create table \`${spec.table}\` (${spec.columns.replace(' primary key', '')}, key ix_id (id)${spec.key ? `, ${spec.key.clause}` : ''}) engine = InnoDB`,
+        );
+      };
+
+      it('refuses with the exact message, writes no row, and runs once the statement of the message has been run', async () => {
+        await remakeWithPlainId();
+        const store = spec.make(bad);
+
+        expect(await refusedWith(() => store.write())).toBe(message);
+        expect(await refusedWith(() => store.read())).toBe(message);
+        expect(await count(spec.table)).toBe(0);
+        await run(statementOf(message));
+        await store.write();
+        expect(await count(spec.table)).toBe(1);
+      });
+    },
+  );
+
   describe.each(CASES)('$store on a table that is not InnoDB', (spec) => {
     const engine = new RegExp(
       `^\\[marmeon:D6\\] The table ${spec.table} uses the engine "MyISAM", not InnoDB, and ${spec.store} on MySQL needs InnoDB's transactions and row locks\\. To make it so, run alter table ${spec.table} engine = InnoDB\\.$`,
@@ -536,6 +565,56 @@ describe.runIf(MYSQL_URL !== undefined)('the tables of the auth stores on MySQL'
       await expect(twoFactor.find(1)).rejects.toThrow(/\[marmeon:D6\]/);
       expect(await rows(connections, 'two_factor_authentications')).toBe(0);
     }, 60_000);
+
+    /** The primary key of `table` goes and its `id` stays as a plain index: two rows can then share an id. */
+    const idOnlyIndexed = async (connections: Connections, table: string) => {
+      await sql
+        .raw(`alter table \`${table}\` modify id bigint unsigned not null auto_increment, drop primary key, add key ix_id (id)`)
+        .execute(connections.get<any>());
+    };
+    const idRefusal = (table: string, store: string, why: string) =>
+      `[marmeon:D6] The table ${table} has no unique index on id, and ${store} on MySQL needs one: ${why}. To make it so, run alter table ${table} add unique (\`id\`); it fails while two rows share those values.`;
+
+    it.each([
+      ['two_factor_authentications', 'a setup is replaced by its id, which must name one row'],
+      ['two_factor_recovery_codes', 'a recovery code is deleted by its id, which must name one row'],
+    ] as const)(
+      'refuses the two-factor store when the id of %s is only an index, and writes no row',
+      async (table, why) => {
+        const connections = await migrated('fixture');
+        const { twoFactor } = stores(connections);
+
+        await idOnlyIndexed(connections, table);
+        const message = idRefusal(table, 'the two-factor store', why);
+
+        expect(await refusedWith(() => twoFactor.startSetup(1, 'encrypted'))).toBe(message);
+        expect(await rows(connections, 'two_factor_authentications')).toBe(0);
+        await sql.raw(statementOf(message)).execute(connections.get<any>());
+        await twoFactor.startSetup(1, 'encrypted');
+        expect(await rows(connections, 'two_factor_authentications')).toBe(1);
+      },
+      60_000,
+    );
+
+    it.each([
+      ['passkeys', 'a passkey is updated and removed by its id, which must name one row'],
+      ['two_factor_recovery_codes', 'a recovery code is deleted by its id, which must name one row'],
+    ] as const)(
+      'refuses the passkey store when the id of %s is only an index',
+      async (table, why) => {
+        const connections = await migrated('fixture');
+        const { passkeys } = stores(connections);
+
+        await idOnlyIndexed(connections, table);
+        const message = idRefusal(table, 'the passkey store', why);
+
+        expect(await refusedWith(() => passkeys.create(passkey('credential-1')))).toBe(message);
+        expect(await rows(connections, 'passkeys')).toBe(0);
+        await sql.raw(statementOf(message)).execute(connections.get<any>());
+        expect((await passkeys.create(passkey('credential-1'))).ok).toBe(true);
+      },
+      60_000,
+    );
 
     it('refuses the two-factor store when the recovery codes table is not InnoDB, with the statement that mends it', async () => {
       const connections = await migrated('fixture');

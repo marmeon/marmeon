@@ -202,6 +202,7 @@ export class PasskeyStore extends TwoFactorState {
             table: this.#passkeys,
             migration: this.#passkeys === PASSKEYS_TABLE ? KIT_MIGRATION : CUSTOM_TABLE_MIGRATION,
             unique: [
+              { columns: ['id'], why: 'a passkey is updated and removed by its id, which must name one row' },
               found
                 ? { columns: [HASH_COLUMN], why: 'a credential is found by its hash, and belongs to one account' }
                 : {
@@ -220,7 +221,7 @@ export class PasskeyStore extends TwoFactorState {
           {
             table: this.#recoveryCodes,
             migration: twoFactorMigration(this.#recoveryCodes, RECOVERY_CODES_TABLE),
-            unique: [],
+            unique: [{ columns: ['id'], why: 'a recovery code is deleted by its id, which must name one row' }],
             optional: true,
           },
         ],

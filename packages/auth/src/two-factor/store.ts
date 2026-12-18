@@ -134,13 +134,14 @@ export class TwoFactorStore extends TwoFactorState {
         table: this.#twoFactor,
         migration: this.#twoFactor === TWO_FACTOR_TABLE ? KIT_MIGRATION : CUSTOM_TABLE_MIGRATION,
         unique: [
+          { columns: ['id'], why: 'a setup is replaced by its id, which must name one row' },
           { columns: ['user_id'], why: 'an account has one authenticator, and a second setup replaces an unconfirmed one' },
         ],
       },
       {
         table: this.#recoveryCodes,
         migration: this.#recoveryCodes === RECOVERY_CODES_TABLE ? KIT_MIGRATION : CUSTOM_TABLE_MIGRATION,
-        unique: [],
+        unique: [{ columns: ['id'], why: 'a recovery code is deleted by its id, which must name one row' }],
       },
     ]);
   }

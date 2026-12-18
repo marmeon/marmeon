@@ -72,7 +72,7 @@ export class AuthServiceProvider implements ServiceProvider {
 ```
 
 On MySQL the store refuses with [D6](errors.md#server-error-codes) a table that is not InnoDB, and an authenticator table
-without a unique index on `user_id` ([MySQL](authentication.md#mysql)).
+without a unique index on `id` and on `user_id`, and a recovery-codes table without one on `id` ([MySQL](authentication.md#mysql)).
 
 `TwoFactorState` answers which factors an account has (`factors()`), since when (`enabledSince()`, the earliest confirmation) and removes them all (`removeAll()`). `TwoFactorState` is an abstract class: a source of your own extends it and implements all three, see [your own stores](authentication.md#your-own-stores). Without a binding it says "none" and asks nothing, so an app that does
 not bind it behaves exactly as before. Removing the binding later switches two-factor authentication off for every account: users
