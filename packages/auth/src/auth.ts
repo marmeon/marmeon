@@ -498,11 +498,14 @@ export class Auth {
    * Invariant: the caller has proven a passkey of exactly this account, with user verification, a challenge used once.
    * `checkedAgainst` is the account as the caller read it before it verified the assertion: only that state is bound (see `#verified`).
    * A fresh read that no longer fits it — a reset, a new key or an ending landed meanwhile — is `expired`, as at `attempt()`.
+   * `stillHolds` is the caller's last check, asked after the session key is written and before anything is signed in: `false` is
+   * `expired` with nothing written (no sign-in, no event, no cleared count); a throw leaves nothing signed in either.
    */
   async [SIGN_IN_VERIFIED](
     verifiedUserId: AuthUserId | string | number,
     options: { readonly remember?: boolean } = {},
     checkedAgainst?: Credentials,
+    stillHolds?: () => Promise<boolean>,
   ): Promise<Result<AuthUser, { readonly kind: 'expired' }>> {
     const found = await this.#guard.users().findById(verifiedUserId as never);
 
@@ -512,6 +515,7 @@ export class Auth {
     const keyed = await this.#withSessionKey(checkedAgainst ?? found, 'Passkeys.signIn()');
 
     if (!keyed) return err({ kind: 'expired' });
+    if (stillHolds !== undefined && !(await stillHolds())) return err({ kind: 'expired' });
     (await this.#completeSignIn(keyed, { remember: options.remember === true }, 'passkey')).announce();
     this.#write('confirmedAt', this.#now());
     this.#write('twoFactorAt', this.#now());
@@ -899,7 +903,11 @@ export class Auth {
 
     // An account created under the id of the one that was verified (a delete and a new row during the slow check) has no other trace
     // when neither has a key, the one case `sameState()` cannot tell apart: its password hash is not the one that was verified.
-    if (credentials.sessionKey === null && current.sessionKey === null && current.passwordHash !== credentials.passwordHash)
+    if (
+      typeof credentials.sessionKey !== 'string' &&
+      typeof current.sessionKey !== 'string' &&
+      current.passwordHash !== credentials.passwordHash
+    )
       return false;
 
     return this.#guard.fingerprints.sameState(current, credentials);
@@ -1766,7 +1774,9 @@ export class Auth {
    * `credentials`, with a session key: an account without one gets a fresh one (`updateSessionKey(id, key, null)`, which only writes over
    * none), because a binding over no key could not be told apart from one of a deleted account that had the same id. `undefined` when
    * another request wrote a key first, or when the account read back after the write is not the one that was read: a delete and a new
-   * account under the same id before the write puts the key on the new row, where its password hash tells it apart.
+   * account under the same id before the write puts the key on the new row, where its password hash tells it apart. It cannot tell two
+   * accounts apart that have neither a key nor a password (a passwordless sign-in): `Passkeys.signIn()` looks its passkey up again after the
+   * sign-in for that.
    */
   async #withSessionKey(credentials: Credentials, caller: string): Promise<Credentials | undefined> {
     if (typeof credentials.sessionKey === 'string') return credentials;

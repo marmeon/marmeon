@@ -406,7 +406,9 @@ export class Passkeys {
     // Only the account state the assertion was checked against is signed in: a reset or an ending in between makes it `expired` (and so `invalid` here).
     const signedIn =
       checked.ok && account.credentials !== undefined
-        ? await this.#auth[SIGN_IN_VERIFIED](checked.value.userId, options, account.credentials)
+        ? await this.#auth[SIGN_IN_VERIFIED](checked.value.userId, options, account.credentials, () =>
+            this.#stillTheirs(checked.value),
+          )
         : undefined;
 
     if (checked.ok && signedIn?.ok) return ok(signedIn.value);
@@ -414,6 +416,16 @@ export class Passkeys {
     await this.#limiter.hit(this.#signInKey(), SIGN_IN_WINDOW.seconds);
 
     return checked.ok ? err({ kind: 'invalid' }) : checked;
+  }
+
+  /**
+   * Whether `passkey` is still that account's: the account may have been replaced under its id while the session key was written (an
+   * account without a password and without a key looks the same to the key write), and then its passkey is gone or another row's.
+   */
+  async #stillTheirs(passkey: PasskeyRecord): Promise<boolean> {
+    const still = await this.#store.findByCredentialId(passkey.credentialId);
+
+    return still !== undefined && still.id === passkey.id && String(still.userId) === String(passkey.userId);
   }
 
   /**

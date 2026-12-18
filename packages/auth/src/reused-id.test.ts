@@ -47,7 +47,7 @@ class AppUsers extends MemoryUsers<AuthUser> {
     hook?.();
     const found = await super.findById(id);
 
-    return this.omitHash && found ? { ...found, passwordHash: null } : found;
+    return this.#shaped(found, this.omitHash);
   }
 
   /** Runs once before the next first key write: another request landing between the read of the account and the write. */
@@ -86,6 +86,20 @@ class AppUsers extends MemoryUsers<AuthUser> {
 
   /** A provider whose `findById()` leaves the password hash out. */
   omitHash = false;
+
+  /** A provider that answers `undefined` for an account without a key, not `null`. */
+  undefinedForNoKey = false;
+
+  override async findForSignIn(identifier: string) {
+    return this.#shaped(await super.findForSignIn(identifier), false);
+  }
+
+  #shaped<C extends { passwordHash: unknown; sessionKey: unknown }>(found: C | undefined, withoutHash: boolean) {
+    if (found === undefined) return found;
+    const shaped = { ...found, passwordHash: withoutHash ? null : found.passwordHash };
+
+    return this.undefinedForNoKey && shaped.sessionKey === null ? { ...shaped, sessionKey: undefined as never } : shaped;
+  }
 }
 
 const app = new AppUsers();
@@ -212,6 +226,7 @@ async function boot(driver: 'memory' | 'file', options: { factor?: boolean } = {
   app.beforeKeyWrite = undefined;
   app.afterKeyWrite = undefined;
   app.omitHash = false;
+  app.undefinedForNoKey = false;
   office.rows.clear();
   Failures.seen = [];
   const application = await createApplication(
@@ -535,27 +550,35 @@ describe.each(['app', 'office'] as const)('a reset link of a deleted account, th
 });
 
 describe('a sign-in whose password check spans the deletion of its account', () => {
-  it('does not sign the holder of the old password into a new account that took the id, and writes no key for it', async () => {
-    const { hasher, browser } = await boot('memory');
-    const newHash = await hasher.make('new password');
+  it.each([
+    ['null', false],
+    ['undefined', true],
+  ])(
+    'does not sign the holder of the old password into a new account that took the id, a provider answering %s for no key, and writes no key for it',
+    async (_form, undefinedForNoKey) => {
+      const { hasher, browser } = await boot('memory');
 
-    app.add(OLD, await hasher.make('old password'));
-    // The slow check has verified the old password; the account is deleted and another one, without a key either, takes the id.
-    app.beforeRead = () => {
-      app.rows.delete(7);
-      app.add(NEW, newHash);
-    };
+      app.undefinedForNoKey = undefinedForNoKey;
+      const newHash = await hasher.make('new password');
 
-    const device = browser();
+      app.add(OLD, await hasher.make('old password'));
+      // The slow check has verified the old password; the account is deleted and another one, without a key either, takes the id.
+      app.beforeRead = () => {
+        app.rows.delete(7);
+        app.add(NEW, newHash);
+      };
 
-    expect((await device.send('app', 'login', login(OLD.email, 'old password'))).body).toEqual({
-      ok: false,
-      kind: 'invalid-credentials',
-    });
-    expect(Failures.seen).toEqual([OLD.email]);
-    expect((await device.send('app', 'who')).body).toEqual(GUEST);
-    expect(app.rows.get(7)!.key, 'no key is written for the new account').toBeNull();
-  });
+      const device = browser();
+
+      expect((await device.send('app', 'login', login(OLD.email, 'old password'))).body).toEqual({
+        ok: false,
+        kind: 'invalid-credentials',
+      });
+      expect(Failures.seen).toEqual([OLD.email]);
+      expect((await device.send('app', 'who')).body).toEqual(GUEST);
+      expect(app.rows.get(7)!.key, 'no key is written for the new account').toBeNull();
+    },
+  );
 });
 
 describe('the first key write of an account that is replaced just before it', () => {
