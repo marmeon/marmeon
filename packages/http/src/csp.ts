@@ -1,5 +1,6 @@
-import { Logger, token } from '@marmeon/core';
+import { Logger, Redactor, token } from '@marmeon/core';
 import { guardedLog } from '@marmeon/core/internal';
+import { routeLabel, type LabeledRoute } from '@marmeon/router/internal';
 import {
   editableResponse,
   RequestNonce,
@@ -128,10 +129,12 @@ export function contentSecurityPolicy(options: ContentSecurityPolicyOptions = {}
   const ContentSecurityPolicy = class {
     readonly #nonce: RequestNonce;
     readonly #logger: Logger;
+    readonly #redactor: Redactor;
 
-    constructor(nonce: RequestNonce, logger: Logger) {
+    constructor(nonce: RequestNonce, logger: Logger, redactor: Redactor) {
       this.#nonce = nonce;
       this.#logger = logger;
+      this.#redactor = redactor;
     }
 
     async handle(ctx: HttpContext, next: Next<{}>): Promise<Response> {
@@ -162,7 +165,8 @@ export function contentSecurityPolicy(options: ContentSecurityPolicyOptions = {}
       warnIfSharedNonce(
         this.#logger,
         warned,
-        ctx.route?.path ?? new URL(ctx.request.url).pathname,
+        ctx.route,
+        (text) => this.#redactor.text(text),
         response,
         "Keep the page private (no cacheControl('public …')) or leave it out of contentSecurityPolicy().",
       );
@@ -177,25 +181,38 @@ export function contentSecurityPolicy(options: ContentSecurityPolicyOptions = {}
 const DEFAULT_PIECES = compilePolicy(DEFAULT_CSP).pieces;
 
 /**
- * @internal The kernel's too. Logs once per path (`warned` keeps the paths) that a response with a nonce asks shared caches to keep
- * itself: a shared cache would hand the same nonce to everybody.
+ * @internal The kernel's too. Logs once per route (`warned` keeps their labels) that a response with a nonce asks shared caches to
+ * keep itself: a shared cache would hand the same nonce to everybody. The line names the route as declared, never the request's
+ * path: a value in a path can be a secret no mask knows. `mask` is the app's redaction, for a secret written into a pattern; the
+ * message is never masked by the logger. Responses outside any route share one line.
  */
-export function warnIfSharedNonce(logger: Logger, warned: Set<string>, path: string, response: Response, remedy: string): void {
+export function warnIfSharedNonce(
+  logger: Logger,
+  warned: Set<string>,
+  route: LabeledRoute | undefined,
+  mask: (text: string) => string,
+  response: Response,
+  remedy: string,
+): void {
   const cache = response.headers.get('cache-control')?.toLowerCase() ?? '';
 
   if (!/\bpublic\b|\bs-maxage\b/.test(cache)) return;
-  if (warned.has(path) || warned.size > 100) return;
-  warned.add(path);
-  // Once per path: the mark is taken back when the sink did not take the line, so the next response tries again.
+  const label = route === undefined ? undefined : mask(routeLabel(route));
+  // The empty key stands for every response outside any route; a route's label is never empty (it starts with its methods).
+  const key = label ?? '';
+
+  if (warned.has(key) || warned.size > 100) return;
+  warned.add(key);
+  // Once per route: the mark is taken back when the sink did not take the line, so the next response tries again.
   const taken = guardedLog(() =>
     logger.warn(
-      `${path} is cached publicly (Cache-Control: ${cache}) and carries a CSP nonce: a shared cache hands the same nonce to everybody, ` +
-        `and a script injected into the page could reuse it. ${remedy}`,
-      { path },
+      `${label === undefined ? 'A page outside any route' : `The route ${label}`} is cached publicly (Cache-Control: ${cache}) and carries a CSP nonce: ` +
+        `a shared cache hands the same nonce to everybody, and a script injected into the page could reuse it. ${remedy}`,
+      label === undefined ? {} : { route: label },
     ),
   );
 
-  if (!taken) warned.delete(path);
+  if (!taken) warned.delete(key);
 }
 
 /**

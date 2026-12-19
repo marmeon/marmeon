@@ -499,6 +499,18 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   const pages = new WeakMap<Request, PageSummary>();
   const parameters = new WeakMap<Request, Record<string, string>>();
 
+  // The error lines about islands and layer bases name routes as declared, never a URL: a value in a path can be a secret no mask
+  // knows. Only the debug refusal of an island names the path it was asked for, for the developer who debugs it.
+  /** The page an island was asked for on. */
+  const pageSubject = (request: Request): string => {
+    const route = matched.get(request);
+
+    return route ? `the route ${redactor.text(routeLabel(route))}` : 'a page outside any route';
+  };
+  /** The route a layer's base reaches. */
+  const baseSubject = (route: RouteDefinition | undefined): string =>
+    route ? `of the route ${redactor.text(routeLabel(route))}` : 'outside any route';
+
   /**
    * An island, resolved in-process while its page renders: a GET of its URL with the page request's cookies and
    * headers plus `x-marmeon-region: island`, matched by the route table and run through the island route's own middleware and
@@ -511,14 +523,16 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     const target = new URL(url, base);
 
     if (target.origin !== base.origin) {
-      guardedLog(() => logger.error(`An island comes from this site, not from ${target.origin} (${redactor.text(url)})`));
+      guardedLog(() =>
+        logger.error(`An island comes from this site, not from ${target.origin} (on ${pageSubject(parent.request)})`),
+      );
 
       return { status: 'exception', failure: {} };
     }
 
     // A path, as the page names it (`router.url()`): not a full URL, and not a path the parser folds into another host.
     if (sitePath(url) === undefined) {
-      guardedLog(() => logger.error(`An island is the path of a route of this site (${redactor.text(url)})`));
+      guardedLog(() => logger.error(`An island is the path of a route of this site (on ${pageSubject(parent.request)})`));
 
       return { status: 'exception', failure: {} };
     }
@@ -598,7 +612,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       if (response === 'timeout') {
         guardedLog(() =>
           logger.error(
-            `The island ${redactor.text(`${target.pathname}${target.search}`)} took longer than ${islandTimeoutMs} ms — it shows its error`,
+            `The island of the route ${redactor.text(routeLabel(route))} took longer than ${islandTimeoutMs} ms — it shows its error`,
           ),
         );
 
@@ -614,7 +628,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       return await regionResultOf(response);
     } catch (error) {
       guardedLog(() =>
-        logger.error(`Resolving the island ${redactor.text(`${target.pathname}${target.search}`)} failed`, {
+        logger.error(`Resolving the island of the route ${redactor.text(routeLabel(route))} failed`, {
           exception: redactor.text(printable(error)),
         }),
       );
@@ -670,7 +684,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       return { status: 'unavailable', httpStatus: response.status };
     } catch (error) {
       guardedLog(() =>
-        logger.error(`Resolving the layer base ${redactor.text(`${target.pathname}${target.search}`)} failed`, {
+        logger.error(`Resolving the layer base ${baseSubject(routeAt(target))} failed`, {
           exception: redactor.text(printable(error)),
         }),
       );
@@ -692,6 +706,12 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     debug: showsDebug,
     islands: dispatchIsland,
     layerBases: dispatchLayerBase,
+    routeOf: (url, parent) => {
+      const own = new URL(parent.request.url);
+      const target = URL.parse(url, own);
+
+      return target?.origin === own.origin ? routeAt(target) : undefined;
+    },
     onDeferredError: (error, request) => reportLate(error, request, 'deferred'),
   });
 
@@ -1354,7 +1374,8 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       warnIfSharedNonce(
         logger,
         packageCacheWarned,
-        matched.get(request)?.path ?? new URL(request.url).pathname,
+        matched.get(request),
+        (text) => redactor.text(text),
         final,
         "Keep the document private (no cacheControl('public …')), or give its route group a contentSecurityPolicy() without NONCE.",
       );

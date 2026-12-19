@@ -84,7 +84,7 @@ import {
 } from '@marmeon/http/internal';
 import { UPLOAD_HEADER } from '@marmeon/http/protocol';
 import { addVary, EXPECTS_JSON_VARY, ownResponse, RequestNonce, type ResponseContext } from '@marmeon/router';
-import { localLocation, routeLabel, sizedJson, sizedResponse } from '@marmeon/router/internal';
+import { localLocation, routeLabel, sizedJson, sizedResponse, type LabeledRoute } from '@marmeon/router/internal';
 import { urlFor } from '@marmeon/router/url';
 import {
   defaultToResponse,
@@ -431,6 +431,11 @@ export interface ResponseFactoryOptions {
    * shows the layer over the neutral surface.
    */
   layerBases?: (url: string, parent: PageParent) => Promise<LayerBaseResult>;
+  /**
+   * The route an island's or a layer base's URL reaches — the kernel's. The error lines about them name that route, never the URL:
+   * a value in a path can be a secret no mask knows. Without it, they name none.
+   */
+  routeOf?: (url: string, parent: PageParent) => LabeledRoute | undefined;
 }
 
 /**
@@ -474,6 +479,7 @@ export function createResponseFactory(
     islands,
     deferredTimeoutMs = 10_000,
     layerBases,
+    routeOf,
     onPage,
     onDeferredError,
   }: ResponseFactoryOptions = {},
@@ -481,6 +487,12 @@ export function createResponseFactory(
   // What the error lines below mask their text with: the app's (the names its packages add — the session cookie — count too).
   const redactor = app?.container.has(Redactor) ? app.container.make(Redactor) : new Redactor();
   const describe = (error: unknown) => errorFields(error, redactor);
+  // An island's or a layer base's route as its error line names it: as declared, never the URL the page asked for.
+  const routeAtUrl = (url: string, parent: PageParent): string => {
+    const route = routeOf?.(url, parent);
+
+    return route === undefined ? 'outside any route' : `of the route ${redactor.text(routeLabel(route))}`;
+  };
   // The version of the document the view renders in; the renderer throws (`H16`) for a view no document can show.
   const versionOf = (view: string): string | null => {
     const name = renderer.documentOf?.(view);
@@ -534,13 +546,13 @@ export function createResponseFactory(
     const resolveIsland =
       islands && !isPrefetch(request)
         ? async (url: string): Promise<RegionResult> => {
-            const result = await islands(url, { request, scope, requestId, ...entryOf(shownView(page)) });
+            const parent = { request, scope, requestId, ...entryOf(shownView(page)) };
+            const result = await islands(url, parent);
 
             if (result.status === 'exception')
               guardedLog(() =>
-                logger.error(`The island ${redactor.text(url)} on [${page.component}] failed — it shows its error`, {
+                logger.error(`The island ${routeAtUrl(url, parent)} on [${page.component}] failed — it shows its error`, {
                   component: page.component,
-                  island: redactor.text(url),
                   status: result.failure.status,
                 }),
               );
@@ -720,7 +732,7 @@ export function createResponseFactory(
         if (answer.httpStatus >= 500)
           guardedLog(() =>
             logger.error(
-              `The base ${redactor.text(failed)} of the layer [${layer.component}] failed (${answer.httpStatus}) — the layer shows alone`,
+              `The base ${routeAtUrl(failed, parent)} of the layer [${layer.component}] failed (${answer.httpStatus}) — the layer shows alone`,
               { component: layer.component },
             ),
           );
