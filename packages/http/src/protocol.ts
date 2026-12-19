@@ -9,8 +9,9 @@ import type { ViewProps } from './view.ts';
 /**
  * With an action's answer: the flash messages it delivers — JSON, URI-encoded (header values are ASCII). An action
  * is shown to the user (`useAction`), so it takes the messages its controller flashed instead of leaving them for later.
- * At most 1 KB, encoded, for a client that sends {@link FLASH_BODY_HEADER}; larger ones travel in the body — except on a 409
- * that changes the document (it drops the header) and beside a body that is no plain JSON (the header stays).
+ * At most 1 KB, encoded, for a client that sends {@link FLASH_BODY_HEADER}; larger ones travel in the body — except beside a body
+ * that is no plain JSON (the header stays), and on the 409 of a sign-in or sign-out (`ClearClientHistory` drops it: that
+ * client leaves).
  */
 export const FLASH_HEADER = 'x-marmeon-flash';
 

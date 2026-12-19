@@ -1221,7 +1221,8 @@ export async function toRegionResponse(response: Response): Promise<Response> {
  * - never kept by any cache (`no-store`, whatever the route set): the answer is about who asked, at that moment;
  * - when `request` sends `x-marmeon-flash-body: true` and the flash messages exceed {@link FLASH_HEADER_LIMIT}, the body becomes
  *   `{ status, data?, flash }` and the header goes: a redirect is then a `200` that keeps `x-marmeon-redirect`. A body that is
- *   no plain JSON (encoded, another type) or a header that is no array of messages keeps the answer as it is.
+ *   no plain JSON (encoded, another type), a header that is no array of messages, and a 409 with `x-marmeon-location` keep the
+ *   answer as it is.
  */
 export async function toActionResponse(response: Response, request: Request): Promise<Response> {
   const headers = new Headers(response.headers);
@@ -1247,7 +1248,7 @@ export async function toActionResponse(response: Response, request: Request): Pr
     return messages ? flashBody(204, undefined, messages, headers) : ownResponse(new Response(null, { status: 204, headers }));
   }
 
-  if (messages && !isRedirectStatus(response.status) && isPlainJson(response)) {
+  if (messages && isPlainJson(response)) {
     const bytes = new Uint8Array(await response.arrayBuffer());
     let data: unknown;
 
@@ -1283,8 +1284,6 @@ function isPlainJson(response: Response): boolean {
   return response.body === null || (response.headers.get('content-type') ?? '').toLowerCase().includes('json');
 }
 
-const isRedirectStatus = (status: number): boolean => status >= 300 && status < 400;
-
 /**
  * The most an action's `x-marmeon-flash` header carries, encoded. nginx's default buffer of 4 or 8 KB holds the status line and
  * every header of an answer: the cookies and the app's own headers need the rest, so larger messages travel in the body.
@@ -1293,7 +1292,7 @@ export const FLASH_HEADER_LIMIT = 1024;
 
 /** The envelope `{ status, data?, flash }` as the body of `headers`' answer: a null-body status answers 200, the envelope keeps the original. */
 function flashBody(status: number, data: unknown, flash: unknown[], headers: Headers): Response {
-  for (const name of [FLASH_HEADER, 'content-length', 'content-type', 'etag']) headers.delete(name);
+  for (const name of [FLASH_HEADER, 'content-length', 'content-type', 'content-encoding', 'etag']) headers.delete(name);
   headers.set(FLASH_BODY_HEADER, 'true');
   const nullBody = status === 204 || status === 205 || status === 304;
 

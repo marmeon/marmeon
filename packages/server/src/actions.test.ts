@@ -177,6 +177,16 @@ describe('createHttpKernel — flash messages too big for the header', async () 
           headers: { 'content-type': 'application/json', 'content-encoding': 'gzip', 'x-marmeon-flash': BIG },
         }),
     );
+    Route.post(
+      '/gzipped-redirect',
+      () =>
+        new Response(GZIPPED, {
+          status: 303,
+          headers: { location: '/done', 'content-encoding': 'gzip', 'x-marmeon-flash': BIG },
+        }),
+    );
+    Route.post('/multiple', () => Response.json({ a: 1 }, { status: 300, headers: { 'x-marmeon-flash': BIG } }));
+    Route.post('/unchanged', () => new Response(null, { status: 304, headers: { 'x-marmeon-flash': BIG } }));
     Route.post('/malformed', () => Response.json({ ok: 1 }, { headers: { 'x-marmeon-flash': '%'.repeat(2000) } }));
     Route.post('/notarray', () =>
       Response.json({ ok: 1 }, { headers: { 'x-marmeon-flash': encodeURIComponent(JSON.stringify({ a: lines })) } }),
@@ -384,6 +394,39 @@ describe('createHttpKernel — flash messages too big for the header', async () 
     expect(response.headers.get(FLASH_HEADER)).toBe(BIG);
     expect(response.headers.get('content-encoding')).toBe('gzip');
     expect(Buffer.from(await response.arrayBuffer()).equals(GZIPPED)).toBe(true);
+  });
+
+  it('drops the encoding of the body of a redirect it turns into an envelope', async () => {
+    const response = await send('/gzipped-redirect', BODY);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-encoding')).toBeNull();
+    expect(response.headers.get(FLASH_HEADER)).toBeNull();
+    expect(await response.json()).toEqual({ status: 204, flash: [expect.objectContaining({ key: 'bulk' })] });
+    expect(await throughApp('/gzipped-redirect')).toMatchObject({ ok: true, kind: 'redirect', redirect: '/done' });
+  });
+
+  it('wraps a 3xx without a location like any other status: 300 with its data, 304 answered with 200 and no data', async () => {
+    const multiple = await send('/multiple', BODY);
+
+    expect(multiple.status).toBe(300);
+    expect(await multiple.json()).toEqual({ status: 300, data: { a: 1 }, flash: [expect.objectContaining({ key: 'bulk' })] });
+    const unchanged = await send('/unchanged', BODY);
+
+    expect(unchanged.status).toBe(200);
+    expect(unchanged.headers.get(FLASH_HEADER)).toBeNull();
+    expect(await unchanged.json()).toEqual({ status: 304, flash: [expect.objectContaining({ key: 'bulk' })] });
+    // The client reads a 3xx it was not told to follow as an exception with that status, as without the envelope.
+    expect(await throughApp('/multiple')).toEqual({
+      ok: false,
+      kind: 'exception',
+      exception: { type: 'server', status: 300, message: undefined },
+    });
+    expect(await throughApp('/unchanged')).toEqual({
+      ok: false,
+      kind: 'exception',
+      exception: { type: 'server', status: 304, message: undefined },
+    });
   });
 
   it.each([
