@@ -851,12 +851,18 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     /**
      * The handler's answer, and the request it was given. Invalid input sent back to the form keeps its errors in the session: without a
      * started one (an API route, a failure before StartSession ran) that redirect could only fail, so the handler is asked again as for a
-     * JSON client. An answer of the handler's own is kept: it saw the request as the client sent it.
+     * JSON client. Any other answer is kept, a redirect that keeps no data too: the handler saw the request as the client sent it. Judged
+     * by the scope the answer is rendered with; a redirect of another copy of the package, without `keepsData`, counts as keeping data.
      */
-    const ask = (translator?: Translator): { result: unknown; asked: Request } => {
+    const ask = (translator: Translator | undefined, rendering: Container | undefined): { result: unknown; asked: Request } => {
       const result = handlerResult(handler.render(error, request, { debug: showsDebug(failed), translator }));
 
-      if (!(error instanceof ValidationError) || !isRedirectResult(result) || sessionStarted(scope))
+      if (
+        !(error instanceof ValidationError) ||
+        !isRedirectResult(result) ||
+        sessionStarted(rendering) ||
+        (typeof result.keepsData === 'function' && !result.keepsData())
+      )
         return { result, asked: request };
       const asked = acceptingJson(request);
 
@@ -868,7 +874,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     try {
       // In the request's language, when a translator is bound (@marmeon/i18n) — the error page, its title, validation messages.
       const translator = scope?.has(Translator) ? scope.make(Translator) : undefined;
-      const { result, asked } = ask(translator);
+      const { result, asked } = ask(translator, scope);
 
       if (showsDebug(failed)) {
         const developed = await developmentError(error, result, failed, asked);
@@ -897,7 +903,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       // The fallback page is the app's, rendered without the scope: a package document made earlier in this request is not the answer.
       if (scope?.has(RequestNonce)) unmarkPackageDocument(scope.make(RequestNonce));
       try {
-        const { result, asked } = ask();
+        const { result, asked } = ask(undefined, undefined);
 
         return await toResponse(result, { request: asked });
       } catch {

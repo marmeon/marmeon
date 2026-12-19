@@ -85,6 +85,16 @@ class RedirectingHandler extends RecordingHandler {
   }
 }
 
+/** Sends invalid input to a page of its own, keeping nothing: a redirect that needs no session. */
+class PlainRedirectHandler extends RecordingHandler {
+  override render(error: unknown, request: Request, options: ExceptionRenderOptions): unknown {
+    if (!(error instanceof ValidationError)) return super.render(error, request, options);
+    asked.push(request.headers.get('accept'));
+
+    return new RedirectResult('/failed?invalid=1');
+  }
+}
+
 /** Refuses a request with `x-refuse` before the session starts: a failure ahead of StartSession on a web route. */
 class RefuseEarly {
   async handle(ctx: HttpContext, next: () => Promise<Response>) {
@@ -152,6 +162,15 @@ describe('invalid input on a request without a session', () => {
 
     expect(response.status).toBe(422);
     expect(await response.text()).toBe('<p>Check the title.</p>');
+    expect(asked).toEqual(['text/html']);
+  });
+
+  it('keeps a redirect of the app’s own handler that keeps no data: it needs no session', async () => {
+    const kernel = await boot(WITH_SESSION, PlainRedirectHandler);
+    const response = await kernel.request('/api/stateless-notes', { ...FORM, headers: { accept: 'text/html' } });
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe('/failed?invalid=1');
     expect(asked).toEqual(['text/html']);
   });
 
