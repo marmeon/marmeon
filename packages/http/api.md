@@ -3091,6 +3091,8 @@ export declare const BROWSER_LOG_EVENT = "marmeon:browser-log";
 export declare const CONFLICT_HEADER = "x-marmeon-conflict";
 // ENTRY_HEADER
 export declare const ENTRY_HEADER = "x-marmeon-entry";
+// FLASH_BODY_HEADER
+export declare const FLASH_BODY_HEADER = "x-marmeon-flash-body";
 // FLASH_HEADER
 export declare const FLASH_HEADER = "x-marmeon-flash";
 // FLASH_WAITING_HEADER

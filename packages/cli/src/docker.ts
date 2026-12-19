@@ -338,6 +338,13 @@ server {
 	ssl_certificate_key ${systemd ? '/etc/letsencrypt/live/example.com/privkey.pem' : '/etc/nginx/certs/privkey.pem'};
 	# SERVER_MAX_BODY_MB of the app (default 8).
 	client_max_body_size 8m;
+	# The status line and every header of the app's answer must fit one buffer, or nginx answers 502 (upstream sent too big
+	# header). Its default is one memory page (4k or 8k). For useAction() and useTable(), larger flash messages of an
+	# action travel in its body (docs/actions.md#the-result), but cookies and headers an app adds count too.
+	# proxy_buffers is here because with only proxy_buffer_size 16k the default proxy_busy_buffers_size (32k) exceeds the
+	# default buffers on a host with 4k pages, and nginx -t refuses to start.
+	proxy_buffer_size 16k;
+	proxy_buffers 8 16k;
 	# No gzip for documents: a compressed page that carries a secret (the CSRF token) is what BREACH reads. The assets arrive
 	# compressed already (marmeon build writes .br/.gz).
 	gzip off;

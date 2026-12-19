@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import * as adapter from './client/adapter.ts';
 import * as page from './page.ts';
 import * as protocol from './protocol.ts';
+import { flashBodyOf } from './protocol.ts';
 import type { PageObject, RegionObject } from './protocol.ts';
 
 describe('@marmeon/http/protocol', () => {
@@ -51,5 +52,29 @@ describe('@marmeon/http/protocol', () => {
         'locale' | 'fallbackLocale' | 'timeZone' | 'urlLocales' | 'alternates' | 'streamedProps' | 'layer' | 'layers' | 'flash'
       >
     >();
+  });
+
+  it('reads an envelope of flash messages only when it is one: flashBodyOf fails closed', () => {
+    const flash = [{ id: 'a', key: 'k', data: 1 }];
+
+    expect(flashBodyOf({ status: 200, data: { a: 1 }, flash })).toEqual({ status: 200, data: { a: 1 }, flash });
+    expect(flashBodyOf({ status: 204, flash })).toEqual({ status: 204, flash });
+    for (const bad of [
+      null,
+      undefined,
+      'x',
+      7,
+      { flash },
+      { status: 99, flash },
+      { status: 600, flash },
+      { status: 200.5, flash },
+      { status: '200', flash },
+      { status: 200, flash: 'x' },
+      { status: 200 },
+      { status: 204, data: 1, flash },
+      { status: 205, data: 1, flash },
+      { status: 304, data: 1, flash },
+    ])
+      expect(flashBodyOf(bad), JSON.stringify(bad)).toBeUndefined();
   });
 });

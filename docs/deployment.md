@@ -396,6 +396,12 @@ The template turns `http2 on`, sets the forwarded headers itself instead of pass
 between two reads of a response, longer than the live heartbeat of 20 seconds. The app turns nginx's buffering off for each live
 stream with `X-Accel-Buffering: no`.
 
+The template gives nginx 16 KB for the status line and headers of an answer. With nginx's default of 4 or 8 KB (one memory page),
+a large cookie or a header your app adds makes nginx answer `502`. For `useAction()` and `useTable()`, larger flash messages of an
+action travel in the body of its JSON answer (see [the result](actions.md#the-result)), but cookies and other headers count too.
+A `deploy/nginx.conf` written by an earlier version lacks
+`proxy_buffer_size 16k` and `proxy_buffers 8 16k`: copy both lines from a new one, or run `marmeon make:docker --nginx --force`.
+
 The template limits a request body to 8 MB, as `SERVER_MAX_BODY_MB` does, except in `location /_marmeon/uploads/`: it lets the
 bytes of an upload to a local disk through without a body limit and without buffering them. The app limits each upload to the
 size it announced, and reads no byte before the signature of the URL, the session and the open upload have been checked. A
@@ -418,6 +424,8 @@ with 600 seconds, set `SERVER_KEEP_ALIVE_TIMEOUT_SECONDS=620`.
 Check that a proxy speaks HTTP/2 to the browser and passes responses on without buffering them. Some proxies buffer by default
 or end a response after a fixed time, so test live updates behind them before you rely on them. A proxy that probes the app
 should probe `/up/ready` when you set `SERVER_SHUTDOWN_DELAY_SECONDS`, so it notices a stopping instance.
+A proxy also limits the size of an answer's headers (nginx: `proxy_buffer_size`), so check that limit against your cookies and
+headers.
 
 ### Trusted proxies
 

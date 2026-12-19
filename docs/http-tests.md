@@ -197,7 +197,7 @@ live validation, each marked by its own headers. A view sends a request the way 
 | `reloading<Controller>(component, { only, except })` | A partial reload of the page on screen. |
 | `islanding()`, `island(name, params, query)` | The request of an island. `island()` takes the route's name. |
 | `layering()`, `layer(name, params, query)` | The request of a layer. `layer()` opens one by the route's name. |
-| `acting()` | An action, as `useAction()` sends it. |
+| `acting()` | An action, as `useAction()` sends it. An answer whose flash messages came in the body shows the status and data the client reads. |
 | `validating(...fields)` | A live validation of those fields. The controller never runs. |
 
 Every one of these sends `x-marmeon: 1`, the version of the page protocol (`PROTOCOL_VERSION` in `@marmeon/http/protocol`). A

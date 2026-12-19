@@ -1315,7 +1315,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     // A live validation's answer is never cached, and a redirect of its route (a guest-only page) is reported, not followed.
     else if (live) response = await toLiveValidationResponse(response);
     // An action's redirect is reported, not followed — and its answer is never cached.
-    else if (isActionRequest(request)) response = await toActionResponse(response);
+    else if (isActionRequest(request)) response = await toActionResponse(response, request);
     // A page visit's and an upload target's `fetch` follow redirects and would carry its CSRF header to another origin: that one becomes a full load.
     else if (isVisit(request.headers) || upload) response = await leaveForeignRedirect(response, request);
     // A package's document without a policy of its own — after every middleware, so a route group's or the app's policy came first and stays.

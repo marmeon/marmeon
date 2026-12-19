@@ -261,7 +261,8 @@ describe('marmeon make:docker', { timeout: 30_000 }, () => {
   });
 
   it('--caddy: Caddy in front (h2/h3, TLS), the web container unpublished and trusting it; --nginx: X-Forwarded-* set, buffering off for streams', async () => {
-    const caddy = makeDocker(pnpmApp(), '--caddy');
+    const caddyRoot = pnpmApp();
+    const caddy = makeDocker(caddyRoot, '--caddy');
     const compose = caddy.file('compose.production.yaml');
 
     expect(compose).toContain('image: caddy:2');
@@ -273,6 +274,7 @@ describe('marmeon make:docker', { timeout: 30_000 }, () => {
     expect(caddyfile).toContain('{$APP_DOMAIN} {');
     expect(caddyfile).toContain('reverse_proxy web:3000');
     expect(caddyfile).not.toMatch(/^\s*encode/m);
+    expect(existsSync(join(caddyRoot, 'deploy/nginx.conf'))).toBe(false);
 
     const nginx = makeDocker(pnpmApp(), '--nginx');
     const conf = nginx.file('deploy/nginx.conf');
@@ -324,6 +326,23 @@ describe('marmeon make:docker', { timeout: 30_000 }, () => {
       // Only the upload location lifts the limit; the server block keeps 8m for everything else.
       expect(conf.match(/client_max_body_size/g)).toHaveLength(2);
       expect(conf).toMatch(/^\tclient_max_body_size 8m;$/m);
+    }
+  });
+
+  it('--nginx: 16k for the status line and headers of an answer, at the server level of the 443 block only', () => {
+    for (const options of [[], ['--systemd']]) {
+      const conf = makeDocker(pnpmApp(), '--nginx', ...options).file('deploy/nginx.conf');
+      const tls = conf.slice(conf.indexOf('listen 443'));
+      const plain = conf.slice(0, conf.indexOf('listen 443'));
+      const locations = [...conf.matchAll(/^\tlocation (?:\^~ )?(\S+) \{\n([\s\S]*?)^\t\}$/gm)].map(([, , body]) => body!);
+
+      expect(locations).toHaveLength(2);
+      for (const line of ['proxy_buffer_size 16k;', 'proxy_buffers 8 16k;']) {
+        expect(conf.split(line)).toHaveLength(2);
+        expect(tls).toMatch(new RegExp(`^\\t${line}$`, 'm'));
+        expect(plain).not.toContain(line);
+        for (const body of locations) expect(body).not.toContain(line);
+      }
     }
   });
 
