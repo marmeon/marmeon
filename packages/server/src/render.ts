@@ -1286,7 +1286,7 @@ function isPlainJson(response: Response): boolean {
 const isRedirectStatus = (status: number): boolean => status >= 300 && status < 400;
 
 /**
- * The most an action's `x-marmeon-flash` header carries, encoded. nginx's default buffer of 4 KB holds the status line and
+ * The most an action's `x-marmeon-flash` header carries, encoded. nginx's default buffer of 4 or 8 KB holds the status line and
  * every header of an answer: the cookies and the app's own headers need the rest, so larger messages travel in the body.
  */
 export const FLASH_HEADER_LIMIT = 1024;
