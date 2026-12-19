@@ -673,3 +673,13 @@ describe('types', () => {
     expect(check).toBeTypeOf('function');
   });
 });
+
+describe('RedirectResult.keepsData', () => {
+  it('is true for what needs a session — with(), withErrors(), flash(), a conflict — and false for a plain redirect', () => {
+    expect(new RedirectResult('/').keepsData()).toBe(false);
+    expect(new RedirectResult('/').with('status', 'Sent.').keepsData()).toBe(true);
+    expect(new RedirectResult('/').withErrors({ title: ['Required.'] }).keepsData()).toBe(true);
+    expect(new RedirectResult('/').flash('toast' as never, { message: 'Saved.' } as never).keepsData()).toBe(true);
+    expect(new RedirectResult('/').withConflict({ message: 'Changed.', current: {} }).keepsData()).toBe(true);
+  });
+});
