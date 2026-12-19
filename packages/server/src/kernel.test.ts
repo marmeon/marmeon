@@ -995,7 +995,10 @@ describe('createHttpKernel — answers that set a cookie are never shared', asyn
     }
 
     expect(warned.filter((message) => message.includes('GET /items/:id'))).toHaveLength(1);
-    expect(warned[0]).toContain('sets a cookie, so it is sent as private');
+    expect(warned[0]).toBe(
+      'The route GET /items/:id asks shared caches to keep its answer, but the answer sets a cookie, so it is sent as private. ' +
+        'Serve the route without the session (a group without StartSession), or drop public.',
+    );
   });
 
   it('keeps public on an answer that sets no cookie', async () => {

@@ -151,7 +151,7 @@ The document of a [package's entry](package-pages.md#pages-of-a-package) never g
 
 This holds for the first load of a page, for the page without server rendering, and for the page the browser renders after server rendering failed. The error page of a first load is the app's document, so it follows the app's policy. The default does not restrict styles, images or connections: add those directives to the group's policy for the area.
 
-A package document that a shared cache may keep (`Cache-Control: public` or `s-maxage`) still gets the default, with a nonce, and the app logs the [same warning](#pages-in-a-shared-cache) once per path. Keep such a document private, or give its route group a policy without `NONCE`.
+A package document that a shared cache may keep (`Cache-Control: public` or `s-maxage`) still gets the default, with a nonce, and the app logs the [same warning](#pages-in-a-shared-cache) once per route. Keep such a document private, or give its route group a policy without `NONCE`.
 
 The documents of your app are not affected: an app without package entries sends no header and carries no nonce unless it uses `contentSecurityPolicy()`.
 
@@ -171,8 +171,10 @@ still gets the policy of `contentSecurityPolicy()`, and the guard adds `X-Frame-
 
 A nonce must be secret to work. A page that a CDN or another shared cache keeps, through `Cache-Control: public` or `s-maxage`,
 would hand the same nonce to every visitor, and a script injected into the page could read it and reuse it. When such a page
-carries a nonce, the app logs a warning once per path. Keep pages with a nonce private, or give a cached page a policy without
-`NONCE`, such as `scriptSrc: ["'self'"]`, which works only for pages without inline scripts.
+carries a nonce, the app logs a warning once per route. The warning names the route as you declared it, never the path the
+request came on, because a path can carry a token. Pages outside any route, such as a not-found page, share one warning.
+Keep pages with a nonce private, or give a cached page a policy without `NONCE`, such as `scriptSrc: ["'self'"]`, which
+works only for pages without inline scripts.
 
 ## The other security headers
 
