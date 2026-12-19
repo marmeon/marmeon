@@ -341,6 +341,277 @@ describe('Router.routeConflicts()', () => {
   });
 });
 
+describe('route conflicts with an optional last parameter', () => {
+  const kinds = (router: Router) =>
+    router
+      .routeConflicts()
+      .map(({ first, others, second, methods, kind }) =>
+        [kind, methods.join('|'), [first, ...others].map((route) => route.path).join(' + '), second.path].join(' '),
+      );
+
+  it.each(['/a', '/a/:y'])('finds %s behind an earlier /a/:x?, which answers it with or without the parameter', (later) => {
+    const router = load(
+      open((Route) => {
+        Route.get('/a/:x?', () => 'a');
+        Route.get(later, () => 'b');
+      }),
+    );
+
+    expect(kinds(router)).toEqual([`optional GET /a/:x? ${later}`]);
+    expect(describeRouteConflict(router.routeConflicts()[0]!)).toMatch(
+      /^GET \/a(\/:y)? \(.*\) never answers: GET \/a\/:x\? \(.*\) answers that path too \(its last parameter is optional\) and is registered first — change the path of one of them\. See docs\/routing\.md#route-order\.$/,
+    );
+  });
+
+  it('finds / behind an earlier /:page?, which answers it without the parameter', () => {
+    expect(
+      kinds(
+        load(
+          open((Route) => {
+            Route.get('/:page?', () => 'a');
+            Route.get('/', () => 'b');
+          }),
+        ),
+      ),
+    ).toEqual(['optional GET /:page? /']);
+  });
+
+  it('finds none for a later /a/:x? when only one of its forms is taken: it still answers the other', () => {
+    expect(
+      load(
+        open((Route) => {
+          Route.get('/a', () => 'a');
+          Route.get('/a/:x?', () => 'b');
+        }),
+      ).routeConflicts(),
+    ).toEqual([]);
+    expect(
+      load(
+        open((Route) => {
+          Route.get('/a/:y', () => 'a');
+          Route.get('/a/:x?', () => 'b');
+        }),
+      ).routeConflicts(),
+    ).toEqual([]);
+  });
+
+  it('finds a later /a/:x? whose two forms two earlier routes take, and names both', () => {
+    const router = load(
+      open((Route) => {
+        Route.get('/a', () => 'a');
+        Route.get('/a/:y', () => 'b');
+        Route.get('/a/:x?', () => 'c');
+      }),
+    );
+    const message = describeRouteConflict(router.routeConflicts()[0]!);
+
+    expect(kinds(router)).toEqual(['forms GET /a + /a/:y /a/:x?']);
+    expect(router.routeConflicts()[0]).toMatchObject({ first: router.routes[0], others: [router.routes[1]] });
+    expect(message).toMatch(
+      /^GET \/a\/:x\? \(.*\) never answers: GET \/a \(.*\) and GET \/a\/:y \(.*\) take its path with and without the optional parameter and are registered first — change the path of one of them\./,
+    );
+  });
+
+  it('finds none when the two forms are taken for different methods', () => {
+    expect(
+      load(
+        open((Route) => {
+          Route.get('/a', () => 'a');
+          Route.post('/a/:y', () => 'b');
+          Route.match(['GET', 'POST'], '/a/:x?', () => 'c');
+        }),
+      ).routeConflicts(),
+    ).toEqual([]);
+  });
+
+  it('names only the methods whose every form is taken', () => {
+    const router = load(
+      open((Route) => {
+        Route.any('/a', () => 'a');
+        Route.get('/a/:y', () => 'b');
+        Route.match(['GET', 'POST'], '/a/:x?', () => 'c');
+      }),
+    );
+
+    expect(kinds(router)).toEqual(['forms GET /a + /a/:y /a/:x?']);
+    expect(describeRouteConflict(router.routeConflicts()[0]!)).toContain('never answers for GET:');
+  });
+
+  it('calls two routes that end in the same optional parameter the same path', () => {
+    expect(
+      kinds(
+        load(
+          open((Route) => {
+            Route.get('/a/:x?', () => 'a');
+            Route.get('/a/:y?', () => 'b');
+          }),
+        ),
+      ),
+    ).toEqual(['same-path GET /a/:x? /a/:y?']);
+  });
+
+  it('keeps the kind rest for a later /a/:x? behind an earlier rest route with the prefix /a', () => {
+    expect(
+      kinds(
+        load(
+          open((Route) => {
+            Route.get('/a/:p*', () => 'a');
+            Route.get('/a/:x?', () => 'b');
+          }),
+        ),
+      ),
+    ).toEqual(['rest GET /a/:p* /a/:x?']);
+  });
+
+  it('masks every route a forms message names through the caller’s redactor', () => {
+    const router = load(
+      open((Route) => {
+        Route.get('/hooks/zz-1', () => 'a');
+        Route.get('/hooks/zz-1/:b', () => 'b');
+        Route.get('/hooks/zz-1/:c?', () => 'c');
+      }),
+    );
+    const masked = new Redactor({ patterns: [/zz-\d+/] });
+    const message = describeRouteConflict(router.routeConflicts()[0]!, (route) => masked.path(route.path, route.path));
+
+    expect(message).not.toContain('zz-1');
+    expect(message).toMatch(
+      /^GET \/hooks\/\[redacted\]\/:c\? \(.*\) never answers: GET \/hooks\/\[redacted\] \(.*\) and GET \/hooks\/\[redacted\]\/:b \(.*\) take its path with and without the optional parameter and are registered first/,
+    );
+  });
+
+  it('keeps constraints apart: /a/:x? does not take /a/:id{[0-9]+} by shape', () => {
+    expect(
+      load(
+        open((Route) => {
+          Route.get('/a/:x?', () => 'a');
+          Route.get('/a/:id{[0-9]+}', () => 'b');
+        }),
+      ).routeConflicts(),
+    ).toEqual([]);
+  });
+
+  it('finds a localized route with an optional parameter behind a localized one of the same forms', () => {
+    expect(
+      kinds(
+        load(
+          open((Route) => {
+            Route.localized().get('/docs', () => 'a');
+            Route.localized().get('/docs/:page', () => 'b');
+            Route.localized().get('/docs/:page?', () => 'c');
+          }),
+        ),
+      ),
+    ).toEqual(['forms GET /:locale/docs + /:locale/docs/:page /:locale/docs/:page?']);
+  });
+});
+
+describe('route conflicts of a localized route behind a route without a locale', () => {
+  it('finds a localized route behind an earlier /:lang/about, which takes every locale', () => {
+    const router = load(
+      open((Route) => {
+        Route.get('/:lang/about', () => 'a');
+        Route.localized().get('/about', () => 'b');
+      }),
+    );
+
+    expect(shown(router)).toEqual(['GET /:lang/about < /:locale/about']);
+    expect(router.routeConflicts()[0]!.kind).toBe('same-path');
+  });
+
+  it('finds the localized root behind an earlier /:page', () => {
+    expect(
+      shown(
+        load(
+          open((Route) => {
+            Route.get('/:page', () => 'a');
+            Route.localized().get('/', () => 'b');
+          }),
+        ),
+      ),
+    ).toEqual(['GET /:page < /:locale']);
+  });
+
+  it('finds a localized route behind an earlier rest route that starts with a parameter', () => {
+    const router = load(
+      open((Route) => {
+        Route.get('/:section/:p*', () => 'a');
+        Route.localized().get('/about', () => 'b');
+      }),
+    );
+
+    expect(shown(router)).toEqual(['GET /:section/:p* < /:locale/about']);
+    expect(router.routeConflicts()[0]!.kind).toBe('rest');
+  });
+
+  it('finds a localized route with an optional parameter once earlier plain routes take both its forms in every locale', () => {
+    const router = load(
+      open((Route) => {
+        Route.get('/:lang/docs', () => 'a');
+        Route.get('/:lang/docs/:p', () => 'b');
+        Route.localized().get('/docs/:page?', () => 'c');
+      }),
+    );
+
+    expect(router.routeConflicts()).toMatchObject([
+      { kind: 'forms', first: router.routes[0], others: [router.routes[1]], second: router.routes[2] },
+    ]);
+  });
+
+  it('finds none for a localized route with an optional parameter when an earlier plain route takes one form only', () => {
+    expect(
+      load(
+        open((Route) => {
+          Route.get('/:lang/docs/:p', () => 'a');
+          Route.localized().get('/docs/:page?', () => 'b');
+        }),
+      ).routeConflicts(),
+    ).toEqual([]);
+  });
+
+  it('finds the localized root and its address behind an earlier /:lang?, which answers both', () => {
+    const router = load(
+      open((Route) => {
+        Route.get('/:lang?', () => 'a');
+        Route.localized().get('/', () => 'b');
+      }),
+    );
+
+    expect(router.routeConflicts().map(({ first, second, kind }) => [kind, first.path, second.path])).toEqual([
+      ['optional', '/:lang?', '/:locale'],
+      ['optional', '/:lang?', '/'],
+    ]);
+  });
+
+  it('finds none behind a first segment with a constraint: the route may still answer the other locales', () => {
+    expect(
+      load(
+        open((Route) => {
+          Route.get('/:lang{fr}/about', () => 'a');
+          Route.localized().get('/about', () => 'b');
+        }),
+      ).routeConflicts(),
+    ).toEqual([]);
+  });
+
+  it('does not read an address without a locale as a free first parameter: it hands a path with a locale on', () => {
+    const router = inMode(
+      open((Route) => {
+        Route.localized().get('/:section/about', () => 'a');
+        Route.localized().get('/about', () => 'b');
+      }),
+    );
+
+    expect(router.registrationOrder.map((route) => route.path)).toEqual([
+      '/:locale/:section/about',
+      '/:section/about',
+      '/:locale/about',
+      '/about',
+    ]);
+    expect(router.routeConflicts()).toEqual([]);
+  });
+});
+
 describe('route conflicts in the mode', () => {
   const shown = (router: Router) => router.routeConflicts().map(({ first, second }) => `${first.path} < ${second.path}`);
 
@@ -356,6 +627,38 @@ describe('route conflicts in the mode', () => {
     const page = open((Route) => void Route.localized().get('/about', () => 'a'));
 
     expect(shown(inMode(page, page))).toEqual(['/:locale/about < /:locale/about']);
+  });
+
+  it('finds no route behind an address that starts with a parameter: the address hands a path with a locale on', () => {
+    const page = open((Route) => void Route.localized().get('/:page', () => 'p'));
+
+    expect(
+      shown(
+        inMode(
+          page,
+          open((Route) => void Route.get('/:x', () => 'x')),
+        ),
+      ),
+    ).toEqual([]);
+    expect(
+      shown(
+        inMode(
+          open((Route) => void Route.get('/', () => 'home')),
+          page,
+          open((Route) => void Route.get('/:x?', () => 'x')),
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it('finds a route behind a rest address only where its first segment is no locale', () => {
+    const rest = open((Route) => void Route.localized().get('/:path*', () => 'p'));
+    const later = open((Route) => {
+      Route.get('/en/x', () => 'en');
+      Route.get('/docs/x', () => 'docs');
+    });
+
+    expect(shown(inMode(rest, later))).toEqual(['/:path* < /docs/x']);
   });
 
   it("lists the address of the unprefixed locale right behind its route, so a parameter route registered before it comes first in the router's order", () => {

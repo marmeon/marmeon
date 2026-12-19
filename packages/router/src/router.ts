@@ -43,7 +43,15 @@ import type {
   MiddlewareHandler,
 } from './types.ts';
 import { localLocation } from './local-location.ts';
-import { ANONYMOUS_REST, anonymousRestOf, holdsDotSegment, matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
+import {
+  ANONYMOUS_REST,
+  anonymousRestOf,
+  holdsDotSegment,
+  matchParams,
+  restSegmentProblem,
+  tokenizePattern,
+  type PatternToken,
+} from './pattern.ts';
 import { requestPath } from './request-path.ts';
 import { restParam, restShape } from './rest-path.ts';
 import { fillPath, namesLocaleSegment, toSearchParams, urlFor, withoutLocale, type Query } from './url.ts';
@@ -240,14 +248,20 @@ export interface MiddlewareProblem extends AddsConflict {
   readonly route: RouteDefinition;
 }
 
-/** Two routes that answer the same method and path: `second` never does, because `first` is registered before it (see {@link Router.routeConflicts}). */
+/** Routes that keep `second` from answering a method: `first` (and, for kind `forms`, `others`) is registered before it and takes its path (see {@link Router.routeConflicts}). */
 export interface RouteConflict {
   readonly first: RouteDefinition;
+  /** The further earlier routes that, with `first`, take the path of `second` (kind `forms`); empty for the other kinds. */
+  readonly others: readonly RouteDefinition[];
   readonly second: RouteDefinition;
-  /** The methods both answer; a route that answers `GET` answers `HEAD` too, so `HEAD` is listed only where `GET` is not. */
+  /** The methods that never reach `second`; a route that answers `GET` answers `HEAD` too, so `HEAD` is listed only where `GET` is not. */
   readonly methods: readonly HttpMethod[];
-  /** `rest`: `first` ends in a rest parameter (`/:path*`) that takes the path of `second`; otherwise both have the same path. */
-  readonly kind: 'same-path' | 'rest';
+  /**
+   * `same-path`: both have the same path. `rest`: `first` ends in a rest parameter (`/:path*`) that takes the path of `second`.
+   * `optional`: `first` ends in an optional parameter and answers the path of `second` with or without it. `forms`: `second` ends
+   * in an optional parameter, and `first` and `others` take its path with and without it.
+   */
+  readonly kind: 'same-path' | 'rest' | 'optional' | 'forms';
 }
 
 /**
@@ -257,7 +271,11 @@ export interface RouteConflict {
  * @internal
  */
 export function routeShape(path: string): string {
-  return tokenizePattern(path)
+  return shapeOf(tokenizePattern(path));
+}
+
+function shapeOf(tokens: readonly PatternToken[]): string {
+  return tokens
     .map((token) =>
       'text' in token
         ? token.text
@@ -267,16 +285,30 @@ export function routeShape(path: string): string {
 }
 
 /**
- * One line per conflict, naming both routes with where each was registered; `path` lets a caller redact the path. The same
+ * The shapes of the paths a route pattern answers: one, or two when its last parameter is optional — `/a/:x?` answers `/a` and
+ * `/a/:`, as the route table matches it. Only the last parameter may be optional (`patternProblem`).
+ */
+function shapeForms(path: string): readonly string[] {
+  const tokens = tokenizePattern(path);
+  const last = tokens.at(-1);
+
+  if (last === undefined || 'text' in last || !last.optional) return [shapeOf(tokens)];
+
+  return [shapeOf(tokens.slice(0, -1)), shapeOf([...tokens.slice(0, -1), { ...last, optional: false }])];
+}
+
+/**
+ * One line per conflict, naming the earlier route or routes and the later one, each with where it was registered; `path` lets a caller redact the path. The same
  * line shape serves any case where one route keeps another from answering.
  *
  * @internal
  */
 export function describeRouteConflict(
-  { first, second, methods, kind }: RouteConflict,
+  { first, others, second, methods, kind }: RouteConflict,
   path: (route: RouteDefinition) => string = showPath,
 ): string {
   const where = (route: RouteDefinition) => (route.site ? ` (${route.site})` : '');
+  const named = (route: RouteDefinition) => `${route.methods.join('|')} ${path(route)}${where(route)}`;
   const own = second.methods.join('|');
   const shown = second.generatedFrom
     ? `${own} ${path(second)}${where(second)}, the address without a locale of ${path(second.generatedFrom)},`
@@ -285,9 +317,106 @@ export function describeRouteConflict(
   const taken = answeredMethods(methods);
   const dead = [...reached].every((method) => taken.has(method));
   const which = dead ? 'never answers' : `never answers for ${methods.join('|')}`;
-  const why = kind === 'rest' ? 'takes the rest of that path' : 'has the same path';
+  const fix = `change the path of one of them${dead ? '' : ' (or the methods of one of them)'}. See docs/routing.md#route-order.`;
 
-  return `${shown} ${which}: ${first.methods.join('|')} ${path(first)}${where(first)} ${why} and is registered first — change the path of one of them${dead ? '' : ' (or the methods of one of them)'}. See docs/routing.md#route-order.`;
+  if (kind === 'forms') {
+    const all = [first, ...others].map(named);
+
+    return `${shown} ${which}: ${all.slice(0, -1).join(', ')} and ${all.at(-1)} take its path with and without the optional parameter and are registered first — ${fix}`;
+  }
+
+  const why =
+    kind === 'rest'
+      ? 'takes the rest of that path'
+      : kind === 'optional'
+        ? 'answers that path too (its last parameter is optional)'
+        : 'has the same path';
+
+  return `${shown} ${which}: ${named(first)} ${why} and is registered first — ${fix}`;
+}
+
+/** A route as {@link Router.routeConflicts} compares it. */
+interface SeenRoute {
+  readonly route: RouteDefinition;
+  /** Its place in the registration order. */
+  readonly order: number;
+  readonly answers: ReadonlySet<string>;
+  /** The shape of its path; a localized route's first segment is `/:{locale}`, no free parameter: it answers the app's locales alone. */
+  readonly shape: string;
+  /** The shapes of the paths it answers: two with an optional last parameter. */
+  readonly forms: readonly string[];
+  /** For a route that ends in a rest parameter, the shape before it: the route answers that and every path below it. */
+  readonly prefix: string | undefined;
+  /**
+   * Neither localized nor the address without a locale of a localized route: a first parameter of it takes every value. The address
+   * hands a path that starts with a locale on (`forLocale` in the kernel), so it takes none of them.
+   */
+  readonly plain: boolean;
+  /** For a localized route, its shape and forms with the locale read as a free parameter, as an earlier plain route reads them. */
+  readonly plainShape: string | undefined;
+  readonly plainForms: readonly string[] | undefined;
+}
+
+function seenRoute(route: RouteDefinition, order: number): SeenRoute {
+  const localized = route.localized === true;
+  const own = localized ? route.path.replace(/^\/:locale/, '') : route.path;
+  // A pattern that can be empty (`/:page?`) answers `/`.
+  const forms = shapeForms(own).map((form) => (localized ? `/:{locale}${form}` : form || '/'));
+  const shape = localized ? `/:{locale}${routeShape(own)}` : routeShape(own);
+
+  return {
+    route,
+    order,
+    answers: answeredMethods(route.methods),
+    shape,
+    forms,
+    prefix: shape.endsWith('/:*') ? shape.slice(0, -3) : undefined,
+    plain: !localized && route.generatedFrom === undefined,
+    plainShape: localized ? routeShape(route.path) : undefined,
+    plainForms: localized ? shapeForms(route.path) : undefined,
+  };
+}
+
+/**
+ * Whether `earlier` answers every path of the shape `form` — by the same shape or by its rest parameter. `plainForm` is that form
+ * of a localized route with the locale read as a free parameter: an earlier plain route (`/:lang/about`) answers it in every locale.
+ * `locales` are the app's locales in the URL.
+ */
+function takesForm(
+  earlier: SeenRoute,
+  form: string,
+  plainForm: string | undefined,
+  locales: readonly string[] | undefined,
+): boolean {
+  // An address without a locale hands a path that starts with a locale on (`forLocale` in the kernel): a form whose first segment
+  // may be one still answers those paths.
+  if (earlier.route.generatedFrom !== undefined && mayStartWithLocale(form, locales)) return false;
+  const covers = (shape: string) =>
+    earlier.forms.includes(shape) ||
+    (earlier.prefix !== undefined && (shape === earlier.prefix || shape.startsWith(`${earlier.prefix}/`)));
+
+  return covers(form) || (plainForm !== undefined && earlier.plain && covers(plainForm));
+}
+
+/** Whether a path of the shape `shape` can start with a locale: its first segment is a parameter or one of `locales`. */
+function mayStartWithLocale(shape: string, locales: readonly string[] | undefined): boolean {
+  const first = shape.split('/')[1] ?? '';
+
+  return first.startsWith(':') || (locales?.includes(first) ?? false);
+}
+
+/** How one earlier route takes every path of a later one. */
+function conflictKind(first: SeenRoute, second: SeenRoute): RouteConflict['kind'] {
+  if (first.shape === second.shape || (first.plain && first.shape === second.plainShape)) return 'same-path';
+
+  // Not the same shape, and every form taken: by the rest parameter, or by the two forms of an optional last parameter.
+  return first.prefix === undefined ? 'optional' : 'rest';
+}
+
+function compareOrders(a: readonly SeenRoute[], b: readonly SeenRoute[]): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i]!.order !== b[i]!.order) return a[i]!.order - b[i]!.order;
+
+  return a.length - b.length;
 }
 
 /** One line per conflict: the route, the key and both layers; `path` lets a caller redact the path. @internal */
@@ -826,45 +955,69 @@ export class Router {
   }
 
   /**
-   * The routes that can never answer: an earlier one has the same method and the same path (parameter names aside). Loaded
-   * routes come in the order of registration, the routes without a locale last; the framework's own paths are left out.
-   * Nothing is refused here: `marmeon check` and the kernel warn.
+   * The routes that can never answer: an earlier one has the same method and the same path (parameter names aside), or earlier
+   * ones take every path it has — with and without an optional last parameter. Loaded routes come in the order of registration,
+   * the routes without a locale last; the framework's own paths are left out. Nothing is refused here: `marmeon check` and the
+   * kernel warn.
    *
    * @internal
    */
   routeConflicts(): RouteConflict[] {
     const conflicts: RouteConflict[] = [];
-    /** The routes seen so far in registration order; `prefix` is the shape before the rest parameter of a route that ends in one. */
-    const before: { readonly route: RouteDefinition; readonly shape: string; readonly prefix: string | undefined }[] = [];
+    /** The routes seen so far in registration order. */
+    const before: SeenRoute[] = [];
     // A route of HEAD alone answers HEAD: it takes HEAD from a later GET route, and an earlier GET route takes it from it.
 
     for (const route of this.registrationOrder) {
       if (this.#framework.has(route)) continue;
-      // A localized route answers only the app's locales, so its first segment is no free parameter: it clashes with another localized route alone.
-      const shape = route.localized ? `/:{locale}${routeShape(route.path.replace(/^\/:locale/, ''))}` : routeShape(route.path);
-      const open = new Set(answeredMethods(route.methods));
+      const seen = seenRoute(route, before.length);
+      /** The methods that never reach the route, by the earlier routes that take them. */
+      const taken = new Map<string, { readonly by: readonly SeenRoute[]; readonly methods: HttpMethod[] }>();
 
-      // In registration order, so each report names the earliest route that takes the methods; an earlier rest route answers its own prefix and every path below it.
-      for (const { route: first, shape: firstShape, prefix } of before) {
-        if (open.size === 0) break;
-        const kind =
-          firstShape === shape
-            ? 'same-path'
-            : prefix !== undefined && (shape === prefix || shape.startsWith(`${prefix}/`))
-              ? 'rest'
-              : undefined;
+      for (const method of answeredMethods(route.methods)) {
+        const by: SeenRoute[] = [];
 
-        // The routes without a locale of two localized routes clash because the routes themselves do, which is reported once.
-        if (kind === undefined || (route.generatedFrom && first.generatedFrom)) continue;
-        const answered = answeredMethods(first.methods);
-        const shared = [...open].filter((method) => answered.has(method));
+        // Each form of the route's path goes to the earliest route that answers it: in registration order, so a report names it and not a later one that is dead itself.
+        for (const [index, form] of seen.forms.entries()) {
+          const taker = before.find(
+            (earlier) =>
+              earlier.answers.has(method) &&
+              // The routes without a locale of two localized routes clash because the routes themselves do, which is reported once.
+              !(route.generatedFrom && earlier.route.generatedFrom) &&
+              takesForm(earlier, form, seen.plainForms?.[index], this.#urlLocales?.supported),
+          );
 
-        if (shared.length === 0) continue;
-        conflicts.push({ first, second: route, methods: shownMethods(shared), kind });
-        for (const method of shared) open.delete(method);
+          if (taker === undefined) {
+            by.length = 0;
+            break;
+          }
+
+          if (!by.includes(taker)) by.push(taker);
+        }
+
+        if (by.length === 0) continue;
+        by.sort((a, b) => a.order - b.order);
+        const key = by.map((earlier) => earlier.order).join(',');
+
+        if (!taken.has(key)) taken.set(key, { by, methods: [] });
+        taken.get(key)!.methods.push(method);
       }
 
-      before.push({ route, shape, prefix: shape.endsWith('/:*') ? shape.slice(0, -3) : undefined });
+      const found = [...taken.values()].sort((a, b) => compareOrders(a.by, b.by));
+
+      for (const { by, methods } of found) {
+        const [first, ...others] = by as [SeenRoute, ...SeenRoute[]];
+
+        conflicts.push({
+          first: first.route,
+          others: others.map((earlier) => earlier.route),
+          second: route,
+          methods: shownMethods(methods),
+          kind: others.length > 0 ? 'forms' : conflictKind(first, seen),
+        });
+      }
+
+      before.push(seen);
     }
 
     return conflicts;
