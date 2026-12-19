@@ -36,6 +36,7 @@ import {
 } from '@marmeon/http';
 import {
   ERROR_PAGE,
+  Flasher,
   ParentRequest,
   ReadOnly,
   ServerClosing,
@@ -806,6 +807,17 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     return answer;
   };
 
+  /** A copy of the request that asks for JSON: what the exception handler answers with a 422 instead of a redirect back to the form. */
+  const acceptingJson = (request: Request): Request =>
+    new Request(request.url, {
+      method: request.method,
+      headers: { ...Object.fromEntries(request.headers), accept: 'application/json' },
+    });
+
+  /** Whether the request's session started: what flashed errors need. False without @marmeon/session or before StartSession ran. */
+  const sessionStarted = (scope: Container | undefined): boolean =>
+    scope?.has(Flasher) === true && scope.make(Flasher).started !== false;
+
   const renderFailure = async (error: unknown, failed: Request, scope?: Container): Promise<Response> => {
     if (exceptions.hasSubscribers) {
       const status =
@@ -835,22 +847,31 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     if (scope?.has(RequestNonce)) unmarkPackageDocument(scope.make(RequestNonce));
     if (isLiveValidation(failed)) return renderLiveValidationError(handler, error, failed, scope);
     // An upload is answered as JSON whatever it accepts — never back to a form with flashed errors (it is read-only).
-    const request = failed.headers.has(UPLOAD_HEADER)
-      ? new Request(failed.url, {
-          method: failed.method,
-          headers: { ...Object.fromEntries(failed.headers), accept: 'application/json' },
-        })
-      : failed;
+    const request = failed.headers.has(UPLOAD_HEADER) ? acceptingJson(failed) : failed;
+    /**
+     * The handler's answer, and the request it was given. Invalid input sent back to the form keeps its errors in the session: without a
+     * started one (an API route, a failure before StartSession ran) that redirect could only fail, so the handler is asked again as for a
+     * JSON client. An answer of the handler's own is kept: it saw the request as the client sent it.
+     */
+    const ask = (translator?: Translator): { result: unknown; asked: Request } => {
+      const result = handlerResult(handler.render(error, request, { debug: showsDebug(failed), translator }));
+
+      if (!(error instanceof ValidationError) || !isRedirectResult(result) || sessionStarted(scope))
+        return { result, asked: request };
+      const asked = acceptingJson(request);
+
+      return { result: handlerResult(handler.render(error, asked, { debug: showsDebug(failed), translator })), asked };
+    };
 
     reportError(error, failed, handler);
     if (regionOf(request) === 'island') return renderRegionError(handler, error, request, scope);
     try {
       // In the request's language, when a translator is bound (@marmeon/i18n) — the error page, its title, validation messages.
       const translator = scope?.has(Translator) ? scope.make(Translator) : undefined;
-      const result = handlerResult(handler.render(error, request, { debug: showsDebug(failed), translator }));
+      const { result, asked } = ask(translator);
 
       if (showsDebug(failed)) {
-        const developed = await developmentError(error, result, failed, request);
+        const developed = await developmentError(error, result, failed, asked);
 
         if (developed) return developed;
       }
@@ -863,7 +884,9 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       // The route only for a redirect, which names it when the session is missing; an error page does not carry it (its page object would show the route).
       return await toResponse(
         result,
-        isRedirectResult(result) ? { request, route: matched.get(failed), ...inputRead } : { request, ...inputRead },
+        isRedirectResult(result)
+          ? { request: asked, route: matched.get(failed), ...inputRead }
+          : { request: asked, ...inputRead },
         scope,
       );
     } catch (failure) {
@@ -874,7 +897,9 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       // The fallback page is the app's, rendered without the scope: a package document made earlier in this request is not the answer.
       if (scope?.has(RequestNonce)) unmarkPackageDocument(scope.make(RequestNonce));
       try {
-        return await toResponse(handlerResult(handler.render(error, request, { debug: showsDebug(failed) })), { request });
+        const { result, asked } = ask();
+
+        return await toResponse(result, { request: asked });
       } catch {
         return sizedResponse('Server Error', { status: 500 });
       }

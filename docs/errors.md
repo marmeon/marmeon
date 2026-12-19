@@ -51,7 +51,7 @@ Some errors come with the framework:
 | `HttpError(413)` | 413 | A body over `SERVER_MAX_BODY_MB`. |
 
 A `ValidationError` thrown by your controller answers like a failed schema: the form goes back with the errors, and a JSON client
-gets a 422.
+or a request without a session gets a 422.
 
 ## What the client sees
 
@@ -61,7 +61,8 @@ The exception handler decides by what the request asks for:
   status text, and its message is the `HttpError`'s message.
 - **Anything else** gets JSON with the status: `{ "message": "Not Found" }`.
 - **A validation error** goes back to the form with the errors and the input, or answers a JSON client with a 422 and
-  `{ message, errors }`.
+  `{ message, errors }`. A request without a session, such as one to an `api` route, gets the 422 whatever it accepts. The way
+  back to the form keeps the errors in the session.
 
 Because the answer depends on the request's headers, every error answer carries `Vary` for the ones it was chosen by (`Accept`
 and `X-Marmeon`, and `X-Requested-With` for a validation error), so a shared cache keeps the page and the JSON apart. A `Vary` an
@@ -328,7 +329,9 @@ there is reported like any other. Look for the failures that are not reported in
 
 `ExceptionHandler` does not report. It is a token with one method, `render(error, request, { debug, translator })`, which returns what
 a controller returns: a view, a redirect, a `Response`. To change how errors look, extend `DefaultExceptionHandler` (it has no
-constructor parameters) and bind your class to the token.
+constructor parameters) and bind your class to the token. Your handler sees the request as the client sent it. When it
+answers invalid input with `redirect()` and the request has no session, it is asked again with `Accept: application/json`: the
+redirect could not keep the errors.
 
 ## The development error page
 
