@@ -103,6 +103,9 @@ async function appWith({ kernel = {}, renderer = {}, global = [], group, warning
             });
             Route.middleware(cacheControl('public, max-age=60')).get('/status/public', () => view('status::Index', {}));
             Route.middleware(cacheControl('s-maxage=60')).get('/status/shared', () => view('status::Index', {}));
+            Route.middleware(cacheControl('public, max-age=60')).get('/status/invitations/:invitation', () =>
+              view('status::Index', {}),
+            );
             (group ? Route.middleware(group as never) : Route).get('/status/area', () => view('status::Area', {}));
           }),
         }),
@@ -262,8 +265,27 @@ describe("the document of a package's entry", () => {
     );
     expect(warnings.filter((message) => message.includes('cached publicly'))[0]).not.toContain('leave it out of');
     expect(warnings.filter((message) => message.includes('cached publicly'))).toEqual([
-      expect.stringContaining('/status/public is cached publicly (Cache-Control: public, max-age=60) and carries a CSP nonce'),
-      expect.stringContaining('/status/shared is cached publicly (Cache-Control: s-maxage=60) and carries a CSP nonce'),
+      expect.stringContaining(
+        'The route GET /status/public is cached publicly (Cache-Control: public, max-age=60) and carries a CSP nonce',
+      ),
+      expect.stringContaining(
+        'The route GET /status/shared is cached publicly (Cache-Control: s-maxage=60) and carries a CSP nonce',
+      ),
+    ]);
+  });
+
+  it('names the route of a shared document as declared, never the path it was asked on — once for the route', async () => {
+    const warnings: string[] = [];
+    const app = await appWith({ warnings });
+
+    // Values no mask knows by their shape.
+    for (const value of ['ada-invite-q8z3k1', 'bob-invite-w4m7p2'])
+      await app.request(`/status/invitations/${value}`, { headers: html });
+
+    expect(warnings.filter((message) => message.includes('cached publicly'))).toEqual([
+      'The route GET /status/invitations/:invitation is cached publicly (Cache-Control: public, max-age=60) and carries a CSP nonce: ' +
+        'a shared cache hands the same nonce to everybody, and a script injected into the page could reuse it. ' +
+        "Keep the document private (no cacheControl('public …')), or give its route group a contentSecurityPolicy() without NONCE.",
     ]);
   });
 

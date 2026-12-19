@@ -103,6 +103,7 @@ import {
   namesLocaleSegment,
   requestPath,
   routeLabel,
+  type LabeledRoute,
   SharedCacheWarnings,
   UrlLocales,
   VALIDATED_HEADER,
@@ -418,7 +419,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   /** The pattern of the route a request reached; the log line and the error report mask the path by it when the request was refused before it matched. */
   const refusedBy = new WeakMap<Request, string>();
   const sharedCacheWarnings = new SharedCacheWarnings();
-  const packageCacheWarned = new Set<string>();
+  const packageCacheWarned = new Set<LabeledRoute | undefined>();
   /**
    * The route a registered one stands for. The address of a localized route without its prefix is that route itself once the app has a
    * locale without a prefix — whichever kind of address it registered: everything that asks which route a request reached (the island
@@ -500,6 +501,18 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   const pages = new WeakMap<Request, PageSummary>();
   const parameters = new WeakMap<Request, Record<string, string>>();
 
+  // The error lines about islands and layer bases name routes as declared, never a URL: a value in a path can be a secret no mask
+  // knows. Only the debug refusal of an island names the path it was asked for, for the developer who debugs it.
+  /** The page an island was asked for on. */
+  const pageSubject = (request: Request): string => {
+    const route = matched.get(request);
+
+    return route ? `the route ${redactor.text(routeLabel(route))}` : 'a page outside any route';
+  };
+  /** The route a layer's base reaches. */
+  const baseSubject = (route: RouteDefinition | undefined): string =>
+    route ? `of the route ${redactor.text(routeLabel(route))}` : 'outside any route';
+
   /**
    * An island, resolved in-process while its page renders: a GET of its URL with the page request's cookies and
    * headers plus `x-marmeon-region: island`, matched by the route table and run through the island route's own middleware and
@@ -512,14 +525,16 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     const target = new URL(url, base);
 
     if (target.origin !== base.origin) {
-      guardedLog(() => logger.error(`An island comes from this site, not from ${target.origin} (${redactor.text(url)})`));
+      guardedLog(() =>
+        logger.error(`An island comes from this site, not from ${target.origin} (on ${pageSubject(parent.request)})`),
+      );
 
       return { status: 'exception', failure: {} };
     }
 
     // A path, as the page names it (`router.url()`): not a full URL, and not a path the parser folds into another host.
     if (sitePath(url) === undefined) {
-      guardedLog(() => logger.error(`An island is the path of a route of this site (${redactor.text(url)})`));
+      guardedLog(() => logger.error(`An island is the path of a route of this site (on ${pageSubject(parent.request)})`));
 
       return { status: 'exception', failure: {} };
     }
@@ -557,7 +572,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
         if (debug && pageRoute && sharedCacheWarnings.first(warnedKey)) {
           const taken = guardedLog(() =>
             logger.warn(
-              `The island ${route.path} on ${pageRoute.path} loads in the browser: its route starts the session and the page does not. A page without the session may be kept by a shared cache (docs/deferred-props.md#how-islands-load).`,
+              `The island ${redactor.text(routeLabel(route))} on ${redactor.text(routeLabel(pageRoute))} loads in the browser: its route starts the session and the page does not. A page without the session may be kept by a shared cache (docs/deferred-props.md#how-islands-load).`,
             ),
           );
 
@@ -599,7 +614,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       if (response === 'timeout') {
         guardedLog(() =>
           logger.error(
-            `The island ${redactor.text(`${target.pathname}${target.search}`)} took longer than ${islandTimeoutMs} ms — it shows its error`,
+            `The island of the route ${redactor.text(routeLabel(route))} took longer than ${islandTimeoutMs} ms — it shows its error`,
           ),
         );
 
@@ -615,7 +630,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       return await regionResultOf(response);
     } catch (error) {
       guardedLog(() =>
-        logger.error(`Resolving the island ${redactor.text(`${target.pathname}${target.search}`)} failed`, {
+        logger.error(`Resolving the island of the route ${redactor.text(routeLabel(route))} failed`, {
           exception: redactor.text(printable(error)),
         }),
       );
@@ -671,7 +686,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       return { status: 'unavailable', httpStatus: response.status };
     } catch (error) {
       guardedLog(() =>
-        logger.error(`Resolving the layer base ${redactor.text(`${target.pathname}${target.search}`)} failed`, {
+        logger.error(`Resolving the layer base ${baseSubject(routeAt(target))} failed`, {
           exception: redactor.text(printable(error)),
         }),
       );
@@ -693,6 +708,12 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     debug: showsDebug,
     islands: dispatchIsland,
     layerBases: dispatchLayerBase,
+    routeOf: (url, parent) => {
+      const own = new URL(parent.request.url);
+      const target = URL.parse(url, own);
+
+      return target?.origin === own.origin ? routeAt(target) : undefined;
+    },
     onDeferredError: (error, request) => reportLate(error, request, 'deferred'),
   });
 
@@ -1366,13 +1387,15 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       final = kept.response;
       const route = matched.get(request);
       const label = route && (route.routeName ?? `${request.method} ${route.path}`);
+      // The text names the route as declared, masked: a pattern can hold a secret the code wrote into it.
+      const named = route && redactor.text(routeLabel(route));
 
       if (kept.outcome === 'downgraded' && route && label && sharedCacheWarnings.first(label)) {
         const taken = guardedLog(() =>
           logger.warn(
             privateByBase.has(request)
-              ? `${request.method} ${route.path} asks shared caches to keep its answer, but its layer's base belongs to a session or is private, so the deep link is sent as private. Drop public, or make the base's answer shareable.`
-              : `${request.method} ${route.path} asks shared caches to keep its answer, but the answer ${session ? 'belongs to a session' : 'sets a cookie'}, so it is sent as private. Serve the route without the session (a group without StartSession), or drop public.`,
+              ? `The route ${named} asks shared caches to keep its answer, but its layer's base belongs to a session or is private, so the deep link is sent as private. Drop public, or make the base's answer shareable.`
+              : `The route ${named} asks shared caches to keep its answer, but the answer ${session ? 'belongs to a session' : 'sets a cookie'}, so it is sent as private. Serve the route without the session (a group without StartSession), or drop public.`,
           ),
         );
 
@@ -1385,7 +1408,8 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       warnIfSharedNonce(
         logger,
         packageCacheWarned,
-        matched.get(request)?.path ?? new URL(request.url).pathname,
+        matched.get(request),
+        (text) => redactor.text(text),
         final,
         "Keep the document private (no cacheControl('public …')), or give its route group a contentSecurityPolicy() without NONCE.",
       );

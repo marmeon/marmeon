@@ -300,6 +300,7 @@ describe('the CSP nonce', async () => {
       discover: false,
       providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider],
       middleware: { global: [contentSecurityPolicy({ imgSrc: ["'self'", 'data:'] })] },
+      redact: { patterns: [/\bhk_[a-z0-9]{12}\b/] },
       modules: [
         defineModule({
           name: 'pages',
@@ -318,6 +319,10 @@ describe('the CSP nonce', async () => {
               (ctx) => new Response(`<script nonce="${ctx.nonce()}">ok()</script>`, { headers: { 'content-type': 'text/html' } }),
             );
             Route.middleware(cacheControl('public, max-age=60')).get('/public', () => view('pages/Show', {}));
+            // A secret written into the pattern, of a shape only the app's own redaction knows.
+            Route.middleware(cacheControl('public, max-age=60')).get('/hooks/hk_abc123def456/status', () =>
+              view('pages/Show', {}),
+            );
           }),
         }),
       ],
@@ -413,8 +418,17 @@ describe('the CSP nonce', async () => {
     await app.request('/public', { headers: { accept: 'text/html' } });
     await app.request('/public', { headers: { accept: 'text/html' } });
     expect(warnings.filter((message) => message.includes('cached publicly'))).toEqual([
-      expect.stringContaining('/public is cached publicly (Cache-Control: public, max-age=60) and carries a CSP nonce'),
+      expect.stringContaining(
+        'The route GET /public is cached publicly (Cache-Control: public, max-age=60) and carries a CSP nonce',
+      ),
     ]);
+  });
+
+  it("masks a secret in the route's pattern with the app's redaction when it warns about a page in a shared cache", async () => {
+    await app.request('/hooks/hk_abc123def456/status', { headers: { accept: 'text/html' } });
+    const lines = warnings.filter((message) => message.includes('/hooks/'));
+
+    expect(lines.map((message) => message.split(' is cached')[0])).toEqual(['The route GET /hooks/[redacted]/status']);
   });
 
   it('without the policy, documents carry no nonce at all — the placeholder attributes are taken out', async () => {
