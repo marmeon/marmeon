@@ -2,10 +2,17 @@ import { Kysely, sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freshDatabase, MYSQL_URL } from './__fixtures__/databases.ts';
 import { createMysqlDialect } from './mysql.ts';
-import { foldIdentifier, requireMysqlTableKeys, requireMysqlTables, type MysqlTableShape } from './mysql-table-shape.ts';
+import {
+  foldIdentifier,
+  requireMysqlStoreTables,
+  requireMysqlTableKeys,
+  requireMysqlTables,
+  type MysqlStoreTable,
+  type MysqlTableShape,
+} from './mysql-table-shape.ts';
 
-// Runs in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL; the file is skipped without it. What the helper does for the stores of the cache and the sessions is
-// tested with their stores; this file tests what it does for a table with a generated id and for a table with a later migration.
+// Runs in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL; the file is skipped without it. What `requireMysqlTables` does for the stores of the cache and the sessions is
+// tested with their stores; this file tests what it does for a table with a generated id and for a table with a later migration, and `requireMysqlStoreTables`.
 const FEATURE = { what: 'X=database', command: 'marmeon make:x-table' };
 
 /** A table with an AUTO_INCREMENT id, and optionally what a later migration adds: a column and the index on it. */
@@ -528,5 +535,199 @@ describe.runIf(MYSQL_URL !== undefined)('requireMysqlTables, for a table with a 
       await sql.raw('drop table if exists others').execute(db);
       await expect(requireMysqlTableKeys(db, [SHAPE, OTHER], FEATURE)).rejects.toThrow(/further unique index|others is missing/);
     });
+  });
+});
+
+describe.runIf(MYSQL_URL !== undefined)('requireMysqlStoreTables', () => {
+  let drop: () => Promise<void>;
+  let db: Kysely<any>;
+
+  beforeAll(async () => {
+    const fresh = await freshDatabase('mysql', { managed: false });
+
+    drop = fresh.drop;
+    db = new Kysely<any>({ dialect: createMysqlDialect({ url: (fresh.options as { url: string }).url, poolMax: 1 }) });
+  });
+  afterAll(async () => {
+    await db.destroy();
+    await drop();
+  });
+
+  const FEATURE = { what: 'the check store' };
+  const MIGRATION = 'the migration of `marmeon make:check-table`';
+  const TABLE = 'store_check_tokens';
+  const OTHER = 'store_check_other';
+  const PARENT = 'store_check_parent';
+  const CHILD = 'store_check_child';
+  const tokens: MysqlStoreTable = {
+    table: TABLE,
+    migration: MIGRATION,
+    unique: [{ columns: ['token_hash'], why: 'a token is looked up by its hash' }],
+  };
+  const make = async (statements: string[]) => {
+    await sql.raw(`drop table if exists ${CHILD}`).execute(db);
+    await sql.raw(`drop table if exists ${TABLE}`).execute(db);
+    for (const statement of statements) await sql.raw(statement).execute(db);
+  };
+  const create = (extra: string, engine = 'InnoDB') =>
+    `create table ${TABLE} (id bigint not null auto_increment primary key, token_hash varchar(64) not null${extra === '' ? '' : `, ${extra}`}) engine = ${engine}`;
+  const judged = (table: MysqlStoreTable = tokens) =>
+    requireMysqlStoreTables(db, [table], FEATURE).then(
+      () => undefined,
+      (error: unknown) => (error as Error).message,
+    );
+  const indexRows = async () =>
+    (
+      await sql<{
+        n: number | string;
+      }>`select count(*) as n from information_schema.statistics where table_schema = database() and table_name = ${TABLE}`.execute(
+        db,
+      )
+    ).rows[0]!.n;
+  /** The table is judged, passes, and is not changed by it. */
+  const passes = async (table: MysqlStoreTable = tokens) => {
+    const before = Number(await indexRows());
+
+    expect(await judged(table)).toBeUndefined();
+    expect(Number(await indexRows())).toBe(before);
+    expect(before).toBeGreaterThan(0);
+  };
+
+  it('refuses a missing table, and passes a missing table that is optional', async () => {
+    await sql.raw(`drop table if exists ${TABLE}`).execute(db);
+
+    expect(await judged()).toBe(
+      `[marmeon:D6] The table ${TABLE} is missing, which the check store needs: run ${MIGRATION} (marmeon migrate).`,
+    );
+    expect(await judged({ ...tokens, optional: true })).toBeUndefined();
+  });
+
+  it('refuses a table that is not InnoDB, gives the statement, and passes once it runs', async () => {
+    await make([create('unique (token_hash)', 'MyISAM')]);
+    const message = (await judged())!;
+
+    expect(message).toBe(
+      `[marmeon:D6] The table ${TABLE} uses the engine "MyISAM", not InnoDB, and the check store on MySQL needs InnoDB's transactions and row locks. To make it so, run alter table ${TABLE} engine = InnoDB.`,
+    );
+    await sql.raw(`alter table ${TABLE} engine = InnoDB`).execute(db);
+    await passes();
+  });
+
+  it('refuses a table without the unique index, gives the statement, and passes once it runs', async () => {
+    await make([create('')]);
+    const message = (await judged())!;
+    const statement = /run (alter table .*?); it fails/.exec(message)![1]!;
+
+    expect(message).toBe(
+      `[marmeon:D6] The table ${TABLE} has no unique index on token_hash, and the check store on MySQL needs one: a token is looked up by its hash. To make it so, run alter table ${TABLE} add unique (\`token_hash\`); it fails while two rows share those values.`,
+    );
+    await sql.raw(statement).execute(db);
+    await passes();
+  });
+
+  it('refuses a unique index on a prefix, a functional unique index and a plain index', async () => {
+    await make([create('unique (token_hash(32))')]);
+    expect(await judged()).toContain('has no unique index on token_hash');
+    await make([create('unique ((lower(token_hash)))')]);
+    expect(await judged()).toContain('has no unique index on token_hash');
+    await make([create('index (token_hash)')]);
+    expect(await judged()).toContain('has no unique index on token_hash');
+  });
+
+  it('passes the primary key on the key', async () => {
+    await make([`create table ${TABLE} (token_hash varchar(64) not null primary key) engine = InnoDB`]);
+    await passes();
+  });
+
+  it('passes a unique index on a subset of a two-column key, and refuses the table without it', async () => {
+    const pair: MysqlStoreTable = { ...tokens, unique: [{ columns: ['a', 'b'], why: 'a pair is unique' }] };
+    const pairTable = (extra: string) =>
+      `create table ${TABLE} (id bigint not null auto_increment primary key, a varchar(20) not null, b varchar(20) not null${extra}) engine = InnoDB`;
+
+    await make([pairTable(', unique (a)')]);
+    await passes(pair);
+    await make([pairTable('')]);
+    expect(await judged(pair)).toBe(
+      `[marmeon:D6] The table ${TABLE} has no unique index on a, b, and the check store on MySQL needs one: a pair is unique. To make it so, run alter table ${TABLE} add unique (\`a\`, \`b\`); it fails while two rows share those values.`,
+    );
+  });
+
+  it('refuses a unique index that is wider than the key', async () => {
+    await make([create('unique (id, token_hash)')]);
+    expect(await judged()).toContain('has no unique index on token_hash');
+  });
+
+  it('passes an invisible unique index', async () => {
+    await make([create('unique (token_hash) invisible')]);
+    await passes();
+  });
+
+  it('passes a column written in another case than the key', async () => {
+    await make([
+      `create table ${TABLE} (id bigint not null auto_increment primary key, Token_Hash varchar(64) not null, unique (Token_Hash)) engine = InnoDB`,
+    ]);
+    await passes();
+  });
+
+  it('refuses a key column that the table does not have', async () => {
+    await make([create('unique (token_hash)')]);
+
+    expect(await judged({ ...tokens, unique: [{ columns: ['nonce'], why: 'x' }] })).toBe(
+      `[marmeon:D6] The table ${TABLE} has no column nonce, which the check store needs on MySQL for a unique key: run ${MIGRATION} (marmeon migrate).`,
+    );
+  });
+
+  it('judges nothing else: a foreign key, one pointing at the table, and a trigger pass', async () => {
+    await make([create('unique (token_hash)')]);
+    await sql.raw(`drop table if exists ${PARENT}`).execute(db);
+    await sql.raw(`create table ${PARENT} (id bigint not null primary key) engine = InnoDB`).execute(db);
+    await sql
+      .raw(`alter table ${TABLE} add column parent_id bigint null, add foreign key (parent_id) references ${PARENT} (id)`)
+      .execute(db);
+    await sql
+      .raw(
+        `create table ${CHILD} (id bigint not null primary key, token_id bigint not null, foreign key (token_id) references ${TABLE} (id)) engine = InnoDB`,
+      )
+      .execute(db);
+    await sql
+      .raw(`create trigger ${TABLE}_trigger before insert on ${TABLE} for each row set new.token_hash = new.token_hash`)
+      .execute(db);
+    await passes();
+    await sql.raw(`drop trigger ${TABLE}_trigger`).execute(db);
+  });
+
+  it('judges an optional table that exists', async () => {
+    const optional: MysqlStoreTable = { ...tokens, optional: true };
+
+    await make([create('unique (token_hash)', 'MyISAM')]);
+    expect(await judged(optional)).toBe(
+      `[marmeon:D6] The table ${TABLE} uses the engine "MyISAM", not InnoDB, and the check store on MySQL needs InnoDB's transactions and row locks. To make it so, run alter table ${TABLE} engine = InnoDB.`,
+    );
+    await make([create('')]);
+    expect(await judged(optional)).toContain(`The table ${TABLE} has no unique index on token_hash`);
+  });
+
+  it('judges each table of a call against its own rows, in either order', async () => {
+    const other: MysqlStoreTable = { ...tokens, table: OTHER };
+    const both = (tables: MysqlStoreTable[]) =>
+      requireMysqlStoreTables(db, tables, FEATURE).then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      );
+
+    await sql.raw(`drop table if exists ${OTHER}`).execute(db);
+    await sql.raw(create('unique (token_hash)').replace(TABLE, OTHER)).execute(db);
+    await make([create('')]);
+
+    expect(await both([other, tokens])).toContain(`The table ${TABLE} has no unique index on token_hash`);
+    expect(await both([tokens, other])).toContain(`The table ${TABLE} has no unique index on token_hash`);
+    expect(await both([other])).toBeUndefined();
+
+    await sql.raw(`alter table ${OTHER} add column extra varchar(20) not null, add unique (extra)`).execute(db);
+    const needsExtra: MysqlStoreTable = { ...tokens, unique: [{ columns: ['extra'], why: 'x' }] };
+
+    expect(await both([needsExtra, other])).toBe(
+      `[marmeon:D6] The table ${TABLE} has no column extra, which the check store needs on MySQL for a unique key: run ${MIGRATION} (marmeon migrate).`,
+    );
   });
 });

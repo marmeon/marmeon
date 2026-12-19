@@ -17,7 +17,7 @@ import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http
 import { Router, type RouteDefinitions } from '@marmeon/router';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionServiceProvider } from '@marmeon/session';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { drivers, freshMysqlDatabase, freshPgsqlDatabase, type AuthDriver } from './__fixtures__/databases.ts';
 import { AccountSessions } from './account-sessions.ts';
@@ -219,20 +219,22 @@ async function boot(
   office.add({ id: 2, name: 'Office Bob', email: 'bob@example.com' }, hash, 'office-key-2');
   desk.add({ id: 1, name: 'Desk Ada', email: 'ada@example.com' }, hash, 'desk-key');
 
+  const drop = cleanup;
+
+  // The app's pool closes first: an app left booted keeps its connections until the run ends.
+  cleanup = async () => {
+    await application.shutdown();
+    await drop();
+  };
+
   return { application, container, cleanup, clock, errors };
 }
 
 describe.each(drivers)('the personal access tokens of a package guard on %s', (driver) => {
-  const cleanups: (() => Promise<void>)[] = [];
-
-  afterAll(async () => {
-    for (const cleanup of cleanups) await cleanup();
-  }, 60_000);
-
   async function start(env: Record<string, string> = {}) {
     const booted = await boot(driver, env);
 
-    cleanups.push(booted.cleanup);
+    onTestFinished(booted.cleanup);
     const { container } = booted;
     const appTokens = container.make(AccessTokenStore);
     const officeTokens = container.make(OfficeGuard.AccessTokens);
@@ -546,17 +548,11 @@ async function officeSession(kernel: { request(path: string, init: RequestInit):
 }
 
 describe.each(drivers)('the token middleware of a package guard on %s', (driver) => {
-  const cleanups: (() => Promise<void>)[] = [];
-
-  afterAll(async () => {
-    for (const cleanup of cleanups) await cleanup();
-  }, 60_000);
-
   async function start(env: Record<string, string> = {}, http: HttpApp = { routes: webRoutes, apiRoutes }) {
     calls.n = 0;
     const booted = await boot(driver, env, true, false, http);
 
-    cleanups.push(booted.cleanup);
+    onTestFinished(booted.cleanup);
     const { container } = booted;
     const kernel = createHttpKernel(booted.application);
     const appTokens = container.make(AccessTokenStore);

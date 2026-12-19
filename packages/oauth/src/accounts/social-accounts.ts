@@ -345,7 +345,7 @@ export class SocialAccounts {
     let removed: boolean;
 
     try {
-      removed = await removeLinkById(this.#connections, userId, id, provider);
+      removed = await removeLinkById(this.#connections, userId, id, provider, this.#store.tableCheck);
     } catch (error) {
       // Guarded: a sink that fails must not replace the error that is thrown, nor leave a rejection nobody handles.
       guardedLog(() =>
@@ -616,7 +616,7 @@ export class SocialAccounts {
   /** Takes the link `id` just written out again, and only it. Best effort: a failure is logged and the sign-in is refused all the same. */
   async #dropLink(userId: AuthUserId, id: number, provider: string): Promise<void> {
     try {
-      await removeLinkById(this.#connections, userId, id, provider);
+      await removeLinkById(this.#connections, userId, id, provider, this.#store.tableCheck);
     } catch (error) {
       // Guarded: a sink that fails must not replace the refusal, nor leave a rejection nobody handles.
       guardedLog(() =>

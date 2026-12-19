@@ -112,7 +112,7 @@ the other devices, as the first authenticator app does.
 
 ### The credential id hash
 
-An app made with `make:auth` gets the migration above. An app made earlier has `create_passkeys_table`, with a unique `credential_id` and no hash, and keeps it. `PasskeyStore` serves both shapes and decides by whether the table has `credential_id_hash`.
+An app made with `make:auth` gets the migration above. An app made earlier has `create_passkeys_table`, with a unique `credential_id` and no hash, and keeps it. `PasskeyStore` serves both shapes and decides by whether the table has `credential_id_hash`. On MySQL it refuses with [D6](errors.md#server-error-codes), on first use, a table that is not InnoDB or whose unique index is missing: on `id` (a primary key counts), and on `credential_id_hash` in the hash shape, on the whole `credential_id` otherwise (the statement in the message works up to 768 characters on the default row format; a longer id needs the hash column). It refuses a missing `passkeys` table the same way, and, which stops every passkey call, a two-factor table that exists but is not InnoDB or a recovery-codes table that exists but is not InnoDB or has no unique index on `id`: [MySQL](authentication.md#mysql).
 
 `make:auth` looks for either passkeys migration, `create_passkeys_table` or `create_passkeys_with_id_hash_table`, in `modules/*/migrations` of your app, following links. A module whose `migrations` option points elsewhere is not seen. When it finds one of them, `make:auth --force` does not write the new one, and never writes the old one. If both files end up in your app, error D19 stops `migrate`: delete the new file.
 

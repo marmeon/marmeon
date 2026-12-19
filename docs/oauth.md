@@ -888,8 +888,8 @@ the way the user object and `auth.id()` carry it.
 
 The store inserts an account in a transaction of its own and reads it back by its provider and provider ID, so it also works on a connection with
 `managed: false`. A table you create yourself there has to carry the two unique indexes of the stub migration, (`provider`, `provider_id`) and
-(`user_id`, `provider`): `taken`, `provider-linked` and one account per provider depend on them. The store requires these indexes and does not
-check them. `create()` throws, rolling the insert back, only when another row of the same provider account is already committed and visible to its
+(`user_id`, `provider`): `taken`, `provider-linked` and one account per provider depend on them. Off MySQL the store requires these indexes and does not
+check them; on MySQL it does ([MySQL](#mysql)). Off MySQL, `create()` throws, rolling the insert back, only when another row of the same provider account is already committed and visible to its
 read (a table without the (`provider`, `provider_id`) unique index, or a column that does not store the provider ID as given). On Postgres, a locking read inside your own repeatable-read or serializable transaction fails with a serialization error (`40001`) for a row that changed since the snapshot.
 
 ## MySQL
@@ -899,6 +899,7 @@ signing in and the stub migration of the `social_accounts` table, up and down. M
 
 The store compares `provider` and the provider's ID exactly, whatever the collation of the column: a row the database hands back for another
 spelling (`gh-1` for `GH-1`) is not the account, and nothing is written into it. `create()` stores the user ID it is given as the column converts it. The stub migration creates the table in `utf8mb4_0900_bin` like every table Marmeon creates ([Migrations on MySQL](migrations.md#mysql)).
+The store checks its table on first use, before the first statement that writes or decides (a check at boot would block `marmeon migrate`, which creates the table). It refuses with [D6](errors.md#server-error-codes) a `social_accounts` table that is missing, is not InnoDB, lacks a column of a key (the message then names the migration), or lacks a unique index on `id` (a primary key counts; the store touches and removes a row by its id), on (`provider`, `provider_id`), which makes a provider account belong to one user, or on (`user_id`, `provider`), which makes one user link one account per provider. A unique index on fewer of those columns counts. The message gives the statement that mends it, or names the migration when the table is missing. A passed check is kept, and a refusal is made again on the next call. `removeAll()`, which a password reset calls for an account with an unconfirmed address, only deletes and is not gated. Column types, the collation (a folding one stays allowed, the store compares exactly), foreign keys and other indexes are yours.
 `link()` claims the account the way the stores of [authentication](authentication.md#mysql) do: at the `read committed` level, so the address it checks under the claim is the one that committed before it.
 Inside a transaction of your own, `find()` (which the sign-in and the confirmation use) locks the account's row (`FOR UPDATE`, since the account is usually
 written next), and `tokens()` takes a share lock, so an unlink that committed after the transaction's first read is seen even at MySQL's

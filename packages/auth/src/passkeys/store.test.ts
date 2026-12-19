@@ -511,8 +511,8 @@ describe.each(drivers)('PasskeyStore on %s, on a table with credential_id_hash',
 
       await unsettled.findByCredentialId('x');
       await unsettled.findByCredentialId('x');
-      // Each call that could not remember the answer runs the load statement of the check again.
-      expect(asked.filter((sql) => /^select 1$/i.test(sql))).toHaveLength(2);
+      // Each call that could not remember the answer loads the schema again for two readers: the shape read (every driver) and, on MySQL, the table check (4 for two calls).
+      expect(asked.filter((sql) => /^select 1$/i.test(sql))).toHaveLength(driver === 'mysql' ? 4 : 2);
       fresh.mockRestore();
       await unsettled.findByCredentialId('x'); // settled: the answer is remembered from here on
       const before = asked.length;

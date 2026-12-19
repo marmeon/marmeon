@@ -318,6 +318,96 @@ function withAdded(shape: MysqlTableShape, columns: readonly ColumnRow[], indexe
   return { ...shape, columns: [...shape.columns, ...added.columns], indexes: [...shape.indexes, ...added.indexes] };
 }
 
+/** @internal A unique key a store relies on, and why (a clause for the message). */
+export interface MysqlStoreKey {
+  readonly columns: readonly [string, ...string[]];
+  readonly why: string;
+}
+
+/** @internal A table a store reads and writes; `migration` is the phrase the message uses to tell the developer what creates it. */
+export interface MysqlStoreTable {
+  readonly table: string;
+  /** What creates the table, as a phrase without parentheses: "the migration of `marmeon make:auth`". */
+  readonly migration: string;
+  readonly unique: readonly MysqlStoreKey[];
+  /** The table may be missing: the feature needs it only for part of its work. A table that exists is judged as any other. */
+  readonly optional?: true;
+}
+
+/** @internal How a message names the store. */
+export interface MysqlStoreFeature {
+  /** "the password-reset store" */
+  readonly what: string;
+}
+
+/**
+ * @internal Refuses, with D6, a table of the current MySQL database that a store reads and writes when it is missing (unless `optional`), is not InnoDB, or lacks a unique
+ * index that the store relies on. A unique index covers a key when it is unique (the primary key counts), every part is a whole column (no prefix, no expression) and all its
+ * columns are among the key's columns: an index on a subset still proves the whole key unique for the non-NULL values the stores write. Everything else stays open: column types,
+ * nullability (the stores never write NULL into a key column), collation, foreign keys, triggers and other indexes. It is for tables the app owns, which come in documented variants; a package's own tables are judged exactly by {@link requireMysqlTables}.
+ */
+export async function requireMysqlStoreTables(
+  db: Kysely<any>,
+  tables: readonly MysqlStoreTable[],
+  feature: MysqlStoreFeature,
+): Promise<void> {
+  const names = sql.join(tables.map(({ table }) => table));
+  const [engines, columns, indexes] = await Promise.all([
+    sql<TableRow>`select table_name as table_name, engine as engine from information_schema.tables where table_schema = database() and table_name in (${names})`.execute(
+      db,
+    ),
+    sql<
+      Pick<ColumnRow, 'table_name' | 'column_name'>
+    >`select table_name as table_name, column_name as column_name from information_schema.columns
+      where table_schema = database() and table_name in (${names})`.execute(db),
+    sql<
+      Omit<IndexRow, 'is_visible'>
+    >`select table_name as table_name, index_name as index_name, non_unique as non_unique, seq_in_index as seq_in_index, column_name as column_name, sub_part as sub_part
+      from information_schema.statistics where table_schema = database() and table_name in (${names})`.execute(db),
+  ]);
+
+  for (const { table, migration, unique, optional } of tables) {
+    const engine = engines.rows.find((row) => row.table_name === table);
+
+    if (!engine) {
+      if (optional) continue;
+      throw refusal(`The table ${table} is missing, which ${feature.what} needs: run ${migration} (marmeon migrate).`);
+    }
+
+    if (engine.engine !== 'InnoDB')
+      throw refusal(
+        `The table ${table} uses the engine ${JSON.stringify(engine.engine)}, not InnoDB, and ${feature.what} on MySQL needs InnoDB's transactions and row locks. To make it so, run alter table ${table} engine = InnoDB.`,
+      );
+
+    const own = new Set(columns.rows.filter((row) => row.table_name === table).map((row) => foldIdentifier(row.column_name)));
+    const byName = new Map<string, Omit<IndexRow, 'is_visible'>[]>();
+
+    for (const row of indexes.rows.filter((row) => row.table_name === table))
+      byName.set(row.index_name, [...(byName.get(row.index_name) ?? []), row]);
+    const uniques = [...byName.values()].filter((parts) => Number(parts[0]!.non_unique) === 0);
+
+    for (const { columns: key, why } of unique) {
+      const missing = key.find((column) => !own.has(foldIdentifier(column)));
+
+      if (missing !== undefined)
+        throw refusal(
+          `The table ${table} has no column ${missing}, which ${feature.what} needs on MySQL for a unique key: run ${migration} (marmeon migrate).`,
+        );
+      const folded = new Set(key.map(foldIdentifier));
+      const covered = uniques.some((parts) =>
+        parts.every(
+          (part) => part.sub_part === null && part.column_name !== null && folded.has(foldIdentifier(part.column_name)),
+        ),
+      );
+
+      if (!covered)
+        throw refusal(
+          `The table ${table} has no unique index on ${key.join(', ')}, and ${feature.what} on MySQL needs one: ${why}. To make it so, run alter table ${table} add unique (${key.map(quote).join(', ')}); it fails while two rows share those values.`,
+        );
+    }
+  }
+}
+
 function refusal(message: string): Error {
   return new Error(withCode('D6', message));
 }

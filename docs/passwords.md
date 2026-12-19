@@ -351,7 +351,7 @@ survives a [transaction that returns the err](transactions.md#returning-an-err).
 The store keys a link by the address `createToken(email)` was given, so pass it trimmed and in lower case, as the starter kit's `SendPasswordResetLinkRequest` does: ending a user's sessions and a new password call `forget()` with that form. `forgetEveryone()` deletes every token in one statement and returns how many: [ending every session of every account](authentication.md#ending-every-session-of-every-account) calls it.
 
 A `password_reset_tokens` table of your own needs what the starter kit's migration gives it: `email` as its primary key, so an
-address never has two rows, and `token_hash` as a 64-character `secret()` column.
+address never has two rows, and `token_hash` as a 64-character `secret()` column. On MySQL the store refuses a table that is not InnoDB or has no unique index on `email` with [D6](errors.md#server-error-codes) ([MySQL](authentication.md#mysql)).
 
 ## Configuration
 

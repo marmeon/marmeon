@@ -26,3 +26,5 @@ export { claimTransaction } from './mysql.ts';
 export { AUTH_STUBS } from './stub-files.ts';
 export { isTokenGuard } from './define-guard.ts';
 export { tokenOfGuard } from './tokens.ts';
+/** The check a database store makes of the tables it reads and writes, on MySQL, on its first use (see `docs/authentication.md#mysql`). */
+export { StoreTableCheck } from './store-drivers.ts';

@@ -87,10 +87,10 @@ describe.each(drivers)('SocialAccountStore on %s', (driver) => {
     const other = await created(2, socialUser({ provider: 'github', id: 'gh-2' }));
 
     // Another user's id leaves the row where it is.
-    expect(await removeLinkById(connections, 2, mine.id, 'github')).toBe(false);
+    expect(await removeLinkById(connections, 2, mine.id, 'github', store.tableCheck)).toBe(false);
     expect((await store.forUser(1)).map((record) => record.id)).toEqual([mine.id]);
-    expect(await removeLinkById(connections, 1, mine.id, 'github')).toBe(true);
-    expect(await removeLinkById(connections, 1, mine.id, 'github')).toBe(false);
+    expect(await removeLinkById(connections, 1, mine.id, 'github', store.tableCheck)).toBe(true);
+    expect(await removeLinkById(connections, 1, mine.id, 'github', store.tableCheck)).toBe(false);
     expect((await store.forUser(2)).map((record) => record.id)).toEqual([other.id]);
   });
 

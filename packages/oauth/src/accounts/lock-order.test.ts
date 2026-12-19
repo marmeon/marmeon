@@ -564,7 +564,7 @@ describe.runIf(MYSQL_URL !== undefined)('the locks of remove() on mysql', () => 
 
       started.push(holder);
       await holding;
-      const taking = removeLinkById(connections, 1 as AuthUserId, link, 'github');
+      const taking = removeLinkById(connections, 1 as AuthUserId, link, 'github', store.tableCheck);
 
       started.push(taking);
       await untilLockWait(connections, 1);
