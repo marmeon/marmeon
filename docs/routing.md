@@ -306,10 +306,13 @@ server at start, naming both routes and where each was registered. Parameter nam
 earlier `GET` route takes everything from a later route for `HEAD` alone (the warning says `never answers:`). An earlier route for
 `HEAD` alone takes only the `HEAD` requests of a later `GET` route (the warning says `for HEAD`). When a later route lists more
 methods than the earlier one, the warning names the methods that never reach it (`for GET`), and the
-route still answers the others — change those methods or the path of one of the two. A [localized](#routes-under-a-locale) route
-also holds its address without a locale. The check compares each route's own path form: it does not expand optional parameters,
-so `/a/:x?` against a later `/a` is not reported, and a localized route is compared with other localized routes only. It is a
-warning only: the app starts and the first route keeps answering.
+route still answers the others — change those methods or the path of one of the two. An optional last parameter gives a route
+two paths: `/a/:x?` takes a later `/a` and a later `/a/:y`. A later `/a/:x?` is reported once both of its paths are taken, by one
+earlier route or by two (`/a` and `/a/:y`). A [localized](#routes-under-a-locale) route also holds its address without a locale.
+A route that is not localized and starts with a free parameter takes a localized route that loads after it when it also takes
+that route's path with the locale as its first segment, in every locale: `/:lang/about` takes a localized `/about`, and `/:page`
+a localized `/`. A constraint on that parameter (`/:lang{fr}/about`) is not compared with the app's locales, so
+such a pair is not reported. It is a warning only: the app starts and the first route keeps answering.
 
 ## Named routes
 
