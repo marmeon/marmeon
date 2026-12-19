@@ -1,5 +1,6 @@
 import { ConsoleLogger, Redactor, type Logger } from '@marmeon/core';
 import { RequestNonce, type HttpContext } from '@marmeon/router';
+import type { LabeledRoute } from '@marmeon/router/internal';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { compilePolicy, contentSecurityPolicy, DEFAULT_CSP, NONCE, warnIfSharedNonce, withDefaultPolicy } from './csp.ts';
 
@@ -128,14 +129,14 @@ describe.each(['throws', 'rejects'] as const)('warnIfSharedNonce() with a log si
       return Promise.reject(new Error('log sink down'));
     };
     const logger = { debug() {}, info() {}, warn, error() {}, child: () => logger } as unknown as Logger;
-    const warned = new Set<string>();
+    const warned = new Set<LabeledRoute | undefined>();
     const response = new Response('x', { headers: { 'cache-control': 'public, max-age=60' } });
 
     expect(() => warnIfSharedNonce(logger, warned, publicRoute, (text) => text, response, 'Drop public.')).not.toThrow();
     await new Promise((resolve) => setImmediate(resolve));
     expect(asked).toBe(1);
     // A sink that threw did not take the line: the path stays open for the next response. A rejection after the call is accepted.
-    expect([...warned]).toEqual(failure === 'throws' ? [] : ['GET|HEAD /public']);
+    expect([...warned]).toEqual(failure === 'throws' ? [] : [publicRoute]);
     expect(seen).toEqual([]);
   });
 });
@@ -182,7 +183,7 @@ describe('warnIfSharedNonce() with a log sink that throws only the first time', 
       written.push(message);
     };
     const logger = { debug() {}, info() {}, warn, error() {}, child: () => logger } as unknown as Logger;
-    const warned = new Set<string>();
+    const warned = new Set<LabeledRoute | undefined>();
 
     for (let index = 0; index < 3; index++) {
       warnIfSharedNonce(
@@ -197,7 +198,7 @@ describe('warnIfSharedNonce() with a log sink that throws only the first time', 
 
     expect(asked).toBe(2);
     expect(written).toHaveLength(1);
-    expect([...warned]).toEqual(['GET|HEAD /public']);
+    expect([...warned]).toEqual([publicRoute]);
   });
 });
 
@@ -254,6 +255,22 @@ describe('contentSecurityPolicy() warning about a page in a shared cache', () =>
 
     expect(lines.map(({ message }) => message.split(' is cached')[0])).toEqual(['The route GET /hooks/[redacted]/status']);
     expect(lines.map(({ context }) => context)).toEqual([{ route: 'GET /hooks/[redacted]/status' }]);
+  });
+
+  it('warns once for each route, also for two routes whose patterns read alike once masked', async () => {
+    const { lines, logger } = collecting();
+    const Policy = contentSecurityPolicy();
+    const redactor = new Redactor().addPatterns(/\bhk_[a-z0-9]{12}\b/);
+    const first = { methods: ['GET'], path: '/hooks/hk_abc123def456/status', routeName: undefined };
+    const second = { methods: ['GET'], path: '/hooks/hk_zzz999yyy888/status', routeName: undefined };
+
+    for (const route of [first, second, first])
+      await new Policy(new RequestNonce(), logger, redactor).handle(requestTo(route.path, route), shared);
+
+    expect(lines.map(({ message }) => message.split(' is cached')[0])).toEqual([
+      'The route GET /hooks/[redacted]/status',
+      'The route GET /hooks/[redacted]/status',
+    ]);
   });
 
   it('names no path for a page outside any route, and writes that line once for every such page', async () => {

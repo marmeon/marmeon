@@ -102,6 +102,7 @@ import {
   namesLocaleSegment,
   requestPath,
   routeLabel,
+  type LabeledRoute,
   SharedCacheWarnings,
   UrlLocales,
   VALIDATED_HEADER,
@@ -417,7 +418,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   /** The pattern of the route a request reached; the log line and the error report mask the path by it when the request was refused before it matched. */
   const refusedBy = new WeakMap<Request, string>();
   const sharedCacheWarnings = new SharedCacheWarnings();
-  const packageCacheWarned = new Set<string>();
+  const packageCacheWarned = new Set<LabeledRoute | undefined>();
   /**
    * The route a registered one stands for. The address of a localized route without its prefix is that route itself once the app has a
    * locale without a prefix — whichever kind of address it registered: everything that asks which route a request reached (the island
@@ -570,7 +571,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
         if (debug && pageRoute && sharedCacheWarnings.first(warnedKey)) {
           const taken = guardedLog(() =>
             logger.warn(
-              `The island ${route.path} on ${pageRoute.path} loads in the browser: its route starts the session and the page does not. A page without the session may be kept by a shared cache (docs/deferred-props.md#how-islands-load).`,
+              `The island ${redactor.text(routeLabel(route))} on ${redactor.text(routeLabel(pageRoute))} loads in the browser: its route starts the session and the page does not. A page without the session may be kept by a shared cache (docs/deferred-props.md#how-islands-load).`,
             ),
           );
 
@@ -1355,13 +1356,15 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       final = kept.response;
       const route = matched.get(request);
       const label = route && (route.routeName ?? `${request.method} ${route.path}`);
+      // The text names the route as declared, masked: a pattern can hold a secret the code wrote into it.
+      const named = route && redactor.text(routeLabel(route));
 
       if (kept.outcome === 'downgraded' && route && label && sharedCacheWarnings.first(label)) {
         const taken = guardedLog(() =>
           logger.warn(
             privateByBase.has(request)
-              ? `${request.method} ${route.path} asks shared caches to keep its answer, but its layer's base belongs to a session or is private, so the deep link is sent as private. Drop public, or make the base's answer shareable.`
-              : `${request.method} ${route.path} asks shared caches to keep its answer, but the answer ${session ? 'belongs to a session' : 'sets a cookie'}, so it is sent as private. Serve the route without the session (a group without StartSession), or drop public.`,
+              ? `The route ${named} asks shared caches to keep its answer, but its layer's base belongs to a session or is private, so the deep link is sent as private. Drop public, or make the base's answer shareable.`
+              : `The route ${named} asks shared caches to keep its answer, but the answer ${session ? 'belongs to a session' : 'sets a cookie'}, so it is sent as private. Serve the route without the session (a group without StartSession), or drop public.`,
           ),
         );
 

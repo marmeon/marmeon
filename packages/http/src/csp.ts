@@ -124,7 +124,7 @@ export function contentSecurityPolicy(options: ContentSecurityPolicyOptions = {}
   const { pieces, usesNonce } = compilePolicy({ ...DEFAULT_CSP, ...given });
   const fixed = pieces.join('');
   const header = reportOnly ? REPORT_ONLY_HEADER : HEADER;
-  const warned = new Set<string>();
+  const warned = new Set<LabeledRoute | undefined>();
 
   const ContentSecurityPolicy = class {
     readonly #nonce: RequestNonce;
@@ -181,14 +181,14 @@ export function contentSecurityPolicy(options: ContentSecurityPolicyOptions = {}
 const DEFAULT_PIECES = compilePolicy(DEFAULT_CSP).pieces;
 
 /**
- * @internal The kernel's too. Logs once per route (`warned` keeps their labels) that a response with a nonce asks shared caches to
+ * @internal The kernel's too. Logs once per route (`warned` keeps the routes) that a response with a nonce asks shared caches to
  * keep itself: a shared cache would hand the same nonce to everybody. The line names the route as declared, never the request's
  * path: a value in a path can be a secret no mask knows. `mask` is the app's redaction, for a secret written into a pattern; the
  * message is never masked by the logger. Responses outside any route share one line.
  */
 export function warnIfSharedNonce(
   logger: Logger,
-  warned: Set<string>,
+  warned: Set<LabeledRoute | undefined>,
   route: LabeledRoute | undefined,
   mask: (text: string) => string,
   response: Response,
@@ -198,8 +198,9 @@ export function warnIfSharedNonce(
 
   if (!/\bpublic\b|\bs-maxage\b/.test(cache)) return;
   const label = route === undefined ? undefined : mask(routeLabel(route));
-  // The empty key stands for every response outside any route; a route's label is never empty (it starts with its methods).
-  const key = label ?? '';
+  // The route itself, not its masked label: two routes whose patterns mask alike are two warnings. A localized address is its
+  // source's route. `undefined` stands for every response outside any route.
+  const key = route?.generatedFrom ?? route;
 
   if (warned.has(key) || warned.size > 100) return;
   warned.add(key);
