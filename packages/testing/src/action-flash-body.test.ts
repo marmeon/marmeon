@@ -26,6 +26,7 @@ class LeaveController extends Controller {
 }
 const routes = openRoutes((Route) => {
   Route.middleware(ClearClientHistory).post('/leave', LeaveController);
+  Route.get('/bulk', () => json({ done: 50 }).flash('bulk', { lines }));
   Route.post('/echo', (ctx) => json({ marker: ctx.request.headers.get(FLASH_BODY_HEADER) }));
   Route.post('/go', () => new RedirectResult('/done').flash('bulk', { lines }));
   Route.post('/made', () => json({ id: 5 }, { status: 201 }).flash('bulk', { lines }));
@@ -71,6 +72,14 @@ describe('an action answered with its flash messages in the body, through acting
     response.assertHeader('x-marmeon-location', '/login');
     expect(response.headers.has(FLASH_BODY_HEADER)).toBe(false);
     expect(response.headers.has('x-marmeon-flash')).toBe(false);
+  });
+
+  it('answers a HEAD of a GET action with its status and headers, the body being none', async () => {
+    const response = await app.acting().request('HEAD', '/bulk');
+
+    expect(response.status).toBe(200);
+    expect(response.body).toBe('');
+    response.assertHeader(FLASH_BODY_HEADER, 'true');
   });
 
   it('throws, naming the request, when an answer sets the marker on a body that is no envelope', async () => {

@@ -154,6 +154,7 @@ export class TestResponse {
     ssr?: (page: PageObject | undefined) => Promise<SsrOutcome | undefined>,
     sent?: string,
     guardKey?: (guard: unknown) => string,
+    method?: string,
   ): Promise<TestResponse> {
     const cookies = new Map<string, string>();
 
@@ -172,7 +173,8 @@ export class TestResponse {
     let unwrapped: { readonly status: number; readonly flash: readonly FlashMessage[] } | undefined;
 
     // An answer whose flash messages came in the body is shown as the client reads it: the controller's status and data.
-    if (response.headers.get(FLASH_BODY_HEADER) === 'true') {
+    // A HEAD answer has the marker and no body: its status and headers are what there is to assert.
+    if (response.headers.get(FLASH_BODY_HEADER) === 'true' && method !== 'HEAD') {
       const envelope = flashBodyOf(safeParse(body));
 
       if (!envelope)

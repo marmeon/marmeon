@@ -1487,6 +1487,7 @@ export class TestApp {
           async (page) => (render === undefined ? undefined : ssr!.finish(render, new URL(path, 'http://localhost').href, page)),
           sent,
           auth && ((guard) => auth.guardIdKey(this.application.container, guard)),
+          method.toUpperCase(),
         );
 
         await this.#shared.kernel.settle(); // terminate hooks ran
