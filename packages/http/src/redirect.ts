@@ -219,6 +219,11 @@ export class RedirectResult {
     return this.with(OLD_INPUT_KEY, flashableInput(input));
   }
 
+  /** @internal — whether the redirect keeps data for the next request (`with()`, `flash()`, a conflict): what {@link toResponse} needs a session for. */
+  keepsData(): boolean {
+    return this.#flash.size > 0 || this.#messages.length > 0 || this.#conflict !== undefined;
+  }
+
   /** @internal — the kernel turns the result into the redirect. */
   toResponse(request: Request, { routes, flasher, locale, route, intendedKey, formName }: RedirectContext): Response {
     if (this.#flash.size > 0) {

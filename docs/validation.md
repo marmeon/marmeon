@@ -72,7 +72,8 @@ A body that fails answers in one of two ways:
   below U+0020, and a path that is longer than 2048 characters once encoded. Other characters are percent-encoded. The field
   never goes into the old input. A `ValidationError` you throw yourself honours it when its `input` holds the field. `r.object()`
   removes `_back` from `ctx.body`, so pass the raw input on: `new ValidationError(errors, await ctx.input())`.
-- **A JSON client**, and an action of a page, gets a 422 with the errors per field:
+- **A JSON client** gets a 422 with the errors per field. So does an action of a page, and any request without a session. A route
+  of the `api` group has no session, so it answers 422 whatever the client sends in `Accept`:
 
 ```json
 { "message": "The title field is required. (and 1 more error)", "errors": { "title": ["The title field is required."], "link": ["The link field must be a valid URL."] } }
