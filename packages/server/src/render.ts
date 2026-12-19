@@ -34,6 +34,7 @@ import {
   assertStatus,
   ACTION_REDIRECT_HEADER,
   CONFLICT_HEADER,
+  FLASH_BODY_HEADER,
   FLASH_HEADER,
   FLASH_WAITING_HEADER,
   flashOf,
@@ -1217,9 +1218,12 @@ export async function toRegionResponse(response: Response): Promise<Response> {
  * - a redirect is not followed (the browser's `fetch` would, and the action would read the next page): `204` with
  *   {@link ACTION_REDIRECT_HEADER} — the client reports where it pointed;
  * - a 409 with `x-marmeon-location` (signed out through the action, a new build) passes: the client loads that page;
- * - never kept by any cache (`no-store`, whatever the route set): the answer is about who asked, at that moment.
+ * - never kept by any cache (`no-store`, whatever the route set): the answer is about who asked, at that moment;
+ * - when `request` sends `x-marmeon-flash-body: true` and the flash messages exceed {@link FLASH_HEADER_LIMIT}, the body becomes
+ *   `{ status, data?, flash }` and the header goes: a redirect is then a `200` that keeps `x-marmeon-redirect`. A body that is
+ *   no plain JSON (encoded, another type) or a header that is no array of messages keeps the answer as it is.
  */
-export async function toActionResponse(response: Response): Promise<Response> {
+export async function toActionResponse(response: Response, request: Request): Promise<Response> {
   const headers = new Headers(response.headers);
 
   headers.set('cache-control', 'no-store');
@@ -1228,16 +1232,72 @@ export async function toActionResponse(response: Response): Promise<Response> {
   if (!(vary && listedNames(vary.toLowerCase()).includes(ACTION_HEADER)))
     headers.set('vary', vary ? `${vary}, ${ACTION_HEADER}` : ACTION_HEADER);
   const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+  // Flash messages over the header's limit go into the body for a client that accepts them there: after every middleware, which saw the redirect as it was.
+  // A 409 with `x-marmeon-location` is a document change: the client reads that and nothing of the body.
+  const messages =
+    request.headers.get(FLASH_BODY_HEADER) === 'true' && (location !== null || !response.headers.has(LOCATION_HEADER))
+      ? overLimitFlash(headers.get(FLASH_HEADER))
+      : undefined;
 
   if (location !== null) {
     await response.body?.cancel();
     for (const name of ['location', 'content-type', 'content-length']) headers.delete(name);
     headers.set(ACTION_REDIRECT_HEADER, location);
 
-    return ownResponse(new Response(null, { status: 204, headers }));
+    return messages ? flashBody(204, undefined, messages, headers) : ownResponse(new Response(null, { status: 204, headers }));
+  }
+
+  if (messages && !isRedirectStatus(response.status) && isPlainJson(response)) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    let data: unknown;
+
+    try {
+      data = bytes.length === 0 ? undefined : JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    } catch {
+      // Not JSON after all: no envelope can carry it, so the answer stays as it was.
+      return ownResponse(new Response(bytes, { status: response.status, statusText: response.statusText, headers }));
+    }
+
+    return flashBody(response.status, data, messages, headers);
   }
 
   return ownResponse(new Response(response.body, { status: response.status, statusText: response.statusText, headers }));
+}
+
+/** The flash messages of a header value over {@link FLASH_HEADER_LIMIT} — undefined for a smaller one or one that is no array. */
+function overLimitFlash(value: string | null): unknown[] | undefined {
+  if (value === null || value.length <= FLASH_HEADER_LIMIT) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(value));
+
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** An empty body, or one that is JSON as sent (no `content-encoding`) — the only bodies an envelope can carry as data. */
+function isPlainJson(response: Response): boolean {
+  if (response.headers.has('content-encoding')) return false;
+
+  return response.body === null || (response.headers.get('content-type') ?? '').toLowerCase().includes('json');
+}
+
+const isRedirectStatus = (status: number): boolean => status >= 300 && status < 400;
+
+/**
+ * The most an action's `x-marmeon-flash` header carries, encoded. nginx's default buffer of 4 KB holds the status line and
+ * every header of an answer: the cookies and the app's own headers need the rest, so larger messages travel in the body.
+ */
+export const FLASH_HEADER_LIMIT = 1024;
+
+/** The envelope `{ status, data?, flash }` as the body of `headers`' answer: a null-body status answers 200, the envelope keeps the original. */
+function flashBody(status: number, data: unknown, flash: unknown[], headers: Headers): Response {
+  for (const name of [FLASH_HEADER, 'content-length', 'content-type', 'etag']) headers.delete(name);
+  headers.set(FLASH_BODY_HEADER, 'true');
+  const nullBody = status === 204 || status === 205 || status === 304;
+
+  return ownResponse(sizedJson({ status, data, flash }, { status: nullBody ? 200 : status, headers }));
 }
 
 /**

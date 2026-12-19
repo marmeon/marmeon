@@ -45,6 +45,7 @@ import type {
 } from '@marmeon/http/page';
 import {
   ACTION_HEADER,
+  FLASH_BODY_HEADER,
   PARTIAL_COMPONENT_HEADER,
   PARTIAL_DATA_HEADER,
   PARTIAL_EXCEPT_HEADER,
@@ -1387,10 +1388,15 @@ export class TestApp {
   /**
    * Requests as an action does (`useAction`): `x-marmeon-action` and `Accept: application/json` — answered with its data
    * (`this.json(…)`), a 422 with the field errors, an `exception` status, or — a redirect, not followed — `204` with
-   * `x-marmeon-redirect` (`assertActionRedirect`). Never cached (`no-store`).
+   * `x-marmeon-redirect` (`assertActionRedirect`). Never cached (`no-store`). An answer whose flash messages came in the body is shown as the client reads it.
    */
   acting(): TestApp {
-    return this.withHeaders({ ...protocolHeaders(), [ACTION_HEADER]: 'true', accept: 'application/json' });
+    return this.withHeaders({
+      ...protocolHeaders(),
+      [ACTION_HEADER]: 'true',
+      [FLASH_BODY_HEADER]: 'true',
+      accept: 'application/json',
+    });
   }
 
   /**

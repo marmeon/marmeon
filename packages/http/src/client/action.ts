@@ -8,7 +8,15 @@
  * when it redirects. An action after signing out (401, 419) ends as an `exception`: shown, never retried by itself.
  */
 import type { FlashMessage, ValidationErrors } from '../page.ts';
-import { ACTION_HEADER, ACTION_REDIRECT_HEADER, CONFLICT_HEADER, LOCATION_HEADER, protocolHeaders } from '../protocol.ts';
+import {
+  ACTION_HEADER,
+  ACTION_REDIRECT_HEADER,
+  CONFLICT_HEADER,
+  FLASH_BODY_HEADER,
+  LOCATION_HEADER,
+  flashBodyOf,
+  protocolHeaders,
+} from '../protocol.ts';
 import type { Confirm } from './confirm.ts';
 import { flashOfResponse } from './flash.ts';
 import { notify } from './notify.ts';
@@ -269,7 +277,14 @@ export class Actions {
     try {
       response = await this.#host.fetch(request.url, {
         method: method.toUpperCase(),
-        headers: { accept: 'application/json', [ACTION_HEADER]: 'true', ...request.headers, ...headers, ...protocolHeaders() },
+        headers: {
+          accept: 'application/json',
+          [ACTION_HEADER]: 'true',
+          [FLASH_BODY_HEADER]: 'true',
+          ...request.headers,
+          ...headers,
+          ...protocolHeaders(),
+        },
         body: request.body,
         signal,
         // Never followed: the server reports where a redirect points (204 + x-marmeon-redirect).
@@ -301,7 +316,17 @@ export class Actions {
     }
 
     // The flash messages it took: with the outcome — and, for a failure, fired as they are.
-    const flash = flashOfResponse(response);
+    let flash: readonly FlashMessage[];
+
+    if (response.headers.get(FLASH_BODY_HEADER) === 'true') {
+      const unwrapped = await fromFlashBody(response);
+
+      // Fail closed: a body that is no envelope must not look like an outcome.
+      if (!unwrapped)
+        return { ok: false, kind: 'exception', exception: { type: 'server', status: response.status, message: undefined } };
+
+      ({ response, flash } = unwrapped);
+    } else flash = flashOfResponse(response);
 
     if (!response.ok && response.status !== 204) this.#host.flash(flash);
     const redirect = response.headers.get(ACTION_REDIRECT_HEADER);
@@ -354,6 +379,35 @@ export class Actions {
 
     return { ok: true, kind: 'data', status: response.status, data: body, flash };
   }
+}
+
+/** The answer an envelope (`x-marmeon-flash-body`) wraps, as the controller sent it, and the flash messages — undefined for a broken envelope. */
+async function fromFlashBody(response: Response): Promise<{ response: Response; flash: readonly FlashMessage[] } | undefined> {
+  let parsed: unknown;
+
+  try {
+    parsed = await response.json();
+  } catch {
+    return undefined;
+  }
+
+  const envelope = flashBodyOf(parsed);
+
+  if (!envelope) return undefined;
+  const headers = new Headers(response.headers);
+
+  headers.delete(FLASH_BODY_HEADER);
+  headers.delete('content-length');
+  headers.delete('content-type');
+  if (envelope.data !== undefined) headers.set('content-type', 'application/json');
+
+  return {
+    flash: envelope.flash,
+    response: new Response(envelope.data === undefined ? null : JSON.stringify(envelope.data), {
+      status: envelope.status,
+      headers,
+    }),
+  };
 }
 
 async function readJson(response: Response): Promise<unknown> {

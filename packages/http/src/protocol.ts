@@ -9,8 +9,38 @@ import type { ViewProps } from './view.ts';
 /**
  * With an action's answer: the flash messages it delivers — JSON, URI-encoded (header values are ASCII). An action
  * is shown to the user (`useAction`), so it takes the messages its controller flashed instead of leaving them for later.
+ * At most 1 KB, encoded, for a client that sends {@link FLASH_BODY_HEADER}; larger ones travel in the body — except on a 409
+ * that changes the document (it drops the header) and beside a body that is no plain JSON (the header stays).
  */
 export const FLASH_HEADER = 'x-marmeon-flash';
+
+/**
+ * On an action's request: `true`, the client accepts flash messages in the body. On its answer: `true`, the JSON body is
+ * `{ status, data?, flash }` (docs/navigation.md#the-headers-of-the-protocol).
+ */
+export const FLASH_BODY_HEADER = 'x-marmeon-flash-body';
+
+/** @internal An action's answer whose flash messages did not fit {@link FLASH_HEADER}: the controller's status and data, and the messages. */
+export interface FlashBody {
+  readonly status: number;
+  readonly data?: unknown;
+  readonly flash: readonly FlashMessage[];
+}
+
+/**
+ * @internal The envelope in `value`, or undefined unless it is one: an object, `status` an integer 200–599, `flash` an array,
+ * and no `data` with a null-body status (204, 205, 304).
+ */
+export function flashBodyOf(value: unknown): FlashBody | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { status, data, flash } = value as { status?: unknown; data?: unknown; flash?: unknown };
+
+  if (typeof status !== 'number' || !Number.isInteger(status) || status < 200 || status > 599) return undefined;
+  if (!Array.isArray(flash)) return undefined;
+  if (data !== undefined && (status === 204 || status === 205 || status === 304)) return undefined;
+
+  return value as FlashBody;
+}
 
 /**
  * With a prefetch's answer: flash messages wait for the page the user is shown — the prefetch took none. The client does
