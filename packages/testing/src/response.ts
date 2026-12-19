@@ -12,6 +12,7 @@ import type {
 } from '@marmeon/http/page';
 import {
   ACTION_REDIRECT_HEADER,
+  FLASH_BODY_HEADER,
   FLASH_HEADER,
   isPageObject,
   LAYER_CLOSE_HEADER,
@@ -26,6 +27,7 @@ import {
 } from '@marmeon/http/protocol';
 import type { AuthUser } from '@marmeon/auth';
 import type { ActingAsGuard } from '@marmeon/auth/testing';
+import { flashBodyOf } from '@marmeon/http/internal';
 import type { SsrOutcome } from './ssr.ts';
 import type { CookieCrypto, SessionAccess } from './test-app.ts';
 import { misnested } from './markup.ts';
@@ -110,6 +112,8 @@ export class TestResponse {
   #guardKey: ((guard: unknown) => string) | undefined;
   /** What server rendering did — undefined without `createTestApp(…, { ssr: true })`. */
   readonly #ssr: SsrOutcome | undefined;
+  /** The flash messages an action's answer carried in its body (`x-marmeon-flash-body`) — undefined when it carried none there. */
+  readonly #bodyFlash: readonly FlashMessage[] | undefined;
 
   /** @internal */
   constructor(
@@ -121,9 +125,17 @@ export class TestResponse {
     session?: Record<string, unknown>,
     ssr?: SsrOutcome,
     held: ReadonlyMap<string, string> = new Map(),
+    unwrapped?: { readonly status: number; readonly flash: readonly FlashMessage[] },
   ) {
-    this.status = response.status;
+    this.status = unwrapped?.status ?? response.status;
+    this.#bodyFlash = unwrapped?.flash;
     this.headers = response.headers;
+    // The length of the envelope is not the length of what the client reads.
+    if (unwrapped) {
+      this.headers = new Headers(response.headers);
+      this.headers.delete('content-length');
+    }
+
     this.body = body;
     this.#bytes = bytes;
     this.#label = label;
@@ -142,6 +154,7 @@ export class TestResponse {
     ssr?: (page: PageObject | undefined) => Promise<SsrOutcome | undefined>,
     sent?: string,
     guardKey?: (guard: unknown) => string,
+    method?: string,
   ): Promise<TestResponse> {
     const cookies = new Map<string, string>();
 
@@ -155,8 +168,22 @@ export class TestResponse {
     const sentId = sessions && !cookies.has(sessions.cookie) ? await sessionSent(sessions.cookie, sent, crypto) : undefined;
     const id = sessions ? (cookies.get(sessions.cookie) ?? sentId) : undefined;
     const session = id ? await sessions!.read(id) : undefined;
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    const body = new TextDecoder().decode(bytes);
+    let bytes = new Uint8Array(await response.arrayBuffer());
+    let body = new TextDecoder().decode(bytes);
+    let unwrapped: { readonly status: number; readonly flash: readonly FlashMessage[] } | undefined;
+
+    // An answer whose flash messages came in the body is shown as the client reads it: the controller's status and data.
+    // A HEAD answer has the marker and no body: its status and headers are what there is to assert.
+    if (response.headers.get(FLASH_BODY_HEADER) === 'true' && method !== 'HEAD') {
+      const envelope = flashBodyOf(safeParse(body));
+
+      if (!envelope)
+        throw new Error(`${label}: the answer sets ${FLASH_BODY_HEADER}, but its body is no { status, flash } envelope.`);
+      unwrapped = { status: envelope.status, flash: envelope.flash };
+      body = envelope.data === undefined ? '' : JSON.stringify(envelope.data);
+      bytes = new TextEncoder().encode(body);
+    }
+
     const page = response.headers.get('content-type')?.includes('text/html') ? pageIn(body) : undefined;
     const built = new TestResponse(
       response,
@@ -167,6 +194,7 @@ export class TestResponse {
       session,
       await ssr?.(page),
       new Map(sentId && sessions ? [[sessions.cookie, sentId]] : []),
+      unwrapped,
     );
 
     built.#guardKey = guardKey;
@@ -543,12 +571,13 @@ export class TestResponse {
   // --- Flash messages ------------------------------------------------------------
 
   /**
-   * The flash messages this response delivers — a page's or a layer's (`PageObject.flash`), an action's (`x-marmeon-flash`),
+   * The flash messages this response delivers — a page's or a layer's (`PageObject.flash`), an action's (`x-marmeon-flash`, or its body),
    * a layer's close. Empty for one that delivers none: a redirect (its target's response will), a prefetch, an island.
    */
   flash(): FlashMessage[] {
     const header = this.headers.get(FLASH_HEADER);
 
+    if (this.#bodyFlash) return [...this.#bodyFlash];
     if (header) return JSON.parse(decodeURIComponent(header)) as FlashMessage[];
     if (this.headers.get(LAYER_CLOSE_HEADER) === 'true')
       return (safeParse(this.body) as { flash?: FlashMessage[] } | undefined)?.flash ?? [];

@@ -3,6 +3,8 @@ import {
   ACTION_HEADER,
   ACTION_REDIRECT_HEADER,
   CONFLICT_HEADER,
+  FLASH_BODY_HEADER,
+  FLASH_HEADER,
   LOCATION_HEADER,
   PAGE_HEADER,
   PARTIAL_COMPONENT_HEADER,
@@ -821,5 +823,115 @@ describe('revalidateOnBack for layers and islands', () => {
     await region.load();
     await settle();
     expect(win.requests.length).toBe(requests + 1);
+  });
+});
+
+describe('withActions(navigator).action — flash messages in the body', () => {
+  const message = { id: 'f1', key: 'bulk', data: { lines: 'x'.repeat(2048) } };
+  const envelope = (body: unknown, headers: Record<string, string> = {}) =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'content-type': 'application/json', [FLASH_BODY_HEADER]: 'true', ...headers },
+    });
+
+  /** Boots with `answer` as the action's response; returns what the flash listener heard. */
+  async function run(answer: () => Response, options: Record<string, unknown> = {}) {
+    const win = new FakeWindow(`${ORIGIN}/users/1`);
+
+    win.handler = answer;
+    const { navigator } = boot(win, profile('/users/1', 1));
+    const heard: unknown[] = [];
+
+    navigator.on('flash', (flashed) => void heard.push(flashed));
+    const outcome = await withActions(navigator).action('/users/1/links', { data: {}, ...options });
+
+    return { outcome, heard, win };
+  }
+
+  it('sends the marker with every action', async () => {
+    const { win } = await run(() => json({}));
+
+    expect(win.requests[0]!.headers[FLASH_BODY_HEADER]).toBe('true');
+  });
+
+  it("unwraps an envelope: the controller's status and data, and the messages", async () => {
+    const { outcome, heard } = await run(() => envelope({ status: 201, data: { id: 5 }, flash: [message] }));
+
+    expect(outcome).toEqual({ ok: true, kind: 'data', status: 201, data: { id: 5 }, flash: [message] });
+    // A success fires its messages with the host's flash, after the outcome — `heard` takes those of the navigator only once it is idle.
+    await settle();
+    expect(heard).toEqual([message]);
+  });
+
+  it('reports a redirect of an envelope as one, with its messages', async () => {
+    const { outcome, heard } = await run(() =>
+      envelope({ status: 204, flash: [message] }, { [ACTION_REDIRECT_HEADER]: '/users/1' }),
+    );
+
+    expect(outcome).toEqual({ ok: true, kind: 'redirect', redirect: '/users/1', flash: [message] });
+    await settle();
+    expect(heard).toEqual([message]);
+  });
+
+  it("ends a 400 envelope as an exception with the data's message, and fires its messages once", async () => {
+    const { outcome, heard } = await run(() => envelope({ status: 400, data: { message: 'Nope.' }, flash: [message] }));
+
+    expect(outcome).toEqual({ ok: false, kind: 'exception', exception: { type: 'server', status: 400, message: 'Nope.' } });
+    await settle();
+    expect(heard).toEqual([message]);
+  });
+
+  it.each([
+    ['a body that is no JSON', () => new Response('<html>', { headers: { [FLASH_BODY_HEADER]: 'true' } })],
+    ['flash that is no array', () => envelope({ status: 200, flash: 'x' })],
+    ['a status below 200', () => envelope({ status: 99, flash: [message] })],
+    ['data with a null-body status', () => envelope({ status: 204, data: { a: 1 }, flash: [message] })],
+  ])('fails closed on %s: an exception with the wire status, no messages fired', async (_name, answer) => {
+    const { outcome, heard } = await run(answer);
+
+    expect(outcome).toEqual({ ok: false, kind: 'exception', exception: { type: 'server', status: 200, message: undefined } });
+    await settle();
+    expect(heard).toEqual([]);
+  });
+
+  it('ends cancelled, not as an exception, when the action is aborted while the envelope is read', async () => {
+    const win = new FakeWindow(`${ORIGIN}/users/1`);
+    let finish!: () => void;
+
+    win.handler = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            finish = () => {
+              controller.enqueue(new TextEncoder().encode('not json'));
+              controller.close();
+            };
+          },
+        }),
+        { headers: { [FLASH_BODY_HEADER]: 'true' } },
+      );
+    const { navigator } = boot(win, profile('/users/1', 1));
+    const abort = new AbortController();
+    const running = withActions(navigator).action('/users/1/links', { data: {}, signal: abort.signal });
+
+    await settle();
+    abort.abort();
+    finish();
+    expect(await running).toEqual({ ok: false, kind: 'cancelled' });
+  });
+
+  it('ignores a marker that is not exactly true: the header and the plain body', async () => {
+    const { outcome } = await run(
+      () =>
+        new Response(JSON.stringify({ done: 1 }), {
+          headers: {
+            'content-type': 'application/json',
+            [FLASH_BODY_HEADER]: '1',
+            [FLASH_HEADER]: encodeURIComponent(JSON.stringify([message])),
+          },
+        }),
+    );
+
+    expect(outcome).toEqual({ ok: true, kind: 'data', status: 200, data: { done: 1 }, flash: [message] });
   });
 });

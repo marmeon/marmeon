@@ -91,7 +91,10 @@ export default defineRoutes((Route) => {
 ```
 
 `this.json(data)` is what the action's result carries, typed. A redirect is reported to the component, not followed. A flash
-message on either goes to the browser with the answer and fires once, as a toast. A route whose controller only answers
+message on either goes to the browser with the answer and fires once, as a toast. Flash messages travel in the
+`x-marmeon-flash` header of the answer, up to 1 KB encoded. Larger ones, such as the summary of a bulk action, travel in its
+body instead, so they no longer take the header's share of a proxy's buffer. That holds for clients that send the marker
+(`useAction()` and `useTable()` do). `result.flash` holds the messages either way. A route whose controller only answers
 `conflict(…)` is accepted too ([a stale save](#a-stale-save)). A route whose controller renders a page, and an island's route, are
 compile errors in `useAction()`:
 

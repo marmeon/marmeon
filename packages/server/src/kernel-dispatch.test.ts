@@ -365,6 +365,7 @@ describe('createHttpKernel — methods', () => {
         Route.get('/page', () => view('users/Show', { name: 'Ad\u00e9' }));
         Route.get('/made', () => json({ a: '\u00e9' }, { status: 201 }));
         Route.get('/saved', () => json({ a: 1 }).flash('success', 'Gespeichert \u00fc'));
+        Route.get('/bulk', () => json({ a: 1 }).flash('bulk', 'x'.repeat(4096)));
       }),
     );
     const cases: [string, Record<string, string>][] = [
@@ -373,6 +374,8 @@ describe('createHttpKernel — methods', () => {
       ['/page', { accept: 'text/html', 'user-agent': 'Googlebot/2.1' }],
       ['/made', {}],
       ['/saved', { [ACTION_HEADER]: '1', [PAGE_HEADER]: PROTOCOL_VERSION }],
+      // Too big for the header: the envelope is the body, and HEAD sends its length.
+      ['/bulk', { [ACTION_HEADER]: '1', [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-flash-body': 'true' }],
     ];
 
     for (const [path, headers] of cases) {
