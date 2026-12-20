@@ -2,7 +2,7 @@
 
 ## Introduction
 
-A package that lives in your app's repository can run from its sources, with no build in between. This page sets up the condition, the setting and the environment variable that make it work, lists what to watch for and shows how your app's build builds the packages first.
+A package that lives in your app's repository can run from its sources, with no build in between. This page sets up the condition, the setting and the environment variable that make it work, lists what to watch for and shows how your app's build builds the packages first, or builds from their sources.
 
 ## A package in your app's workspace
 
@@ -153,7 +153,8 @@ substitute: the flag reaches that one process and none of its children, and `mar
   `pnpm start`. Build the package first with `pnpm marmeon package:build packages/status-board --clean`. Without its `dist/`,
   `marmeon build` stops with a message that names `@acme/status-board`, the missing `dist/index.d.ts` and
   `marmeon package:build packages/status-board` ([build packages before the app](#build-packages-before-the-app)). With the build,
-  `pnpm start` answers `{"origin":"dist", …}`.
+  `pnpm start` answers `{"origin":"dist", …}`. `pnpm marmeon build` builds from the sources instead
+  ([build from the sources](#build-from-the-sources)).
 - **`route:types` reads `dist/` without the variable.** Run it as `pnpm marmeon route:types`, also with `--check`. Called bare, it
   loads the package's `dist/` as `build` does, and writes `bootstrap/routes.ts` from the routes of the last package build. Without a
   `dist/` it stops with the same message as `build`: `Could not start the application: [marmeon:K7] @acme/status-board has no file …`, naming `marmeon package:build packages/status-board`. `marmeon dev` and
@@ -164,8 +165,10 @@ substitute: the flag reaches that one process and none of its children, and `mar
   `Could not start the application`.
 - **Vite and Node can disagree.** The Vite plugin adds `@marmeon/source` to its own resolution in development and in tests, with or
   without the variable. Node adds it only through `NODE_OPTIONS`. Code that Vite bundles can then come from `src/` while Node loads `dist/`.
+  A build follows the variable in both.
 - **The sources run under Node's type stripping.** Write only syntax that `erasableSyntaxOnly` allows. An `enum` stops the app, and
-  `marmeon check` reports it once your app imports the package, because the starter's `tsconfig.json` sets `erasableSyntaxOnly`.
+  `marmeon check` reports it once your app imports the package, because the starter's `tsconfig.json` sets `erasableSyntaxOnly`. TSX runs only in a `mailViews` folder the package
+  declares ([mail views of a package](mail.md#mail-views-of-a-package)); any other `.tsx` is refused.
 - **`marmeon add` and `marmeon upgrade` stop.** The setup puts `packages` into your `pnpm-workspace.yaml`, and both commands refuse an
   app whose workspace lists packages: they say the directory is the root of a workspace. Install a framework package yourself, at
   the version of your app: `pnpm add -E @marmeon/<name>@<version of your app>`.
@@ -201,10 +204,9 @@ the TypeScript under `node_modules`. Use the condition when the package is deplo
 
 ## Build packages before the app
 
-`marmeon start`, and the app load, the route types and the manifest of `marmeon build`, take what each package's `exports` names without
-`@marmeon/source`, its build, unless `NODE_OPTIONS` sets the condition. Do not set it in an image or on a server. The Vite step of
-`marmeon build` never adds the condition, so with or without `NODE_OPTIONS` it needs the build of every package that has an entry. So
-your app's build script builds its workspace packages first.
+`marmeon start`, and the app load, the route types, the manifest and the Vite step of `marmeon build`, take what each package's
+`exports` names without `@marmeon/source`, its build, unless `NODE_OPTIONS` sets the condition. Do not set it in an image or
+on a server. So your app's build script builds its workspace packages first.
 
 ```json title="package.json"
 {
@@ -226,3 +228,21 @@ Could not start the application: [marmeon:K7] @acme/status-board has no file pac
 A package that the start does not read, one with only an `entry`, stops at the Vite step of `marmeon build` instead, with
 `[marmeon:K7] …` and the same command. A package of your workspace without a `tsconfig.json` gets no command. For a copy of a package
 below `node_modules`, the message says to install the package again, because a build of yours cannot fix it.
+
+### Build from the sources
+
+On the machine you work on, the app's `marmeon` script builds the app from the sources of its workspace packages, with no `dist/` of
+theirs:
+
+```sh
+pnpm marmeon build
+```
+
+The script sets `NODE_OPTIONS`. The route types and the manifest follow it and load the sources in Node, and Vite follows it and
+bundles them, the client and server entries of a package with an entry included. The type check follows `customConditions` from the
+setup above instead. Without that setting the type check stops the build.
+
+The bundles in the app's `dist/` are then made from the sources. The code that Node loads at the start, such as a package's service
+provider, is not in them: `marmeon start` without the variable loads it from each package's `dist/`. The build writes its list of
+packages to `.marmeon/manifest.source.json`, named after the condition, and `marmeon start` without the variable does not read that file. So a deploy builds the
+packages first, as above.

@@ -51,6 +51,10 @@ promise of either:
 | `Limit.perDay(max, days = 1)` | `max` attempts per `days` days. |
 | `Limit.none()` | No limit. |
 
+`max` is a number of 1 or more. A number below 1 (`Limit.perMinute(0.5)`), zero, a negative number or `NaN` is a `TypeError` when you
+make the limit: such a limit would refuse every attempt. A fraction above 1 is rounded down, so `Limit.perMinute(2.5)` allows two
+and its headers say 2.
+
 `.by(key)` says whose attempts count together. Use the client's address for guests and the user's id for signed-in users. The key is a string, so a number id is `String(ctx.user?.id ?? clientKey(ctx.ip))`, with the address as the fallback for guests; anything else is a `TypeError`. A list
 of limits counts each one on its own, and the first one that is used up refuses the request:
 
@@ -134,6 +138,8 @@ export default defineRoutes((Route) => {
 - **`marmeon check` finds the routes without one.** A route that anyone may call, that changes something (`POST`, `PUT`, `PATCH`
   or `DELETE`) and has neither `throttle()` nor `authenticate()` in front of it, in the route, its group or the app, is a
   [warning](check.md#routes-without-a-limit). `authenticate()` and `signed()` count as the same: such a route is not reported.
+
+An [MCP endpoint](mcp-endpoints.md#rate-limit) limits every token by default, and the limiter you define under the server's name replaces that limit.
 
 The window opens with the first attempt and does not move with later ones. Once it has passed, the count starts again at zero.
 
@@ -224,8 +230,8 @@ at many accounts from one client share no count, and one account guessed from ma
 
 | Method | What it does |
 | --- | --- |
-| `attempt(key, { maxAttempts, decay })` | Counts one attempt and says whether it is within `maxAttempts`, in one atomic step. A refused attempt counts too. A `maxAttempts` that is not a positive finite number, a missing `decay`, or the numbers passed one after the other (`attempt(key, 5, 60)`) throw a `TypeError` before anything is counted. |
-| `hit(key, decay)` | Counts one attempt and returns the count of the window, this one included. |
+| `attempt(key, { maxAttempts, decay })` | Counts one attempt and says whether it is within `maxAttempts`, in one atomic step. A refused attempt counts too. A `maxAttempts` that is not a finite number of 1 or more, a `decay` that is missing or not longer than 0 seconds, or the numbers passed one after the other (`attempt(key, 5, 60)`) reject with a `TypeError` before anything is counted. |
+| `hit(key, decay)` | Counts one attempt and returns the count of the window, this one included. A `decay` that is missing, not a duration, or not longer than 0 seconds rejects with a `TypeError` before anything is counted: without a window the count would never end. |
 | `attempts(key)` | The count of the window. 0 when the key holds no count, or a whole number outside ±9,007,199,254,740,991 (the next `hit` starts over at 1). |
 | `tooManyAttempts(key, max)` | Whether `max` is used up. For showing a state, never for letting an attempt through. |
 | `availableInSeconds(key)` | Seconds until the window ends. |

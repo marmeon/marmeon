@@ -46,6 +46,7 @@ Your app's code works as it does in production:
 - A transaction the app opens, with `connections.transaction()`, becomes a savepoint inside the test's transaction. A rollback of
   it undoes its own writes only.
   A savepoint has no isolation level, so an `isolationLevel` option has no effect in a test; it applies in production.
+  The queue's claim on MySQL counts the level you asked for, so a test that claims inside `connections.transaction(…, { isolationLevel: 'read committed' })` passes as in production.
 - A statement the database refuses, such as a duplicate key, a failed check or a trigger that raises, does not end the test on
   SQLite: the next query runs. On Postgres it aborts the test's transaction, and every later query of the test fails with
   `current transaction is aborted, commands ignored until end of transaction block`, which names neither the refused statement nor
@@ -64,6 +65,8 @@ production, where such requests compete. A check that reads and then writes in s
 and then inserting, passes here even without the lock that protects it, so
 [test those with `database: 'isolated'`](#testing-a-lock). A single statement that decides by itself, such as an `update … where`
 with a condition or a unique index, is as right or wrong here as in production.
+
+A `db.transaction()` or `db.startTransaction()` that the test or a worker begins itself outside `connections.transaction()` does not take part in that order on Postgres and MySQL. It shares the pinned connection with the requests' transactions, and nothing refuses a savepoint of a request that starts beside it. Await it before you send requests, or use `database: 'isolated'` ([Transactions](transactions.md#testing)). (Inside `connections.transaction()`, a `db.transaction()` is a savepoint and runs within the turn of that transaction.)
 
 > [!NOTE]
 > Only the `default` connection is reset. Rows written through another connection, such as a `system` connection of your

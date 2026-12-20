@@ -91,9 +91,17 @@ export default defineRoutes((Root) => {
 });
 ```
 
-`Route.options()` registers an `OPTIONS` route the same way. A `get` route answers `HEAD` requests too.
+`Route.options()` registers an `OPTIONS` route the same way. A `get` route answers `HEAD` requests too, without the body. A route
+for `HEAD` alone (`Route.match(['HEAD'], …)`) answers only `HEAD`; when a `get` route has the same path, the one registered first
+answers a `HEAD` request ([route order](#route-order)).
 `Route.match(['GET', 'POST'], path, action)` registers several methods at once, and `Route.any(path, action)` registers `GET`,
 `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`.
+
+No route takes `TRACE`: `startServer()` answers it `501` before the router and any of your middleware run. Node closes the connection of a `CONNECT` and answers a `TRACK` with `400`.
+
+`startServer()` never reads the body of a `HEAD` answer. It aborts `request.signal` once the answer is sent. The server never
+cancels a stream you build yourself for a `HEAD`, so its `cancel()` does not run. Make a stream that pushes on its own stop when
+`request.signal` aborts.
 
 A plain HTML form can only send `GET` and `POST`. For a `PUT`, `PATCH` or `DELETE` route it posts a `_method` field, and the
 request is routed as that method. The `<Form>` component writes the field for you. The [forms](forms.md#without-javascript) page
@@ -163,6 +171,13 @@ export class ShowRevisionController extends Controller {
 The route checks the controller against its path. A controller that expects a parameter the path does not have is a compile
 error.
 
+A value is decoded once: `%20` gives a space and `%2F` a `/`. A value that holds `.` or `..` as a segment once decoded
+(`..%2Fsecret` reads `../secret`, `..%5Csecret` reads `..\secret`) ends in a 404 before the `web` group and the controller run, as
+[the rest of the path](#the-rest-of-the-path) does. A value such as `..x`, `...` or `a.b` is no dot segment and arrives as it is. The rule holds for every parameter, an optional one and
+`:locale` included, and it reads a value at least as widely as the standard `URL` parser does when the value goes into a URL unencoded: `%2e%2e` and `.\t.`
+are dot segments too. Whoever puts a value into a URL or a path encodes it (`encodeURIComponent`); the check covers that reading, not
+that of every other parser.
+
 ### Optional parameters
 
 A question mark makes the last parameter optional. The route then matches with and without it, and the parameter's type is
@@ -192,7 +207,7 @@ matching made of it. A path that cannot be a path of your site ends in a 404 bef
 never in a redirect:
 
 - an empty segment (`//example.com/x`, `/help//a`);
-- a segment that is `.` or `..`;
+- a segment that is `.` or `..`, also as the URL parser reads it once more (`%2e%2e`, from `%252e%252e`);
 - a segment that holds, once decoded, a `/` (`%2F`), a `\` (`%5C`) or a control character (`%00`, `%0A`);
 - a percent escape that is broken (`%ZZ`).
 
@@ -204,6 +219,10 @@ it is the one a page is known by.
 
 `:name*` takes no constraint and no `?`, and nothing may follow it. The app stops at start-up with
 [H13](errors.md#server-error-codes) for `/a/:x*/b`, `/a/:x*{[a-z]+}` and `/a/:x*?`.
+
+A `*` as the whole last segment (`/files/*`, `/*`) takes the rest of the path too, without a name. The same checks as for
+`:name*` run (an empty, dot or `%2F` segment is a 404, a trailing `/` is redirected), and the controller gets no value. A
+link to such a route is the path before the `*` (`/files`).
 
 A link to the route takes the rest as a string, and it may be left out: `route('help.page', { path: 'accounts/passkeys' })`
 gives `/help/accounts/passkeys`, `route('help.page')` gives `/help`. Each segment is encoded on its own and the `/` between
@@ -223,8 +242,13 @@ The router refuses a pattern it could not read the same way everywhere, and the 
 - a name that is not a valid one (`/users/:user-id`);
 - a name used twice in a pattern (`/a/:id/b/:id`);
 - a constraint that is never closed (`/a/:year{[0-9]`), one that names a group (`(?<year>…)`), or one that is no regular expression on its own (`/b/:id{x)|(y}`);
+- a back reference in a constraint (`/b/:id{(a|b)\1}`): the groups of all constraints are numbered together in one expression, so the number would point at another group. Write `(?:aa|bb)` instead;
 - text right after a parameter in its segment (`/a/:x.json`);
 - an optional parameter followed by more path (`/a/:x?/b`).
+
+The router also refuses a `*` in fixed text that is not a whole last segment (`/a/*/b`, `/files*`) with H13. There it would
+match only a literal `*`, and a route almost always means a wildcard, so the pattern is refused instead of changing its
+meaning unnoticed. Write `/:rest*` to take the rest of the path under a name, or end the pattern in `/*` to take it without one.
 
 ### Constraints
 
@@ -243,7 +267,8 @@ A constraint with alternatives, such as `/notes/:note{new|edit}`, matches as a w
 
 A constraint that allows a `/`, such as `/files/:path{.+}`, gives one value with the `/` in it, and a link to it encodes the
 `/` as `%2F`. For a path of nested segments take [`:path*`](#the-rest-of-the-path): it is checked and decoded segment by
-segment, and a link keeps the `/` between them.
+segment, and a link keeps the `/` between them. A value of such a constraint that holds `.` or `..` as a segment, as `a/..%2Fb` does
+once decoded, ends in a 404 like any [required parameter](#required-parameters) with one.
 
 A constraint runs to the brace that closes it, so it may hold braces of its own: `/archive/:year{[0-9]{4}}` takes four digits.
 Links, the browser, the sitemap and the server read a path this way alike.
@@ -273,16 +298,21 @@ In the other order, `/notes/drafts` would reach `ShowNoteController` with `draft
 different path: `/notes/` does not match `/notes`.
 
 Two routes with the same method and path can never both answer: the first one registered takes every request, and the second
-never does. `marmeon check` warns about it (`route-types`, [H15](errors.md#server-error-codes)) and so does the development
+never does. A `GET` route answers `HEAD` too, so it collides with a route for `HEAD` alone. `marmeon check` warns about it (`route-types`, [H15](errors.md#server-error-codes)) and so does the development
 server at start, naming both routes and where each was registered. Parameter names do not make a difference (`/notes/:id` and
 `/notes/:note` are one path), their constraints do (`/notes/:id{[0-9]+}` is another). A route that takes
 [the rest of the path](#the-rest-of-the-path) (`/docs/:page*`) also holds every path below its own: a later `/docs`, `/docs/intro` or
-`/docs/a/b` is never reached. `any()` counts for each method it lists and `HEAD` counts as `GET`; when
-a later route lists more methods than the earlier one, the warning names the methods that never reach it (`for GET`), and the
-route still answers the others — change those methods or the path of one of the two. A [localized](#routes-under-a-locale) route
-also holds its address without a locale. The check compares each route's own path form: it does not expand optional parameters,
-so `/a/:x?` against a later `/a` is not reported, and a localized route is compared with other localized routes only. It is a
-warning only: the app starts and the first route keeps answering.
+`/docs/a/b` is never reached. `any()` counts for each method it lists. A route that answers `GET` answers `HEAD` too, so an
+earlier `GET` route takes everything from a later route for `HEAD` alone (the warning says `never answers:`). An earlier route for
+`HEAD` alone takes only the `HEAD` requests of a later `GET` route (the warning says `for HEAD`). When a later route lists more
+methods than the earlier one, the warning names the methods that never reach it (`for GET`), and the
+route still answers the others — change those methods or the path of one of the two. An optional last parameter gives a route
+two paths: `/a/:x?` takes a later `/a` and a later `/a/:y`. A later `/a/:x?` is reported once both of its paths are taken, by one
+earlier route or by two (`/a` and `/a/:y`). A [localized](#routes-under-a-locale) route also holds its address without a locale.
+A route that is not localized and starts with a free parameter takes a localized route that loads after it when it also takes
+that route's path with the locale as its first segment, in every locale: `/:lang/about` takes a localized `/about`, and `/:page`
+a localized `/`. A constraint on that parameter (`/:lang{fr}/about`) is not compared with the app's locales, so
+such a pair is not reported. It is a warning only: the app starts and the first route keeps answering.
 
 ## Named routes
 
@@ -502,6 +532,7 @@ A route runs its hooks in the order of their declaration, after the bindings, th
 `authorize`, and before an interceptor, the validation and the handler. A request that a binder answers with 404, a check refuses
 or the request's `authorize` refuses never reaches them, so the page that tells a stranger "not found" or "forbidden" carries
 nothing the hook shares. The redirect of a [localized](#routes-under-a-locale) route to its locale runs no hook either.
+A pending password confirmation of [`confirmedPassword({ afterAuthorize: true })`](authentication.md#sudo-mode-after-the-checks) answers before the hooks run.
 
 A check inside the handler runs after the hooks: the `authorize` of a table's routes, or a `Gate` call in `handle`. A hook
 therefore shares nothing that the registrar's checks and the request's `authorize` do not already allow.
@@ -1084,6 +1115,9 @@ A fallback is a route like any other: it needs [`authorize`](authorization.md#ev
 only, takes a `query` schema but no body, and lives in the `web` group. A prefix with a parameter
 (`Route.prefix('/:tenant').fallback()`) is refused at start with [H15](errors.md#server-error-codes); the one parameter a
 prefix may have is the locale of [`Route.localized()`](#under-a-locale).
+
+A route for `HEAD` alone whose path matches a path of the fallback (`/:page{.+}`) takes the `HEAD` requests of that path before
+the fallback; the start does not check this.
 
 ### Which request reaches it
 

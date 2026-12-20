@@ -71,7 +71,8 @@ Before you change `server` in `vite.config.ts`, know what the app relies on:
 Vite resolves the packages your app uses under the condition `@marmeon/source`, in development and in tests. A package of your
 workspace that offers it is served from its `src/`. Node does not follow Vite here: it needs `NODE_OPTIONS=--conditions=@marmeon/source`
 too, as [a package in your app's workspace](package-workspace.md#a-package-in-your-apps-workspace) shows. An installed `marmeon build` and
-`marmeon start` never add the condition.
+`marmeon start` never add the condition themselves. A build whose `NODE_OPTIONS` sets it resolves the sources in Vite as well
+([build from the sources](package-workspace.md#build-from-the-sources)).
 
 ## Building
 
@@ -226,14 +227,29 @@ sees its modules. For each such package the plugin
 
 - adds the package to `ssr.noExternal`, so server rendering bundles it and a stylesheet it imports does not reach Node;
 - adds it to `optimizeDeps.exclude`, so the dev server serves its modules through the plugin chain instead of pre-bundling them,
-  and has Vite's dependency scan follow its client entry and views from your client entry, so the dev server finds their browser
-  dependencies before the first visit;
+  and scans its client entry and views for browser dependencies before your first visit;
 - lets the dev server serve its folder (`server.fs.allow`: added to your own list, or, when you set none, to the workspace the app lies in; `server.fs.deny` stays);
 - collects the route names its code writes out (`<Link route>`, `useRoute()`, `useAction()`; see [which routes the browser knows](urls.md#which-routes-the-browser-knows)), so they reach the browser's route manifest like
   the app's own. Only declared packages count: the code of any other package in `node_modules` stays out. A package ships compiled JSX, so the build also reads the compiled form
   `jsx(Link, { route: 'status.index' })` (`jsx`, `jsxs` and `jsxDEV` from `react/jsx-runtime` or `react/jsx-dev-runtime`, and
   `createElement` from `react`), with the component imported from `@marmeon/react` and the props written as an object literal. This needs ES module output:
   props built by a helper (`Object.assign`, `_objectSpread`) or CommonJS `require` calls are not read, and their route names are missing.
+
+You can import a component by package name, for example `status-board/components/Card`. Vite scans the component even if the
+package has no client entry. If your plugin replaces a package file through its `load` hook, return code that matches the
+file extension. For a different language, return `{ code, moduleType }` so Vite can scan it.
+
+In any app, Vite can call your plugin's `load` hook for virtual modules when the dev server starts, before the first request.
+Use a bare import or a name like `virtual:app/slots` that your plugin resolves to an ID starting with `\0`.
+If your virtual module imports a widget by absolute path, the scan follows JavaScript and TypeScript files inside your app,
+including JSX and TSX. It skips `.vue` files, files under `node_modules` and links that lead outside your app.
+
+A package with an entry gets the same treatment. Its entries, its views and the package's own modules they import pass through every
+plugin of your app: in development in the browser and in server rendering, in `marmeon build`, and in `dist/server/ssr-<namespace>.js`.
+So do the modules a plugin of your app supplies to them, whether a virtual module or a module of the package that the plugin replaces.
+An `import()` in such a module stays a chunk of its own as long as nothing imports that module statically; neither your app's
+first scripts nor the package entry's first scripts contain it then. Such a module may not bring a server file of your app into the
+browser either: development and the build refuse it as described in [server code in the browser](#server-code-in-the-browser).
 
 Discovery does not search `node_modules`: the plugin acts on the packages the app's dependencies declare, and lists only the folders
 their `package.json` names. A package with a client entry also gets `virtual:marmeon/pages/<namespace>`, the same as
@@ -297,6 +313,23 @@ develop, and the build stops with the file, the line and the fix:
 
 An indirect import counts too. When a page imports a helper that imports a controller, the error names the helper's line and the
 way from the page to it. Tests check the same: server rendering in tests and Vitest with `marmeon({ test: true })`.
+
+The check also looks at the server module itself. Every server module the browser loads any other way than through a value import in
+your code is refused where it is loaded, when it comes through one of these ways: `import.meta.glob`, a plugin's virtual module, `?raw` or `?url`, a package's code, a name a
+plugin resolves to one of your files. A file in a server folder that is no script (a `.sql`, a `.html`) counts, and so does a test file there; a style sheet or an image outside the server folders does not. The overlay and the build name the module and, where Vite knows it, the importer, and show none of its source.
+An app that ships server code this way stops: an `import.meta.glob` over a folder with server modules is the case to expect, and its
+build fails. A third-party package that imports your files, and that Vite pre-bundles in development, is read without this
+check there; the build refuses it. Tests with `marmeon({ test: true })` skip this check, because nothing there reaches a browser; the
+check on the imports of your own code still runs. With `server.warmup.clientFiles` naming server modules, `marmeon dev` logs a
+pre-transform error for each. The list above is what the check knows today, not a promise that nothing else loads a file.
+
+`new URL('./file', import.meta.url)` in your code counts like a value import: Vite copies or inlines the file into the assets, and the
+check refuses the line when the file is a server module. It resolves the path the way Vite does: a path starting with `.` like an import (extensions, `index`, `.js` for `.ts`), any
+other path with Vite's resolver for assets (aliases and `#` imports, no extension added) or against the folder.
+It recognises the plain spelling only: a string literal and `import.meta.url` itself, as two arguments, without a type expression
+such as `as const` or parentheses around either. Vite also reads other spellings, and this check does not see them; neither does it
+look at `publicDir`, at `url()` in a style sheet, at `<img src>` in `index.html` or at a `file:` URL. A path written with `\` or in a letter case other than the file's on disk is not matched either. A `@vite-ignore` comment right after the opening parenthesis skips the line, as it does for Vite. A server module
+that a worker imports is refused in the worker's own build.
 
 These files are server modules by convention:
 
@@ -366,7 +399,7 @@ export default defineConfig({
 });
 ```
 
-In this mode the plugin sets up module resolution, the container's injection, the virtual modules and the server-import check,
+In this mode the plugin sets up module resolution, the container's injection, the virtual modules and the check of your own code's server imports,
 and nothing for the browser: no entries, no HTML, no nonce and no build settings.
 
 Resolution includes the condition `@marmeon/source`, so a test loads the sources of a package in your workspace with no variable. A

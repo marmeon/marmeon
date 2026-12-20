@@ -41,9 +41,13 @@ Two decided exceptions keep a library as a dependency that rule 1 would not: `no
 `@simplewebauthn/server` in `@marmeon/auth`, whose passkey verification is security-critical and which only the `@marmeon/auth/passkeys`
 subpath loads.
 
-The framework packages you build on are a different case. List them as `dependencies` with a caret range of the version the app
-uses, as the framework's own packages list each other. A range alone does not give you the app's one copy: a version the app does
-not satisfy installs a second copy, and a matching range can still install one, as the next section shows. A second copy has its own
+The framework packages you build on are a different case. List them as `dependencies` with a caret range of the oldest version you
+support, so your package works with every later version of that major. The framework's own packages pin each other exactly, because
+they are released together; yours is not.
+
+A range alone does not give you the app's one copy. A version the app does not satisfy installs a second copy. A framework package
+the app does not list resolves to the newest version ([ranges on framework packages](#ranges-on-framework-packages)). A matching
+range can still install one ([one copy of a framework package](#one-copy-of-a-framework-package)). A second copy has its own
 `Router` and container tokens, which the app never sees.
 
 The framework's packages are coupled the same way: an optional peer dependency on another framework package, such as
@@ -52,6 +56,32 @@ A static value import of such a peer anywhere reachable from an entry stops the 
 package loads the peer with `await import(…)` where it needs it and imports only types from it with `import type`. The peer counts
 as absent only when it does not resolve itself (`import.meta.resolve`); a missing dependency of an installed peer, or any other load
 error, stops the start.
+
+### Ranges on framework packages
+
+Your package works with several framework versions because it lists them with a caret range. The app decides which version that
+range resolves to. It lists every `@marmeon/*` package your package uses, each at one exact version, and upgrades them together
+([one version for the whole framework](releases.md#one-version-for-the-whole-framework)). pnpm and npm then resolve your range to
+the app's version.
+
+A framework package the app does not list resolves to the newest version your range allows when your package is installed. That
+version pins the framework packages it depends on exactly, so those are installed a second time next to the app's. In an app on
+1.4.0, a package that lists `"@marmeon/chat-notifications": "^1.4.0"` installs `@marmeon/chat-notifications` 1.4.1, and with it
+`@marmeon/core` 1.4.1 next to the app's 1.4.0. A peer dependency does not help: pnpm and npm install a missing peer too, at the
+newest version. Only an optional peer is left out, so the app adds it or goes without. A range in the app's own `package.json` has
+the same effect as a package it does not list.
+
+To keep one version:
+
+1. In your package, list the framework packages it uses with a caret range, and `marmeon` as a peer.
+2. In your README, name each of them with the command that adds it at the app's version before your package is installed:
+   `pnpm marmeon add chat-notifications`, or `pnpm add -E @marmeon/chat-notifications@<version of the app>` where `marmeon add`
+   refuses, such as in a workspace or once a newer version is already installed.
+3. In the app, list each of them at the exact version of the other framework packages. `marmeon add` saves it that way.
+
+`marmeon check` reports a framework package that your package resolves in another version than the app's as an error, as a
+dependency and as a peer the app does not list. `marmeon dev` warns about it at each start. See [the packages
+check](check.md#the-packages-check).
 
 ### One copy of a framework package
 

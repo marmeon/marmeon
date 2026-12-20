@@ -107,10 +107,20 @@ current for more pages:
 ```tsx
 <Link route="notes.index" activeMatch="notes.*">Notes</Link>
 <Link route="auth.security" activeMatch={['auth.security', 'auth.tokens']}>Settings</Link>
+<Link route="entries.index" params={{ collection: 'posts' }} activeMatch={{ name: 'entries.*', params: { collection: 'posts' } }}>
+  Posts
+</Link>
 ```
 
-`activeMatch` takes a route name, a prefix with `*`, `*` alone, or a list of them, checked against your routes. A link whose visit
-is under way gets `data-pending`.
+`activeMatch` takes a route name, a prefix with `*`, `*` alone, or a list of them, checked against your routes. To mark a link only
+for one record or section, pass `{ name, params }` instead of the name: the link is current when the name matches and every
+named path parameter equals the page's. The last link above stays current on every entry route of the `posts` collection, and on none
+of another collection's. Values compare as text against what the URL holds, so `7` matches `/users/7`. A bound parameter compares the
+URL's route key, not the record. A parameter whose value is `undefined` is left out of the comparison, so a pattern built from a
+missing id is current on every page of the name. A localized route's parameters include `locale`, so `params: { locale: 'de' }`
+works. For an address without the locale prefix, `locale` is the default locale. TypeScript checks `params` against the routes the
+pattern covers: a name or key they lack is an error.
+A link whose visit is under way gets `data-pending`.
 
 Tabs are links too: make each one a route of its own when it is a page with its own address and checks, marked by `activeMatch`.
 Make them a field of the page's query, declared in the route's request as `query: r.query({ tab: r.in(['summary', 'activity']).default('summary') })`,
@@ -540,11 +550,12 @@ them. Their names and meanings are public API. `@marmeon/http/protocol` exports 
 | `ONCE_HEADER` | `x-marmeon-once` | every page request of the client core | The keys of the once props the browser holds, comma-separated; the server does not compute them again. |
 | `ONCE_SCOPE_HEADER` | `x-marmeon-once-scope` | every page request of the client core | The scope the held once props were sent under; the server skips them only for the same scope. |
 | `ACTION_HEADER` | `x-marmeon-action` | an action (`useAction`) | The request does not navigate: the answer is data, never a page, and is never cached. |
-| `ACTION_REDIRECT_HEADER` | `x-marmeon-redirect` | the `204` of an action | Where the controller redirected to; the client reports it and does not go there. |
+| `ACTION_REDIRECT_HEADER` | `x-marmeon-redirect` | the `204` of an action, or the envelope that replaces it | Where the controller redirected to; the client reports it and does not go there. |
 | `VALIDATE_HEADER` | `x-marmeon-validate` | a live validation | The fields to check, comma-separated; the server answers `204` or `422` and never runs the controller. |
 | `VALIDATED_HEADER` | `x-marmeon-validated` | the `204` and `422` of a live validation | The fields that were checked, so a client tells the answer from a proxy's. |
 | `UPLOAD_HEADER` | `x-marmeon-upload` | an upload's requests | The request asks for an upload target, or is the one that receives the file (with the token's id). |
-| `FLASH_HEADER` | `x-marmeon-flash` | the answer to an action | The flash messages the action delivers, as URI-encoded JSON. |
+| `FLASH_HEADER` | `x-marmeon-flash` | the answer to an action | The flash messages the action delivers, as URI-encoded JSON, at most 1 KB when the request sends `FLASH_BODY_HEADER`: larger ones travel in the body. The `409` of a sign-in or sign-out (`ClearClientHistory`) drops the header, and a body that is no plain JSON, or a header that is no array of messages, keeps it. |
+| `FLASH_BODY_HEADER` | `x-marmeon-flash-body` | an action, and its answer | On the request: `true`, the client accepts flash messages in the body. On the answer: `true`, the JSON body is `{ status, data?, flash }`. It comes once the flash messages exceed the header's limit, and holds all of them, the controller's status and its data. A redirect's envelope has the status `204` and no data, answered with `200`; the redirect is in `x-marmeon-redirect`. Without the request header, the answer carries the messages in `x-marmeon-flash`, whatever their size. |
 | `FLASH_WAITING_HEADER` | `x-marmeon-flash-waiting` | the answer to a prefetch | Flash messages, or what a refused form was sent back with, are waiting for the page the user is shown; the client asks the server instead of showing the prefetched page. |
 | `LAYER_CLOSE_HEADER` | `x-marmeon-layer-close` | the answer to a layer's request | `true`: the JSON body says how many layers close and what reloads beneath them. |
 | `LOCATION_HEADER` | `x-marmeon-location` | a `409` | The address the client loads as a whole document. |

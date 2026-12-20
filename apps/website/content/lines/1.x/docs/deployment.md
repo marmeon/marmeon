@@ -56,13 +56,14 @@ prints a fresh key for `APP_KEY`. The files are yours from now on, and `make:doc
 
 `marmeon build` prepares the app for production. In this order, it:
 
-1. precomputes the injection lists of the app's classes and compiles the app's mail views (the `.tsx` files below `modules/<module>/mail/`) into `.marmeon/mail-views.json` (the build stops if there are any and `oxc-transform` is not installed),
+1. precomputes the injection lists of the app's classes and compiles the app's mail views (the `.tsx` files below `modules/<module>/mail/`, and those in the `mailViews` folders of the packages it lists: [mail views of a package](mail.md#mail-views-of-a-package)) into `.marmeon/mail-views.json` (the build stops if there are any and `oxc-transform` is not installed),
 2. writes the route types, `bootstrap/routes.ts` (and stops if the app cannot be registered, e.g. two commands with one name; a warning about a package with providers the app does not list shows here, once per build: see [discovery](modules.md#discovery)),
 3. writes the schema the migrations describe, `.marmeon/schema.json` (and stops if a migration's plan cannot be projected, e.g. two migrations creating one table),
 4. type-checks the app against them, so a renamed route or a missing view fails the build,
 5. builds the browser's files into `dist/client/` and the server rendering into `dist/server/`,
 6. writes a `.br` and a `.gz` copy next to every script, stylesheet and other text asset that gets smaller by it,
-7. writes the list of the packages your app lists, `.marmeon/manifest.json`.
+7. writes the list of the packages your app lists, `.marmeon/manifest.json`. When `NODE_OPTIONS` adds conditions, the file is named
+   after them: `.marmeon/manifest.source.json` for `@marmeon/source` alone ([build from the sources](package-workspace.md#build-from-the-sources)).
 
 `marmeon build` also warns about every import of a framework internal (`@marmeon/*/internal`) in your code, and builds anyway; [`marmeon check`](check.md#imports-of-framework-internals) fails on them.
 
@@ -395,6 +396,12 @@ The template turns `http2 on`, sets the forwarded headers itself instead of pass
 between two reads of a response, longer than the live heartbeat of 20 seconds. The app turns nginx's buffering off for each live
 stream with `X-Accel-Buffering: no`.
 
+The template gives nginx 16 KB for the status line and headers of an answer. With nginx's default of 4 or 8 KB (one memory page),
+a large cookie or a header your app adds makes nginx answer `502`. For `useAction()` and `useTable()`, larger flash messages of an
+action travel in the body of its JSON answer (see [the result](actions.md#the-result)), but cookies and other headers count too.
+A `deploy/nginx.conf` written by an earlier version lacks
+`proxy_buffer_size 16k` and `proxy_buffers 8 16k`: copy both lines from a new one, or run `marmeon make:docker --nginx --force`.
+
 The template limits a request body to 8 MB, as `SERVER_MAX_BODY_MB` does, except in `location /_marmeon/uploads/`: it lets the
 bytes of an upload to a local disk through without a body limit and without buffering them. The app limits each upload to the
 size it announced, and reads no byte before the signature of the URL, the session and the open upload have been checked. A
@@ -417,6 +424,8 @@ with 600 seconds, set `SERVER_KEEP_ALIVE_TIMEOUT_SECONDS=620`.
 Check that a proxy speaks HTTP/2 to the browser and passes responses on without buffering them. Some proxies buffer by default
 or end a response after a fixed time, so test live updates behind them before you rely on them. A proxy that probes the app
 should probe `/up/ready` when you set `SERVER_SHUTDOWN_DELAY_SECONDS`, so it notices a stopping instance.
+A proxy also limits the size of an answer's headers (nginx: `proxy_buffer_size`), so check that limit against your cookies and
+headers.
 
 ### Trusted proxies
 
@@ -443,9 +452,42 @@ A value that is no address, range or `*` stops the start, and so does a range of
 > Never set `SERVER_TRUSTED_PROXIES=*` on a port anybody can reach: every client would then be the trusted proxy, and could choose its
 > own address and the URL the app sees. Let the proxy set the forwarded headers rather than pass on a client's.
 
+### Dot segments in a path
+
+In production, `startServer()` answers `400` to a request whose path holds a `.` or `..` segment, also in the forms the URL
+parser reads as one (`%2e`, `.%2E`, `%2e%2e`). It answers `400` as well to a space or control character in the path. The request
+never reaches the middleware or a route.
+
+A proxy or firewall judges `/public/%2e%2e/admin` as it came in. The app, after resolving it, would answer `/admin`. The refusal
+keeps the two from reading different paths through dot segments. A `.` or `..` in the query, or a segment such as `...` or
+`..x`, is no dot segment and passes.
+
+Browsers and clients such as `fetch` resolve dot segments before they send a request, so they never meet this answer. A client
+that sends its path unresolved, such as `http.request()` of `node:http` with `/files/./report.pdf`, gets `400`: send the resolved path.
+
+The refusal is a help, not a guarantee that your proxy and the app read the same path:
+
+- The app decodes percent escapes once before it matches a route, except those of reserved characters (`%2F`, `%3F`, `%23`,
+  `%25` and the like stay as written): `/%61dmin` is answered as `/admin`. Match the rules of your proxy against that path, or
+  let the proxy normalise the path before it judges it.
+- In development, Vite reads a request first and may resolve its path before the app sees it.
+- An adapter that runs the kernel outside `startServer()` hands over a `Request` whose URL is resolved already, so no dot segment is left to refuse.
+
 ### Bodies and connections
 
-`startServer()` holds a response to its `Content-Length`. It sends no byte past it, closes the connection when a body ends short of it or fails after its first bytes, and answers `500` without the error's text when a body fails before them. It cancels a body when the client has gone. It passes on no `Transfer-Encoding` or `Trailer` header of a route, and a `Content-Length` of a route only when it is one whole number. An adapter that runs the kernel outside `startServer()` has to do the same itself.
+`startServer()` holds a response to its `Content-Length`. It sends no byte past it, closes the connection when a body ends short of it or fails after its first bytes, and answers `500` without the error's text when a body fails before them. When a body fails, before or after its first bytes, it logs the error, redacted, as `The server could not answer a request`; a body that ends short is not logged. It cancels a body when the client has gone. For a `HEAD` it aborts `request.signal` once the answer is sent. It passes on no `Transfer-Encoding` or `Trailer` header of a route, and a `Content-Length` of a route only when it is one whole number. An adapter that runs the kernel outside `startServer()` has to do the same itself.
+
+A `HEAD` request gets the `Content-Length` its `GET` sends for these answers, whose body the framework made from a value: a string, an `Html`, an object or array, `json()`, the JSON of a page, a document rendered whole, a region, the sitemap and `robots.txt`, and the health checks. Other answers the framework builds, such as the error page in development, may have none.
+
+A `HEAD` request gets no `Content-Length` in these cases:
+
+- The body is a stream, or a `Response` your code builds from a body. A streamed page is one of them. `startServer()` never reads a body to answer a `HEAD`.
+- The answer has no body, or a middleware replaced the body. A handler can drop the body on `HEAD` alone, so the framework cannot know the size of the `GET`.
+- The status is 204 or 304.
+
+The length is that of the value the handler returns for the `HEAD`, so a handler that returns another value for `HEAD` than for `GET` makes the two differ. Set `Content-Length` yourself on a response without one when clients need its size. `startServer()` sends a `Content-Length` of a route as the paragraph above says, and adds none beside a `Transfer-Encoding` of a route.
+
+`startServer()` sends `text/plain; charset=UTF-8` as the `Content-Type` of a body that has none. A `HEAD` request gets the same `Content-Type` as its `GET`. When the answer to the `HEAD` has no body already, because a handler or a middleware drops it on `HEAD` alone, the `HEAD` gets no default `Content-Type`. Set `Content-Type` yourself on such a response.
 
 A client that speaks HTTP/1.0 reads a response without a length to the end of the connection. It cannot tell a body that failed from a whole one, because `startServer()` closes the connection and that client takes the bytes it received as the answer. Put a proxy that speaks HTTP/1.1 in front.
 
@@ -454,6 +496,9 @@ A client that speaks HTTP/1.0 reads a response without a length to the end of th
 `marmeon build` compresses the assets once, and the server sends the `.br` or `.gz` copy with a cache time of a year. Pages and
 JSON are not compressed. A compressed response that carries a secret, such as the CSRF token, next to text an attacker controls
 leaks the secret byte by byte. Leave the proxy's compression off for them too. The templates do.
+
+The server sends only files whose real path lies in `dist/client/assets/` and whose name has no `%`. A link that leads out of
+that folder is not served.
 
 ## Traces
 

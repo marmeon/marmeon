@@ -224,6 +224,16 @@ Some MJML components would load an image from a host of someone else when you gi
 
 MJML is a library of its own. A new app has it, and an app without it gets `pnpm add mjml@^5` in the error of its first MJML mail.
 
+MJML 5.4 installs `glob` 13 and `minimatch` 10 through `mjml-cli` and `js-beautify`, and both versions have open advisories that only
+`glob` 14.0.6 and `minimatch` 11.0.8 fix. A mail never loads them: only the command-line programs of `mjml` and `js-beautify` do. To
+install the fixed versions anyway, add the overrides that the Marmeon repository uses to your `pnpm-workspace.yaml`:
+
+```yaml title="pnpm-workspace.yaml"
+overrides:
+  glob@13: ^14.0.9
+  minimatch@10: ^11.0.10
+```
+
 The starter kit's mails are React views with a shared frame: `modules/auth/mail/Layout.tsx`, a component that takes the translator, the preview text
 and the mail's body as children. Each `*View.tsx` nests its own body into it, and the mail classes call `toMjml(ResetPasswordView, props)` from
 `@marmeon/react/mail`. Here is a shorter version of the frame, without the styles and the footer:
@@ -344,15 +354,19 @@ uses hooks in its own body runs inside React's renderer only that way. Inside a 
 element too. The result is a `Mjml`, so everything that follows from a template holds for a view: the mail compiles with strict
 validation when it is sent, a component that would load an image from a host of someone else is refused with Q7, a relative link is
 refused, and the text version is derived from the HTML. A view may be the body of a frame instead of a whole mail: it then renders the
-tags inside `<mj-body>`, and the frame nests it, `layout(t, { preview, body: toMjml(NoteSharedView, props) })`.
+tags inside one `<mj-column>`, and the frame nests it, `layout(t, { preview, body: toMjml(NoteSharedView, props) })`.
 
-Mail views live in `modules/<module>/mail/`. That is where the server compiles `.tsx` files, so a view is never client code, and
+Mail views live in `modules/<module>/mail/`. The server compiles `.tsx` files there, and in the folders a package declares
+([mail views of a package](#mail-views-of-a-package)), so no view of your modules is client code, and
 Vite refuses a page that imports `@marmeon/react/mail` or `@marmeon/mail` as a value ([Server code in the
 browser](vite.md#server-code-in-the-browser)). A mail view is TSX that Node cannot read by itself: the server compiles it with
 `oxc-transform`, which an app that has mail views installs as a development dependency (`pnpm add -D oxc-transform`), and
 `marmeon build` compiles the views ahead of time, so a production start loads no transformer. The compiler reads the `jsx` setting
 of your `tsconfig.json`: `react-jsx` and `react-jsxdev` both compile as `react-jsx`, since a mail needs no development helpers, and
 any other `jsx` mode is refused.
+
+A package's mails do not live here: they use [`MailLayout`](#mails-of-a-package) for the frame of your app, and a package that runs from
+its sources can [declare folders of its own](#mail-views-of-a-package).
 
 ### The components
 
@@ -368,6 +382,9 @@ its tag, written in camelCase (`paddingTop` is `padding-top`), with each `MjmlXP
 | `MjmlText`, `MjmlButton`, `MjmlImage`, `MjmlDivider`, `MjmlSpacer`, `MjmlTable`, `MjmlRaw` | Content |
 | `MjmlSocial`, `MjmlSocialElement`, `MjmlNavbar`, `MjmlNavbarLink` | Social links and navigation |
 | `MjmlAccordion`, `MjmlAccordionElement`, `MjmlAccordionTitle`, `MjmlAccordionText`, `MjmlCarousel`, `MjmlCarouselImage` | Accordion and carousel |
+
+`embedMjml(body)` is no tag. It puts an `Mjml` (a template, or the result of another `toMjml`) into a view, where `toMjml` writes it as it
+is, and it renders only inside `toMjml` ([a React frame for a package's mails](#a-react-frame)).
 
 A number is `px` wherever a value has a unit, the props typed `string | number`: `paddingTop={8}` is `padding-top="8px"`. A number
 for any other prop throws a `TypeError` (`fontWeight` takes `'700'`), and so does `lineHeight={1.5}`: it is a string (`'1.5'` or `'24px'`). `fullWidth` and `inline` write the attribute
@@ -401,6 +418,164 @@ fallback and nothing else: the render does not wait, so load the data before `to
 The components stand on `@faire/mjml-react`, in a version Marmeon pins exactly. Your app never installs or imports it, and the API is
 that of `@marmeon/react/mail`: the names, the prop types and the checks above are Marmeon's own, so replacing the library is no
 change an app has to follow. [Releases](releases.md#libraries-the-framework-builds-on) lists what is promised.
+
+## Mails of a package
+
+A package that sends mail does not know your frame, so it asks the container for it. `@marmeon/mail` declares `MailLayout`, a
+contract with one function, `frame({ locale, preview, body })`, that returns the whole mail as MJML. A service of the package
+injects `MailLayout` and passes it to the mail it constructs with `new`. The mail puts its content into `body`: the MJML tags that
+go inside one `<mj-column>`, such as `mj-text` and `mj-button`. The text version is derived from the HTML, as for any MJML mail.
+
+```ts title="src/InviteService.ts"
+import { Mailer, MailLayout } from '@marmeon/mail';
+import { InviteMail } from './InviteMail.ts';
+
+export class InviteService {
+  readonly #mailer: Mailer;
+  readonly #layout: MailLayout;
+
+  constructor(mailer: Mailer, layout: MailLayout) {
+    this.#mailer = mailer;
+    this.#layout = layout;
+  }
+
+  async invite(address: string, locale: string) {
+    await this.#mailer.send(new InviteMail(this.#layout, address, locale));
+  }
+}
+```
+
+```ts title="src/InviteMail.ts"
+import { mjml, type MailLayout, type Mailable } from '@marmeon/mail';
+
+export class InviteMail implements Mailable {
+  readonly #layout: MailLayout;
+  readonly #address: string;
+  readonly #locale: string;
+
+  constructor(layout: MailLayout, address: string, locale: string) {
+    this.#layout = layout;
+    this.#address = address;
+    this.#locale = locale;
+  }
+
+  envelope() {
+    return { to: this.#address, subject: 'You are invited' };
+  }
+
+  content() {
+    return this.#layout.frame({
+      locale: this.#locale,
+      preview: 'Your invitation is waiting',
+      body: mjml`<mj-text>You are invited.</mj-text>`,
+    });
+  }
+}
+```
+
+The type requires the body to be an `Mjml`. The plain default frame refuses anything else with a `TypeError`; a frame of yours decides for itself.
+
+Without a binding of yours, the container holds a plain frame: system fonts, no image or font of another host, one white section.
+To put the package's mails into your own frame, bind `MailLayout` in a provider of one of your modules. A module registers after the
+packages ([providers](providers.md#the-order)), so your binding wins. This example takes the template frame of
+`make:mail --template`:
+
+```ts title="modules/ui/UiServiceProvider.ts"
+import type { Container } from '@marmeon/core';
+import { Translators } from '@marmeon/i18n';
+import { MailLayout } from '@marmeon/mail';
+import { layout } from './mail/layout.ts';
+
+export class UiServiceProvider {
+  register(container: Container): void {
+    container.singleton(MailLayout, (c) => {
+      const translators = c.make(Translators);
+
+      return { frame: ({ locale, preview, body }) => layout(translators.for(locale), { preview, body }) };
+    });
+  }
+}
+```
+
+List the provider in the `providers` of the module's `index.ts` ([modules](modules.md)). `layout` is the template frame of [One frame for several modules](#one-frame-for-several-modules). `@marmeon/mail` does not depend on
+`@marmeon/i18n`, so the frame gets the `locale` as a string and your binding looks up the translator.
+
+### A React frame
+
+If your frame is a React `Layout`, bind it as `MailLayout` from a `.ts` class in `modules/<module>/mail/`. The class renders the
+frame with `toMjml` and hands the package's `Mjml` body to `children` through `embedMjml`:
+
+```ts title="modules/ui/mail/AppMailLayout.ts"
+import { Translators } from '@marmeon/i18n';
+import type { MailLayout, Mjml } from '@marmeon/mail';
+import { embedMjml, toMjml } from '@marmeon/react/mail';
+import { Layout } from './Layout.tsx';
+
+export class AppMailLayout implements MailLayout {
+  readonly #translators: Translators;
+
+  constructor(translators: Translators) {
+    this.#translators = translators;
+  }
+
+  frame({ locale, preview, body }: { locale: string; preview: string; body: Mjml }) {
+    return toMjml(Layout, { t: this.#translators.for(locale), preview, children: embedMjml(body) });
+  }
+}
+```
+
+Bind the class in the provider of the module, in place of the factory above:
+
+```ts title="modules/ui/UiServiceProvider.ts"
+import type { Container } from '@marmeon/core';
+import { MailLayout } from '@marmeon/mail';
+import { AppMailLayout } from './mail/AppMailLayout.ts';
+
+export class UiServiceProvider {
+  register(container: Container): void {
+    container.singleton(MailLayout, AppMailLayout);
+  }
+}
+```
+
+The frame renders `children` exactly once. `toMjml` swaps each `embedMjml` for the body's markup, and it throws an `MjmlError`
+when the body renders twice or not at all (a frame that forgets `children`, or a `<Suspense>` that falls back), and when anything but
+`embedMjml` writes a marker, for every `embedMjml(…)` it finds: in the view, its props and the arrays, elements and plain objects in
+them, however deep. A frame renders `children` itself: if it passes them to another `toMjml` call and embeds the result, the outer call
+refuses, because it did not render the body. One it cannot reach (in a class instance, a `Map` or a closure) is not found before the render, so a frame that drops it goes unnoticed. `embedMjml` throws a `TypeError` at the call for anything but an
+`Mjml`, and at render when it stands outside `toMjml`. The same helper lets a React view of your own hold a part written as a
+template.
+
+### A body in React
+
+A package may write its body in React too: `toMjml(Body, props)` renders a fragment of the tags that go inside one `<mj-column>`,
+which it then passes as `body`. A published package ships such a view compiled in its `dist/`, with `@marmeon/mail`, `@marmeon/react`,
+`react` and `react-dom` as peer dependencies (`embedMjml` checks `instanceof Mjml`, so the package and the app share one copy
+of `@marmeon/mail`).
+
+### Mail views of a package
+
+A package that runs from its sources in your workspace can write its mail views in TSX. It names the folders in the
+[`marmeon` field](package-development.md#the-marmeon-field) of its `package.json`:
+
+```json title="packages/board/package.json"
+{
+  "marmeon": { "mailViews": ["src/mail"] }
+}
+```
+
+The server compiles the `.tsx` files of these folders like the views of your modules, with the `jsx` setting of your `tsconfig.json`,
+and `marmeon build` compiles them ahead of time. The compiled view imports `react/jsx-runtime` from the package's own folder, so the
+package lists `react` and `react-dom` as peer dependencies, and your app's copy is the one it resolves. Only packages your app lists
+count, never the `package.json` of your own app, and a package that is, or contains, your app is refused. A file is compiled only when
+its path, and its path after symlinks, lie in a declared folder of the same package, below no `node_modules` or dot-folder. A
+`*.test.tsx` or `*.spec.tsx` file, a file that matches one of the package's `browser` globs and a name with a backslash are left out.
+Any other `.tsx` is refused. A view in such a folder
+is server code: import it only from server code, because Vite does not check the imports of a package's own files. A folder that does not exist is skipped (a package that ships only its build may still name
+`src/mail`), and a `.tsx` file there stays refused. A folder that is no directory, cannot be listed, leads out of the package, is, contains or lies inside your app, or lies in or contains its `modules` folder outside `modules/<module>/mail/`, stops the start with `K7`, as does a `mailViews` of another shape
+([the field](package-development.md#the-marmeon-field)).
+
+A published package ships its views compiled in `dist/`, as above. Its declared folder is then not required in `node_modules`.
 
 ## Sending mails
 

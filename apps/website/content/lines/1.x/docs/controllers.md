@@ -146,7 +146,7 @@ The context's type belongs to `handle`, the decision to `authorize`: write `auth
 | --- | --- |
 | `schema` | Validates the body. Invalid input never reaches the controller. |
 | `query` | Parses the query string. An invalid field falls back to its default, never a 422. |
-| `queryOptions` | `{ onInvalid: 'redirect' }` sends a `GET` with an invalid field to its clean URL. |
+| `queryOptions` | `{ onInvalid: 'redirect' }` sends a `GET` with an invalid field to its clean URL, `{ onInvalid: 'reject' }` answers 400. A [signed URL](requests.md#how-a-query-is-parsed) is never redirected: with an invalid field it answers 400. |
 | `authorize` | Runs before validation. `false` answers 403. |
 | `messages`, `attributes` | Your own words for the framework's validation messages, and for the fields' names. |
 | `live` | Lets a live validation run a schema of another library. |
@@ -161,7 +161,8 @@ The router runs a request in a fixed order, and builds the controller only when 
 1. The middleware: global, the group's, the route's own. Authentication answers here, before a 404 could tell what exists.
 2. The bindings. A missing record is a 404.
 3. `authorize`: the registrar's (`Route.authorize(check)`), then the request's. A refusal is a 403.
-4. The query, parsed by `query`. This never fails.
+   `confirmedPassword({ afterAuthorize: true })` asks for the password here, after the decision ([sudo mode after the checks](authentication.md#sudo-mode-after-the-checks)).
+4. The query, parsed by `query`. An invalid field falls back to its default; with `queryOptions: { onInvalid: 'reject' }` a dropped key is a 400, before the body is validated.
 5. The body, validated by `schema`. Invalid input is a 422, or a redirect back to the form.
 6. `handle(ctx)`, with `ctx.body` and the parsed `ctx.query`.
 

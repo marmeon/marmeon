@@ -126,25 +126,33 @@ The provider reads it from `app.modules`. A setting of the whole app goes into `
 `phase` and `override` belong to the options of `createApplication()`. The same works for the framework's other extensible types, such as `SharedProps` of
 `@marmeon/http/page` for a prop on every page.
 
-A package can also declare a flash message, in `FlashData` of `@marmeon/http/page`, where an app declares its own
-([flash data](responses.md#flash-data-and-flash-messages)). Put the declaration in the package's entry, next to its exports, so the
-types the app loads carry it:
+A page name with `::` (`package::Page`) belongs to a package: an app's page files may not contain it, and
+`marmeon route:types` fails when one does (see [where pages live](pages.md#where-pages-live)).
+
+### Flash messages of a package
+
+A package declares the flash messages it sends and reads in `PackageFlashData` of `@marmeon/http/page`. Put the declaration in
+the package's entry, next to its exports, so the types the app loads carry it:
 
 ```ts title="src/index.ts"
 declare module '@marmeon/http/page' {
-  interface FlashData {
+  interface PackageFlashData {
     'status.toast': { kind: 'success' | 'error'; message: string };
   }
 }
 ```
 
-Every key of the app and of the packages it uses lands in this one interface, so prefix the key with the package's name or topic
-(`status.toast`, not `toast`). Two declarations of one key with different types fail the app's type check with `TS2717`. Once
-a package declares a key, a flash key that nobody declared is a compile error, the app's own among them: without any declaration
-every string is allowed. An app that flashes its own keys declares them next to the package's.
+The `.flash()` of `this.redirect()`, `this.back()`, `this.view()` and `this.json()`, `useFlash()` and the test assertions take
+the key and type its data, in the package and in the app. The
+app's own keys stay as the app declares them in `FlashData`
+([flash data](responses.md#flash-data-and-flash-messages)): an app that declares none still flashes any key. An app that
+declares its keys gets a compile error for a key that is neither its own nor a package's. While the app declares none, a key
+typed as a plain `string` is not checked against a package's type.
 
-A page name with `::` (`package::Page`) belongs to a package: an app's page files may not contain it, and
-`marmeon route:types` fails when one does (see [where pages live](pages.md#where-pages-live)).
+Every package's keys land in this one interface, so start a key with your package's name or topic and a dot (`status.toast`).
+The type check sees only the dot: a key without one is a compile error where it is used, and so is a key that `FlashData` declares
+as well. Two packages that declare one key with different types are compared only with `skipLibCheck` off (`TS2717`): the
+starter turns it on, so such a clash compiles and one declaration wins. Only the prefix keeps two packages apart.
 
 ## Writing a UI adapter
 
@@ -158,7 +166,12 @@ entry. `@marmeon/http/client` keeps what an app uses (the `hooks` and `tabSync` 
 `xsrfToken`, the types an adapter re-exports).
 
 An adapter that keeps a form's errors builds the record with `errorRecord(entries)`: an object without a prototype, so a field named
-`constructor` or `__proto__` is a key and not an inherited member. `firstErrors(page)` returns one.
+`constructor` or `__proto__` is a key and not an inherited member. `firstErrors(page)` returns one. `oldInput(page, { method, url, formName })` returns the
+input the form that sends to that target was sent back with, `{}` for any other form (stricter than `isSentBackTo`: a form without
+a name never takes a named form's input), and `oldValue(input, name)` reads one field
+of it by its bracket name, for an adapter's `form.old()`.
+
+An adapter that starts a form with the page's errors asks `isSentBackTo(page, formName)` first. A form that names itself skips the errors another named form was sent back with. A form or errors without a name take them as before. The adapter reads the page's `_form` prop from the router's page, as it does `errors`, never from a component's props. A named form of a write route renders a hidden `FORM_NAME_FIELD` (`_form`) field and keeps it in the body of its own submit. `isFormName(value)` checks the name. See [several forms on one page](forms.md#several-forms-on-one-page).
 
 Browser code of a package imports the core only from these two entries, and never from `@marmeon/http/internal`: that one is server
 code. The contract of an adapter, what it has to provide and the test that proves it, is in

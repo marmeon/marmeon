@@ -86,14 +86,17 @@ its database and its fakes, so you can keep one per user:
 | `withSession(data)` | A session that holds `data` before the request. |
 | `actingAs(user)` | A session signed in as `user`, as a sign-in leaves it. |
 | `actingAs(user, { guard: 'api', abilities })` | A real API token of `user` in the `Authorization` header. |
+| `actingAs(user, { guard: OfficeGuard, token: { abilities } })` | A real API token of a [guard of a package](authentication.md#testing-as-a-guard-of-a-package), accepted by that guard's `authenticateToken()` only. |
 | `actingAs(user, { guard: OfficeGuard })` | A session signed in as a user of a [guard of a package](authentication.md#testing-as-a-guard-of-a-package), and in nothing of the app's. |
+
+`mcp(path)` is not a default but a client for an [MCP endpoint](mcp-endpoints.md#testing) of the app: `app.actingAs(user, { guard: 'api', abilities }).mcp('/mcp').listTools().assertOk()`.
 
 `expectingJson()` changes what a failure looks like: a guest gets `401` instead of a redirect to the sign-in page, and invalid
 input a `422` with the errors instead of a redirect back.
 
 ## Sessions and signing in
 
-`actingAs(user)` writes a session as a sign-in leaves it and sends its cookie. `withSession(data)` writes a session that holds
+`actingAs(user)` writes a session as a sign-in leaves it and sends its cookie. A user without a session key gets one, as at a sign-in. `withSession(data)` writes a session that holds
 `data`. Both use the session driver `.env.test` sets with `SESSION_DRIVER=memory`.
 
 A view made by `actingAs()` or `withSession()` keeps one session id across its requests, so what binds to a session, such as an
@@ -194,7 +197,7 @@ live validation, each marked by its own headers. A view sends a request the way 
 | `reloading<Controller>(component, { only, except })` | A partial reload of the page on screen. |
 | `islanding()`, `island(name, params, query)` | The request of an island. `island()` takes the route's name. |
 | `layering()`, `layer(name, params, query)` | The request of a layer. `layer()` opens one by the route's name. |
-| `acting()` | An action, as `useAction()` sends it. |
+| `acting()` | An action, as `useAction()` sends it. An answer whose flash messages came in the body shows the status and data the client reads. |
 | `validating(...fields)` | A live validation of those fields. The controller never runs. |
 
 Every one of these sends `x-marmeon: 1`, the version of the page protocol (`PROTOCOL_VERSION` in `@marmeon/http/protocol`). A
@@ -308,8 +311,8 @@ A flash message travels in two steps. A redirect leaves it waiting in the sessio
 | `assertFlash(key, data)` | This response delivers it: a page, a partial reload, a layer or an action. |
 | `assertNoFlash(key)` | This response delivers no message, or none of that key. |
 
-`data` is a part of the message's data, compared deeply. Keys and data are typed by the app's `FlashData`, so a misspelt key does
-not compile. The [pages](pages.md#flash-messages) page explains flash messages.
+`data` is a part of the message's data, compared deeply. Keys and data are typed by the app's `FlashData` and a package's
+`PackageFlashData`, so a misspelt key does not compile. The [pages](pages.md#flash-messages) page explains flash messages.
 
 ### Session and sign-in
 
