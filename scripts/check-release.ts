@@ -75,6 +75,23 @@ const VERIFY_HINT = 'pnpm release:verify';
  * entries are listed here.
  */
 export const UPGRADING_ANCHORS: Readonly<Record<string, readonly string[]>> = {
+  '1.5.0': [
+    'medium-a-response-that-reaches-a-second-request-is-refused-head-included-and-a-middleware-may-return-only-a-platform-response',
+    'medium-accounts-without-a-session-key-are-signed-out-once-and-a-deleted-account-no-longer-opens-a-new-account-with-its-id',
+    'medium-startserver-refuses-a-host-and-a-path-that-a-proxy-would-read-differently',
+    'medium-after-commit-and-after-rollback-work-waits-for-the-savepoint-it-was-registered-in',
+    'low-signedin-and-signedout-are-dispatched-once-the-session-is-saved',
+    'low-a-password-reset-link-is-sealed-to-the-account-it-was-made-for',
+    'low-a-queue-claim-on-mysql-inside-your-transaction-needs-read-committed',
+    'low-a-server-module-that-the-browser-loads-through-a-plugins-module-a-package-importmetaglob-or-new-url-stops-the-build',
+    'low-discovery-refuses-a-listed-package-from-an-untrusted-folder-and-the-exports-forms-node-refuses',
+    'low-a-route-for-head-alone-answers-head-and-a-parameter-value-that-holds-a-dot-segment-ends-in-a-404',
+    'low-routes-are-matched-by-marmeons-router-a-stray--in-a-pattern-stops-the-start-and-assets-are-served-from-their-real-path',
+    'low-the-signal-of-a-request-is-aborted-once-the-answer-to-a-head-is-sent',
+    'low-the-auth-and-oauth-stores-check-their-mysql-tables-on-first-use',
+    'low-a-sign-in-whose-saved-session-no-longer-holds-it-ends-its-row-and-a-failed-sign-out-ends-it-later',
+    'low-messages-and-log-lines-name-the-declared-route-never-the-requests-path',
+  ],
   '1.4.1': [
     'low-discovery-reads-a-packages-packagejson-the-way-node-does-and-judges-the-folders-of-its-lookup-at-every-start',
     'low-the-file-cache-and-file-sessions-fence-a-process-that-stalls-inside-its-guard',
