@@ -1,6 +1,6 @@
 {
   "name": "@marmeon/otel",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "OpenTelemetry traces for Marmeon apps: requests, queries, jobs, mails and rendering as spans.",
   "keywords": [
     "marmeon",

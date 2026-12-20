@@ -1,6 +1,6 @@
 {
   "name": "@marmeon/mcp",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "An MCP endpoint for a Marmeon app or package: tools and resources your users' agents call with a personal token.",
   "keywords": [
     "marmeon",
