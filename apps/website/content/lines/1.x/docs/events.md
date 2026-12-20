@@ -421,8 +421,8 @@ The events of `@marmeon/auth`; the ones marked queueable can have a [queued list
 
 | Event | Fires | Queueable |
 | --- | --- | --- |
-| `SignedIn` | `attempt()` (after the second factor if the account has one), `signIn()`, a sign-in by the remember-me cookie or with a passkey alone | yes |
-| `SignedOut` | `signOut()` | no |
+| `SignedIn` | `attempt()` (after the second factor if the account has one), `signIn()`, a sign-in by the remember-me cookie or with a passkey alone, once the session is saved | yes |
+| `SignedOut` | `signOut()`, once the old session is destroyed | no |
 | `SignInFailed` | `attempt()` with an unknown identifier or a wrong password | no |
 | `SignInLockedOut` | `attempt()` turns an attempt away, or an account takes no more password sign-ins for the day | no |
 | `Registered` | Your registration, after it created the account (the app dispatches it) | yes |

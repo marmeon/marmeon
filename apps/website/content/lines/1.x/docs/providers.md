@@ -141,8 +141,8 @@ one.
 
 ## Testing
 
-A test app runs every provider, like the real app. `override` replaces a binding after every provider registered and before any
-boots, so even a provider's `boot()` sees the replacement:
+A test app runs every provider, like the real app. `override` replaces or removes a binding after every provider registered and before any
+boots, so even a provider's `boot()` sees the change. A replacement looks like this:
 
 ```ts title="modules/notes/notes.test.ts"
 import { createTestApp } from '@marmeon/testing';
@@ -158,4 +158,4 @@ it('uses the fake search', async () => {
 });
 ```
 
-The [service container](container.md#testing) page has more on replacing services.
+The [service container](container.md#testing) page has more on replacing services, and [testing](testing.md#replacing-services) shows how to remove one.

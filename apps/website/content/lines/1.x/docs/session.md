@@ -74,10 +74,12 @@ A failed form flashes its errors and its input. The session's `ShareErrorsFromSe
 `errors` prop with every page of the `web` group, `{}` when there are none, so a form shows them next to its fields. `old(key)`
 returns the flashed input. The failed form, `redirect().withInput(input)` and `session.flashInput(input)` all leave out every
 field whose name looks like a secret (a password, a token, a card number, a one-time code, an API key; the same names that keep
-them out of [remembered input](forms.md#remembering-input)), the `_token` and every file, also inside nested objects and lists,
+them out of [remembered input](forms.md#remembering-input)), the `_token`, a top-level `_back` and `_form` and every file, also inside nested objects and lists,
 and every field whose name your app added with `redact.keys` (or a package with `addKeys()`), matched exactly at any depth,
 ignoring case. So a password never reaches the session store through flashed input. A field named `__proto__` is left out at any
 depth, whatever way the input is flashed, and `old(key)` reads own keys only: `old('constructor')` is `undefined` unless the form sent one.
+On a route whose group has no `StartSession`, such as the `api` group, `old()` returns `{}` and `old(key)` returns `undefined`.
+Flashing input there still throws.
 A failed form keeps at most 64 KiB of input (as JSON) in the session, and the same for its errors, in each of the two places it
 keeps them (the plain flash data and the record below, so up to four times that in all): it refills forms, it does not keep documents. Input over the cap is not flashed at all, and a single string that alone cannot fit is left out, so a form shows its
 default, never a cut-off value. Errors over the cap shrink to the first message of every field, then to the first fields in order.
@@ -96,22 +98,31 @@ answered with the [new-version 409](navigation.md#a-new-version-of-the-app), the
 the binding is released: the full load takes it. A form without JavaScript sends no id, and the next page the document is shown
 takes it. A later submit of the same document that is not the one a record waits for ends it. A prefetch of the document is told
 that something waits, as for messages, whether the record is bound to a submit or not.
-`ShareErrorsFromSession` takes the record once for the page the user is shown and shares its errors as the `errors` prop and its
-conflict as the `_conflict` prop (`null` on every other page, so a partial reload overwrites an old conflict instead of keeping it);
-`old()` reads the input of the same record. Errors or input that the page's own request flashed (`flashData('errors', …)`,
+`ShareErrorsFromSession` takes the record once for the page the user is shown and shares its errors as the `errors` prop, its
+input as the `_old` prop and its conflict as the `_conflict` prop (both `null` on every other page, so a partial reload
+overwrites an old value instead of keeping it); `old()` reads the input of the same record. `_old` is `{ action, form, input }`: the
+record binds its input to the submit that was refused, its method and path (`PUT /notes/1`), and to the form's name (`form`, `null`
+without one), and only the [`<Form>` of that submit and name refills from it](forms.md#without-javascript). Input that is not a record's, flashed by the page's own
+request or plain flash data, is `null` in `_old` and returns from `old()` alone, and so is a record that a process of the release before this one queued, which names no submit. Errors or input that the page's own request flashed (`flashData('errors', …)`,
 `flashInput()`) win over the record. A part of the record that has the wrong shape is dropped, and errors that are no record of
-texts are left out of it. A page's own prop called `_conflict` is dropped too. Over 64 KiB as JSON, a conflict's `current` is left
+texts are left out of it. A page's own prop called `_conflict` or `_old` is dropped too. Over 64 KiB as JSON, a conflict's `current` is left
 out and `{ message }` stays (a message over the cap is cut), so return the version and the fields that differ, not the whole
 document. The five minutes are counted on the server's clock, so the servers of one app need synchronised clocks. Two things you may meet:
 a follow-up that comes later than five minutes shows no errors, and during a rolling deploy from 1.1.0 a process of that release
 that answers the follow-up shows the plain copy, as 1.1.0 always did. See
 [forms](forms.md#conflicts).
 
+The record also keeps the name of the form it came from: the `_form` field of the request that was refused, 1 to 128 UTF-16 units without NUL, CR, LF or an unpaired surrogate, else
+none. The name comes only from a body the request already read: a controller that sends errors back without reading its body names
+no form, and every form shows them. `ShareErrorsFromSession` shares it as the `_form` prop, which is `null` when none names one, or when the errors or input shown
+come from the page's own flash or from a plain copy. A process of the release before ignores the name and shows the errors in every
+form. [`<Form formName>`](forms.md#several-forms-on-one-page) sends the name and skips the errors of another form. The name only tells a page which form the errors belong to. It is no access check. A page's own prop called `_form` is dropped, like `_conflict`, so a page's own prop can neither fake nor hide the name.
+
 The errors and the input are also kept as plain flash data, which any next request ages: a prefetch, a poll or another tab takes it
 before the form's own page does. When a record mirrors that copy, the session marks it, and neither `errors` nor `old()` ever show
 a marked copy, whatever request asks and however long the record waits: only the record shows them, on the page of its submit.
 Flash data that no record mirrors, such as the errors your controller flashed with `flashData('errors', …)` and answers with a
-plain response, shows as before. Read errors and input through the `errors` prop and `old()`, not through `session.get('errors')`.
+plain response, shows as before. Read errors and input through the `errors` and `_old` props and `old()`, not through `session.get('errors')`.
 
 ### Signing in and out
 
@@ -394,15 +405,24 @@ sign-out; the cookie expiries, the private marking and, for a sign-out, `Clear-S
 failed is heard by nobody: its streams end at the latest after `LIVE_MAX_STREAM_SECONDS` (15 minutes, see [Real-time Updates](realtime.md#configuration)). The new session is not
 written, and no session cookie with a value is set. The browser's session cookie is expired instead, together with the cookies that
 belong to the new session, such as `XSRF-TOKEN` and the remember-me cookie of a sign-in with `remember: true`. A sign-in by the
-remember-me cookie itself is the exception: it keeps the rotated cookie it sets, because that is the only one that still works. If the
-store failed before it destroyed an old id, that session stays in the store until it expires, but the browser no longer holds its
-cookie. A copy of that cookie elsewhere keeps working until then. A copy of the remember-me cookie keeps working until its token
-expires, at most `AUTH_REMEMBER_DAYS` days after the sign-in, when the sign-in row cannot be ended either (a database session store
-during a database outage).
+remember-me cookie itself is the exception: it keeps the rotated cookie it sets, because that is the only one that still works. The
+sign-in's row in `sign_ins` is ended as well, its remember-me token with it, so `auth.signIns()` does not list a browser that never
+signed in; a sign-in by the remember-me cookie keeps its row. When the sign-in store fails at that too, the error is logged and the row
+stays listed until it ages out, a remember-me row until its token expires (at most `AUTH_REMEMBER_DAYS` days), and `auth:prune-tokens` then deletes it.
+A leftover token signs nobody in: its cookie was expired in the answer, and a sign-in without remember has no token.
+If the store failed before it destroyed an old id, that session stays in the store until it expires, but the browser no longer holds its
+cookie. A copy of that cookie elsewhere keeps working until then. After a failed sign-out, a copy of the remember-me cookie made before
+keeps working until its token expires, at most `AUTH_REMEMBER_DAYS` days after the sign-in, when the sign-in row cannot be ended either
+(a database session store during a database outage).
 
 A failed save of an ordinary request, without a new session id, also answers 500 and keeps the session cookie, so a short outage
-of the store signs nobody out. A request that gives the session a new id is no ordinary request: signing in or out (also when
+of the store signs nobody out. The exception is a session signed in before `sign_ins` rows existed: it gets its row on its next
+request, and when the store reports a failure for a write that landed all the same, that row is ended and the session signs out. A request that gives the session a new id is no ordinary request: signing in or out (also when
 auth ends a session that is over) and confirming a password or a re-authentication lose their session cookie when the store fails. Cookies that the request set for the new session, such as a new `XSRF-TOKEN`, are still expired.
+
+The `SignedIn` event of a sign-in whose new session is not written is not dispatched. The `SignedOut` event of a sign-out is
+dispatched once the store has destroyed the old id, also when the new session then cannot be written, and not while the old
+session is still stored ([events](authentication.md#events)).
 
 ### When the store cannot read the session
 

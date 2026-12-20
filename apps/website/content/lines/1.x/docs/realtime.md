@@ -174,7 +174,7 @@ with `Retry-After: 5` meanwhile, and tabs that connect again later catch up.
 - **A stream checks its sign-in** when it opens, which includes every reconnect, if `@marmeon/auth` is installed. A browser whose
   sign-in ended elsewhere (signed out by `AccountSessions.end()`, a new password, an ended sign-in) gets an `end` event instead of
   a stream and does not connect again until the next page it loads, even though its session may still be in the store. A guest's stream is unchanged. An app with its own authentication binds its own `LiveAudience`.
-- **Ending an account's sign-ins closes its open streams** at once, in every process: `AccountSessions.end()`, a new password (a
+- **Ending an account's sign-ins closes its open streams** at once, in every process: `AccountSessions.end()`, `AccountSessions.forget()` (after the commit that deletes the account), a new password (a
   change or a reset by link), signing out the other devices, `updateSessionKey()`, ending a sign-in from the list, a copied
   remember-me cookie that was used, deleting the account (`UserSessions.end()`); `endEveryone()` closes every account's. The streams close without `end`
   and ask their browsers to connect again after one to ten seconds; each browser is then checked as above, so the ones still signed in
@@ -188,6 +188,7 @@ with `Retry-After: 5` meanwhile, and tabs that connect again later catch up.
   The announcement is internal to `@marmeon/auth` and `@marmeon/session`: an app with its own `LiveAudience` gets the streams'
   lifetime and the check at every connection, not the immediate close.
 - **Read-only.** The stream at `GET /_marmeon/live` never writes the session, sets no cookie and takes no flash message.
+- **HEAD.** A `HEAD` request to the stream is checked like a `GET` (token, sign-in, authorizers) and answers `200` with the stream's headers and no body. It opens no stream and counts against no limit.
 
 > [!NOTE]
 > Channel tokens do not expire while their session lives. Without a `LiveAuthorizer`, a user who loses access to a channel keeps

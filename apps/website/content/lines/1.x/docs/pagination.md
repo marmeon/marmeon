@@ -65,7 +65,8 @@ The rules of every query schema hold here as well, and the [requests](requests.m
 
 - **A query never answers 422.** Links outlive their pages and people type URLs, so a field the schema rejects falls back to its
   default. `?page=-1` is the first page, `?per_page=100000` the default size, and `?sort=DROP TABLE` the default order.
-  `queryOptions: { onInvalid: 'redirect' }` sends such a `GET` to its clean URL instead, with a 302.
+  `queryOptions: { onInvalid: 'redirect' }` sends such a `GET` to its clean URL instead, with a 302, and `'reject'` answers it with a 400.
+  A [signed URL](requests.md#how-a-query-is-parsed) is never redirected, because a redirect would break its signature: it answers 400.
 - **Every field has a default or is optional,** and its value must fit back into a URL. A field that breaks this is a compile
   error that names it.
 - **A list is a repeated key.** `?tag=work&tag=home` is `['work', 'home']`. The browser writes a list the same way, so

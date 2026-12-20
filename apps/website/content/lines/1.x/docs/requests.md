@@ -116,9 +116,9 @@ export class StoreNoteController extends Controller {
 }
 ```
 
-Invalid input is a 422 with the errors per field for a JSON client, and a redirect back to the form with the errors and the old
-input for a page. The [validation](validation.md) page covers the rules and their messages, and shows a
-[schema built per request](validation.md#a-schema-built-per-request) for a form whose fields are rows.
+Invalid input is a 422 with the errors per field for a JSON client and for a route without a session, such as an `api` route. A
+page's form goes back with the errors and the old input. The [validation](validation.md) page covers the rules and their messages,
+and shows a [schema built per request](validation.md#a-schema-built-per-request) for a form whose fields are rows.
 
 ## The query string
 
@@ -173,7 +173,51 @@ required`.
 
 A `GET` with an invalid or unknown field can go to its clean URL instead. `queryOptions: { onInvalid: 'redirect' }` answers it with
 a 302 to the same path with only the valid fields that differ from their defaults, so the address bar shows what the page shows.
-Requests of other methods always fall back.
+Requests of other methods always fall back. The `signature` and `expires` of a [signed URL](urls.md#signed-urls) do not
+trigger the redirect, so a valid signed link reaches the handler. A URL with a `signature` key counts as signed when the
+schema takes no field of that name, whether or not the route checks it. With another invalid or unknown field it answers 400
+like `'reject'` instead of a redirect, because a redirect would change the query and break the signature. When the schema
+takes a field named `signature` or `expires`, that key counts like any other field. The miss described under `'reject'`
+below applies too: an invalid value of such a field falls back without a redirect.
+
+`queryOptions: { onInvalid: 'reject' }` answers a 400 when the URL has a key the schema drops, whether the key is unknown
+(`?srot=name`) or its value is invalid (`?sort=nmae`). The message names the keys, never the values, and shows braces, apostrophes and control characters of a key as `\uXXXX` escapes.
+
+- It covers every method, and a request an interceptor answers, such as an upload target. The 400 comes before the body is
+  validated.
+- `__proto__` counts as a refused key.
+- The `signature` and `expires` of a [signed URL](urls.md#signed-urls) never count when the schema does not take a field of that
+  name, so a signed link passes. The one miss is a field of that name without a default that is not among the top-level
+  `properties` of the schema's JSON Schema: the schema publishes none (a Valibot field that is only `optional()`), its converter
+  throws or answers async, or the object sits deeper than one `anyOf`, `allOf` or `oneOf`. An invalid value there passes.
+
+It suits a page whose links only your own code builds, such as an admin area:
+
+```ts title="modules/notes/controllers/ListArchivedNotesController.ts"
+import { Controller, defineRequest, type ContextOf } from '@marmeon/http';
+import { rules as r } from '@marmeon/validation';
+
+export const ListArchivedNotesRequest = defineRequest({
+  query: r.query({
+    sort: r.in(['title', '-title']).default('title'),
+    page: r.integer().min(1).default(1),
+  }),
+  queryOptions: { onInvalid: 'reject' },
+});
+
+export class ListArchivedNotesController extends Controller {
+  static request = ListArchivedNotesRequest;
+
+  handle(ctx: ContextOf<typeof ListArchivedNotesRequest>) {
+    return this.view('notes/Archive', { query: ctx.query });
+  }
+}
+```
+
+Leave it off a public page: others add keys to your links (`utm_source`, `fbclid`), and each of them would answer 400. It helps
+you find a mistyped key, but it is no security check, because `r.query` drops a key it does not know, so it never reaches
+`ctx.query` in any mode. A route that sets `'reject'` without a `query` schema, or an `onInvalid` other than `'fallback'`,
+`'redirect'` and `'reject'`, fails when the app starts.
 
 The page gets the parsed query and its defaults with it, so the browser never parses a URL itself. `<Link query>` and
 `useQueryState()` are typed by the same schema, and the [pagination](pagination.md#searching-and-sorting) page shows them. A

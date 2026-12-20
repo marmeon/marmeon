@@ -72,7 +72,7 @@ header decides. Only a client that sends neither needs the session's token, and 
 - Browsers send Fetch Metadata to secure origins only. Over plain HTTP the check falls back to `Origin`, then to the token. Serve
   production over HTTPS.
 - Trust other origins with `CSRF_TRUSTED_ORIGINS`, and check webhooks by their signature with [`verifyWebhook()`](webhooks.md), which needs no `csrfExcept`.
-- The `api` group has no session and no CSRF check, since every request proves itself with its [API token](api-tokens.md).
+- The `api` group has no session and no CSRF check, since every request proves itself with its [API token](api-tokens.md). That holds for an [MCP endpoint](mcp-endpoints.md#who-may-call) too: it checks the `Origin`, the token and a rate limit per token before it reads the body.
 
 The [CSRF protection](csrf.md) page explains every stage.
 
@@ -129,8 +129,10 @@ a `Referrer-Policy` of `no-referrer` or `same-origin` that a controller set stay
     that holds an id is no right by itself (the link may be used up or revoked since), and a visitor without one gets a 404.
   - After the use, `redeem()` the row and `session.forget()` the id.
 
-  A request class with a schema always returns with `back()` on a failure. A form that must keep the token in its path validates in
-  its controller instead, and redirects to its own URL with `this.redirect(…)` and the input.
+  A request class with a schema returns with `back()` on a failure: to the page a hidden `_back` field names, else to the `Referer`,
+  else to `/`. On a page whose URL carries the token, `_back` would carry it too, so keep this recipe: trade the token first, and
+  put the field on the page after the trade. A form that must keep the token in its path validates in its controller instead,
+  and redirects to its own URL with `this.redirect(…)` and the input.
 
 The [URL generation](urls.md#a-link-that-is-used-once) page shows how to make and look up the token. The [code](#a-form-behind-a-token-in-code) below puts the rules together.
 
@@ -378,7 +380,8 @@ until they expire. The [encryption](encryption.md#rotating-the-key) page explain
   cache: the app warns when a publicly cached page carries one. The [Content Security Policy](csp.md) page explains the policy.
 - **Styles without `'unsafe-inline'`.** The framework renders no `style` attribute, so `styleSrc: ["'self'"]` blocks nothing of
   its own in a built app. Your own `style` props need classes then, and `@marmeon/react/styles.css` is imported in the client
-  entry. The [styling](styling.md#no-style-attributes) page shows how.
+  entry. The [styling](styling.md#no-style-attributes) page shows how, also for a
+  [component library](styling.md#component-libraries) that renders `style` attributes itself.
 - **Escaping.** React escapes what pages render. HTML you write by hand goes through the `html` template of `@marmeon/core`, as
   the [responses](responses.md#html-you-write-yourself) page shows. Page data travels as JSON in an inert
   `<script type="application/json">`. The browser reads an island's or a deferred group's streamed data only from such a script

@@ -20,6 +20,11 @@ packages name each other at exactly that version. A new app gets them that way, 
 one alone. Two versions of a framework package in one app would bring two containers and two sets of tokens that do not know each
 other.
 
+Pin each framework package exactly, also one that only a package of someone else needs. A range such as `^1.4.0` lets an install
+pick a newer version. That version pins the other framework packages exactly, so a second `@marmeon/core` comes in next to yours.
+Packages you install often give their framework packages a range, and your exact versions decide what it resolves to ([ranges on
+framework packages](package-publishing.md#ranges-on-framework-packages)).
+
 ## What a version promises
 
 ### From 1.0 on
@@ -131,7 +136,8 @@ The promise of a version covers the public API. These are part of it:
   with the same name may then need another name; the [upgrade guide](../UPGRADING.md) lists each such member with a `Low` line.
 - The names and defaults of environment variables.
 - The export condition `@marmeon/source`: its name and its meaning, as [a package in your app's workspace](package-workspace.md#a-package-in-your-apps-workspace)
-  uses it. `@marmeon/vite` applies it to what it resolves in development and in tests. An installed `marmeon build` and `marmeon start` never add it.
+  uses it. `@marmeon/vite` applies it to what it resolves in development and in tests, and in a build whose `NODE_OPTIONS` sets it. An
+  installed `marmeon build` and `marmeon start` never add it themselves.
 - The commands of `marmeon`, their flags and exit codes. A minor version may add a command. A command of your own with the same
   name then stops `marmeon build` and the start with K8 and needs another name; the [upgrade guide](../UPGRADING.md) lists each new
   command with a `Low` line. A name in your module's group, such as `notes:prune` (the default of `make:command`), does not meet one.
@@ -228,6 +234,7 @@ A reader never guesses and never falls back to a default.
 | [The server in `.mcp.json`](agents.md#what-the-command-owns) | `mcpServers.marmeon`: `command` and `args` | n/a: the entry is replaced, and the command says so | n/a |
 | [`--json` of a command](console.md) | `format`, the first key | n/a: the command prints its newest | n/a |
 | [Results of `marmeon mcp`'s tools](mcp.md#tools) | `format`, the first key of the document; the tool names and input schemas | n/a: the server answers in its newest | n/a |
+| [MCP endpoints](mcp-endpoints.md#protocol-versions) | the revision of the protocol: `MCP-Protocol-Version` and `_meta` of every request | `400` with `-32022`; `supported` lists the revision named in `_meta`, or both eras when `_meta` names none | the 2025 revisions are served without sessions; a request that names no version in `_meta` is `400` with `-32022`, unless it is `initialize` or its header names a 2025 revision |
 
 Some formats have no version of their own and are kept stable another way:
 
@@ -269,7 +276,9 @@ process](deployment.md#the-upgrade-that-stops-every-process) lists what to do an
 
 Experimental means: it can change or go away in any minor version, without an entry in the [upgrade guide](../UPGRADING.md). It
 is still listed in the package's `api.md`, under **Experimental**, so a change shows in the pull request's diff, but the
-`breaking` label is not required for it. Build on it only when you can follow the releases. Nothing in this release is experimental.
+`breaking` label is not required for it. Build on it only when you can follow the releases. In this release, these are experimental:
+
+- `@marmeon/react/testing`: the provider for component tests ([testing pages](testing-pages.md#components-that-use-the-router)).
 
 ### When a union grows
 

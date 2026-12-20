@@ -231,7 +231,7 @@ have the method too, to say when its page changed: the latest date it gives is t
 
 The address of each entry is built from the route's path, with every value encoded, and from `APP_URL`, never from the `Host`
 header of the request. An entry the route would answer with a 404 is left out, with one warning in the log for the route: a
-value the constraint refuses, a missing parameter, a dot segment (`..`), a value with a slash (unless the constraint allows one). The sitemap never names a URL that
+value the constraint refuses, a missing parameter, a value that holds `.` or `..` as a segment (`..`, `a/..`, `..\x`), a value with a slash (unless the constraint allows one). The sitemap never names a URL that
 does not work. The file escapes `& < > " '`.
 
 `/robots.txt` has three lines and names the sitemap:

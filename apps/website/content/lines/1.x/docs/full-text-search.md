@@ -100,6 +100,12 @@ language rules for the text (`null` for none). With the return type `SearchDocum
 class does not declare is a type error. Define `source()`, `includes()` and `toDocument()` as methods, not as properties that hold a
 function. The start refuses `source()` and `toDocument()` written as properties.
 
+Search calls `source()`, `includes()` and `toDocument()` whenever it reads rows, often more than once for the same row. A job of
+the queue driver reads the rows again after each write, and so does `index()` on a driver that writes after the commit. A batch of
+[`search:rebuild`](#rebuilding-and-flushing) that gave way to your writes, or that InnoDB rolled back as a deadlock victim on
+MySQL, runs again with all three methods. Keep them free of side effects: they describe what is indexed, and they must not send
+mail, write rows or call another service.
+
 A module lists its indexes in `searchIndexes`, and a package lists the indexes of its provider in `static searchIndexes`:
 
 ```ts title="modules/pages/index.ts"

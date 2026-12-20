@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "version": "1.4.1",
+  "version": "1.5.0",
   "sections": [
     {
       "title": "Prologue",
@@ -382,6 +382,12 @@
           "label": "Webhooks",
           "title": "Webhooks",
           "file": "docs/webhooks.md"
+        },
+        {
+          "slug": "mcp-endpoints",
+          "label": "MCP Endpoints",
+          "title": "MCP Endpoints",
+          "file": "docs/mcp-endpoints.md"
         },
         {
           "slug": "tables",

@@ -132,7 +132,7 @@ your own that leaves one out does not compile.
 `Credentials` is `{ user, passwordHash, sessionKey }`: the hash travels next to the user, never inside it, so it cannot reach a page by
 accident. A user who cannot sign in with a password has `passwordHash: null`. The `sessionKey` is a value of
 the account that ends its other sessions when it changes, as [signing out without a password](#signing-out-other-devices-without-a-password)
-explains; it is `null` for an account that has none yet. Both `findById()` and `findForSignIn()` must return it: a `findForSignIn()` that
+explains; it is `null` for an account that has none yet. The first sign-in or the first reset link writes one with `updateSessionKey(id, key, null)`. A session, a remember-me token, a waiting second factor, a reset link or a device cookie never fits an account without a key. So a session of a deleted account never opens a new account with the same id. A provider that does not store the key `updateSessionKey()` wrote, or does not hand it back from `findById()`, fails that sign-in or `createToken()` with error A5. Both `findById()` and `findForSignIn()` must return it: a `findForSignIn()` that
 leaves out a key `findById()` returns makes `attempt()` throw, and a bad sign-in is not what it reports. `findForSignIn()` gets what the person typed after
 the request's schema normalized it; the starter kit's schema trims the address and makes it lower case. Compare it exactly (binary,
 case-sensitive) with the stored, normalized address: a database collation that treats `é` and `e`, or trailing spaces, as equal finds
@@ -149,11 +149,10 @@ The framework reads it back after the write and refuses a provider that ignored 
 codes](errors.md#server-error-codes)). The answer must be a boolean: a provider that returns nothing is refused with the same error at
 the first write, since it could turn a reset back without anyone noticing.
 
-A new password of the signed-in user (`updatePassword()`) also passes `expectedSessionKey`, the key its session was checked against
-(`null` for an account without one). With `sessionKey`, write only where the stored key equals it, in the **same** statement
+A new password of the signed-in user (`updatePassword()`) also passes `expectedSessionKey`, the key its session was checked against, and so does a reset, with the key its link was sealed against. With `sessionKey`, write only where the stored key equals it, in the **same** statement
 (`session_key IS NULL` for `null`, else `session_key = ?`), and return `false` otherwise: an `AccountSessions.end()` that landed after the
 session was checked has replaced the key, and a password change must not write over it, or the session `end()` just ended would come
-back. A `false` there is no contract break: `updatePassword()` signs this session out and throws. **A provider must evaluate
+back. A `false` there is no contract break: `updatePassword()` signs this session out and throws, and a reset ends with `invalid-token` and its link used up. That holds for a reset when the account is gone or its key is not the one the link was sealed against; a `false` over an unchanged key stays error A5 (inside a transaction of yours on MySQL every `false` of a reset ends it with `invalid-token`: [MySQL](#mysql)). **A provider must evaluate
 `expectedSessionKey`.** One that ignores it still passes the read-back, and the framework cannot tell, so the protection is silently gone: test it in
 your app (a write over a stale `expectedSessionKey` must return `false` and leave the row alone). `updateSessionKey(id, key, null)` compares
 with `IS NULL` for the same reason.
@@ -164,9 +163,8 @@ starter kit's does). A provider that writes elsewhere keeps what it wrote: after
 no session ended. Fix the provider, then end the sessions with `AccountSessions.end()`.
 
 Give every account a key when you create it (32 random bytes, `base64url`, as `auth.updateSessionKey()` draws them). The contract
-still allows `null`, but a `null` key cannot be locked when a factor is added, and the framework can only compare against it, not hold
-the row. The starter kit's `register()`, factory and seeder do, and its upgrade migration fills the `NULL` keys of existing accounts with
-random values (an account that had none is signed out once, since its fingerprint changes).
+still allows `null`: an account with `null` gets a key at its next sign-in. The starter kit's `register()`, factory and seeder give
+one, and its upgrade migration fills the `NULL` keys of existing accounts with random values (an account that had none is signed out once, since its fingerprint changes).
 
 ## Protecting routes
 
@@ -177,7 +175,7 @@ The package brings four middleware for the routes of the `web` group:
 | `authenticate()` | A signed-in user, as `ctx.user`. | A browser goes to the login page, a JSON client gets 401. |
 | `guest(home)` or `guest({ homeRoute })` | Guests. For the login and registration pages. | A redirect to the path `home`, `/` by default, or to the named route `homeRoute` (no path parameters). |
 | `verified()` | A user whose `email_verified_at` is set. After `authenticate()`. | A browser goes to the notice, `auth.verification.notice`. A JSON client gets 403. |
-| `confirmedPassword()` | A user who confirmed within 15 minutes by default (typed the password, proved a passkey, or [confirmed with a linked provider](oauth.md#confirming-with-a-provider)) ([how long](#how-long-a-sign-in-lasts)). After `authenticate()`. | A browser goes to `auth.password.confirm`, a JSON client gets 423. |
+| `confirmedPassword()` | A user who confirmed within 15 minutes by default (typed the password, proved a passkey, or [confirmed with a linked provider](oauth.md#confirming-with-a-provider)) ([how long](#how-long-a-sign-in-lasts)). After `authenticate()`. | A browser goes to `auth.password.confirm`, a JSON client gets 423. With `{ afterAuthorize: true }`, only after the route's checks ([below](#sudo-mode-after-the-checks)). |
 | `confirmedSecondFactor({ verify })` | A user whose account has no second factor, or whose session proved one within 15 minutes by default ([how long](#how-long-a-sign-in-lasts)). After `confirmedPassword()`, on routes that change factors, the e-mail address or API tokens. | A browser goes to `verify`, a JSON client gets 403. See [changing the factors](two-factor-authentication.md#changing-the-factors). |
 | `twoFactor({ setup, verify, maxAge? })` | A user whose session proved a second factor. After `authenticate()`; never installed by the framework. | A browser goes to `setup` or `verify`, a JSON client gets 403. See [requiring it](two-factor-authentication.md#requiring-it). |
 
@@ -189,7 +187,8 @@ For a `GET` visit, the page they wanted is kept in the session, and `this.redire
 back there. Each guard keeps its own page. `intended()` follows the page of the guard that completed a sign-in, a password confirmation or a second factor in this request (a restore from the remember-me cookie does not count); if none did,
 the page of the guard whose `authenticate()` or `guest()` stands on the route, and on a route with neither, the app's. A request
 in which two guards completed one follows none. Give the sign-in routes of a [package's guard](#guards-of-a-package) the guard's `guest()`, as the
-back office does. A prefetch and a request that only reads are not remembered. A client that expects JSON gets
+back office does. A prefetch and a request that only reads are not remembered. A download is a poor page to come back to:
+[a download behind sudo mode](#a-download-behind-sudo-mode) shows the page to put in front of it. A client that expects JSON gets
 `401 {"message":"Unauthenticated."}` instead of the redirect.
 
 #### Sending a guest from an open page to sign in and back
@@ -347,7 +346,8 @@ Anyone who knows only an address can use up the account's ceiling and so keep it
 password reset, gets a signed, long-lived cookie (`marmeon_device`, with the `__Host-` prefix over HTTPS; `HttpOnly`, `SameSite`
 and `Secure` as the session's cookies). It holds the account's id, a random nonce and the date, signed with an HMAC under a key
 derived from `APP_KEY` and bound to the account's session key, so a new password, `AccountSessions.end()` and `endEveryone()` make
-every earlier cookie worthless when the provider keeps a session key (with `null` the cookies survive, as do the sessions). The browser that
+every earlier cookie worthless. A cookie is issued only for an account that has a session key (the first sign-in or the first reset
+link writes one), and no cookie counts for an account without one. The browser that
 changed the password gets a new cookie from `auth.deviceCookie()`, and so does one that finishes a second factor after a typed password. `AUTH_DEVICE_COOKIE_DAYS` sets how long it lasts (default 90, `0` turns it off). With a valid cookie for
 exactly the account found, an attempt does not count against the shared ceiling but against the cookie's own limit of ten an hour; past
 it, the cookie counts as none until the hour is over. The limit per client always applies. A cookie that does not fit (none, forged,
@@ -391,8 +391,8 @@ to the session:
   nobody in: this stops session fixation.
 - **A fingerprint, not the key.** The session keeps an HMAC-SHA256 of the account's id and session key, under a key derived from
   `APP_KEY`, never the session key itself. Whoever reads the database cannot compute one, so a stolen copy of the table is no way into
-  a session store. The password hash is not part of it, so a rehash at sign-in ends no session. Two accounts never share one, also
-  without a key. **Rotating `APP_KEY`:** move the old key to `APP_PREVIOUS_KEYS`, and the fingerprints made under it stay valid; without
+  a session store. The password hash is not part of it, so a rehash at sign-in ends no session. Two accounts never share one. An
+  account without a key matches none. Its first sign-in or first reset link writes the key. **Rotating `APP_KEY`:** move the old key to `APP_PREVIOUS_KEYS`, and the fingerprints made under it stay valid; without
   it, every session and every remember-me token of every account ends once.
 - **A fresh page.** The browser loads the next page in full, so no page kept in its memory from before the sign-in comes back. A
   sign-in by the remember-me cookie continues the same person's session and skips this.
@@ -466,6 +466,21 @@ The language the visitor chose outlives the session it was stored in, because th
 
 A sign-out whose session cannot be saved answers with the error (on a client-side visit or action, the `409` that reloads the page) and still expires the session and remember-me cookies (see [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails)).
 
+The sign-in store can fail during a sign-out while the session store works. The user is signed out on this device all the same: the session is replaced, the remember-me cookie expires and `SignedOut` is dispatched.
+
+- If the store cannot delete the remember-me token, `signOut()` then throws that error.
+- If it cannot delete the [sign-in row](#sign-ins) (and the token was removed), `signOut()` returns and logs the error.
+
+Either way the row, and the token it may hold, can stay. A copy of the remember-me cookie taken before the sign-out would then still sign in. So the session of this browser notes the row before deleting it, and keeps the note until the delete has committed. The next request of the browser that looks up the user (`auth.user()`, `authenticate()`, `guest()`) and may write its session deletes a noted row once the store works again. A sign-out or a sign-in over another sign-in whose transaction rolls back keeps the note the same way. The retry itself waits for the end of the request's transaction, so a rollback cannot bring back a row it deleted.
+
+Until the row is deleted, a copy of the cookie still signs in. The row is not deleted at all in these cases, and a token on it then lasts until it expires (at most `AUTH_REMEMBER_DAYS` days):
+
+- The browser does not come back before its session expires (`SESSION_LIFETIME_MINUTES`).
+- Its only requests are read-only ones, such as an island, a live stream or an upload.
+- The session store fails as well, or the app empties the session itself.
+- A transaction around the session's middleware rolls back a delete of the row that ran before the request's first lookup, and the sign-in store then fails as well.
+- More than 8 rows of one guard are waiting in one session. The oldest is dropped, and the error log says so.
+
 The response also tells the browser to forget the site's storage with `Clear-Site-Data: "storage"`, and
 the next page loads in full. A sign-out from the client side answers `409` with `x-marmeon-location` and `x-marmeon-reload: history`:
 that is the full reload, not an error. The browser still logs that `409` in the console, as it does every `409`; see [navigation](navigation.md#a-new-version-of-the-app). The other tabs of the same browser follow by themselves. The
@@ -512,7 +527,7 @@ to stay signed in after a browser restart: the session cookie ends when the brow
 gets a cookie, `marmeon_remember`, that is encrypted, `HttpOnly`, and `Secure` and `SameSite` like the session cookie. When cookies are `Secure` both cookies carry the `__Host-` prefix, which makes a browser refuse them unless they are `Secure`, have `Path=/` and no `Domain`. `rememberCookieName(authConfig, sessionConfig)` returns the name; only that name is read, never the bare one beside it. It is valid for
 `AUTH_REMEMBER_DAYS` days from the sign-in (30 at most) and using it never extends it.
 
-If the session store fails while a sign-in with `remember: true` is saved, the request answers with the error (a `409` reload on a client-side visit or action) and the browser gets no remember-me cookie. A sign-in by the cookie itself still sets its rotated cookie, because after the grace period of the old validator it is the only one that works. See [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails).
+If the session store fails while a sign-in with `remember: true` is saved, the request answers with the error (a `409` reload on a client-side visit or action) and the browser gets no remember-me cookie. The sign-in's row and token are ended ([what else ends rows](#what-else-ends-rows)). A sign-in by the cookie itself still sets its rotated cookie, because after the grace period of the old validator it is the only one that works. See [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails).
 
 `AUTH_REMEMBER_DAYS=0` turns remember me off: `remember: true` still signs in, without a token or cookie, and the starter kit
 hides the checkbox. No cookie signs in any more, and a cookie that is presented has its token deleted. The bound also holds for
@@ -587,8 +602,9 @@ needs a confirmed address as well as the password, because a token outlives a pa
 The password alone does not change the factors of an account that has [a second factor](two-factor-authentication.md#changing-the-factors): that needs a factor proven within 15 minutes as well ([how long](#how-long-a-sign-in-lasts)).
 
 Everyone else goes to `auth.password.confirm`, and after the confirmation back to the page they asked for. A JSON client gets
-`423 {"message":"Password confirmation required."}`. `confirmedPassword({ confirmRoute, maxAge })` names another page or another
-time, a [`Duration`](time.md#spans-of-time) (`{ minutes: 5 }`; a number is seconds). The resolved `AuthConfig` carries the
+`423 {"message":"Password confirmation required."}`. `confirmedPassword({ confirmRoute, maxAge, returnToReferer, afterAuthorize })` names another page,
+another time, a [`Duration`](time.md#spans-of-time) (`{ minutes: 5 }`; a number is seconds), [the page of a form](#back-to-a-forms-page) as the way
+back, or asks only [after the route's checks](#sudo-mode-after-the-checks). The resolved `AuthConfig` carries the
 variables as `passwordTimeoutSeconds`, `resetMinutes`, `resetThrottleSeconds` and `emailChangeThrottleSeconds`; the unit is in the name.
 
 In your own code, `auth.passwordRecentlyConfirmed(within?)` answers the same question for the current session: `true` when a password, a passkey or a [linked provider](oauth.md#confirming-with-a-provider) confirmed inside the sign-in and within `within`, a [`Duration`](time.md#spans-of-time) (default `AUTH_PASSWORD_TIMEOUT_SECONDS`). A session with no usable confirmation time is `false`, never `true`.
@@ -623,6 +639,116 @@ A confirmation or a proven second factor dated up to a minute ahead of this serv
 
 An account with neither a password nor a passkey, such as one created by a sign-in link or by an OAuth provider your app wrote, has
 no way to confirm sudo mode yet: `confirmedPassword()` never lets it through.
+
+### Sudo mode after the checks
+
+`confirmedPassword()` is middleware, and the router runs middleware before the bindings and before `authorize`. A user who may not
+open the page is sent to the confirmation page first, types the password, and gets the 403 (or the 404 of a record they may not see)
+only after that. Your own "rights first" middleware cannot fix this: it runs before the bindings, so a policy that decides on a record
+has to load the record itself.
+
+`afterAuthorize: true` moves the question behind the decisions. The middleware keeps its place and its checks, but its refusal (the 423,
+or the redirect to the confirmation page) is held until the bindings, the registrar's checks and the request's `authorize` let the request
+through:
+
+```ts title="modules/notes/routes.ts"
+import { authenticate, can, confirmedPassword } from '@marmeon/auth';
+import { defineRoutes } from '@marmeon/http';
+import { ExportNoteController } from './controllers/ExportNoteController.ts';
+import { NotePolicy } from './policies/NotePolicy.ts';
+import { NoteRepository } from './NoteRepository.ts';
+
+export default defineRoutes((Route) => {
+  Route.middleware(authenticate())
+    .middleware(confirmedPassword({ afterAuthorize: true }))
+    .bind('note', NoteRepository)
+    .authorize(can(NotePolicy, 'export', 'note'))
+    .get('/notes/:note/export', ExportNoteController)
+    .name('notes.export');
+});
+```
+
+Whoever may export the note and has not confirmed goes to the confirmation page, and back to the export afterwards. Whoever may not gets the
+403, and a note that does not exist (or that the policy hides with `denyAsNotFound()`) gets the 404, with no confirmation page in between.
+The page the user asked for is remembered only when the confirmation page is the answer, so a refused request leaves nothing in the
+session. Once the checks pass, a JSON client (423), a prefetch and a `HEAD` request are answered as without the option. The question is still asked before the
+[hooks](routing.md#after-the-checks), any interceptor, a live validation and the handler, and none of them runs for a user who has not
+confirmed.
+
+Mind what this shows and what it leaves:
+
+- A session that has not confirmed the password learns the route's decision: a 403 (with the reason a policy's `deny('…')` gives) or a 404 where the default shows the
+  confirmation page for every page. Use the option where the existence of the page is no secret from a signed-in user; leave it off where it is,
+  and keep `deny()` reasons free of record details on such routes.
+- Every middleware declared after `confirmedPassword()` (`throttle()`, `verified()`, your own) runs for the unconfirmed request too, and its
+  answer wins. Nothing that needs the confirmation belongs in a middleware.
+- A check inside the handler (a table's `authorize`, a `Gate` call in `handle`) still comes after the confirmation.
+- Without a sign-in, and on a request that no route's pipeline carries (one answered by the global middleware alone), the option asks at once, as
+  without it: a guest's bindings and checks never run ahead of the answer.
+
+`twoFactor()` has no such option: before the second factor the sign-in is not complete, and the route's decision should not reach
+whoever holds only the password. `verified()` has none because an address that is not confirmed may be somebody else's, and
+`confirmedSecondFactor()` guards the account's own routes, which decide with `everyone`, so there is no right to wait for.
+
+### A download behind sudo mode
+
+The way back after the confirmation leads to the page the user asked for. If that is a [download](responses.md#downloads), a
+response with `Content-Disposition: attachment`, the browser saves the file and stays on the confirmation page with its empty
+field: to the user, nothing happened. The same goes for a guest whom `authenticate()` sends to sign in from a download link.
+
+Put a page in front of the download. Link to a `GET` page behind `confirmedPassword()` instead, and let that page offer the
+file with a link to the download route. The confirmation brings the user back to the page, and the click that follows falls
+inside the window that just opened. Keep `confirmedPassword()` on the download route as well: the page in front protects
+nothing on its own.
+
+If the window runs out while the page is open, the click leads to the confirmation again. After it, the browser again stays on
+the confirmation page.
+
+### Back to a form's page
+
+The way back after the confirmation normally leads to a page the user asked for with `GET`. A form that sends `POST` behind
+`confirmedPassword()`, such as the button that ends another sign-in, has no such page: the confirmation goes to the page of an
+earlier `GET` the user left unconfirmed, or else to the fallback of your confirmation controller, and the user has to find the form again.
+
+Set `returnToReferer: true`, and a form's request without a recent confirmation remembers the page of this site it was sent from, the
+`Referer`, as the page to come back to:
+
+```ts title="modules/auth/routes.ts"
+import { authenticate, confirmedPassword } from '@marmeon/auth';
+import { defineRoutes, everyone } from '@marmeon/http';
+import { EndSignInController } from './controllers/EndSignInController.ts';
+import { ShowSignInsController } from './controllers/ShowSignInsController.ts';
+
+export default defineRoutes((Route) => {
+  const signedIn = Route.middleware(authenticate()).authorize(everyone);
+
+  signedIn.get('/settings/sign-ins', ShowSignInsController).name('auth.sign-ins');
+  signedIn
+    .middleware(confirmedPassword({ returnToReferer: true }))
+    .post('/settings/sign-ins/:signIn/end', EndSignInController)
+    .name('auth.sign-ins.destroy');
+});
+```
+
+The user lands on the sign-ins page again and presses the button once more: the action itself is not repeated for them. A page that
+sends its form by itself on load must not post to such a route: after the confirmation it loads again and sends the form while the
+window is open. The option works for every guard of [a package](#guards-of-a-package) too (`OfficeGuard.confirmedPassword({ confirmRoute, returnToReferer })`).
+
+- It applies to `POST`, `PUT`, `PATCH` and `DELETE` from a browser. A `GET` still comes back to its own address, a `HEAD`
+  request remembers nothing, and a JSON client still gets the 423.
+- A page counts as this site when its `Referer` is an `http` or `https` address with the same scheme, host and port as the request, its
+  path and query together are at most 2048 characters (a longer one counts as no page, so the fallback applies), and, where the browser sends
+  `Sec-Fetch-Site`, that header says `same-origin`. A page whose query holds a raw backslash counts as no page either. Behind a proxy, set `SERVER_TRUSTED_PROXIES` so that the app sees the public
+  address ([trusted proxies](deployment.md#trusted-proxies)); otherwise the origins differ and the fallback applies.
+- A form sent from the confirmation page itself (the path of `confirmRoute`, whatever its query) counts as no page, so the user does not
+  come back to the confirmation.
+- Without such a `Referer`, the confirmation goes to the fallback, and a page remembered earlier (a `GET` the user abandoned) is
+  dropped, so it does not lead the user somewhere they did not come from.
+- The `Referrer-Policy` of your pages decides what the browser sends. The default, `strict-origin-when-cross-origin`, sends the
+  page. `no-referrer` sends nothing, so the fallback applies. `origin` and `strict-origin` send only the site, so the user comes
+  back to `/`.
+- The path and query of the page stay in the session, as a visited page's do. A page with a secret in its address must not hold such a
+  form; see [sending a guest from an open page](#sending-a-guest-from-an-open-page-to-sign-in-and-back) for the same rule.
 
 ### How password checks are counted
 
@@ -800,8 +926,7 @@ export class SignOutOtherDevicesController extends Controller {
 ```
 
 Run such a route with `.block()` as well. For an account with a password, ask for it first with `checkPassword()`, as
-[above](#changing-the-password). An account whose key is still `null` has the id alone in its fingerprint until a new password or a sign-out of the other
-devices writes a key.
+[above](#changing-the-password). An account without a session key gets one at its sign-in, so a signed-in session always has one.
 
 ### API tokens
 
@@ -871,7 +996,7 @@ What `EmailChange` decides, so that your controllers do not have to:
   leaves the link usable. If another account took the address meanwhile the answer is `taken` and the link is spent all the same.
 - **Only for the account it names.** `confirm()` answers `wrong-account` when another user is signed in, and keeps the link for the right
   one. The store also keeps the session key the request was checked against, so a link ends when the sessions of the account are ended or
-  its password changes (see [the stores](#your-own-stores)).
+  its password changes (see [the stores](#your-own-stores)). A change asked under no key never applies: an account without a key has none to bind it to, and a signed-in session always has one.
 - **Without private registration** `request()` writes at once with `verifiedAt` `null`, `duplicate` is the `err`, and `confirm()` answers
   `not-found`: there are no links. The write happens only while the session still fits the account; otherwise the session ends and
   `request()` throws.
@@ -880,7 +1005,7 @@ What `EmailChange` decides, so that your controllers do not have to:
 - **Your own transaction.** `confirm()` runs in a transaction of its own. Called inside one of yours, a `taken` answer rolls the spent link
   back with it, so the link works again; return the `err` after your transaction has committed.
   On MySQL `request()` throws inside a transaction: see [MySQL](#mysql).
-- **The claim's isolation level.** `EmailChange.request()`, `TwoFactor.confirm()`, `Passkeys.register()` and [`SocialAccounts.link()`](oauth.md#linking-and-unlinking) claim the account in a transaction of their own. On Postgres and MySQL it runs at `READ COMMITTED`, whatever the server's default level (SQLite has one writer and no levels). The email-change handlers (`apply` and `deliver`) run inside it, so a uniqueness they depend on needs a unique index, not a stricter isolation level. `SocialAccounts.link()` throws inside a transaction of yours on every driver. The other three throw there on MySQL; on Postgres and SQLite they join it and read at its level, and on Postgres, for an account without a session key, a session that ends before your commit can keep what they wrote: call them outside a transaction of yours.
+- **The claim's isolation level.** `EmailChange.request()`, `TwoFactor.begin()`, `TwoFactor.confirm()`, `TwoFactor.regenerateRecoveryCodes()`, `Passkeys.register()` and [`SocialAccounts.link()`](oauth.md#linking-and-unlinking) claim the account in a transaction of their own. On Postgres and MySQL it runs at `READ COMMITTED`, whatever the server's default level (SQLite has one writer and no levels). The email-change handlers (`apply` and `deliver`) run inside it, so a uniqueness they depend on needs a unique index, not a stricter isolation level. `SocialAccounts.link()` throws inside a transaction of yours on every driver. The others throw there on MySQL; on Postgres and SQLite they join it and read at its level, and their check after the commit assumes theirs was the outermost transaction: call them outside a transaction of yours.
 
 The old address should be told. `EmailChanged` (`userId`, `previousEmail`, `email`) is dispatched once the address is written, by
 `confirm()` and by `request()` without private registration; a listener sends the note:
@@ -982,9 +1107,9 @@ It prints how many stored sessions it deleted at once (the others end at their n
 and what it kept (second factors and passkeys, and the API tokens with `--keep-api-tokens`). It requires `--force` in every environment,
 exits with 1 for an unknown identifier, and shows an error of the call instead of hiding it. The password still signs in, so change it first when it may be known.
 
-`UserSessions` of `@marmeon/session` is the low-level variant, and deleting an account needs it. The starter kit's
+`UserSessions` of `@marmeon/session` is the low-level variant. The starter kit's
 `AccountDeletion` calls it after the account is gone. It does not touch remember-me cookies, which sign the user in again, so use
-`AccountSessions` for an account that stays:
+`AccountSessions` for an account that stays. For a row you delete yourself, see [after an account is deleted](#after-an-account-is-deleted):
 
 ```ts title="modules/auth/AccountDeletion.ts"
 import { PasswordResetTokenStore } from '@marmeon/auth';
@@ -1028,6 +1153,75 @@ table, and removes them. The other drivers cannot tell whose a session is, so `e
 that does no harm, since its sessions end at their next request. For a user who still exists, a new fingerprint ends the other
 sessions with every driver: a new password or `updateSessionKey()`. `UserSessions.end(id)` ends every session of a user at once, the current one included, and only with the `database` driver.
 
+### After an account is deleted
+
+`end()` needs the account's row: it finds the id there, and it writes a new session key into it. When you delete a row yourself,
+`AccountSessions.forget({ id, email })` ends what is left. The row is gone, so you hand it the id and the address you read before
+you deleted it; the deleted user object fits (`forget(user)`). Call it inside the transaction that deletes the row, right after the delete.
+The starter kit's `AccountDeletion` above already ends the sessions and reset links of the app's guard, so this is for a module that deletes
+accounts of its own, such as the staff of a guard of a package, without the kit. `StaffRepository` stands for your own code that deletes the row:
+
+```ts title="src/StaffRemoval.ts"
+import { err, ok } from '@marmeon/core';
+import { Connections } from '@marmeon/database';
+import { OfficeAccountSessions } from './guard.ts';
+import { StaffRepository } from './StaffRepository.ts';
+
+export class StaffRemoval {
+  static readonly inject = [Connections, StaffRepository, OfficeAccountSessions] as const;
+
+  readonly #connections: Connections;
+  readonly #staff: StaffRepository;
+  readonly #accounts: OfficeAccountSessions;
+
+  constructor(connections: Connections, staff: StaffRepository, accounts: OfficeAccountSessions) {
+    this.#connections = connections;
+    this.#staff = staff;
+    this.#accounts = accounts;
+  }
+
+  async remove(id: string) {
+    return this.#connections.transaction(async () => {
+      // Your own delete: it returns the row it deleted, or undefined when there was none.
+      const deleted = await this.#staff.delete(id);
+      if (!deleted) return ok();
+      const forgotten = await this.#accounts.forget(deleted);
+      // `forget()` answers `exists` when the id still reads as an account; returning an error rolls the deletion back.
+      return forgotten.ok ? ok() : err({ kind: 'still-there' as const });
+    });
+  }
+}
+```
+
+The row and the rest then commit or roll back together. `forget()` ends, at once and in your transaction:
+
+| After `forget({ id, email })` | |
+| --- | --- |
+| Ended in your transaction | the sign-ins and remember-me tokens of the id, its API tokens (always, there is no owner left to keep them for), the reset links of the address in both forms (as you pass it, and trimmed and in lower case), a pending change of address, its second factors (the authenticator app and the recovery codes), its passkeys and, with `@marmeon/oauth`, its linked provider accounts |
+| Ended after the commit | the stored sessions of the id (the `database` driver), the account's open live streams, and the counters keyed by its id: sign-ins, password checks, second-factor codes and passkey confirmations |
+| Kept by `forget()` | nothing the guard's own tables hold. Rows of your own tables that hang on the id are yours to delete in the same transaction |
+
+The starter kit's tables cascade from `users`, so the rows of the factors, passkeys, API tokens, sign-ins and linked provider accounts go with the account there; `forget()` is the call for a table without that foreign key (an app with string ids, say), where they would stay and be found again by a new account with the same id.
+
+Pass `email: null` for an account that had no address. Leaving `email` out is an error, since a reset link of the address would stay.
+`forget()` throws a `TypeError` for an argument that is not an id and an address, and error A6 before it writes anything when a store lacks a method it
+needs (`TwoFactorState.removeAll()` and, for a passkey store your own `TwoFactorState` does not list, `PasskeyStore.removeAll()` included).
+
+The removal of the linked provider accounts runs in your transaction too: when it throws (error A10 for an id in another form than the table stores it, say), the error reaches the caller of `forget()`, and inside a transaction it rolls the delete back. Inside a transaction, each hook runs again after the commit for a link a request wrote meanwhile; a failure of that run is logged. A link that a new account with the same id makes in the moment between the commit and that second run is removed too: that can only take access away, and linking again works.
+
+It answers `exists`, with nothing written, while `UserProvider.findById()` still finds the id: a wrong id, a delete that rolled back, or a provider that reads on another connection than your transaction.
+Use `end()` for an account that stays. A provider must read what the transaction wrote, as `findById()` already must, or `forget()` answers `exists` for an account you deleted.
+
+A failure of the session store is logged and not thrown, inside a transaction and outside one: the account is gone, and each of its sessions ends at its next request.
+Outside a transaction, after the delete committed, everything runs at once, and a failing sign-in, token or link store throws and leaves the later steps for a second call: `forget()` is safe to repeat. Inside a transaction, the sessions
+store, the live streams and the counters keyed by the id (sign-ins, password checks, second-factor codes, passkey confirmations) follow the commit, and nothing of that runs after a rollback. After the commit `forget()` also deletes the sign-ins, API tokens,
+reset links and pending change of address that a request stored since, which narrows the following window and does not close it: a request that read the account before the
+delete committed can still store a reset link after that. That link is bound to the deleted account's id and session key, so it opens no account made under the address after the link was made, even one with the same id ([the link](passwords.md#the-link)); the one window is a delete and a new account with the same id while the request that makes the link runs, and the mail goes to that address anyway. It holds the address's resend lock (`AUTH_RESET_THROTTLE_SECONDS`,
+60 seconds by default) and stays in the table until `marmeon auth:prune-tokens` deletes it once `AUTH_RESET_MINUTES` have passed, or a new link replaces it.
+Delete the links of an address in the transaction that invites the same address again, so a new invitation is not throttled by it.
+
+A guard of your own has no stored sessions to end, so its sessions end at their next request, when the lookup finds nobody. A session or remember-me token of a deleted account does not open an account created later under the same id either, because each account gets its own session key at its first sign-in.
+
 ## Ending every session of every account
 
 After a leak, such as a copy of the database, a leaked `APP_KEY`, a compromised admin account or cookies stolen in bulk, every
@@ -1044,9 +1238,11 @@ From code, such as a job or an admin controller, `AccountSessions.endEveryone()`
 const ended = await this.#accounts.endEveryone(); // { accounts, resetTokens, accessTokens, signIns }
 ```
 
-It also revokes every API token and deletes every password-reset token, since a thief who held a session may have created either.
+It also revokes every API token of the app and deletes every password-reset token, since a thief who held a session may have created either.
 `--keep-api-tokens` and `--keep-reset-tokens` (`accessTokens: false`, `resetTokens: false`) leave them, and the output names what was
-kept. The old `--api-tokens` and `--reset-tokens` are refused with a hint, and nothing is ended.
+kept. The old `--api-tokens` and `--reset-tokens` are refused with a hint, and nothing is ended. It acts on the app only: the tokens of a [guard of a package](#api-tokens-of-a-guard)
+survive it. The "Not touched" line of its output names each guard defined with `accessTokens: true` (`the API tokens of the guard 'office' (revoke them in code with make(<the guard>.AccessTokens).revokeEveryone())`),
+and after a leak you revoke them with `await app.make(OfficeGuard.AccessTokens).revokeEveryone()`. A guard without the option is not named for tokens.
 
 The command takes no arguments (a mistyped `auth:end-sessions <identifier>` is refused, not widened), prints the environment it runs
 in, and logs the operator and the host. `--force` is required in every environment, since it cannot be undone.
@@ -1143,8 +1339,8 @@ which hangs on the same row. That is the end of a single session ASVS 7.5.2 asks
 
 No IP address is stored. A list of places needs a lookup of the address, and a table of addresses is personal data that nothing else in
 the framework needs. An app that keeps an audit log takes the address from the [`SignedIn` event](#events), which carries `ip` and
-`userAgent`. `SignedIn` is dispatched outside any transaction, so the entry is written right after the sign-in. For an entry
-that belongs to a change in the database, see [an audit trail](events.md#an-audit-trail).
+`userAgent`. `SignedIn` is dispatched after the route, once the session is saved and outside any transaction, so the entry is written
+right after the sign-in. For an entry that belongs to a change in the database, see [an audit trail](events.md#an-audit-trail).
 
 ### Listing and ending sign-ins
 
@@ -1192,16 +1388,17 @@ A page shows `await auth.signIns()` with a button per entry that is not `current
 
 ### What else ends rows
 
-The rows of the other devices are deleted wherever the other devices are signed out, so the list never shows a browser that has
-been signed out already:
+Rows are deleted wherever a device is signed out or a sign-in does not stand, so the list does not keep a browser that has
+been signed out already or never got in:
 
-- `signOut()` ends the row of this browser, and a sign-in over another sign-in ends the row it replaces.
+- `signOut()` ends the row of this browser, and a sign-in over another sign-in ends the row it replaces. When the sign-in store fails at that, or the request's transaction rolls back, the browser's session keeps the row, and a later request ends it ([signing out](#signing-out)).
 - A new password with `updatePassword()` (which needs a recent confirmation) and `updateSessionKey()` end the rows of every other device, tokens with them, and keep the
   current one (a new password takes its token off, since the user typed the password again). The rows go before the new key or hash is stored, in the same transaction for a password: if a store
   cannot end them, nothing is changed and the call throws, because a token that survives would sign the other device in again.
 - A password reset ends every row of the user, since it has no session of its own to keep.
 - Each of these also closes the account's open live streams, after the commit of the request's transaction.
 - [`AccountSessions.end()`](#ending-every-session-of-a-user) ends every row of the user.
+- A sign-in whose session cannot be saved, or whose new session the route throws away before it is saved, ends its own row, its token with it, so the list does not keep a browser that did not get in. So does a sign-in whose saved session no longer holds it when the request ends, for example because the route emptied the session with `flush()` or `invalidate()` after the sign-in, or another guard signed out after it: empty a session before `signIn()`, not after it. `regenerate()` keeps the sign-in. When the sign-in store fails at that, unless its own guard ended the row and tries again (see the first bullet), the error is logged, the row stays listed until it ages out, or for a remember-me row until its token expires (at most `AUTH_REMEMBER_DAYS` days), and the response sets no remember-me cookie for it. Then `auth:prune-tokens` deletes the row. A sign-in by the remember-me cookie keeps its row.
 - A copied remember-me cookie ends every row of the user, as it ends all their sessions. A token refused for its age (`AUTH_REMEMBER_DAYS`) or for predating the second factor takes its row with it. A token past its end is only taken off its row, which stays while its session lives; a row ended from the list takes its token with it.
 
 `UserSessions.end()` alone does not touch the rows.
@@ -1299,14 +1496,15 @@ route limits, so it is error [A8](errors.md#server-error-codes). `users` is a cl
 table of the package's own; the container builds it, so it may take the connection or the hasher as constructor parameters. A
 controller of the package takes the guard's services and calls these methods on them, as it does on `Auth`, `AccountSessions` and
 `PasswordBroker`: `attempt()`, `signIn()`, `signOut()`, `user()`, `checkPassword()`, `signIns()`, `endSignIn()`, `updatePassword()`,
-`createToken()`, `reset()` and `end()`. The types name the guard's user instead of the app's.
+`createToken()`, `reset()` and `end()`. The types name the guard's user instead of the app's. The guard's broker also has `createTokenForTrustedCaller()`, for a trusted caller only (a command, never a request path): see [from a trusted caller](passwords.md#from-a-trusted-caller).
 
 The guard's name is lower case letters, digits and single hyphens, starts with a letter and has at most 32 characters. `web`,
 `api`, `app`, `auth` and `marmeon` are taken. The table prefix has lower case letters, digits and underscores, starts with a letter
 and ends with an underscore. A guard that should have an authenticator app and recovery codes takes `twoFactor: TwoFactor` (from `@marmeon/auth/two-factor`), and `settings.twoFactorIssuer`
 sets the name an authenticator app shows for it; [two-factor authentication](two-factor-authentication.md#for-a-guard-of-a-package) has the tables and the middleware.
-A name or prefix that is invalid, a name or prefix that two guards share, or a `users` that is not a
-class stops the start with error [A8](errors.md#server-error-codes).
+A guard that should have personal access tokens takes `accessTokens: true` ([API tokens of a guard](#api-tokens-of-a-guard)).
+A name or prefix that is invalid, a name or prefix that two guards share, a `users` that is not a
+class, or an `accessTokens` that is neither `true` nor `false` stops the start with error [A8](errors.md#server-error-codes).
 
 ### What is separate and what is shared
 
@@ -1322,20 +1520,73 @@ the other's session, cookie or counter. The app guard keeps the names it always 
 | Live streams of an account | the scope of the id | the scope of the guard and the id |
 | The page a guest wanted (`redirect().intended()`) | `_intended_url` | `_auth:office:intended` |
 | Tables | `sign_ins`, `password_reset_tokens` | `office_sign_ins`, `office_password_reset_tokens` |
+| API tokens (with `accessTokens: true`) | `personal_access_tokens`, hashed under `marmeon-access-token:v2:` | `office_personal_access_tokens`, hashed under a domain of `office`: a token of one never finds a row of the other |
 | Events | the `auth.*` events | the guard's own classes, `OfficeGuard.events.SignedIn` and the rest (the queueable ones named `office.auth.*`): a listener of the app never hears a sign-in of the guard |
 
-What stays shared is the browser's session cookie, the CSRF token, the `Hasher` and `APP_KEY`. A guard also reads the
+What stays shared is the browser's session cookie, the CSRF token, the `Hasher` and `APP_KEY`. The sign-in rows that a sign-out could not delete ([signing out](#signing-out)) wait under one session key for every guard as well: each entry names its guard, and only that guard ends it. A guard also reads the
 `AUTH_*` limits the app set, and `settings` overrides them for the guard alone, each within the limits of the variable it replaces:
 `rememberDays` (0 to 30), `sessionMaxHours` (1 to 720), `passwordTimeoutSeconds`, `loginAttemptsPerMinute` (1 to 60),
 `accountSignInsPerDay` (10 to 100000), `deviceCookieDays` (0 to 365), `resetMinutes` (1 to 1440) and `resetThrottleSeconds`. Give
 `settings` a function when a value comes from the configuration: it receives the container and runs when the guard is first used
-and at boot. A setting outside its limits, or one that does not exist, stops the start with A8.
+and at boot. A setting outside its limits, or one that does not exist, stops the start with A8. [Reading a guard's
+settings](#reading-a-guards-settings) shows how a package reads the values the guard ends up with.
+
+### Reading a guard's settings
+
+The guard's `Settings` token gives the settings the guard ends up with: its own over the app's `AUTH_*` values, as the guard's
+services use them. A package reads them from there instead of from `AuthConfig`, which holds the app's values. Add a type alias and
+a constant beside the guard's other services:
+
+```ts title="office/src/guard.ts"
+import { defineGuard, type EffectiveGuardSettings } from '@marmeon/auth';
+import { OfficeUsers } from './OfficeUsers.ts';
+
+export const OfficeGuard = defineGuard('office', {
+  users: OfficeUsers,
+  tablePrefix: 'office_',
+  settings: { resetMinutes: 15 },
+});
+
+export type OfficeSettings = EffectiveGuardSettings;
+export const OfficeSettings = OfficeGuard.Settings;
+```
+
+A class of the package takes it in its constructor, for instance to word how long a reset link works:
+
+```ts title="office/src/OfficeResetNotice.ts"
+import { OfficeSettings } from './guard.ts';
+
+export class OfficeResetNotice {
+  static readonly inject = [OfficeSettings] as const;
+
+  readonly #settings: OfficeSettings;
+
+  constructor(settings: OfficeSettings) {
+    this.#settings = settings;
+  }
+
+  text(link: string): string {
+    return `Reset your password within ${this.#settings.resetMinutes} minutes: ${link}`;
+  }
+}
+```
+
+It has the nine settings a guard may set, each with a value: `rememberDays`, `sessionMaxHours` (in hours, as `settings` takes
+it), `passwordTimeoutSeconds`, `loginAttemptsPerMinute`, `accountSignInsPerDay`, `deviceCookieDays`, `resetMinutes`,
+`resetThrottleSeconds` and `twoFactorIssuer`. The issuer is the guard's own, else `APP_NAME`, and `undefined` when neither is set or the one that is set is blank.
+Nothing else of the app's configuration is in it.
+
+It is a frozen copy: assigning to it throws, and it cannot change what the guard enforces. Read it from `boot()` on, in a request, a job
+or a command, and not while a provider registers: an early read fixes the guard's settings before a later binding or an override
+can change them. Before `OfficeGuard.register(container)` the container has no binding for it and refuses with error [K1](errors.md#server-error-codes). A `settings` function that returns a value outside its limits is error
+[A8](errors.md#server-error-codes) when the token is resolved, as it is at boot: the token never falls back to the app's value.
 
 ### Signing out
 
-`signOut()` of any guard ends the browser's session, so the browser is signed out of every guard. So does every other end of a guard's sign-in that the guard notices: an ended sign-in row, `AccountSessions.end()`, a new password, a passkey that looks copied, `sessionMaxHours` running out. The user of another guard in that browser is signed out with it; the same user in another browser is not. The remember-me cookie is the
-one exception: the guard's own `signOut()` deletes it, and no other guard's does. Someone who chose "Keep me signed in" for the
+`signOut()` of any guard ends the browser's session, so the browser is signed out of every guard. So does every other end of a guard's sign-in that the guard notices: an ended sign-in row, `AccountSessions.end()`, a new password, a passkey that looks copied, `sessionMaxHours` running out. The user of another guard in that browser is signed out with it; the same user in another browser is not. The remember-me cookie and the sign-in rows a guard could not delete are the
+exceptions: the guard's own `signOut()` deletes the cookie, and no other guard's does; the rows stay in the new session until their own guard's `Auth` ends them. Someone who chose "Keep me signed in" for the
 back office is signed in there again after signing out of the app, until they sign out of the back office itself.
+When one route signs the user in to the back office and then signs them out of the app, the back-office sign-in ends too, its remember-me token with it. A sign-in through the remember-me cookie keeps its row.
 
 ### Events of a guard
 
@@ -1373,17 +1624,121 @@ password is set even if a listener of `PasswordChanged` throws.
 ### The tables
 
 The package ships the migrations for its tables like any package table (see [package development](package-tables.md#tables)),
-and the app takes them over with `marmeon publish`. A guard needs two tables. Their names are the prefix and the name below,
+and the app takes them over with `marmeon publish`. A guard needs two tables, and a third with `accessTokens: true`. Their names are the prefix and the name below,
 and `/up/ready` is red until each has every column, naming the migration that is missing.
 
 | Table | Columns |
 |---|---|
 | `office_sign_ins` | `id`, `user_id`, `user_agent`, `remember_selector`, `remember_until`, `remember_validator_hash`, `remember_previous_validator_hash`, `remember_rotated_at`, `remember_created_at`, `remember_fingerprint`, `signed_in_at`, `last_seen_at`, `created_at`, `updated_at` |
 | `office_password_reset_tokens` | `email`, `token_hash`, `created_at` |
+| `office_personal_access_tokens` (only with `accessTokens: true`) | `id`, `user_id`, `name`, `token_hash`, `abilities`, `last_used_at`, `expires_at`, `created_at`, `updated_at` |
 
 The selector, both validators and the token hash are `secret()` columns, as in the app's tables (see [the tables of the
-stores](#the-tables-of-the-stores)). The columns are those of `sign_ins` and `password_reset_tokens`, which the starter kit's
-migrations create. Copy a migration into the package's stubs under the guard's table names and never change it afterwards.
+stores](#the-tables-of-the-stores)). The columns are those of `sign_ins`, `password_reset_tokens` and `personal_access_tokens`, which the starter kit's
+migrations create. Constrain `user_id` of `office_personal_access_tokens` to the package's users table with `cascadeOnDelete()`, so a deleted user takes the tokens along. Copy a migration into the package's stubs under the guard's table names and never change it afterwards. On MySQL the same checks apply to a guard's tables as to the app's ([MySQL](#mysql)): each must be InnoDB, and `office_password_reset_tokens` needs a unique index on `email` and `office_personal_access_tokens` one on `token_hash`.
+
+### API tokens of a guard
+
+A guard defined with `accessTokens: true` has personal access tokens for its own users, on a table of its own:
+
+```ts title="office/src/guard.ts"
+import { defineGuard, type GuardAccessTokens } from '@marmeon/auth';
+import { OfficeUsers } from './OfficeUsers.ts';
+import type { OfficeUser } from './OfficeUser.ts';
+
+export const OfficeGuard = defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', accessTokens: true });
+
+// A type alias and a constant of the same name: a controller takes `tokens: OfficeAccessTokens`, and the container finds the guard's store.
+export type OfficeAccessTokens = GuardAccessTokens<OfficeUser>;
+export const OfficeAccessTokens = OfficeGuard.AccessTokens;
+```
+
+`OfficeGuard.AccessTokens` is the guard's token store. It has the methods of the app's [`AccessTokenStore`](api-tokens.md) that a
+package needs (`create()`, `find()`, `list()`, `revoke()`, `revokeAll()` and `revokeEveryone()`), with the guard's user id type: `create()` takes the id of an
+`office` user, and a token it returns carries `guard: 'office'`. The tokens live in `office_personal_access_tokens`, never in the app's
+`personal_access_tokens`, and their secrets are hashed under a domain of the guard. A token of the guard therefore never finds a user of the app or of
+another guard, even though the same number is an id in both tables, and a row copied into the wrong table matches nothing. The plain text has the app's format and prefix. The guard's tokens can open an [MCP endpoint](mcp-endpoints.md#example-a-package) of the package, and no other tokens can.
+
+The guard's services revoke the guard's tokens, and the app's tokens never: `AccountSessions.end()` of the guard revokes them (`{ accessTokens: false }` keeps them), and
+a new password of the guard's user revokes them when `AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE=true` (a reset also when the address is not confirmed), the same setting that governs the app. `auth:end-sessions --guard=office` and `auth:prune-tokens` act on them too ([operator commands](#operator-commands-for-a-guard-of-a-package)). A guard defined without the option has no
+store (resolving `OfficeGuard.AccessTokens` fails with error [K1](errors.md#server-error-codes) and no table is required), and its services touch no tokens.
+
+A controller of the package creates a token with the guard's store. It takes the store by the alias and the constant of one name, as it takes `Auth` (`OfficeAuth`):
+
+```ts title="office/src/controllers/CreateToken.ts"
+import { Controller, type HttpContext } from '@marmeon/http';
+import { OfficeAccessTokens } from '../guard.ts';
+import type { OfficeUser } from '../OfficeUser.ts';
+
+export class CreateToken extends Controller {
+  readonly #tokens: OfficeAccessTokens;
+  constructor(tokens: OfficeAccessTokens) {
+    super();
+    this.#tokens = tokens;
+  }
+
+  async handle(ctx: HttpContext<{ readonly user: OfficeUser }>) {
+    const { plainText } = await this.#tokens.create(ctx.user.id, 'CI', { abilities: ['notes:read'], expiresIn: { days: 90 } });
+
+    return { token: plainText }; // shown once
+  }
+}
+```
+
+> [!WARNING]
+> A token is as good as a session. Put the routes of the package that create tokens behind `OfficeGuard.authenticate()` and `OfficeGuard.confirmedPassword()`, so that a stolen session cannot mint a token without the password. [API tokens](api-tokens.md#creating-tokens) explains why.
+
+#### Authenticating a request with a token
+
+`OfficeGuard.authenticateToken()` is the guard's counterpart of [`authenticate('api')`](api-tokens.md). It reads `Authorization: Bearer <token>` and looks the token up in
+the guard's table. Then it looks the user up among the guard's own users and adds `ctx.user` (the guard's user) and `ctx.token`. It notes the use (`lastUsedAt`) in the guard's table.
+
+Everything else is a 401 with `WWW-Authenticate: Bearer`, and the route's handler does not run. That covers a missing or malformed header, a token with a wrong checksum, an expired or revoked token and a token whose user the guard no longer has.
+It covers a token of the app or of another guard as well, because the guard's table does not hold it. The same holds the other way round: a token of the guard is a 401 behind the app's `authenticate('api')`.
+`AUTH_TOKEN_PREFIX` and `AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE` apply to the guard's tokens as to the app's.
+
+Load the routes into the `api` group, which has no session and no CSRF check, because a token request is authenticated by its header alone:
+
+```ts title="office/src/OfficeServiceProvider.ts"
+import type { Container, ServiceProvider } from '@marmeon/core';
+import { defineRoutes, everyone, Router } from '@marmeon/http';
+import { CreateNote } from './controllers/CreateNote.ts';
+import { ListNotes } from './controllers/ListNotes.ts';
+import { OfficeGuard } from './guard.ts';
+
+export class OfficeServiceProvider implements ServiceProvider {
+  register(container: Container): void {
+    OfficeGuard.register(container);
+    container.make(Router).load(
+      { group: 'api', prefix: '/office' },
+      defineRoutes((Route) => {
+        const byToken = Route.authorize(everyone).middleware(OfficeGuard.authenticateToken());
+
+        byToken.get('/notes', ListNotes).name('office.api.notes.index');
+        byToken.middleware(OfficeGuard.abilities('notes:write')).post('/notes', CreateNote).name('office.api.notes.store');
+      }),
+    );
+  }
+}
+```
+
+`OfficeGuard.abilities('notes:write')` needs the token to grant every named ability (`*` grants everything) and answers 403 otherwise. It throws a `TypeError` for no name or an empty one.
+Put it behind the `authenticateToken()` of the same guard. A route where the token is the app's (behind `authenticate('api')`) or another guard's, or where no token middleware ran, fails with error [A9](errors.md#server-error-codes) at run time, never with a pass.
+The app's `abilities()` fails the same way behind a guard's token.
+The types catch a guard's `abilities()` behind the app's `authenticate('api')`. They miss it behind another guard's `authenticateToken()` when both guards' user ids have the same type (two guards with `string` ids, say), and they miss the app's `abilities()` behind a guard's token when the user id types match. A9 at run time stops the request in both cases.
+
+`ctx.token` has `id`, `userId` (the guard's id type), `guard` (the guard's name), `name`, `abilities`, `lastUsedAt`, `expiresAt` and `createdAt`; `tokenCan(ctx.token, 'notes:read')` asks it in code. The `id` is unique within the guard's table only: the same number can be a token of the app or of another guard, so keep a token's `guard` next to its `id` wherever you refer to it.
+
+A token proves neither a password nor a second factor, and the route has no session to read them from. So the guard's `confirmedPassword()`, `twoFactor()` and `confirmedSecondFactor()` on a route with its `authenticateToken()` stop the start with error A9.
+The same middleware called from another middleware's `handle()` is not in the route's list. There it fails at run time with A9 instead of reading the window of a browser session that happens to be on the request.
+The app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` fail at run time as well, as on any route of a package guard.
+A route behind both `authenticate('api')` and `authenticateToken()`, or behind the guard's `authenticate()` and `authenticateToken()`, stops the start too.
+
+The guard's [policies](authorization.md#policies-of-a-guard) judge the token's user. `can(NotePolicy, 'update', …)` behind `authenticateToken()` asks the policy about `ctx.user`, even
+when the request also carries the session of another user of the guard. A policy of the app on that route answers no.
+A policy of the guard that a middleware asks before `authenticateToken()` in the route's list answers no as well, because the request does not act for anyone yet.
+When another middleware calls `authenticateToken()` inside its `handle()`, the route's list does not show it. A policy of the guard that was asked before then judged the session's user, and the token middleware fails with A9 instead of letting the request act as another user.
+Put the middleware that asks policies after the token middleware.
 
 ### Protecting the routes
 
@@ -1415,8 +1770,9 @@ export default defineRoutes((Route) => {
   the app's: guests get 401 (JSON clients) or are sent to the login page and brought back afterwards. `ctx.user` is the guard's user. Someone
   who is signed in to the app only is a guest here.
 - `OfficeGuard.guest({ homeRoute })` is for the login page: the guard's signed-in users are sent home, the app's are guests.
-- `OfficeGuard.confirmedPassword({ confirmRoute, maxAge })` asks the guard's users for their password again, with the guard's own window
-  (`passwordTimeoutSeconds`). A confirmation of the app opens nothing here, and the guard's opens nothing in the app.
+- `OfficeGuard.confirmedPassword({ confirmRoute, maxAge, returnToReferer, afterAuthorize })` asks the guard's users for their password again, with the guard's own window
+  (`passwordTimeoutSeconds`); [`afterAuthorize`](#sudo-mode-after-the-checks) asks only after the route's checks. A confirmation of the app opens nothing here, and the guard's opens nothing in the app.
+- `OfficeGuard.authenticateToken()` is `authenticate()` for [the guard's API tokens](#authenticating-a-request-with-a-token), and `OfficeGuard.abilities(…)` checks what the token may do.
 - `OfficeGuard.throttle(name)` is `throttle()` of the limit of an auth route, counted for the guard alone: the names are those of
   [the limits of the auth routes](#the-limits-of-the-auth-routes) without `auth.` (`'login'`, `'password-reset-link'`, …), and
   `OfficeGuard.throttle('login')` uses the limiter `auth.office.login`. The guard's limiters are defined at boot with the same limits as
@@ -1424,16 +1780,18 @@ export default defineRoutes((Route) => {
   and user 1 of the app never share a count.
 
 The middleware that names a guard sets whose route this is: `authenticate()` for `web`, `authenticate('api')` for `api`,
-`OfficeGuard.authenticate()` for `office`. The app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` stamp `web` when nothing has stamped yet, so a guard's `authenticate()` after them fails too. Every middleware that acts for a guard checks it, and a route that mixes two
+`OfficeGuard.authenticate()` and `OfficeGuard.authenticateToken()` for `office`. The app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` stamp `web` when nothing has stamped yet, so a guard's `authenticate()` after them fails too. Every middleware that acts for a guard checks it, and a route that mixes two
 guards fails with error [A9](errors.md#server-error-codes) (a 500 whose log line names both guards):
 
 - the app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` on a route of a package guard (`verified()` also refuses a user of a package guard when an app built it by hand);
 - the guard's `confirmedPassword()` on a route of the app, or on one where its own `authenticate()` has not run before it;
+- the guard's `abilities()` behind the app's `authenticate('api')` or the `authenticateToken()` of another guard, and the app's `abilities()` behind a guard's `authenticateToken()`;
+- the guard's `confirmedPassword()`, `twoFactor()` or `confirmedSecondFactor()` called from another middleware after its own `authenticateToken()` (on a route that lists both, or lists a guard slot bound to the guard, the start refuses it);
 - a guard's `authenticate()` or `guest()`, the app's included, that another middleware calls after a policy of another guard decided on the request;
 - the app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` or `verified()` after a policy of a package guard decided on a public route.
 
 The guard of a route is known before its first middleware runs, global middleware included: the router reads it from the route's whole
-list (global, group, route), where `authenticate()`, `authenticate('api')`, `OfficeGuard.authenticate()` and `OfficeGuard.guest()` name it.
+list (global, group, route), where `authenticate()`, `authenticate('api')`, `OfficeGuard.authenticate()`, `OfficeGuard.authenticateToken()` and `OfficeGuard.guest()` name it.
 The app's `guest()` and the middleware that only needs a guard (`confirmedPassword()`, `twoFactor()`, `verified()`) name none. A route whose list
 names two guards that cannot share it (`OfficeGuard.guest()` and the app's `authenticate()`, say; two `authenticate()` add `user` twice and stop the start as well) stops the start with A9 (`marmeon check` reports it too); the app's session and token guard
 may share one. So the sudo window or the second factor of an app user can never open a route of the back office, and the other way round.
@@ -1457,7 +1815,7 @@ guard's users, such as the shared props of the app:
 | Route | The app's `Auth` | A package guard's `Auth` |
 |---|---|---|
 | `authenticate()`, `guest()` or `authenticate('api')` of the app | `true` | `false` |
-| `OfficeGuard.authenticate()` or `OfficeGuard.guest()` | `false` | `true` for `OfficeGuard.Auth`, `false` for any other |
+| `OfficeGuard.authenticate()`, `OfficeGuard.authenticateToken()` or `OfficeGuard.guest()` | `false` | `true` for `OfficeGuard.Auth`, `false` for any other |
 | No middleware names a guard (a public page) | `true` | `false` |
 
 A guard slot's `Auth` answers like the `Auth` of the guard the slot is bound to.
@@ -1574,9 +1932,9 @@ Own login pages belong to the first mode only; a package in the second mode send
 
 The modes differ in one place. In the first, `EditorSlot.confirmedPassword()` needs the guard's `authenticate()` before it and refuses
 with error A9 otherwise. In the second it is the app's `confirmedPassword()`, whose prerequisites stand without `authenticate()` on purpose.
-Used before `authenticate()`, it finds no sign-in time to count from, so the request fails with 423 or a redirect.
+Used before `authenticate()`, it finds no sign-in time to count from, so the request fails with 423 or a redirect, and with `afterAuthorize` it does so at once, ahead of the bindings and checks.
 
-A slot forwards `authenticate()`, `guest()` and `confirmedPassword()`, and with `twoFactor: true` also `twoFactor()` and
+A slot forwards `authenticate()`, `guest()` and `confirmedPassword()` (with its `afterAuthorize` option, which a non-boolean value refuses at the call), and with `twoFactor: true` also `twoFactor()` and
 `confirmedSecondFactor()`, and nothing else. `throttle()`, `PasswordBroker` and `AccountSessions` stay with the guard: a package that
 runs in both modes takes them from the guard in the first mode and from the app in the second.
 
@@ -1636,13 +1994,14 @@ second argument (a guard's name typed without `--guard=`) or a second `--guard` 
 or case, is refused with exit code 1 and the list of names, and nothing is changed. No command falls back to the app.
 
 The commands find the guards when they run, so an app whose only users belong to a guard needs no `UserProvider` of its own for them.
-`auth:end-sessions --guard=office` leaves out what a guard does not have, the API tokens.
+`auth:end-sessions --guard=office` revokes the guard's API tokens when the guard is defined with `accessTokens: true` (`--keep-api-tokens` keeps them, and the output says so),
+and never touches the app's. A guard without the option has none, and the output says nothing of tokens.
 `auth:reset-two-factor --guard=office` removes the authenticator, the passkeys and the recovery codes of the guard together, and dispatches the guard's own
 `TwoFactorDisabled` (`OfficeGuard.events.TwoFactorDisabled`, `via: 'operator'`), never the app's: a listener of the app would act on the app's user of the same id.
 
 `auth:prune-tokens` takes the guards along. Without the option it prunes the app and then every guard, each with its own tables, and prints a line for
 each guard. A guard's reset links and sign-ins are judged by the guard's settings, except for the idle time, which is the session's and shared with the
-app. An app whose only users belong to package guards, so that it has no `UserProvider` of its own, is skipped, and the output says so. `--guard=web` prunes the app alone and `--guard=office` the guard alone.
+app. For a guard defined with `accessTokens: true` the line counts the guard's expired API tokens too (`--hours` applies as for the app's), on the guard's own table. An app whose only users belong to package guards, so that it has no `UserProvider` of its own, is skipped, and the output says so. `--guard=web` prunes the app alone and `--guard=office` the guard alone.
 
 `auth:end-all-sessions` is the app's command. `--guard=web` is accepted, and a package guard is refused, since a guard has no `endEveryone()` yet.
 
@@ -1661,7 +2020,7 @@ The session holds the guard's keys and nothing of the app's, so the routes of th
 open the guard's routes. Without `guard`, `actingAs()` signs in the app's user, and a user of the guard needs the option. The user must exist in
 the guard's own table, or the request fails. A guard that no provider registered, and a value that is not a guard, fail the request too.
 The user's type has to be the guard's user type, which the compiler checks. A later session `actingAs()` on a view replaces the earlier session sign-in, so one view
-signs in to one guard; a token set with `{ guard: 'api' }` stays beside it.
+signs in to one guard; a token (`{ guard: 'api' }` or `token`) stays beside it.
 
 A guard defined with `twoFactor` counts an account that has a factor in the guard's tables as having proven it, as the app's `actingAs()` does. An account without a factor has no
 proof: `confirmedSecondFactor()` lets it through and `twoFactor()` sends it to set one up. `twoFactorAt` and `confirmedAt` date what the session proved, in the app's time, so that a test can
@@ -1678,6 +2037,28 @@ await app.actingAs(ada, { guard: OfficeGuard, twoFactorAt: stale }).get('/office
 A guard slot works the same way: `actingAs(user, { guard: EditorSlot })` signs in as a user of the guard the package bound the slot to, or of the
 app when it bound `'web'`. A slot nobody bound fails the request, and `cookieNames()`, with error [A8](errors.md#server-error-codes).
 
+A guard defined with `accessTokens: true` takes `token` instead of a session: `actingAs(user, { guard, token })` sends a real token of the guard, made by
+the guard's own store, in the `Authorization` header. `abilities` lists what it grants and defaults to `['*']`.
+
+```ts
+// Routes of the app under test: `/office/api/me` needs no ability, `/office/api/write` needs `office:write`.
+const byToken = Route.authorize(everyone).middleware(OfficeGuard.authenticateToken());
+
+byToken.get('/office/api/me', Me);
+byToken.middleware(OfficeGuard.abilities('office:write')).post('/office/api/write', Write);
+```
+
+```ts
+const acting = app.actingAs(ada, { guard: OfficeGuard, token: { abilities: ['office:read'] } });
+await acting.get('/office/api/me').assertOk();
+await acting.post('/office/api/write').assertForbidden();
+await app.actingAs(ada, { guard: OfficeGuard, token: {} }).post('/office/api/write').assertOk();
+```
+
+Only that guard's `authenticateToken()` takes the token. The app's token routes (behind `authenticate('api')`) and another guard's answer 401, and the session routes of the guard
+see nobody. A guard defined without `accessTokens: true`, a slot and a guard that no provider registered fail the request. `token` needs `guard`, takes
+no `twoFactorAt` or `confirmedAt`, and a later `actingAs()` with a token replaces the earlier one.
+
 A guard has its own session keys, so the app's `assertAuthenticated()` and `assertGuest()` read the app's sign-in only: after a guard's sign-out,
 `assertGuest()` without options passes whether or not the guard's user is still signed in. Name the guard in the assertion:
 
@@ -1693,7 +2074,7 @@ names the guard's remember-me cookie; the session cookie is the one every guard 
 
 ### What a package guard does not have
 
-A guard has no API tokens, no change of address and no e-mail confirmation, and its streams are not part of the live package's
+A guard has API tokens only when it is defined with `accessTokens: true` ([API tokens of a guard](#api-tokens-of-a-guard)): without the option there is no store, no token middleware and no table. It has no change of address and no e-mail confirmation, and its streams are not part of the live package's
 audience. Two-factor authentication is there when the guard is defined with `twoFactor` ([for a guard of a package](two-factor-authentication.md#for-a-guard-of-a-package)); passkeys are there when it is defined with `passkeys` as well ([for a guard of a package](passkeys.md#for-a-guard-of-a-package)). A service that ends a guard's sessions
 (`end()`) never touches the app's `sessions` rows, tokens or links: it ends the guard's own sign-ins, replaces the account's
 session key and announces the account's end, which closes none of the guard's streams, since they are not part of the audience. Ending the sessions of every account of a guard
@@ -1721,7 +2102,7 @@ another place:
 | `PasswordResetTokenStore` (`@marmeon/auth`) | Abstract class | `create`, `consume`, `forget`, `prune`, `forgetEveryone` | `DatabasePasswordResetTokens` on `password_reset_tokens`. | Does not compile. In JavaScript, error A6 for `forgetEveryone`. |
 | `AccessTokenStore` (`@marmeon/auth`) | Abstract class | `create`, `find`, `touch`, `list`, `revoke`, `revokeAll`, `prune`, `revokeEveryone` | `DatabaseAccessTokens` on `personal_access_tokens`. | Does not compile. In JavaScript, error A6 for `revokeEveryone`. |
 | `EmailChangeStore` (`@marmeon/auth`) | Abstract class | `create`, `pending`, `waiting`, `claim`, `forget`, `prune`, `forgetEveryone` | None: the app binds one, `container.singleton(EmailChangeStore, DatabaseEmailChanges)` for the default on `email_changes`. | Does not compile. In JavaScript, error A6 for `forget` and `forgetEveryone`, before anything is written or ended. |
-| `TwoFactorState` (`@marmeon/auth`) | Abstract class | `factors`, `enabledSince`, `removeAll` | `NoTwoFactorState`: nobody has a second factor. The starter kit binds `TwoFactorStore` (on `two_factor_authentications` with `two_factor_recovery_codes`) and the passkeys. | Does not compile. In JavaScript, error A6 when `combineFactors()` is called or before a password reset spends its token. |
+| `TwoFactorState` (`@marmeon/auth`) | Abstract class | `factors`, `enabledSince`, `removeAll` | `NoTwoFactorState`: nobody has a second factor. The starter kit binds `TwoFactorStore` (on `two_factor_authentications` with `two_factor_recovery_codes`) and the passkeys. | Does not compile. In JavaScript, error A6 when `combineFactors()` is called, before a password reset spends its token, or before `AccountSessions.forget()` writes anything. |
 | `SessionStore` (`@marmeon/session`) | Abstract class | `read`, `write`, `destroy`, `gc` (`destroyUser` is optional) | The store of `SESSION_DRIVER`: `file`, `database`, `redis` or `memory`. | Does not compile. |
 
 The A5 and A6 errors are listed under [error codes](errors.md#server-error-codes). `TwoFactorStore` and `PasskeyStore` are
@@ -1827,7 +2208,7 @@ password (a change or a reset), `AccountSessions.end()` and `AccountSessions.end
 every account), so that a link a thief asked for does not outlive them; they need `forget()` and `forgetEveryone()` for it and refuse with
 error A6 when the store lacks one. `create()` takes the session key the asking session was checked against and stores the change only while that key is still the account's,
 in one statement (on MySQL, one transaction), so a request that runs next to a new password cannot leave a change behind; it answers `undefined` when the key has
-changed. The key is kept in the row, and `claim()` uses the change only while the account still holds it, so a link ends when the key is replaced by anything, such as signing out the other devices. `DatabaseEmailChanges` depends on the `id` and `session_key` columns of the `users` table: it reads the key there when it stores a change and again when it uses one up, and a change of an account that is gone cannot be used. For another table pass `{ usersTable }` (a plain lower-case name), which needs a factory binding: `container.singleton(EmailChangeStore, (c) => new DatabaseEmailChanges(c.make(Connections), c.make(Clock), { usersTable: 'accounts' }))`. `claim()` uses a change up in one statement (on MySQL, one transaction) and answers `undefined` for a token that is malformed,
+changed. The key is kept in the row, and `claim()` uses the change only while the account still holds it, so a link ends when the key is replaced by anything, such as signing out the other devices. A change asked under `null` is stored only for an account that has no key, and never applies: a store of your own does the same. `DatabaseEmailChanges` depends on the `id` and `session_key` columns of the `users` table: it reads the key there when it stores a change and again when it uses one up, and a change of an account that is gone cannot be used. For another table pass `{ usersTable }` (a plain lower-case name), which needs a factory binding: `container.singleton(EmailChangeStore, (c) => new DatabaseEmailChanges(c.make(Connections), c.make(Clock), { usersTable: 'accounts' }))`. `claim()` uses a change up in one statement (on MySQL, one transaction) and answers `undefined` for a token that is malformed,
 unknown, used, expired or another account's. `marmeon auth:prune-tokens` also deletes the expired changes.
 
 A `SessionStore` follows the same rules; see [a store of your own](session.md#a-store-of-your-own).
@@ -1881,15 +2262,17 @@ From 0.3 there is no automatic way to the tables of the starter kit and to `sign
 Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); this is how the stores work on it. MariaDB is not supported ([D28](errors.md#server-error-codes)). Every store of this page runs on it, with the same guarantees as on Postgres: a link, a code or a sign-in is used once, however many requests present it, and a session that ended stores nothing.
 
 - MySQL has no `RETURNING`. Ending the sign-ins of an account after a copied remember-me cookie locks the account's rows, then deletes exactly those, in one transaction: of several requests that replay the cookie, the one that deleted the row the cookie belongs to reports the theft. A new API token is read back by the id the insert generated.
-- Ending the sign-ins of an account, all of them or all but one, goes through `endAll()` or the revocation after a copied cookie. A new password, `AccountSessions.end()` and signing out other devices call `endAll()`. It locks the account's rows through the index on `user_id`, then deletes them one by one by primary key, in one transaction; a sign-in that stays is locked, not deleted. One `DELETE … WHERE user_id = ?` can scan the whole table when the account owns most of its rows. At `REPEATABLE READ` or `SERIALIZABLE` it then holds rows of other accounts until the transaction ends; at `READ COMMITTED` InnoDB releases the rows that do not match. Your transactions on MySQL run at `REPEATABLE READ` unless you chose another level. Inside a `REPEATABLE READ` or `SERIALIZABLE` transaction of yours, the gaps next to the account's entries in that index stay locked until your transaction ends.
+- Ending the sign-ins of an account, all of them or all but one, goes through `endAll()` or the revocation after a copied cookie. A new password, `AccountSessions.end()`, `AccountSessions.forget()` and signing out other devices call `endAll()`; inside your transaction, `forget()` joins it. It locks the account's rows through the index on `user_id`, then deletes them one by one by primary key, in one transaction; a sign-in that stays is locked, not deleted. One `DELETE … WHERE user_id = ?` can scan the whole table when the account owns most of its rows. At `REPEATABLE READ` or `SERIALIZABLE` it then holds rows of other accounts until the transaction ends; at `READ COMMITTED` InnoDB releases the rows that do not match. Your transactions on MySQL run at `REPEATABLE READ` unless you chose another level. Inside a `REPEATABLE READ` or `SERIALIZABLE` transaction of yours, the gaps next to the account's entries in that index stay locked until your transaction ends.
 - Revoking every API token of an account (`revokeAll()`) works the same way as ending its sign-ins, through the index on `user_id` that the foreign key of the kit's migration gives the table. A table without an index on `user_id` is scanned whole, and at `REPEATABLE READ` or `SERIALIZABLE` it then holds rows of other accounts until the transaction ends. `revokeAll()` runs again after a deadlock only where it opens its own transaction (`AccountSessions.end()`, or a call outside any transaction); inside a new password's transaction or one of yours the deadlock error goes to the caller.
-- Deleting the recovery codes of an account (new codes, removing the last factor) works the same way as ending its sign-ins: it locks them through the unique index on `(user_id, code_hash)` in that index's order and deletes them one by one by id. That holds with the unique index of the kit's migration; a table without an index that starts with `user_id` is scanned whole, and at `REPEATABLE READ` or `SERIALIZABLE` it then holds rows of other accounts until the transaction ends. Inside a `REPEATABLE READ` or `SERIALIZABLE` transaction of yours, the gaps next to the account's entries in that index stay locked until your transaction ends. The deletes run again after a deadlock where the store opens its own transaction, that is when you call it outside any transaction, and in the claims of `TwoFactor.confirm()` and `Passkeys.register()`, which run again as a whole. In a new password's transaction and in a transaction of yours the deadlock error goes to the caller.
+- Deleting the recovery codes of an account (new codes, removing the last factor) works the same way as ending its sign-ins: it locks them through the unique index on `(user_id, code_hash)` in that index's order and deletes them one by one by id. That holds with the unique index of the kit's migration; a table without an index that starts with `user_id` is scanned whole, and at `REPEATABLE READ` or `SERIALIZABLE` it then holds rows of other accounts until the transaction ends. Inside a `REPEATABLE READ` or `SERIALIZABLE` transaction of yours, the gaps next to the account's entries in that index stay locked until your transaction ends. The deletes run again after a deadlock where the store opens its own transaction, that is when you call it outside any transaction, and in the claims of `TwoFactor.begin()`, `TwoFactor.confirm()`, `TwoFactor.regenerateRecoveryCodes()` and `Passkeys.register()`, which run again as a whole. In a new password's transaction and in a transaction of yours the deadlock error goes to the caller.
 - A change of address locks the account's row of `email_changes` first (`SELECT … FOR UPDATE`), then inserts the change, or updates the row it found. The check of the session key is part of the statement that writes, so a key that has changed writes nothing and the call answers `undefined`. Two requests of an account that has no change yet both insert, and the second one runs again after the first has committed. The store reads the change back by the account and the hash of the token it just made, and never decides on the number of rows a statement reports.
-- Reads that decide after a lock are locking reads. A transaction that read before it called a store keeps its snapshot, and a plain read would miss a passkey or an authenticator added since. The stores and services that open a transaction of their own (the claims below, a new password, and the stores' own writes) run it at `READ COMMITTED`, so that a check of the account reads what is committed now. Inside a transaction of yours they join it at its isolation level, `REPEATABLE READ` by default on MySQL: a new password's re-read of the factors that are left can then see your transaction's older snapshot. For a claim, only an account without a session key depends on it: with a key, the compare-and-set on the key decides. The stores' own transactions also run again, up to three times in all, when InnoDB picks them as a deadlock victim. The claims of `TwoFactor.confirm()`, `Passkeys.register()` and `SocialAccounts.link()` run again the same way, because they write nothing but the database (your `UserProvider`, and for `link()` your `SocialUserProvider`, is asked again); the claim of `EmailChange.request()` does not run again, because its handlers (`apply` and `deliver`) are your code and run once, and the deadlock error reaches you. The sign-in of a social account runs once for the same reason ([OAuth](oauth.md#mysql)). A deadlock in a transaction of your own is not retried; it goes to the caller. A new password and a request for a new address of the same account take the account's two rows in opposite order, so the two at once can end in a deadlock that neither side retries (on Postgres too): the reset link is then spent, and the owner asks for a new one.
-- `EmailChange.request()`, `TwoFactor.confirm()` and `Passkeys.register()` store something for the signed-in account under a claim, and throw inside a transaction of your own on MySQL, before they do anything: their check of the account would read the snapshot of that transaction, where a session that ended since is still valid. Call them outside a transaction. `EmailChange.confirm()` takes no claim and joins your transaction.
+- Reads that decide after a lock are locking reads. A transaction that read before it called a store keeps its snapshot, and a plain read would miss a passkey or an authenticator added since. The stores and services that open a transaction of their own (the claims below, a new password, and the stores' own writes) run it at `READ COMMITTED`, so that a check of the account reads what is committed now. Inside a transaction of yours they join it at its isolation level, `REPEATABLE READ` by default on MySQL: a new password's re-read of the factors that are left can then see your transaction's older snapshot. For a claim, the compare-and-set on the account's session key decides. The stores' own transactions also run again, up to three times in all, when InnoDB picks them as a deadlock victim. The claims of `TwoFactor.begin()`, `TwoFactor.confirm()`, `TwoFactor.regenerateRecoveryCodes()`, `Passkeys.register()` and `SocialAccounts.link()` run again the same way, because they write nothing but the database (your `UserProvider`, and for `link()` your `SocialUserProvider`, is asked again); the claim of `EmailChange.request()` does not run again, because its handlers (`apply` and `deliver`) are your code and run once, and the deadlock error reaches you. The sign-in of a social account runs once for the same reason ([OAuth](oauth.md#mysql)). A deadlock in a transaction of your own is not retried; it goes to the caller. A new password and a request for a new address of the same account take the account's two rows in opposite order, so the two at once can end in a deadlock that neither side retries (on Postgres too): the reset link is then spent, and the owner asks for a new one.
+- `EmailChange.request()`, `TwoFactor.begin()`, `TwoFactor.confirm()`, `TwoFactor.regenerateRecoveryCodes()` and `Passkeys.register()` store something for the signed-in account under a claim, and throw inside a transaction of your own on MySQL, before they do anything: their check of the account would read the snapshot of that transaction, where a session that ended since is still valid. Call them outside a transaction. `EmailChange.confirm()` takes no claim and joins your transaction.
 - A remember-me cookie's checks (`consume()`, `rebind()`, `remembered()` and `forgetToken()`) lock the sign-in's row by its primary key. `endAll()` takes a row's entry in the `user_id` index first and the row second. A delete that takes the row first and the index entry only when it deletes can therefore deadlock with `endAll()` at any isolation level: a transaction of yours that holds a sign-in's row and then deletes it with `end()` or `forgetToken()`, and `prune()` and `endEveryone()`, which scan the table in primary-key order. Inside a `SERIALIZABLE` transaction of yours the lookup of a cookie also share-locks the cookie's index record. InnoDB rolls one side back; when that is a transaction of yours, the whole transaction is rolled back. `endAll()` and the revocation after a copied cookie run again when no transaction is open around them, which is always the case in `AccountSessions.end()`. Inside a transaction they join, yours or the one a new password opens, they do not, and the deadlock error reaches the caller.
+- A reset (`PasswordBroker.reset()`) inside a transaction of yours runs at your isolation level, `REPEATABLE READ` by default, and its re-read after a refused write sees your snapshot. It cannot tell a key that changed meanwhile from a provider that refuses for another reason, so every refused write of a reset there ends with `invalid-token` and the link used up; error A5 for a provider that filters its UPDATE shows only outside your transaction.
 - Inside a transaction of yours, the request's sign-in row stays locked until the transaction ends, so parallel requests of one browser that resolve the user inside transactions wait for each other.
 - A text key (an address, a credential id) must be a string: MySQL compares a number with text as a number, and `'05'` would match `5`. The stores throw a `TypeError` for anything else.
+- On first use, each database store of the sign-ins, the password resets, the API tokens, the changes of address, the second factor and the passkeys checks its table and refuses with [D6](errors.md#server-error-codes), before the first statement that writes or decides, one that is missing, is not InnoDB or lacks the unique index the store relies on: `id` for the rows the stores of the sign-ins, the API tokens, the second factor (the authenticator and the recovery codes) and the passkeys update or delete by it (a primary key counts), `email` for reset links, `token_hash` for API tokens, `user_id` for changes of address, `user_id` on the authenticator table of the second factor, and `credential_id_hash` for passkeys (the whole `credential_id` on a table without that column). The password-reset and change-of-address tables have no `id` to check, and the passkey store judges the two-factor tables only when they exist (it needs them for `remove()` alone). Calls that only remove what is stored (`forget()`, `forgetEveryone()`, `prune()`, `revoke()`, `revokeAll()`, `revokeEveryone()`, `end()`, `endAll()`, `endEveryone()`, `dropToken()` and `forgetToken()`) are not gated, so a refused table never keeps a password change, an account deletion or a sign-out from ending what is stored. The removal statements of the factor stores are not gated either, but the framework's reset (`auth:reset-two-factor`), `TwoFactor.disable()` and the password reset of an account whose address is not confirmed read the factors first and stop with D6 on a refused factor table, as a sign-in does. Without InnoDB's transactions and row locks, a link or a token that is used once could be used twice; without the unique index, two requests could leave two rows where there is one. The message gives the statement that fixes the table. A table that has passed stays accepted until the process restarts, and a refusal is checked again on the next call. Nothing else is judged: column types, collation, foreign keys and other indexes stay yours, and `/up/ready` checks the columns.
 - The kit's passkeys migration of a new app is unique by `credential_id_hash`, the SHA-256 of the credential id, and migrates on MySQL. The older `create_passkeys_table`, with a unique `credential_id` of 1400 characters (longer than the 3072 bytes an index may span), is refused there with error D18; [Passkeys](passkeys.md#the-credential-id-hash) says how to replace it. A table you made yourself needs `credential_id_hash` on MySQL, because no unique index spans the full credential id there. On SQLite and Postgres a table without the column is used as it is and needs a unique index on `credential_id`.
 
 ### Postgres
@@ -1924,6 +2307,21 @@ stay in the browser after a sign-out: set your own header only on answers that h
 | `RememberTokenReused` | A [remember-me cookie](#remember-me) that a rotation had replaced came back, however many rotations ago, or a known cookie came with a validator that was never issued: it was copied | `user`, `at`, `ip`, `userAgent`, `sessionsEnded` |
 | `TwoFactorEnabled`, `TwoFactorDisabled`, `RecoveryCodesGenerated`, `RecoveryCodeUsed`, `TwoFactorChallengeFailed` | The second factor of an account changes or is used | See [two-factor authentication](two-factor-authentication.md#events) |
 | `PasskeyRegistered`, `PasskeyRemoved`, `PasskeyCloneSuspected`, `PasskeySignInFailed` | A passkey is added or removed, is suspected of being copied, or fails a passwordless sign-in | See [passkeys](passkeys.md#events) |
+
+`SignedIn` and `SignedOut` are dispatched after the route, once the session is saved, before the answer goes out. A listener of
+`SignedIn` hears a sign-in only when the request's session is written. A sign-in and a sign-out in the same request are heard as
+both, in that order, when the session is written. A new session that keeps nothing after the sign-out is not written, and only the
+sign-out is heard. When the route empties the session after the sign-in, with `flush()`, `invalidate()` or another guard's
+sign-out, the sign-in is still heard while its row ends, and no `SignedOut` of its guard follows. A listener of `SignedOut` hears a sign-out once the store has destroyed the signed-in session, also when writing
+the new session then fails. When the store fails before that, the request answers
+with the error and the event is not dispatched ([when saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails)).
+The session is saved by then, so a listener cannot change its data: no `put()`, `forget()` or flash, no sign-out, no sign-in and no
+new session key. Such a change throws, in every environment, and the request answers with that error. Refuse a sign-in in the route,
+or let `findForSignIn()` and `findById()` of your `UserProvider` return `undefined` for an account that may not sign in, and flash in
+the route.
+A listener that throws makes the request answer with its error, and the sign-in or sign-out stands; when the route or the store fails
+as well, the request answers with that error and the listener's error is logged. The other events are dispatched where the table
+says, not after the route.
 
 `SignInFailed` carries what was typed as the identifier, never the password. Use it for an audit log, and never show it to the client:
 it tells whether the address has an account. The `ip` and `userAgent` of `SignedIn` are the request's, the address resolved through

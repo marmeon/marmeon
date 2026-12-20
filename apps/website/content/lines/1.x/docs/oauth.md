@@ -585,7 +585,7 @@ account that is linked already needs no binding. A bound class that cannot be bu
    `providerVerified` says whether the provider vouched for the address. The link is written and the address is looked up again in one
    transaction: when the user no longer has it, or no longer has it verified, the transaction is rolled back, nothing is dispatched and the
    answer is `account-exists`. Nothing is linked: the person signs in the usual way and links
-   the provider account from their settings. A user with a second factor never signs in around it.
+   the provider account from their settings. A user with a second factor never signs in around it. After the commit the address is looked up once more: when the account was deleted meanwhile, its address is no longer the one the link was made through or no longer verified, or the lookup fails, the link is deleted again, nothing is dispatched, nobody is signed in and the answer is `account-exists`. A `forget()` of the account that is still open does not see that link, so when `forget()` ran inside a transaction it runs its removal of the links a second time after that transaction commits.
 3. **Otherwise a new user is made.** With `OAUTH_REGISTRATION=false` the answer is `registration-closed` and nothing is created.
    The user and the link are written in one transaction. A provider account taken in the meantime undoes the user as well, and the answer is
    `account-exists`.
@@ -630,7 +630,7 @@ the provider's label. Both changes need a recent confirmation of the user (`auth
 - `taken`: the provider account belongs to another user. A provider account is never moved.
 - `provider-linked`: the user has an account at this provider already.
 
-The link is written under the same claim of the account as a new passkey: a session that ended meanwhile (another device changed the password, `AccountSessions.end()` ran, a password reset) links nothing, and the answer is `signed-out`. That holds for an account with a session key; an account without one cannot be locked, so its link can exist for a moment until the check after the commit takes it out again. `link()` throws when it runs inside a database transaction.
+The link is written under the same claim of the account as a new passkey: a session that ended meanwhile (another device changed the password, `AccountSessions.end()` ran, a password reset) links nothing, and the answer is `signed-out`. The claim locks the account's row on its session key, and a check after the commit takes out a link that an ending wrote past. `link()` throws when it runs inside a database transaction.
 
 Linking an account the user holds already adds nothing and dispatches no event, but it updates the address, the nickname, the time and the
 tokens, as a sign-in does.
@@ -818,7 +818,7 @@ account, and the e-mail address and nickname the provider reported last. Two uni
 one user (`provider`, `provider_id`), and one user links one account per provider (`user_id`, `provider`). A provider account is never moved
 to another user: creating a link for an account that exists is refused with `taken`, and a second account at one provider with
 `provider-linked`. A provider ID is at most 255 characters, the limit of an OpenID Connect `sub`; the store throws a `TypeError` for a longer
-one or an empty one and never cuts it. Deleting a user deletes their rows.
+one or an empty one and never cuts it. Deleting a user deletes their rows: the foreign key of the migration does it, and where your table has none, [`AccountSessions.forget()`](authentication.md#after-an-account-is-deleted) deletes the rows of the account, in your transaction and without a `SocialAccountUnlinked` event.
 
 The migration of the table ships with the package. It goes into the `system` module of your app, with a fresh timestamp, so it sorts after the migration that makes `users`.
 A fresh `marmeon add oauth` copies it and records it in `marmeon-stubs.json`.
@@ -888,8 +888,8 @@ the way the user object and `auth.id()` carry it.
 
 The store inserts an account in a transaction of its own and reads it back by its provider and provider ID, so it also works on a connection with
 `managed: false`. A table you create yourself there has to carry the two unique indexes of the stub migration, (`provider`, `provider_id`) and
-(`user_id`, `provider`): `taken`, `provider-linked` and one account per provider depend on them. The store requires these indexes and does not
-check them. `create()` throws, rolling the insert back, only when another row of the same provider account is already committed and visible to its
+(`user_id`, `provider`): `taken`, `provider-linked` and one account per provider depend on them. Off MySQL the store requires these indexes and does not
+check them; on MySQL it does ([MySQL](#mysql)). Off MySQL, `create()` throws, rolling the insert back, only when another row of the same provider account is already committed and visible to its
 read (a table without the (`provider`, `provider_id`) unique index, or a column that does not store the provider ID as given). On Postgres, a locking read inside your own repeatable-read or serializable transaction fails with a serialization error (`40001`) for a row that changed since the snapshot.
 
 ## MySQL
@@ -899,6 +899,7 @@ signing in and the stub migration of the `social_accounts` table, up and down. M
 
 The store compares `provider` and the provider's ID exactly, whatever the collation of the column: a row the database hands back for another
 spelling (`gh-1` for `GH-1`) is not the account, and nothing is written into it. `create()` stores the user ID it is given as the column converts it. The stub migration creates the table in `utf8mb4_0900_bin` like every table Marmeon creates ([Migrations on MySQL](migrations.md#mysql)).
+The store checks its table on first use, before the first statement that writes or decides (a check at boot would block `marmeon migrate`, which creates the table). It refuses with [D6](errors.md#server-error-codes) a `social_accounts` table that is missing, is not InnoDB, lacks a column of a key (the message then names the migration), or lacks a unique index on `id` (a primary key counts; the store touches and removes a row by its id), on (`provider`, `provider_id`), which makes a provider account belong to one user, or on (`user_id`, `provider`), which makes one user link one account per provider. A unique index on fewer of those columns counts. The message gives the statement that mends it, or names the migration when the table is missing. A passed check is kept, and a refusal is made again on the next call. `removeAll()`, which a password reset calls for an account with an unconfirmed address, only deletes and is not gated. Column types, the collation (a folding one stays allowed, the store compares exactly), foreign keys and other indexes are yours.
 `link()` claims the account the way the stores of [authentication](authentication.md#mysql) do: at the `read committed` level, so the address it checks under the claim is the one that committed before it.
 Inside a transaction of your own, `find()` (which the sign-in and the confirmation use) locks the account's row (`FOR UPDATE`, since the account is usually
 written next), and `tokens()` takes a share lock, so an unlink that committed after the transaction's first read is seen even at MySQL's
@@ -911,7 +912,7 @@ transactions (rule 2 links by address, rule 3 registers) run once, because they 
 `Registered`. A deadlock there reaches you as an error, and the transaction is rolled back with the user it made. Treat it as an error to retry: a new sign-in finds the
 account as the other side left it, and when a parallel sign-in linked it, it signs its owner in. Inside a transaction of yours the deadlock goes to you, because InnoDB has rolled the whole transaction back. The read under a lock happens without the migration's metadata (a `managed: false` connection), and on a table whose (`user_id`, `provider`) index is the older one.
 The claim locks the account's row, which protects against an ended session, not against the address changing: an address that becomes
-unconfirmed after that read keeps the link, with or without a session key.
+unconfirmed after that read keeps the link.
 
 ## The generated module
 

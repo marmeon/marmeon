@@ -286,7 +286,8 @@ export function Toasts() {
 
 The handler runs exactly once per message, after the answer that brought it is on screen. That answer can be a page, a partial
 reload, a layer or an action. Back, Forward and a page shown from memory never fire it again. The key and the shape of its data
-come from `interface FlashData`, so a wrong key is a compile error.
+come from `interface FlashData`, and for a package's keys from `PackageFlashData`
+([flash messages of a package](package-pages.md#flash-messages-of-a-package)), so a wrong key is a compile error.
 
 A page's messages fire after that page is rendered, so a layout the visit mounts anew hears them. An action that follows its
 redirect (`onRedirect: 'visit'`) fires its messages once the page it went to is on screen. A visit under way holds every message
@@ -365,7 +366,9 @@ a name without `::` is the app's; `status::…` of a package with an entry is th
 entry, such a page fails with `H16` (status 500), not the app's document: a typo never shows an area's page in the public one.
 
 The server writes the entry's document itself: the standard template, the entry's script (with the response's nonce), and the
-stylesheets and preloads of what that entry loads, and nothing of the app's entry. The package brings no HTML. The document carries a [strict policy](csp.md#policies-of-a-package-area) unless the route group or the app sets one. Each document has its
+stylesheets and preloads of what that entry loads, and nothing of the app's entry. The package brings no HTML. The template has the
+fixed tags of a new app's `index.html`: `<meta charset="utf-8">` and `<meta name="viewport" content="width=device-width, initial-scale=1">`.
+Do not add either through `<Head>` in the package: the document would carry it twice. The document carries a [strict policy](csp.md#policies-of-a-package-area) unless the route group or the app sets one. Each document has its
 own [asset version](navigation.md#a-new-version-of-the-app); with `SERVER_ASSET_VERSION` set it is that value for the app and
 `<value>+<namespace>` for a package. A client with the version of any current document is not stale. A visit from one document to a page of another loads the page fully, see
 [a visit into another entry](navigation.md#a-visit-into-another-entry). The build

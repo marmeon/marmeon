@@ -54,10 +54,26 @@ body and only the body, never the query.
 
 A body that fails answers in one of two ways:
 
-- **A page's form** goes back to where it came from, the `Referer` of this host. The errors and the input are flashed, and the
-  page shows the errors next to the fields: the session shares them as the `errors` prop. A request without such a `Referer`,
-  say from a browser or policy that strips it, goes to `/`.
-- **A JSON client**, and an action of a page, gets a 422 with the errors per field:
+- **A page's form** goes back to the page it names in a hidden `_back` field, a path of this site; without one, to where it came
+  from, the `Referer` of this host. The errors and the input are flashed, and the page shows the errors next to the fields: the
+  session shares them as the `errors` prop. A request with neither, say from a browser or policy that strips the `Referer`,
+  goes to `/`. Add the field where a page can lose its `Referer`:
+
+  ```tsx
+  <input type="hidden" name="_back" value={usePage().url} />
+  ```
+
+  On a page whose URL carries a token, `usePage().url` carries it too. Put the field on the page you redirect to after the token
+  is traded for a session entry, whose URL has none; see [a link that is a credential](security.md#a-link-that-is-a-credential).
+
+  The field counts only for a form sent from this site (`Sec-Fetch-Site: same-origin`; without Fetch Metadata, an `Origin` of this
+  site). Anything that is not a path of this site starting with `/` is ignored, and the form goes back as without the field: a
+  full URL, even of your own site, a path that starts with `//`, a backslash, a tab, a line break or another control character
+  below U+0020, and a path that is longer than 2048 characters once encoded. Other characters are percent-encoded. The field
+  never goes into the old input. A `ValidationError` you throw yourself honours it when its `input` holds the field. `r.object()`
+  removes `_back` from `ctx.body`, so pass the raw input on: `new ValidationError(errors, await ctx.input())`.
+- **A JSON client** gets a 422 with the errors per field. So does an action of a page, and any request without a session. A route
+  of the `api` group has no session, so it answers 422 whatever the client sends in `Accept`:
 
 ```json
 { "message": "The title field is required. (and 1 more error)", "errors": { "title": ["The title field is required."], "link": ["The link field must be a valid URL."] } }
@@ -118,7 +134,7 @@ without changing it for the others.
 remember where it stopped between two values.
 
 A string with a NUL character (`\0`) is no string for `r.string()`, and so for every rule made from it: the field says "must be a string", since Postgres refuses the character and a
-save would end in a 500. In a [query](#queries) there is no message: the field falls back to its default, like any value the schema rejects.
+save would end in a 500. In a [query](#queries) there is no message: the field falls back to its default, like any value the schema rejects (unless `queryOptions: { onInvalid: 'reject' }` answers 400, see [requests](requests.md#how-a-query-is-parsed)).
 
 The catalogue covers what apps use. `custom()` covers the rest.
 
@@ -505,8 +521,10 @@ schema: r.object({ avatar: upload({ maxBytes: 2_000_000, mime: ['image/png', 'im
 
 `ctx.body.avatar` is then a `TemporaryUpload`, and an optional file is `upload(…).nullable()`. The type is read from the file's
 first bytes, never from its name: HTML sent as `.png` is refused. `upload({ maxBytes, text: true })` takes a text file of any format, a CSV for one: no known binary
-format, no markup at the start, no NUL byte (see [storage](storage.md#uploads) for what that does not promise). Nothing chosen is "Choose a file.". A file needs a field of its own: an `upload()` in a list, a
-union or an optional object stops the start. The [requests](requests.md#files) page shows a whole controller.
+format, no markup at the start, no NUL byte (see [storage](storage.md#uploads) for what that does not promise). Nothing chosen is "Choose a file.". A file needs a field of its own, and several files a list of their own:
+`photos: r.array(upload({ maxBytes: 2_000_000 })).max(10)` checks each item like a single file. The list is never optional:
+an empty list means no file. A list longer than a session's open uploads (`UPLOADS_MAX_OPEN`) gets the message
+`marmeon.validation.upload.count`. An `upload()` in a list of lists or of objects, in an optional list, in an `r.list()` (use `r.array()`), a union or an optional object stops the start. The [requests](requests.md#files) page shows a whole controller.
 
 A browser decodes an image into every one of its pixels, however few bytes the file has: 33 bytes can state 100 000 × 100 000
 pixels. To refuse such a file before any code decodes it, add `dimensions` to an image rule:
@@ -518,11 +536,23 @@ schema: r.object({
 ```
 
 `dimensions` takes `maxWidth`, `maxHeight` and `maxPixels` (width times height). Give at least one, each a positive integer.
-It needs `mime`, and every type in it must be one the rule can measure: PNG, JPEG, GIF or WebP. A rule without `mime` could let a PDF
-through unmeasured, so that is a type error, and the rule throws when you build it. It throws for an option or a limit it does not
-know, too, so a typo never drops a limit.
+It needs `mime`, and `mime` must hold at least one type the rule can measure: PNG, JPEG, GIF or WebP. A rule without `mime`, or
+with a `mime` that names no measured type (`['application/pdf']`, `[]`), is a type error when you write the list in the call, and the rule throws when you build it. It throws for an option or a limit it
+does not know, too, so a typo never drops a limit.
 
-AVIF is not among the types. Its header states the size of the container, and a decoder decodes each tile, alpha image and other
+The rule measures PNG, JPEG, GIF and WebP. AVIF, MP4 and MP3 are refused: an MP4 container can hold an image, and ffmpeg, the usual
+consumer of an MP3, skips its ID3 tag and decodes an image behind it. Give video and audio their own field without `dimensions`.
+A PDF and a ZIP may stand beside the measured types, as their usual consumer is no image decoder. They pass without a pixel check,
+and so does an image inside them. A job that runs ffmpeg or a renderer over them sets its own pixel limit:
+
+```ts
+upload({ maxBytes: 5_000_000, mime: ['image/png', 'image/jpeg', 'application/pdf'], dimensions: { maxPixels: 40_000_000 } })
+```
+
+This rule measures a PNG or a JPEG and accepts a PDF as it is. To require that every file is measured, name only PNG, JPEG, GIF
+and WebP. The type counts as the file's bytes show it, so a PDF sent as `.png` is a PDF.
+
+AVIF is not among the measured types, and it is refused in a rule with `dimensions`. Its header states the size of the container, and a decoder decodes each tile, alpha image and other
 image in the file at its own coded size, which the first bytes of the file do not reliably show. To accept AVIF, give it a field
 without `dimensions` and set the pixel limit of the decoder that reads the file later, in the job that processes it. If you do not
 accept AVIF, leave `image/avif` out of `mime`.
@@ -540,7 +570,7 @@ limit are `marmeon.validation.upload.width`, `.height` and `.pixels`.
 
 ## Queries
 
-`r.query({ … })` reads a URL. A query never answers 422: a field the schema rejects falls back to its default. So every field needs
+`r.query({ … })` reads a URL. A query never answers 422: a field the schema rejects falls back to its default, or with `onInvalid: 'reject'` answers 400. So every field needs
 one or is `optional()`, and its rule must take a string, as `r.integer()`, `r.boolean()`, `r.in([10, 25])` and `r.array()` with a
 repeated key do. `pageQuery()` of `@marmeon/database` brings the fields of a paginated list:
 
@@ -554,7 +584,9 @@ query: r.query({
 ```
 
 The [requests](requests.md#query-schemas) page explains how a query is parsed, and the [pagination](pagination.md) page builds a
-list on it. A [data table's](tables.md#the-url-is-strict) query is stricter on purpose: it answers 400.
+list on it. A [data table's](tables.md#the-url-is-strict) query is stricter on purpose: it answers 400, and
+`queryOptions: { onInvalid: 'reject' }` makes any query refuse a URL with a key the schema does not take
+([requests](requests.md#how-a-query-is-parsed)).
 
 ## A schema built per request
 
@@ -589,12 +621,84 @@ export const AnswersRequest = defineRequest({
   How errors reach fields whose keys the rows decide is in [errors at nested and dynamic fields](forms.md#errors-at-nested-and-dynamic-fields).
 - **The types follow the built schema.** `ContextOf` and `FormOf` read the schema the function returns, not its promise. A
   schema with keys that only the rows know is typed as a record (`Record<string, string>`), and `useForm()` gets that record.
-- **Uploads in it are checked per request.** The start cannot read a schema that is built later, so a form shape it would refuse (a list of files, a file in an optional object; see [storage](storage.md#uploads)) is found when the request builds it, and answers 500.
+- **Uploads in it are checked per request.** The start cannot read a schema that is built later, so a form shape it would refuse (a list of objects with a file, a file in an optional object; see [storage](storage.md#uploads)) is found when the request builds it, and answers 500.
 - **It runs for every request.** Build as little as the schema needs, and keep rows in a repository that can cache them.
 - **Live validation** of a schema built by `rules` works as for a static one. A schema of [another library](#other-libraries) is
   still left out unless the request says `live: true`.
 
 The web app's lab shows it: `/lab/surveys/:survey` is a form whose fields are the rows of a table.
+
+## JSON Schema
+
+A machine interface describes its input as JSON Schema: the tools of an [MCP server](mcp-endpoints.md#tools), an API
+description. `toJsonSchema(rule)` writes that schema from the rule that checks the input, so the two cannot drift apart:
+
+```ts
+import { rules as r, toJsonSchema } from '@marmeon/validation';
+
+const input = r.object({
+  number: r.integer().min(1),
+  note: r.string().trim().max(500).optional(),
+});
+
+toJsonSchema(input);
+// {
+//   $schema: 'https://json-schema.org/draft/2020-12/schema',
+//   type: 'object',
+//   properties: {
+//     number: { type: 'integer', minimum: 1 },
+//     note: { type: 'string', maxLength: 500, 'x-marmeon-checks': ['trim'] },
+//   },
+//   required: ['number'],
+//   additionalProperties: false,
+// }
+```
+
+The schema uses draft 2020-12. `toJsonSchema(rule)` describes what the rule takes, and `toJsonSchema(rule, { io: 'output' })`
+describes what a valid value becomes: there a field with a `default()` is always present and holds the rule's value or the default,
+and the output of `transform()` can be anything. Each call returns a new copy that shares nothing with the rule or with another call. A rule of an object (`r.object()`,
+`r.query()`) gives a schema typed with `type: 'object'`, which is what an MCP tool's `inputSchema` asks for.
+
+The schema describes, and the rule decides. A schema says what a JSON client sends:
+
+- **Types.** `r.integer()` is `{ type: 'integer' }` and `r.boolean()` is `{ type: 'boolean' }`. The spellings of a form, such as
+  `'42'`, `'on'` or a comma-separated `r.list()`, are taken by the rule but left out of the schema.
+- **Fields.** An object names its fields and allows no others, because the rule leaves other keys out. `required` lists the fields
+  the rule refuses to miss: not those with `optional()` or `default()`, and never a field of `.when()`. A field with `nullable()`
+  is required and may be `null`.
+- **Checks.** Sizes become `minLength`, `maxLength`, `minimum`, `maximum`, `minItems` and `maxItems`. `minLength` and
+  `maxLength` count code points, as the rule does. `required()` is a length of at least 1, `regex()` is a `pattern`. `email()`,
+  `uuid()` and `isoTimestamp()` carry the pattern the rule checks next to their `format`. `r.in()` is an `enum` (a `const` for one
+  option), `r.literal()` a `const`, and `r.union()` an `anyOf` (the option itself when there is one). `default()` writes its value
+  as `default` when it is JSON.
+
+Where a rule checks something the schema cannot say, the node names that part under `x-marmeon-checks`. A value the schema allows
+may still be refused there:
+
+| Name | What the rule checks |
+| --- | --- |
+| `custom`, `unique`, `exists` | Your own check, or the database. |
+| `value` | `r.value()`: its check alone knows the value, and whether it may be missing. |
+| `trim`, `lowercase`, `normalize` | The checks after them judge the cleaned text, not the text sent. They are named only when a check follows. In the output, a check before them no longer holds, so its keywords are left out. |
+| `regex` | A pattern without the `u` flag: a JSON Schema validator reads it with `u`, which changes what some patterns mean. The schema keeps it as `pattern`. A flag other than `g`, `y`, `d` and `u`, or a pattern that does not compile with `u`, leaves no `pattern` at all. |
+| `url` | The protocols, and what the URL parser accepts. The schema says `format: 'uri'`. |
+| `date`, `localDateTime` | Whether the day exists. The pattern gives the shape. |
+| `timeZone` | Whether the zone exists. |
+| `wellFormed` | No lone surrogate. |
+| `when`, `confirmed` | Whether the condition holds, and whether the two fields match. |
+| `transform` | In the output: the value can be anything. |
+| `default` | In the output: a default that is no JSON. |
+
+Two checks are never written: a string rule never takes the character U+0000, and an integer rule takes only safe integers. A JSON Schema validator checks `format` only when you ask it to. `email()`, `uuid()` and `isoTimestamp()` do not depend
+on it, because their `pattern` is the rule's own. Where a validator does check it, `format: 'date-time'` is stricter than
+`isoTimestamp()`, which also takes a space between the date and the time.
+
+The schema is plain JSON: no key holds `undefined`, and no `enum`, `anyOf` or `required` is empty. A rule that no value meets,
+such as `r.in()` with no option JSON can carry, is `{ not: {} }`.
+
+Every rule is a [Standard JSON Schema](https://standardschema.dev/json-schema) object too. A library that reads one calls
+`rule['~standard'].jsonSchema.input({ target: 'draft-2020-12' })`, or `output(…)`. The rules also write `draft-07`; another
+target throws a `RangeError`.
 
 ## Other libraries
 

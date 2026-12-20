@@ -159,6 +159,8 @@ error TS2554: Expected 3 arguments, but got 2.
 
 A refusal stops the request before the body is validated, so a user who may not edit gets a 403 rather than field errors. The
 [controllers](controllers.md#the-order-of-a-request) page shows the whole order.
+[Sudo mode](authentication.md#sudo-mode) answers before `authorize`, so a user who may not edit is asked for the password first, unless the route sets
+`confirmedPassword({ afterAuthorize: true })` ([after the checks](authentication.md#sudo-mode-after-the-checks)).
 
 To decide for a whole group of routes, put the check on the registrar. It runs after the bindings and before the request's own
 `authorize`, and every route registered through it has to pass:
@@ -826,7 +828,7 @@ export class PagePolicy {
 ```
 
 Without the static a policy judges the users of your app. The gate always asks the guard of the policy: the app's `Auth` (or the API
-token's user) for a policy of the app, `OfficeGuard.Auth` for this one. A policy never sees a user of another guard, only its own, so an account of the app and an editor with the same id are never mixed up. A guest is denied before the policy is built. A subclass of a policy of a guard judges that
+token's user) for a policy of the app, `OfficeGuard.Auth` for this one, or on a route behind `OfficeGuard.authenticateToken()` the user of the guard's token. A policy never sees a user of another guard, only its own, so an account of the app and an editor with the same id are never mixed up. A guest is denied before the policy is built. A subclass of a policy of a guard judges that
 guard's users too. The gate reads the static when it is first asked. It has to be the definition returned by `defineGuard()` of a guard
 the app has registered, or a [guard slot](authentication.md#using-the-apps-users-instead) the package bound; anything else (a name, a guard nobody registered) is error [A8](errors.md#server-error-codes) before any policy runs. The types follow the static, so an ability of
 `PagePolicy` takes an `OfficeUser`, and `can(PagePolicy, 'edit', …)` needs a route where `ctx.user` is one. They cannot see more than the
@@ -836,7 +838,7 @@ Do not set a `static guard` on a subclass of a policy of the app. The runtime de
 
 Two rules say which policies may decide on a request:
 
-1. A route that belongs to a guard (its middleware names one, such as `OfficeGuard.authenticate()`, `authenticate()` or `authenticate('api')`) is decided only by policies of that guard. The
+1. A route that belongs to a guard (its middleware names one, such as `OfficeGuard.authenticate()`, `OfficeGuard.authenticateToken()`, `authenticate()` or `authenticate('api')`) is decided only by policies of that guard. The
    app's `web` and `api` guards count as one. A policy of another guard answers no: `allows()` is `false`, `denies()` is `true`,
    `authorize()` and `can()` throw a 403 `AuthorizationError`, `inspect()` is a denied `PolicyResponse`, and every ability of a projection
    is `false`. The policy is not built, its `before()` does not run and no user is loaded. The answer is never yes and never an error. In
@@ -1015,6 +1017,8 @@ export class UpdateNoteApiController extends Controller {
 The author's token with `notes:write` updates the note. Another user's token gets the policy's 403, and a token without
 `notes:write` gets 403 before the policy is asked. An ability only says what kind of action a token may do, never on whose
 record: the policy says that.
+
+A route behind `OfficeGuard.authenticateToken()` asks policies the same way: a policy of `OfficeGuard` judges the token's user, even when the request also carries the session of another user of the guard. A policy of the app, or of another guard, answers no, and so does a policy of `OfficeGuard` that a middleware asks before `authenticateToken()` in the route's list. If another middleware calls `authenticateToken()` inside its own `handle()` after such a policy judged the session's user, the call fails with [A9](errors.md#server-error-codes).
 
 > [!WARNING]
 > A route behind `authenticate('api')` without `abilities()` lets every token of the user act with all of the user's rights: the

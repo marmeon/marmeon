@@ -244,7 +244,7 @@ notation, checked by the compiler: `title`, `folders[]` for a list of values, `l
 any input, a component library's included. `form.error(name)` is the field's first message.
 
 The state has `errors`, `hasErrors`, `processing`, `progress`, `wasSuccessful`, `recentlySuccessful`, `isDirty(name)`,
-`validating(name)`, `submit()`, `reset()` and `clearErrors()`. The form carries `data-pending` while it is sent and `data-dirty`
+`validating(name)`, `old(name)`, `submit()`, `reset()` and `clearErrors()`. The form carries `data-pending` while it is sent and `data-dirty`
 while a field differs. `resetOnSuccess` empties the fields again after a success, as a create form wants. A form with an upload
 field needs `useForm()` instead, as [uploads](#uploads) explains.
 
@@ -256,6 +256,24 @@ The button that sends the form adds its own `name` and `value`, so a row of butt
 </Form>
 ```
 
+### Focus after a rejected submit
+
+Set `focusFirstError` and the focus moves to the first invalid field when the server rejects a submit. Keyboard and screen-reader users then learn where the error is. The option is off by default.
+
+```tsx
+<Form route="notes.store" focusFirstError>
+  {(form) => <input {...form.field('title')} />}
+</Form>
+```
+
+The first field in the form with `aria-invalid="true"` gets the focus, as `form.field()` marks it. A group marked as a whole gives the focus to its first control, and a checkbox group lands on its first box. Disabled and hidden fields are skipped. An error only under `_` belongs to no field, so the focus stays where it is.
+
+The focus moves after a submit of this form that the server answers with field errors, which is when `onError` runs. It does not move when the page loads with errors, after a live check, after a conflict or after a success. Each rejection moves it again.
+
+A field outside the form that you moved to while the form was sent keeps the focus. A submit button outside the form (`<button form="…">`) that had the focus when you sent it does not count as moved. The focus follows a rejected submit only, and a query route never answers with a rejection, so nothing moves in a `GET` form. With `preserveState={false}` the page renders anew and nothing is focused.
+
+Without JavaScript the browser loads the answer as a new page, and the option does nothing. A `useForm()` form has no element to search, so you move the focus yourself.
+
 ### Without JavaScript
 
 `<Form>` renders a real `<form>`. Before the app has started, or without JavaScript, the browser sends it by itself:
@@ -264,9 +282,162 @@ The button that sends the form adds its own `name` and `value`, so a row of butt
   lands in a URL by accident.
 - Any other route's form posts its fields. `PUT`, `PATCH` and `DELETE` travel as a hidden `_method` field.
 - The page's CSRF token goes along as `_token`, when the page has one.
+- A hidden `_back` field names the page a refused form returns to. `<Form>` does not render it: your app sets the hidden field
+  itself (see [validation](validation.md#from-schema-to-handler)). It
+  travels with the client-side submit too, because `<Form>` removes only `_token` and `_method`. `r.object()` leaves it out of the
+  validated body; a strict schema of another library must allow it, as it allows `_token`. The field is never dirty, remembered or restored, like `_token` and `_form`.
+- With `formName`, a form of a write route sends its name as `_form`. A `GET` form sends none.
 
 The [CSRF protection](csrf.md#forms-and-javascript) page explains when the token is needed. A `useForm()` form has no such
 fallback, because its fields live in React.
+
+When the server refuses such a form, the browser loads the form's page again. `form.old(name)` returns what the field held, so the
+form comes back filled in instead of empty. Use it as the field's default:
+
+```tsx title="modules/notes/views/Edit.tsx"
+// `note` and `folders` are props of the edit page.
+<Form route="notes.update" params={{ note: note.id }}>
+  {(form) => {
+    const sentBack = form.old('title') !== undefined;
+
+    return (
+      <>
+        <input {...form.field('title')} defaultValue={form.old('title') ?? note.title} />
+        <textarea {...form.field('body')} defaultValue={form.old('body') ?? note.body} />
+        {folders.map((folder) => (
+          <input
+            key={folder.id}
+            type="checkbox"
+            {...form.field('folders[]')}
+            value={folder.id}
+            defaultChecked={
+              sentBack ? (form.old('folders[]')?.includes(String(folder.id)) ?? false) : note.folderIds.includes(folder.id)
+            }
+          />
+        ))}
+      </>
+    );
+  }}
+</Form>
+```
+
+`form.old(name)` returns a text, or a list of texts for a list name such as `folders[]`. It returns `undefined` when the form was
+not sent back, or when the input has no such field or holds no text there. A browser leaves a list without a ticked box out of the post, so
+`form.old('folders[]')` cannot tell an untouched form from one whose boxes were all unticked. The example asks a field that is
+always sent, `title`, whether the form came back, and only then reads the boxes from the input.
+
+The session leaves every field whose name looks like a secret out of the input it sends back, so a field named `password` or
+`current_password` stays empty. The rule goes by name ([flash data](responses.md#flash-data-and-flash-messages) lists the names), and the input it
+keeps is part of the page the browser gets. Add the name of any other secret field, such as `pin` or `passwort`, with
+[`redact.keys`](logging.md#patterns-of-your-own). A page that carries the input is never kept by a cache (`Cache-Control: no-store`).
+
+A form posted before the app has started comes back filled in the same way.
+
+The input is bound to the submit that was refused, its method and its path (`PUT /notes/1`). A form that sends to another method
+or path gets `undefined` from `form.old()`, also a form of the same route for another record, such as the next row of a list
+(`PUT /notes/2`). So one row's input never ends up in another row, where the next save would write it.
+
+Forms that send to the same method and path share the input, unless a name tells them apart. A reply form per
+comment is one such case:
+
+```tsx
+{comments.map((comment) => (
+  <Form key={comment.id} route="comments.store" formName={`reply-${comment.id}`}>
+    {(form) => (
+      <>
+        <input type="hidden" name="parent_id" value={comment.id} />
+        <textarea {...form.field('body')} defaultValue={form.old('body') ?? ''} />
+      </>
+    )}
+  </Form>
+))}
+```
+
+The name is the one of [several forms on one page](#several-forms-on-one-page). Only the form with the same name refills, and a
+form without a name never refills from the input of a named one, even where it would show that form's errors. Give each such form
+a name, or a path of its own (`/comments/:parent/replies`). A `GET` form sends no name, so a `GET` form with a `formName` never refills.
+
+The input comes from the page prop `_old`, `{ action, form, input }` with the submit in `action` and the form's name in `form`
+(`null` without one), or `null` when there is none. The session
+shares it like `errors`. Input flashed before a redirect, with `withInput()` or `flashInput()`, is bound to the request that
+flashed it, so only a form that posts to that method and path refills. Input that the page's own request flashed, or plain flash
+data, belongs to no submit: `_old` is then `null`, and `old()` alone returns it. The name is the framework's: a page's own prop called `_old` is a
+type error at `view()` and is dropped, so a page can neither hide nor fake the input a form refills from.
+
+`<Form>` reads `_old` once, when it mounts. With JavaScript, a form that is sent back keeps what was typed, and its defaults stay
+where they were. A form refilled from `_old` holds input that was not saved: it is dirty, so `guard` asks, until it succeeds.
+`reset()`, and `resetOnSuccess` after a success, go back to the page's own values (`note.title` in the example), not to the input.
+
+A controller that throws a `ValidationError` passes the input to send back as its second argument:
+`throw new ValidationError({ title: ['Taken.'] }, { title: ctx.body.title })`. A named form refills only when the server learned
+its name, which it reads from a body the request already read, as it does for the errors.
+
+### Several forms on one page
+
+When a request is refused and sent back to the page, every `<Form>` that has a field of the same name starts with that field's
+error. Without JavaScript, a contact form and a newsletter form that both have an `email` field would both show the error of
+the one you sent. Give each form a `formName`:
+
+```tsx title="modules/home/views/Contact.tsx"
+import { Form, Head } from '@marmeon/react';
+
+export default function Contact() {
+  return (
+    <main>
+      <Head title="Contact" />
+      <Form route="contact.send" formName="contact">
+        {(form) => (
+          <>
+            <input {...form.field('email')} />
+            {form.error('email') && <p role="alert">{form.error('email')}</p>}
+            <button>Send</button>
+          </>
+        )}
+      </Form>
+      <Form route="newsletter.join" formName="newsletter">
+        {(form) => (
+          <>
+            <input {...form.field('email')} />
+            {form.error('email') && <p role="alert">{form.error('email')}</p>}
+            <button>Subscribe</button>
+          </>
+        )}
+      </Form>
+    </main>
+  );
+}
+```
+
+A form of a write route (`POST`, `PUT`, `PATCH` or `DELETE`) renders its name as a hidden `_form` field, and the same name goes in the body of a JavaScript submit. The server
+keeps the name of the request that was refused with the errors, and the page shares it as the `_form` prop. A named form skips the
+errors another named form was sent back with and shows the others. Your controller needs nothing, as long as it has read the body (`ctx.input()`, or a request definition's `ctx.body`): the request carries the name,
+also when it calls `withErrors()` itself. A name is 1 to 128 UTF-16 units without NUL, line breaks or unpaired surrogates, and `<Form>` throws a `TypeError` on any other, so build a name from a fixed string or an id, never from text a user entered. A `GET` form sends no name, because it would land in the URL, and only skips the errors of another named form.
+
+A form without a name, and errors without a name, show everywhere, as they did before. So name every form of a page that mixes
+the two, or the unnamed form still shows the errors of a named one. The server only learns the name from a body the request
+already read; a controller that sends errors back without reading its body sends no name, and every form shows them
+([flash data](session.md#flash-data)).
+
+A form you write by hand adds the field itself:
+
+```html
+<form method="post" action="/newsletter">
+  <input type="hidden" name="_form" value="newsletter" />
+  <input name="email" />
+</form>
+```
+
+The page's `_form` prop holds the name the errors were sent back to, or `null`. A form you write by hand shows the page's errors
+when it is the one they belong to, or when the page names no form:
+
+```tsx
+const { props } = usePage();
+const mine = props._form === null || props._form === 'newsletter';
+// … {mine && props.errors.email && <p role="alert">{props.errors.email}</p>}
+```
+
+The name only tells a page which of its forms the errors belong to. It is no access check, and a request can send any name. With
+JavaScript, a submit already shows its errors only in its own form.
 
 ## Validating while typing
 
@@ -340,7 +511,7 @@ not the whole document. The page's own props carry the rest.
 The page reloads when a save is refused, so a version read from its props is the newer one. Keep the version the form was opened
 with, as `useForm` does with its initial data, and do not follow the props while the form is open. `<Form>` gives `conflict` and
 `onConflict` the same way: `{(form) => form.conflict && <p>{form.conflict.message}</p>}`. A form without JavaScript gets its
-input back with `old()`, and the page reads the conflict from its `_conflict` prop.
+input back with [`form.old()`](#without-javascript), and the page reads the conflict from its `_conflict` prop.
 
 An autosave is not a form visit: use an [action](actions.md#a-stale-save) that sends one save at a time. It ends `conflict`
 instead of going back, and the page compares `current` with the draft.
@@ -464,6 +635,91 @@ delete the old file in the right order, and how to keep a file private until its
 `useUpload(form.field('cover'))` returns a function that uploads a `File` you have, for a drop zone or a cropped image. Uploads
 need JavaScript, because the upload field accepts only the token of a file uploaded ahead. The upload code loads when the first
 `<FileInput>` renders.
+
+### Several files
+
+A field that takes several files is a list on both sides. The route's schema wraps the rule in `r.array()`, and the form starts
+the field as an empty list. The list is never optional, because an empty list already means no file:
+
+```ts title="modules/media/controllers/StorePhotosController.ts"
+import { can } from '@marmeon/auth';
+import { Controller, defineRequest, type ContextOf } from '@marmeon/http';
+import { Storage, upload } from '@marmeon/storage';
+import { rules as r } from '@marmeon/validation';
+import { MediaPolicy } from '../policies/MediaPolicy.ts';
+
+export const StorePhotosRequest = defineRequest({
+  schema: r.object({ photos: r.array(upload({ maxBytes: 5_000_000, mime: ['image/png', 'image/jpeg'] })).min(1).max(20) }),
+  authorize: can(MediaPolicy, 'create'),
+});
+
+export class StorePhotosController extends Controller {
+  static request = StorePhotosRequest;
+
+  readonly #storage: Storage;
+
+  constructor(storage: Storage) {
+    super();
+    this.#storage = storage;
+  }
+
+  async handle(ctx: ContextOf<typeof StorePhotosRequest>) {
+    for (const photo of ctx.body.photos) await photo.store(this.#storage.disk('public'), 'photos');
+    return this.redirect().route('media.index');
+  }
+}
+```
+
+```tsx title="modules/media/views/Upload.tsx"
+import { FileInput, useForm } from '@marmeon/react';
+
+export default function Upload() {
+  const form = useForm('media.photos.store', { photos: [] });
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void form.submit();
+      }}
+    >
+      <FileInput field={form.field('photos')} multiple accept="image/png,image/jpeg" />
+      <ul>
+        {form.data.photos.map(
+          (photo, index) =>
+            photo && (
+              <li key={index}>
+                {photo.name} {photo.uploading && <progress value={photo.progress} max={1} />}
+                {(form.errors[`photos.${index}`] ?? photo.error) && <span role="alert">{form.errors[`photos.${index}`] ?? photo.error}</span>}
+                <button type="button" onClick={() => photo.cancel()}>Remove</button>
+              </li>
+            ),
+        )}
+      </ul>
+      <button disabled={form.data.photos.some((photo) => photo?.status !== 'uploaded') || form.processing}>Save</button>
+    </form>
+  );
+}
+```
+
+Each chosen file is uploaded on its own and added to the list as its own `Upload`, with its progress, preview and error. A file
+chosen later is added too, never swapped in. `cancel()` stops that upload and takes it out of the list. An upload that a
+`reset()` took out of the list stops at its next change. The form sends the list of tokens, and the controller gets a
+`TemporaryUpload` for each. `useUpload()` on a list field adds the file the same way. `multiple` on a field that holds one file
+is a type error, and it throws at run time, because a single field keeps only the last file. The
+[storage](storage.md#uploads) page lists the server's checks of a list.
+
+`form.field()` knows whether the field holds one file or a list. A component of your own that wraps `<FileInput>` keeps that
+knowledge with a type parameter, so `multiple` stays allowed for a list field only:
+
+```tsx
+import { FileInput, type FileInputProps, type UploadFieldKind } from '@marmeon/react';
+
+export function PhotoInput<K extends UploadFieldKind>(props: FileInputProps<K>) {
+  return <FileInput {...props} className="photo-input" />;
+}
+```
+
+A component that takes a plain `FormField` accepts either kind of field, but cannot pass `multiple` on.
 
 ## Testing
 

@@ -133,8 +133,9 @@ wins, and `usePage().props` reads the shared ones in any component.
 
 Declare shared props as optional. A path that matches no route passes no group's middleware, so its 404 page renders without
 them, inside the same layout. The starter kit shares the signed-in user as `auth`, and the session shares the validation errors of
-the last form as `errors` and the conflict of a stale save as `_conflict`. A page's own prop called `_conflict` is dropped, because it
-would fake or hide the conflict a form shows; the shared one always wins.
+the last form as `errors`, its input as `_old` (bound to the submit and the form name it came with), the conflict of a stale save as `_conflict` and the name of the form they were sent back from as `_form`
+(`null` when none names one, see [session](session.md#flash-data)). A page's own prop called `_conflict`, `_form` or `_old` is dropped, because
+it would fake or hide what a form shows; the shared one always wins.
 
 To pass the app's name or a public key from configuration to the browser, share it here. See [values for the
 browser](configuration.md#values-for-the-browser).
@@ -224,10 +225,11 @@ return this.back().with('email', ctx.body.email);
 `Session` reads them with `get()`. `withErrors(errors)` and `withInput(input)` flash a form's errors and its input. `errors` is a `Record<string, readonly string[]>`, the field's name (`'email'`, or `'address.city'` for a nested one) with its messages: `withErrors({ email: ['Already taken.'] })`. A field whose
 name looks secret, among them one that contains "password", "passcode", "secret", "token", "credential", "signature", "jwt", "recovery", "card", "cvc", "cvv" or
 "iban", an API key, private key or session id, or a one-time code (`otp`, `totp_secret`, `code`, `sms_code`, `backup_codes`;
-not `footprint`, `zip_code`, `language_code` or `promoCode`), the `_token` and every file are left out of the input. The names follow the rules of [remembered input](forms.md#remembering-input), without `include`, and every field whose name your app added with `redact.keys` (or a package with `addKeys()`) is left out as well. The framework does both for you when validation
+not `footprint`, `zip_code`, `language_code` or `promoCode`), the `_token`, a top-level `_back` and every file are left out of the input. The names follow the rules of [remembered input](forms.md#remembering-input), without `include`, and every field whose name your app added with `redact.keys` (or a package with `addKeys()`) is left out as well. The input that is kept goes to the browser as the page's `_old` prop, so flash only
+input the user may see, never a value your server added. The framework does both for you when validation
 fails, so you rarely call them. The errors and the input, whichever way you flashed them, wait for the page of that submit (for five minutes at most), as the
 conflict of a stale save does, so a prefetch or another tab in between neither takes nor shows them; read them through the `errors`
-prop and `old()`. See [flash data](session.md#flash-data).
+and `_old` props and `old()`. See [flash data](session.md#flash-data). A page with several forms names each one with `formName`, so the errors reach only the form they belong to: see [several forms on one page](forms.md#several-forms-on-one-page).
 
 A flash message is something to show the user once, such as "Note saved.":
 
@@ -249,9 +251,13 @@ declare module '@marmeon/http/page' {
 export {};
 ```
 
+A package declares its own keys in `PackageFlashData` instead, which leaves your `FlashData` as it is (see
+[flash messages of a package](package-pages.md#flash-messages-of-a-package)).
+
 A page and an action's JSON can carry a flash message too: `this.view(…).flash(…)` and `this.json(…).flash(…)`. Both flash data
 and flash messages need a started session, so a route of the `api` group cannot use them: the redirect fails with an error that
-names the route and says to put it in the `web` group, or to add `StartSession` to its group.
+names the route by its methods and pattern, and its name when it has one (never the path the request came with), and says to put it in the `web`
+group, or to add `StartSession` to its group.
 
 ## JSON
 
@@ -325,7 +331,7 @@ second argument takes `message` and nothing else; any other option is a `TypeErr
 
 The answer to an action or an API client is never cached, takes no flash messages and never carries a location. A request that asks
 for a page, such as a visit or a form of `useForm`, or a request whose first accepted type is HTML, such as a form posted without
-JavaScript, is answered like a failed validation: it goes back to the page it came from (the `Referer`, else `/`), and the
+JavaScript, is answered like a failed validation: it goes back to the page its `_back` field names (for a form sent from this site), else the page it came from (the `Referer`, else `/`; see [validation](validation.md#from-schema-to-handler)), and the
 session keeps the conflict and the input of the form for that page. The page of the document that sent the form takes it, once; a
 prefetch or another tab's request in between leaves it waiting. The form shows it as `form.conflict`; see
 [forms](forms.md#conflicts).
@@ -345,7 +351,9 @@ A table's action cannot return it; see [tables](tables.md#the-answer).
 | An object or an array | JSON. |
 | `null` or `undefined` | An empty 204. |
 
-A `Response` that your code made goes out as it is, also a subclass of `Response` and a clone of one. A `Response` from `fetch()` or its clone, `Response.error()`, and one whose body is read or locked are refused with a `TypeError`, and the request answers `500`. `fetch()` has already decoded a compressed body, so build a `Response` of your own from its body and the headers you choose to pass on, and leave out `Content-Encoding` and `Content-Length`. The refusal applies to what a route, a table action and the error handler return. A middleware that returns such a `Response` sends it as it is, every header included, so a middleware builds a `Response` of its own from the body and the headers it chooses, without `Content-Encoding` and `Content-Length`.
+A `HEAD` request to a route gets the `Content-Length` of a string, an `Html`, an object or an array; [Bodies and connections](deployment.md#bodies-and-connections) lists the cases where it gets none.
+
+A `Response` that your code made goes out as it is, also a subclass of `Response` and a clone of one. A `Response` from `fetch()` or its clone, `Response.error()`, and one whose body is read or locked are refused with a `TypeError`, and the request answers `500`. `fetch()` has already decoded a compressed body, so build a `Response` of your own from its body and the headers you choose to pass on, and leave out `Content-Encoding` and `Content-Length`. The refusal applies to what a route, a table action and the error handler return. A middleware that returns such a `Response` sends it as it is, every header included, so a middleware builds a `Response` of its own from the body and the headers it chooses, without `Content-Encoding` and `Content-Length`. A `Response` with a body, or one that the framework made, such as a page, JSON, a redirect or an error page, belongs to the first request that a route, the error handler or a middleware returns it for. When a middleware or the route hands it to another request too, that request is refused at that layer, before any middleware outside it gets the response. The answer of the error handler is claimed the same way: a handler that keeps one gets a fresh `500` for the second request. The request answers a reported `500`, for every method, `HEAD` included. Two framework answers are not tracked: the redirect of the devtools pages and the `HEAD` answer of their event stream. The first request keeps its answer and its headers. A body-less `Response` that your middleware builds itself, such as `new Response(null, { status: 403 })`, is not tracked. It goes to every request with every header it carries. A clone is a new `Response`: it carries the headers the original had when it was cloned, and it is not tracked either, so a middleware that hands out `cached.clone()` sends those headers to every request. The first request to return a `Response` owns it. A middleware that waits between building a response and returning it can hand it to a request that overtakes. A middleware that keeps a response and sets a header before handing it out again sets that header on the first request's response. Build a `Response` for each request.
 
 > [!WARNING]
 > A string is never markup: the browser shows `<script>` in it as text. To send HTML, return the `html` template below or a
@@ -450,8 +458,8 @@ An app with package entries adds `ENTRY_HEADER` (`x-marmeon-entry`, the document
 
 The same entry has the `PageObject` and `RegionObject` types of the answer, and the checks `isPrefetch(request)`,
 `isActionRequest(request)` and `regionOf(request)`. The header names and the page object are public API, so a change to
-them is a breaking change of the framework. The types you augment (`Views`, `SharedProps`, `FlashData`) are in
-`@marmeon/http/page`.
+them is a breaking change of the framework. The types you augment (`Views`, `SharedProps`, `FlashData`, and `PackageFlashData` for a
+package) are in `@marmeon/http/page`.
 
 ### Cookies
 
