@@ -24,6 +24,20 @@ class ShareOld {
   }
 }
 
+/** Shares the form input on the routes it guards only: a layer's deep link reaches it through its base. */
+class ShareOldAlways {
+  constructor(shared: SharedData) {
+    this.#shared = shared;
+  }
+
+  readonly #shared: SharedData;
+  handle(_ctx: HttpContext, next: Next<{}>) {
+    (this.#shared as unknown as { share(key: string, value: unknown): void }).share('_old', { title: 'typed' });
+
+    return next();
+  }
+}
+
 const kernel = await (async () => {
   const application = await createApplication(
     {
@@ -64,6 +78,21 @@ const kernel = await (async () => {
                 'toast',
                 'hi',
               ),
+            );
+            Route.middleware(ShareOldAlways)
+              .get('/form', () => view('pages/Show', {}))
+              .name('form');
+            Route.get('/form/edit', () =>
+              view('pages/Edit', {}, { headers: { 'cache-control': 'private, max-age=60' } }).layer({ base: 'form' }),
+            );
+            Route.get('/odd', () =>
+              view(
+                'pages/Show',
+                {},
+                {
+                  headers: { 'cache-control': undefined as unknown as string, vary: undefined as unknown as string },
+                },
+              ).flash('toast', 'hi'),
             );
             Route.get('/bare', () => view('pages/Show', {}));
             Route.get('/plain', () => view('pages/Show', {}, { headers: { 'cache-control': 'public, max-age=60' } }));
@@ -135,5 +164,21 @@ describe('the Cache-Control of a page that carries _old, a flash message or a co
     const response = await kernel.request('/plain', { headers: VISIT });
 
     expect(response.headers.get('cache-control')).toBe('public, max-age=60');
+  });
+
+  it("sends the document of a layer's deep link as no-store when its base carries the input of a form", async () => {
+    const response = await kernel.request('/form/edit');
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+  });
+
+  it('answers a flash page whose Cache-Control and Vary values are not strings with 200 and no-store', async () => {
+    for (const headers of [{}, VISIT]) {
+      const response = await kernel.request('/odd', { headers });
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    }
   });
 });

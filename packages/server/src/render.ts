@@ -337,7 +337,7 @@ function listedNames(value: string): string[] {
 /** `Vary` the result already carries (an error's own, or `Accept` from the exception handler), under any spelling. */
 function ownVary(headers: Readonly<Record<string, string>> | undefined): string[] {
   return Object.entries(headers ?? {})
-    .filter(([name]) => name.toLowerCase() === 'vary')
+    .filter(([name, value]) => name.toLowerCase() === 'vary' && typeof value === 'string')
     .flatMap(([, value]) => listedNames(value));
 }
 
@@ -358,7 +358,7 @@ const KEPT_CACHE_DIRECTIVES = new Set(['private', 'no-cache', 'no-transform', 'm
 function neverStored(headers: Readonly<Record<string, string>> | undefined): string {
   const own = Object.entries(headers ?? {})
     .filter(([name]) => name.toLowerCase() === 'cache-control')
-    .flatMap(([, value]) => value.split(','))
+    .flatMap(([, value]) => (typeof value === 'string' ? value.split(',') : []))
     .map((part) => part.split('=')[0]!.trim().toLowerCase());
   const kept = [...new Set(own.filter((name) => name === 'no-store' || KEPT_CACHE_DIRECTIVES.has(name)))];
 
@@ -1038,12 +1038,13 @@ export function createResponseFactory(
     // A conflict in the props is shown once, like a message: never from a cache. Nor is the input of a form sent back (`_old`):
     // what the user typed stays out of the browser's cache, whatever the name filter let through.
     const unstored = flash.length > 0 || resolved.props._conflict != null || resolved.props._old != null;
-    const headers = {
-      ...withoutVary(unstored ? withoutCaching(result.headers) : result.headers),
+    const headersOf = (never: boolean) => ({
+      ...withoutVary(never ? withoutCaching(result.headers) : result.headers),
       vary: varied(pageVary(result.headers)),
-      ...(unstored ? { 'cache-control': neverStored(result.headers) } : {}),
+      ...(never ? { 'cache-control': neverStored(result.headers) } : {}),
       ...(waiting ? { [FLASH_WAITING_HEADER]: 'true' } : {}),
-    };
+    });
+    const headers = headersOf(unstored);
 
     // Serialized once: what the browser gets is also what the server renders from — a Date is a string on both
     // sides (`Serialize<T>`), so the markup hydrates.
@@ -1074,12 +1075,17 @@ export function createResponseFactory(
       const stacked = await deepLink(top, ctx.request, scope);
 
       if (sent.flash) stacked.flash = sent.flash;
+      // The base the deep link resolved carries its own `_old` or `_conflict` into this document, whatever the layer's props say.
+      const carried = [stacked, ...(stacked.layers ?? [])].some(
+        (page) => page.props._old != null || page.props._conflict != null,
+      );
+      const documentHeaders = carried && !unstored ? headersOf(true) : headers;
       const { resolveIsland } = streaming(stacked, ctx.request, {}, scope);
 
       return ownResponse(
         documentResponse(await document(stacked, ctx.request, resolveIsland ? { resolveIsland } : {}, scope), {
           status: result.status,
-          headers: { ...headers, 'content-type': 'text/html; charset=utf-8' },
+          headers: { ...documentHeaders, 'content-type': 'text/html; charset=utf-8' },
         }),
       );
     }
