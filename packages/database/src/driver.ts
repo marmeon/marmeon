@@ -1943,20 +1943,20 @@ export const OPEN_NESTED =
  * Work that a write through this transaction runs in a savepoint of its own was still running when the transaction ended.
  */
 export const OPEN_UNIT =
-  'Work that a write through this transaction runs in a savepoint of its own (a batch or flow of queue.using(trx), or transaction(), tryInsert() and the like ' +
-  'of a repository bound with using(trx)) was still running when this transaction ended (not awaited, or left running by a Promise.all() that rejected early), ' +
+  'Work that a write through this transaction runs in a savepoint of its own (a batch or flow of queue.using(trx), transaction(), tryInsert() and the like ' +
+  'of a repository bound with using(trx), or create() of a factory bound with using(trx) on MySQL) was still running when this transaction ended (not awaited, or left running by a Promise.all() that rejected early), ' +
   'so Marmeon rolled this transaction back instead of committing it. Await every such write before the callback returns or the transaction commits.';
 
 /** A level of the app's transaction was opened beside a running unit, outside its work. */
 export const BESIDE_UNIT =
   'A transaction was opened on this connection while a write through the transaction was running in a savepoint of its own (a batch or flow of queue.using(trx), ' +
-  'or transaction(), tryInsert() and the like of a repository bound with using(trx)), and not from inside that write (Promise.all over the two?). Its savepoint ' +
+  'transaction(), tryInsert() and the like of a repository bound with using(trx), or create() of a factory bound with using(trx) on MySQL), and not from inside that write (Promise.all over the two?). Its savepoint ' +
   "would interleave with the write's, so it was not started. Await the write first.";
 
 /** Work was started beside a running nested transaction it was not started in. */
 export const BESIDE_TRANSACTION =
-  'A write through the transaction that runs in a savepoint of its own (a batch or flow of queue.using(trx), or transaction(), tryInsert() and the like of a ' +
-  'repository bound with using(trx)) was started while a nested transaction() opened elsewhere in the callback was still running on the same connection ' +
+  'A write through the transaction that runs in a savepoint of its own (a batch or flow of queue.using(trx), transaction(), tryInsert() and the like of a ' +
+  'repository bound with using(trx), or create() of a factory bound with using(trx) on MySQL) was started while a nested transaction() opened elsewhere in the callback was still running on the same connection ' +
   "(Promise.all over the two?). It would be written inside that transaction's savepoint, so it was not started. Await the nested transaction first.";
 
 /** A `db.transaction()` or `db.startTransaction()` was started beside a running nested transaction() it was not started in. */
@@ -1968,8 +1968,8 @@ export const BESIDE_NESTED =
 /** Kysely's `savepoint()`, `rollbackToSavepoint()` or `releaseSavepoint()` was called beside a running unit or nested transaction, outside it. */
 export const SAVEPOINT_BESIDE =
   'savepoint(), rollbackToSavepoint() or releaseSavepoint() was called on this transaction while a level the call is not part of was running on the same ' +
-  'connection: a write in a savepoint of its own (a batch or flow of queue.using(trx), or transaction(), tryInsert() and the like of a repository bound ' +
-  'with using(trx)) or a nested transaction() opened elsewhere in the callback (Promise.all over the two?). The savepoint would set or take back statements ' +
+  'connection: a write in a savepoint of its own (a batch or flow of queue.using(trx), transaction(), tryInsert() and the like of a repository bound ' +
+  'with using(trx), or create() of a factory bound with using(trx) on MySQL) or a nested transaction() opened elsewhere in the callback (Promise.all over the two?). The savepoint would set or take back statements ' +
   'of that level, so nothing was sent. Await the write or the nested transaction first.';
 
 /** The transaction the work was to run in had ended before its savepoint was set. */

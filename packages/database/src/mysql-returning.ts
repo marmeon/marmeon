@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto';
-import { sql } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { withCode } from '@marmeon/core/internal';
 import type { Connection } from './builder.ts';
 import type { SchemaMetadata } from './metadata.ts';
 import { mysqlDuplicateKey } from './mysql-duplicates.ts';
 import { hasNonAscii } from './mysql-names.ts';
 import { UnsupportedDriverError } from './supported-driver.ts';
+import { withinTransactionLevel } from './transaction-level.ts';
 
 // MySQL has no RETURNING. A write returns its row by reading it back by the primary key, in the transaction (or savepoint) the write ran
 // in, so the row read is the row written: the key comes from the insert's own answer, from the row itself, or is drawn here.
@@ -356,20 +357,28 @@ let savepoints = 0;
 /**
  * @internal Runs `work` all or nothing for a caller that has no repository (a factory): a savepoint on a connection that is a
  * transaction, else a transaction of its own — which the driver turns into a savepoint inside an ambient transaction or `isolate()`.
+ * On a transaction of a Marmeon driver the savepoint is a level the driver owns, as for a repository bound with `using(trx)`: one
+ * started beside another level (two `create()` calls in a `Promise.all`) is refused with a `TransactionError` instead of tearing it.
  */
 export async function atomically<R>(db: Connection<any>, work: (db: Connection<any>) => Promise<R>): Promise<R> {
   if (!db.isTransaction) return db.transaction().execute(work as never) as Promise<R>;
-  const name = sql.raw(`mysql_write_savepoint_${++savepoints}`);
 
-  await sql`savepoint ${name}`.execute(db);
-  try {
-    const result = await work(db);
+  // A transaction of no Marmeon driver keeps a plain savepoint: nothing can see a level beside it.
+  const raw = async (): Promise<R> => {
+    const name = sql.raw(`mysql_write_savepoint_${++savepoints}`);
 
-    await sql`release savepoint ${name}`.execute(db);
+    await sql`savepoint ${name}`.execute(db);
+    try {
+      const result = await work(db);
 
-    return result;
-  } catch (error) {
-    await sql`rollback to savepoint ${name}`.execute(db);
-    throw error;
-  }
+      await sql`release savepoint ${name}`.execute(db);
+
+      return result;
+    } catch (error) {
+      await sql`rollback to savepoint ${name}`.execute(db);
+      throw error;
+    }
+  };
+
+  return withinTransactionLevel(db as Transaction<any>, () => work(db), raw);
 }

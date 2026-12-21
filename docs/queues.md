@@ -148,7 +148,7 @@ a nested `connections.transaction()` started elsewhere in the callback is still 
 transactions already must. A `db.transaction()` that is still running when you start a batch or flow is not guarded in that direction,
 so await it first. A call of a repository that joins the transaction without `using(trx)` and runs a nested `transaction()` of its
 own (`tryInsert()`, for example), made in a `Promise.all()` next to a batch or flow, is refused. A nested transaction that a plugin starts from inside the write belongs to it.
-The same holds for `transaction()`, `tryInsert()` and the other savepoint calls of a repository bound with `using(trx)`, and for
+The same holds for `transaction()`, `tryInsert()` and the other savepoint calls of a repository bound with `using(trx)`, for `create()` of a factory bound with `using(trx)` on MySQL, and for
 `savepoint()`, `rollbackToSavepoint()` and `releaseSavepoint()` of a transaction from `db.startTransaction()`
 ([Savepoints beside each other](transactions.md#savepoints-beside-each-other)). A `savepoint` or `rollback to` statement you write
 as SQL is not guarded: don't run it beside a batch or flow. In a refreshed test on Postgres or MySQL, a transaction that the test or a worker begins itself (outside `connections.transaction()`) shares the test's connection with the requests, and neither side is refused beside a batch or flow ([Database testing](database-testing.md#how-the-database-is-reset)).

@@ -1,10 +1,12 @@
-import type { Application, ModuleDefinition } from '@marmeon/core';
-import { sql, type Generated } from 'kysely';
+import { TransactionError, type Application, type ModuleDefinition } from '@marmeon/core';
+import { Kysely, sql, type Generated } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { freshConnections, MYSQL_URL } from './__fixtures__/databases.ts';
-import { ArticleFactory, define } from './__fixtures__/factories.ts';
+import { ArticleFactory, define, UserFactory } from './__fixtures__/factories.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Factories, Migrator, Repository, type Connections, type Timestamp } from './index.ts';
+import { BESIDE_TRANSACTION, BESIDE_UNIT } from './driver.ts';
+import { createMysqlDialect } from './mysql.ts';
 import { uuidv7 } from './mysql-returning.ts';
 import { UnsupportedDriverError } from './supported-driver.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
@@ -1131,6 +1133,143 @@ describe.runIf(MYSQL_URL !== undefined)('creating rows through factories and rel
       expect(
         (await db().selectFrom('slots').select('slug').orderBy('slug').execute()).map((slot: { slug: string }) => slot.slug),
       ).toEqual(['05']);
+    });
+
+    it.each(['connections.transaction()', 'db.transaction()'] as const)(
+      'two create() calls of a factory bound to the trx of %s in a Promise.all: one is refused before it writes, the other keeps its row',
+      async (kind) => {
+        const run = (work: (trx: any) => Promise<void>) =>
+          kind === 'db.transaction()' ? db().transaction().execute(work) : connections.transaction(work);
+        const before = await count(connections, 'users');
+        let outcomes: PromiseSettledResult<unknown>[] = [];
+
+        await run(async (trx) => {
+          const bound = factories.for(UserFactory).using(trx);
+
+          outcomes = await Promise.allSettled([bound.create(), bound.create()]);
+        });
+
+        const refused = outcomes.filter((outcome) => outcome.status === 'rejected');
+
+        expect(refused).toHaveLength(1);
+        expect((refused[0] as PromiseRejectedResult).reason).toBeInstanceOf(TransactionError);
+        expect(((refused[0] as PromiseRejectedResult).reason as Error).message).toContain(BESIDE_UNIT);
+        const kept = (outcomes.find((outcome) => outcome.status === 'fulfilled') as PromiseFulfilledResult<{ id: number }>).value;
+
+        expect(await count(connections, 'users')).toBe(before + 1);
+        expect((await users.find(kept.id))?.id).toBe(kept.id);
+      },
+    );
+
+    it('create() of a factory bound with using(trx), started beside a running transaction() of a repository bound to the same trx, is refused and writes nothing', async () => {
+      const before = await count(connections, 'users');
+      let open!: () => void;
+      let entered!: () => void;
+      const go = new Promise<void>((resolve) => (open = resolve));
+      const inside = new Promise<void>((resolve) => (entered = resolve));
+      let beside: unknown;
+      const sent: string[] = [];
+
+      await connections.transaction(async (trx) => {
+        const running = users.using(trx as never).transaction(async (bound) => {
+          await bound.insert({ name: 'In the savepoint', email: 'in-the-savepoint@example.com' });
+          entered();
+          await go;
+        });
+
+        await Promise.race([inside, running]);
+        const stop = connections.onQuery((query) => sent.push(query.sql));
+
+        try {
+          beside = await failure(() =>
+            factories
+              .for(UserFactory)
+              .using(trx as never)
+              .create(),
+          );
+        } finally {
+          stop();
+        }
+
+        open();
+        await running;
+      });
+
+      expect(beside).toBeInstanceOf(TransactionError);
+      expect((beside as Error).message).toContain(BESIDE_UNIT);
+      expect(sent.filter(isWrite)).toEqual([]);
+      expect(await count(connections, 'users')).toBe(before + 1);
+      expect(
+        await db().selectFrom('users').select('name').where('email', '=', 'in-the-savepoint@example.com').executeTakeFirst(),
+      ).toEqual({ name: 'In the savepoint' });
+    });
+
+    it('create() of a factory bound with using(trx), started beside a running nested transaction() outside it, is refused and writes nothing', async () => {
+      const before = await count(connections, 'users');
+      let open!: () => void;
+      let entered!: () => void;
+      const go = new Promise<void>((resolve) => (open = resolve));
+      const inside = new Promise<void>((resolve) => (entered = resolve));
+      let beside: unknown;
+      const sent: string[] = [];
+
+      await connections.transaction(async (trx) => {
+        const running = connections.transaction(async () => {
+          await users.insert({ name: 'In the nested one', email: 'in-the-nested-one@example.com' });
+          entered();
+          await go;
+        });
+
+        await Promise.race([inside, running]);
+        const stop = connections.onQuery((query) => sent.push(query.sql));
+
+        try {
+          beside = await failure(() =>
+            factories
+              .for(UserFactory)
+              .using(trx as never)
+              .create(),
+          );
+        } finally {
+          stop();
+        }
+
+        open();
+        await running;
+      });
+
+      expect(beside).toBeInstanceOf(TransactionError);
+      expect((beside as Error).message).toContain(BESIDE_TRANSACTION);
+      expect(sent.filter(isWrite)).toEqual([]);
+      expect(await count(connections, 'users')).toBe(before + 1);
+    });
+
+    it('a transaction of no Marmeon driver keeps a plain savepoint for each row of create(): the rows commit with it', async () => {
+      // The plugins of a Marmeon connection give the factory the schema; the dialect alone has no Marmeon driver to own a level.
+      const foreign = new Kysely<any>({
+        dialect: createMysqlDialect({ url: (plain.connections.options() as { url: string }).url, poolMax: 1 }),
+        plugins: [...plain.connections.get<any>().getExecutor().plugins],
+        log: (event) => void sent.push(event.query.sql),
+      });
+      const sent: string[] = [];
+      const Parent = define('parents' as never, ({ sequence }) => ({ id: `foreign-${sequence}` }) as never);
+
+      try {
+        await foreign.transaction().execute(async (trx) => {
+          await new Factories(plain.connections)
+            .for(Parent as never)
+            .count(2)
+            .using(trx as never)
+            .create();
+        });
+      } finally {
+        await foreign.destroy();
+      }
+
+      expect(sent.filter((statement) => /^savepoint mysql_write_savepoint_\d+$/i.test(statement))).toHaveLength(2);
+      expect(
+        (await plain.connections.get<any>().selectFrom('parents').select('id').where('id', 'like', 'foreign-%').execute()).length,
+      ).toBe(2);
     });
   });
 
