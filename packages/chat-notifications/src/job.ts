@@ -1,4 +1,4 @@
-import type { Duration, StandardSchemaV1 } from '@marmeon/core';
+import { durationToSeconds, type Duration, type StandardSchemaV1 } from '@marmeon/core';
 import type { JobContext } from '@marmeon/queue';
 import * as v from 'valibot';
 import type { ChatJson } from './driver.ts';
@@ -45,7 +45,7 @@ export const queuedChatSchema = v.object({
  * The framework job behind `chat.queue()`: posts one message. **Encrypted** (APP_KEY): a recipient's webhook address is a secret and
  * travels inside the payload, so `jobs` and `failed_jobs` keep only ciphertext, bound to the job name. The worker checks the message and
  * the address again before it posts: a payload is data, not a promise. A webhook that answers `throttled` or `unavailable` is tried
- * again (waiting what it asks, until its last try), one that is gone or refuses the message fails the job at once. Delivery is at-least-once. See `docs/chat-notifications.md#delivery-and-retries`.
+ * again (waiting what it asks or its own backoff for that try, whichever is longer, until its last try), one that is gone or refuses the message fails the job at once. Delivery is at-least-once. See `docs/chat-notifications.md#delivery-and-retries`.
  */
 export class SendQueuedChatMessage {
   static readonly job = 'marmeon.chat';
@@ -77,12 +77,20 @@ export class SendQueuedChatMessage {
     } catch (error) {
       if (error instanceof ChatDeliveryError) {
         // The last attempt fails with the delivery error: a release there would become a bare "released on its last attempt" failure.
+        // The poster already clamped the seconds to one second..one hour. The wait is never shorter than the job's own backoff for
+        // this attempt: a webhook that says "1 second" must not turn five tries into four seconds, which a burst of throttled
+        // messages would drain into the failed jobs. The longest backoff is far below the hour, so the cap still holds.
         if (
           (error.reason === 'throttled' || error.reason === 'unavailable') &&
           error.retryAfterSeconds !== undefined &&
           job.attempt < job.tries
-        )
-          return job.release(error.retryAfterSeconds);
+        ) {
+          const { backoff } = SendQueuedChatMessage;
+          const own = backoff[Math.min(Math.max(job.attempt, 1), backoff.length) - 1];
+
+          return job.release(Math.max(error.retryAfterSeconds, own === undefined ? 0 : Math.ceil(durationToSeconds(own))));
+        }
+
         if (error.permanent) return job.fail(error);
         throw error;
       }
