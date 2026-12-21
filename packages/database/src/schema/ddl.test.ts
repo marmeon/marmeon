@@ -24,6 +24,7 @@ const GROUPS = [
   'partial-indexes',
   'descending-indexes',
   'descending-partial-indexes',
+  'odd-index-names',
 ];
 const PARTIAL = new Set(['partial-indexes', 'descending-partial-indexes']);
 // MySQL has no partial index, so those groups are held as a refusal (see mysql-limits.test.ts), not as DDL.

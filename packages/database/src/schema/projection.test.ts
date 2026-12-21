@@ -1657,6 +1657,7 @@ const GROUPS: Record<string, string[]> = {
   'ddl-partial-indexes': ['ddl/partial-indexes'],
   'ddl-descending-indexes': ['ddl/descending-indexes'],
   'ddl-descending-partial-indexes': ['ddl/descending-partial-indexes'],
+  'ddl-odd-index-names': ['ddl/odd-index-names'],
   ddl: [
     'ddl/columns',
     'ddl/indexes',
@@ -1667,6 +1668,7 @@ const GROUPS: Record<string, string[]> = {
     'ddl/partial-indexes',
     'ddl/descending-indexes',
     'ddl/descending-partial-indexes',
+    'ddl/odd-index-names',
   ],
   // Retiring leaves the column in the database, dropping it later takes it out.
   retired: ['retired-old', 'retired'],
