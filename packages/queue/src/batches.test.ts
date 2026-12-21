@@ -848,7 +848,10 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       });
       // The first member runs, but its store refuses to count it: an entry that no batch lists.
       await ctx.work({ maxJobs: 1 });
-      expect((await ctx.under.failed.find(uncounted))?.exception).toContain('refused to count it');
+      const entry = await ctx.under.failed.find(uncounted);
+
+      expect(entry?.exception).toContain('refused to count it');
+      expect(JSON.parse(entry!.payload)).toMatchObject({ outcome: 'succeeded' });
       refusing.on = false;
       // The second fails without allowFailures: the batch cancels itself and lists it.
       failing.add(1);
@@ -877,6 +880,318 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
     });
   });
 
+  describe('queue:retry and a cancelled batch with a failure its store could not count', () => {
+    /** A batch whose first member failed while its store refused to count the failure, then (unless `cancel` is false) cancelled, with its second member skipped. */
+    const uncountedFailure = async (
+      ctx: Awaited<ReturnType<typeof setup>>,
+      options: { readonly cancel?: boolean; readonly catch?: boolean } = {},
+    ) => {
+      const refusing = { on: true };
+      const dispatched = await ctx.queue.batch(members(2), {
+        finally: [FinallyJob, { tag: 'a' }],
+        ...(options.catch ? { catch: [CatchJob, { tag: 'c' }] } : {}),
+      });
+      const job = dispatched.jobIds[0]!;
+      const fail = ctx.under.driver.fail.bind(ctx.under.driver);
+
+      vi.spyOn(ctx.under.driver, 'fail').mockImplementation(async (reserved, settlement) => {
+        if (refusing.on && settlement?.batch !== undefined) throw new BatchRefusedError('The stored batch cannot be read.');
+
+        return fail(reserved, settlement);
+      });
+      failing.add(0);
+      await ctx.work({ maxJobs: 1 });
+      refusing.on = false;
+      failing.clear();
+      if (options.cancel !== false) expect(await ctx.queue.cancelBatch(dispatched.id)).toBe(true);
+      await ctx.work();
+      expect(await ctx.queue.findBatch(dispatched.id)).toMatchObject({
+        cancelled: options.cancel !== false,
+        finished: false,
+        pendingJobs: 1,
+        failedJobs: 0,
+        failedJobIds: [],
+      });
+      const entry = (await ctx.under.failed.find(job))!;
+
+      expect(entry.exception).toContain('member 0 failed');
+      expect(JSON.parse(entry.payload)).toMatchObject({ outcome: 'failed' });
+      calls.length = 0;
+
+      return { id: dispatched.id, job, entry };
+    };
+
+    it('queues it again and keeps its entry, and the worker counts it as failed without running it, so finally runs', async () => {
+      await using ctx = await setup();
+      const { id, job, entry } = await uncountedFailure(ctx);
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+
+      expect(code).toBe(0);
+      expect(lines).toEqual([
+        expect.stringContaining(`its batch ${id} is cancelled, so a worker counts it as failed without running it`),
+      ]);
+      expect(await ctx.under.failed.find(job)).toEqual(entry);
+      await ctx.work();
+      expect(calls).toEqual(['finally:a']);
+      expect(await ctx.queue.findBatch(id)).toMatchObject({ finished: true, failedJobs: 1, failedJobIds: [job] });
+      expect((await ctx.under.failed.find(job))?.exception).toBe(entry.exception);
+    });
+
+    it('runs catch late, when the worker counts the failure for the first time, as the store would have when it failed', async () => {
+      await using ctx = await setup();
+      const { id, job } = await uncountedFailure(ctx, { catch: true });
+
+      expect(calls).toEqual([]);
+      expect((await retry(ctx.connections, [job], ctx.under.clock)).code).toBe(0);
+      await ctx.work();
+      expect(calls).toEqual(['catch:c', 'finally:a']);
+      expect(await ctx.queue.findBatch(id)).toMatchObject({ finished: true, failedJobIds: [job] });
+    });
+
+    it('removes the entry when the batch is cancelled between the check and the push, and the worker that counts the job as failed writes it anew', async () => {
+      await using ctx = await setup();
+      const { id, job } = await uncountedFailure(ctx, { cancel: false });
+      const push = ctx.under.driver.push.bind(ctx.under.driver);
+
+      vi.spyOn(ctx.under.driver, 'push').mockImplementationOnce(async (...args) => {
+        expect(await ctx.queue.cancelBatch(id)).toBe(true);
+
+        return push(...args);
+      });
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+
+      expect(code).toBe(0);
+      expect(lines).toEqual([expect.stringMatching(/^Queued test\.member .* again on batch-x\/default$/)]);
+      expect(await ctx.under.failed.find(job)).toBeUndefined();
+      await ctx.work();
+      expect(calls).toEqual(['finally:a']);
+      expect(await ctx.queue.findBatch(id)).toMatchObject({ finished: true, failedJobs: 1, failedJobIds: [job] });
+      expect((await ctx.under.failed.find(job))?.exception).toContain(
+        `queue:retry queued it again while its batch ${id} was cancelled`,
+      );
+    });
+
+    it('removes the entry of a failure that ran and succeeded before the batch was cancelled behind the push', async () => {
+      await using ctx = await setup();
+      const refusing = { on: true };
+      const dispatched = await ctx.queue.batch(members(2));
+      const job = dispatched.jobIds[0]!;
+      const fail = ctx.under.driver.fail.bind(ctx.under.driver);
+
+      vi.spyOn(ctx.under.driver, 'fail').mockImplementation(async (reserved, settlement) => {
+        if (refusing.on && settlement?.batch !== undefined) throw new BatchRefusedError('The stored batch cannot be read.');
+
+        return fail(reserved, settlement);
+      });
+      failing.add(0);
+      await ctx.work({ maxJobs: 1 });
+      refusing.on = false;
+      failing.clear();
+      // The second member stays open, so that the batch can still be cancelled after the retry ran.
+      await ctx.under.driver.clear?.('default');
+      calls.length = 0;
+      const push = ctx.under.driver.push.bind(ctx.under.driver);
+
+      // A fast worker runs the retry between the push and the second read, and the batch is cancelled after that.
+      vi.spyOn(ctx.under.driver, 'push').mockImplementationOnce(async (...args) => {
+        const pushed = await push(...args);
+
+        await ctx.work();
+        expect(await ctx.queue.cancelBatch(dispatched.id)).toBe(true);
+
+        return pushed;
+      });
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+
+      expect(code).toBe(0);
+      expect(lines).toEqual([expect.stringMatching(/^Queued test\.member .* again on batch-x\/default$/)]);
+      expect(calls).toEqual(['member:0']);
+      expect(await ctx.under.failed.find(job)).toBeUndefined();
+      expect(await ctx.queue.findBatch(dispatched.id)).toMatchObject({
+        cancelled: true,
+        pendingJobs: 1,
+        failedJobs: 0,
+        failedJobIds: [],
+      });
+    });
+
+    it('leaves the job unacknowledged and the batch as it was when its entry cannot be written', async () => {
+      await using ctx = await setup();
+      const { id, job } = await uncountedFailure(ctx);
+
+      expect((await retry(ctx.connections, [job], ctx.under.clock)).code).toBe(0);
+      vi.spyOn(ctx.under.failed, 'record').mockRejectedValueOnce(new Error('the failed jobs are down'));
+      // `fail` is spied on already by the setup: only the calls from here on count.
+      const ack = vi.spyOn(ctx.under.driver, 'ack');
+      const fail = vi.spyOn(ctx.under.driver, 'fail');
+
+      ack.mockClear();
+      fail.mockClear();
+
+      await expect(ctx.work()).rejects.toThrow('the failed jobs are down');
+      expect(ack).not.toHaveBeenCalled();
+      expect(fail).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+      expect(await ctx.queue.findBatch(id)).toMatchObject({ finished: false, pendingJobs: 1, failedJobs: 0, failedJobIds: [] });
+    });
+
+    it('keeps the entry whose outcome this release does not know, and the worker counts it as failed', async () => {
+      await using ctx = await setup();
+      const { id, job, entry } = await uncountedFailure(ctx);
+      const later = { ...entry, payload: JSON.stringify({ ...JSON.parse(entry.payload), outcome: 'later' }) };
+
+      await ctx.under.failed.record(later);
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+
+      expect(code).toBe(0);
+      expect(lines).toEqual([expect.stringContaining(`its batch ${id} is cancelled`)]);
+      expect(await ctx.under.failed.find(job)).toEqual(later);
+      await ctx.work();
+      expect(calls).toEqual(['finally:a']);
+      expect(await ctx.queue.findBatch(id)).toMatchObject({ finished: true, failedJobs: 1, failedJobIds: [job] });
+      expect((await ctx.under.failed.find(job))?.exception).toBe(entry.exception);
+    });
+
+    it('takes the entry of a release before, which says nothing of how the job ended, and the worker skips the job', async () => {
+      await using ctx = await setup();
+      const { id, job, entry } = await uncountedFailure(ctx);
+      const { outcome: _outcome, ...before } = JSON.parse(entry.payload) as Record<string, unknown>;
+
+      await ctx.under.failed.record({ ...entry, payload: JSON.stringify(before) });
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+
+      expect(code).toBe(0);
+      expect(lines).toEqual([expect.stringMatching(/^Queued test\.member .* again on batch-x\/default$/)]);
+      expect(await ctx.under.failed.find(job)).toBeUndefined();
+      await ctx.work();
+      expect(calls).toEqual(['finally:a']);
+      expect(await ctx.queue.findBatch(id)).toMatchObject({ finished: true, failedJobs: 0, failedJobIds: [] });
+    });
+  });
+
+  describe('queue:retry and a batch that is cancelled while the job is queued again', () => {
+    it('keeps the entry of a failure the batch counts, exits 1, and the worker counts it as failed without running it', async () => {
+      await using ctx = await setup();
+      failing.add(1);
+      const dispatched = await ctx.queue.batch(members(3), { allowFailures: true });
+
+      await ctx.work({ maxJobs: 2 });
+      failing.clear();
+      const job = dispatched.jobIds[1]!;
+      const entry = (await ctx.under.failed.find(job))!;
+      const push = ctx.under.driver.push.bind(ctx.under.driver);
+
+      // The cancel lands after the check of `queue:retry` and before its push.
+      vi.spyOn(ctx.under.driver, 'push').mockImplementationOnce(async (...args) => {
+        expect(await ctx.queue.cancelBatch(dispatched.id)).toBe(true);
+
+        return push(...args);
+      });
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+
+      expect(code).toBe(1);
+      expect(lines).toEqual([
+        expect.stringContaining(
+          `${job} was queued again on batch-x/default, but its entry stays in queue:failed: meanwhile it belongs to the batch ${dispatched.id}, which is cancelled`,
+        ),
+      ]);
+      expect(await ctx.under.failed.find(job)).toEqual(entry);
+      calls.length = 0;
+      await ctx.work();
+      expect(calls).toEqual([]);
+      expect(await ctx.queue.findBatch(dispatched.id)).toMatchObject({ cancelled: true, failedJobs: 1, failedJobIds: [job] });
+      expect((await ctx.under.failed.find(job))?.exception).toBe(entry.exception);
+    });
+
+    it('says that a newer failure stays, and exits 0, when the job failed again and cancelled its batch before the second read', async () => {
+      await using ctx = await setup();
+      failing.add(1);
+      const dispatched = await ctx.queue.batch(members(3), { allowFailures: true });
+
+      await ctx.work({ maxJobs: 2 });
+      const job = dispatched.jobIds[1]!;
+      const entry = (await ctx.under.failed.find(job))!;
+      const newer = { ...entry, exception: 'Error: member 1 failed again', failedAt: entry.failedAt + 1 };
+      const push = ctx.under.driver.push.bind(ctx.under.driver);
+
+      // What a fast worker does between the push and the second read: it runs the job, records the new failure, and the batch is cancelled.
+      vi.spyOn(ctx.under.driver, 'push').mockImplementationOnce(async (...args) => {
+        const pushed = await push(...args);
+
+        await ctx.under.failed.record(newer);
+        expect(await ctx.queue.cancelBatch(dispatched.id)).toBe(true);
+
+        return pushed;
+      });
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+
+      expect(code).toBe(0);
+      expect(lines).toEqual([
+        expect.stringMatching(/^Queued test\.member .* again on batch-x\/default$/),
+        `A newer failure of ${job} was recorded meanwhile and stays in queue:failed.`,
+      ]);
+      expect(await ctx.under.failed.find(job)).toEqual(newer);
+    });
+
+    it('says that the entry was removed meanwhile, and exits 1, when it is gone by the second read', async () => {
+      await using ctx = await setup();
+      failing.add(1);
+      const dispatched = await ctx.queue.batch(members(3), { allowFailures: true });
+
+      await ctx.work({ maxJobs: 2 });
+      failing.clear();
+      const job = dispatched.jobIds[1]!;
+      const push = ctx.under.driver.push.bind(ctx.under.driver);
+
+      vi.spyOn(ctx.under.driver, 'push').mockImplementationOnce(async (...args) => {
+        expect(await ctx.queue.cancelBatch(dispatched.id)).toBe(true);
+        await ctx.under.failed.forget(job);
+
+        return push(...args);
+      });
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+
+      expect(code).toBe(1);
+      expect(lines).toEqual([
+        expect.stringContaining(
+          `${job} was queued again on batch-x/default, and its entry was removed meanwhile: it belongs to the batch ${dispatched.id}, which is cancelled`,
+        ),
+      ]);
+      expect(await ctx.under.failed.find(job)).toBeUndefined();
+    });
+
+    it('keeps the entry when the batch cannot be read after the push', async () => {
+      await using ctx = await setup();
+      const job = await failOnce(ctx);
+      const store = await storeOf(ctx.under.driver);
+      const find = store.find.bind(store);
+      const push = ctx.under.driver.push.bind(ctx.under.driver);
+      let pushed = false;
+
+      vi.spyOn(ctx.under.driver, 'push').mockImplementationOnce(async (...args) => {
+        pushed = true;
+
+        return push(...args);
+      });
+      vi.spyOn(store, 'find').mockImplementation(async (id) => {
+        if (pushed) throw new BatchRefusedError('The stored batch cannot be read.');
+
+        return find(id);
+      });
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+
+      expect(code).toBe(1);
+      expect(lines).toEqual([
+        expect.stringContaining(
+          `${job} was queued again on batch-x/default, but its entry stays in queue:failed: meanwhile it belongs to the batch`,
+        ),
+      ]);
+      expect(lines[0]).toContain('could not be read (The stored batch cannot be read.)');
+      expect(await ctx.under.failed.find(job)).toBeDefined();
+      expect(await ctx.queue.size('default')).toBe(1);
+    });
+  });
+
   describe('queue:retry and a store that lists fewer failed ids than it counts', () => {
     it('refuses a failed member of a cancelled batch, because it cannot tell whether the batch counts the job, and keeps the entry', async () => {
       await using ctx = await setup();
@@ -899,7 +1214,11 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
 
       expect(code).toBe(1);
-      expect(lines).toEqual([expect.stringContaining(`${job} belongs to the batch ${dispatched.id}, which is cancelled`)]);
+      expect(lines).toEqual([
+        expect.stringContaining(
+          `${job} belongs to the batch ${dispatched.id}, which is cancelled and does not list all its failed jobs`,
+        ),
+      ]);
       expect(await ctx.under.failed.find(job)).toBeDefined();
       expect(await ctx.queue.size('default')).toBe(0);
     });
@@ -1954,25 +2273,94 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
     expect(await (await storeOf(ctx.under.driver)).find(dispatched.id)).toMatchObject({ pendingJobs: 1, failedJobs: 0 });
   });
 
-  it('skips a failed member of a cancelled batch that is on the queue again, and counts it as ended', async () => {
+  describe('a failed member of a cancelled batch that is on the queue again', () => {
     // The worker path: `queue:retry` refuses such a member, but a retry that was queued before the cancel is still there when the worker claims it.
-    await using ctx = await setup();
-    failing.add(99);
-    const dispatched = await ctx.queue.batch([
-      [MemberJob, { n: 99 }],
-      [MemberJob, { n: 1 }],
-    ]);
+    const failOnce = async (ctx: Awaited<ReturnType<typeof setup>>) => {
+      failing.add(99);
+      const dispatched = await ctx.queue.batch([
+        [MemberJob, { n: 99 }],
+        [MemberJob, { n: 1 }],
+      ]);
 
-    await ctx.work();
-    expect(await ctx.queue.findBatch(dispatched.id)).toMatchObject({ cancelled: true, failedJobs: 1, pendingJobs: 1 });
-    failing.clear();
-    const failed = await ctx.under.failed.find(dispatched.jobIds[0]!);
+      await ctx.work();
+      expect(await ctx.queue.findBatch(dispatched.id)).toMatchObject({ cancelled: true, failedJobs: 1, pendingJobs: 1 });
+      failing.clear();
 
-    await ctx.under.driver.push('default', failed!.payload, 0);
-    calls.length = 0;
-    await ctx.work();
-    expect(calls).toEqual([]);
-    expect(await ctx.queue.findBatch(dispatched.id)).toMatchObject({ pendingJobs: 0, failedJobs: 0, failedJobIds: [] });
+      return { id: dispatched.id, job: dispatched.jobIds[0]!, entry: (await ctx.under.failed.find(dispatched.jobIds[0]!))! };
+    };
+
+    it('is counted as failed without running, and its entry stays', async () => {
+      await using ctx = await setup();
+      const { id, job, entry } = await failOnce(ctx);
+
+      expect(JSON.parse(entry.payload)).toMatchObject({ outcome: 'failed' });
+      await ctx.under.driver.push('default', entry.payload, 0);
+      await ctx.under.failed.forget(job);
+      calls.length = 0;
+      expect(await ctx.work()).toMatchObject({ processed: 1, failed: 0 });
+      expect(calls).toEqual([]);
+      expect(await ctx.queue.findBatch(id)).toMatchObject({ pendingJobs: 1, failedJobs: 1, failedJobIds: [job] });
+      const kept = await ctx.under.failed.find(job);
+
+      expect(kept?.exception).toContain(`queue:retry queued it again while its batch ${id} was cancelled`);
+      expect(JSON.parse(kept!.payload)).toMatchObject({ outcome: 'failed', batch: { id } });
+      expect(ctx.lines.some((line) => line.level === 'info' && line.message.startsWith('Counted test.member as failed'))).toBe(
+        true,
+      );
+    });
+
+    it('keeps the error of the entry that is still there', async () => {
+      await using ctx = await setup();
+      const { id, job, entry } = await failOnce(ctx);
+
+      await ctx.under.driver.push('default', entry.payload, 0);
+      ctx.under.clock.travel(60);
+      await ctx.work();
+      const kept = await ctx.under.failed.find(job);
+
+      // Written anew, so that a `queue:retry` removing the entry it read leaves this one.
+      expect(kept?.exception).toBe(entry.exception);
+      expect(kept?.failedAt).toBe(entry.failedAt + 60_000);
+      expect(await ctx.queue.findBatch(id)).toMatchObject({ pendingJobs: 1, failedJobs: 1, failedJobIds: [job] });
+    });
+
+    it('removes the entry again when the batch counted the job as ended already, because another copy of the retry succeeded', async () => {
+      await using ctx = await setup();
+      failing.add(1);
+      const dispatched = await ctx.queue.batch(members(3), { allowFailures: true });
+
+      await ctx.work({ maxJobs: 2 });
+      failing.clear();
+      // The third member stays open, so that the batch can be cancelled after the retry succeeded.
+      await ctx.under.driver.clear?.('default');
+      const job = dispatched.jobIds[1]!;
+      const entry = (await ctx.under.failed.find(job))!;
+
+      // Two copies of the retry: the first runs and succeeds, the second meets the batch cancelled.
+      await ctx.under.driver.push('default', entry.payload, 0);
+      calls.length = 0;
+      await ctx.work();
+      expect(calls).toEqual(['member:1']);
+      expect(await ctx.queue.cancelBatch(dispatched.id)).toBe(true);
+      await ctx.under.driver.push('default', entry.payload, 0);
+      ctx.under.clock.travel(60);
+      await ctx.work();
+      expect(calls).toEqual(['member:1']);
+      expect(await ctx.under.failed.find(job)).toBeUndefined();
+      expect(await ctx.queue.findBatch(dispatched.id)).toMatchObject({ cancelled: true, failedJobs: 0, failedJobIds: [] });
+    });
+
+    it('is skipped and counted as ended when its record says nothing of how it ended, as a release before wrote it', async () => {
+      await using ctx = await setup();
+      const { id, entry } = await failOnce(ctx);
+      const { outcome: _outcome, ...before } = JSON.parse(entry.payload) as Record<string, unknown>;
+
+      await ctx.under.driver.push('default', JSON.stringify(before), 0);
+      calls.length = 0;
+      await ctx.work();
+      expect(calls).toEqual([]);
+      expect(await ctx.queue.findBatch(id)).toMatchObject({ pendingJobs: 0, failedJobs: 0, failedJobIds: [] });
+    });
   });
 
   it('leaves the batch as it was when a then fails', async () => {

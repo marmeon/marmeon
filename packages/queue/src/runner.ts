@@ -1039,6 +1039,10 @@ function readCore(record: Record<string, unknown>, depth: number, version: numbe
       ...(typeof record.requestId === 'string' ? { requestId: record.requestId } : {}),
       ...(typeof record.traceparent === 'string' ? { traceparent: record.traceparent } : {}),
       ...(record.fromReporter === true ? { fromReporter: true as const } : {}),
+      // An outcome this release does not know counts as a failure: the gate then keeps the entry instead of skipping a job that may never have succeeded.
+      ...(record.outcome === undefined
+        ? {}
+        : { outcome: record.outcome === 'succeeded' ? ('succeeded' as const) : ('failed' as const) }),
     },
   };
 }

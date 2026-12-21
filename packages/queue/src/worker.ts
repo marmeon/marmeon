@@ -12,11 +12,13 @@ import { describeError, guardedLog, withCode, withoutCode } from '@marmeon/core/
 import { retryDelayOf } from './backoff.ts';
 import { isCompositionId } from './composition.ts';
 import { addToBatch, compositionReads, type CompositionSource } from './composition-access.ts';
-import { noStoreReason } from './drivers/database.ts';
+import { DatabaseFailedJobStore, noStoreReason } from './drivers/database.ts';
+import { MemoryFailedJobStore } from './drivers/memory.ts';
 import { batchGateOf, FlowFailedError, flowGateOf, readState } from './batches.ts';
 import {
   BatchRefusedError,
   type BatchSettlement,
+  type FailedJob,
   type FailedJobStore,
   type JobRecord,
   type QueueDriver,
@@ -208,6 +210,11 @@ function withoutChain(payload: string): string {
   const { chain: _chain, ...rest } = JSON.parse(payload) as Record<string, unknown>;
 
   return JSON.stringify(rest);
+}
+
+/** `payload`, the text of a record of a batch member, with how the job ended for its batch (`outcome`): what `queue:retry` and the gate of a cancelled batch read. */
+function withOutcome(payload: string, outcome: NonNullable<JobRecord['outcome']>): string {
+  return JSON.stringify({ ...(JSON.parse(payload) as Record<string, unknown>), outcome });
 }
 
 /** How long a held job waits before it is claimed again: a quarter of the time it has been claimable, from 15 seconds to 5 minutes. */
@@ -1968,10 +1975,10 @@ export class Worker {
         connection: this.#deps.connection,
         queue: reserved.queue,
         job: record.job,
-        payload: pushes.length > 0 ? withoutChain(reserved.payload) : reserved.payload,
+        payload: withOutcome(pushes.length > 0 ? withoutChain(reserved.payload) : reserved.payload, 'succeeded'),
         exception: describeError(
           new Error(
-            `${record.job} ran successfully, but its store refused to count it for its batch (${reason}): queue:retry once every worker runs the newer release, which runs the job again and counts it.`,
+            `${record.job} ran successfully, but its store refused to count it for its batch (${reason}): queue:retry once every worker runs the newer release, which runs the job again and counts it (a worker skips it instead and counts it as ended once the batch is cancelled).`,
           ),
           this.#redactor,
         ),
@@ -2007,7 +2014,7 @@ export class Worker {
       if (!this.#warnedAbout(`settlement:${batch.id}`))
         guardedLog(() =>
           logger.warn(
-            `The store refused to count ${record.job} for the batch ${batch.id} (${reason}) — ${outcome}, and an entry of the failed jobs says why: queue:retry it once every worker runs the newer release. It runs again then, so make it safe to run twice.`,
+            `The store refused to count ${record.job} for the batch ${batch.id} (${reason}) — ${outcome}, and an entry of the failed jobs says why: queue:retry it once every worker runs the newer release. It runs again then, so make it safe to run twice; once the batch is cancelled, a worker skips it instead and counts it as ended.`,
             context,
           ),
         );
@@ -2099,7 +2106,8 @@ export class Worker {
    * newer version, naming the connection: a deploy may be in between. So does a batch the store cannot read (a format of a newer release, or a
    * stored batch that is broken): it is never touched. A batch that is gone (deleted or pruned) ends the job without running it and without a settlement
    * (one warning per batch), so pruning an unfinished or cancelled batch removes its waiting members; a cancelled one skips the job and counts it as ended.
-   * Anything else settles.
+   * A retry of a failure (its record says `outcome: 'failed'`) is counted as failed by a cancelled batch instead, without running, and keeps its entry of the
+   * failed jobs: a skip would count a job that never succeeded as ended, and would leave its entry stale or, where `queue:retry` removed it, leave none. Anything else settles.
    */
   async #batchGate(
     reserved: ReservedJob,
@@ -2138,6 +2146,26 @@ export class Worker {
         attempt,
       );
     if (gate === 'run') return { settles: true };
+    if (record.outcome === 'failed') {
+      let written: FailedJob | undefined;
+
+      return this.#endUnrun(
+        reserved,
+        record,
+        this.#batchSettlement(record, 'failed')!,
+        `Counted ${record.job} as failed without running it: it was retried after it failed, and its batch ${batch.id} was cancelled`,
+        claim,
+        batch.id,
+        attempt,
+        {
+          quiet: true,
+          before: async () => {
+            written = await this.#keepFailedEntry(reserved, record, batch.id);
+          },
+          after: () => this.#dropUncountedEntry(record, batch.id, written!),
+        },
+      );
+    }
 
     return this.#endUnrun(
       reserved,
@@ -2147,7 +2175,57 @@ export class Worker {
       claim,
       batch.id,
       attempt,
+      { quiet: true },
     );
+  }
+
+  /**
+   * Writes the entry of the failed jobs for a retried failure that its cancelled batch counts as failed without a run, before the count: the error of the entry
+   * that `queue:retry` kept, else a line that says why. Written anew either way, so that a `queue:retry` that removes the entry it read after its push leaves this one on the built-in stores, which remove only an unchanged entry.
+   */
+  async #keepFailedEntry(reserved: ReservedJob, record: JobRecord, batch: string): Promise<FailedJob> {
+    const kept = await this.#deps.failed.find(record.uuid);
+    const entry: FailedJob = {
+      uuid: record.uuid,
+      connection: this.#deps.connection,
+      queue: reserved.queue,
+      job: record.job,
+      payload: reserved.payload,
+      exception:
+        kept?.exception ??
+        describeError(
+          new Error(
+            `${record.job} failed, and queue:retry queued it again while its batch ${batch} was cancelled: it is counted as failed without running.`,
+          ),
+          this.#redactor,
+        ),
+      failedAt: this.#deps.clock.now(),
+    };
+
+    await this.#deps.failed.record(entry);
+
+    return entry;
+  }
+
+  /**
+   * After the count of `#keepFailedEntry`: a batch that does not list the job as failed counted it as ended before (a copy of the retry ran and succeeded, or
+   * the entry was stale), and the failed count changed nothing. The entry written for it would then outlive any retry, so it goes again while it is unchanged.
+   * Only the built-in stores remove an entry by its content; an entry of another store, or a batch that cannot be read or lists fewer ids than it counts, stays.
+   */
+  async #dropUncountedEntry(record: JobRecord, batch: string, entry: FailedJob): Promise<void> {
+    const store = this.#deps.failed;
+
+    if (!(store instanceof DatabaseFailedJobStore || store instanceof MemoryFailedJobStore)) return;
+    let found;
+
+    try {
+      found = await (await this.#deps.driver.composition?.())?.find(batch);
+    } catch {
+      return;
+    }
+
+    if (found === undefined || found.failedJobIds.includes(record.uuid) || found.failedJobIds.length < found.failedJobs) return;
+    await store.forgetIfUnchanged(entry);
   }
 
   /**
@@ -2222,7 +2300,11 @@ export class Worker {
     return { outcome: 'failed' };
   }
 
-  /** Ends a job of a batch or flow without running it: acknowledged, with `settlement` when it is to count, reported as discarded. `warnKey` names the batch or flow that a missing one warns about, once. */
+  /**
+   * Ends a job of a batch or flow without running it: acknowledged, with `settlement` when it is to count, reported as discarded. `warnKey` names the batch or flow that a missing one warns about, once.
+   * `quiet`: the batch's own doing (a cancel), logged as information. `before` runs once the claim is known to be held, before the acknowledgement; `after` once
+   * this worker acknowledged the job.
+   */
   async #endUnrun(
     reserved: ReservedJob,
     record: JobRecord,
@@ -2231,8 +2313,14 @@ export class Worker {
     claim: Claim,
     warnKey: string,
     attempt: { readonly attempt: number; readonly queue: string; readonly connection: string },
+    options: {
+      readonly quiet?: boolean;
+      readonly before?: () => Promise<void>;
+      readonly after?: () => Promise<void>;
+    } = {},
   ): Promise<{ readonly outcome: Outcome }> {
     if (!(await this.#holds(claim))) return { outcome: this.#lost(reserved, record.job, claim) };
+    await options.before?.();
     const logger = this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts });
     // A parent that is a member of an outer flow ends here too (skipped or dropped): its own flow is told so, and its children's results are no longer waited for.
     let acknowledged: boolean;
@@ -2259,16 +2347,18 @@ export class Worker {
       };
     }
 
-    if (acknowledged) await this.#releaseUnique(record, 'done');
-    else
+    if (acknowledged) {
+      await this.#releaseUnique(record, 'done');
+      await options.after?.();
+    } else
       guardedLog(() =>
         logger.warn(
           `${record.job} was dropped after its claim expired (retryAfterSeconds) — another worker may have run it as well`,
           { queue: reserved.queue },
         ),
       );
-    // Without a settlement, or with a failure, the batch or flow is gone: one warning for it. A skipped job is the batch's own doing.
-    if (settlement?.outcome !== 'skipped') {
+    // Without a settlement, or with a failure, the batch or flow is gone: one warning for it. A job the cancelled batch skips or counts as failed is its own doing.
+    if (options.quiet !== true) {
       if (!this.#warnedAbout(warnKey)) guardedLog(() => logger.warn(message, { queue: reserved.queue }));
     } else guardedLog(() => logger.info(message, { queue: reserved.queue }));
     await this.#emit(new JobProcessed({ ...this.#about(reserved, record), attempt: reserved.attempts, ms: 0, discarded: true }));
@@ -3003,13 +3093,14 @@ export class Worker {
     const name = record?.job ?? identity?.job ?? '?';
     const uuid = record?.uuid ?? identity?.uuid ?? crypto.randomUUID();
 
-    // Recorded first, then removed: a crash in between runs the job once more (at-least-once), it never vanishes.
+    // Recorded first, then removed: a crash in between runs the job once more (at-least-once), it never vanishes. A member of a batch says it failed, whether
+    // or not its store counts the failure: a retry that meets its batch cancelled is then counted as failed and keeps this entry, instead of being skipped.
     await this.#deps.failed.record({
       uuid,
       connection: this.#deps.connection,
       queue: reserved.queue,
       job: name,
-      payload: reserved.payload,
+      payload: record?.batch === undefined ? reserved.payload : withOutcome(reserved.payload, 'failed'),
       exception: describeError(error, this.#redactor),
       failedAt: this.#deps.clock.now(),
     });
@@ -3035,7 +3126,7 @@ export class Worker {
           this.#deps.logger
             .child({ job: name, jobId: uuid })
             .warn(
-              `The store refused to count the failure of ${name} for the batch ${counted.id} (${this.#message(refused)}) — the job fails without being counted: queue:retry it once every worker runs the newer release.`,
+              `The store refused to count the failure of ${name} for the batch ${counted.id} (${this.#message(refused)}) — the job fails without being counted: queue:retry it once every worker runs the newer release. Once the batch is cancelled, the retry does not run and is counted as failed, and its entry stays.`,
             ),
         );
       uncounted = true;
