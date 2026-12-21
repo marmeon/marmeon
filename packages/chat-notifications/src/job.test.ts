@@ -45,7 +45,7 @@ interface Calls {
   signals: AbortSignal[];
 }
 
-function context(): JobContext & { calls: Calls } {
+function context(attempt = 1): JobContext & { calls: Calls } {
   const calls: Calls = { released: [], failed: [], signals: [] };
   const controller = new AbortController();
 
@@ -53,7 +53,7 @@ function context(): JobContext & { calls: Calls } {
     calls,
     id: 'job-1',
     name: 'marmeon.chat',
-    attempt: 1,
+    attempt,
     tries: 5,
     queue: 'default',
     connection: 'sync',
@@ -128,7 +128,7 @@ describe('SendQueuedChatMessage', () => {
 
     await job.handle({ to: { name: 'ops' }, content: content() }, run);
     expect(count).toBe(1);
-    expect(run.calls.released).toEqual([7]);
+    expect(run.calls.released).toEqual([10]);
     await job.handle({ to: { name: 'ops' }, content: content() }, run);
     expect(count).toBe(2);
     expect(await Promise.all(http.requests.map((request) => request.clone().json()))).toEqual([{ render: 1 }, { render: 2 }]);
@@ -142,17 +142,52 @@ describe('SendQueuedChatMessage', () => {
     expect(await http.requests[0]?.clone().json()).toMatchObject({ embeds: expect.any(Array) });
   });
 
-  it('releases the job for the seconds the webhook asks for when it throttles, and for a 503 that names them', async () => {
+  it('releases the job for the seconds the webhook asks for, or its backoff when that is longer, for a throttle and for a 503 that names them', async () => {
     const { http, job } = setup();
 
     http.respond(/./, reply(429, 'rate_limited', { 'retry-after': '7' }));
     const run = context();
 
     await job.handle({ to: { name: 'ops' }, content: content() }, run);
-    expect(run.calls).toEqual({ released: [7], failed: [], signals: [] });
+    expect(run.calls).toEqual({ released: [10], failed: [], signals: [] });
     http.respond(/./, reply(503, '', { 'retry-after': '12' }));
     await job.handle({ to: { name: 'ops' }, content: content() }, run);
-    expect(run.calls.released).toEqual([7, 12]);
+    expect(run.calls.released).toEqual([10, 12]);
+  });
+
+  it('never waits less than its own backoff for the attempt: a burst of 429 with Retry-After 1 waits 10, 60, 300, 300 and fails on the last try', async () => {
+    const { http, job } = setup();
+    const released: unknown[] = [];
+    let failedWith: unknown;
+
+    http.respond(/./, () => reply(429, 'rate_limited', { 'retry-after': '1' }));
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      const run = context(attempt);
+
+      failedWith = await job.handle({ to: { name: 'ops' }, content: content() }, run).catch((caught: unknown) => caught);
+      released.push(...run.calls.released);
+    }
+
+    expect(released).toEqual([10, 60, 300, 300]);
+    expect(released.reduce<number>((sum, delay) => sum + (delay as number), 0)).toBeGreaterThanOrEqual(670);
+    expect(failedWith).toBeInstanceOf(ChatDeliveryError);
+    http.assertSentCount(5);
+  });
+
+  it('waits a Retry-After longer than its backoff, and never more than an hour', async () => {
+    for (const [header, attempt, expected] of [
+      ['900', 1, 900],
+      ['900', 4, 900],
+      ['301', 4, 301],
+      ['7200', 2, 3600],
+    ] as const) {
+      const { http, job } = setup();
+      const run = context(attempt);
+
+      http.respond(/./, reply(429, 'rate_limited', { 'retry-after': header }));
+      await job.handle({ to: { name: 'ops' }, content: content() }, run);
+      expect(run.calls.released, `${header} on attempt ${attempt}`).toEqual([expected]);
+    }
   });
 
   it('rethrows what a retry may fix, so the backoff applies: a throttle without seconds, a 5xx, a network failure', async () => {
@@ -444,7 +479,12 @@ describe('SendQueuedChatMessage waiting for a Retry-After', () => {
       await app.container.make(ChatNotifier).queue({ to: 'ops', text: 'Deploy done' });
       for (let round = 1; round <= 4; round++) {
         expect(await queue.work(), `round ${round}`).toMatchObject({ released: 1, failed: 0 });
-        clock.travel({ seconds: 7 });
+        // the job's own backoff for the try is longer than the 7 seconds the webhook asked for: one second short of it, nothing is claimable
+        const need = [10, 60, 300, 300][round - 1]!;
+
+        clock.travel({ seconds: need - 1 });
+        expect(await queue.work(), `round ${round} before its backoff`).toMatchObject({ released: 0, failed: 0 });
+        clock.travel({ seconds: 1 });
       }
 
       expect(await queue.work()).toMatchObject({ released: 0, failed: 1 });
