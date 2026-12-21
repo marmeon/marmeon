@@ -1,3 +1,4 @@
+import { MIGRATIONS_LINKED_OUT, migrationsLinkedOut, tree } from '../../../scripts/test/link-refusal.js';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createApplication, defineModule, env, type ConfigDefinition, type ServiceProviderClass } from '@marmeon/core';
@@ -557,6 +558,23 @@ describe('make:session-table', () => {
 
     return root;
   }
+
+  it('writes nothing when its migrations directory is a link out of the project', async () => {
+    const root = app();
+    const lines: string[] = [];
+    const output = {
+      success: (line: string) => lines.push(`✓ ${line}`),
+      error: (line: string) => lines.push(`✗ ${line}`),
+      warn: (line: string) => lines.push(`! ${line}`),
+      line: (line = '') => lines.push(line),
+    };
+    const outside = migrationsLinkedOut(root);
+    const before = [tree(root), tree(outside)];
+
+    expect(await command().handle({ root, args: [], options: {}, output, spawn: async () => 0 } as never)).toBe(1);
+    expect(lines).toEqual([MIGRATIONS_LINKED_OUT]);
+    expect([tree(root), tree(outside)]).toEqual(before);
+  });
 
   it('writes the migration into the system module, next to the cache tables', async () => {
     const root = app();

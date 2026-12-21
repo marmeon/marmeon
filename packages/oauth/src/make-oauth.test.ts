@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AuthServiceProvider } from '@marmeon/auth';
 import { AUTH_STUBS } from '@marmeon/auth/internal';
 import { readStubManifest, stubHash } from '@marmeon/core/internal';
 import { describe, expect, it } from 'vitest';
+import { tree } from '../../../scripts/test/link-refusal.js';
 import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { MakeOAuthCommand, NEEDED, NEEDED_FOR_TESTS, STUBS } from './make-oauth.ts';
 
@@ -424,6 +425,24 @@ describe('make:oauth', () => {
       expect(filesOf(root)).toEqual(before);
       expect(spawned).toEqual([]);
     });
+  });
+
+  it('refuses a module file with a hard link, and leaves the file it shares', async () => {
+    const root = blankApp();
+    const outside = tempDir('marmeon-make-oauth-outside-');
+
+    writeFileSync(join(outside, 'kept.txt'), 'untouched');
+    mkdirSync(join(root, 'modules/oauth'));
+    linkSync(join(outside, 'kept.txt'), join(root, 'modules/oauth/sign-in.test.ts'));
+    const before = [tree(root), tree(outside)];
+    const { input, lines, spawned } = fakeInput(root, { force: true });
+
+    expect(await new MakeOAuthCommand().handle(input)).toBe(1);
+    expect(lines).toEqual([
+      '✗ modules/oauth/sign-in.test.ts is a link, a hard link or no regular file, and --force would write through it. Remove it, then run the command again. Nothing was written.',
+    ]);
+    expect([tree(root), tree(outside)]).toEqual(before);
+    expect(spawned).toEqual([]);
   });
 
   it('refuses an app without config/app.ts, and writes nothing', async () => {

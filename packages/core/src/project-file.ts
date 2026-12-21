@@ -1,5 +1,16 @@
-import { closeSync, constants, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
-import { dirname, relative } from 'node:path';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  ftruncateSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  type Stats,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { ConfigError } from './environment.ts';
 import { escapesRoot } from './paths.ts';
 
@@ -81,6 +92,88 @@ export function writeGeneratedFile(root: string, file: string, contents: string)
       throw new ConfigError(`${name}: ${(error as Error).message} Remove it, then run the command again. Nothing was written.`, {
         cause: error,
       });
+    throw error;
+  }
+}
+
+/**
+ * Why a generator may not write `files` (absolute paths) under `root`: one of them leads out of the project through a link (a
+ * cloned repository can carry one) or is a link to nothing. `undefined` when all may be written. Check all of them before the
+ * first write.
+ */
+export function refusedWrite(root: string, files: readonly string[]): string | undefined {
+  for (const file of files) {
+    const link = escapesRoot(root, file);
+
+    if (link !== undefined)
+      return `${link.split(/[\\/]/).join('/')} leads out of the project, and the command would write through it. Replace the link with a real file or directory. Nothing was written.`;
+    if (isLinkToNothing(file))
+      return `${relative(root, file)
+        .split(/[\\/]/)
+        .join('/')} is a link to nothing, and the command would create what it points at. Remove the link. Nothing was written.`;
+  }
+
+  return undefined;
+}
+
+/**
+ * Why `--force` may not overwrite one of `files` under `root`: it exists and is a link, has other hard links or is no regular file.
+ * A link at the name is not followed, and a hard link has no path to check. `undefined` when all may be overwritten.
+ */
+export function refusedOverwrite(root: string, files: readonly string[]): string | undefined {
+  for (const file of files) {
+    let entry: Stats | undefined;
+
+    try {
+      entry = lstatSync(file, { throwIfNoEntry: false });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') continue;
+      throw error;
+    }
+
+    if (entry === undefined || (entry.isFile() && entry.nlink <= 1)) continue;
+
+    return `${relative(root, file)
+      .split(/[\\/]/)
+      .join(
+        '/',
+      )} is a link, a hard link or no regular file, and --force would write through it. Remove it, then run the command again. Nothing was written.`;
+  }
+
+  return undefined;
+}
+
+/**
+ * The first symbolic link on the way from `base` (not looked at itself) down to `file` (included), as an absolute path, wherever it
+ * leads: for a generator that refuses links even inside the project. Throws a `TypeError` when `file` is not below `base`.
+ */
+export function linkBelow(base: string, file: string): string | undefined {
+  const below = relative(base, file);
+
+  if (below === '' || below === '..' || below.startsWith(`..${sep}`) || isAbsolute(below))
+    throw new TypeError(`${file} is not below ${base}.`);
+  let path = base;
+
+  for (const part of below.split(sep)) {
+    path = join(path, part);
+
+    try {
+      if (lstatSync(path).isSymbolicLink()) return path;
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined;
+      throw error;
+    }
+  }
+
+  return undefined;
+}
+
+function isLinkToNothing(file: string): boolean {
+  try {
+    return lstatSync(file).isSymbolicLink() && !existsSync(file);
+  } catch (error) {
+    // Nothing there, or a file where a directory should be: no link.
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
     throw error;
   }
 }

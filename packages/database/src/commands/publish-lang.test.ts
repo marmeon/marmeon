@@ -15,6 +15,7 @@ import type { Application, ServiceProviderClass } from '@marmeon/core';
 import { stubHash } from '@marmeon/core/internal';
 import type { CommandInput } from 'marmeon';
 import { describe, expect, it } from 'vitest';
+import { tree } from '../../../../scripts/test/link-refusal.js';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import { DE, EN, installLangPackage } from '../__fixtures__/lang-packages.ts';
 import { PublishCommand } from './publish.ts';
@@ -245,6 +246,20 @@ describe('publish --only=lang', () => {
     expect(code).toBe(1);
     expect(readFileSync(join(outside, 'secret.ts'), 'utf8')).toBe('KEEP');
     expect(existsSync(join(app.root, 'lang/marmeon/de.ts'))).toBe(false);
+  });
+
+  it('refuses marmeon-stubs.json as a link to nothing inside the project, and creates nothing behind it', async () => {
+    const app = makeApp();
+
+    symlinkSync(join(app.root, 'gone.json'), join(app.root, 'marmeon-stubs.json'));
+    const before = tree(app.root);
+    const { code, lines } = await publish(app);
+
+    expect(code).toBe(1);
+    expect(lines).toEqual([
+      '✗ marmeon-stubs.json is a link to nothing, and the command would create what it points at. Remove the link. Nothing was written.',
+    ]);
+    expect(tree(app.root)).toEqual(before);
   });
 
   it('writes nothing when marmeon-stubs.json is of a newer format', async () => {

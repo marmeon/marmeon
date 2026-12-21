@@ -1,3 +1,4 @@
+import { MIGRATIONS_LINKED_OUT, migrationsLinkedOut, tree } from '../../../scripts/test/link-refusal.js';
 import { createApplication } from '@marmeon/core';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,6 +23,17 @@ function run(root: string, options: Record<string, string> = {}) {
 }
 
 describe('make:uploads-table', () => {
+  it('writes nothing when its migrations directory is a link out of the project', async () => {
+    const root = tempDir('marmeon-uploads-table-');
+    const { lines, input } = run(root);
+    const outside = migrationsLinkedOut(root);
+    const before = [tree(root), tree(outside)];
+
+    expect(await command().handle(input)).toBe(1);
+    expect(lines).toEqual([MIGRATIONS_LINKED_OUT]);
+    expect([tree(root), tree(outside)]).toEqual(before);
+  });
+
   it('writes the migration of temporary_uploads into the system module, next to the cache and session tables', async () => {
     const root = tempDir('marmeon-uploads-table-');
 

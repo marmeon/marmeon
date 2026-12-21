@@ -1,3 +1,4 @@
+import { MIGRATIONS_LINKED_OUT, migrationsLinkedOut, tree } from '../../../scripts/test/link-refusal.js';
 import { createApplication } from '@marmeon/core';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -37,6 +38,17 @@ function run(root: string, options: Record<string, string> = {}) {
 }
 
 describe('make:notifications-table', () => {
+  it('writes nothing when its migrations directory is a link out of the project', async () => {
+    const root = app();
+    const { lines, input } = run(root);
+    const outside = migrationsLinkedOut(root);
+    const before = [tree(root), tree(outside)];
+
+    expect(await command().handle(input)).toBe(1);
+    expect(lines).toEqual([MIGRATIONS_LINKED_OUT]);
+    expect([tree(root), tree(outside)]).toEqual(before);
+  });
+
   it('writes a migration that runs on NOTIFICATIONS_CONNECTION — where the database channel looks', async () => {
     const { default: migration } = (await import(NOTIFICATIONS_MIGRATION.href)) as { default: Migration };
     const on = async (env: Record<string, string>) => {

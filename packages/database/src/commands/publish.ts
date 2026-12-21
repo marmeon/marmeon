@@ -11,6 +11,7 @@ import {
   printable,
   readStubManifest,
   recordStubSet,
+  refusedWrite,
   stampsBehind,
   STUB_MANIFEST,
   stubHash,
@@ -26,7 +27,7 @@ import {
 } from '../package-migrations.ts';
 import { installRoot } from '../workspace.ts';
 import { describeLang, langState, noLang, readLangPackages, writeLang, type Installed } from './publish-lang.ts';
-import { appMigrations, findMigration, publishMigration, SYSTEM_MODULE } from './publish-migration.ts';
+import { appMigrations, findMigration, migrationFile, publishMigration, SYSTEM_MODULE } from './publish-migration.ts';
 
 const KEBAB = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 /** A valid npm package name: never a path. */
@@ -925,6 +926,14 @@ export class PublishCommand {
     }
 
     for (const warning of accepted.warnings) output.warn(warning);
+    const unwritable = refusedWrite(input.root, [join(input.root, STUB_MANIFEST)]);
+
+    if (unwritable !== undefined) {
+      output.error(unwritable);
+
+      return 1;
+    }
+
     if ('forget' in accepted) {
       forget(input.root, accepted.forget.package);
       output.success(`${name} ${accepted.forget.reason}, so its migrations are no longer recorded in ${STUB_MANIFEST}`);
@@ -1252,6 +1261,14 @@ function write(
     return 1;
   }
 
+  const unwritable = refusedWrite(input.root, writtenBy(input.root, plans, timed.stamps, recording));
+
+  if (unwritable !== undefined) {
+    output.error(unwritable);
+
+    return 1;
+  }
+
   // A write that fails after the plan leaves the files before it: say which, so the person can run publish again or remove them.
   const known = new Set([...before.byName.values()].map((found) => found.path));
   const indexes = () =>
@@ -1329,6 +1346,27 @@ function write(
   output.line('Then: marmeon migrate');
 
   return 0;
+}
+
+/** Every path `write` creates or edits for `plans`, a folder before what lies in it. `stamps` holds one per missing file, in order. */
+function writtenBy(root: string, plans: readonly Plan[], stamps: readonly Date[], recording: boolean): string[] {
+  const modules = join(root, 'modules');
+  const paths: string[] = [];
+  let next = 0;
+
+  for (const plan of plans) {
+    if (plan.missing.length === 0) continue;
+    const directory = join(modules, plan.module!);
+
+    paths.push(modules, directory, join(directory, 'index.ts'), join(directory, 'migrations'));
+    for (const file of plan.missing) paths.push(migrationFile(directory, file.name, stamps[next++]!));
+    // A module that is created is registered there.
+    if (!existsSync(directory)) paths.push(join(root, 'bootstrap', 'app.ts'));
+  }
+
+  if (recording && plans.some((plan) => plan.unrecordable === undefined)) paths.push(join(root, STUB_MANIFEST));
+
+  return paths;
 }
 
 /**

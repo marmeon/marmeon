@@ -3,9 +3,12 @@ import { join, relative, sep } from 'node:path';
 import { CommandArgumentsError, editDefinitionFile, importedBindings } from '@marmeon/core';
 import {
   escapesRoot,
+  linkBelow,
   packageJsonText,
   readStubManifest,
   recordStubSet,
+  refusedOverwrite,
+  refusedWrite,
   removeLeftovers,
   STUB_MANIFEST,
   stubHash,
@@ -56,6 +59,33 @@ const exact = (names: readonly string[]) =>
 /** The names for `marmeon add`, which takes a framework package short (`@marmeon/redis` as `redis`). */
 const shortNames = (names: readonly string[]) =>
   names.map((name) => (name.startsWith('@marmeon/') ? name.slice('@marmeon/'.length) : name)).join(' ');
+
+/**
+ * Why `make:auth` may not write what the `escapesRoot` check lets through: a link to nothing at `modules` or the manifest, a link
+ * inside the project at `modules/auth` or on the way to a module file it writes, or such a file that has other hard links or is no
+ * regular file. The migrations have their own check.
+ */
+function refusedModuleWrite(root: string, source: string, target: string): string | undefined {
+  const modules = join(root, 'modules');
+  const toNothing = refusedWrite(root, [modules, join(root, STUB_MANIFEST)]);
+
+  if (toNothing !== undefined) return toNothing;
+  const templates = (readdirSync(source, { recursive: true }) as string[]).filter(
+    (file) => file !== 'migrations' && !file.startsWith(`migrations${sep}`),
+  );
+
+  for (const path of [target, ...templates.map((file) => join(target, file))]) {
+    const link = linkBelow(modules, path);
+
+    if (link !== undefined)
+      return `${relative(root, link).split(sep).join('/')} is a link, and make:auth would write through it. Replace the link with a real file or directory, then run marmeon make:auth again. Nothing was written.`;
+  }
+
+  return refusedOverwrite(
+    root,
+    templates.filter((file) => statSync(join(source, file)).isFile()).map((file) => join(target, file)),
+  );
+}
 
 /**
  * `marmeon make:auth`: writes a complete auth module into the app — sign-in, registration, remember-me, password reset,
@@ -117,6 +147,14 @@ export class MakeAuthCommand {
 
         return 1;
       }
+    }
+
+    const unwritable = refusedModuleWrite(input.root, source, target);
+
+    if (unwritable !== undefined) {
+      input.output.error(unwritable);
+
+      return 1;
     }
 
     // Read before anything is written: a manifest of a newer Marmeon is not ours to overwrite, and then the module is not either.

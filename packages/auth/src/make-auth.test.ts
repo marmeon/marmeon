@@ -2,6 +2,7 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -19,6 +20,7 @@ import { formatAccessProblems } from '@marmeon/router/internal';
 import { describe, expect, it } from 'vitest';
 import { projectApp } from '@marmeon/database/internal';
 import { AUTH_STYLES_IMPORT, MakeAuthCommand, NEEDED, NEEDED_FOR_TESTS, planKitMigrations, STUBS } from './make-auth.ts';
+import { tree } from '../../../scripts/test/link-refusal.js';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
@@ -458,6 +460,74 @@ describe('make:auth', () => {
       symlinkSync(join(root, 'shared'), join(root, 'modules'), 'dir');
       expect(await new MakeAuthCommand().handle(fakeInput(root).input)).toBe(0);
       expect(existsSync(join(root, 'shared/auth/routes.ts'))).toBe(true);
+    });
+  });
+
+  describe('a link inside the project at or below modules/auth', () => {
+    const through = (path: string) =>
+      `✗ ${path} is a link, and make:auth would write through it. Replace the link with a real file or directory, then run marmeon make:auth again. Nothing was written.`;
+    const toNothing = (path: string) =>
+      `✗ ${path} is a link to nothing, and the command would create what it points at. Remove the link. Nothing was written.`;
+    const link = (root: string, aim: string, path: string) => {
+      mkdirSync(join(root, path, '..'), { recursive: true });
+      rmSync(join(root, path), { recursive: true, force: true });
+      symlinkSync(aim, join(root, path));
+    };
+    const folder = (root: string, path: string) => {
+      mkdirSync(join(root, 'modules/elsewhere'), { recursive: true });
+      link(root, join(root, 'modules/elsewhere'), path);
+    };
+    const cases: [string, (root: string, outside: string) => void, string, { force?: boolean }][] = [
+      ['modules/auth as a link', (root) => folder(root, 'modules/auth'), through('modules/auth'), { force: true }],
+      [
+        'a directory of the module as a link',
+        (root) => folder(root, 'modules/auth/controllers'),
+        through('modules/auth/controllers'),
+        { force: true },
+      ],
+      [
+        'a module file as a link to another file',
+        (root) => link(root, join(root, 'README.md'), 'modules/auth/routes.ts'),
+        through('modules/auth/routes.ts'),
+        { force: true },
+      ],
+      [
+        'a module file as a link to nothing',
+        (root) => link(root, join(root, 'gone'), 'modules/auth/routes.ts'),
+        through('modules/auth/routes.ts'),
+        { force: true },
+      ],
+      [
+        'a module file with a hard link',
+        (root, outside) => {
+          mkdirSync(join(root, 'modules/auth'));
+          linkSync(join(outside, 'kept.txt'), join(root, 'modules/auth/routes.ts'));
+        },
+        '✗ modules/auth/routes.ts is a link, a hard link or no regular file, and --force would write through it. Remove it, then run the command again. Nothing was written.',
+        { force: true },
+      ],
+      ['modules as a link to nothing', (root) => link(root, join(root, 'gone'), 'modules'), toNothing('modules'), {}],
+      [
+        'marmeon-stubs.json as a link to nothing',
+        (root) => link(root, join(root, 'gone.json'), 'marmeon-stubs.json'),
+        toNothing('marmeon-stubs.json'),
+        {},
+      ],
+    ];
+
+    it.each(cases)('refuses %s, and writes nothing', async (_name, prepare, message, options) => {
+      const root = blankApp();
+      const outside = tempDir('marmeon-make-auth-outside-');
+
+      writeFileSync(join(outside, 'kept.txt'), 'untouched');
+      prepare(root, outside);
+      const before = [tree(root), tree(outside)];
+      const { input, lines, spawned } = fakeInput(root, options);
+
+      expect(await new MakeAuthCommand().handle(input)).toBe(1);
+      expect(lines).toEqual([message]);
+      expect([tree(root), tree(outside)]).toEqual(before);
+      expect(spawned).toEqual([]);
     });
   });
 

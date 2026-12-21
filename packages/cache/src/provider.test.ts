@@ -1,3 +1,4 @@
+import { MIGRATIONS_LINKED_OUT, migrationsLinkedOut, tree } from '../../../scripts/test/link-refusal.js';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
@@ -397,6 +398,17 @@ describe('make:cache-table', () => {
 
     return { input: { root, args: [], options, output, spawn: async () => 0 } as never, lines };
   }
+
+  it('writes nothing when its migrations directory is a link out of the project', async () => {
+    const root = app();
+    const { input: run, lines } = input(root);
+    const outside = migrationsLinkedOut(root);
+    const before = [tree(root), tree(outside)];
+
+    expect(await command().handle(run)).toBe(1);
+    expect(lines).toEqual([MIGRATIONS_LINKED_OUT]);
+    expect([tree(root), tree(outside)]).toEqual(before);
+  });
 
   it('writes the migration into the system module, creating and registering the module', async () => {
     const root = app();
