@@ -531,6 +531,34 @@ describe('make:auth', () => {
     });
   });
 
+  const sharedEntries: [string, (root: string, shared: string) => void][] = [
+    ['is a hard link', (root, shared) => linkSync(shared, join(root, 'bootstrap/client.tsx'))],
+    [
+      'links to a hard-linked file of the project',
+      (root, shared) => {
+        // As a package manager does it: the file in the project is one of its store.
+        mkdirSync(join(root, 'vendor/pkg'), { recursive: true });
+        linkSync(shared, join(root, 'vendor/pkg/index.js'));
+        symlinkSync(join(root, 'vendor/pkg/index.js'), join(root, 'bootstrap/client.tsx'));
+      },
+    ],
+  ];
+
+  it.each(sharedEntries)('leaves a client entry that %s, and prints the import line', async (_name, share) => {
+    const root = blankApp();
+    const shared = join(tempDir('marmeon-make-auth-outside-'), 'shared.js');
+
+    copyFileSync(join(root, 'bootstrap/client.tsx'), shared);
+    rmSync(join(root, 'bootstrap/client.tsx'));
+    share(root, shared);
+    const before = readFileSync(shared, 'utf8');
+    const { input, lines } = fakeInput(root);
+
+    expect(await new MakeAuthCommand().handle(input)).toBe(0);
+    expect(readFileSync(shared, 'utf8')).toBe(before);
+    expect(lines).toContain(`Import its styles in the app's client entry: ${AUTH_STYLES_IMPORT}`);
+  });
+
   describe('--force and the files of an earlier kit', () => {
     const key = '@marmeon/auth:react/modules/auth';
     const old = 'modules/auth/controllers/CreateAccessTokenController.ts';

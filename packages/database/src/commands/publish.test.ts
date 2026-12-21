@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -1683,6 +1684,26 @@ describe('marmeon publish: links', () => {
     expect(code).toBe(1);
     expect(lines).toEqual([refusalFor(STUB_MANIFEST, 'a link to nothing')]);
     expect(tree(root)).toEqual(before);
+  });
+
+  it('does not refuse a linked migrations folder when there is nothing to write', async () => {
+    const root = makeApp();
+
+    expect((await publish(root)).code).toBe(0);
+    const outside = tempDir('marmeon-publish-outside-');
+    const migrations = join(root, 'modules/permissions/migrations');
+
+    cpSync(migrations, outside, { recursive: true });
+    rmSync(migrations, { recursive: true });
+    symlinkSync(outside, migrations);
+    // Without the manifest: its entries for files that now lie outside the project are dropped.
+    const files = () => Object.entries(tree(root)).filter(([path]) => path !== STUB_MANIFEST);
+    const before = [files(), tree(outside)];
+    const { code, lines } = await publish(root);
+
+    expect(code).toBe(0);
+    expect(lines.at(-1)).toBe('✓ Nothing to publish — every migration of @acme/perm is in your app');
+    expect([files(), tree(outside)]).toEqual(before);
   });
 
   it('writes nothing for the first of several packages when only the second is refused', async () => {

@@ -497,9 +497,15 @@ export const AUTH_STYLES_IMPORT = "import '../modules/auth/auth.css';";
 /** Adds the import of `modules/auth/auth.css` after the client entry's last import — or says it cannot. */
 function importStyles(file: string): 'added' | 'present' | 'manual' {
   if (!existsSync(file)) return 'manual';
+  // Followed: the entry may be a link inside the project. Reading a FIFO or a device would hang, so it is not even read.
+  const entry = statSync(file);
+
+  if (!entry.isFile()) return 'manual';
   const source = readFileSync(file, 'utf8');
 
   if (source.includes('modules/auth/auth.css')) return 'present';
+  // A hard link shares its content, with a package manager's store for one: writing would change the other names too.
+  if (entry.nlink > 1) return 'manual';
   // oxlint-disable-next-line regexp/no-super-linear-backtracking -- the text is the app's source that the generator edits
   const lastImport = [...source.matchAll(/^import .*;.*$/gm)].at(-1);
 
