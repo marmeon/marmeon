@@ -2,10 +2,14 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { TransactionError, TransactionFinishedError } from '@marmeon/core';
 import {
   anyTransactionOf,
+  endLevelHold,
+  holdInLevels,
   leftTransactionOf,
+  openLevelHold,
   refuseSavepointOutside,
   transactionOf,
   withCode,
+  type LevelHold,
   type TransactionFrame,
 } from '@marmeon/core/internal';
 import {
@@ -190,6 +194,11 @@ export class MarmeonDriver implements Driver {
     { readonly connection: DatabaseConnection; readonly frame: TransactionFrame; released: boolean }
   >();
 
+  /**
+   * The level of a lease (Kysely's own transaction) inside a transaction, per connection: it holds the work of the frames and units
+   * above it until it ends (`holdInLevels` of `@marmeon/core/internal`).
+   */
+  readonly #holds = new WeakMap<DatabaseConnection, Map<number, LevelHold>>();
   /** The levels the begins of one lease opened, in order: the last is the one its commit or rollback ends. */
   readonly #leaseLevels = new WeakMap<DatabaseConnection, number[]>();
   /** How many levels of a lease an end of another owner took: until its own rollback, the lease refuses every statement. */
@@ -936,8 +945,30 @@ export class MarmeonDriver implements Driver {
       // Overwriting what an owner of an earlier run left on this level.
       levels.set(depth + 1, owner);
       this.#unowned.get(connection)?.delete(depth + 1);
-      if (lease) this.#leaseLevels.set(executor, [...(this.#leaseLevels.get(executor) ?? []), depth + 1]);
-      else this.#levelOf.set(owner as TransactionFrame, depth + 1);
+      if (lease) {
+        this.#leaseLevels.set(executor, [...(this.#leaseLevels.get(executor) ?? []), depth + 1]);
+
+        if (depth > 0 && !this.#units.has(executor)) {
+          let holds = this.#holds.get(connection);
+
+          if (!holds) this.#holds.set(connection, (holds = new Map()));
+          // Overwriting a leftover of an earlier run at this depth: it was ended already, or its frame settled it.
+          holds.set(depth + 1, openLevelHold());
+        }
+      } else {
+        this.#levelOf.set(owner as TransactionFrame, depth + 1);
+
+        // Only a frame inside a frame of this driver is held: under isolate() the app's outermost level is a savepoint, and the frame above
+        // it has no frame around it (in production it has a connection of its own).
+        let around = (owner as TransactionFrame).parent;
+
+        while (around && around.owner !== this) around = around.parent;
+        if (depth > 0 && around) {
+          const holds = this.#holdsBelow(connection, depth + 1);
+
+          if (holds.length > 0) holdInLevels(owner as TransactionFrame, holds);
+        }
+      }
     } else {
       let marks = this.#unowned.get(connection);
 
@@ -946,6 +977,34 @@ export class MarmeonDriver implements Driver {
     }
 
     this.#tainted.get(connection)?.delete(depth + 1);
+  }
+
+  /**
+   * The holds of the levels of a lease below `level` (innermost first) that no frame or unit separates from it. The rows of the levels
+   * above a lease's level go with its rollback, whoever wrote them, so their work waits for it; a frame or unit level below holds
+   * the work by its own means.
+   */
+  #holdsBelow(connection: DatabaseConnection, level: number): LevelHold[] {
+    const found: LevelHold[] = [];
+    const levels = this.#frameLevels.get(connection);
+
+    for (let below = level - 1; below >= 1; below--) {
+      if (this.#unowned.get(connection)?.has(below)) continue;
+      const entry = levels?.get(below) as DatabaseConnection | undefined;
+
+      if (
+        entry === undefined ||
+        !this.#leases.has(entry) ||
+        !this.#leaseLevels.get(entry)?.includes(below) ||
+        this.#units.has(entry)
+      )
+        break;
+      const hold = this.#holds.get(connection)?.get(below);
+
+      if (hold) found.push(hold);
+    }
+
+    return found;
   }
 
   /** The level of `connection` that was just opened is a new one: see {@link #levelIds}. */
@@ -1031,6 +1090,7 @@ export class MarmeonDriver implements Driver {
 
     return {
       host,
+      holds: this.#holdsBelow(connection, this.#leaseLevels.get(view)!.at(-1)!),
       run: async <R>(work: () => Promise<R>): Promise<R> => {
         let result: R;
 
@@ -1180,9 +1240,16 @@ export class MarmeonDriver implements Driver {
     // A failing `release` taints the level below, which it did not abort before: only a level that was tainted already stays so.
     const outerTainted = this.#tainted.get(connection)?.has(depth) ?? false;
     const marks = this.#marks;
+    // The hold of a lease's own level: its work goes on when the release succeeded.
+    const hold =
+      this.#leases.has(executor) && !this.#units.has(executor) ? this.#holds.get(connection)?.get(depth + 1) : undefined;
 
     try {
       await executor.executeQuery(control(`release savepoint ${savepoint(depth)}`));
+      if (hold) {
+        if (this.#holds.get(connection)?.get(depth + 1) === hold) this.#holds.get(connection)!.delete(depth + 1);
+        endLevelHold(hold, 'committed');
+      }
     } catch (error) {
       // Kysely rolls this level back next.
       if (this.#depth.get(connection) === depth) {
@@ -1540,6 +1607,18 @@ export class MarmeonDriver implements Driver {
 
         if (at < 0) continue;
         stack.splice(at, 1);
+
+        // The level ended before its end statement is queued: an end that took it, or a rollback, is a rollback for the work it holds.
+        // Synchronous, and it runs no app code.
+        if (!this.#units.has(entry as DatabaseConnection) && (outcome === 'rolled back' || entry !== ending)) {
+          const hold = this.#holds.get(connection)?.get(level);
+
+          if (hold) {
+            this.#holds.get(connection)!.delete(level);
+            endLevelHold(hold, 'rolled back');
+          }
+        }
+
         if (entry !== ending) {
           this.#leaseLost.set(entry as DatabaseConnection, (this.#leaseLost.get(entry as DatabaseConnection) ?? 0) + 1);
           // The refusal covers the window in which a statement of the unit could still land in the transaction that contained it: the outermost
@@ -2160,6 +2239,8 @@ const LEVEL_OWNER = new AsyncLocalStorage<{ driver: MarmeonDriver; connection: D
 export interface TransactionLevel {
   /** The transaction of the app the level's work belongs to, when it has one: what the work registers waits for the level (`runInSavepoint` of `@marmeon/core/internal`). */
   readonly host: TransactionFrame | undefined;
+  /** The levels of a `db.transaction()` of the app below the level that hold the work of its write until they end. */
+  readonly holds: readonly LevelHold[];
   /** Runs `work` in the level, then releases it, or rolls back to it when `work` throws or the level cannot be released. */
   run<R>(work: () => Promise<R>): Promise<R>;
 }

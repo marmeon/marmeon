@@ -63,13 +63,17 @@ export { parseSync } from './oxc.ts';
 export { sourceComments, stringLiterals } from './string-literals.ts';
 export {
   TransactionFrame,
+  type LevelHold,
   addAfterCommitOf,
   afterTransactionEnds,
   anyTransactionOf,
   bindTransaction,
   errOfRollback,
+  endLevelHold,
   followsTransaction,
+  holdInLevels,
   leftTransactionOf,
+  openLevelHold,
   openTransactionOf,
   outermostTransaction,
   refuseSavepointOutside,

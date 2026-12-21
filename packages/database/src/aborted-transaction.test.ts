@@ -847,6 +847,41 @@ describe.each(drivers)('a transaction callback that throws the marker of an abor
     await nextTransactionBegins();
   });
 
+  it("a db.transaction() that Kysely leaves open inside transaction(): the outer transaction is rolled back with D24, the nested one's after-commit work does not run and its after-rollback work runs once", async () => {
+    await clear();
+    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+
+    try {
+      const ran: string[] = [];
+      const outcome = await settle(
+        connections.transaction(async () => {
+          await sql`insert into marker_notes values (1)`.execute(connections.get());
+          await opened(async (trx) => {
+            await sql`insert into marker_notes values (2)`.execute(trx);
+            await connections.transaction(async () => {
+              await sql`insert into marker_notes values (3)`.execute(connections.get());
+              await afterCommit(() => void ran.push('nested commit'));
+              await afterRollback(() => void ran.push('nested rollback'));
+            });
+            throw new AbortedTransactionError();
+          });
+
+          return ok('done');
+        }),
+      );
+
+      expect(outcome.resolved).toBe(false);
+      expect(outcome.error).toBeInstanceOf(TransactionError);
+      expect((outcome.error as Error).message).toContain(releasedOpen('default'));
+      expect(await ids()).toEqual([]);
+      expect(ran).toEqual(['nested rollback']);
+    } finally {
+      warn.mockRestore();
+    }
+
+    await nextTransactionBegins();
+  });
+
   it('a repository whose connections have no transaction() returns that very error and writes nothing', async () => {
     await clear();
     const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});

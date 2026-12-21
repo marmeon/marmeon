@@ -108,7 +108,7 @@ runs every job **outside** any transaction, and so do the `sync` connection and 
 `connections.transaction()`, `queue.using(trx).dispatch(…)` writes through the `trx` it hands you and follows the transaction like
 `queue.dispatch()` does: `JobQueued` fires after the commit and not at all after a rollback, a `sync` job runs after the commit, and a
 unique job's lock is freed when the transaction rolls back. `JobQueued` does not fire either when a savepoint around the dispatch rolls
-back (a nested `transaction()`, or a write of a repository that runs in a savepoint, such as `tryInsert()`), and a `sync` job does not run then.
+back (a nested `transaction()`, or a write of a repository that runs in a savepoint, such as `tryInsert()`), and a `sync` job does not run then. The same holds when a `db.transaction()` of yours around that nested `transaction()`, repository write, batch or flow rolls back.
 `queue.using()` takes only a transaction: the connection itself, or anything else, throws a `QueueError`.
 On MySQL, a claim with the `database` driver through `queue.using(trx)`, or by a driver on a transaction of yours, is refused with a `QueueError` unless that transaction began at `READ COMMITTED` ([MySQL](#mysql)).
 

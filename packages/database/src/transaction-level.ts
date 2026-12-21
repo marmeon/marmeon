@@ -20,8 +20,8 @@ const NONE = Symbol('no level');
  * transaction is refused with a `TypeError` before anything is asked of it. `work` must not wait for the transaction around it to end.
  *
  * Inside `connections.transaction()`, after-commit and after-rollback work registered inside `work` waits for the level: it is dropped, or
- * run, when the level rolls back. A `db.transaction()` or `startTransaction()` of your own, inside `connections.transaction()`, holds nothing back, and neither does a handle
- * that no Marmeon driver owns (`otherwise` runs as it is). A level for a transaction of `connections.transaction()` that is started from a
+ * run, when the level rolls back. Inside a `db.transaction()` or `startTransaction()` of your own, the work waits for that one too: its rollback drops after-commit work and defers after-rollback work until the outermost transaction has ended (`docs/transactions.md#after-a-rollback`). A handle
+ * that no Marmeon driver owns holds nothing back (`otherwise` runs as it is). A level for a transaction of `connections.transaction()` that is started from a
  * call chain outside that transaction's callback is refused with a `TransactionError` before it sends anything.
  * @internal
  */
@@ -39,5 +39,5 @@ export function withinTransactionLevel<R>(
         return openTransactionLevel(held) ?? NONE;
       }),
     )
-    .then((level) => (level === NONE ? otherwise() : runInSavepoint(level.host, () => level.run(work))));
+    .then((level) => (level === NONE ? otherwise() : runInSavepoint(level.host, () => level.run(work), level.holds)));
 }
