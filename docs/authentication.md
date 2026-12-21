@@ -332,7 +332,8 @@ at once cannot all slip past a limit. An app with its own login controller has t
 A held-up attempt checks no password, the right one included, and does no hashing. Past the account's ceiling waiting does not
 help: the way back in is a [password reset](passwords.md) or a [passkey](passkeys.md). For an identifier without an account the
 answer, the lookup and the count are the same as for one with an account, so the limit tells nothing about which addresses exist.
-A password sign-in of the owner, a sign-in by passkey or second factor, and a password reset start the account's count over; a
+A password sign-in of the owner, a sign-in by passkey or second factor, a sign-in by `signIn()` or a provider account, and a
+password reset start the account's count over; a
 right password clears the minute of that client. A sign-in through the remember-me cookie does not: a stolen cookie must not
 reset the budget of guesses. Refusals of the ceiling wait as long as a wrong password does. The spellings of an address that differ in case or surrounding spaces share their
 counts.

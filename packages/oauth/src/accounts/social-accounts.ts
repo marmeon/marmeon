@@ -6,6 +6,7 @@ import {
   claimTransaction,
   CONFIRM_REAUTHENTICATED,
   idOf,
+  SIGN_IN_WHILE,
   type Reauthenticator,
 } from '@marmeon/auth/internal';
 import { err, EventDispatcher, inTransaction, ok, type Clock, type Logger, type Result } from '@marmeon/core';
@@ -514,14 +515,17 @@ export class SocialAccounts {
   }
 
   /**
-   * Signs `user` in and looks the link `linked` up once more now that the sign-in ran, whatever it came to: the account may have been
-   * unlinked, or moved, since it was written or touched (a password reset removes the links of an unconfirmed address and rotates the
-   * credentials). A sign-in for a link that is gone is undone, a waiting second factor included (`signOut()` drops a pending sign-in
-   * too), and `refused` is answered. Anything that throws from the sign-in on (the sign-in or the lookup) signs out too and rethrows the
-   * original error. `Auth` writes the session before its last steps and the session is saved on a throw; today those steps take a failed
-   * sign-in back themselves or cannot throw, so this is a second line that holds if that changes. The sign-out is unconditional on
-   * purpose: a guest whose sign-in failed on a database error loses the session's data (the intended URL, a flash, the CSRF token), but
-   * a sign-out only "when something stands" would miss a throw between the session's first write and the cached user, and fail open.
+   * Signs `user` in only while the link `linked` still stands: the account may have been unlinked, or moved, after it was written or
+   * touched (a password reset removes the links of an unconfirmed address and rotates the credentials). The link is looked up before
+   * the session is signed in and, unless a second factor holds the sign-in, again before the sign-in stands (an `unlink()` rotates no key).
+   * A link that is gone answers `refused`: nothing is signed in, no `SignedIn` or `SignedOut` event, no sign-in row, cleared count or
+   * waiting second factor, and a guest keeps their session's data (after the second check under a new session id and CSRF token). Unlinking after that
+   * ends neither the session nor a sign-in that waits for its second factor.
+   * Anything `auth[SIGN_IN_WHILE]` throws, the lookup included, signs out and rethrows the original error. `Auth` writes the session
+   * before its last steps and the session is saved on a throw; today those steps take a failed sign-in back themselves or cannot
+   * throw, so this is a second line that holds if that changes. The sign-out is unconditional on purpose: a guest whose sign-in failed
+   * on a database error loses the session's data (the intended URL, a flash, the CSRF token), but a sign-out only "when something
+   * stands" would miss a throw between the session's first write and the cached user, and fail open.
    */
   async #enterAs(
     user: AuthUser,
@@ -529,23 +533,21 @@ export class SocialAccounts {
     refused: Result<never, SocialSignInError>,
     created: boolean,
   ): Promise<Result<SocialSignIn, SocialSignInError>> {
-    let outcome: Awaited<ReturnType<Auth['signIn']>>;
-    let still: SocialAccountRecord | undefined;
+    let outcome: Awaited<ReturnType<Auth[typeof SIGN_IN_WHILE]>>;
 
     try {
-      outcome = await this.#auth.signIn(user);
-      still = await this.#store.find(linked.provider, linked.providerId);
+      outcome = await this.#auth[SIGN_IN_WHILE](user, async () => {
+        const still = await this.#store.find(linked.provider, linked.providerId);
+
+        return still !== undefined && still.id === linked.id && String(still.userId) === String(linked.userId);
+      });
     } catch (error) {
       // `signOut()` invalidates the session in its own `finally`; a failure of it must not hide the error that got us here.
       await this.#auth.signOut().catch(() => {});
       throw error;
     }
 
-    if (still === undefined || still.id !== linked.id || String(still.userId) !== String(linked.userId)) {
-      await this.#auth.signOut();
-
-      return refused;
-    }
+    if (outcome === 'refused') return refused;
 
     return ok(outcome === 'signed-in' ? { kind: 'signed-in', user, created } : { kind: 'two-factor-required' });
   }

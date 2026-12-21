@@ -370,10 +370,10 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     expect((await w.store.find('github', 'gh-1'))?.lastUsedAt?.toISOString()).toBe('2030-01-02T00:00:00.000Z');
   });
 
-  it('signs the user out again when the link is gone once they are signed in', async () => {
+  it('signs nobody in when the link is gone between the two checks', async () => {
     await w.add({ id: 1 });
     await w.store.create(1 as AuthUserId, marked('sign-in'));
-    // Deleted after `touch`, while `auth.signIn` runs.
+    // Deleted once the sign-in ran, before it is checked again.
     w.state.afterAuthSignIn = async () => void (await w.store.removeAll(1 as AuthUserId));
     expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
       ok: false,
@@ -382,11 +382,11 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     expect(w.state.signedIn).toBeUndefined();
   });
 
-  it('signs the user out again when the link was moved to another user while they were signed in', async () => {
+  it('signs nobody in when the link was moved to another user between the two checks', async () => {
     await w.add({ id: 1 });
     await w.add({ id: 2 });
     await w.store.create(1 as AuthUserId, marked('sign-in'));
-    // Deleted and made again for another user, after `touch`, while `auth.signIn` runs.
+    // Deleted and made again for another user once the sign-in ran, before it is checked again.
     w.state.afterAuthSignIn = async () => {
       await w.store.removeAll(1 as AuthUserId);
       await w.store.create(2 as AuthUserId, marked('sign-in'));
@@ -399,20 +399,45 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     expect(w.state.signedIn).toBeUndefined();
   });
 
-  it('drops a waiting second-factor sign-in when the link is gone by then', async () => {
+  it('signs nobody in when the link was made again for the same user by the time of the check', async () => {
+    await w.add({ id: 1 });
+    await w.store.create(1 as AuthUserId, marked('sign-in'));
+    // Only the id of the row tells the new link from the one that was found.
+    w.state.beforeCheck = async () => {
+      await w.store.removeAll(1 as AuthUserId);
+      await w.store.create(1 as AuthUserId, marked('sign-in'));
+    };
+
+    expect((await w.accounts.signIn(marked('sign-in'))).ok).toBe(false);
+    expect(w.state.signIns).toEqual([]);
+  });
+
+  it('signs nobody in when the row of the link names another user by the time of the check', async () => {
+    await w.add({ id: 1 });
+    await w.add({ id: 2 });
+    await w.store.create(1 as AuthUserId, marked('sign-in'));
+    // Only the user of the row tells it from the one that was found.
+    w.state.beforeCheck = async () =>
+      void (await connections.get<any>().updateTable('social_accounts').set({ user_id: 2 }).execute());
+    expect((await w.accounts.signIn(marked('sign-in'))).ok).toBe(false);
+    expect(w.state.signIns).toEqual([]);
+  });
+
+  it('holds no waiting second-factor sign-in when the link is gone by then', async () => {
     await w.add({ id: 1 });
     w.factors.factorsOf.set(1, ['totp']);
     await w.store.create(1 as AuthUserId, marked('sign-in'));
-    w.state.afterAuthSignIn = async () => void (await w.store.removeAll(1 as AuthUserId));
+    w.state.beforeCheck = async () => void (await w.store.removeAll(1 as AuthUserId));
     expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
       ok: false,
       error: { kind: 'account-exists', providerVerified: true },
     });
     expect(w.state.pending).toBeUndefined();
     expect(w.state.signedIn).toBeUndefined();
+    expect(w.state.signIns).toEqual([]);
   });
 
-  it('signs the user out again when the link vanished between its insert and the sign-in (rule 2)', async () => {
+  it('signs nobody in when the link vanished between its insert and the second check (rule 2)', async () => {
     await w.add({ id: 1, email: 'ada@example.com', emailVerified: true });
     w.state.afterAuthSignIn = async () => void (await w.store.removeAll(1 as AuthUserId));
     expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
@@ -425,7 +450,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     expect(w.state.events.length).toBe(1);
   });
 
-  it('signs the user out again when the link vanished between the registration and the sign-in (rule 3)', async () => {
+  it('signs nobody in when the link vanished between the registration and the second check (rule 3)', async () => {
     w.state.afterAuthSignIn = async () => void (await connections.get<any>().deleteFrom('social_accounts').execute());
     expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
       ok: false,
@@ -434,15 +459,16 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     expect(w.state.signedIn).toBeUndefined();
   });
 
-  it('drops a waiting second-factor sign-in when the link of a registration is gone by then', async () => {
+  it('holds no waiting second-factor sign-in when the link of a registration is gone by then', async () => {
     // Rule 3 asks for factors only at the sign-in: the user the registration made has a second factor.
     vi.spyOn(w.factors, 'factors').mockResolvedValue(['totp']);
-    w.state.afterAuthSignIn = async () => void (await connections.get<any>().deleteFrom('social_accounts').execute());
+    w.state.beforeCheck = async () => void (await connections.get<any>().deleteFrom('social_accounts').execute());
     const made = await w.accounts.signIn(marked('sign-in'));
 
     expect(made).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
     expect(w.state.pending).toBeUndefined();
     expect(w.state.signedIn).toBeUndefined();
+    expect(w.state.signIns).toEqual([]);
   });
 
   it('refuses a rule 2 link whose address changed hands after the lookup: no row, no event, nobody signed in', async () => {
@@ -504,24 +530,31 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     expect(await w.store.find('github', 'gh-1')).toBeUndefined();
   });
 
-  it('signs nobody in when the lookup of the link after the sign-in throws, and keeps no waiting second factor', async () => {
+  it('signs nobody in when the lookup of the link in the check of the sign-in throws, and keeps no waiting second factor', async () => {
     await w.add({ id: 1 });
     w.factors.factorsOf.set(1, ['totp']);
     await w.store.create(1 as AuthUserId, marked('sign-in'));
     const find = w.store.find.bind(w.store);
 
+    let checking = false;
+
+    w.state.beforeCheck = async () => {
+      checking = true;
+    };
+
     vi.spyOn(w.store, 'find').mockImplementation(async (provider, id) => {
-      // The first lookup finds the account; the one after `auth.signIn` breaks.
-      if (w.state.signIns.length > 0) throw new Error('find broke');
+      // The first lookup finds the account; the one of the check breaks.
+      if (checking) throw new Error('find broke');
 
       return find(provider, id);
     });
     await expect(w.accounts.signIn(marked('sign-in'))).rejects.toThrow('find broke');
+    expect(w.state.signIns).toEqual([]);
     expect(w.state.signedIn).toBeUndefined();
     expect(w.state.pending).toBeUndefined();
   });
 
-  it('signs out and rethrows the original error when auth.signIn throws after it wrote the session, a waiting second factor included', async () => {
+  it('signs out and rethrows the original error when the sign-in throws after it wrote the session, a waiting second factor included', async () => {
     await w.add({ id: 1 });
     await w.store.create(1 as AuthUserId, marked('sign-in'));
     // The session is written first and something throws after it (unreachable with today's Auth, which takes its own failures back).
@@ -535,14 +568,6 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     await expect(w.accounts.signIn(marked('sign-in'))).rejects.toThrow('listener broke');
     expect(w.state.signedIn).toBeUndefined();
     expect(w.state.pending).toBeUndefined();
-    // The link gone by then changes nothing: any throw signs out.
-    w.state.afterAuthSignIn = async () => {
-      await w.store.removeAll(1 as AuthUserId);
-      throw new Error('listener broke');
-    };
-
-    await expect(w.accounts.signIn(marked('sign-in'))).rejects.toThrow('listener broke');
-    expect(w.state.signedIn).toBeUndefined();
   });
 
   it('reads the profile once: an accessor on the object cannot show the store another identity than the checks saw', async () => {

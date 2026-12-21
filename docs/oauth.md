@@ -577,8 +577,10 @@ account that is linked already needs no binding. A bound class that cannot be bu
 1. **A linked account signs in its owner.** The provider account is found by provider and provider ID, never by address. The owner is
    signed in, or `two-factor-required` is answered when the account has a second factor, exactly as for a password. The time of the
    sign-in, the address and the nickname are noted. If the account was unlinked in the meantime, or its user is gone, nobody is signed in
-   and the answer is `account-exists`. The link is looked up once more after the sign-in, in every rule: one that is gone or moved by
-   then (a password reset removes the links of an unconfirmed address) undoes the sign-in, a waiting second factor included, with the same answer. An account that is linked signs in whatever the provider says about the address.
+   and the answer is `account-exists`. The link is looked up again during the sign-in, in every rule: before the session is signed in and, unless a
+   second factor holds the sign-in, once more before it stands. When it is gone or moved (a password reset removes the links of an
+   unconfirmed address), nobody is signed in, no second factor of this sign-in waits, and the answer is the same. Unlinking after that ends neither the
+   session nor a sign-in that waits for its second factor. An account that is linked signs in whatever the provider says about the address.
 2. **A matching address links the account, only when nothing is left to doubt.** The provider has verified the address, the app has
    confirmed it for the user it finds, and that user has no second factor (`TwoFactorState`). Then the account is linked,
    `SocialAccountLinked` is dispatched and the user is signed in. In every other case the answer is `account-exists`, and
