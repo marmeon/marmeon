@@ -97,6 +97,14 @@ A route that signed in with remember-me and then emptied the session left the `s
 
 A path can carry a reset token, an invitation or a signature that no redaction pattern knows, and the lines that named it put it into logs and error reports. They now name the declared route: its methods, its pattern (through the app's `Redactor`) and its name, as in `the route POST /api/reset/:token (password.reset)`, or the method alone for a request outside any route. This covers the error when a redirect needs a session, the error when an island answers a non-GET request, the reasons of a read-only rule that drops a write and of a deferred prop, the shared-nonce warning, the island timeout and failure lines, and the layer-base error. The context field of the shared-nonce warning is `route` instead of `path`, and it comes once per route; the line "The island … failed" has no `island` field. Change tests and log queries that match the old text or fields. Only text and context fields change: no response, header or access decision does. There is no way back. See [keeping secrets out of the log](docs/logging.md#keeping-secrets-out-of-the-log) and [pages in a shared cache](docs/csp.md#pages-in-a-shared-cache).
 
+### Forms
+
+#### Low: The old input leaves out a top-level _back and _form, and a page's own _form and _old props are dropped
+
+*Likelihood of impact: low — apps and packages that put a field of their own named `_back` or `_form` at the top level of the input they flash, or pass a page prop named `_form` or `_old`.*
+
+`_back` names the page a refused form returns to, and `_form` names the form a request came from (`<Form formName>`). Both are fields of the framework now. The failed form, `redirect().withInput(input)` and `session.flashInput(input)` leave a top-level `_back` and `_form` out of the flashed input, so `old('_form')` and `old('_back')` are `undefined`, without an error or a warning. A form that marked itself with its own `_form` field and looked for it in `old()` comes back empty after a refused submit. A nested `_form` (`settings._form`) is still kept. `ShareErrorsFromSession` shares `_form` (the name the errors were sent back to) and `_old` (the input a form refills from) with every page of the `web` group, and a page's own prop called `_form` or `_old` is dropped. Rename your own fields and props, for example to `_app_form`, or name the form with `<Form formName>` and read the page's `_form` prop. There is no way back. See [flash data](docs/session.md#flash-data) and [several forms on one page](docs/forms.md#several-forms-on-one-page).
+
 ## Upgrading to 1.4.1 from 1.4.0
 
 ### Security hardening
