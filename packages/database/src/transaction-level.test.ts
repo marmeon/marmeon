@@ -4,7 +4,7 @@ import { sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import type { Connections } from './connections.ts';
-import { BESIDE_TRANSACTION, BESIDE_UNIT, OPEN_UNIT, SAVEPOINT_BESIDE } from './driver.ts';
+import { BESIDE_DB_TRANSACTION, BESIDE_TRANSACTION, BESIDE_UNIT, OPEN_UNIT, SAVEPOINT_BESIDE } from './driver.ts';
 import { Repository, type Transaction } from './index.ts';
 import { withinTransactionLevel } from './transaction-level.ts';
 
@@ -336,6 +336,92 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
       expect(ran).toBe(false);
       expect((nested as Error).message).toBe('nested fails');
       expect(await rows(connections)).toEqual([]);
+      await followedBy(connections);
+    });
+  });
+
+  it('a work started beside a running db.transaction(), outside it, is refused before it sends anything; one started inside its callback runs and commits', async () => {
+    await withTable(async (connections) => {
+      const xWrote = gate();
+      const xGo = gate();
+      let ran = false;
+      let beside: unknown;
+      let x: unknown;
+      const statements: string[] = [];
+      const stop = connections.onQuery((query) => {
+        if (query.sql.startsWith('savepoint')) statements.push(query.sql);
+      });
+      const outcome = await settle(
+        connections.transaction(async (trx) => {
+          const running = settle(
+            connections
+              .get()
+              .transaction()
+              .execute(async (xTrx) => {
+                await insert(xTrx, 100);
+                xWrote.open();
+                await xGo.promise;
+                await withinTransactionLevel(
+                  trx as Trx,
+                  async () => {
+                    await insert(trx as Trx, 2);
+                  },
+                  async () => undefined,
+                );
+              }),
+          );
+
+          await xWrote.promise;
+          const before = statements.length;
+
+          beside = await settle(
+            withinTransactionLevel(
+              trx as Trx,
+              async () => {
+                ran = true;
+                await insert(trx as Trx, 1);
+              },
+              async () => undefined,
+            ),
+          );
+          expect(statements.length).toBe(before);
+          xGo.open();
+          x = await running;
+        }),
+      );
+
+      stop();
+      expect(outcome).toBeUndefined();
+      expect(beside).toBeInstanceOf(TransactionError);
+      expect((beside as Error).message).toContain(BESIDE_DB_TRANSACTION);
+      expect(ran).toBe(false);
+      expect(x).toBeUndefined();
+      expect(await rows(connections)).toEqual([2, 100]);
+      await followedBy(connections);
+    });
+  });
+
+  it('a work through the trx of a running db.startTransaction() runs, and tryInsert() of a repository bound with using(trx) runs while it is open', async () => {
+    await withTable(async (connections) => {
+      const notes = new Notes(connections as never);
+      const outcome = await settle(
+        connections.transaction(async () => {
+          const started = await connections.get().startTransaction().execute();
+
+          await withinTransactionLevel(
+            started,
+            async () => {
+              await insert(started, 1);
+            },
+            async () => undefined,
+          );
+          await notes.using(started as Trx).tryInsert({ id: 2, label: 'bound' } as never);
+          await started.commit().execute();
+        }),
+      );
+
+      expect(outcome).toBeUndefined();
+      expect(await rows(connections)).toEqual([1, 2]);
       await followedBy(connections);
     });
   });
@@ -1617,42 +1703,49 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
       });
     });
 
-    it('after-commit work of a nested connections.transaction() that committed inside a db.startTransaction() that is rolled back does not run when the outer transaction commits', async () => {
+    it('a nested connections.transaction() started while a db.startTransaction() is open is refused, so its after-commit work never registers, and the outer transaction commits its own row', async () => {
       await withTable(async (connections) => {
         const committed = vi.fn();
         let registered = false;
+        let nested: unknown;
 
         await connections.transaction(async (trx) => {
           await insert(trx as Trx, OUTER_ROW);
           const started = await connections.get().startTransaction().execute();
 
-          await connections.transaction(async (nested) => {
-            await insert(nested as Trx, 1);
-            await afterCommit(committed);
-            registered = true;
-          });
+          nested = await settle(
+            connections.transaction(async (inner) => {
+              await insert(inner as Trx, 1);
+              await afterCommit(committed);
+              registered = true;
+            }),
+          );
           await started.rollback().execute();
         });
 
-        expect(registered).toBe(true);
+        expect(nested).toBeInstanceOf(TransactionError);
+        expect((nested as Error).message).toContain(BESIDE_DB_TRANSACTION);
+        expect(registered).toBe(false);
         expect(await rows(connections)).toEqual([OUTER_ROW]);
         expect(committed).not.toHaveBeenCalled();
       });
     });
 
-    it('when the db.startTransaction() is committed, the nested one after-commit work runs once, after the outer commit and not before', async () => {
+    it('when the db.startTransaction() is committed, no after-commit work of a nested transaction() refused beside it runs', async () => {
       await withTable(async (connections) => {
         const events: string[] = [];
+        let nested: unknown;
 
         await connections.transaction(async () => {
           const started = await connections.get().startTransaction().execute();
 
-          await connections.transaction(async () => afterCommit(() => void events.push('after-commit')));
+          nested = await settle(connections.transaction(async () => afterCommit(() => void events.push('after-commit'))));
           await started.commit().execute();
           events.push('callback done');
         });
 
-        expect(events).toEqual(['callback done', 'after-commit']);
+        expect(nested).toBeInstanceOf(TransactionError);
+        expect(events).toEqual(['callback done']);
       });
     });
 

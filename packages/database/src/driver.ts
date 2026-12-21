@@ -29,6 +29,7 @@ import { noteMysqlDuplicate } from './mysql-duplicates.ts';
 import { transactionControls } from './mysql-transaction-control.ts';
 import { PREFIX, SECRET } from './placeholders.ts';
 import { sqliteTransactionOpen } from './sqlite.ts';
+import { claimCallbackMark, insideCallback, type CallbackMark } from './transaction-callback.ts';
 import type { Driver as SqlDriver } from './schema/blueprint.ts';
 
 /** A connection could not be opened — with the connection's name and where it points, never its password. */
@@ -201,6 +202,8 @@ export class MarmeonDriver implements Driver {
   readonly #holds = new WeakMap<DatabaseConnection, Map<number, LevelHold>>();
   /** The levels the begins of one lease opened, in order: the last is the one its commit or rollback ends. */
   readonly #leaseLevels = new WeakMap<DatabaseConnection, number[]>();
+  /** The mark of the `db.transaction()` callback whose begin opened each level of a lease; a level whose begin claimed no mark (a `db.startTransaction()`, a begin outside a wrapped `execute()`) has no entry. */
+  readonly #leaseMarks = new WeakMap<DatabaseConnection, Map<number, CallbackMark>>();
   /** How many levels of a lease an end of another owner took: until its own rollback, the lease refuses every statement. */
   readonly #leaseLost = new WeakMap<DatabaseConnection, number>();
   /** The frames whose level ended on the driver's side (a commit, rollback, release or rollback to savepoint was queued), and how. */
@@ -906,6 +909,19 @@ export class MarmeonDriver implements Driver {
     if (lease && (chain || lease.frame) && depth > 0)
       this.#refuseBesideTransaction(connection, BESIDE_NESTED, chain ?? leftTransactionOf(this) ?? null);
 
+    // The same begin beside a running `db.transaction()` or open `db.startTransaction()` of the app's transaction, from outside its callback. A unit is
+    // judged by `openLevel`, with its handle, before it begins.
+    const ownBegin = !lease && chain?.open === true && !this.#levelOf.has(chain);
+
+    if (lease && !this.#units.has(executor) && (chain || lease.frame) && depth > 0)
+      this.#refuseBesideOwnTransaction(connection, BESIDE_DB_TRANSACTION, chain ?? lease.frame);
+    else if (ownBegin && depth > 0) this.#refuseBesideOwnTransaction(connection, BESIDE_DB_TRANSACTION, chain);
+
+    // Claimed before the first `await`: the wrapped `execute()` has not called the callback yet, so the innermost mark is this begin's own.
+    // A frame's own begin claims the mark of its own `execute()` and records nothing: a lease begun by no wrapped `execute()` inside the frame
+    // (a transaction of a Kysely copy that is not wrapped) must not find that mark unclaimed and take it for its callback.
+    const mark = (lease && !this.#units.has(executor)) || ownBegin ? claimCallbackMark() : undefined;
+
     // A lease that begins again is a transaction of its own once more.
     if (lease) this.#leaseLost.delete(executor);
     const changes = this.#depth.changes(connection);
@@ -947,6 +963,12 @@ export class MarmeonDriver implements Driver {
       this.#unowned.get(connection)?.delete(depth + 1);
       if (lease) {
         this.#leaseLevels.set(executor, [...(this.#leaseLevels.get(executor) ?? []), depth + 1]);
+
+        let marks = this.#leaseMarks.get(executor);
+
+        if (!marks) this.#leaseMarks.set(executor, (marks = new Map()));
+        if (mark) marks.set(depth + 1, mark);
+        else marks.delete(depth + 1);
 
         if (depth > 0 && !this.#units.has(executor)) {
           let holds = this.#holds.get(connection);
@@ -1063,8 +1085,6 @@ export class MarmeonDriver implements Driver {
 
     if ((this.#depth.get(connection) ?? 0) === 0 || (this.#leases.has(held) && (this.#leaseLevels.get(held)?.length ?? 0) === 0))
       throw new TransactionError(LEVEL_AFTER_END);
-    this.#refuseBesideTransaction(connection);
-
     // The transaction of the app the unit's work belongs to: the frame of a lease (a `db.transaction()` handle), the ambient frame when the handle is
     // its connection, or the frame a handle of its own begin (`#ownViews`) names, also from a call chain outside it: `refuseSavepointOutside` refuses that below.
     const lease = this.#leases.get(held);
@@ -1077,6 +1097,9 @@ export class MarmeonDriver implements Driver {
       : ambient?.resource === connection
         ? ambient
         : this.#ownViews.get(held)?.frame;
+
+    this.#refuseBesideTransaction(connection);
+    this.#refuseBesideOwnTransaction(connection, BESIDE_DB_TRANSACTION, host, held);
 
     // Before the level is sent or recorded: a refused level must not stay open as a unit.
     refuseSavepointOutside(host);
@@ -1113,6 +1136,67 @@ export class MarmeonDriver implements Driver {
     };
   }
 
+  /** The highest level of `connection` that a `db.transaction()` or `db.startTransaction()` of Kysely's still runs (no unit), with its lease. */
+  #runningOwnTransaction(connection: DatabaseConnection): { view: DatabaseConnection; level: number } | undefined {
+    const levels = this.#frameLevels.get(connection);
+
+    for (let level = this.#depth.get(connection) ?? 0; level >= 1; level--) {
+      const entry = levels?.get(level) as DatabaseConnection | undefined;
+      const lease = entry === undefined ? undefined : this.#leases.get(entry);
+
+      if (entry !== undefined && lease && !this.#units.has(entry) && !lease.done && this.#leaseLevels.get(entry)?.includes(level))
+        return { view: entry, level };
+    }
+
+    return undefined;
+  }
+
+  /** The outermost frame of this driver on `connection` that `frame` is, or sits inside. */
+  #outermostFrame(frame: TransactionFrame | undefined, connection: DatabaseConnection): TransactionFrame | undefined {
+    let outermost: TransactionFrame | undefined;
+
+    for (let current = frame; current; current = current.parent)
+      if (current.owner === this && current.resource === connection) outermost = current;
+
+    return outermost;
+  }
+
+  /**
+   * A level must not be opened beside a `db.transaction()` that still runs (or a `db.startTransaction()` that is still open) in the same transaction
+   * of the app: its rollback would take back what the level reported committed. Passes: work through the running transaction's own handle (`handle`,
+   * given where a handle is at hand); work inside the callback of that `db.transaction()` (its call chain carries the mark its begin recorded); work of
+   * a unit above it; a running transaction or a caller that no frame of this driver on the connection holds (`opener` is the frame the caller runs in):
+   * under isolate() a test's own frameless `db.transaction()` shares the pinned connection with the requests, and refusing across them would fail code
+   * that is right in production, where each request has its own connection (docs/database-testing.md#how-the-database-is-reset). A running transaction with no
+   * recorded mark (a `db.startTransaction()`, or a `TransactionBuilder` of another Kysely copy) is passed only through its own handle: fail closed.
+   */
+  #refuseBesideOwnTransaction(
+    connection: DatabaseConnection,
+    message: string,
+    opener: TransactionFrame | undefined,
+    handle?: DatabaseConnection,
+  ): void {
+    const running = this.#runningOwnTransaction(connection);
+
+    if (running === undefined || (handle !== undefined && handle === running.view)) return;
+    // Work of a unit that sits above the running transaction: the unit was judged when it opened, and what the work starts belongs to it.
+    const unit = LEVEL_OWNER.getStore();
+
+    if (
+      unit?.driver === this &&
+      unit.connection === connection &&
+      (this.#leaseLevels.get(unit.view) ?? []).some((level) => level > running.level)
+    )
+      return;
+    // A transaction or a caller that no frame of this driver holds is a test's own work under isolate().
+    if (this.#outermostFrame(this.#leases.get(running.view)?.frame, connection) === undefined) return;
+    if (this.#outermostFrame(opener, connection) === undefined) return;
+    const mark = this.#leaseMarks.get(running.view)?.get(running.level);
+
+    if (mark !== undefined && insideCallback(mark)) return;
+    throw new TransactionError(message);
+  }
+
   /**
    * Work must not start beside a nested transaction() that is still running on the connection and that the caller is not inside: the work would be
    * written in that transaction's savepoint and go with its rollback, while its promise had resolved. The outermost transaction is exempt: it owns the
@@ -1127,8 +1211,7 @@ export class MarmeonDriver implements Driver {
     let top = this.#depth.get(connection) ?? 0;
 
     // Levels of a lease (a `db.transaction()`) or of nobody do not hide the frame below them: its rollback takes them along as well.
-    // A lease has no call-chain identity: Kysely runs the callback of `db.transaction()` in the caller's context, so work started inside it cannot be told
-    // from work started beside it, and refusing would hit both.
+    // A lease has no call-chain identity here: `#refuseBesideOwnTransaction` judges it by the mark of its callback, so this frame check skips its levels.
     while (top > 0 && (levels?.get(top) === undefined || this.#leases.has(levels.get(top) as DatabaseConnection))) top--;
     const owner = levels?.get(top);
 
@@ -1380,6 +1463,14 @@ export class MarmeonDriver implements Driver {
     }
 
     this.#refuseBesideTransaction(connection, SAVEPOINT_BESIDE);
+    const lease = this.#leases.get(executor);
+
+    this.#refuseBesideOwnTransaction(
+      connection,
+      SAVEPOINT_BESIDE,
+      lease ? lease.frame : this.#ownViews.get(executor)?.frame,
+      executor,
+    );
   }
 
   /**
@@ -2044,12 +2135,20 @@ export const BESIDE_NESTED =
   "connection (Promise.all over the two, or a transaction that was not awaited?). Its savepoint would be set inside that transaction's savepoint and be " +
   'undone by its rollback after this one reported its commit, so it was not started. Await the nested transaction first.';
 
+/** A nested transaction(), db.transaction(), db.startTransaction() or savepoint write was started beside a running db.transaction() or open db.startTransaction() it is no part of. */
+export const BESIDE_DB_TRANSACTION =
+  'A nested transaction(), db.transaction(), db.startTransaction() or savepoint write (a repository bound with using(trx), a batch or flow of queue.using(trx)) ' +
+  'was started while a db.transaction() or db.startTransaction() opened elsewhere in the callback was still running on the same connection (Promise.all over ' +
+  "the two, or a db.transaction() that was not awaited?). It would be written inside that transaction's savepoint and be undone by its rollback after it " +
+  'reported its commit, so it was not started. Await the db.transaction() (end the db.startTransaction()) first, start it inside the callback, or, on a ' +
+  "db.startTransaction(), through its own trx. A db.transaction() of another copy of Kysely than Marmeon's cannot be entered this way: start the work through its own trx.";
+
 /** Kysely's `savepoint()`, `rollbackToSavepoint()` or `releaseSavepoint()` was called beside a running unit or nested transaction, outside it. */
 export const SAVEPOINT_BESIDE =
   'savepoint(), rollbackToSavepoint() or releaseSavepoint() was called on this transaction while a level the call is not part of was running on the same ' +
   'connection: a write in a savepoint of its own (a batch or flow of queue.using(trx), transaction(), tryInsert() and the like of a repository bound ' +
-  'with using(trx), or create() of a factory bound with using(trx) on MySQL) or a nested transaction() opened elsewhere in the callback (Promise.all over the two?). The savepoint would set or take back statements ' +
-  'of that level, so nothing was sent. Await the write or the nested transaction first.';
+  'with using(trx), or create() of a factory bound with using(trx) on MySQL), a nested transaction() or a db.transaction() opened elsewhere in the callback (Promise.all over the two?). The savepoint would set or take back statements ' +
+  'of that level, so nothing was sent. Await the write, the nested transaction or the db.transaction() first.';
 
 /** The transaction the work was to run in had ended before its savepoint was set. */
 export const LEVEL_AFTER_END =
