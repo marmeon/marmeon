@@ -85,7 +85,7 @@ import {
 } from '@marmeon/http/internal';
 import { UPLOAD_HEADER } from '@marmeon/http/protocol';
 import { addVary, EXPECTS_JSON_VARY, ownResponse, RequestNonce, type ResponseContext } from '@marmeon/router';
-import { localLocation, routeLabel, sizedJson, sizedResponse, type LabeledRoute } from '@marmeon/router/internal';
+import { CDN_HEADERS, localLocation, routeLabel, sizedJson, sizedResponse, type LabeledRoute } from '@marmeon/router/internal';
 import { urlFor } from '@marmeon/router/url';
 import {
   defaultToResponse,
@@ -339,6 +339,30 @@ function ownVary(headers: Readonly<Record<string, string>> | undefined): string[
   return Object.entries(headers ?? {})
     .filter(([name]) => name.toLowerCase() === 'vary')
     .flatMap(([, value]) => listedNames(value));
+}
+
+/** The route's headers without any casing of the ones that decide how long a cache may keep the page: `Cache-Control` and the CDN's own. */
+function withoutCaching(headers: Readonly<Record<string, string>> | undefined): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers ?? {}).filter(
+      ([name]) => name.toLowerCase() !== 'cache-control' && !CDN_HEADERS.includes(name.toLowerCase()),
+    ),
+  );
+}
+
+// `must-understand` lets a cache that knows the status ignore `no-store`, and the directives that grant storage (`public`,
+// `max-age`, `s-maxage`, `immutable`, `stale-*`) contradict it: only these restricting ones of the route survive.
+const KEPT_CACHE_DIRECTIVES = new Set(['private', 'no-cache', 'no-transform', 'must-revalidate']);
+
+/** The route's own restricting `Cache-Control` directives, in its order, plus `no-store`, last unless the route listed it. */
+function neverStored(headers: Readonly<Record<string, string>> | undefined): string {
+  const own = Object.entries(headers ?? {})
+    .filter(([name]) => name.toLowerCase() === 'cache-control')
+    .flatMap(([, value]) => value.split(','))
+    .map((part) => part.split('=')[0]!.trim().toLowerCase());
+  const kept = [...new Set(own.filter((name) => name === 'no-store' || KEPT_CACHE_DIRECTIVES.has(name)))];
+
+  return (kept.includes('no-store') ? kept : [...kept, 'no-store']).join(', ');
 }
 
 function withoutVary(headers: Readonly<Record<string, string>> | undefined): Record<string, string> {
@@ -1011,14 +1035,13 @@ export function createResponseFactory(
       isPrefetch(ctx.request) &&
       (flashOf(result).length > 0 ||
         (scope?.has(Flasher) === true && scope.make(Flasher).hasFlash(documentOfRequest(ctx.request))));
+    // A conflict in the props is shown once, like a message: never from a cache. Nor is the input of a form sent back (`_old`):
+    // what the user typed stays out of the browser's cache, whatever the name filter let through.
+    const unstored = flash.length > 0 || resolved.props._conflict != null || resolved.props._old != null;
     const headers = {
-      ...withoutVary(result.headers),
+      ...withoutVary(unstored ? withoutCaching(result.headers) : result.headers),
       vary: varied(pageVary(result.headers)),
-      // A conflict in the props is shown once, like a message: never from a cache. Nor is the input of a form sent back (`_old`):
-      // what the user typed stays out of the browser's cache, whatever the name filter let through.
-      ...(flash.length > 0 || resolved.props._conflict != null || resolved.props._old != null
-        ? { 'cache-control': 'no-store' }
-        : {}),
+      ...(unstored ? { 'cache-control': neverStored(result.headers) } : {}),
       ...(waiting ? { [FLASH_WAITING_HEADER]: 'true' } : {}),
     };
 
@@ -1103,6 +1126,7 @@ function withFlash(response: Response, flash: readonly FlashMessage[]): Response
 
   headers.set(FLASH_HEADER, encodeURIComponent(JSON.stringify(flash)));
   headers.set('cache-control', 'no-store');
+  for (const name of CDN_HEADERS) headers.delete(name);
 
   return ownResponse(new Response(response.body, { status: response.status, statusText: response.statusText, headers }));
 }

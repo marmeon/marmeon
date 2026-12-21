@@ -329,7 +329,7 @@ always sent, `title`, whether the form came back, and only then reads the boxes 
 The session leaves every field whose name looks like a secret out of the input it sends back, so a field named `password` or
 `current_password` stays empty. The rule goes by name ([flash data](responses.md#flash-data-and-flash-messages) lists the names), and the input it
 keeps is part of the page the browser gets. Add the name of any other secret field, such as `pin` or `passwort`, with
-[`redact.keys`](logging.md#patterns-of-your-own). A page that carries the input is never kept by a cache (`Cache-Control: no-store`).
+[`redact.keys`](logging.md#patterns-of-your-own). A page that carries the input is never kept by a cache (`Cache-Control: no-store`). The [response headers](responses.md#headers) say which of your own `Cache-Control` directives stay.
 
 A form posted before the app has started comes back filled in the same way.
 
@@ -503,7 +503,7 @@ void form.submit({ onConflict: (conflict) => setTheirs(conflict.current) });
 ```
 
 `conflict` clears on the next submit and on `reset()`. The server shares it as the page prop `_conflict`, `null` when there is
-none. The name is the framework's: a page's own prop called `_conflict` is dropped, so an app's `conflict` prop is no clash. `current` is typed from the controller, as what JSON makes of the value it
+none. A page that carries it is never kept by a cache ([response headers](responses.md#headers)). The name is the framework's: a page's own prop called `_conflict` is dropped, so an app's `conflict` prop is no clash. `current` is typed from the controller, as what JSON makes of the value it
 passes to `conflict(…)`, and is `undefined` when the controller sent none. It is also `undefined` when the value was too big to
 keep: the session keeps at most 64 KiB of it, and then only `message` arrives. So return the version and the fields that differ,
 not the whole document. The page's own props carry the rest.

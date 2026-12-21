@@ -238,7 +238,7 @@ return this.redirect().route('notes.index').flash('toast', { kind: 'success', me
 ```
 
 It waits in the session for the next response the user sees, and fires exactly once in the browser, where the layout shows it
-with `useFlash('toast', …)`. A prefetch or an island in between never takes it. Declare the keys and their data in
+with `useFlash('toast', …)`. A prefetch or an island in between never takes it. The page that carries it is never kept by a cache ([headers](#headers)). Declare the keys and their data in
 `interface FlashData`, and a wrong key or a wrong shape is a compile error:
 
 ```ts title="modules/notes/flash.ts"
@@ -407,6 +407,11 @@ sign-out. A route that may be kept sets its own header, for example with the `ca
 ```ts
 Route.middleware(authenticate()).middleware(cacheControl('private, max-age=60')).authorize(everyone).get('/notes/report', ShowReportController);
 ```
+
+A page that carries a flash message, a `_conflict` prop or the input of a form (`_old`) is sent with `no-store`, and the
+`cacheControl()` middleware does not apply to it, since it sets the header only when none is set. From the `Cache-Control` you give the view in `headers`, the page keeps
+only `private`, `no-cache`, `no-transform` and `must-revalidate` (a qualified `private="x"` becomes `private`); every other directive is dropped, and so
+are `CDN-Cache-Control` and `Surrogate-Control`.
 
 Never use `public` for anything that depends on the user: a shared cache would hand it to the next visitor. A page whose URL is a
 credential takes the `credentialPage()` middleware instead; it also sets `Referrer-Policy: no-referrer`, so the token does not leave in a `Referer`.
