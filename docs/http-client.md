@@ -81,9 +81,11 @@ response, not an error. The options:
 | `maxRedirects` | Default `3`. |
 | `signal` | An `AbortSignal` that ends the request at any stage. |
 
-Read the body or cancel it: an unread body holds its connection. A header that frames or routes the request (`content-length`,
-`transfer-encoding`, `connection`, `upgrade`, `te`, `trailer`, `keep-alive`, `expect`, `host`, `proxy-*`) belongs to the transport,
-so passing one is a `TypeError`, as is an address text that `new URL()` cannot read.
+Read the body or cancel it: an unread body holds its connection. `response.body.cancel()` returns at once. The client cancels a
+body it refuses or does not need the same way. If the transport is still closing the connection when the `timeout` runs out, the
+`signal` it was given (see [Fetch transports](drivers.md#fetch-transports)) is aborted. A header that frames or routes the request
+(`content-length`, `transfer-encoding`, `connection`, `upgrade`, `te`, `trailer`, `keep-alive`, `expect`, `host`, `proxy-*`)
+belongs to the transport, so passing one is a `TypeError`, as is an address text that `new URL()` cannot read.
 
 ## What is refused
 

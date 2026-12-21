@@ -272,6 +272,29 @@ describe('ChatPoster: what a webhook answers', () => {
     }
   });
 
+  it('delivers on a 2xx answer whose transport never finishes cancelling the body', async () => {
+    let cancels = 0;
+    const client = new HttpClient({
+      transport: {
+        send: async () => ({
+          status: 200,
+          headers: new Headers(),
+          body: new ReadableStream<Uint8Array>({
+            cancel: () => {
+              cancels++;
+
+              return new Promise(() => {});
+            },
+          }),
+        }),
+      },
+    });
+    const { deliver } = setup({ webhooks: { ops: slackUrl }, client });
+
+    await expect(deliver('ops')).resolves.toBeUndefined();
+    expect(cancels).toBe(1);
+  });
+
   it('keeps a 404 that declares 70 KiB gone', async () => {
     const { sent, client } = declaring(404, {});
     const { deliver } = setup({ webhooks: { ops: slackUrl }, client });
