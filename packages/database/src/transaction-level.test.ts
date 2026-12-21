@@ -1703,42 +1703,49 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
       });
     });
 
-    it('after-commit work of a nested connections.transaction() that committed inside a db.startTransaction() that is rolled back does not run when the outer transaction commits', async () => {
+    it('a nested connections.transaction() started while a db.startTransaction() is open is refused, so its after-commit work never registers, and the outer transaction commits its own row', async () => {
       await withTable(async (connections) => {
         const committed = vi.fn();
         let registered = false;
+        let nested: unknown;
 
         await connections.transaction(async (trx) => {
           await insert(trx as Trx, OUTER_ROW);
           const started = await connections.get().startTransaction().execute();
 
-          await connections.transaction(async (nested) => {
-            await insert(nested as Trx, 1);
-            await afterCommit(committed);
-            registered = true;
-          });
+          nested = await settle(
+            connections.transaction(async (inner) => {
+              await insert(inner as Trx, 1);
+              await afterCommit(committed);
+              registered = true;
+            }),
+          );
           await started.rollback().execute();
         });
 
-        expect(registered).toBe(true);
+        expect(nested).toBeInstanceOf(TransactionError);
+        expect((nested as Error).message).toContain(BESIDE_DB_TRANSACTION);
+        expect(registered).toBe(false);
         expect(await rows(connections)).toEqual([OUTER_ROW]);
         expect(committed).not.toHaveBeenCalled();
       });
     });
 
-    it('when the db.startTransaction() is committed, the nested one after-commit work runs once, after the outer commit and not before', async () => {
+    it('when the db.startTransaction() is committed, no after-commit work of a nested transaction() refused beside it runs', async () => {
       await withTable(async (connections) => {
         const events: string[] = [];
+        let nested: unknown;
 
         await connections.transaction(async () => {
           const started = await connections.get().startTransaction().execute();
 
-          await connections.transaction(async () => afterCommit(() => void events.push('after-commit')));
+          nested = await settle(connections.transaction(async () => afterCommit(() => void events.push('after-commit'))));
           await started.commit().execute();
           events.push('callback done');
         });
 
-        expect(events).toEqual(['callback done', 'after-commit']);
+        expect(nested).toBeInstanceOf(TransactionError);
+        expect(events).toEqual(['callback done']);
       });
     });
 
