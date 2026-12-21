@@ -1291,7 +1291,8 @@ export const COMPOSITION_TABLE_SHAPES: readonly MysqlTableShape[] = [
  * A write that starts in the call chain of a running write on the same connection (from a plugin of a handle, say), with or without `await`, belongs
  * to that write: {@link running} knows the writes in progress in the current context, so it runs at once, inside the savepoint of the write, and the
  * write waits for it (a {@link Hold} keeps it as a child) before it releases or rolls back its savepoint; `serially` waits again before the chain goes
- * on, as a precaution. A child that turns out to run on another connection is waited for until its connection is known. A refusal of
+ * on, as a precaution. A batch or flow is a child from the moment it is started, also while its connection is still being looked up. A child that
+ * turns out to run on another connection, or on no transaction, is waited for until that is known. A refusal of
  * the write takes the child back with it, even when the child had resolved, unless the child starts after the savepoint is over (from the result
  * of its release or rollback). A child that itself waits for the promise of the write it belongs to would
  * wait for ever, as would one that the write waits for but that was started elsewhere (a timer that was already running): neither is recognised.
@@ -1376,6 +1377,85 @@ function serially<R>(key: object, run: (hold: Hold) => Promise<R>): Promise<R> {
   return result;
 }
 
+/** A write's place among the children of a write in progress (see {@link linkHere}): `end` lets the parent stop waiting for it. */
+interface Link {
+  readonly parent: Hold;
+  readonly end: () => void;
+}
+
+/**
+ * Makes the write that starts here a child of every write in progress in the current context, before its first await, while the context is still
+ * the caller's: a write whose connection takes a while to be known still belongs to the write it started in, and that write waits for it until
+ * {@link endLinks}, or until {@link ordered} knows the connection is another one. Inside {@link asChildWrite}, the first write takes over the links
+ * made when the dispatch started.
+ */
+function linkHere(): readonly Link[] {
+  const dispatch = dispatching.getStore();
+
+  if (dispatch !== undefined && !dispatch.taken) {
+    dispatch.taken = true;
+
+    return dispatch.links;
+  }
+
+  return freshLinks();
+}
+
+function freshLinks(): readonly Link[] {
+  return (running.getStore() ?? [])
+    .filter((hold) => !hold.ended)
+    .map((parent) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+
+      parent.children.add(promise);
+
+      return { parent, end: () => resolve() };
+    });
+}
+
+/** The links of a dispatch in progress ({@link asChildWrite}) that no write has taken over yet. */
+interface Dispatching {
+  readonly links: readonly Link[];
+  taken: boolean;
+}
+
+const dispatching = new AsyncLocalStorage<Dispatching>();
+
+/**
+ * @internal For the queue: the dispatch in progress ({@link asChildWrite}) writes into no transaction of the app (a `sync` job outside one, say), so
+ * nothing of it can be taken back with the writes it was started in: they stop waiting for it, since it may need the connection they hold.
+ */
+export function leaveWrites(): void {
+  const dispatch = dispatching.getStore();
+
+  if (dispatch === undefined || dispatch.taken) return;
+  dispatch.taken = true;
+  endLinks(dispatch.links);
+}
+
+/**
+ * @internal For the queue: runs `dispatch`, from its first step, as a child of the writes of this driver in progress in the current context (a
+ * plugin of a unit starts it, say), so that the steps before its write (the checks of the payload, the lock of a unique job) do not let it miss a
+ * unit that ends meanwhile: the unit waits for it, and its write runs inside the unit's savepoint. Its first write takes the links over; whatever
+ * else happens, they end when `dispatch` settles. A dispatch that another one starts before its write (from a check of its payload) has links of its own,
+ * so it cannot end those of the other one.
+ */
+export async function asChildWrite<R>(dispatch: () => Promise<R>): Promise<R> {
+  const links = freshLinks();
+
+  if (links.length === 0) return dispatch();
+  try {
+    return await dispatching.run({ links, taken: false }, dispatch);
+  } finally {
+    endLinks(links);
+  }
+}
+
+/** Lets the parents of a write stop waiting for it: it is over, it failed before it started, or it runs on no transaction they hold. */
+function endLinks(links: readonly Link[]): void {
+  for (const link of links) link.end();
+}
+
 /**
  * Runs `run` in its turn on the physical connection that `find` names, the one of a transaction: whichever handle of it a write goes through (`trx`
  * or one derived from it), or none (a write that joins the transaction of the call chain), it waits for the write that runs on that connection, unless
@@ -1385,38 +1465,31 @@ function serially<R>(key: object, run: (hold: Hold) => Promise<R>): Promise<R> {
  * Calls through one finder take the same awaits, with no shortcut once the key is known, so they keep the order they started in. Calls through
  * different finders (`#turn` and `#within`, a handle and none) promise no order between them, only that they never overlap.
  */
-function ordered<R>(find: () => Promise<object>, run: (hold: Hold) => Promise<R>): Promise<R>;
-function ordered<R>(find: () => Promise<object | undefined>, run: (hold: Hold | undefined) => Promise<R>): Promise<R>;
-function ordered<R>(find: () => Promise<object | undefined>, run: (hold: Hold) => Promise<R>): Promise<R> {
-  // Before the first await, while the context is still the caller's: the writes in progress there get this one as a child.
-  const links = (running.getStore() ?? [])
-    .filter((hold) => !hold.ended)
-    .map((parent) => {
-      let detach!: () => void;
-      const detached = new Promise<void>((resolve) => (detach = resolve));
-
-      return { parent, detach, detached };
-    });
-  let result!: Promise<R>;
-
-  result = (async () => {
+function ordered<R>(find: () => Promise<object>, run: (hold: Hold) => Promise<R>, links?: readonly Link[]): Promise<R>;
+function ordered<R>(
+  find: () => Promise<object | undefined>,
+  run: (hold: Hold | undefined) => Promise<R>,
+  links?: readonly Link[],
+): Promise<R>;
+function ordered<R>(
+  find: () => Promise<object | undefined>,
+  run: (hold: Hold) => Promise<R>,
+  links: readonly Link[] = linkHere(),
+): Promise<R> {
+  const result = (async () => {
     const key = await find();
 
     // A write on another connection is none of the parent's business: the parent waits for it no longer, now that the connection is known.
-    for (const link of links) if (link.parent.key !== key) link.detach();
+    for (const link of links) if (link.parent.key !== key) link.end();
     // Only the second overload's finder answers undefined, and its `run` takes undefined.
     if (key === undefined) return (run as (hold: Hold | undefined) => Promise<R>)(undefined);
 
     return serially(key, run);
   })();
+  const end = () => endLinks(links);
 
-  for (const { parent, detached } of links) {
-    const child = Promise.race([result, detached]);
-
-    // Its failure is the caller's to handle: the parent only waits for it to be over.
-    child.catch(() => {});
-    parent.children.add(child);
-  }
+  // Its failure is the caller's to handle: the parent only waits for it to be over.
+  void result.then(end, end);
 
   return result;
 }
@@ -2161,26 +2234,70 @@ export class DatabaseQueueDriver implements QueueDriver {
    * keeps nothing; a rollback ends silently, and what the unit sends afterwards is refused. If the transaction ended before the savepoint was set, the unit is
    * refused and writes nothing. A transaction opened beside the unit, or a unit started beside a nested transaction() it is not inside, is refused too.
    * A transaction of no Marmeon driver gets a savepoint of the queue's own, which Marmeon cannot guard.
+   * `links` are those a caller made before its first await ({@link linkHere}); the caller ends them, and a path that takes no turn ends them before it writes.
+   * Without them, the unit links itself when it asks for its turn.
    */
-  async #within<R>(connection: DatabaseQueueConnection, work: (db: Connection<any>) => Promise<R>): Promise<R> {
+  async #within<R>(
+    connection: DatabaseQueueConnection,
+    work: (db: Connection<any>) => Promise<R>,
+    links?: readonly Link[],
+  ): Promise<R> {
     // Every write of batches, flows and results goes through here.
     const used = await use(async () => connection, this.#cache);
 
     used.requireDriver(connection.driver, DATABASE_QUEUE_DRIVERS, BATCHES);
     // MySQL, outside a transaction of the app: the transaction is this code's own, at READ COMMITTED (no gap locks between the batches that settle at once), and a deadlock victim runs again whole.
-    if (connection.driver === 'mysql' && !joinsTransaction(connection)) return ownTransaction(used, work);
+    if (connection.driver === 'mysql' && !joinsTransaction(connection)) {
+      // No parent waits for a transaction of this code's own: it may need a connection the parent holds.
+      endLinks(links ?? []);
+
+      return ownTransaction(used, work);
+    }
+
     // `connections.transaction()` inside another transaction of its connection is a savepoint, and the unit waits for the others on that connection.
     if (connection.transaction) {
       const transaction = connection.transaction;
 
-      return ordered(this.#ambientKey(connection), (hold) =>
-        transaction(async () => {
-          if (hold === undefined) return work(connection.db);
+      return ordered(
+        this.#ambientKey(connection),
+        (hold) =>
+          transaction(async () => {
+            if (hold === undefined) return work(connection.db);
 
+            try {
+              const done = await work(connection.db);
+
+              // What a plugin started in the call chain without waiting for it ends inside this savepoint, or is taken back with it.
+              await settleChildren(hold);
+
+              return done;
+            } catch (error) {
+              await settleChildren(hold);
+              throw error;
+            }
+          }),
+        links,
+      );
+    }
+
+    const { db: handle } = connection;
+
+    if (!connection.inTransaction?.() || !isTransaction(handle)) {
+      endLinks(links ?? []);
+
+      return handle.transaction().execute((trx) => work(trx));
+    }
+
+    const { sql, db, withinTransactionLevel } = await use(async () => connection, this.#cache);
+
+    return ordered(
+      this.#handleKey(handle),
+      async (hold) => {
+        const inside = async (): Promise<R> => {
           try {
-            const done = await work(connection.db);
+            const done = await work(db);
 
-            // What a plugin started in the call chain without waiting for it ends inside this savepoint, or is taken back with it.
+            // What a plugin started in the call chain without waiting for it ends inside this level, or is taken back with it.
             await settleChildren(hold);
 
             return done;
@@ -2188,49 +2305,29 @@ export class DatabaseQueueDriver implements QueueDriver {
             await settleChildren(hold);
             throw error;
           }
-        }),
-      );
-    }
+        };
+        // A transaction of no Marmeon driver: Marmeon cannot see or refuse its commit, so the unit gets a savepoint of the queue's own.
+        const raw = async (): Promise<R> => {
+          const name = sql.id(`queue_savepoint_${(savepoints += 1)}`);
 
-    const { db: handle } = connection;
+          await sql`savepoint ${name}`.execute(db);
+          try {
+            const done = await inside();
 
-    if (!connection.inTransaction?.() || !isTransaction(handle)) return handle.transaction().execute((trx) => work(trx));
-    const { sql, db, withinTransactionLevel } = await use(async () => connection, this.#cache);
+            await sql`release savepoint ${name}`.execute(db);
 
-    return ordered(this.#handleKey(handle), async (hold) => {
-      const inside = async (): Promise<R> => {
-        try {
-          const done = await work(db);
+            return done;
+          } catch (error) {
+            // The outer transaction goes on, so the work is taken back; a failure of the rollback itself leaves the original error the one that is thrown.
+            await sql`rollback to savepoint ${name}`.execute(db).catch(() => {});
+            throw error;
+          }
+        };
 
-          // What a plugin started in the call chain without waiting for it ends inside this level, or is taken back with it.
-          await settleChildren(hold);
-
-          return done;
-        } catch (error) {
-          await settleChildren(hold);
-          throw error;
-        }
-      };
-      // A transaction of no Marmeon driver: Marmeon cannot see or refuse its commit, so the unit gets a savepoint of the queue's own.
-      const raw = async (): Promise<R> => {
-        const name = sql.id(`queue_savepoint_${(savepoints += 1)}`);
-
-        await sql`savepoint ${name}`.execute(db);
-        try {
-          const done = await inside();
-
-          await sql`release savepoint ${name}`.execute(db);
-
-          return done;
-        } catch (error) {
-          // The outer transaction goes on, so the work is taken back; a failure of the rollback itself leaves the original error the one that is thrown.
-          await sql`rollback to savepoint ${name}`.execute(db).catch(() => {});
-          throw error;
-        }
-      };
-
-      return withinTransactionLevel(handle, inside, raw);
-    });
+        return withinTransactionLevel(handle, inside, raw);
+      },
+      links,
+    );
   }
 
   /**
@@ -2496,30 +2593,32 @@ export class DatabaseQueueDriver implements QueueDriver {
     });
   }
 
-  readonly #store: QueueComposition = {
-    create: async (batches: readonly NewBatch[], jobs: readonly QueuedPush[]) => {
-      const connection = await this.#use();
-      const now = this.#clock.now();
-      const seen = new Set<string>();
+  /** Writes `batches` and `jobs` in one unit (see {@link #within}); `links` make it a child of the writes in progress where it started. */
+  async #create(batches: readonly NewBatch[], jobs: readonly QueuedPush[], links: readonly Link[]): Promise<void> {
+    const connection = await this.#use();
+    const now = this.#clock.now();
+    const seen = new Set<string>();
 
-      for (const batch of batches) {
-        const problem = newBatchProblem(batch);
+    for (const batch of batches) {
+      const problem = newBatchProblem(batch);
 
-        if (problem !== undefined) throw new QueueError(problem);
-        if (seen.has(batch.id)) throw new QueueError(`The batch ${batch.id} exists already.`);
-        seen.add(batch.id);
-        if (batch.members?.some(({ job }) => job.length > MAX_JOB_NAME))
-          throw new QueueError(`The job name of a member of a flow is at most ${MAX_JOB_NAME} characters.`);
-      }
+      if (problem !== undefined) throw new QueueError(problem);
+      if (seen.has(batch.id)) throw new QueueError(`The batch ${batch.id} exists already.`);
+      seen.add(batch.id);
+      if (batch.members?.some(({ job }) => job.length > MAX_JOB_NAME))
+        throw new QueueError(`The job name of a member of a flow is at most ${MAX_JOB_NAME} characters.`);
+    }
 
-      // Every delay and priority is checked before the first statement.
-      const available = jobs.map(({ delaySeconds }) => availableAtOf(now, delaySeconds));
-      const priorities = jobs.map(({ priority }) => this.#priority(priority, connection.column));
-      const started = batches.map((batch) => startBatch(batch, now));
-      const { sql, driver } = connection;
-      const size = Math.floor(PARAMETERS[driver] / 4);
+    // Every delay and priority is checked before the first statement.
+    const available = jobs.map(({ delaySeconds }) => availableAtOf(now, delaySeconds));
+    const priorities = jobs.map(({ priority }) => this.#priority(priority, connection.column));
+    const started = batches.map((batch) => startBatch(batch, now));
+    const { sql, driver } = connection;
+    const size = Math.floor(PARAMETERS[driver] / 4);
 
-      await this.#within(connection, async (db) => {
+    await this.#within(
+      connection,
+      async (db) => {
         if (started.length > 0) {
           const { rows } = await sql<{
             id: string;
@@ -2530,8 +2629,8 @@ export class DatabaseQueueDriver implements QueueDriver {
 
         for (const { state, push, members } of started) {
           await sql`insert into job_batches (id, kind, name, total_jobs, pending_jobs, failed_jobs, options, created_at, cancelled_at, finished_at)
-            values (${state.id}, ${state.kind}, ${state.name ?? null}, ${asInteger(sql, driver, state.totalJobs)}, ${asInteger(sql, driver, state.pendingJobs)}, ${asInteger(sql, driver, state.failedJobs)}, ${JSON.stringify(state)},
-              ${asBigint(sql, driver, state.createdAt)}, ${asBigint(sql, driver, state.cancelledAt ?? null)}, ${asBigint(sql, driver, state.finishedAt ?? null)})`.execute(
+          values (${state.id}, ${state.kind}, ${state.name ?? null}, ${asInteger(sql, driver, state.totalJobs)}, ${asInteger(sql, driver, state.pendingJobs)}, ${asInteger(sql, driver, state.failedJobs)}, ${JSON.stringify(state)},
+            ${asBigint(sql, driver, state.createdAt)}, ${asBigint(sql, driver, state.cancelledAt ?? null)}, ${asBigint(sql, driver, state.finishedAt ?? null)})`.execute(
             db,
           );
           for (let at = 0; at < members.length; at += size) {
@@ -2551,7 +2650,21 @@ export class DatabaseQueueDriver implements QueueDriver {
         }
 
         await this.#insertRows(connection, db, jobs, available, priorities, now);
-      });
+      },
+      links,
+    );
+  }
+
+  readonly #store: QueueComposition = {
+    create: async (batches: readonly NewBatch[], jobs: readonly QueuedPush[]) => {
+      // Before the first await: started in the call chain of a unit, the batch belongs to it, however long its connection takes to be known.
+      const links = linkHere();
+
+      try {
+        await this.#create(batches, jobs, links);
+      } finally {
+        endLinks(links);
+      }
     },
 
     find: async (id: string): Promise<StoredBatch | undefined> => {

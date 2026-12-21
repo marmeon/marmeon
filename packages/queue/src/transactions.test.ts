@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Clock, createApplication, inTransaction, listen, Logger, TransactionError, type Application } from '@marmeon/core';
 import { Cache, CacheServiceProvider } from '@marmeon/cache';
+import { channels } from '@marmeon/core/diagnostics';
 import { TestClock } from '@marmeon/core/testing';
 import {
   Connections,
@@ -22,7 +23,8 @@ import {
   silent,
   type QueueTarget,
 } from './__fixtures__/targets.ts';
-import { gatedAtUnitStart, turns } from './__fixtures__/gates.ts';
+import { gatedAtUnitStart, turns, type Plugin } from './__fixtures__/gates.ts';
+import { DatabaseQueueDriver } from './drivers/database.ts';
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import { QueueFake } from './fake.ts';
 import { JobQueued, Queue, QueueServiceProvider, type JobPayload } from './index.ts';
@@ -94,6 +96,68 @@ class RefusedJob {
   };
 
   handle(): void {}
+}
+
+/** Checks its payload over many microtasks: a dispatch of it registers its run only after a unit around it would have ended. */
+class SlowCheckJob {
+  static readonly job = 'test.slow-check';
+  static readonly schema = {
+    '~standard': {
+      version: 1 as const,
+      vendor: 'test',
+      validate: async (value: unknown) => {
+        for (let tick = 0; tick < 1000; tick += 1) await Promise.resolve();
+
+        return { value: value as { n: number } };
+      },
+      types: undefined as unknown as { input: { n: number }; output: { n: number } },
+    },
+  };
+
+  readonly #seen: Seen;
+
+  constructor(seen: Seen) {
+    this.#seen = seen;
+  }
+
+  handle(payload: { n: number }): void {
+    this.#seen.entries.push({ n: payload.n, found: false, inTransaction: inTransaction() });
+  }
+}
+
+/** The queue a {@link NestingJob} dispatches through while its payload is checked. */
+const nesting: { queue?: Queue } = {};
+
+/** Dispatches another job while its payload is checked, then takes many microtasks more: the check outlives the inner dispatch. */
+class NestingJob {
+  static readonly job = 'test.nesting';
+  static readonly schema = {
+    '~standard': {
+      version: 1 as const,
+      vendor: 'test',
+      validate: async (value: unknown) => {
+        await nesting.queue!.dispatch(LookJob, { n: 60 }, { queue: 'plugin-inner' });
+        for (let tick = 0; tick < 1000; tick += 1) await Promise.resolve();
+
+        return { value: value as { n: number } };
+      },
+      types: undefined as unknown as { input: { n: number }; output: { n: number } },
+    },
+  };
+
+  handle(): void {}
+}
+
+/** A sync job that waits for {@link gated} before it ends. */
+const gated = { open: Promise.resolve() };
+
+class GatedJob {
+  static readonly job = 'test.gated';
+  static readonly schema = v.object({ n: v.number() });
+
+  async handle(): Promise<void> {
+    await gated.open;
+  }
 }
 
 /** Records every `JobQueued` of the app under test. */
@@ -169,7 +233,13 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
         root: tempDir('marmeon-queue-transactions-'),
         discover: false,
         providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider],
-        modules: [{ name: 'test', jobs: [LookJob, ContextJob, RefusedJob], listeners: [listen(JobQueued, QueuedRecorder)] }],
+        modules: [
+          {
+            name: 'test',
+            jobs: [LookJob, ContextJob, RefusedJob, SlowCheckJob, NestingJob, GatedJob],
+            listeners: [listen(JobQueued, QueuedRecorder)],
+          },
+        ],
       },
       {
         env: { APP_KEY: KEY, NODE_ENV: 'test', CACHE_DRIVER: 'memory', ...database, ...env },
@@ -352,6 +422,206 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       }
     },
   );
+
+  it('database queue: fires no JobQueued for a dispatch that a plugin starts without await inside a batch through queue.using(trx) that the database refuses', async () => {
+    await using application = await app();
+    const queue = application.container.make(Queue);
+    const connections = application.container.make(Connections);
+    const other = databaseConnections(connectionOptions(target));
+    const drop = await refuseQueue(connections, kind, 'refused-plugin');
+    const driver = application.container.make(QueueConnections).driver('database') as DatabaseQueueDriver;
+    const using = driver.using.bind(driver);
+    const written = Promise.withResolvers<void>();
+    const unitOver = Promise.withResolvers<void>();
+
+    // The dispatch goes on only once the unit is over: the unit waits for its write, but not for the rest of the dispatch. Without
+    // the wait the rollback of the savepoint takes longer than the rest of the dispatch, and the danger does not arise.
+    driver.using = (db) => {
+      const bound = using(db);
+      const push = bound.push.bind(bound);
+
+      bound.push = async (...args) => {
+        const id = await push(...args);
+
+        written.resolve();
+        await unitOver.promise;
+
+        return id;
+      };
+
+      return bound;
+    };
+
+    try {
+      let child: Promise<string> = Promise.resolve('never started');
+      let outcome: PromiseSettledResult<unknown> | undefined;
+
+      await connections.transaction(async (trx) => {
+        let started = false;
+        const plugin: Plugin = {
+          transformQuery: ({ node }) => node,
+          async transformResult({ result }) {
+            if (!started) {
+              started = true;
+              // Not awaited: the unit of the batch waits for the write, and its savepoint takes the job back.
+              child = queue
+                .using(trx as Transaction<any>)
+                .dispatch(LookJob, { n: 30 }, { queue: 'plugin-child' })
+                .then(
+                  () => 'ran',
+                  () => 'refused',
+                );
+              // The write lands before the statement the database refuses: on Postgres a statement after it would be refused too.
+              await written.promise;
+            }
+
+            return result;
+          },
+        };
+        const batch = queue
+          .using((trx as Transaction<any>).withPlugin(plugin) as Transaction<any>)
+          .batch([[LookJob, { n: 31 }]], { queue: 'refused-plugin' });
+
+        [outcome] = await Promise.allSettled([batch]);
+        unitOver.resolve();
+        expect(await child).toBe('ran');
+      });
+      expect(outcome).toMatchObject({ status: 'rejected', reason: { message: expect.stringContaining('refused') } });
+      expect(await jobIdsOf(other)).toEqual([]);
+      expect(QueuedRecorder.seen).toEqual([]);
+    } finally {
+      await drop();
+      await other.destroy();
+    }
+  });
+
+  describe('a write that a plugin starts without await inside a batch through queue.using(trx) that is refused', () => {
+    type Start = (queue: Queue, trx: Transaction<any>) => Promise<unknown>;
+    const starts: [string, Start][] = [
+      ['queue.dispatch()', (queue) => queue.dispatch(LookJob, { n: 40 }, { queue: 'plugin-child' })],
+      [
+        'a unique queue.dispatch()',
+        (queue) => queue.dispatch(ContextJob, { n: 41 }, { queue: 'plugin-child', unique: 'plugin-k' }),
+      ],
+      ['a sync queue.dispatch()', (queue) => queue.dispatch(SlowCheckJob, { n: 42 }, { connection: 'sync' })],
+      ['queue.bulk()', (queue) => queue.bulk([[LookJob, { n: 43 }]], { queue: 'plugin-child' })],
+      ['queue.chain()', (queue) => queue.chain([[LookJob, { n: 44 }]], { queue: 'plugin-child' })],
+      ['queue.batch()', (queue) => queue.batch([[LookJob, { n: 45 }]], { queue: 'plugin-child' })],
+      ['queue.using(trx).batch()', (queue, trx) => queue.using(trx).batch([[LookJob, { n: 46 }]], { queue: 'plugin-child' })],
+      ['queue.flow()', (queue) => queue.flow(LookJob, { n: 47 }, [[LookJob, { n: 48 }]], { queue: 'plugin-child' })],
+      [
+        'a queue.dispatch() whose payload check dispatches another job',
+        (queue) => {
+          nesting.queue = queue;
+
+          return queue.dispatch(NestingJob, { n: 61 }, { queue: 'plugin-child' });
+        },
+      ],
+      [
+        'queue.using(trx).flow()',
+        (queue, trx) => queue.using(trx).flow(LookJob, { n: 49 }, [[LookJob, { n: 50 }]], { queue: 'plugin-child' }),
+      ],
+    ];
+
+    // The plugin refuses the batch after a statement of its own, not the database: on Postgres a statement after a refused one would be
+    // refused too, and the child would prove nothing. The steps of a dispatch before its write take longer than the rest of the unit.
+    // A subscriber of the dispatch channel sends the dispatch through its tracing: once with, once without one.
+    describe.each([
+      ['without a subscriber', false],
+      ['with a subscriber of queue.dispatch', true],
+    ])('%s', (_, traced) => {
+      it.each(starts)('is taken back with it, and nothing of it is queued or run: %s', async (_, start) => {
+        await using application = await app();
+        const queue = application.container.make(Queue);
+        const connections = application.container.make(Connections);
+        const other = databaseConnections(connectionOptions(target));
+        const off = traced ? channels.subscribe(application, 'queue.dispatch', { end: () => {} }) : () => {};
+
+        try {
+          let child: Promise<string> = Promise.resolve('never started');
+          let outcome: PromiseSettledResult<unknown> | undefined;
+
+          await connections.transaction(async (trx) => {
+            let results = 0;
+            const plugin: Plugin = {
+              transformQuery: ({ node }) => node,
+              async transformResult({ result }) {
+                results += 1;
+                if (results === 1) {
+                  child = start(queue, trx as Transaction<any>).then(
+                    () => 'ran',
+                    () => 'refused',
+                  );
+                }
+
+                if (results === 2) throw new Error('refused by the plugin');
+
+                return result;
+              },
+            };
+            const batch = queue
+              .using((trx as Transaction<any>).withPlugin(plugin) as Transaction<any>)
+              .batch([[LookJob, { n: 51 }]], { queue: 'plugin-outer' });
+
+            [outcome] = await Promise.allSettled([batch]);
+            expect(await child).toBe('ran');
+          });
+          expect(outcome).toMatchObject({ status: 'rejected', reason: { message: 'refused by the plugin' } });
+          expect(await jobIdsOf(other)).toEqual([]);
+          expect(QueuedRecorder.seen).toEqual([]);
+          expect(application.seen.entries).toEqual([]);
+          // The rollback of the unit freed the key of a unique job again.
+          expect(await queue.dispatch(ContextJob, { n: 52 }, { unique: 'plugin-k' })).toEqual(expect.any(String));
+        } finally {
+          off();
+          await other.destroy();
+        }
+      });
+    });
+  });
+
+  it('does not hold a batch up for a sync job that a plugin dispatches without await outside a transaction of the app', async () => {
+    await using application = await app();
+    const queue = application.container.make(Queue);
+    const connections = application.container.make(Connections);
+    const { promise, resolve } = Promise.withResolvers<void>();
+
+    gated.open = promise;
+    try {
+      let child: Promise<unknown> = Promise.resolve();
+      let state: string | undefined;
+
+      // A transaction of your own: nothing reports its commit, so the sync job runs at once, and nothing of it could be taken back.
+      await connections
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          let started = false;
+          const plugin: Plugin = {
+            transformQuery: ({ node }) => node,
+            async transformResult({ result }) {
+              if (!started) {
+                started = true;
+                child = queue.dispatch(GatedJob, { n: 62 }, { connection: 'sync' });
+              }
+
+              return result;
+            },
+          };
+          const batch = queue
+            .using(trx.withPlugin(plugin) as Transaction<any>)
+            .batch([[LookJob, { n: 63 }]], { queue: 'plugin-outer' });
+
+          state = await Promise.race([batch.then(() => 'ended'), turns(trx, 200).then(() => 'blocked')]);
+          resolve();
+          await Promise.all([batch, child]);
+        });
+      expect(state).toBe('ended');
+    } finally {
+      resolve();
+      gated.open = Promise.resolve();
+    }
+  });
 
   describe('inside transaction() of a repository bound with using(trx) that rolls back', () => {
     /** Runs `inside` in such a savepoint; the outer transaction swallows the failure of the savepoint and commits. */

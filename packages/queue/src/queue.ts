@@ -27,7 +27,7 @@ import type {
 } from './driver.ts';
 import { isCompositionId } from './composition.ts';
 import { addToBatch, compositionReads, type CompositionReads, type CompositionSource } from './composition-access.ts';
-import { noStoreReason, PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
+import { asChildWrite, leaveWrites, noStoreReason, PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
 import type {
@@ -544,13 +544,14 @@ export class QueueManager implements Queue {
   ): Promise<DispatchResult<O>> {
     const given = withStatics(job, options ?? {});
 
-    if (!this.#deps.app || !dispatches.hasSubscribers) return this.#dispatch(job, payload, given) as Promise<DispatchResult<O>>;
+    if (!this.#deps.app || !dispatches.hasSubscribers)
+      return asChildWrite(() => this.#dispatch(job, payload, given)) as Promise<DispatchResult<O>>;
     const message = this.#message('dispatch', [[job, payload]], given);
 
     return trace(
       dispatches,
       message,
-      () => this.#dispatch(job, payload, given, message.traceparent),
+      () => asChildWrite(() => this.#dispatch(job, payload, given, message.traceparent)),
       (ended, id) => {
         ended.jobIds = id === undefined ? [] : [id];
       },
@@ -606,13 +607,13 @@ export class QueueManager implements Queue {
       );
     };
 
-    if (!this.#deps.app || !dispatches.hasSubscribers) return run();
+    if (!this.#deps.app || !dispatches.hasSubscribers) return asChildWrite(() => run());
     const message = this.#message('bulk', pending, options as DispatchOptions);
 
     return trace(
       dispatches,
       message,
-      () => run(message.traceparent),
+      () => asChildWrite(() => run(message.traceparent)),
       (ended, ids) => {
         ended.jobIds = ids;
       },
@@ -636,13 +637,13 @@ export class QueueManager implements Queue {
       return ids;
     };
 
-    if (!this.#deps.app || !dispatches.hasSubscribers) return run();
+    if (!this.#deps.app || !dispatches.hasSubscribers) return asChildWrite(() => run());
     const message = this.#message('chain', pending, options as DispatchOptions);
 
     return trace(
       dispatches,
       message,
-      () => run(message.traceparent),
+      () => asChildWrite(() => run(message.traceparent)),
       (ended, ids) => {
         ended.jobIds = ids;
       },
@@ -658,13 +659,13 @@ export class QueueManager implements Queue {
     const pending = checkBatch(jobs, options);
     const following = continuationsOf(options).map(({ pending: entry }) => entry);
 
-    if (!this.#deps.app || !dispatches.hasSubscribers) return this.#batch(pending, following, options);
+    if (!this.#deps.app || !dispatches.hasSubscribers) return asChildWrite(() => this.#batch(pending, following, options));
     const message = this.#message('batch', [...pending, ...following], options as DispatchOptions, pending.length);
 
     return trace(
       dispatches,
       message,
-      () => this.#batch(pending, following, options, message.traceparent),
+      () => asChildWrite(() => this.#batch(pending, following, options, message.traceparent)),
       (ended, batch) => {
         ended.jobIds = [...batch.jobIds];
         ended.batchId = batch.id;
@@ -783,13 +784,13 @@ export class QueueManager implements Queue {
   ): Promise<DispatchedFlow> {
     const tree = checkFlowTree([parent, payload] as unknown as PendingJob, children, options);
 
-    if (!this.#deps.app || !dispatches.hasSubscribers) return this.#flow(tree, options);
+    if (!this.#deps.app || !dispatches.hasSubscribers) return asChildWrite(() => this.#flow(tree, options));
     const message = this.#message('flow', jobsOfFlow(tree), options as DispatchOptions, queuedJobsOfFlow(tree).length);
 
     return trace(
       dispatches,
       message,
-      () => this.#flow(tree, options, message.traceparent),
+      () => asChildWrite(() => this.#flow(tree, options, message.traceparent)),
       (ended, flow) => {
         ended.jobIds = queuedIdsOf(flow);
         ended.batchId = flow.id;
@@ -885,9 +886,31 @@ export class QueueManager implements Queue {
         await queued();
       });
     } else {
-      await create();
-      if (!this.#detached()) await afterCommit(queued);
+      await this.#written(create, queued);
     }
+  }
+
+  /**
+   * Writes jobs into the transaction they join (through `using(trx)`, or the ambient one) and tells `queued` once it commits; at once outside one,
+   * never for a transaction the call chain's hooks do not follow. The hook is registered before the write starts, so that both belong to the same
+   * level: a dispatch nobody awaits, started inside a unit of the queue (from a plugin), writes into the unit's savepoint, and when that rolls back,
+   * its hook goes with it. Registered after the write, it would land in the level around the savepoint once that had ended.
+   */
+  async #written(write: () => Promise<void>, queued: () => Promise<unknown>): Promise<void> {
+    if (this.#detached()) return write();
+    if (!inTransaction()) {
+      leaveWrites();
+      await write();
+      await queued();
+
+      return;
+    }
+
+    let written = false;
+
+    await afterCommit(() => (written ? queued() : undefined));
+    await write();
+    written = true;
   }
 
   async findBatch(id: string, options: { readonly connection?: string } = {}): Promise<Batch | undefined> {
@@ -1156,6 +1179,8 @@ export class QueueManager implements Queue {
         this.#warnDelayIgnored(name, prepared, delay, options);
       }
 
+      // Outside a transaction it runs now, and no write it was started in can take it back.
+      if (!inTransaction()) leaveWrites();
       // Held until the commit inside a transaction: a sync job must never act on data that is rolled back.
       await afterCommit(async () => {
         try {
@@ -1208,9 +1233,8 @@ export class QueueManager implements Queue {
         await queued();
       });
     } else {
-      await push();
       // Part of a transaction: queued once it commits. A transaction the app began itself has no hook to wait for — no event.
-      if (!this.#detached()) await afterCommit(queued);
+      await this.#written(push, queued);
     }
 
     return ids;
@@ -1462,6 +1486,8 @@ export class QueueManager implements Queue {
 
     let ended: StoredBatch | undefined;
 
+    // Outside a transaction it runs now, and no write it was started in can take it back.
+    if (!inTransaction()) leaveWrites();
     // Held until the commit inside a transaction: a batch must never act on data that is rolled back.
     await afterCommit(async () => {
       await queued();
