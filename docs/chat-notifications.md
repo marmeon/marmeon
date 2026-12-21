@@ -72,7 +72,7 @@ notifications, needs `@marmeon/queue` and `APP_KEY`. Without a queue you post wi
 destination and title. In development and tests the log also shows the text and the fields. A protected environment, which is
 production or a missing `NODE_ENV`, writes neither text nor fields and warns once at the start that nothing is sent. `log` sends nothing in
 every case, also to a destination that names a driver of its own. Switch to a provider on purpose in the environment that
-should post.
+should post. With `CHAT_DRIVER=log` the log line is the delivery: when your logger throws or rejects, the send fails, and without an abort signal it waits for a promise your logger returns.
 
 The start stops with [`S10`](errors.md#server-error-codes) when:
 
@@ -241,7 +241,7 @@ when the worker's `--stop-timeout` after a stop is over, and when the worker los
 stop does not post beside it. After a lost claim the job may already run again elsewhere, and a fetch driver that ignores its
 signal keeps posting. Aborting while the request is in flight throws a `ChatDeliveryError` with the reason `unavailable`. An answer
 that has already arrived is handled as usual. A request that already reached the provider may still deliver the message.
-Under `CHAT_DRIVER=log` an aborted send logs nothing.
+Under `CHAT_DRIVER=log` a send that is already aborted logs nothing.
 
 ```ts title="modules/orders/jobs/AnnounceShipmentJob.ts"
 import { ChatNotifier } from '@marmeon/chat-notifications';

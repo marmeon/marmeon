@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { inspect } from 'node:util';
 import type { Logger } from '@marmeon/core';
 import { HttpClient } from '@marmeon/fetch';
@@ -8,6 +9,7 @@ import { ChatDeliveryError, ChatDriverError, ChatError } from './errors.ts';
 import { normalizeMessage, type ChatContent, type ChatDestination, type ChatMessage } from './message.ts';
 import { ChatPoster } from './poster.ts';
 import { ChatTargets } from './targets.ts';
+import { collectUnhandledRejections, failingLogger, settle, SINK_FAILURES } from './test-helpers/failing-logger.ts';
 
 // webhook addresses are joined at run time: no address-shaped literal in the source
 const slackSecret = ['T0', 'B0', 'x'.repeat(24)].join('/');
@@ -50,6 +52,8 @@ interface Options {
   now?: number;
   /** A client of its own instead of the fake. */
   client?: HttpClient;
+  /** The poster's logger instead of the recording one. */
+  logger?: Logger;
 }
 
 function setup(options: Options = {}) {
@@ -64,7 +68,7 @@ function setup(options: Options = {}) {
   const poster = new ChatPoster({
     targets,
     http: () => options.client ?? http,
-    logger: logger(entries),
+    logger: options.logger ?? logger(entries),
     clock: { now: () => options.now ?? 0 },
     protected: options.protected ?? false,
   });
@@ -1201,5 +1205,90 @@ describe('ChatPoster: content reaches the driver unchanged', () => {
     http.respond(/./, reply(200));
     await deliver('ops', { text: '  hi‮  ', fields: [{ label: 'a', value: 'b' }] });
     expect(seen[0]).toMatchObject({ text: 'hi', fields: [{ label: 'a', value: 'b' }] });
+  });
+});
+
+describe.each(SINK_FAILURES)('ChatPoster: under CHAT_DRIVER=log the line is the delivery, when the logger %s', (failure) => {
+  it('rejects deliver() with the error of the sink', async () => {
+    const unhandled = collectUnhandledRejections();
+    const sink = failingLogger(failure);
+    const { http, deliver } = setup({ driver: 'log', webhooks: { ops: slackUrl }, logger: sink });
+
+    await expect(deliver('ops')).rejects.toThrow('log sink down');
+    await settle();
+    http.assertNothingSent();
+    expect(sink.lines).toEqual(['info Chat message to destination "ops" (CHAT_DRIVER=log: not sent)']);
+    expect(unhandled).toEqual([]);
+  });
+});
+
+describe('ChatPoster: under CHAT_DRIVER=log an abort ends the wait for the line', () => {
+  /** A poster whose logger returns a promise the test settles. */
+  function pending() {
+    const line = Promise.withResolvers<void>();
+    const lines: string[] = [];
+    const sink: Logger = {
+      ...silentLogger,
+      info: (entry: string) => {
+        lines.push(entry);
+
+        return line.promise as never;
+      },
+    };
+
+    return { line, lines, ...setup({ driver: 'log', webhooks: { ops: slackUrl }, logger: sink }) };
+  }
+
+  it('rejects deliver() for a line that never settles, and handles a rejection that comes later', async () => {
+    const unhandled = collectUnhandledRejections();
+    const { line, lines, deliver } = pending();
+    const controller = new AbortController();
+    const sending = deliver('ops', {}, controller.signal);
+
+    controller.abort();
+    const outcome = await Promise.race([
+      sending.then(
+        () => 'resolved',
+        (error: unknown) => error,
+      ),
+      settle().then(() => 'pending'),
+    ]);
+
+    expect(outcome).toBeInstanceOf(ChatDeliveryError);
+    expect(outcome).toMatchObject({
+      reason: 'unavailable',
+      message: 'The chat message to destination "ops" was not delivered: the request was aborted.',
+    });
+    expect(lines).toHaveLength(1);
+    line.reject(new Error('log sink down'));
+    await settle();
+    expect(unhandled).toEqual([]);
+  });
+
+  it('fails with the error of a logger that aborts the signal and then throws, and leaves no unhandled rejection', async () => {
+    const unhandled = collectUnhandledRejections();
+    const controller = new AbortController();
+    const sink = {
+      info() {
+        controller.abort();
+        throw new Error('log sink down');
+      },
+      child: () => sink,
+    } as unknown as Logger;
+    const { deliver } = setup({ driver: 'log', webhooks: { ops: slackUrl }, logger: sink });
+
+    await expect(deliver('ops', {}, controller.signal)).rejects.toThrow('log sink down');
+    await settle();
+    expect(unhandled).toEqual([]);
+  });
+
+  it('leaves no listener on the signal once the line settled', async () => {
+    const { line, deliver } = pending();
+    const { signal } = new AbortController();
+    const sending = deliver('ops', {}, signal);
+
+    line.resolve();
+    await sending;
+    expect(getEventListeners(signal, 'abort')).toEqual([]);
   });
 });

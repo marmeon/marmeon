@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { err, ok, type Logger, type Result } from '@marmeon/core';
+import { guardedLog } from '@marmeon/core/internal';
 import type {
   DriverHit,
   DriverPage,
@@ -475,12 +476,16 @@ export class MeilisearchDriver implements SearchDriver {
           message: `An index this search names does not exist on Meilisearch yet. Run marmeon search:rebuild <index>. ${error.message}`,
         });
       if (error.kind === 'unauthorized')
-        this.#logger.warn(
-          'Meilisearch refused the API key or an action it lacks; check SEARCH_MEILISEARCH_API_KEY and its actions.',
+        guardedLog(() =>
+          this.#logger.warn(
+            'Meilisearch refused the API key or an action it lacks; check SEARCH_MEILISEARCH_API_KEY and its actions.',
+          ),
         );
       if (error.kind === 'rejected')
-        this.#logger.warn(
-          `Meilisearch refused a search. ${error.message} An index whose settings are older than its class needs marmeon search:rebuild.`,
+        guardedLog(() =>
+          this.#logger.warn(
+            `Meilisearch refused a search. ${error.message} An index whose settings are older than its class needs marmeon search:rebuild.`,
+          ),
         );
 
       return err({ kind: 'unavailable', message: `The search could not run on Meilisearch. ${error.message}` });
@@ -519,8 +524,10 @@ export class MeilisearchDriver implements SearchDriver {
         'index_not_found',
       );
     if (error instanceof MeilisearchError && error.kind === 'unauthorized')
-      this.#logger.warn(
-        'Meilisearch refused the API key or an action it lacks; check SEARCH_MEILISEARCH_API_KEY and its actions.',
+      guardedLog(() =>
+        this.#logger.warn(
+          'Meilisearch refused the API key or an action it lacks; check SEARCH_MEILISEARCH_API_KEY and its actions.',
+        ),
       );
 
     return error;

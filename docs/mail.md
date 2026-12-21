@@ -79,6 +79,8 @@ MAIL_DRIVER=log outside development and tests: no mail is sent — only each mai
 It is a warning and not an error. Set `MAIL_DRIVER=smtp`, `postmark` or `resend` in production. A deployment that wants its mails in a log or a file
 on purpose writes its own transport ([Mail transports](drivers.md#mail-transports)).
 
+With `MAIL_DRIVER=log` the log line is the delivery: when your logger throws or rejects, the send fails and `MailSent` is not dispatched. Without an abort signal, as with `mailer.send()`, the send waits for a promise your logger returns.
+
 ### The sender address
 
 Without `MAIL_FROM_ADDRESS` mail goes out from `hello@example.com`, which receiving servers reject or file as spam. Outside

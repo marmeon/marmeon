@@ -26,6 +26,7 @@ import { MARK_END, MARK_START, meilisearchFilterValue } from '../../terms.ts';
 import { MeilisearchClient, SearchSyncError } from './client.ts';
 import { documentId, MeilisearchDriver, multiSearchBody } from './driver.ts';
 import { createMeilisearchDriver } from './index.ts';
+import { collectUnhandledRejections, failingLogger, settle, SINK_FAILURES } from '../../test-helpers/failing-logger.ts';
 
 // The meilisearch driver: what it sends, what it reads back, how failures surface, and its start checks.
 
@@ -45,7 +46,7 @@ const POSTS: IndexInfo = { name: 'posts', key: 'slug', fields: [{ name: 'title',
 const warnings: string[] = [];
 const logger = { warn: (message: string) => warnings.push(message) } as unknown as Logger;
 
-function driver(http: HttpClientFake): MeilisearchDriver {
+function driver(http: HttpClientFake, sink: Logger = logger): MeilisearchDriver {
   const client = new MeilisearchClient({
     url: new URL(BASE),
     apiKey: KEY,
@@ -55,7 +56,7 @@ function driver(http: HttpClientFake): MeilisearchDriver {
     sleep: async () => {},
   });
 
-  return new MeilisearchDriver(client, logger);
+  return new MeilisearchDriver(client, sink);
 }
 
 /** A fake Meilisearch: every write is task 1, which ends with `task`; the index exists unless `missing`. */
@@ -579,5 +580,56 @@ describe('the meilisearch driver in an app', () => {
     expect(noFetch.message).toMatch(
       /^\[marmeon:Q9\] SEARCH_DRIVER=meilisearch talks to Meilisearch through the HttpClient of @marmeon\/fetch, which this app does not register\. Add @marmeon\/fetch to the app: marmeon add fetch \(or add FetchServiceProvider to the app's providers\)\.$/,
     );
+  });
+});
+
+describe.each(SINK_FAILURES)('MeilisearchDriver with a log sink that %s', (failure) => {
+  const REFUSED_KEY =
+    'warn Meilisearch refused the API key or an action it lacks; check SEARCH_MEILISEARCH_API_KEY and its actions.';
+
+  it('still returns unavailable for a search with a refused key', async () => {
+    const unhandled = collectUnhandledRejections();
+    const sink = failingLogger(failure);
+    const http = meili().respond(`${BASE}/multi-search`, Response.json({ code: 'invalid_api_key' }, { status: 403 }));
+    const result = await driver(http, sink).query(query());
+
+    await settle();
+    expect(result.ok ? undefined : result.error).toEqual({
+      kind: 'unavailable',
+      message: 'The search could not run on Meilisearch. Meilisearch answered 403 (invalid_api_key).',
+    });
+    expect(sink.lines).toEqual([REFUSED_KEY]);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('still returns unavailable for a search Meilisearch rejects', async () => {
+    const unhandled = collectUnhandledRejections();
+    const sink = failingLogger(failure);
+    const http = meili().respond(`${BASE}/multi-search`, Response.json({ code: 'invalid_search_filter' }, { status: 400 }));
+    const result = await driver(http, sink).query(query());
+
+    await settle();
+    expect(result.ok ? undefined : result.error).toEqual({
+      kind: 'unavailable',
+      message: 'The search could not run on Meilisearch. Meilisearch answered 400 (invalid_search_filter).',
+    });
+    expect(sink.lines).toHaveLength(1);
+    expect(sink.lines[0]).toContain('warn Meilisearch refused a search.');
+    expect(unhandled).toEqual([]);
+  });
+
+  it('still throws the error of a write with a refused key', async () => {
+    const unhandled = collectUnhandledRejections();
+    const sink = failingLogger(failure);
+    const http = meili().respond(
+      `${BASE}/indexes/pages/documents/delete-batch`,
+      Response.json({ code: 'invalid_api_key' }, { status: 403 }),
+    );
+    const error = await rejection(driver(http, sink).delete(PAGES, [1]));
+
+    await settle();
+    expect(error.message).toBe('Meilisearch answered 403 (invalid_api_key).');
+    expect(sink.lines).toEqual([REFUSED_KEY]);
+    expect(unhandled).toEqual([]);
   });
 });

@@ -26,6 +26,7 @@ import { ChatNotifier } from './notifier.ts';
 import type { ChatMessage } from './message.ts';
 import { SendQueuedChatMessage } from './job.ts';
 import { ChatServiceProvider, importNotifications } from './provider.ts';
+import { collectUnhandledRejections, failingLogger, settle, SINK_FAILURES } from './test-helpers/failing-logger.ts';
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 // webhook addresses are joined at run time
@@ -223,6 +224,8 @@ interface Env {
   driver: string;
   webhooks?: string;
   providers?: ServiceProviderClass[];
+  /** The app's logger instead of the recording one. */
+  logger?: Logger;
 }
 
 interface Warning {
@@ -257,7 +260,7 @@ function recording(warnings: Warning[]): Logger {
 }
 
 /** An app with notifications, the chat channel, a faked queue and HTTP client, and an in-memory database with the two tables. */
-async function harness({ driver, webhooks = `ops=${slackUrl}`, providers = [] }: Env): Promise<Harness> {
+async function harness({ driver, webhooks = `ops=${slackUrl}`, providers = [], logger }: Env): Promise<Harness> {
   const http = new HttpClientFake();
   const warnings: Warning[] = [];
   let queue!: QueueFake;
@@ -294,7 +297,7 @@ async function harness({ driver, webhooks = `ops=${slackUrl}`, providers = [] }:
         CHAT_WEBHOOKS: webhooks,
       },
       override: (container) => {
-        container.instance(Logger, recording(warnings));
+        container.instance(Logger, logger ?? recording(warnings));
         container.instance(HttpClient, http);
         queue = new QueueFake(container);
         container.instance(Queue, queue);
@@ -404,6 +407,22 @@ describe('the chat channel', { timeout: 30_000 }, () => {
     ]);
     expect(JSON.stringify(warnings)).not.toContain('hooks');
     expect(JSON.stringify(warnings)).not.toContain('k'.repeat(20));
+  });
+
+  it.each(SINK_FAILURES)('skips a refused address although the logger %s on the warning', async (failure) => {
+    const unhandled = collectUnhandledRejections();
+    const sink = failingLogger(failure);
+    const { app, http, queue, connections } = await harness({ driver: 'slack', logger: sink });
+
+    await app.container.make(Notifications).sendNow(alan, Alerted, { order: 'o-5' });
+    await settle();
+    expect(await rowCount(connections)).toBe(1);
+    queue.assertNotDispatched(SendQueuedChatMessage);
+    http.assertNothingSent();
+    expect(sink.lines).toContain(
+      'warn Alerted (shop.alerted): the chat message was not queued, a webhook on chat.example.com is refused.',
+    );
+    expect(unhandled).toEqual([]);
   });
 
   it('skips the same address when it was entered under another CHAT_DRIVER: the notification job still succeeds', async () => {
