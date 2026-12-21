@@ -2648,7 +2648,8 @@ function leaseEnded(name: string): string {
   );
 }
 
-function leaseReleased(name: string): string {
+/** What a statement sent on a released connection is refused with: by the driver's views, and by the MySQL lease beneath them. */
+export function leaseReleased(name: string): string {
   return (
     `This statement was sent on a connection of "${name}" after it was released (its transaction committed or rolled back, or its ` +
     'query finished), so it was not sent: the connection may belong to another caller by now. Await every statement before the ' +

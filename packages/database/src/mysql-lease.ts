@@ -1,7 +1,8 @@
 import type { EventEmitter } from 'node:events';
+import { TransactionError } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 import type { MysqlPoolConnection } from 'kysely';
-import { DatabaseConnectionError } from './driver.ts';
+import { DatabaseConnectionError, leaseReleased } from './driver.ts';
 import { mysqlServerProblem } from './mysql-server.ts';
 import { controlOf, reportEnded, type Control } from './mysql-transaction-control.ts';
 import { okPackets, TransactionRecord } from './mysql-transaction-record.ts';
@@ -268,6 +269,14 @@ export class LeasedConnection {
     }
   }
 
+  /**
+   * The refusal for a statement of a connection that is not lent: its lease released it, and the way back (or the next lease) has it. Sent
+   * after the reset, a statement would leave its state on a connection that then goes back as checked.
+   */
+  #notLent(): TransactionError | undefined {
+    return this.#inUse ? undefined : new TransactionError(leaseReleased(this.#context.name));
+  }
+
   /** The refusal for a statement that is about to go out, if the lease has changed its session. */
   #refused(): DatabaseConnectionError | undefined {
     if (this.#refusal === undefined && this.#changed !== undefined) this.#refusal = this.#refuse(this.#changed);
@@ -332,11 +341,11 @@ export class LeasedConnection {
 
   /** One statement as a stream of rows: sent when the first row is asked for. */
   async *#stream(sql: string, values: unknown[], streamOptions: unknown): AsyncGenerator<unknown> {
-    const stopped = this.#refused();
+    const stopped = this.#notLent() ?? this.#refused();
 
     if (stopped) throw stopped;
     if (this.#transaction.needsProbe(undefined)) await this.#probe();
-    const stop = this.#refused() ?? this.#transaction.refusal();
+    const stop = this.#notLent() ?? this.#refused() ?? this.#transaction.refusal();
 
     if (stop) throw stop;
     const running =
@@ -385,6 +394,9 @@ export class LeasedConnection {
     const values = bind(parameters as Parameters, this.#context.integer);
 
     if (callback === undefined) return { stream: (streamOptions: unknown) => this.#stream(sql, values, streamOptions) };
+    const released = this.#notLent();
+
+    if (released) return void callback(released, undefined);
     const control = controlOf(parameters);
     // Before any refusal: it only notifies, and a lease that refuses the rollback has still lost the transaction.
     const notify = () => {
@@ -396,6 +408,9 @@ export class LeasedConnection {
 
     if (stop) return void callback(stop, undefined);
     const send = () => {
+      const releasedNow = this.#notLent();
+
+      if (releasedNow) return void callback(releasedNow, undefined);
       notify();
       // The probe's answer is read like any other: it may have changed the session.
       const changedNow = this.#refused();
@@ -414,8 +429,23 @@ export class LeasedConnection {
     return undefined;
   }
 
-  /** Replaces `raw.release`: the connection is reset and read in full, and only then goes back to the pool. */
+  /**
+   * Gives back a connection that the pool handed out after its caller had stopped waiting: this lease never started, and the connection is
+   * as it was when its last lease ended (reset and read in full), so it goes back as it is.
+   */
+  giveBackUnlent(): void {
+    this.#release();
+  }
+
+  /**
+   * Replaces `raw.release`: the connection is reset and read in full, and only then goes back to the pool. A release of a connection that
+   * is not lent (a second release of the same lease) does nothing: `mysql2` forgets its own released flag when it lends the connection again,
+   * so a second way back would give the connection and its slot back once more while the next lease has it. A release that comes only after
+   * the next lend cannot be told from that lease's own: the connection goes back while that lease still holds it, and once it is lent again
+   * both holders send on it. The driver's views refuse a release after the first one before it gets here.
+   */
   #wayBack(): void {
+    if (!this.#inUse) return;
     const raw = this.#raw;
 
     this.#inUse = false;

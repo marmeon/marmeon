@@ -88,8 +88,14 @@ export function guardedPool(pool: MysqlPool, options: GuardedPoolOptions): Mysql
         leases += 1;
         pool.getConnection((error, raw) => {
           if (settled) {
-            // Too late: nobody waits for it any more, and its slot was given back when the caller timed out.
-            if (!error) raw.release();
+            // Too late: nobody waits for it any more, and its slot was given back when the caller timed out. A connection set up before is
+            // not lent this time, so its replaced release would do nothing.
+            if (!error) {
+              const known = connections.get(raw);
+
+              if (known) known.giveBackUnlent();
+              else raw.release();
+            }
 
             return;
           }
