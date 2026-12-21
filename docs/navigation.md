@@ -371,7 +371,7 @@ reload or a session restore for example, asks the server again, through the rout
 
 So what a user saw never lands on disk: not in the history's state, not in the browser's storage. The pages of a signed-in user go
 out with `Cache-Control: no-store`, so the browser's cache does not keep them either. A route that sets its own `Cache-Control`
-keeps that header, and then the browser may keep the page. When the user signs out in another tab, every
+keeps that header, and then the browser may keep the page. A page with a flash message, a `_conflict` or the input of a form is the exception: it always gets `no-store` ([response headers](responses.md#headers)). When the user signs out in another tab, every
 tab lets go of what it kept. The [client features](client-features.md#every-feature-forgets-on-sign-out) page explains how.
 
 Where the browser has the Navigation API, `history.state` is `null`. Read the URL from `location` or from `usePage().url`, and

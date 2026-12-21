@@ -27,7 +27,7 @@ export { localLocation } from './local-location.ts';
 export { addsOf, answersJsonOnly, isMiddlewareClass, markJsonAnswering } from './middleware.ts';
 export { withQueuedCookies } from './cookies.ts';
 export { claimResponse, isResponse, markResponse, knownBody, knownLength, sizedJson, sizedResponse } from './response.ts';
-export { keepFromSharedCaches, keptFromSharedCaches, SharedCacheWarnings } from './cache-control.ts';
+export { CDN_HEADERS, keepFromSharedCaches, keptFromSharedCaches, SharedCacheWarnings } from './cache-control.ts';
 export { clientIp, createRequestState, dropProtoKeys, requestBytes } from './request.ts';
 export { buildSchema, messageOf, NOT_LIVE, SIGNED_URL_KEYS } from './request-definition.ts';
 export { isLiveValidation, liveValidationFields, VALIDATE_HEADER, VALIDATED_HEADER } from './live-validation.ts';

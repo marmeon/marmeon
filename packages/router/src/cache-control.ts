@@ -2,8 +2,13 @@ import { editableResponse } from './response.ts';
 
 /** Directives that let a shared cache store an answer or keep it fresh for others. */
 const SHARED = new Set(['public', 's-maxage', 'proxy-revalidate']);
-/** Headers a CDN or proxy obeys in place of `Cache-Control`. */
-const CDN_HEADERS = ['cdn-cache-control', 'surrogate-control'];
+
+/**
+ * Headers a CDN or proxy obeys in place of `Cache-Control`.
+ * @internal
+ */
+export const CDN_HEADERS: readonly string[] = ['cdn-cache-control', 'surrogate-control'];
+
 /** The most keys {@link SharedCacheWarnings} remembers: a key is a route, but a table that grows needs an end. */
 const MAX_WARNED = 500;
 
