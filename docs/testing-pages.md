@@ -214,6 +214,26 @@ await app.actingAs(ada).acting().post('/notes', { json: { title: 'Groceries' } }
 `assertActionRedirect(url)` passes for that `204`, and with `url` when it leads there. The [actions](actions.md) page covers
 actions. The mails, jobs and live hints an action leaves behind land on the [fakes](fakes.md), where the test checks them.
 
+### An action's flash message
+
+An action's own answer delivers its flash message, also when it redirects. The page it redirects to comes without the message. A
+test that renders that page with a `flash` of its own, such as `<TestRouter page={{ flash: […] }}>`, therefore passes although the
+browser never gets the page like that. Send the action, and then the visit that follows it:
+
+```ts
+const browser = app.actingAs(ada).keepingCookies();
+
+await browser
+  .acting()
+  .post('/notes/archive', { json: { notes: [note.id] } })
+  .assertActionRedirect('/notes')
+  .assertFlash('archived', { done: 1, skipped: 0 });
+await browser.navigating().get('/notes').assertPage('notes/Index').assertNoFlash('archived');
+```
+
+`keepingCookies()` keeps both requests in one session, as in a browser. The test proves what the server sends. That the page
+[shows the result](actions.md#showing-the-result-after-a-redirect) after the visit takes a check in the browser.
+
 ## Server rendering
 
 By default a test answer carries the page object only, and no markup: fast, and without Vite. With `ssr: true` the test app

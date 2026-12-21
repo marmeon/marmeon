@@ -303,7 +303,9 @@ when there are no errors in either place.
 
 ### Flash messages
 
-A flash message travels in two steps. A redirect leaves it waiting in the session, and the next answer that is shown delivers it:
+A flash message travels in two steps. A redirect leaves it waiting in the session, and the next answer that is shown delivers it.
+An action's answer delivers it at once, also when it redirects
+([an action's flash message](testing-pages.md#an-actions-flash-message)):
 
 | Assertion | Passes when |
 | --- | --- |

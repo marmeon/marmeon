@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options { "url": "https://app.test/users/1/edit" }
 import type { FlashMessage, RouteManifest } from '@marmeon/http/page';
-import { PAGE_HEADER, type PageObject, PROTOCOL_VERSION } from '@marmeon/http/protocol';
+import { ACTION_REDIRECT_HEADER, FLASH_HEADER, PAGE_HEADER, type PageObject, PROTOCOL_VERSION } from '@marmeon/http/protocol';
 import { act, startTransition, StrictMode, use, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MarmeonApp } from './app.tsx';
+import { MarmeonApp, usePage, useRouter } from './app.tsx';
 import { until } from './test-helpers/settle.ts';
 import { ConfirmDialog } from './confirm.tsx';
 import { useFlash } from './flash.ts';
@@ -311,7 +311,39 @@ function People() {
 
 People.layout = Layout;
 
-const pages: Record<string, PageComponent> = { Edit, Secret, Clearing, Publish, People };
+// A list whose bulk action redirects back to it: the page itself keeps what the action's flash message said.
+function List() {
+  const router = useRouter();
+  const archive = useAction('project.destroy');
+  const [summary, setSummary] = useState('none');
+
+  useFlash('toast', (data) => setSummary((data as { message: string }).message));
+
+  return (
+    <main>
+      <p data-testid="summary">{summary}</p>
+      <p data-testid="page-flash">{JSON.stringify(usePage().flash ?? null)}</p>
+      <button type="button" data-testid="followed" onClick={() => void archive.submit({ onRedirect: 'visit' })}>
+        Archive
+      </button>
+      <button
+        type="button"
+        data-testid="by-hand"
+        onClick={() =>
+          void archive.submit().then((result) => {
+            if (result.ok && result.kind === 'redirect') return router.visit(result.redirect);
+          })
+        }
+      >
+        Archive, then visit
+      </button>
+    </main>
+  );
+}
+
+List.layout = Layout;
+
+const pages: Record<string, PageComponent> = { Edit, Secret, Clearing, Publish, People, List };
 const resolve = resolveModulePages(
   Object.fromEntries(
     Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
@@ -403,6 +435,39 @@ describe('toasts: useFlash', () => {
     await until(() => expect(toasts).toEqual(['Saved.', 'Moved.']));
     expect($('people')).not.toBeNull();
     expect(toasts).toEqual(['Saved.', 'Moved.']);
+  });
+
+  describe('an action whose redirect leads back to the page that listens', () => {
+    beforeEach(async () => {
+      server = (_url, init) =>
+        init.method === 'DELETE'
+          ? new Response(null, {
+              status: 204,
+              headers: {
+                [ACTION_REDIRECT_HEADER]: '/people?after=1',
+                [FLASH_HEADER]: encodeURIComponent(JSON.stringify([toast('bulk', '3 archived.')])),
+              },
+            })
+          : json(page('List', '/people?after=1'));
+      await mount(page('List', '/people'));
+    });
+
+    it("onRedirect: 'visit' — the page that came keeps the message in its state, and usePage().flash has none", async () => {
+      await click('followed');
+      await until(() => expect($('summary').textContent).toBe('3 archived.'));
+      expect(requests).toEqual(['DELETE /projects/1', 'GET /people?after=1']);
+      expect(window.location.search).toBe('?after=1');
+      expect($('page-flash').textContent).toBe('null');
+      expect(toasts).toEqual(['3 archived.']);
+    });
+
+    it('followed by hand — the page being left took the message: the page that came has none, the layout heard it once', async () => {
+      await click('by-hand');
+      await until(() => expect(window.location.search).toBe('?after=1'));
+      await until(() => expect($('summary').textContent).toBe('none'));
+      expect(requests).toEqual(['DELETE /projects/1', 'GET /people?after=1']);
+      expect(toasts).toEqual(['3 archived.']);
+    });
   });
 });
 

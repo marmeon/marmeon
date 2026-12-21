@@ -211,6 +211,51 @@ A draft typed while a save is under way waits in `next`. A newer draft replaces 
 other than data stops the loop, and the next draft starts it again. After a conflict, that draft still sends the old version and
 ends `conflict` again. Once the user has chosen between their draft and `current`, set `version.current` to `current.version`.
 
+## Showing the result after a redirect
+
+Some actions end on a page: archive the selected notes, go back to the list, and say there how many were archived. The controller
+redirects, and a flash message of its own key carries the result:
+
+```ts
+return this.redirect().route('notes.index').flash('archived', { done: 3, skipped: 1 });
+```
+
+Declare the key next to the others in [`interface FlashData`](responses.md#flash-data-and-flash-messages):
+`archived: { done: number; skipped: number }`. The page it redirects to listens with `useFlash()`, and the call follows the
+redirect with `onRedirect: 'visit'`. Here the list both sends the action and shows its result:
+
+```tsx title="modules/notes/components/ArchiveNotes.tsx"
+import { useAction, useFlash } from '@marmeon/react';
+import { useState } from 'react';
+
+export function ArchiveNotes({ selected }: { selected: readonly number[] }) {
+  const archive = useAction('notes.archive');
+  const [result, setResult] = useState<{ done: number; skipped: number }>();
+  useFlash('archived', (archived) => setResult(archived));
+
+  return (
+    <div>
+      <button type="button" onClick={() => void archive.submit({ data: { notes: [...selected] }, onRedirect: 'visit' })}>
+        Archive
+      </button>
+      <p role="status">{result && `${result.done} archived, ${result.skipped} skipped.`}</p>
+    </div>
+  );
+}
+```
+
+The visit mounts the page anew, even when it leads back to the same one, so the state of the page before it is gone. The message
+fires after that, and the new page keeps it in its own state. Three things to know:
+
+- **`usePage().flash` does not have the message.** The action's answer delivers it, and the page that follows comes without it.
+- **Following the redirect yourself loses it.** Without `onRedirect: 'visit'`, the message fires as soon as the call has ended, on
+  the page that sent it. When you then call `router.visit(result.redirect)`, a listener in that page has taken the message, and its
+  state goes with the page. Only a listener in a [layout that stays](pages.md#layouts-that-stay) still shows it.
+- **The message is shown once.** A reload of the page does not bring it back. A result the user has to find again belongs in the
+  database.
+
+A test of this sends the action, not only the page: see [testing an action's flash message](testing-pages.md#an-actions-flash-message).
+
 ## Optimistic updates
 
 `router.optimistic(patch)` describes how the page looks once the action has worked. The patch is a function of the page's props:
