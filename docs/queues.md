@@ -165,8 +165,11 @@ starts belongs to the write it was started from, with or without `await`. That h
   takes back only its own rows, not a dispatch the plugin started beside it.
 - Statements of the outer write that run while a child you did not await is still sending are not ordered with it. A refusal of
   such a child's batch or flow takes back what the outer write sent in the meantime.
-- A refusal of the outer batch or flow takes it back too, even when its own promise had resolved.
+- A refusal of the outer batch or flow takes it back too, even when its own promise had resolved. `JobQueued` does not fire for the
+  jobs the plugin dispatched, and a `sync` job, batch or flow it dispatched does not run.
 - A write the plugin starts when the savepoint of the outer write is already over is not taken back by a refusal.
+- A `sync` job, batch or flow the plugin dispatches outside `connections.transaction()` runs at once, and the outer write does not
+  wait for it.
 - On PostgreSQL, a failing dispatch of the plugin makes the outer batch or flow fail too, with the error of the aborted
   transaction and not its own cause. A batch or flow of the plugin has a savepoint of its own and does not.
 - A timer started from the plugin that keeps dispatching holds the outer write up until it stops.

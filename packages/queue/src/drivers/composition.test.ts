@@ -1,5 +1,5 @@
 import { TransactionError } from '@marmeon/core';
-import { Connections, sql, type Connection } from '@marmeon/database';
+import { Connections, outsideTransaction, sql, type Connection } from '@marmeon/database';
 import { describe, expect, it, vi } from 'vitest';
 import {
   composingQueue,
@@ -3625,6 +3625,159 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
       },
     );
 
+    it(
+      'takes back a batch without using() that a plugin starts without await inside a refused batch, while the connection of the batch is still being looked up',
+      { timeout: 90_000 },
+      async () => {
+        const { h, queue, close } = await harness(kind);
+
+        try {
+          // Refused by the queue, not by the database: on Postgres a statement after a refused one would be refused too.
+          const taken = crypto.randomUUID();
+
+          await validBatch(await ambient(queue), taken);
+          const internal = await import('@marmeon/database/internal');
+          const connection = {
+            ...databaseQueueConnection(queue.connections!, 'default', kind, internal),
+            keysChecked: async () => 'PRIMARY',
+            compositionChecked: async () => {},
+          };
+          // The connection is known only some microtasks after the batch starts: by then the unit would have rolled its savepoint back.
+          const slow = new DatabaseQueueDriver(
+            async () => {
+              for (let tick = 0; tick < 500; tick += 1) await Promise.resolve();
+
+              return connection;
+            },
+            { retryAfterSeconds: RETRY_AFTER_SECONDS, clock: queue.clock },
+          );
+          const store = (await slow.composition())!;
+          const id = crypto.randomUUID();
+          let started = false;
+          let child: Promise<string> = Promise.resolve('never started');
+          const plugin: Plugin = {
+            transformQuery: ({ node }) => node,
+            async transformResult({ result }) {
+              if (!started) {
+                started = true;
+                child = store
+                  .create(
+                    [{ id, kind: 'batch', total: 1, allowFailures: false }],
+                    [{ queue: 'inner', payload: '{}', delaySeconds: 0 }],
+                  )
+                  .then(
+                    () => 'ran',
+                    () => 'refused',
+                  );
+              }
+
+              return result;
+            },
+          };
+          const driver = await ambient(queue, queue.connections!.get().withPlugin(plugin));
+          let outcome: PromiseSettledResult<unknown> | undefined;
+          let childOutcome: string | undefined;
+
+          await queue.connections!.transaction(async () => {
+            [outcome] = await Promise.allSettled([validBatch(driver, taken)]);
+            childOutcome = await child;
+          });
+          expect(outcome).toMatchObject({ status: 'rejected', reason: { message: `The batch ${taken} exists already.` } });
+          expect(started).toBe(true);
+          // It belongs to the unit it started in, which waited for it and took it back.
+          expect(childOutcome).toBe('ran');
+          expect(await h.composition.find(id)).toBeUndefined();
+          expect(await h.driver.size('inner')).toBe(0);
+        } finally {
+          await close();
+        }
+      },
+    );
+
+    it(
+      'does not hold a batch up for a batch that its plugin starts and that is refused before it takes its turn',
+      { timeout: 90_000 },
+      async () => {
+        const { queue, close } = await harness(kind);
+
+        try {
+          const store = (await (await ambient(queue)).composition())!;
+          const id = crypto.randomUUID();
+          let child: Promise<string> = Promise.resolve('never started');
+          const handle = atUnitStart(queue.connections!.get(), () => {
+            // Twice the same id: refused before its first await on the connection.
+            child = store
+              .create(
+                [
+                  { id, kind: 'batch', total: 0, allowFailures: false },
+                  { id, kind: 'batch', total: 0, allowFailures: false },
+                ],
+                [],
+              )
+              .then(
+                () => 'ran',
+                (error: Error) => error.message,
+              );
+          });
+          const driver = await ambient(queue, handle);
+          let state: string | undefined;
+
+          await queue.connections!.transaction(async (trx) => {
+            const unit = validBatch(driver, crypto.randomUUID());
+
+            state = await Promise.race([unit.then(() => 'ended'), turns(trx, 200).then(() => 'blocked')]);
+          });
+          expect(state).toBe('ended');
+          expect(await child).toBe(`The batch ${id} exists already.`);
+        } finally {
+          await close();
+        }
+      },
+    );
+
+    // SQLite has one connection, so a transaction of its own outside the app's is refused there before it starts.
+    it.runIf(kind !== 'sqlite')(
+      'does not hold a batch up for a batch that its plugin starts outside the transaction, in a transaction of its own',
+      { timeout: 90_000 },
+      async () => {
+        const { queue, close } = await harness(kind);
+        let release: (() => void) | undefined;
+
+        try {
+          const open = new Promise<void>((resolve) => (release = resolve));
+          const gate = gatedAtUnitStart(queue.connections!.get(), () => open);
+          const outside = (await (await ambient(queue, gate.handle)).composition())!;
+          let child: Promise<void> | undefined;
+          const handle = atUnitStart(queue.connections!.get(), () => {
+            child = outsideTransaction(() =>
+              outside.create([{ id: crypto.randomUUID(), kind: 'batch', total: 0, allowFailures: false }], []),
+            );
+          });
+          const driver = await ambient(queue, handle);
+          let state: string | undefined;
+
+          await queue.connections!.transaction(async (trx) => {
+            const unit = validBatch(driver, crypto.randomUUID());
+
+            state = await Promise.race([unit.then(() => 'ended'), turns(trx, 200).then(() => 'blocked')]);
+            // The child started and is held inside its own transaction: without it the unit ends at once and proves nothing.
+            await Promise.race([
+              gate.reached,
+              child!.then(() => {
+                throw new Error('the child write ended before its first statement');
+              }),
+            ]);
+            release?.();
+            await Promise.all([unit, child]);
+          });
+          expect(state).toBe('ended');
+        } finally {
+          release?.();
+          await close();
+        }
+      },
+    );
+
     it.runIf(kind !== 'sqlite')(
       'does not make a dispatch without using() outside a transaction wait for a batch that is open in one',
       { timeout: 90_000 },
@@ -4015,6 +4168,68 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
                 await Promise.all([unit, child]);
               });
           });
+        expect(state).toBe('ended');
+      } finally {
+        await otherPool.destroy();
+        await close();
+      }
+    },
+  );
+
+  it.runIf(kind !== 'sqlite')(
+    'does not hold a unit up for a batch without using() that its plugin starts in the transaction of another connection, once that connection is known',
+    { timeout: 90_000 },
+    async () => {
+      const { queue, close } = await harness(kind);
+      const otherPool = otherConnections(queue);
+
+      try {
+        const driver = queue.driver as DatabaseQueueDriver;
+        const internal = await import('@marmeon/database/internal');
+        let release!: () => void;
+        const open = new Promise<void>((resolve) => (release = resolve));
+        let state: string | undefined;
+
+        await otherPool.transaction(async () => {
+          await queue
+            .connections!.get()
+            .transaction()
+            .execute(async (first) => {
+              await sql`select 1`.execute(first);
+              // The batch of the plugin joins the transaction of the other connection, and stops inside its savepoint.
+              const gate = gatedAtUnitStart(otherPool.get(), () => open);
+              const childStore = (await new DatabaseQueueDriver(
+                {
+                  ...databaseQueueConnection(otherPool, 'default', kind, internal),
+                  keysChecked: async () => 'PRIMARY',
+                  compositionChecked: async () => {},
+                  db: gate.handle,
+                },
+                { retryAfterSeconds: RETRY_AFTER_SECONDS, clock: queue.clock },
+              ).composition())!;
+              let child: Promise<void> | undefined;
+              const handle = atUnitStart(first, () => {
+                child = childStore.create([{ id: crypto.randomUUID(), kind: 'batch', total: 0, allowFailures: false }], []);
+              });
+              const unit = (await driver.using(handle).composition())!.create(
+                [{ id: crypto.randomUUID(), kind: 'batch', total: 0, allowFailures: false }],
+                [],
+              );
+
+              state = await Promise.race([
+                unit.then(() => 'ended'),
+                turns(first, 200).then(() => 'waits for the write on the other transaction'),
+              ]);
+              await Promise.race([
+                gate.reached,
+                child!.then(() => {
+                  throw new Error('the child write ended before its first statement');
+                }),
+              ]);
+              release();
+              await Promise.all([unit, child]);
+            });
+        });
         expect(state).toBe('ended');
       } finally {
         await otherPool.destroy();
