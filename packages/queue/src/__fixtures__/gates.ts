@@ -1,3 +1,4 @@
+import { outsideTransaction } from '@marmeon/core';
 import { sql, type Connection } from '@marmeon/database';
 
 export type Plugin = Parameters<Connection<any>['withPlugin']>[0];
@@ -56,7 +57,12 @@ export function gatedAtUnitStart(handle: Connection<any>, wait: () => Promise<un
   return gatedAtStatement(handle, startsUnit, wait);
 }
 
-/** Sends `select 1` through `trx` `count` times, one after the other: work to count, not time to wait. */
-export async function turns(trx: Connection<any>, count: number): Promise<void> {
-  for (let turn = 0; turn < count; turn += 1) await sql`select 1`.execute(trx);
+/**
+ * Sends `select 1` through `trx` `count` times, one after the other: work to count, not time to wait. It leaves the call chain of the transaction, so the
+ * statements are no part of what the driver refuses beside a nested transaction() that runs.
+ */
+export function turns(trx: Connection<any>, count: number): Promise<void> {
+  return outsideTransaction(async () => {
+    for (let turn = 0; turn < count; turn += 1) await sql`select 1`.execute(trx);
+  });
 }

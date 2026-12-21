@@ -126,7 +126,7 @@ together run one after the other, too. Start such writes together with `Promise.
 `Promise.all()` rejects at the first refusal while the other writes still run, and the transaction must not go on or end before
 all of them have settled. A plugin that starts a write without `await` is the exception
 ([below](#dispatching-from-a-plugin-of-the-handle)). A statement of your own that you send on the transaction while a batch or
-flow is being written lands inside its savepoint, and a refusal of the batch or flow takes it back too.
+flow of `queue.using(trx)` is being written lands inside its savepoint, and a refusal of the batch or flow takes it back too. A batch or flow without `using()` runs in a nested `connections.transaction()` of its own, so a statement of yours that queues beside it, and is not part of it, throws `TransactionError` and is not sent ([Nested transactions](transactions.md#nested-transactions)).
 
 If the transaction's callback returns while a batch or flow through `queue.using(trx)` is still being written, the transaction
 rolls back instead of committing and throws a `TransactionError` ([D24](errors.md#server-error-codes)), and nothing of the batch or
@@ -137,9 +137,7 @@ a Kysely that Marmeon does not own is not guarded that way, so there you await e
 
 The writes of the `database` failed-job store (recording, forgetting, flushing and pruning) are part of this order; a worker's claims are not.
 Neither is a nested `connections.transaction()` of your own: it is a savepoint too.
-A dispatch that you start beside it at the same time can run while its savepoint is open. Then the rollback of the nested
-transaction takes the job back, and `JobQueued` still fires after the outer commit. The dispatch still resolves with its id, and
-the lock of a unique job stays until `uniqueFor` runs out, so the same unique dispatch is skipped until then. Await a nested
+A `queue.dispatch()` that queues its write while a nested transaction that you started beside it is running throws `TransactionError` and writes no job; the lock of a unique job is freed. A dispatch that queued its write before the nested transaction sent its savepoint runs as usual. Await a nested
 transaction before you dispatch next to it.
 
 A nested transaction (a `transaction()`, or a `db.transaction()` inside `connections.transaction()`) that you start beside a batch or
