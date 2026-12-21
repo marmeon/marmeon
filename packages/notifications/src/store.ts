@@ -1,4 +1,5 @@
 import type { Clock } from '@marmeon/core';
+import { FirstUseCheck } from '@marmeon/core/internal';
 import { cursorPaginate, sql, type Connections, type CursorEncrypter, type CursorPaginated } from '@marmeon/database';
 import { requireDriver, requireMysqlTables, type MysqlTableShape } from '@marmeon/database/internal';
 import type { AnyRecipient } from './notification.ts';
@@ -79,7 +80,8 @@ export class NotificationStore {
   readonly #connections: Connections;
   readonly #connection: string;
   readonly #clock: Clock;
-  #tableChecked: Promise<void> | undefined;
+  /** MySQL: the check of the table's shape, kept once it passed. */
+  readonly #tableChecked = new FirstUseCheck();
 
   /** @internal Built by the container. */
   constructor(connections: Connections, connection: string, clock: Clock) {
@@ -299,15 +301,17 @@ export class NotificationStore {
     const db = this.#connections.get<Tables>(this.#connection);
 
     if (driver === 'mysql') {
-      // Once, before the first statement: on MySQL a recipient is the same recipient only in a table of the shape the migration creates. A failed check runs again.
-      this.#tableChecked ??= requireMysqlTables(db, NOTIFICATIONS_TABLE_SHAPES, {
-        what: 'the database channel of notifications',
-        command: 'marmeon make:notifications-table',
-      }).catch((error: unknown) => {
-        this.#tableChecked = undefined;
-        throw error;
-      });
-      await this.#tableChecked;
+      // Before the first statement, until a check passed: on MySQL a recipient is the same recipient only in a table of the shape the migration creates.
+      await this.#tableChecked.run(
+        async () => ({
+          value: await requireMysqlTables(db, NOTIFICATIONS_TABLE_SHAPES, {
+            what: 'the database channel of notifications',
+            command: 'marmeon make:notifications-table',
+          }),
+          keep: true,
+        }),
+        () => this.#connections.inTransaction(this.#connection),
+      );
     }
 
     return db;

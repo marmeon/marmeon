@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, sql } from '@marmeon/database';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -9,9 +10,9 @@ import { NotificationError } from './registry.ts';
 describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the notifications table on MySQL', () => {
   const opened: Connections[] = [];
   const drops: (() => Promise<void>)[] = [];
-  const connect = (url: string, managed = false) => {
+  const connect = (url: string, managed = false, poolMax = 3) => {
     const connections = new Connections({
-      connections: { default: { driver: 'mysql', url, poolMax: 3, managed } },
+      connections: { default: { driver: 'mysql', url, poolMax, managed }, inbox: { driver: 'mysql', url, poolMax, managed } },
       root: '/',
       logger: silent,
     });
@@ -133,6 +134,53 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the notificati
       expect(
         (await sql<{ n: string | number }>`select count(*) as n from notifications`.execute(connections.get<any>())).rows[0]!.n,
       ).toEqual(0);
+    },
+  );
+
+  it.each(['default', 'inbox'])(
+    'does not make a call inside a transaction wait for the table check of a call that waits for the connection it holds: %s',
+    { timeout: 60_000 },
+    async (connection) => {
+      const { url } = await fresh();
+      const connections = connect(url, false, 1);
+      const store = new NotificationStore(connections, connection, new TestClock());
+      const entered = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const inside = connections.transaction(
+        async () => {
+          entered.resolve();
+          await started.promise;
+
+          return store.count(ada);
+        },
+        { connection },
+      );
+
+      await entered.promise;
+      const outside = store.count(ada); // starts the check, and waits for the one connection of the pool
+
+      started.resolve();
+      const timeout = new Promise<string>((resolve) => setTimeout(() => resolve('waited for the other check'), 15_000).unref());
+
+      expect(await Promise.race([inside, timeout])).toBe(0);
+      expect(await outside).toBe(0);
+    },
+  );
+
+  it(
+    'does not fail a call with the finished transaction of another call that started the check',
+    { timeout: 60_000 },
+    async () => {
+      const { url } = await fresh();
+      const connections = connect(url);
+      const store = new NotificationStore(connections, 'default', new TestClock());
+      // Work a transaction started and nobody waited for: it goes on in the call chain of a transaction that has ended.
+      const leftBehind = await connections.transaction(async () => AsyncLocalStorage.snapshot());
+      const first = leftBehind(() => store.count(ada));
+      const second = store.count(ada);
+
+      await expect(first).rejects.toThrow(/transaction/i);
+      expect(await second).toBe(0);
     },
   );
 
