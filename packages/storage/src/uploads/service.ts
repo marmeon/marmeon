@@ -1026,7 +1026,8 @@ async function firstBytes(stream: ReadableStream<Uint8Array>, count: number, ski
       const wanted = value.subarray(ahead);
 
       ahead = Math.max(0, ahead - value.byteLength);
-      chunks.push(wanted);
+      // An empty view would keep the whole skipped buffer alive.
+      if (wanted.byteLength > 0) chunks.push(wanted);
       size += wanted.byteLength;
     }
   } finally {

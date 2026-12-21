@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { ConsoleLogger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, sql } from '@marmeon/database';
@@ -193,6 +196,48 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
       // A tag that fills the file leaves nothing to ask for.
       expect(gets.slice(1).map((get) => get.Range)).toEqual(after.length === 0 ? [] : ['bytes=200010-201033']);
     }
+  });
+
+  it('holds none of the bytes it skips on a disk that cannot open a range', async () => {
+    setFlagsFromString('--expose-gc');
+    const collect = runInNewContext('gc') as () => void;
+    const disk = memory();
+    const chunk = 64 * 1024;
+    const file = tagged(20 * chunk, FRAME);
+    const seen: WeakRef<ArrayBuffer>[] = [];
+    let held: number | undefined;
+
+    vi.spyOn(disk, 'open').mockImplementation(async () => {
+      let at = 0;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          async pull(controller) {
+            if (at >= file.byteLength) return controller.close();
+            if (at + chunk >= file.byteLength) {
+              await nextTurn();
+              collect();
+              held = seen.filter((buffer) => buffer.deref() !== undefined).length;
+            }
+
+            const bytes = file.slice(at, at + chunk);
+
+            seen.push(new WeakRef(bytes.buffer));
+            at += chunk;
+            controller.enqueue(bytes);
+          },
+        },
+        { highWaterMark: 0 },
+      );
+
+      return { body, size: file.byteLength, lastModified: new Date(0), contentType: 'audio/mpeg' };
+    });
+    const uploads = service(disk);
+    const { token } = await uploads.target(request(file.byteLength));
+
+    await uploads.receive(token.slice(3, 39), SCOPE.session, new Blob([file]).stream(), file.byteLength);
+    expect(upload(await uploads.resolve(token, SCOPE)).mime).toBe('audio/mpeg');
+    expect(seen.length).toBeGreaterThan(20);
+    expect(held).toBeLessThanOrEqual(2); // the last one read may still be on the stack
   });
 
   it('follows up to four long ID3 tags in a row', async () => {
