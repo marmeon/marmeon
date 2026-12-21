@@ -487,6 +487,21 @@ export class S3Disk implements Disk {
     return true;
   }
 
+  /**
+   * @internal Deletes `key` without asking first whether it is there. S3 answers that question with 403 for a missing key when the
+   * credentials lack `s3:ListBucket`, so a caller that deletes a key that is usually gone already must not ask.
+   * Only `NoSuchKey` counts as gone: another 404, such as a missing bucket, says nothing about the file and is thrown.
+   */
+  async remove(key: string): Promise<void> {
+    const { modules, client } = await this.#client();
+
+    try {
+      await client.send(new modules.client.DeleteObjectCommand({ Bucket: this.#bucket, Key: this.#key(key) }));
+    } catch (error) {
+      if ((error as { name?: unknown } | undefined)?.name !== 'NoSuchKey') throw error;
+    }
+  }
+
   async move(from: string, to: string): Promise<void> {
     await this.copy(from, to);
     const { modules, client } = await this.#client();
