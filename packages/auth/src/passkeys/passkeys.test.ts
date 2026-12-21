@@ -16,6 +16,7 @@ import {
   combineFactors,
   Hasher,
   SignedIn,
+  SignInStore,
   PasskeyCloneSuspected,
   AccessTokenStore,
   PasskeyRegistered,
@@ -865,6 +866,355 @@ describe('Passkeys: registering', () => {
     await b.login();
     expect(await addPasskey(b, device())).toMatchObject({ thrown: expect.stringContaining('does not report the passkey') });
     expect(await rows(booted, PASSKEYS_TABLE)).toHaveLength(0);
+  });
+});
+
+/**
+ * Makes `findById()` fail once for the first call outside a transaction after `arm()`: armed when the store's write is done, that call is the
+ * check after the commit, not the claim inside the transaction.
+ */
+function failingCheck(users: MemoryUsers, connections: Connections) {
+  const find = users.findById.bind(users);
+  let armed = false;
+  const check = { error: new Error('the user store went away'), threw: 0, arm: () => void (armed = true) };
+
+  vi.spyOn(users, 'findById').mockImplementation(async (...args) => {
+    if (armed && !connections.inTransaction()) {
+      armed = false;
+      check.threw++;
+      throw check.error;
+    }
+
+    return find(...args);
+  });
+
+  return check;
+}
+
+/** The remember-me token cannot be removed once, outside a transaction, after `arm()`. */
+function failingForget(signIns: SignInStore, connections: Connections) {
+  const forget = signIns.forgetToken.bind(signIns);
+  let armed = false;
+  const forgetting = { threw: 0, arm: () => void (armed = true) };
+
+  vi.spyOn(signIns, 'forgetToken').mockImplementation(async (cookie) => {
+    if (armed && !connections.inTransaction()) {
+      armed = false;
+      forgetting.threw++;
+      throw new Error('the token store went away');
+    }
+
+    return forget(cookie);
+  });
+
+  return forgetting;
+}
+
+/** Runs `after` once `PasskeyStore.create()` has written, still inside the transaction. */
+function afterCreate(after: () => void) {
+  const create = PasskeyStore.prototype.create;
+
+  vi.spyOn(PasskeyStore.prototype, 'create').mockImplementation(async function (this: PasskeyStore, ...args) {
+    const created = await create.apply(this, args);
+
+    after();
+
+    return created;
+  });
+}
+
+/** The same for `TwoFactorStore.confirm()`. */
+function afterConfirm(after: () => void) {
+  const confirm = TwoFactorStore.prototype.confirm;
+
+  vi.spyOn(TwoFactorStore.prototype, 'confirm').mockImplementation(async function (this: TwoFactorStore, ...args) {
+    const stored = await confirm.apply(this, args);
+
+    after();
+
+    return stored;
+  });
+}
+
+/**
+ * Lets `state.factors()` answer as `answer` does from the second sign-out of a first factor on (the third write of the session
+ * key: the sign-out before the transaction, the lock inside it, then that one).
+ */
+function factorsAfterSecondSignOut(users: MemoryUsers, state: TwoFactorState, answer: () => Promise<never[]>) {
+  const write = users.updateSessionKey.bind(users);
+  const read = state.factors.bind(state);
+  let writes = 0;
+
+  users.updateSessionKey = async (id, key, expected) => {
+    const wrote = await write(id, key, expected);
+
+    writes++;
+
+    return wrote;
+  };
+
+  vi.spyOn(state, 'factors').mockImplementation(async (id) => (writes >= 3 ? answer() : read(id)));
+}
+
+/** Runs `meanwhile` right before the second sign-out of a first factor writes the session key: after the check that follows the commit. */
+function beforeSecondSignOut(users: MemoryUsers, meanwhile: () => void) {
+  const write = users.updateSessionKey.bind(users);
+  let writes = 0;
+
+  users.updateSessionKey = async (id, key, expected) => {
+    if (++writes === 3) meanwhile(); // the sign-out before the transaction, the lock inside it, then this one
+
+    return write(id, key, expected);
+  };
+}
+
+describe('Passkeys: a check after the commit that throws', () => {
+  it('takes the first passkey and its recovery codes out again and hands on the error of the check', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const b = booted.browser();
+
+    await b.login();
+    const check = failingCheck(users, booted.connections);
+    const removal = vi.spyOn(PasskeyStore.prototype, 'remove');
+
+    afterCreate(check.arm);
+    try {
+      expect(await addPasskey(b, device())).toEqual({ thrown: check.error.message });
+      expect(check.threw).toBe(1);
+      expect(removal).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await rows(booted, PASSKEYS_TABLE)).toHaveLength(0);
+    expect(await rows(booted, RECOVERY_CODES_TABLE)).toHaveLength(0);
+    expect(events.some((event) => event instanceof PasskeyRegistered || event instanceof TwoFactorEnabled)).toBe(false);
+    expect(await b.pk('who')).toEqual({ id: 1 });
+    expect(await addPasskey(b, device())).toMatchObject({ ok: true });
+  });
+
+  it('takes the passkey out again when the session really ended and dropping its remember-me token throws', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const b = booted.browser();
+
+    await b.login(ada.email, 'secret', true);
+    const forgetting = failingForget(booted.application.container.make(SignInStore), booted.connections);
+
+    afterCreate(() => {
+      users.keys.set(1, 'ended-elsewhere'); // AccountSessions.end() commits before the check that follows the transaction
+      forgetting.arm();
+    });
+    try {
+      expect(await addPasskey(b, device())).toEqual({ thrown: 'the token store went away' });
+      expect(forgetting.threw, 'the remember-me token of this device was reached').toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await rows(booted, PASSKEYS_TABLE)).toHaveLength(0);
+    expect(await rows(booted, RECOVERY_CODES_TABLE)).toHaveLength(0);
+    expect(await b.pk('who')).toEqual({ id: null });
+  });
+
+  it('logs a failing take-out once and hands on the error of the check', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const b = booted.browser();
+
+    await b.login();
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const check = failingCheck(users, booted.connections);
+    const failure = new Error('the database went away');
+
+    vi.spyOn(PasskeyStore.prototype, 'remove').mockRejectedValue(failure);
+    afterCreate(check.arm);
+    try {
+      expect(await addPasskey(b, device())).toEqual({ thrown: check.error.message });
+      expect(logged.mock.calls.filter(([message]) => message.includes('may be on without'))).toEqual([
+        [expect.stringContaining('a check after it did not pass'), { user: 1, error: failure }],
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each(SINK_FAILURES)('hands on the error of the check when the take-out fails too, with a logger that %s', async (sink) => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users, logger: failingLogger(sink) });
+    const unhandled = collectUnhandledRejections();
+    const b = booted.browser();
+
+    await b.login();
+    const check = failingCheck(users, booted.connections);
+    const removal = vi.spyOn(PasskeyStore.prototype, 'remove').mockRejectedValue(new Error('the database went away'));
+
+    afterCreate(check.arm);
+    try {
+      expect(await addPasskey(b, device())).toEqual({ thrown: check.error.message });
+      expect(removal).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    await settle();
+    expect(unhandled).toEqual([]);
+  });
+
+  it('takes out only the second passkey and leaves the first one and the recovery codes', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { b } = await enrolled(booted);
+    const passkeys = await rows(booted, PASSKEYS_TABLE);
+    const codes = await rows(booted, RECOVERY_CODES_TABLE);
+    const check = failingCheck(users, booted.connections);
+
+    afterCreate(check.arm);
+    try {
+      expect(await addPasskey(b, device(), 'Phone')).toEqual({ thrown: check.error.message });
+      expect(check.threw).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await rows(booted, PASSKEYS_TABLE)).toEqual(passkeys);
+    expect(await rows(booted, RECOVERY_CODES_TABLE)).toEqual(codes);
+  });
+
+  it('takes out only the authenticator of an account with a passkey, and leaves the passkey and the recovery codes', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { b } = await enrolled(booted);
+    const passkeys = await rows(booted, PASSKEYS_TABLE);
+    const codes = await rows(booted, RECOVERY_CODES_TABLE);
+    const { secret } = await b.pk('tf-begin');
+    const check = failingCheck(users, booted.connections);
+
+    afterConfirm(check.arm);
+    try {
+      expect(await b.pk('tf-confirm', { code: twoFactorCode(secret), password: 'secret' })).toEqual({
+        thrown: check.error.message,
+      });
+      expect(check.threw).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.application.container.make(TwoFactorStore).factors(1)).toEqual([]);
+    expect(await rows(booted, PASSKEYS_TABLE)).toEqual(passkeys);
+    expect(await rows(booted, RECOVERY_CODES_TABLE)).toEqual(codes);
+  });
+
+  it('takes the passkey out again when the factors cannot be read after the second sign-out, and hands on that error', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const b = booted.browser();
+
+    await b.login();
+    factorsAfterSecondSignOut(users, booted.application.container.make(TwoFactorState), async () => {
+      throw new Error('the factor store went away');
+    });
+    try {
+      expect(await addPasskey(b, device())).toEqual({ thrown: 'the factor store went away' });
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await rows(booted, PASSKEYS_TABLE)).toHaveLength(0);
+    expect(await rows(booted, RECOVERY_CODES_TABLE)).toHaveLength(0);
+    expect(events.some((event) => event instanceof PasskeyRegistered || event instanceof TwoFactorEnabled)).toBe(false);
+  });
+
+  it.each([
+    ['the factors cannot be read', 'the factor store went away'],
+    ['the state does not report the passkey', 'The TwoFactorState does not report the passkey'],
+  ])('logs a failing take-out once when %s after the second sign-out', async (what, message) => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const b = booted.browser();
+
+    await b.login();
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const failure = new Error('the database went away');
+
+    vi.spyOn(PasskeyStore.prototype, 'remove').mockRejectedValue(failure);
+    factorsAfterSecondSignOut(users, booted.application.container.make(TwoFactorState), async () => {
+      if (what === 'the factors cannot be read') throw new Error(message);
+
+      return [];
+    });
+    try {
+      expect(await addPasskey(b, device())).toEqual({ thrown: expect.stringContaining(message) });
+      expect(logged.mock.calls.filter(([entry]) => entry.includes('may be on without'))).toEqual([
+        [expect.stringContaining('a check after it did not pass'), { user: 1, error: failure }],
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('takes the first passkey out again and answers signed-out when the session ended before the second sign-out', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const b = booted.browser();
+
+    await b.login();
+    beforeSecondSignOut(users, () => void users.keys.set(1, 'ended-elsewhere'));
+    expect(await addPasskey(b, device())).toEqual({ ok: false, kind: 'signed-out' });
+    expect(await rows(booted, PASSKEYS_TABLE)).toHaveLength(0);
+    expect(await rows(booted, RECOVERY_CODES_TABLE)).toHaveLength(0);
+    expect(events.some((event) => event instanceof PasskeyRegistered || event instanceof TwoFactorEnabled)).toBe(false);
+    expect(await b.pk('who')).toEqual({ id: null });
+  });
+
+  it('throws and logs once when the take-out after that second sign-out fails', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const b = booted.browser();
+
+    await b.login();
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const failure = new Error('the database went away');
+
+    vi.spyOn(PasskeyStore.prototype, 'remove').mockRejectedValue(failure);
+    beforeSecondSignOut(users, () => void users.keys.set(1, 'ended-elsewhere'));
+    try {
+      expect(await addPasskey(b, device())).toEqual({ thrown: failure.message });
+      expect(logged.mock.calls).toEqual([[expect.stringContaining('may be on without'), { user: 1, error: failure }]]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('takes the passkey out again when the second sign-out finds the session ended and then throws', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const b = booted.browser();
+
+    await b.login(ada.email, 'secret', true);
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const forgetting = failingForget(booted.application.container.make(SignInStore), booted.connections);
+
+    beforeSecondSignOut(users, () => {
+      users.keys.set(1, 'ended-elsewhere');
+      forgetting.arm();
+    });
+    let secondTimeLogged: unknown[] = [];
+
+    try {
+      expect(await addPasskey(b, device())).toEqual({ thrown: 'the token store went away' });
+      expect(forgetting.threw).toBe(1);
+      secondTimeLogged = logged.mock.calls.filter(([message]) => message.includes('a second time failed'));
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await rows(booted, PASSKEYS_TABLE)).toHaveLength(0);
+    expect(await rows(booted, RECOVERY_CODES_TABLE)).toHaveLength(0);
+    expect(events.some((event) => event instanceof PasskeyRegistered || event instanceof TwoFactorEnabled)).toBe(false);
+    expect(await b.pk('who')).toEqual({ id: null });
+    expect(secondTimeLogged).toEqual([]);
   });
 });
 

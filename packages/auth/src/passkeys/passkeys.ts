@@ -39,6 +39,7 @@ import type { GuardNames } from '../guard-names.ts';
 import { confirmKey } from '../passkey-counters.ts';
 import {
   NoTwoFactorState,
+  type SecondFactor,
   VERIFY_SECOND_FACTOR,
   type PasskeyAssertion,
   type PasskeyVerdict,
@@ -99,7 +100,7 @@ export type RegisterError =
   | PasswordThrottled
   | { readonly kind: 'limit' }
   | { readonly kind: 'duplicate' }
-  /** The session ended while the passkey was being added (another device changed the password, `AccountSessions.end()`): nothing was stored. */
+  /** The session ended while the passkey was being added (another device changed the password, `AccountSessions.end()`): nothing is kept. */
   | { readonly kind: 'signed-out' };
 
 /** What a settings page lists of a passkey. */
@@ -247,6 +248,8 @@ export class Passkeys {
    *
    * Order: the challenge leaves the session, the throttle counts, the password is checked, the response is verified, the other devices
    * are signed out, and the passkey and the recovery codes are stored in one transaction.
+   * When a check after that transaction (of the session, or reading the factors) throws, what was stored is taken out again (a failure to do
+   * that is logged) and you get that error.
    * On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
    */
   async register(
@@ -327,29 +330,37 @@ export class Passkeys {
     }
 
     // Once more now that the passkey is committed, with a fresh read and no lock (also for a provider whose compare-and-set takes
-    // no lock): an ending that landed in between takes it out again. Before the second sign-out below, which writes the key anew.
-    if (!(await this.#auth[ACCOUNT_STILL_CLAIMED]())) {
-      try {
-        await this.#store.remove(id, created.value.id, { lastFactorAllowed: true });
-      } catch (error) {
-        logQuietly(
-          this.#logger,
-          'error',
-          'A passkey was registered for a session that had ended, and taking it out again failed: the passkey may be on without its owner having added it',
-          { user: id, error },
-        );
-        throw error;
-      }
+    // no lock): an ending that landed in between takes it out again, and so does a check that throws. Before the second sign-out below,
+    // which writes the key anew.
+    let claimed: boolean;
+
+    try {
+      claimed = await this.#auth[ACCOUNT_STILL_CLAIMED]();
+    } catch (error) {
+      await this.#takeOut(id, created.value.id).catch(() => {}); // logged there; the error of the check is the one that counts
+      throw error;
+    }
+
+    if (!claimed) {
+      await this.#takeOut(id, created.value.id);
 
       return err({ kind: 'signed-out' });
     }
 
     if (first) {
       // Once more, now that the factor is committed: a session or token made in the window since the first sign-out dies here.
+      // `false`, or a throw after which nobody is signed in: the session ended meanwhile, and the passkey does not stay.
+      let stillSignedIn: boolean;
+
       try {
-        await this.#auth.updateSessionKey();
-        await this.#auth[DROP_REMEMBER_TOKEN]();
+        stillSignedIn = await this.#auth.updateSessionKey();
+        if (stillSignedIn) await this.#auth[DROP_REMEMBER_TOKEN]();
       } catch (error) {
+        if ((await this.#auth.user()) === undefined) {
+          await this.#takeOut(id, created.value.id).catch(() => {}); // logged there, as above
+          throw error;
+        }
+
         logQuietly(
           this.#logger,
           'error',
@@ -359,14 +370,29 @@ export class Passkeys {
         throw error;
       }
 
+      if (!stillSignedIn) {
+        await this.#takeOut(id, created.value.id);
+
+        return err({ kind: 'signed-out' });
+      }
+
       this.#cookies.delete(this.#rememberCookie);
     }
 
     // The state must see the passkey, else sign-in would never ask for it: a state bound to something else fails closed here.
-    if (!(await this.#state.factors(id)).includes('passkey')) {
-      await this.#store.remove(id, created.value.id, { lastFactorAllowed: true });
+    let reported: readonly SecondFactor[];
+
+    try {
+      reported = await this.#state.factors(id);
+    } catch (error) {
+      await this.#takeOut(id, created.value.id).catch(() => {}); // logged there, as above
+      throw error;
+    }
+
+    if (!reported.includes('passkey')) {
+      await this.#takeOut(id, created.value.id).catch(() => {}); // logged there; the configuration error is what the caller has to see
       throw new Error(
-        'The TwoFactorState does not report the passkey that was just registered: bind it to combineFactors(TwoFactorStore, PasskeyStore). The registration was rolled back.',
+        'The TwoFactorState does not report the passkey that was just registered: bind it to combineFactors(TwoFactorStore, PasskeyStore). The registration is rolled back; a failure to do that is logged.',
       );
     }
 
@@ -378,6 +404,21 @@ export class Passkeys {
     }
 
     return ok({ recoveryCodes });
+  }
+
+  /** Takes the passkey just registered out again; a failure is logged and thrown, since the passkey may then be on. */
+  async #takeOut(userId: AuthUserId, passkeyId: number): Promise<void> {
+    try {
+      await this.#store.remove(userId, passkeyId, { lastFactorAllowed: true });
+    } catch (error) {
+      logQuietly(
+        this.#logger,
+        'error',
+        'A passkey was registered, but a check after it did not pass, and taking it out again failed: the passkey may be on without its owner having added it',
+        { user: userId, error },
+      );
+      throw error;
+    }
   }
 
   // -- Signing in ------------------------------------------------------------------------------------------------------------

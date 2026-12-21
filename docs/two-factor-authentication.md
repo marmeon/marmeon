@@ -123,7 +123,7 @@ unconfirmed key.
 
 `begin()` throws when no source of factors is bound (`TwoFactorState` is still the default that knows none), and for an account
 without a password: turning the factor on asks for it, and signs the other devices out with a new session key.
-It throws too when the session ends while the setup is stored: another device changed the password or signed the others out, a reset ran, `AccountSessions.end()` ran, or the account was deleted. Nothing is kept. `regenerateRecoveryCodes()` throws then as well. If the session ended before its write, nothing changes. If it ended after the commit, the new codes are taken out again and the old ones, replaced by that commit, are gone: the account has no recovery codes until its owner makes new ones. On MySQL both refuse inside a transaction of yours.
+It throws too when the session ends while the setup is stored: another device changed the password or signed the others out, a reset ran, `AccountSessions.end()` ran, or the account was deleted. Nothing is kept. `regenerateRecoveryCodes()` throws then as well. If the session ended before its write, nothing changes. If it ended after the commit, the new codes are taken out again and the old ones, replaced by that commit, are gone: the account has no recovery codes until its owner makes new ones. A check after the commit that fails with an error takes out what was stored in the same way, and you get that error. When taking it out fails as well, it can stay; you still get the error of the check, and an error is logged with the account's id. On MySQL both refuse inside a transaction of yours.
 
 The user types the first code the app shows and the account's password into one form: `confirm(code, password)`. It returns a
 [`Result`](errors.md#results): `ok` with `recoveryCodes`, or an `err` of kind `not-started`, `invalid-password`, `invalid-code` or
@@ -214,7 +214,11 @@ that is already there.
 
 `confirm()` also checks the session against the account in the transaction that stores the factor. When the session ended meanwhile
 (another device changed the password, `AccountSessions.end()` or an operator's reset ran), it stores nothing and returns
-`{ kind: 'signed-out' }`; send the user to the sign-in. `Passkeys.register()` does the same.
+`{ kind: 'signed-out' }`; send the user to the sign-in. It checks again after the commit (when the session ended by then, it takes out
+what it stored and returns `{ kind: 'signed-out' }`), and reads the account's factors: when either fails with an error, it takes out what it
+stored and you get that error. When taking it out fails as well, it can stay; you still get the error
+of the check, and an error is logged with the account's id. Recovery codes left that way were never shown, so the owner makes new ones.
+`Passkeys.register()` does the same.
 
 Put `confirmedSecondFactor({ verify })` from `@marmeon/auth/two-factor` beside `confirmedPassword()` on the routes that call these
 methods, so that a stale session is sent to the page that asks for the factor again (and comes back) instead of seeing an error:
