@@ -1,4 +1,4 @@
-import { TransactionError, TransactionFinishedError } from '@marmeon/core';
+import { outsideTransaction, TransactionError, TransactionFinishedError } from '@marmeon/core';
 import { runTransaction } from '@marmeon/core/internal';
 import {
   CompiledQuery,
@@ -1050,7 +1050,7 @@ describe.each([{ driver: 'pgsql' as const }, { driver: 'sqlite' as const }])(
       },
     );
 
-    it.each(['release', 'rollback to'])(
+    it.each(['rollback to'])(
       "a statement of the outer chain runs once the nested level's %s savepoint is queued",
       async (end) => {
         const inner = stub(driver);
@@ -1241,27 +1241,132 @@ describe.each([{ driver: 'pgsql' as const }, { driver: 'sqlite' as const }])(
       expect(inner.sent).toEqual([BEGIN, 'savepoint marmeon_savepoint_1', 'commit']);
     });
 
-    it("after a nested level's release failed, a statement of the outer chain runs: the level ended on the driver's side", async () => {
+    it("a statement of the outer chain queued behind the nested level's release is refused, whether the release then succeeds or fails, and is not sent", async () => {
       const inner = stub(driver);
+      const releaseHold = inner.hold('release savepoint marmeon_savepoint_1');
+      const ending = gate();
+      const outcome = await run(inner, async () => {
+        const connection = await begin(inner);
+        const nested = settle(
+          run(inner, async () => {
+            const own = await begin(inner);
+            const done = inner.marmeon.commitTransaction(own);
+
+            ending.open();
+            await done;
+            await inner.marmeon.releaseConnection(own);
+          }),
+        );
+
+        await ending.promise;
+        await inner.whenSent('release savepoint marmeon_savepoint_1');
+        const beside = await settle(connection.executeQuery(CompiledQuery.raw('insert X')));
+
+        releaseHold.release();
+        const inside = await nested;
+        const after = await settle(connection.executeQuery(CompiledQuery.raw('insert Y')));
+
+        await finish(inner, connection);
+
+        return { beside, inside, after };
+      });
+
+      expect(outcome.beside).toBeInstanceOf(TransactionError);
+      expect((outcome.beside as Error).message).toContain(BESIDE_STATEMENT);
+      expect(outcome.inside).toBeUndefined();
+      expect(outcome.after).toBeUndefined();
+      expect(inner.sent).toEqual([
+        BEGIN,
+        'savepoint marmeon_savepoint_1',
+        'release savepoint marmeon_savepoint_1',
+        'insert Y',
+        'commit',
+      ]);
+    });
+
+    it("after a nested level's release failed, a statement of the outer chain is refused until the level's own rollback ran, and runs after it", async () => {
+      const inner = stub(driver);
+      const failed = gate();
+      const go = gate();
 
       inner.failing('release savepoint marmeon_savepoint_1', new Error('release failed'), 1);
       const outcome = await run(inner, async () => {
         const connection = await begin(inner);
-        const nested = await settle(
+        const nested = settle(
+          run(inner, async () => {
+            const own = await begin(inner);
+            const commit = await settle(inner.marmeon.commitTransaction(own));
+
+            failed.open();
+            await go.promise;
+            await inner.marmeon.rollbackTransaction(own);
+            await inner.marmeon.releaseConnection(own);
+
+            return commit;
+          }),
+        );
+
+        await failed.promise;
+        const beside = await settle(connection.executeQuery(CompiledQuery.raw('insert X')));
+
+        go.open();
+        const inside = await nested;
+        const after = await settle(connection.executeQuery(CompiledQuery.raw('insert Y')));
+
+        await finish(inner, connection);
+
+        return { beside, inside, after };
+      });
+
+      expect(outcome.beside).toBeInstanceOf(TransactionError);
+      expect((outcome.beside as Error).message).toContain(BESIDE_STATEMENT);
+      expect(outcome.after).toBeUndefined();
+      expect(inner.sent).toEqual([
+        BEGIN,
+        'savepoint marmeon_savepoint_1',
+        'release savepoint marmeon_savepoint_1',
+        'rollback to savepoint marmeon_savepoint_1',
+        'insert Y',
+        'commit',
+      ]);
+    });
+
+    it("a statement through the handle of Kysely's own, sent from outside the callback's call chain beside a running nested transaction(), is not judged: it runs", async () => {
+      const inner = stub(driver);
+      const begun = gate();
+      const go = gate();
+      let handle!: DatabaseConnection;
+      const outcome = await run(inner, async () => {
+        const connection = await begin(inner);
+        const nested = settle(
           run(inner, async () => {
             const own = await begin(inner);
 
+            // A transaction of Kysely's own begun inside the nested frame: begun beside nothing that runs.
+            handle = await outsideOf(inner);
+            begun.open();
+            await go.promise;
+            await inner.marmeon.commitTransaction(handle);
+            await inner.marmeon.releaseConnection(handle);
             await inner.marmeon.commitTransaction(own);
+            await inner.marmeon.releaseConnection(own);
           }),
         );
-        const after = await settle(connection.executeQuery(CompiledQuery.raw('insert X')));
 
-        return { nested, after };
+        await begun.promise;
+        const beside = await outsideTransaction(() => settle(handle.executeQuery(CompiledQuery.raw('insert H'))));
+
+        go.open();
+        const inside = await nested;
+
+        await finish(inner, connection);
+
+        return { beside, inside };
       });
 
-      expect((outcome.nested as Error).message).toBe('release failed');
-      expect(outcome.after).toBeUndefined();
-      expect(inner.sent).toContain('insert X');
+      expect(outcome.beside).toBeUndefined();
+      expect(outcome.inside).toBeUndefined();
+      expect(inner.sent).toContain('insert H');
     });
   },
 );

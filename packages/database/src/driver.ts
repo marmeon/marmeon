@@ -219,6 +219,11 @@ export class MarmeonDriver implements Driver {
    * failed: a statement that queues in that window already runs inside the savepoint ({@link #besideLevel}).
    */
   readonly #opening = new WeakMap<DatabaseConnection, Map<number, TransactionFrame | DatabaseConnection>>();
+  /**
+   * The level whose `release savepoint` is queued and has not succeeded yet, by owner: a statement queued behind a release that then fails runs inside the
+   * still open savepoint. Dropped when its release succeeds or any end at or below its level runs ({@link #besideLevel} judges it as running until then).
+   */
+  readonly #releasing = new WeakMap<DatabaseConnection, Map<number, TransactionFrame | DatabaseConnection>>();
   /** The transactions that sent a statement (by Kysely's query id, which every run of one builder shares) through their own connection: {@link #statementFrame}. */
   readonly #ownStatements = new WeakMap<object, WeakSet<TransactionFrame>>();
   /**
@@ -1246,13 +1251,14 @@ export class MarmeonDriver implements Driver {
   /**
    * The nested transaction() whose level is the highest on the connection that a frame owns (levels of leases or of nobody are skipped), or `undefined`
    * when that frame has ended, is not recorded at that level, or has no frame of this connection around it. `pending` also counts a level whose `savepoint`
-   * is queued but not yet recorded ({@link #opening}).
+   * is queued but not yet recorded ({@link #opening}), or whose release is queued or failed, until its release succeeded or its own rollback ran ({@link #releasing}).
    */
   #runningNested(connection: DatabaseConnection, pending: boolean): TransactionFrame | undefined {
     const levels = this.#frameLevels.get(connection);
     const opening = pending ? this.#opening.get(connection) : undefined;
-    let top = Math.max(this.#depth.get(connection) ?? 0, ...(opening?.keys() ?? []));
-    const ownerOf = (level: number) => opening?.get(level) ?? levels?.get(level);
+    const closing = pending ? this.#releasing.get(connection) : undefined;
+    let top = Math.max(this.#depth.get(connection) ?? 0, ...(opening?.keys() ?? []), ...(closing?.keys() ?? []));
+    const ownerOf = (level: number) => opening?.get(level) ?? closing?.get(level) ?? levels?.get(level);
 
     // Levels of a lease (a `db.transaction()`) or of nobody do not hide the frame below them: its rollback takes them along as well.
     // A lease has no call-chain identity here: `#refuseBesideOwnTransaction` judges it by the mark of its callback, so this frame check skips its levels.
@@ -1264,8 +1270,10 @@ export class MarmeonDriver implements Driver {
     const level = this.#levelOf.get(frame);
 
     // A level still being opened has no recorded level yet.
-    if (opening?.get(top) !== frame && level !== top) return undefined;
-    if (this.#frameEnds.has(frame)) return undefined;
+    const inFlight = opening?.get(top) === frame || closing?.get(top) === frame;
+
+    if (!inFlight && level !== top) return undefined;
+    if (!inFlight && this.#frameEnds.has(frame)) return undefined;
     for (let parent = frame.parent; parent; parent = parent.parent)
       if (parent.owner === this && parent.resource === connection) return frame;
 
@@ -1276,7 +1284,7 @@ export class MarmeonDriver implements Driver {
    * Whether a statement of a transaction's call chain queues beside a running level it is not part of: a nested transaction() it is not inside, or a unit
    * ({@link openLevel}: a write that runs in a savepoint of its own) that it is not the work of. It runs inside that level's savepoint (the connection's queue
    * fixes where), and the level's rollback takes it back after it reported success. Asked when the statement queues, not when it is admitted, and counts a
-   * level from its queued `savepoint`. Only statements of a transaction's own call chain are judged; the driver's ends are not (they have their own checks),
+   * level from its queued `savepoint` until its release succeeded or its own rollback ran. Only statements of a transaction's own call chain are judged; the driver's ends are not (they have their own checks),
    * and the begin of a unit is not judged by the unit it opens. A statement queued while a nested `savepoint` is queued and then fails, or whose begin is refused with CONCURRENT_LEVEL, is refused
    * although it would have run in the outer level: both sides raced a level that was not awaited.
    */
@@ -1303,11 +1311,35 @@ export class MarmeonDriver implements Driver {
     return new TransactionError(BESIDE_STATEMENT);
   }
 
-  /** The unit whose level is the highest: one whose `savepoint` is queued but not yet recorded ({@link #opening}), else {@link #runningUnit}. */
+  /**
+   * A statement sent through a transaction handle of Kysely's own (a lease that holds a level), beside a unit that runs above the lease's level and that the
+   * statement is not the work of: judged by the handle, since a `db.transaction()` opened outside `connections.transaction()` has no frame. A statement through
+   * the unit's own lease, an end of the driver, and a handle that holds no level (a plain query) pass.
+   */
+  #besideHandle(connection: DatabaseConnection, query: CompiledQuery, view: DatabaseConnection): Error | undefined {
+    if (ENDS.has(query)) return undefined;
+    const levels = this.#leaseLevels.get(view);
+
+    if (!levels?.length || !this.#leases.has(view)) return undefined;
+    const unit = this.#queuedUnit(connection);
+
+    if (!unit || unit.view === view || unit.view === UNIT_BEGINS.get(query) || !levels.some((level) => level < unit.level))
+      return undefined;
+    const inside = LEVEL_OWNER.getStore();
+
+    return inside?.driver !== this || inside.connection !== connection || inside.view !== unit.view
+      ? new TransactionError(BESIDE_STATEMENT)
+      : undefined;
+  }
+
+  /**
+   * The unit whose level is the highest: one whose `savepoint` is queued but not yet recorded ({@link #opening}), or whose release is queued or failed, until its
+   * release succeeded or its own rollback ran ({@link #releasing}), else {@link #runningUnit}.
+   */
   #queuedUnit(connection: DatabaseConnection): { view: DatabaseConnection; level: number } | undefined {
     let pending: { view: DatabaseConnection; level: number } | undefined;
 
-    for (const [level, entry] of this.#opening.get(connection) ?? [])
+    for (const [level, entry] of [...(this.#opening.get(connection) ?? []), ...(this.#releasing.get(connection) ?? [])])
       if (this.#units.has(entry as DatabaseConnection) && (!pending || level > pending.level))
         pending = { view: entry as DatabaseConnection, level };
 
@@ -1413,12 +1445,22 @@ export class MarmeonDriver implements Driver {
     const hold =
       this.#leases.has(executor) && !this.#units.has(executor) ? this.#holds.get(connection)?.get(depth + 1) : undefined;
 
+    if (owner !== undefined && level !== undefined) {
+      let closing = this.#releasing.get(connection);
+
+      if (!closing) this.#releasing.set(connection, (closing = new Map()));
+      closing.set(level, owner);
+    }
+
     try {
       await executor.executeQuery(control(`release savepoint ${savepoint(depth)}`));
       if (hold) {
         if (this.#holds.get(connection)?.get(depth + 1) === hold) this.#holds.get(connection)!.delete(depth + 1);
         endLevelHold(hold, 'committed');
       }
+
+      if (owner !== undefined && level !== undefined && this.#releasing.get(connection)?.get(level) === owner)
+        this.#releasing.get(connection)!.delete(level);
     } catch (error) {
       // Kysely rolls this level back next.
       if (this.#depth.get(connection) === depth) {
@@ -1740,7 +1782,11 @@ export class MarmeonDriver implements Driver {
     this.#endFrames(connection, open, outcome, ending);
     const depth = open - 1;
 
-    if (depth === 0) this.#sealed.set(connection, 'end');
+    if (depth === 0) {
+      this.#sealed.set(connection, 'end');
+      this.#releasing.delete(connection);
+    }
+
     if (depth === (connection === this.#pinned ? 1 : 0)) this.#began.delete(connection);
     if (depth === 0) this.#depth.delete(connection);
     else this.#depth.set(connection, depth);
@@ -1776,6 +1822,9 @@ export class MarmeonDriver implements Driver {
     ending: TransactionFrame | DatabaseConnection | undefined = anyTransactionOf(this),
   ): void {
     for (const level of this.#unowned.get(connection) ?? []) if (level >= open) this.#unowned.get(connection)!.delete(level);
+    // Every end of a level at or above `open` also ends the release that was still in flight for it.
+    for (const level of this.#releasing.get(connection)?.keys() ?? [])
+      if (level >= open) this.#releasing.get(connection)!.delete(level);
     for (const [level, entry] of this.#frameLevels.get(connection) ?? []) {
       if (level < open) continue;
       if (this.#leases.has(entry as DatabaseConnection)) {
@@ -1888,6 +1937,7 @@ export class MarmeonDriver implements Driver {
       if (!this.#detached) {
         hooks.admit = (query) => this.#admit(serial!, query);
         hooks.queued = (query) => this.#besideLevel(serial!, query);
+        hooks.queuedBy = (query, view) => this.#besideHandle(serial!, query, view);
       }
 
       if (this.#context.driver === 'pgsql') {
@@ -2233,7 +2283,6 @@ export const BESIDE_DB_TRANSACTION =
   'reported its commit, so it was not started. Await the db.transaction() (end the db.startTransaction()) first, start it inside the callback, or, on a ' +
   "db.startTransaction(), through its own trx. A db.transaction() of another copy of Kysely than Marmeon's cannot be entered this way: start the work through its own trx.";
 
-
 /** A statement was sent while a nested transaction(), or a write in a savepoint of its own, that it is not part of was still running on the connection. */
 export const BESIDE_STATEMENT =
   'A statement was sent through this transaction while a nested transaction() opened elsewhere in the callback, or a write that runs in a savepoint of its own ' +
@@ -2515,6 +2564,11 @@ export interface SerialHooks {
    * resolve): what runs before it in the queue is then fixed.
    */
   queued?(query: CompiledQuery): Error | undefined;
+  /**
+   * Like `queued`, for a statement sent through a lease (a transaction handle of Kysely's own): `view` is the lease it was sent through. Asked right before it
+   * takes its place in the queue, together with `queued`.
+   */
+  queuedBy?(query: CompiledQuery, view: DatabaseConnection): Error | undefined;
   /** The connection's name, for the message when a query holds placeholders nobody resolves. */
   name?: string;
   /** The rows of a query that ran (or of each chunk of a stream), with the query as it ran. */
@@ -2548,7 +2602,7 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
   type Stream = (query: CompiledQuery, ...rest: unknown[]) => AsyncIterableIterator<QueryResult<unknown>>;
   const execute = connection.executeQuery.bind(connection) as Execute;
   const stream = connection.streamQuery.bind(connection) as Stream;
-  const { ran, failed, passed, refuse, admit, queued } = hooks;
+  const { ran, failed, passed, refuse, admit, queued, queuedBy } = hooks;
   const checked: Execute = refuse
     ? (query, ...rest) => {
         const refusal = refuse(query);
@@ -2731,7 +2785,12 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
           return refusal ? Promise.reject(refusal) : turned(query, ...rest);
         }
       : turned;
-  const admittedStream = (ended: (() => void) | undefined, plain: () => boolean, gate: () => Error | undefined): Stream =>
+  const admittedStream = (
+    ended: (() => void) | undefined,
+    plain: () => boolean,
+    gate: () => Error | undefined,
+    queuing: ((query: CompiledQuery) => Error | undefined) | undefined,
+  ): Stream =>
     async function* (query, ...rest) {
       const refusal = admit?.(query);
 
@@ -2740,7 +2799,7 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
       const given = gate();
 
       if (given) throw given;
-      yield* turnedStream(ended, plain, admit, queued, query, ...rest);
+      yield* turnedStream(ended, plain, admit, queuing, query, ...rest);
     };
   // Resolved before it takes its turn: loading the metadata takes turns on this connection too. A query with nothing to
   // resolve is queued at once, so queries keep the order they were sent in.
@@ -2802,8 +2861,11 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
     let streamsSent = 0;
     const name = hooks.name ?? 'default';
     const given = () => (dead ? new Error(withCode('D33', leaseEnded(name))) : refusal?.());
+    // The lease itself, as the driver knows it: set once the proxy below exists.
+    let view!: DatabaseConnection;
+    const queuedHere = (query: CompiledQuery) => queued?.(query) ?? queuedBy?.(query, view);
     const gatedExecute: Execute = (query, ...rest) => {
-      const refusal = given();
+      const refusal = given() ?? queuedBy?.(query, view);
 
       return refusal ? Promise.reject(refusal) : admitted(query, ...rest);
     };
@@ -2814,9 +2876,9 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
 
       return given();
     };
-    const streamQuery = resolvedStream(admittedStream(ended, () => !carried, starting));
+    const streamQuery = resolvedStream(admittedStream(ended, () => !carried, starting, queuedHere));
 
-    return new Proxy(connection, {
+    view = new Proxy(connection, {
       get(target, property) {
         if (property === UNLOGGED) return unloggedView;
         if (property === LEASE) return lease;
@@ -2867,6 +2929,8 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
         return true;
       },
     });
+
+    return view;
   };
   const demanded = (applies: () => boolean): (() => void) => {
     demands.add(applies);

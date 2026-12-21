@@ -2585,6 +2585,8 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           .execute(async (trx) => {
             let release!: () => void;
             const open = new Promise<void>((resolve) => (release = resolve));
+            // Read before the unit runs: a statement sent through `trx` beside it is refused.
+            const schema = await currentSchema(trx, kind);
             const gate = gatedAtUnitStart(trx, () => open);
             const store = (await driver.using(gate.handle).composition())!;
             const unit = store.create(
@@ -2607,7 +2609,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
               }),
             ]);
             let settled = false;
-            const write = driver.using(derive(trx, await currentSchema(trx, kind))).push('kept', '{}', 0);
+            const write = driver.using(derive(trx, schema)).push('kept', '{}', 0);
 
             void write.then(
               () => (settled = true),
