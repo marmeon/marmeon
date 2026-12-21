@@ -575,7 +575,7 @@ function chainFrameIn(host: TransactionFrame): TransactionFrame {
 
   if (!frame || !isInChain(frame, host)) {
     throw new TransactionError(
-      `A write that runs in a savepoint (a repository's transaction() or a write such as tryInsert(), a batch or flow of queue.using(trx)) was started on the transaction on "${host.label}" from code outside that transaction's callback. Start it inside the callback and await it there.`,
+      `A write that runs in a savepoint (a repository's transaction() or a write such as tryInsert(), a batch or flow of queue.using(trx), or create() of a factory bound with using(trx) on MySQL) was started on the transaction on "${host.label}" from code outside that transaction's callback. Start it inside the callback and await it there.`,
     );
   }
 

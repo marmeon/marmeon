@@ -157,6 +157,7 @@ success. So Marmeon refuses the second one with a `TransactionError` before it s
 - a batch or flow of `queue.using(trx)`,
 - `transaction()`, `tryInsert()`, `tryInsertMany()` and the other calls of a repository bound with `using(trx)` that run in a
   savepoint,
+- `create()` of a factory bound with `using(trx)` on MySQL, which writes each row in a savepoint,
 - a nested `transaction()`, or a `db.transaction()` inside `connections.transaction()`,
 - `savepoint()`, `rollbackToSavepoint()` and `releaseSavepoint()` of a transaction from `db.startTransaction()`.
 
@@ -569,7 +570,7 @@ Such a transaction reports neither its commit nor its rollback, so the job above
 
 Code outside the callback's call chain may not open a savepoint on the `trx` of `connections.transaction()`, or of a
 `db.transaction()` or `startTransaction()` begun inside it. A repository's `transaction()` or another write of it that runs in a
-savepoint, and a batch or flow of `queue.using(trx)`, are refused there with a `TransactionError`, such as inside
+savepoint, a batch or flow of `queue.using(trx)`, and `create()` of a factory bound with `using(trx)` on MySQL are refused there with a `TransactionError`, such as inside
 `outsideTransaction()`. Start them inside the callback and await them there.
 
 `commit()` can throw: on Postgres it throws `TransactionError` (D24) when a statement inside the transaction failed.
