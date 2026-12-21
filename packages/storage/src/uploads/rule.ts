@@ -22,7 +22,7 @@ export interface UploadRule {
   /**
    * Set: the pixel limits of the images in `mime` (PNG, JPEG, GIF, WebP), read from the header before anything decodes it. A PDF or ZIP
    * in the rule passes without a pixel check, and so does an image inside it: their usual consumer is no image decoder. AVIF, MP4 and
-   * MP3 are refused (ffmpeg skips an ID3 tag and decodes an image behind it).
+   * MP3 are refused (ffmpeg decodes an image inside an MP3, such as its cover).
    */
   readonly dimensions?: UploadDimensions;
 }
@@ -50,8 +50,8 @@ export const isDimensionMime = (mime: string): mime is DimensionMime => (DIMENSI
 /**
  * The types that may stand beside the measured ones in a rule with `dimensions`: their usual consumer is no image decoder. An image
  * inside them is not measured, and a job that runs ffmpeg or a renderer over them sets its own limit. Every other type is refused:
- * a list of the refused would let a type added later through, an MP4 container can hold an AVIF (a rewritten `ftyp` sniffs as
- * `video/mp4`), and ffmpeg, the usual consumer of `audio/mpeg`, skips its ID3 tag and decodes an image behind it.
+ * a list of the refused would let a type added later through, an MP4 container can hold an AVIF (an `ftyp` that names
+ * only MP4 brands sniffs as `video/mp4`, and ffmpeg decodes the image), and ffmpeg, the usual consumer of `audio/mpeg`, decodes an image inside it, such as the cover.
  */
 type UnmeasuredMime = 'application/pdf' | 'application/zip';
 const UNMEASURED_MIMES: readonly UnmeasuredMime[] = ['application/pdf', 'application/zip'];
@@ -92,7 +92,7 @@ export type CheckDimensionMime<M extends string> = M extends DimensionMime | Unm
     : M extends 'video/mp4'
       ? `'video/mp4' can hold an image a decoder reads, which is not measured — give video its own field without dimensions`
       : M extends 'audio/mpeg'
-        ? `'audio/mpeg' is usually read by ffmpeg, which skips the ID3 tag and decodes an image behind it, and that is not measured — give audio its own field without dimensions`
+        ? `'audio/mpeg' is usually read by ffmpeg, which decodes an image inside it such as the cover, and that is not measured — give audio its own field without dimensions`
         : M extends UploadMime
           ? // Every type of UploadMime is handled above today; a type added later lands here and is refused until it is judged.
             `'${M}' is not measured and could be read as an image — dimensions takes ${JoinNames<DimensionMime>} and ${JoinNames<UnmeasuredMime>} beside them`

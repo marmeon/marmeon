@@ -8,7 +8,7 @@ import type { SweepConflict } from '../storage.ts';
 import { FileNotFoundError, StorageError, StorageSetupError } from '../errors.ts';
 import { ObjectChangedError, S3Disk } from '../drivers/s3.ts';
 import { formatBytes, type UploadRule } from './rule.ts';
-import { isActiveType, isPlainText, SNIFF_BYTES, sniff } from './sniff.ts';
+import { isActiveType, id3End, isPlainText, SNIFF_BYTES, sniff } from './sniff.ts';
 import { KEEP_MAX_MINUTES, RejectedUpload, STAGED_SCOPE, TemporaryUpload } from './temporary-upload.ts';
 import { withCode } from '@marmeon/core/internal';
 
@@ -519,6 +519,7 @@ export class TemporaryUploads {
     const disk = this.#named(row.disk);
     let size: number;
     let head: Uint8Array;
+    let afterTag: Uint8Array | undefined;
     let etag: string | undefined;
 
     try {
@@ -538,12 +539,14 @@ export class TemporaryUploads {
         size = Number(row.size);
         head = await firstBytes(await disk.stream(row.key), SNIFF_BYTES);
       }
+
+      if (size > head.byteLength) afterTag = await behindTags(disk, row.key, etag, head, size);
     } catch (error) {
       if (error instanceof FileNotFoundError || error instanceof ObjectChangedError) return new RejectedUpload('invalid');
       throw error;
     }
 
-    const { mime, extension } = sniff(head);
+    const { mime, extension } = sniff(head, afterTag);
 
     return new TemporaryUpload(
       { id, field: path, name: row.name, size, mime, extension, plainText: isPlainText(head, size) },
@@ -929,6 +932,48 @@ async function readStart(disk: Disk, key: string, etag: string | undefined, coun
   }
 }
 
+/** The most ID3 tags in a row that are followed: each may cost a read. */
+const MAX_TAGS = 4;
+
+/**
+ * The {@link SNIFF_BYTES} behind the ID3 tags at the start of a file (`head` are its first bytes): they decide its type, and a tag
+ * may be longer than `head`. `undefined` without a tag; past {@link MAX_TAGS} what is there is one more tag, so no audio.
+ */
+async function behindTags(
+  disk: Disk,
+  key: string,
+  etag: string | undefined,
+  head: Uint8Array,
+  size: number,
+): Promise<Uint8Array | undefined> {
+  let behind: Uint8Array | undefined;
+  let start = 0;
+
+  for (let tags = 0; tags < MAX_TAGS; tags++) {
+    const end = id3End(behind ?? head);
+
+    if (end === undefined) break;
+    start += end;
+    behind = start < size ? await bytesFrom(disk, key, etag, start, SNIFF_BYTES) : new Uint8Array(0);
+  }
+
+  return behind;
+}
+
+/** `count` bytes of the file from `start` on (fewer at its end). Throws like the disk when it is gone, or on S3 changed. */
+async function bytesFrom(disk: Disk, key: string, etag: string | undefined, start: number, count: number): Promise<Uint8Array> {
+  if (disk instanceof S3Disk && etag !== undefined) {
+    const found = await disk.rangeIfMatch(key, etag, start, count);
+
+    return firstBytes(found.body, count, start - found.start);
+  }
+
+  const { body, range } = await disk.open(key, { range: { start, end: start + count - 1 } });
+
+  // A disk that cannot open a range answers with the whole file.
+  return firstBytes(body, count, range === undefined ? start : 0);
+}
+
 /**
  * The whole file as the check saw it, or `undefined` when it is gone, changed (on S3: another ETag), shorter or longer than `limit` —
  * the read stops one byte past the limit, so a file that grew never fills memory.
@@ -966,19 +1011,23 @@ async function readWhole(disk: Disk, key: string, etag: string | undefined, limi
   return size === limit ? bytes : undefined;
 }
 
-/** The first `count` bytes of a file (fewer when it is shorter). */
-async function firstBytes(stream: ReadableStream<Uint8Array>, count: number): Promise<Uint8Array> {
+/** The first `count` bytes of a file after `skip` of them (fewer when it is shorter); the skipped ones are not held. */
+async function firstBytes(stream: ReadableStream<Uint8Array>, count: number, skip = 0): Promise<Uint8Array> {
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
+  let ahead = skip;
 
   try {
     while (size < count) {
       const { done, value } = await reader.read();
 
       if (done) break;
-      chunks.push(value);
-      size += value.byteLength;
+      const wanted = value.subarray(ahead);
+
+      ahead = Math.max(0, ahead - value.byteLength);
+      chunks.push(wanted);
+      size += wanted.byteLength;
     }
   } finally {
     await reader.cancel().catch(() => {});

@@ -406,7 +406,7 @@ describe('upload() with dimensions: a definition that cannot measure refuses at 
     expect(() => upload({ maxBytes: 1000, mime: [], dimensions: { maxPixels: 10 } })).toThrow('needs at least one of image/png');
     expect(() => upload({ maxBytes: 1000, mime: ['image/png', 'application/pdf'], dimensions: { maxPixels: 10 } })).not.toThrow();
     expect(() => upload({ maxBytes: 1000, mime: ['image/png', 'application/zip'], dimensions: { maxPixels: 10 } })).not.toThrow();
-    // ffmpeg skips an ID3 tag and decodes the image behind it: refused like MP4.
+    // ffmpeg decodes an image inside an MP3, such as its cover: refused like MP4.
     // @ts-expect-error — audio/mpeg in a rule with dimensions
     expect(() => upload({ maxBytes: 1000, mime: ['image/png', 'audio/mpeg'], dimensions: { maxPixels: 10 } })).toThrow(
       'cannot check the pixel size of "audio/mpeg"',

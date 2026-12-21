@@ -15,6 +15,14 @@ const bytes = (...values: (number | string)[]) =>
   new Uint8Array(values.flatMap((value) => (typeof value === 'string' ? [...value].map((c) => c.charCodeAt(0)) : [value])));
 const text = (value: string) => new TextEncoder().encode(value);
 
+/** An `ftyp` box with its major brand and the compatible ones; `stated` is the size its header names. */
+const ftyp = (major: string, compatible: string[], stated = 16 + compatible.length * 4) =>
+  bytes(0, 0, stated >> 8, stated & 0xff, 'ftyp', major, 0, 0, 0, 0, compatible.join(''));
+/** The header of an ID3v2.4 tag that states `size` bytes. */
+const id3 = (size: number, flags = 0) => ['ID3', 4, 0, flags, 0, (size >> 14) & 0x7f, (size >> 7) & 0x7f, size & 0x7f] as const;
+const PNG_START = [0x89, 'PNG', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0] as const;
+const FRAME = [0xff, 0xfb, 0x90, 0] as const;
+
 describe('sniff — a file’s type by its first bytes, never by its name', () => {
   it('recognises the formats with a signature', () => {
     expect(sniff(bytes(0x89, 'PNG', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0))).toEqual({ mime: 'image/png', extension: 'png' });
@@ -29,7 +37,7 @@ describe('sniff — a file’s type by its first bytes, never by its name', () =
     expect(sniff(new Uint8Array())).toEqual({ mime: 'application/octet-stream', extension: 'bin' });
   });
 
-  it('takes audio/mpeg for an ID3 tag or a valid MPEG frame header, never for text behind a byte order mark', () => {
+  it('takes audio/mpeg for a valid MPEG frame header, also behind an ID3 tag, never for text behind a byte order mark', () => {
     const mp3 = { mime: 'audio/mpeg', extension: 'mp3' };
 
     // MPEG-1 Layer III 128 kbit/s 44.1 kHz; MPEG-1 Layer III 320 kbit/s 48 kHz; MPEG-2 Layer III 64 kbit/s 24 kHz; MPEG-2.5 Layer III 8 kbit/s 12 kHz; MPEG-1 Layer II 192 kbit/s 44.1 kHz with CRC.
@@ -41,8 +49,7 @@ describe('sniff — a file’s type by its first bytes, never by its name', () =
       [0xff, 0xfc, 0xa0],
     ])
       expect(sniff(bytes(...header, 0, 0)), header.join()).toEqual(mp3);
-    expect(sniff(bytes('ID3', 4, 0, 0, 0, 0, 0, 0))).toEqual(mp3);
-    expect(sniff(bytes('ID3')).mime).toBe('audio/mpeg');
+    expect(sniff(bytes(...id3(0), ...FRAME))).toEqual(mp3);
     const octet = { mime: 'application/octet-stream', extension: 'bin' };
 
     for (const encoded of [
@@ -65,6 +72,69 @@ describe('sniff — a file’s type by its first bytes, never by its name', () =
     // Too short for a header: the padding above would otherwise stand in for the missing bytes.
     expect(sniff(bytes(0xff, 0xfb)).mime).not.toBe('audio/mpeg');
     expect(sniff(bytes(0xff)).mime).not.toBe('audio/mpeg');
+  });
+
+  it('never takes a file with a HEIF brand for video/mp4, wherever the brand stands', () => {
+    const octet = { mime: 'application/octet-stream', extension: 'bin' };
+
+    // sharp decodes an AVIF whose `ftyp` is rewritten like the first of these.
+    for (const brand of [
+      'mif1',
+      'msf1',
+      'miaf',
+      'heic',
+      'heix',
+      'hevc',
+      'heim',
+      'heis',
+      'hevm',
+      'hevs',
+      'mif3',
+      'evbi',
+      '1pic',
+      'MA1A',
+      'MiPr',
+    ]) {
+      expect(sniff(ftyp(brand, ['iso2', 'avc1', 'M4V '])), `${brand} first`).toEqual(octet);
+      expect(sniff(ftyp('isom', ['iso2', 'mp41', brand])), `${brand} last`).toEqual(octet);
+    }
+
+    for (const brand of ['avif', 'avis']) {
+      expect(sniff(ftyp(brand, ['mif1', 'iso2'])).mime).toBe('image/avif');
+      expect(sniff(ftyp('isom', ['iso2', brand])).mime).toBe('image/avif');
+    }
+
+    for (const brand of ['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'M4V ']) expect(sniff(ftyp(brand, [])).mime).toBe('video/mp4');
+  });
+
+  it('takes no file for video/mp4 whose brands it does not see to the end', () => {
+    const long = ftyp('isom', [...Array.from({ length: 300 }, () => 'iso2'), 'mif1']);
+
+    expect(sniff(long.subarray(0, 1024)).mime).toBe('application/octet-stream');
+    // 0 (to the end of the file), 1 (a 64-bit size) and a size shorter than the box's own fields.
+    for (const stated of [0, 1, 8, 15])
+      expect(sniff(ftyp('isom', ['mif1'], stated)).mime, String(stated)).toBe('application/octet-stream');
+  });
+
+  it('takes a file with an ID3 tag for audio/mpeg only when an MPEG frame follows the tag', () => {
+    const tag = (size: number, ...after: (number | string)[]) => bytes(...id3(size), ...Array<number>(size).fill(0x41), ...after);
+
+    expect(sniff(tag(20, ...FRAME)).mime).toBe('audio/mpeg');
+    expect(sniff(tag(20, 0, 0, 0, ...FRAME)).mime).toBe('audio/mpeg'); // padding past the tag
+    expect(sniff(bytes(...id3(0, 0x10), ...Array<number>(10).fill(0x41), ...FRAME)).mime).toBe('audio/mpeg'); // a footer of 10 bytes
+    expect(sniff(bytes(...id3(0), ...tag(20, ...FRAME))).mime).toBe('audio/mpeg'); // a second tag
+    for (const [what, file] of Object.entries({
+      'a PNG': tag(0, ...PNG_START),
+      'a PNG behind a filled tag': tag(20, ...PNG_START),
+      'a PNG behind padding': tag(20, 0, 0, ...PNG_START),
+      'a PNG behind a footer': bytes(...id3(0, 0x10), ...Array<number>(10).fill(0x41), ...PNG_START),
+      'a PNG behind two tags': bytes(...id3(0), ...tag(20, ...PNG_START)),
+      nothing: tag(20),
+      'only zeros': tag(20, 0, 0, 0, 0),
+      'a cut-off header': bytes('ID3'),
+      'a size that is none': bytes('ID3', 4, 0, 0, 0x80, 0, 0, 0, ...FRAME),
+    }))
+      expect(sniff(file), what).toEqual({ mime: 'application/octet-stream', extension: 'bin' });
   });
 
   it('refuses UTF-16 text for an upload that must be audio/mpeg — the verified type is the sniffed one', () => {
@@ -349,6 +419,11 @@ describe('upload() — the rule of an upload field', () => {
         bytes('MZ', 0x90, 0, 3, 0),
         bytes('a,b', 0, 'c'),
         utf16(CSV, 'le', false),
+        // Known formats that get no type of their own, here without a NUL byte.
+        text('ID3;name\n1;a\n'),
+        text('    ftypheic1234mif1'),
+        text('    ftypisom1234iso2'),
+        withBom('ID3;name\n1;a\n'),
       ]) {
         expect(checked(head)).toEqual(refused);
       }

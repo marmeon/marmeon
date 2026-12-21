@@ -38,7 +38,7 @@ export function serverTypes(ctx: ContextOf<typeof UpdateAvatarRequest>) {
     ],
     dimensions: { maxPixels: 40_000_000 },
   });
-  // @ts-expect-error — ffmpeg reads the image behind an MP3's ID3 tag
+  // @ts-expect-error — ffmpeg reads an image inside an MP3, such as its cover
   upload({ maxBytes: 1_000_000, mime: ['image/png', 'audio/mpeg'], dimensions: { maxPixels: 40_000_000 } });
   // @ts-expect-error — an MP4 container can hold an image a decoder reads
   upload({ maxBytes: 1_000_000, mime: ['image/png', 'video/mp4'], dimensions: { maxPixels: 40_000_000 } });
