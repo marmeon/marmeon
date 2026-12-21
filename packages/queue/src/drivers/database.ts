@@ -2224,9 +2224,9 @@ export class DatabaseQueueDriver implements QueueDriver {
    * Runs `work` in a transaction of its own, or, inside the transaction of the app, in a savepoint of it: a statement the database refuses
    * (a trigger, a constraint) or a `QueueError` after the first write takes back that work only, and the app's transaction stays usable.
    * Inside a transaction of the app, the units and writes on its connection run one after the other, whether they go through `using(trx)` (with `trx` or a
-   * handle derived from it) or join the transaction of the call chain. Through `using(trx)`, a statement the app sends on that transaction while a unit runs is
-   * inside its savepoint, so a refusal of the unit takes it back too; a unit without `using()` is a nested transaction() of the connection, and a statement of the
-   * app that queues beside it, outside it, is refused. A connection that is no transaction gets one of its own.
+   * handle derived from it) or join the transaction of the call chain. A statement the app sends on that transaction after the unit sent its savepoint, while it
+   * runs, and not from inside it, is refused with a TransactionError and not sent: it would run inside the savepoint, and a refusal of the unit would take it back.
+   * A connection that is no transaction gets one of its own.
    * What a plugin starts in the call chain of the unit while the savepoint is open, on this connection, ends inside the savepoint, or is taken
    * back with it. Statements the unit sends while a child that nobody awaited is still sending are not ordered with it: a refusal of the child's unit
    * takes them back.

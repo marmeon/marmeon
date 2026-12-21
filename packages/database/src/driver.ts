@@ -216,9 +216,9 @@ export class MarmeonDriver implements Driver {
   readonly #routed = new WeakMap<TransactionFrame, number>();
   /**
    * The level a nested frame's own begin is setting, from the moment its `savepoint` statement is queued until `beginTransaction` recorded it or
-   * failed: a statement that queues in that window already runs inside the savepoint ({@link #besideNested}).
+   * failed: a statement that queues in that window already runs inside the savepoint ({@link #besideLevel}).
    */
-  readonly #opening = new WeakMap<DatabaseConnection, Map<number, TransactionFrame>>();
+  readonly #opening = new WeakMap<DatabaseConnection, Map<number, TransactionFrame | DatabaseConnection>>();
   /** The transactions that sent a statement (by Kysely's query id, which every run of one builder shares) through their own connection: {@link #statementFrame}. */
   readonly #ownStatements = new WeakMap<object, WeakSet<TransactionFrame>>();
   /**
@@ -940,16 +940,28 @@ export class MarmeonDriver implements Driver {
       await executor.executeQuery(CompiledQuery.raw('begin immediate'));
     else if (depth === 0) await this.#driver.beginTransaction(this.#beginControls(executor), settings);
     else {
-      const own = !lease && chain?.open && !this.#levelOf.has(chain) ? chain : undefined;
-      const pending = own ? (this.#opening.get(connection) ?? new Map<number, TransactionFrame>()) : undefined;
+      const unit = this.#units.has(executor);
+      const own = unit ? executor : !lease && chain?.open && !this.#levelOf.has(chain) ? chain : undefined;
+      const pending = own
+        ? (this.#opening.get(connection) ?? new Map<number, TransactionFrame | DatabaseConnection>())
+        : undefined;
 
       if (own && pending) {
+        // Another begin has its savepoint queued at this level: the later one would overwrite the earlier entry, and each would judge the other's statements.
+        // Fail closed, whoever owns it: never overwrite a pending owner. Two frames are refused earlier, so only a pair that has a unit in it reaches this.
+        const other = pending.get(depth + 1);
+
+        if (other !== undefined)
+          throw new TransactionError(this.#units.has(other as DatabaseConnection) ? BESIDE_UNIT : BESIDE_TRANSACTION);
         pending.set(depth + 1, own);
         this.#opening.set(connection, pending);
       }
 
       try {
-        await executor.executeQuery(CompiledQuery.raw(`savepoint ${savepoint(depth)}`));
+        const begin = CompiledQuery.raw(`savepoint ${savepoint(depth)}`);
+
+        if (unit) UNIT_BEGINS.set(begin, executor);
+        await executor.executeQuery(begin);
         // The savepoint completed after the levels of the connection changed (any begin or end since it was read, even one that left the same depth):
         // nothing is recorded, and nothing is sent to undo it. The end that made it late was queued behind it, and every end discards the savepoints
         // set after its level; a `release` or `rollback to` by name could hit a savepoint of the same name that whoever owns the level since has set.
@@ -1261,18 +1273,27 @@ export class MarmeonDriver implements Driver {
   }
 
   /**
-   * Whether a statement of the outer transaction's call chain queues beside a running nested transaction() it is not part of. It runs inside that
-   * transaction's savepoint (the connection's queue fixes where), and the nested rollback takes it back after it reported success. Asked when the
-   * statement queues, not when it is admitted, and counts a nested level from its queued `savepoint`. Only statements of a transaction's own call
-   * chain are judged; the driver's ends are not (they have their own checks), its begins are, and a nested frame's own begin is inside its own level. A statement queued while a nested `savepoint` is queued
-   * and then fails, or whose begin is refused with CONCURRENT_LEVEL, is refused although it would have run in the outer level: both sides raced a
-   * nested transaction that was not awaited.
+   * Whether a statement of a transaction's call chain queues beside a running level it is not part of: a nested transaction() it is not inside, or a unit
+   * ({@link openLevel}: a write that runs in a savepoint of its own) that it is not the work of. It runs inside that level's savepoint (the connection's queue
+   * fixes where), and the level's rollback takes it back after it reported success. Asked when the statement queues, not when it is admitted, and counts a
+   * level from its queued `savepoint`. Only statements of a transaction's own call chain are judged; the driver's ends are not (they have their own checks),
+   * and the begin of a unit is not judged by the unit it opens. A statement queued while a nested `savepoint` is queued and then fails, or whose begin is refused with CONCURRENT_LEVEL, is refused
+   * although it would have run in the outer level: both sides raced a level that was not awaited.
    */
-  #besideNested(connection: DatabaseConnection, query: CompiledQuery): Error | undefined {
+  #besideLevel(connection: DatabaseConnection, query: CompiledQuery): Error | undefined {
     if (ENDS.has(query)) return undefined;
     const from = this.#statementFrame(connection, query);
 
     if (!from) return undefined;
+    const unit = this.#queuedUnit(connection);
+
+    if (unit && unit.view !== UNIT_BEGINS.get(query) && this.#holdsLevelBelow(from, connection, unit.level)) {
+      const inside = LEVEL_OWNER.getStore();
+
+      if (inside?.driver !== this || inside.connection !== connection || inside.view !== unit.view)
+        return new TransactionError(BESIDE_STATEMENT);
+    }
+
     const running = this.#runningNested(connection, true);
 
     if (!running) return undefined;
@@ -1280,6 +1301,17 @@ export class MarmeonDriver implements Driver {
       if (current === running) return undefined;
 
     return new TransactionError(BESIDE_STATEMENT);
+  }
+
+  /** The unit whose level is the highest: one whose `savepoint` is queued but not yet recorded ({@link #opening}), else {@link #runningUnit}. */
+  #queuedUnit(connection: DatabaseConnection): { view: DatabaseConnection; level: number } | undefined {
+    let pending: { view: DatabaseConnection; level: number } | undefined;
+
+    for (const [level, entry] of this.#opening.get(connection) ?? [])
+      if (this.#units.has(entry as DatabaseConnection) && (!pending || level > pending.level))
+        pending = { view: entry as DatabaseConnection, level };
+
+    return pending ?? this.#runningUnit(connection);
   }
 
   /**
@@ -1855,7 +1887,7 @@ export class MarmeonDriver implements Driver {
 
       if (!this.#detached) {
         hooks.admit = (query) => this.#admit(serial!, query);
-        hooks.queued = (query) => this.#besideNested(serial!, query);
+        hooks.queued = (query) => this.#besideLevel(serial!, query);
       }
 
       if (this.#context.driver === 'pgsql') {
@@ -2201,11 +2233,13 @@ export const BESIDE_DB_TRANSACTION =
   'reported its commit, so it was not started. Await the db.transaction() (end the db.startTransaction()) first, start it inside the callback, or, on a ' +
   "db.startTransaction(), through its own trx. A db.transaction() of another copy of Kysely than Marmeon's cannot be entered this way: start the work through its own trx.";
 
-/** A statement was sent while a nested transaction() opened elsewhere in the callback was still running on the connection. */
+
+/** A statement was sent while a nested transaction(), or a write in a savepoint of its own, that it is not part of was still running on the connection. */
 export const BESIDE_STATEMENT =
-  'A statement was sent through this transaction while a nested transaction() opened elsewhere in the callback was still running on the same connection ' +
-  "(Promise.all over the two, or a transaction that was not awaited?). It would run inside that transaction's savepoint and be undone by its rollback " +
-  'after it had resolved, so it was not sent. Await the nested transaction first.';
+  'A statement was sent through this transaction while a nested transaction() opened elsewhere in the callback, or a write that runs in a savepoint of its own ' +
+  '(a batch or flow of queue.using(trx), or transaction(), tryInsert() and the like of a repository bound with using(trx)), was still running on the same ' +
+  "connection (Promise.all over the two, or a transaction that was not awaited?). It would run inside that level's savepoint and be undone by its rollback " +
+  'after it had resolved, so it was not sent. Await the nested transaction or the write first.';
 
 /** Kysely's `savepoint()`, `rollbackToSavepoint()` or `releaseSavepoint()` was called beside a running unit or nested transaction, outside it. */
 export const SAVEPOINT_BESIDE =
@@ -2292,6 +2326,9 @@ const savepoint = (depth: number) => `marmeon_savepoint_${depth}`;
 
 /** The statements the driver sends to end a level: they pass {@link MarmeonDriver}'s check of what is sent after the end. Private, so app SQL cannot carry the mark. */
 const ENDS = new WeakSet<CompiledQuery>();
+
+/** The `savepoint` statements of the driver's own begins of a unit's level ({@link MarmeonDriver.openLevel}): they are sent from outside the unit's work, so the unit they open (the value) does not judge them; a nested transaction() still does. The value is defence in depth: a pending unit is always the highest level, and a second begin at that level is refused before it is sent. Private, so app SQL cannot carry the mark. */
+const UNIT_BEGINS = new WeakMap<CompiledQuery, DatabaseConnection>();
 
 /** A `release savepoint` or `rollback to savepoint` of the driver's own. */
 function control(text: string): CompiledQuery {

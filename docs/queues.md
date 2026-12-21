@@ -125,8 +125,7 @@ also next to dispatches and other batches or flows you start at the same time. T
 together run one after the other, too. Start such writes together with `Promise.allSettled()`, not `Promise.all()`:
 `Promise.all()` rejects at the first refusal while the other writes still run, and the transaction must not go on or end before
 all of them have settled. A plugin that starts a write without `await` is the exception
-([below](#dispatching-from-a-plugin-of-the-handle)). A statement of your own that you send on the transaction while a batch or
-flow of `queue.using(trx)` is being written lands inside its savepoint, and a refusal of the batch or flow takes it back too. A batch or flow without `using()` runs in a nested `connections.transaction()` of its own, so a statement of yours that queues beside it, and is not part of it, throws `TransactionError` and is not sent ([Nested transactions](transactions.md#nested-transactions)).
+([below](#dispatching-from-a-plugin-of-the-handle)). Send a statement of your own on the transaction after a batch or flow (with or without `using()`) has sent its savepoint, while it is still being written, and the statement throws `TransactionError` and is not sent. It would run inside the savepoint, and a refusal of the batch or flow would take it back. A statement that you send before the savepoint runs as usual ([Savepoints beside each other](transactions.md#savepoints-beside-each-other)).
 
 If the transaction's callback returns while a batch or flow through `queue.using(trx)` is still being written, the transaction
 rolls back instead of committing and throws a `TransactionError` ([D24](errors.md#server-error-codes)), and nothing of the batch or

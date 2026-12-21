@@ -4,7 +4,14 @@ import { sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import type { Connections } from './connections.ts';
-import { BESIDE_DB_TRANSACTION, BESIDE_TRANSACTION, BESIDE_UNIT, OPEN_UNIT, SAVEPOINT_BESIDE } from './driver.ts';
+import {
+  BESIDE_DB_TRANSACTION,
+  BESIDE_STATEMENT,
+  BESIDE_TRANSACTION,
+  BESIDE_UNIT,
+  OPEN_UNIT,
+  SAVEPOINT_BESIDE,
+} from './driver.ts';
 import { Repository, type Transaction } from './index.ts';
 import { withinTransactionLevel } from './transaction-level.ts';
 
@@ -540,6 +547,65 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
       expect(beside).toBeInstanceOf(TransactionError);
       expect((beside as Error).message).toContain(BESIDE_UNIT);
       expect(await rows(connections)).toEqual([1, 3]);
+    });
+  });
+
+  it('a plain statement sent beside a running work, outside it, is refused and not sent, so the work that then fails takes no reported write with it', async () => {
+    await withTable(async (connections) => {
+      const reached = gate();
+      const go = gate();
+      let beside: unknown;
+      let work: unknown;
+      const outcome = await settle(
+        connections.transaction(async (trx) => {
+          await insert(trx as Trx, OUTER_ROW);
+          const running = settle(
+            withinTransactionLevel(
+              trx as Trx,
+              async () => {
+                await insert(trx as Trx, 1);
+                reached.open();
+                await go.promise;
+                throw new Error('work failed');
+              },
+              async () => undefined,
+            ),
+          );
+
+          await reached.promise;
+          beside = await settle(insert(trx as Trx, 2));
+          go.open();
+          work = await running;
+        }),
+      );
+
+      expect(outcome).toBeUndefined();
+      expect((work as Error).message).toBe('work failed');
+      expect(beside).toBeInstanceOf(TransactionError);
+      expect((beside as Error).message).toContain(BESIDE_STATEMENT);
+      expect(await rows(connections)).toEqual([OUTER_ROW]);
+    });
+  });
+
+  it("a statement inside the bound repository's own transaction() callback is not refused, and it goes with that transaction's rollback", async () => {
+    await withTable(async (connections) => {
+      const notes = new Notes(connections as never);
+      let inside: unknown = 'not run';
+      const outcome = await settle(
+        connections.transaction(async (trx) => {
+          await insert(trx as Trx, OUTER_ROW);
+          await settle(
+            notes.using(trx as Trx).transaction(async () => {
+              inside = await settle(insert(trx as Trx, 1));
+              throw new Error('rolled back');
+            }),
+          );
+        }),
+      );
+
+      expect(outcome).toBeUndefined();
+      expect(inside).toBeUndefined();
+      expect(await rows(connections)).toEqual([OUTER_ROW]);
     });
   });
 
