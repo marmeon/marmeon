@@ -366,6 +366,8 @@ for (const { name, run, fresh } of targets) {
         stop();
       });
 
+      // Its own timeout above the inner wait: a busy CI runner needs seconds for the 350 writes and 25 prunes, and a lost hint must fail the
+      // assertion on `heard`, not the test's clock.
       it('loses and doubles no hint when it prunes while the poller reads', async () => {
         const { target, drop } = await fresh();
         const clock = travelling();
@@ -390,25 +392,31 @@ for (const { name, run, fresh } of targets) {
         await vi.waitFor(() => expect(heard).toHaveLength(30));
         // Everything so far is old: the prunes below remove what was superseded while new hints come in.
         clock.time += 6 * MINUTE;
+        let pruning = true;
         const prunes = (async () => {
-          for (let run = 0; run < 25; run++) {
+          for (let run = 0; run < 25 && pruning; run++) {
             await a.prune();
             await new Promise((resolve) => setTimeout(resolve, 5));
           }
         })();
 
+        // Runs first: a test that failed or timed out stops its prunes before the connections close under them.
+        cleanups.push(async () => {
+          pruning = false;
+          await prunes.catch(() => undefined);
+        });
         await Promise.all(
           Array.from({ length: 8 }, async () => {
             for (let index = 0; index < 40; index++) sent.push(await b.refresh(`orders.${index % 3}`, null, undefined));
           }),
         );
-        await vi.waitFor(() => expect(heard).toHaveLength(sent.length), { timeout: 10_000 });
+        await vi.waitFor(() => expect(heard).toHaveLength(sent.length), { timeout: 20_000 });
         await prunes;
         await new Promise((resolve) => setTimeout(resolve, 200));
         expect(heard.map((message) => (message as { seq: number }).seq).sort((x, y) => x - y)).toEqual(
           [...sent].sort((x, y) => x - y),
         );
-      });
+      }, 30_000);
 
       /** A listening process A (cursor above 0) and a B, on a database whose table is then dropped and made again. */
       async function recreating({ info, onLost }: { info?: (message: string) => void; onLost?: () => void } = {}) {
@@ -736,6 +744,7 @@ for (const { name, run, fresh } of targets) {
         expect(heard.map((message) => (message as { seq: number }).seq)).toEqual([own, foreign]);
       });
 
+      // The poll comes three seconds in, more than half the default timeout: its own timeout lets the inner wait be the one that fails.
       it('says in hello what the process delivered: a row of another process counts after the poll, its own at once', async () => {
         const { backendA, backendB, heard, listenA } = await two({ pollMs: 3_000 });
 
@@ -752,7 +761,7 @@ for (const { name, run, fresh } of targets) {
         const own = await backendA.refresh('orders.8', null, undefined);
 
         expect(await backendA.seqs(['orders.7', 'orders.8'])).toEqual([before, own]);
-      });
+      }, 30_000);
 
       it('hears each of its own hints exactly once while the poller reads concurrently', async () => {
         const { backendA, heard, listenA } = await two({ pollMs: 1 });
