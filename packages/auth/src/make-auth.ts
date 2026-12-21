@@ -1,4 +1,18 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  cpSync,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { CommandArgumentsError, editDefinitionFile, importedBindings } from '@marmeon/core';
 import {
@@ -494,27 +508,45 @@ function copyMigrations(
 /** The client entry's import of the module's stylesheet. */
 export const AUTH_STYLES_IMPORT = "import '../modules/auth/auth.css';";
 
-/** Adds the import of `modules/auth/auth.css` after the client entry's last import — or says it cannot. */
+/**
+ * Adds the import of `modules/auth/auth.css` after the client entry's last import — or says it cannot. The entry may be a link inside the
+ * project, so it is opened once and checked, read and written on that descriptor: what was checked is what is written.
+ */
 function importStyles(file: string): 'added' | 'present' | 'manual' {
-  if (!existsSync(file)) return 'manual';
-  // Followed: the entry may be a link inside the project. Reading a FIFO or a device would hang, so it is not even read.
-  const entry = statSync(file);
+  let fd: number;
 
-  if (!entry.isFile()) return 'manual';
-  const source = readFileSync(file, 'utf8');
+  try {
+    fd = openSync(file, constants.O_RDWR | (constants.O_NONBLOCK ?? 0));
+  } catch {
+    return 'manual'; // missing, a directory, not writable: the command prints the line to add
+  }
 
-  if (source.includes('modules/auth/auth.css')) return 'present';
-  // A hard link shares its content, with a package manager's store for one: writing would change the other names too.
-  if (entry.nlink > 1) return 'manual';
-  // oxlint-disable-next-line regexp/no-super-linear-backtracking -- the text is the app's source that the generator edits
-  const lastImport = [...source.matchAll(/^import .*;.*$/gm)].at(-1);
+  try {
+    const entry = fstatSync(fd);
 
-  if (!lastImport) return 'manual';
-  const at = lastImport.index + lastImport[0].length;
+    // Reading a FIFO or a device would hang.
+    if (!entry.isFile()) return 'manual';
+    const source = readFileSync(fd, 'utf8');
 
-  writeFileSync(file, `${source.slice(0, at)}\n${AUTH_STYLES_IMPORT} // the auth module's look (make:auth)${source.slice(at)}`);
+    if (source.includes('modules/auth/auth.css')) return 'present';
+    // A hard link shares its content, with a package manager's store for one: writing would change the other names too.
+    if (entry.nlink > 1) return 'manual';
+    // oxlint-disable-next-line regexp/no-super-linear-backtracking -- the text is the app's source that the generator edits
+    const lastImport = [...source.matchAll(/^import .*;.*$/gm)].at(-1);
 
-  return 'added';
+    if (!lastImport) return 'manual';
+    const at = lastImport.index + lastImport[0].length;
+    const edited = Buffer.from(
+      `${source.slice(0, at)}\n${AUTH_STYLES_IMPORT} // the auth module's look (make:auth)${source.slice(at)}`,
+    );
+
+    // From the start, and longer than before: nothing of the old text is left behind it.
+    for (let done = 0; done < edited.length;) done += writeSync(fd, edited, done, edited.length - done, done);
+
+    return 'added';
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Adds `auth` to the front of `modules` of the application definition — or says why it cannot. */
