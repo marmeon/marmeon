@@ -1,12 +1,13 @@
 import { AsyncResource } from 'node:async_hooks';
-import { outsideTransaction, TransactionError, TransactionFinishedError } from '@marmeon/core';
-import { sql, type Kysely } from 'kysely';
+import { afterCommit, outsideTransaction, TransactionError, TransactionFinishedError } from '@marmeon/core';
+import { DummyDriver, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { drivers, freshConnections, silent } from './__fixtures__/databases.ts';
 import { Connections } from './connections.ts';
 import type { Tables } from './types.ts';
+import { withinTransactionLevel } from './transaction-level.ts';
 import { migratorConnection } from './migrator-connection.ts';
-import { BESIDE_NESTED, CONCURRENT_LEVEL, LEVEL_TAKEN, OPEN_NESTED } from './driver.ts';
+import { BESIDE_DB_TRANSACTION, SAVEPOINT_BESIDE, BESIDE_NESTED, CONCURRENT_LEVEL, LEVEL_TAKEN, OPEN_NESTED } from './driver.ts';
 
 // The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
 
@@ -647,4 +648,538 @@ describe.each(drivers)('a nested transaction() that outlives the transaction aro
     await expect(isolation.rollback()).resolves.toEqual({ ended: false });
     expect(await labels()).toEqual([]);
   }, 30_000);
+
+  /**
+   * O = a transaction() that wrote A; X = a db.transaction() of O that wrote X and waits; E = an entry started in O's call chain once X wrote,
+   * outside X's callback. X's rollback takes back what a level set above its savepoint wrote, after that level reported its commit.
+   */
+  const besideRunning = async (x: 'throw' | 'return', entry: 'transaction' | 'db.transaction' | 'startTransaction') => {
+    const failure = new Rollback();
+    const xWrote = deferred();
+    const xGo = deferred();
+    const flags: string[] = [];
+    let xRun!: Promise<unknown>;
+    let e!: Promise<unknown>;
+    const statements: string[] = [];
+    const stopListening = connections.onQuery((query) => {
+      if (/^(begin|savepoint|commit|rollback|release)/.test(query.sql)) statements.push(query.sql);
+    });
+    const outer = settle(
+      connections.transaction(async () => {
+        await insert(1, 'A');
+        xRun = connections
+          .get()
+          .transaction()
+          .execute(async (trx) => {
+            await sql`insert into late_notes values (3, 'X')`.execute(trx);
+            xWrote.resolve();
+            await xGo.promise;
+            if (x === 'throw') throw failure;
+          });
+        await xWrote.promise;
+        e =
+          entry === 'transaction'
+            ? connections.transaction(async () => {
+                await insert(2, 'Y');
+                await afterCommit(() => void flags.push('after commit'));
+              })
+            : entry === 'db.transaction'
+              ? connections
+                  .get()
+                  .transaction()
+                  .execute(async (trx) => {
+                    await sql`insert into late_notes values (2, 'Y')`.execute(trx);
+                  })
+              : connections
+                  .get()
+                  .startTransaction()
+                  .execute()
+                  .then(async (trx) => {
+                    await sql`insert into late_notes values (2, 'Y')`.execute(trx);
+                    await trx.commit().execute();
+                  });
+        const entered = await settle(e);
+
+        xGo.resolve();
+        await settle(xRun);
+
+        return entered;
+      }),
+    );
+    const outcome = await outer;
+
+    stopListening();
+
+    return { failure, outcome, x: await settle(xRun), e: await settle(e), flags, statements };
+  };
+
+  it('a transaction() started beside a running db.transaction() is refused, so the rollback of the db.transaction() takes back no reported commit', async () => {
+    const { failure, outcome, x, e, flags, statements } = await besideRunning('throw', 'transaction');
+
+    expect(e.resolved).toBe(false);
+    expect(e.error).toBeInstanceOf(TransactionError);
+    expect((e.error as Error).message).toContain(BESIDE_DB_TRANSACTION);
+    expect(flags).toEqual([]);
+    expect(x.error).toBe(failure);
+    expect(outcome.resolved).toBe(true);
+    expect(await labels()).toEqual(['A']);
+    // The entry sent nothing: the outer level, the savepoint of X, its rollback and the commit.
+    expect(statements).toEqual([
+      serverDriver ? 'begin' : 'begin immediate',
+      'savepoint marmeon_savepoint_1',
+      'rollback to savepoint marmeon_savepoint_1',
+      'commit',
+    ]);
+    await following();
+  });
+
+  it('a transaction() started beside a running db.transaction() that then returns is refused, and the db.transaction() commits', async () => {
+    const { e, x, outcome, flags } = await besideRunning('return', 'transaction');
+
+    expect((e.error as Error).message).toContain(BESIDE_DB_TRANSACTION);
+    expect(flags).toEqual([]);
+    expect(x.resolved).toBe(true);
+    expect(outcome.resolved).toBe(true);
+    expect(await labels()).toEqual(['A', 'X']);
+    await following();
+  });
+
+  it.each(['db.transaction', 'startTransaction'] as const)(
+    'a %s started beside a running db.transaction() is refused the same way',
+    async (entry) => {
+      const { failure, e, x, outcome } = await besideRunning('throw', entry);
+
+      expect(e.error).toBeInstanceOf(TransactionError);
+      expect((e.error as Error).message).toContain(BESIDE_DB_TRANSACTION);
+      expect(x.error).toBe(failure);
+      expect(outcome.resolved).toBe(true);
+      expect(await labels()).toEqual(['A']);
+      await following();
+    },
+  );
+
+  it('a transaction(), a db.transaction() and a db.startTransaction() started inside the callback of a running db.transaction() belong to it', async () => {
+    const outcome = await settle(
+      connections.transaction(async () => {
+        await insert(1, 'A');
+        await connections
+          .get()
+          .transaction()
+          .execute(async (trx) => {
+            await sql`insert into late_notes values (2, 'X')`.execute(trx);
+            await connections.transaction(async () => {
+              await insert(3, 'nested');
+            });
+            await connections
+              .get()
+              .transaction()
+              .execute(async (inner) => {
+                await sql`insert into late_notes values (4, 'db')`.execute(inner);
+              });
+
+            const started = await connections.get().startTransaction().execute();
+
+            await sql`insert into late_notes values (5, 'start')`.execute(started);
+            await started.commit().execute();
+          });
+      }),
+    );
+
+    expect(outcome.error).toBeUndefined();
+    expect(await labels()).toEqual(['A', 'X', 'nested', 'db', 'start']);
+    await following();
+  });
+
+  it('a db.transaction() inside a transaction() that runs inside the callback of a running db.transaction() belongs to it: the mark survives a frame between', async () => {
+    const outcome = await settle(
+      connections.transaction(async () => {
+        await insert(1, 'A');
+        await connections
+          .get()
+          .transaction()
+          .execute(async () => {
+            await connections.transaction(async () => {
+              await connections
+                .get()
+                .transaction()
+                .execute(async (trx) => {
+                  await sql`insert into late_notes values (2, 'deep')`.execute(trx);
+                });
+            });
+          });
+      }),
+    );
+
+    expect(outcome.error).toBeUndefined();
+    expect(await labels()).toEqual(['A', 'deep']);
+    await following();
+  });
+
+  it('inside the callback of a running db.transaction(), an entry beside that db.transaction() own running second one is refused: the highest running one is judged', async () => {
+    const x2Wrote = deferred();
+    const x2Go = deferred();
+    let x2!: Promise<unknown>;
+    let second!: Promise<unknown>;
+    const outcome = await settle(
+      connections.transaction(async () => {
+        await insert(1, 'A');
+        await connections
+          .get()
+          .transaction()
+          .execute(async () => {
+            x2 = connections
+              .get()
+              .transaction()
+              .execute(async (trx) => {
+                await sql`insert into late_notes values (2, 'X2')`.execute(trx);
+                x2Wrote.resolve();
+                await x2Go.promise;
+              });
+            await x2Wrote.promise;
+            second = connections.transaction(async () => {
+              await insert(3, 'Y');
+            });
+            await settle(second);
+            x2Go.resolve();
+            await settle(x2);
+          });
+      }),
+    );
+    const refused = await settle(second);
+
+    expect(outcome.resolved).toBe(true);
+    expect(refused.error).toBeInstanceOf(TransactionError);
+    expect((refused.error as Error).message).toContain(BESIDE_DB_TRANSACTION);
+    expect(await labels()).toEqual(['A', 'X2']);
+    await following();
+  });
+
+  it('a transaction() beside a db.transaction() begun on a kept db.connection() handle is refused: the mark does not leak into the caller of a synchronous begin', async () => {
+    const xWrote = deferred();
+    const xGo = deferred();
+    let xRun!: Promise<unknown>;
+    let nested!: Promise<unknown>;
+    const outcome = await settle(
+      connections.transaction(async () => {
+        await insert(1, 'A');
+        await connections
+          .get()
+          .connection()
+          .execute(async (handle) => {
+            xRun = handle.transaction().execute(async (trx) => {
+              await sql`insert into late_notes values (3, 'X')`.execute(trx);
+              xWrote.resolve();
+              await xGo.promise;
+              throw new Rollback();
+            });
+            await xWrote.promise;
+            nested = connections.transaction(async () => {
+              await insert(2, 'Y');
+            });
+            await settle(nested);
+            xGo.resolve();
+            await settle(xRun);
+          });
+      }),
+    );
+    const refused = await settle(nested);
+
+    expect(outcome.resolved).toBe(true);
+    expect(refused.error).toBeInstanceOf(TransactionError);
+    expect((refused.error as Error).message).toContain(BESIDE_DB_TRANSACTION);
+    expect(await labels()).toEqual(['A']);
+    await following();
+  });
+
+  it('while a db.startTransaction() is open, a transaction() beside it is refused, and its own savepoint calls and commit still work', async () => {
+    const outcome = await settle(
+      connections.transaction(async () => {
+        await insert(1, 'A');
+
+        const started = await connections.get().startTransaction().execute();
+        const refused = await settle(
+          connections.transaction(async () => {
+            await insert(2, 'Y');
+          }),
+        );
+
+        expect(refused.error).toBeInstanceOf(TransactionError);
+        expect((refused.error as Error).message).toContain(BESIDE_DB_TRANSACTION);
+        const first = await started.savepoint('s').execute();
+
+        await sql`insert into late_notes values (3, 'gone')`.execute(first);
+        await first.rollbackToSavepoint('s').execute();
+        const second = await started.savepoint('t').execute();
+
+        await sql`insert into late_notes values (4, 'S')`.execute(second);
+        await second.releaseSavepoint('t').execute();
+        await started.commit().execute();
+      }),
+    );
+
+    expect(outcome.error).toBeUndefined();
+    expect(await labels()).toEqual(['A', 'S']);
+    await following();
+  });
+
+  it.runIf(serverDriver)(
+    "under isolate(), a test's own frameless db.transaction() running above the request's level does not refuse the request's nested transaction()",
+    async () => {
+      const isolation = await connections.isolate();
+      const unbound = AsyncResource.bind(<T>(work: () => T): T => work());
+      const wrote = deferred();
+      const go = deferred();
+      let own!: Promise<unknown>;
+
+      try {
+        const outcome = await settle(
+          connections.transaction(async () => {
+            await insert(1, 'request');
+            own = unbound(() =>
+              connections
+                .get()
+                .transaction()
+                .execute(async (trx) => {
+                  await sql`insert into late_notes values (2, 'own')`.execute(trx);
+                  wrote.resolve();
+                  await go.promise;
+                }),
+            );
+            await wrote.promise;
+
+            const nested = await settle(
+              connections.transaction(async () => {
+                await insert(3, 'nested');
+              }),
+            );
+
+            go.resolve();
+            await settle(own);
+            expect(nested.error).toBeUndefined();
+          }),
+        );
+
+        expect(outcome.error).toBeUndefined();
+      } finally {
+        go.resolve();
+        await settle(own);
+        await isolation.rollback();
+      }
+    },
+    20_000,
+  );
+
+  /** A Kysely instance that is no Marmeon connection: its transactions reach no Marmeon lease. */
+  const foreign = () =>
+    new Kysely<object>({
+      dialect: {
+        createAdapter: () => new SqliteAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (db) => new SqliteIntrospector(db),
+        createQueryCompiler: () => new SqliteQueryCompiler(),
+      },
+    });
+
+  it('a db.startTransaction() begun inside a transaction of another Kysely instance takes no mark from it: work beside the startTransaction() is refused, work through it runs, and its row is kept', async () => {
+    const other = foreign();
+    let beside: Awaited<ReturnType<typeof settle>> | undefined;
+    const outcome = await settle(
+      connections.transaction(async (trx) => {
+        await other.transaction().execute(async () => {
+          const started = await connections.get().startTransaction().execute();
+
+          beside = await settle(
+            withinTransactionLevel(
+              trx as never,
+              async () => {
+                await insert(1, 'beside');
+              },
+              async () => undefined,
+            ),
+          );
+          await withinTransactionLevel(
+            started as never,
+            async () => {
+              await insert(2, 'through');
+            },
+            async () => undefined,
+          );
+          await started.commit().execute();
+        });
+      }),
+    );
+
+    expect(outcome.error).toBeUndefined();
+    expect(beside).toBeDefined();
+    expect(beside!.error).toBeInstanceOf(TransactionError);
+    expect((beside!.error as Error).message).toContain(BESIDE_DB_TRANSACTION);
+    expect(await labels()).toEqual(['through']);
+    await following();
+  });
+
+  it('work inside a unit opened through the trx of a db.startTransaction() may start a nested transaction() or a level through the frame trx: it belongs to the unit', async () => {
+    const outcome = await settle(
+      connections.transaction(async (trx) => {
+        const started = await connections.get().startTransaction().execute();
+
+        await withinTransactionLevel(
+          started as never,
+          async () => {
+            await connections.transaction(async () => {
+              await insert(1, 'nested');
+            });
+            await withinTransactionLevel(
+              trx as never,
+              async () => {
+                await insert(2, 'level');
+              },
+              async () => undefined,
+            );
+          },
+          async () => undefined,
+        );
+        await started.commit().execute();
+      }),
+    );
+
+    expect(outcome.error).toBeUndefined();
+    expect(await labels()).toEqual(['nested', 'level']);
+    await following();
+  });
+
+  it('a savepoint() of a db.startTransaction() beside a running db.transaction() above it, begun from inside a unit of that startTransaction(), is refused', async () => {
+    const wWrote = deferred();
+    const wGo = deferred();
+    let w!: Promise<unknown>;
+    let refused: Awaited<ReturnType<typeof settle>> | undefined;
+    const outcome = await settle(
+      connections.transaction(async () => {
+        const started = await connections.get().startTransaction().execute();
+
+        await withinTransactionLevel(
+          started as never,
+          async () => {
+            w = connections
+              .get()
+              .transaction()
+              .execute(async () => {
+                wWrote.resolve();
+                await wGo.promise;
+              });
+            await wWrote.promise;
+            refused = await settle(started.savepoint('s').execute());
+            wGo.resolve();
+            await settle(w);
+          },
+          async () => undefined,
+        );
+        await started.commit().execute();
+      }),
+    );
+
+    expect(outcome.error).toBeUndefined();
+    expect(refused).toBeDefined();
+    expect(refused!.error).toBeInstanceOf(TransactionError);
+    expect((refused!.error as Error).message).toContain(SAVEPOINT_BESIDE);
+    await following();
+  });
+
+  it.runIf(serverDriver)(
+    "under isolate(), work of a test's own frameless db.startTransaction() beside a request's running db.transaction() is not refused: no request holds it",
+    async () => {
+      const isolation = await connections.isolate();
+      const unbound = AsyncResource.bind(<T>(work: () => T): T => work());
+      const wrote = deferred();
+      const go = deferred();
+      let request!: Promise<unknown>;
+      let own: Awaited<ReturnType<typeof settle>> | undefined;
+      let started: Awaited<ReturnType<ReturnType<Kysely<Tables>['startTransaction']>['execute']>> | undefined;
+
+      try {
+        started = await unbound(() => connections.get().startTransaction().execute());
+        request = settle(
+          connections.transaction(async () => {
+            await connections
+              .get()
+              .transaction()
+              .execute(async (trx) => {
+                await sql`insert into late_notes values (1, 'X')`.execute(trx);
+                wrote.resolve();
+                await go.promise;
+              });
+          }),
+        );
+        await wrote.promise;
+        own = await settle(
+          unbound(() =>
+            withinTransactionLevel(
+              started as never,
+              async () => {
+                await sql`insert into late_notes values (2, 'own')`.execute(started!);
+              },
+              async () => undefined,
+            ),
+          ),
+        );
+        go.resolve();
+        expect(((await request) as { error?: unknown }).error).toBeUndefined();
+        expect(own.error).toBeUndefined();
+        await started!.commit().execute();
+        started = undefined;
+      } finally {
+        go.resolve();
+        await settle(request);
+        if (started) await settle(started.rollback().execute());
+        await isolation.rollback();
+      }
+    },
+    20_000,
+  );
+
+  it.runIf(serverDriver)(
+    "a transaction() on a second connection, started inside a unit of the first beside a running db.transaction() of that second connection, is refused: the unit exemption holds for the unit's own connection only",
+    async () => {
+      const wrote = deferred();
+      const go = deferred();
+      let w!: Promise<unknown>;
+      let refused: Awaited<ReturnType<typeof settle>> | undefined;
+
+      try {
+        await connections.transaction(async () => {
+          await connections.transaction(async (trx) => {
+            await withinTransactionLevel(
+              trx as never,
+              async () => {
+                // A transaction() stepped out of the first one holds a connection of its own, with fewer levels than the unit's.
+                await outsideTransaction(() =>
+                  connections.transaction(async () => {
+                    w = connections
+                      .get()
+                      .transaction()
+                      .execute(async () => {
+                        wrote.resolve();
+                        await go.promise;
+                      });
+                    await wrote.promise;
+                    refused = await settle(connections.transaction(async () => {}));
+                    go.resolve();
+                    await settle(w);
+                  }),
+                );
+              },
+              async () => undefined,
+            );
+          });
+        });
+      } finally {
+        go.resolve();
+        await settle(w);
+      }
+
+      expect(refused).toBeDefined();
+      expect(refused!.error).toBeInstanceOf(TransactionError);
+      expect((refused!.error as Error).message).toContain(BESIDE_DB_TRANSACTION);
+    },
+    20_000,
+  );
 });

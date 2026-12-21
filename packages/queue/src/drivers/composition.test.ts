@@ -2931,6 +2931,8 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
     const BESIDE_UNIT =
       'A transaction was opened on this connection while a write through the transaction was running in a savepoint of its own (a batch or flow of queue.using(trx)';
     const BESIDE_TRANSACTION = 'was started while a nested transaction() opened elsewhere in the callback was still running';
+    const BESIDE_DB_TRANSACTION =
+      'was started while a db.transaction() or db.startTransaction() opened elsewhere in the callback was still running';
     /** The transaction after the refusal: it is usable, and a batch through `using(trx)` is written and found. */
     const followedBy = async (queue: Under) => {
       const id = crypto.randomUUID();
@@ -3226,6 +3228,112 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         expect(await batchRows(queue, kept)).toBe(0);
         expect(await queue.driver.size('kept')).toBe(0);
         expect(await markerRows(queue, 'nested')).toBe(1);
+        await followedBy(queue);
+      } finally {
+        await close();
+      }
+    });
+
+    it.each(['batch', 'flow'] as const)(
+      'refuses a %s through using(trx) that is started beside a running db.transaction(), whose rollback would have taken its jobs along',
+      async (shape) => {
+        const { queue, close } = await harness(kind);
+
+        try {
+          const kept = crypto.randomUUID();
+          const written = gate();
+          const refused = gate();
+          let batch: unknown;
+          let running: unknown;
+
+          await queue.connections!.transaction(async (trx) => {
+            const own = queue
+              .connections!.get()
+              .transaction()
+              .execute(async (inner) => {
+                await insertMarker(inner, 'db-transaction');
+                written.open();
+                await refused.promise;
+                throw new Error('db.transaction() fails');
+              })
+              .then(
+                () => 'committed',
+                (error: unknown) => error,
+              );
+
+            await written.promise;
+            batch = await (shape === 'flow' ? validFlow : validBatch)(
+              (queue.driver as DatabaseQueueDriver).using(trx),
+              kept,
+            ).then(
+              () => 'fulfilled',
+              (error: unknown) => error,
+            );
+            refused.open();
+            running = await own;
+          });
+
+          expect(batch).toBeInstanceOf(TransactionError);
+          expect((batch as Error).message).toContain(BESIDE_DB_TRANSACTION);
+          expect((running as Error).message).toBe('db.transaction() fails');
+          expect(await batchRows(queue, kept)).toBe(0);
+          expect(await queue.driver.size('kept')).toBe(0);
+          expect(await markerRows(queue, 'db-transaction')).toBe(0);
+          await followedBy(queue);
+        } finally {
+          await close();
+        }
+      },
+    );
+
+    it('refuses a batch through using(trx) that is started beside an open db.startTransaction() and not through its trx, and takes one through it', async () => {
+      const { queue, close } = await harness(kind);
+
+      try {
+        const beside = crypto.randomUUID();
+        const through = crypto.randomUUID();
+        let refused: unknown;
+
+        await queue.connections!.transaction(async (trx) => {
+          const started = await queue.connections!.get().startTransaction().execute();
+
+          refused = await validBatch((queue.driver as DatabaseQueueDriver).using(trx), beside).then(
+            () => 'fulfilled',
+            (error: unknown) => error,
+          );
+          await validBatch((queue.driver as DatabaseQueueDriver).using(started as never), through);
+          await started.commit().execute();
+        });
+
+        expect(refused).toBeInstanceOf(TransactionError);
+        expect((refused as Error).message).toContain(BESIDE_DB_TRANSACTION);
+        expect(await batchRows(queue, beside)).toBe(0);
+        expect(await batchRows(queue, through)).toBe(1);
+        await followedBy(queue);
+      } finally {
+        await close();
+      }
+    });
+
+    it('stores a batch through using(trx) that is started inside the callback of a running db.transaction(), once it and the transaction around it commit', async () => {
+      const { queue, close } = await harness(kind);
+
+      try {
+        const kept = crypto.randomUUID();
+
+        await queue.connections!.transaction(async (trx) => {
+          await queue
+            .connections!.get()
+            .transaction()
+            .execute(async (inner) => {
+              await insertMarker(inner, 'db-transaction');
+              await validBatch((queue.driver as DatabaseQueueDriver).using(trx), kept);
+            });
+        });
+
+        expect(await batchRows(queue, kept)).toBe(1);
+        expect(await queue.driver.size('kept')).toBe(1);
+        expect(await markerRows(queue, 'db-transaction')).toBe(1);
         await followedBy(queue);
       } finally {
         await close();

@@ -145,8 +145,8 @@ transaction before you dispatch next to it.
 A nested transaction (a `transaction()`, or a `db.transaction()` inside `connections.transaction()`) that you start beside a batch or
 flow through `queue.using(trx)` while it is being written is refused with a `TransactionError`. So is a batch or flow you start while
 a nested `connections.transaction()` started elsewhere in the callback is still running. Run them one after the other, as two nested
-transactions already must. A `db.transaction()` that is still running when you start a batch or flow is not guarded in that direction,
-so await it first. A call of a repository that joins the transaction without `using(trx)` and runs a nested `transaction()` of its
+transactions already must. A batch or flow that you start while a `db.transaction()` started elsewhere in the callback is still running is refused as well.
+So is one that you start while a `db.startTransaction()` is open, unless it goes through that transaction's own `trx`. A call of a repository that joins the transaction without `using(trx)` and runs a nested `transaction()` of its
 own (`tryInsert()`, for example), made in a `Promise.all()` next to a batch or flow, is refused. A nested transaction that a plugin starts from inside the write belongs to it.
 The same holds for `transaction()`, `tryInsert()` and the other savepoint calls of a repository bound with `using(trx)`, for `create()` of a factory bound with `using(trx)` on MySQL, and for
 `savepoint()`, `rollbackToSavepoint()` and `releaseSavepoint()` of a transaction from `db.startTransaction()`

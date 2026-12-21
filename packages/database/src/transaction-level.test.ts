@@ -4,7 +4,7 @@ import { sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import type { Connections } from './connections.ts';
-import { BESIDE_TRANSACTION, BESIDE_UNIT, OPEN_UNIT, SAVEPOINT_BESIDE } from './driver.ts';
+import { BESIDE_DB_TRANSACTION, BESIDE_TRANSACTION, BESIDE_UNIT, OPEN_UNIT, SAVEPOINT_BESIDE } from './driver.ts';
 import { Repository, type Transaction } from './index.ts';
 import { withinTransactionLevel } from './transaction-level.ts';
 
@@ -336,6 +336,92 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
       expect(ran).toBe(false);
       expect((nested as Error).message).toBe('nested fails');
       expect(await rows(connections)).toEqual([]);
+      await followedBy(connections);
+    });
+  });
+
+  it('a work started beside a running db.transaction(), outside it, is refused before it sends anything; one started inside its callback runs and commits', async () => {
+    await withTable(async (connections) => {
+      const xWrote = gate();
+      const xGo = gate();
+      let ran = false;
+      let beside: unknown;
+      let x: unknown;
+      const statements: string[] = [];
+      const stop = connections.onQuery((query) => {
+        if (query.sql.startsWith('savepoint')) statements.push(query.sql);
+      });
+      const outcome = await settle(
+        connections.transaction(async (trx) => {
+          const running = settle(
+            connections
+              .get()
+              .transaction()
+              .execute(async (xTrx) => {
+                await insert(xTrx, 100);
+                xWrote.open();
+                await xGo.promise;
+                await withinTransactionLevel(
+                  trx as Trx,
+                  async () => {
+                    await insert(trx as Trx, 2);
+                  },
+                  async () => undefined,
+                );
+              }),
+          );
+
+          await xWrote.promise;
+          const before = statements.length;
+
+          beside = await settle(
+            withinTransactionLevel(
+              trx as Trx,
+              async () => {
+                ran = true;
+                await insert(trx as Trx, 1);
+              },
+              async () => undefined,
+            ),
+          );
+          expect(statements.length).toBe(before);
+          xGo.open();
+          x = await running;
+        }),
+      );
+
+      stop();
+      expect(outcome).toBeUndefined();
+      expect(beside).toBeInstanceOf(TransactionError);
+      expect((beside as Error).message).toContain(BESIDE_DB_TRANSACTION);
+      expect(ran).toBe(false);
+      expect(x).toBeUndefined();
+      expect(await rows(connections)).toEqual([2, 100]);
+      await followedBy(connections);
+    });
+  });
+
+  it('a work through the trx of a running db.startTransaction() runs, and tryInsert() of a repository bound with using(trx) runs while it is open', async () => {
+    await withTable(async (connections) => {
+      const notes = new Notes(connections as never);
+      const outcome = await settle(
+        connections.transaction(async () => {
+          const started = await connections.get().startTransaction().execute();
+
+          await withinTransactionLevel(
+            started,
+            async () => {
+              await insert(started, 1);
+            },
+            async () => undefined,
+          );
+          await notes.using(started as Trx).tryInsert({ id: 2, label: 'bound' } as never);
+          await started.commit().execute();
+        }),
+      );
+
+      expect(outcome).toBeUndefined();
+      expect(await rows(connections)).toEqual([1, 2]);
       await followedBy(connections);
     });
   });

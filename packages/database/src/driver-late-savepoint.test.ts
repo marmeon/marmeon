@@ -2,7 +2,8 @@ import { TransactionError, TransactionFinishedError } from '@marmeon/core';
 import { runTransaction } from '@marmeon/core/internal';
 import { CompiledQuery, type DatabaseConnection, type Driver } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CONCURRENT_LEVEL, LEVEL_TAKEN, MarmeonDriver, OPEN_NESTED } from './driver.ts';
+import { runAsCallback as inCallback } from './transaction-callback.ts';
+import { BESIDE_DB_TRANSACTION, CONCURRENT_LEVEL, LEVEL_TAKEN, MarmeonDriver, OPEN_NESTED } from './driver.ts';
 
 interface Hold {
   release(): void;
@@ -251,22 +252,54 @@ describe.each([{ driver: 'pgsql' as const }, { driver: 'sqlite' as const }])(
       expect(inner.sent).toEqual([BEGIN, 'commit']);
     });
 
+    it('the begin of a frame claims the mark of its own execute(): a lease begun by no wrapped execute() in it records none, and a nested transaction() beside that lease is refused', async () => {
+      const inner = stub(driver);
+      const outcome = await inCallback(() =>
+        run(inner, async () => {
+          const own = await begin(inner);
+          // A Kysely copy Marmeon did not wrap begins its transaction on a lease directly.
+          const lease = await begin(inner);
+          const nested = await settle(
+            run(inner, async () => {
+              const level = await begin(inner);
+
+              await inner.marmeon.commitTransaction(level);
+              await inner.marmeon.releaseConnection(level);
+            }),
+          );
+
+          await inner.marmeon.commitTransaction(lease);
+          await inner.marmeon.releaseConnection(lease);
+          await inner.marmeon.commitTransaction(own);
+          await inner.marmeon.releaseConnection(own);
+
+          return nested;
+        }),
+      );
+
+      expect(outcome).toBeInstanceOf(TransactionError);
+      expect((outcome as Error).message).toContain(BESIDE_DB_TRANSACTION);
+    });
+
     it('a late savepoint over a frameless level that ended meanwhile is refused with TransactionError, and the depth stays right', async () => {
       const inner = stub(driver);
       const savepointHold = inner.hold('savepoint marmeon_savepoint_2');
       const outcome = await run(inner, async (outer) => {
         const connection = await begin(inner);
-        // A level of Kysely's own, in the call chain of the outer transaction: nobody's frame owns it.
-        const frameless = await begin(inner);
-        const nested = settle(run(inner, async () => begin(inner)));
+        // A level of Kysely's own, in the call chain of the outer transaction: nobody's frame owns it. The nested transaction() begins inside its callback.
+        const late = await inCallback(async () => {
+          const frameless = await begin(inner);
+          const nested = settle(run(inner, async () => begin(inner)));
 
-        await inner.whenSent('savepoint marmeon_savepoint_2');
-        const ending = inner.marmeon.commitTransaction(frameless);
+          await inner.whenSent('savepoint marmeon_savepoint_2');
+          const ending = inner.marmeon.commitTransaction(frameless);
 
-        savepointHold.release();
-        await ending;
-        await inner.marmeon.releaseConnection(frameless);
-        const late = await nested;
+          savepointHold.release();
+          await ending;
+          await inner.marmeon.releaseConnection(frameless);
+
+          return nested;
+        });
 
         await inner.marmeon.commitTransaction(connection);
         await inner.marmeon.releaseConnection(connection);
@@ -526,8 +559,11 @@ describe.each([{ driver: 'pgsql' as const }, { driver: 'sqlite' as const }])(
         const y = run(inner, async () => {
           const own = await begin(inner);
 
-          await inner.marmeon.beginTransaction(lease, {});
-          await inner.marmeon.beginTransaction(lease, {});
+          // The second level is begun inside the callback of the first, as two transactions of one handle of Kysely's are.
+          await inCallback(async () => {
+            await inner.marmeon.beginTransaction(lease, {});
+            await inCallback(() => inner.marmeon.beginTransaction(lease, {}));
+          });
           await inner.marmeon.rollbackTransaction(own);
           await inner.marmeon.releaseConnection(own);
         });

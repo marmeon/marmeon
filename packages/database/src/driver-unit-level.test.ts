@@ -11,6 +11,7 @@ import {
   OPEN_NESTED,
   OPEN_UNIT,
 } from './driver.ts';
+import { runAsCallback as inCallback } from './transaction-callback.ts';
 
 interface Hold {
   release(): void;
@@ -570,9 +571,15 @@ describe.each([{ driver: 'pgsql' as const }, { driver: 'sqlite' as const }])(
       const inner = stub(driver);
       const outcome = await run(inner, async (outer) => {
         const connection = await begin(inner);
-        const kysely = await begin(inner);
+        // The second level of the lease is begun inside the callback of the first, as Kysely's own transactions on one handle are.
+        const kysely = await inCallback(async () => {
+          const lease = await begin(inner);
 
-        await inner.marmeon.beginTransaction(kysely, {});
+          await inCallback(() => inner.marmeon.beginTransaction(lease, {}));
+
+          return lease;
+        });
+
         await inner.marmeon.rollbackTransaction(connection);
         const first = await outsideTransaction(() => settle(kysely.executeQuery(CompiledQuery.raw('insert one'))));
 

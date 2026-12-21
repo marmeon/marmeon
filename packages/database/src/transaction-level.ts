@@ -12,7 +12,7 @@ const NONE = Symbol('no level');
  * what the work sends after it is refused. When `work` returns, the level is released; when it throws, only its own statements are rolled back.
  *
  * A transaction opened beside the work, from outside it, is refused with a `TransactionError` before it sends anything, and so is a work started
- * beside a nested `transaction()` it was not started in. What the work itself starts belongs to it.
+ * beside a nested `transaction()` it was not started in, or beside a running `db.transaction()` or `db.startTransaction()` it is not part of. What the work itself starts belongs to it.
  *
  * The statements of `work` go through the caller's own handle. A handle that no Marmeon driver owns runs `otherwise` instead: Marmeon cannot see
  * or refuse its commit. A transaction that has ended is refused with the error of Kysely before anything is sent, and one that ended on the
