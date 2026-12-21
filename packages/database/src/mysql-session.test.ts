@@ -664,6 +664,116 @@ describe('waiting for a slot', () => {
     ).toHaveLength(1);
   });
 
+  it('takes a second release of the same lease as nothing: the next lease keeps its slot, and the caller behind it still waits', async () => {
+    const raw = stubConnection();
+    const queue = [raw];
+    let returned = 0;
+
+    // `mysql2` takes a released connection back and lends it again.
+    raw.release = vi.fn(() => {
+      returned += 1;
+      queue.push(raw);
+    });
+    // The server answers each reset only when the test says so: a second way back could still be running when the next lease starts.
+    const resets: Array<() => void> = [];
+
+    raw.reset = (callback) => {
+      raw.sent.push('reset');
+      resets.push(() => callback(null));
+    };
+
+    const pool = Object.assign(stubPool(), {
+      getConnection: (callback: (error: unknown, connection: MysqlPoolConnection) => void) =>
+        callback(null, queue.shift() as unknown as MysqlPoolConnection),
+    });
+    const guarded = guardedPool(pool, { integer, poolMax: 1 });
+    const one = request(guarded);
+    const two = request(guarded);
+    const three = request(guarded);
+
+    await settle();
+    const lease = one.connection!;
+
+    lease.release();
+    lease.release();
+    expect(resets).toHaveLength(1);
+    resets.shift()!();
+    await settle();
+    expect(two.connection).toBe(raw);
+    // A second way back that ended now would give the connection and the slot of the second lease back while it holds them.
+    for (const answer of resets.splice(0)) answer();
+    await settle();
+    expect(returned).toBe(1);
+    expect(three.done).toBe(false);
+    two.connection!.release();
+    resets.shift()!();
+    await settle();
+    expect(three.connection).toBe(raw);
+    expect(returned).toBe(2);
+  });
+
+  it('refuses a statement sent on a connection after its release, a stream too, before anything goes out: the way back has it', async () => {
+    const raw = stubConnection();
+    const { connection } = await acquire(stubPool(raw));
+    const query = (connection as unknown as { query: (sql: string, parameters: unknown, callback?: unknown) => unknown }).query;
+
+    connection!.release();
+    const sentAtRelease = raw.sent.length;
+    const error = await new Promise<unknown>((resolve) => query('set foreign_key_checks = 0', [], resolve));
+
+    expect(error).toBeInstanceOf(TransactionError);
+    expect((error as Error).message).toContain('after it was released');
+    await expect(drain(query('start transaction', []))).rejects.toThrow('after it was released');
+    await settle();
+    // Only the way back's own set-up and read went out after the reset.
+    expect(raw.sent.slice(sentAtRelease).map((statement) => statement.split(' ')[0])).toEqual(['set', 'select']);
+    expect(raw.sent.slice(sentAtRelease)[0]).toMatch(/^set names utf8mb4/);
+    expect(raw.executed).toEqual([]);
+  });
+
+  it('gives a connection set up before back as it is when it comes after its caller timed out, and lends it to the next caller', async () => {
+    vi.useFakeTimers();
+    const raw = stubConnection();
+    const queue = [raw];
+    let late: (() => void) | undefined;
+    let returned = 0;
+
+    raw.release = vi.fn(() => {
+      returned += 1;
+      queue.push(raw);
+    });
+    const pool = Object.assign(stubPool(), {
+      hold: false,
+      getConnection: (callback: (error: unknown, connection: MysqlPoolConnection) => void) => {
+        const deliver = () => callback(null, queue.shift() as unknown as MysqlPoolConnection);
+
+        if (pool.hold) late = deliver;
+        else deliver();
+      },
+    });
+    const guarded = guardedPool(pool, { integer, poolMax: 1, connectTimeoutMs: 500 });
+    const one = request(guarded);
+
+    await vi.advanceTimersByTimeAsync(0);
+    one.connection!.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(returned).toBe(1);
+    pool.hold = true;
+    const two = request(guarded);
+
+    await vi.advanceTimersByTimeAsync(501);
+    expect((two.error as Error).message).toBe(NO_FREE_CONNECTION);
+    late!();
+    // Back in the pool beneath, without a second reset: it was not lent, so nothing of a lease is on it.
+    expect(returned).toBe(2);
+    expect(raw.sent.filter((statement) => statement === 'reset')).toHaveLength(1);
+    pool.hold = false;
+    const three = request(guarded);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(three.connection).toBe(raw);
+  });
+
   it('serves the callers in the order they came', async () => {
     const connections = [stubConnection(), stubConnection(), stubConnection(), stubConnection()];
     const pool = countingPool(...connections);
