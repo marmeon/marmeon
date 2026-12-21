@@ -9,7 +9,7 @@ const pageOf = (file: string) => /^docs\/([a-z-]+)\.md$/.exec(file)?.[1] && `/${
 // `docs/<page>.md#<anchor>` is a link the framework keeps: the anchors `marmeon mcp` reports are the ids the website renders.
 describe('the anchors that marmeon mcp reports', () => {
   it('are the heading ids the website renders, for every heading of every page', () => {
-    const pages = readdirSync(docs).filter((name) => name.endsWith('.md'));
+    const pages = readdirSync(docs).filter((name) => name.endsWith('.md') && !name.startsWith('.'));
     expect(pages.length).toBeGreaterThan(50);
     for (const name of pages) {
       const source = readFileSync(new URL(name, docs), 'utf8');

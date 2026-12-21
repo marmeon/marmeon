@@ -37,7 +37,7 @@ pnpm website:image    # the image: built from this checkout, checked, run read-o
   `/packages/…` is a 404.
 - **The boot checks** stop the start (`DocsError`, every problem listed) when a slug is not lower-case words with dashes or is
   listed twice, when a file is listed twice, lies elsewhere or is gone, when a page names the root `README.md`, and when a
-  `docs/*.md` has no entry in a section.
+  `docs/*.md` has no entry in a section (hidden names are ignored).
   `UPGRADING.md` is marked `changes: true`: its sections come after every other hit of the search.
 - **The search** (`modules/docs/search.ts`, a route on the server) finds the sections that have every word of the query. The
   page's name weighs most, then the heading — also a heading of the words of a name the section uses, `onOneServer` under "One

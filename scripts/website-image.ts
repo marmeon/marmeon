@@ -220,8 +220,9 @@ export function inspectionProblems(
     problems.push(
       `/app/content has what is no page: ${others.slice(0, 8).join(', ')}${others.length > 8 ? ` … (${others.length})` : ''}`,
     );
+  // Hidden names are left out: the Dockerfile's `cp docs/*.md` does not copy them.
   const docs = readdirSync(join(repository, 'docs'))
-    .filter((name) => name.endsWith('.md'))
+    .filter((name) => name.endsWith('.md') && !name.startsWith('.'))
     .map((name) => `content/docs/${name}`);
   const unshipped = docs.filter((file) => !found.content.includes(file));
 
