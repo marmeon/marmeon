@@ -308,6 +308,12 @@ export class LevelHold {
   state: 'open' | 'committed' | 'rolled back' = 'open';
   /** @internal */
   readonly holders: Holder[] = [];
+  /**
+   * The open holders by destination: levels with the same host, destination and `around` share one, so a hold keeps one holder per destination,
+   * not one per level. A level opened in a new transaction of another connection per row still keeps one holder each until the hold ends.
+   * @internal
+   */
+  readonly byDestination = new Map<object, Holder[]>();
 
   private constructor() {}
 
@@ -359,15 +365,23 @@ function holderChain(
     const hold = holds[index]!;
 
     if (hold.state === 'committed') continue;
+    // A holder only buffers work, in registration order, and has no call chain: levels with the same target share it.
+    const shared = hold.byDestination
+      .get(next)
+      ?.find((holder) => holder.state === 'open' && holder.host === host && holder.around === nextAround);
     const holder =
-      next instanceof SavepointScope
+      shared ??
+      (next instanceof SavepointScope
         ? new Holder(host, next, next.frame, nextAround)
-        : new Holder(host, undefined, next, nextAround);
+        : new Holder(host, undefined, next, nextAround));
 
-    if (hold.state === 'rolled back') {
+    if (shared) {
+      // already registered
+    } else if (hold.state === 'rolled back') {
       holder.finish('rolled back');
     } else {
       hold.holders.push(holder);
+      hold.byDestination.set(next, [...(hold.byDestination.get(next) ?? []), holder]);
 
       let set = heldOn.get(host);
 
@@ -762,7 +776,8 @@ export function refuseSavepointOutside(host: TransactionFrame | undefined): void
  * the chain registers.
  *
  * `holds` are levels of a {@link LevelHold} that `body` runs above (innermost first): work that leaves the level is held by
- * them until the driver ends them ({@link endLevelHold}).
+ * them until the driver ends them ({@link endLevelHold}). They are only the holds between the level and the level or transaction it
+ * was opened in: a driver that passes the whole stack makes a holder per level and row.
  *
  * Everything the call chain registers for itself inside `body` waits for its outcome: after-commit and after-rollback work
  * (`afterCommit()`, `afterRollback()`), and what a nested transaction of any connection that committed inside it handed
@@ -832,7 +847,8 @@ export function openLevelHold(): LevelHold {
 
 /**
  * @internal — for database drivers: called at the begin of the savepoint of `frame`, a transaction nested on the connection of
- * an ancestor, when that savepoint sits above the levels of `holds` (innermost first). The work `frame` hands outward is
+ * an ancestor, when that savepoint sits above the levels of `holds` (innermost first; only the holds between the savepoint and the level
+ * or transaction it was opened in, not the whole stack). The work `frame` hands outward is
  * held by them until {@link endLevelHold}. Throws a {@link TransactionError} when `frame` has no ancestor of its owner, or a {@link TransactionFinishedError} when that ancestor has finished.
  */
 export function holdInLevels(frame: TransactionFrame, holds: readonly LevelHold[]): void {
@@ -860,6 +876,8 @@ export function endLevelHold(hold: LevelHold, outcome: TransactionOutcome): void
   if (hold.state !== 'open') return;
   hold.state = outcome;
   for (const holder of hold.holders.splice(0)) settleHolder(holder, outcome);
+  // An ended hold never reuses a holder.
+  hold.byDestination.clear();
 }
 
 /**

@@ -555,4 +555,79 @@ describe('LevelHold', () => {
       expect(work.state.calls).toBe(calls);
     },
   );
+
+  it('a hold keeps one holder per destination, not one per level: many savepoint levels and nested transactions under one hold retain a bounded number of holders', async () => {
+    const hold = openLevelHold();
+    const log: string[] = [];
+
+    await inTransactionOn(async (frame) => {
+      for (let index = 0; index < 500; index++) {
+        await runInSavepoint(frame, async () => undefined, [hold]);
+        await heldNested([hold], async () => undefined);
+      }
+
+      await runInSavepoint(frame, () => afterCommit(() => void log.push('first')), [hold]);
+      await runInSavepoint(frame, () => afterCommit(() => void log.push('second')), [hold]);
+
+      expect(hold.holders.length).toBeLessThanOrEqual(2);
+      endLevelHold(hold, 'committed');
+      log.push('hold ended');
+    });
+
+    expect(log).toEqual(['hold ended', 'first', 'second']);
+  });
+
+  it('levels that share a holder are dropped together when the hold rolls back', async () => {
+    const hold = openLevelHold();
+    const work = counter();
+
+    await inTransactionOn(async (frame) => {
+      await runInSavepoint(frame, () => afterCommit(work.run), [hold]);
+      await runInSavepoint(frame, () => afterCommit(work.run), [hold]);
+      endLevelHold(hold, 'rolled back');
+    });
+
+    expect(work.state.calls).toBe(0);
+  });
+
+  describe('two holds, a level opened in a transaction of another connection per row, both holds commit: the work of every row runs', () => {
+    const rows = 3;
+    const perRow = async (
+      register: (frame: TransactionFrame, work: () => void, holds: LevelHold[]) => Promise<void>,
+    ): Promise<number> => {
+      const inner = openLevelHold();
+      const outer = openLevelHold();
+      const work = counter();
+
+      await inTransactionOn(async (frame) => {
+        for (let row = 0; row < rows; row++)
+          await runTransaction(other, 'other', () => register(frame, work.run, [inner, outer]));
+        endLevelHold(inner, 'committed');
+        endLevelHold(outer, 'committed');
+      });
+
+      return work.state.calls;
+    };
+
+    it('runInSavepoint', async () => {
+      expect(await perRow((frame, work, holds) => runInSavepoint(frame, () => afterCommit(work), holds))).toBe(rows);
+    });
+
+    it('holdInLevels', async () => {
+      expect(
+        await perRow((frame, work, holds) =>
+          runTransaction(owner, 'conn', async (nested) => {
+            holdInLevels(nested, holds);
+            await afterCommit(work);
+          }),
+        ),
+      ).toBe(rows);
+    });
+
+    it('addAfterCommitOf', async () => {
+      expect(await perRow((frame, work, holds) => runInSavepoint(frame, async () => addAfterCommitOf(frame, work), holds))).toBe(
+        rows,
+      );
+    });
+  });
 });
