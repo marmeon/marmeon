@@ -6,11 +6,12 @@ import { describe, expect, it } from 'vitest';
 const SRC = import.meta.dirname;
 const PACKAGE = join(SRC, '..', 'package.json');
 
+/** The published sources: tests and `test-helpers` are left out of the package, so no published file may import a helper either. */
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
 
-    if (entry.isDirectory()) return sources(path);
+    if (entry.isDirectory()) return entry.name === 'test-helpers' ? [] : sources(path);
 
     return /\.tsx?$/.test(entry.name) && !/\.(test|type-test)\.tsx?$/.test(entry.name) ? [path] : [];
   });
@@ -82,11 +83,12 @@ function specifiers(source: string, path = 'source.ts'): string[] {
 }
 
 const allowed = (specifier: string): boolean =>
-  specifier.startsWith('./') ||
-  specifier.startsWith('../') ||
-  specifier.startsWith('node:') ||
-  specifier.startsWith('@marmeon/') ||
-  specifier === 'valibot';
+  !specifier.split('/').includes('test-helpers') &&
+  (specifier.startsWith('./') ||
+    specifier.startsWith('../') ||
+    specifier.startsWith('node:') ||
+    specifier.startsWith('@marmeon/') ||
+    specifier === 'valibot');
 
 describe('no provider SDK', () => {
   it('finds the sources it is meant to check', () => {
@@ -117,6 +119,8 @@ describe('no provider SDK', () => {
       'marmeon',
       '/abs/path',
       'http://x',
+      './test-helpers/failing-logger.ts',
+      '../test-helpers/failing-logger.ts',
     ]) {
       expect(allowed(specifier), specifier).toBe(false);
     }
