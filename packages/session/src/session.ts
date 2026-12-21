@@ -639,7 +639,7 @@ export class Session {
   /**
    * Flashes the request input, so the next page can refill the form (`old()`) — filtered like `redirect().withInput()`: it leaves
    * out every field that looks like a secret (a password, a token, a card detail, a one-time code, the names
-   * `isSensitiveField` knows), the `_token` and every file. What is kept of a refused submit's input reaches the browser as the page's `_old` prop. See
+   * `isSensitiveField` knows), the `_token`, a top-level `_back` and `_form` and every file. What is kept of a refused submit's input reaches the browser as the page's `_old` prop. See
    * `docs/responses.md#flash-data-and-flash-messages`.
    */
   flashInput(input: Record<string, unknown>): void {

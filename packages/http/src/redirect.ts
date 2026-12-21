@@ -212,7 +212,8 @@ export class RedirectResult {
 
   /**
    * Flashes the input for `old()`, so the form can be filled again. Files, uploads and
-   * passwords never go into the session, and neither does input over 64 KiB. What is kept reaches the browser as the page's `_old`
+   * passwords never go into the session, and neither does input over 64 KiB. A top-level `_back` and `_form` are the framework's
+   * fields and are left out too, without an error: give a field of your own another name. What is kept reaches the browser as the page's `_old`
    * prop, so flash only input the user may see. See `docs/session.md#flash-data`.
    */
   withInput(input: Record<string, unknown>): this {

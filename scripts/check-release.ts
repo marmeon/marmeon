@@ -91,6 +91,7 @@ export const UPGRADING_ANCHORS: Readonly<Record<string, readonly string[]>> = {
     'low-the-auth-and-oauth-stores-check-their-mysql-tables-on-first-use',
     'low-a-sign-in-whose-saved-session-no-longer-holds-it-ends-its-row-and-a-failed-sign-out-ends-it-later',
     'low-messages-and-log-lines-name-the-declared-route-never-the-requests-path',
+    'low-the-old-input-leaves-out-a-top-level-_back-and-_form-and-a-pages-own-_form-and-_old-props-are-dropped',
   ],
   '1.4.1': [
     'low-discovery-reads-a-packages-packagejson-the-way-node-does-and-judges-the-folders-of-its-lookup-at-every-start',
