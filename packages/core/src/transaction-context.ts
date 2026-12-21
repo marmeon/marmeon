@@ -87,6 +87,10 @@ export class TransactionFrame {
    * it to the transaction around it, or drops it — see {@link runTransaction}).
    */
   finish(state: 'committed' | 'rolled back'): readonly Pending[] {
+    // A hold the driver did not end counts as rolled back (fail closed): its work is settled while this transaction is still
+    // open, so the hand-over always meets an open level.
+    for (const holder of [...(heldOn.get(this) ?? [])]) settleHolder(holder, 'rolled back');
+
     this.#state = state;
     this.#endedAt = registered;
     const work = this.#pending;
@@ -276,28 +280,183 @@ class SavepointScope {
 }
 
 /**
- * Hands end work of a level that ended to `target`, or when that is not open, to the nearest open level or transaction around
- * it (a transaction continues in the level it began in, else the transaction around it). End work that was registered in a
- * level or transaction that rolled back on the way is marked as rolled back; so is all of it when `rolledBack`. Returns what
- * nothing open was left to take: the caller runs it now. End work is never dropped.
+ * What a rollback makes of one piece of work: after-commit work is dropped, after-rollback work becomes end work marked as
+ * rolled back (it runs once the outermost transaction has ended), end work is marked as rolled back.
  */
-function handOverEnds(
-  ends: readonly Pending[],
+function undo(entry: Pending): Pending | undefined {
+  if (entry.kind === 'commit') return undefined;
+  if (entry.kind === 'rollback') return { ...entry, kind: 'end', undone: true };
+
+  return entry.undone ? entry : { ...entry, undone: true };
+}
+
+function undoAll(entries: readonly Pending[]): Pending[] {
+  return entries.flatMap((entry) => {
+    const undone = undo(entry);
+
+    return undone ? [undone] : [];
+  });
+}
+
+/**
+ * @internal — a savepoint level a database driver tracks that is no `transaction()` and no level of {@link runInSavepoint}:
+ * Kysely's own `db.transaction()` inside a transaction. It holds the work of the levels above it until the driver ends it
+ * ({@link endLevelHold}). Made by {@link openLevelHold}.
+ */
+export class LevelHold {
+  /** @internal */
+  state: 'open' | 'committed' | 'rolled back' = 'open';
+  /** @internal */
+  readonly holders: Holder[] = [];
+  /**
+   * The open holders by destination: levels with the same host, destination and `around` share one, so a hold keeps one holder per destination,
+   * not one per level. A level opened in a new transaction of another connection per row still keeps one holder each until the hold ends.
+   * @internal
+   */
+  readonly byDestination = new Map<object, Holder[]>();
+
+  private constructor() {}
+
+  /** @internal */
+  static open(): LevelHold {
+    return new LevelHold();
+  }
+}
+
+/** The frames whose open holders a driver has not ended yet: the frame that finishes settles them as rolled back. */
+const heldOn = new WeakMap<TransactionFrame, Set<Holder>>();
+
+/**
+ * The part of a {@link LevelHold} that one frame or unit above it holds: the work of that frame or unit, until the hold ends.
+ * `outward` is where the work goes when the hold committed, `around` where the work for `host` goes.
+ */
+class Holder extends SavepointScope {
+  // Once the hold rolled back, no call chain runs in a holder: whatever reaches it later came from inside its level, so it is
+  // undone and then goes on like the work of an ended scope. Committed, a holder is transparent like any ended scope.
+  override add(work: readonly Pending[]): void {
+    if (this.state === 'rolled back') {
+      const undone = undoAll(work);
+
+      if (undone.length > 0) super.add(undone);
+
+      return;
+    }
+
+    super.add(work);
+  }
+}
+
+/**
+ * Builds the holders of `holds` (innermost first; the last is the lowest level) for work that goes to `destination`; the
+ * work of the level above them enters the returned top holder. A hold that committed holds nothing (its level is released); one
+ * that rolled back already makes a holder that undoes what reaches it. `undefined` when no hold is left.
+ */
+function holderChain(
+  holds: readonly LevelHold[],
+  host: TransactionFrame,
+  destination: SavepointScope | TransactionFrame,
+  around: SavepointScope | TransactionFrame,
+): SavepointScope | undefined {
+  let top: Holder | undefined;
+  let next = destination;
+  let nextAround = around;
+
+  for (let index = holds.length - 1; index >= 0; index--) {
+    const hold = holds[index]!;
+
+    if (hold.state === 'committed') continue;
+    // A holder only buffers work, in registration order, and has no call chain: levels with the same target share it.
+    const shared = hold.byDestination
+      .get(next)
+      ?.find((holder) => holder.state === 'open' && holder.host === host && holder.around === nextAround);
+    const holder =
+      shared ??
+      (next instanceof SavepointScope
+        ? new Holder(host, next, next.frame, nextAround)
+        : new Holder(host, undefined, next, nextAround));
+
+    if (shared) {
+      // already registered
+    } else if (hold.state === 'rolled back') {
+      holder.finish('rolled back');
+    } else {
+      hold.holders.push(holder);
+      hold.byDestination.set(next, [...(hold.byDestination.get(next) ?? []), holder]);
+
+      let set = heldOn.get(host);
+
+      if (!set) heldOn.set(host, (set = new Set()));
+      set.add(holder);
+    }
+
+    top = holder;
+    next = holder;
+    nextAround = holder;
+  }
+
+  return top;
+}
+
+/** Hands the work of a holder on when its hold ended, or drops and defers it when it rolled back. */
+function settleHolder(holder: Holder, outcome: TransactionOutcome): void {
+  if (holder.state !== 'open') return;
+  heldOn.get(holder.host)?.delete(holder);
+  const work = holder.finish(outcome);
+  let left: Pending[];
+
+  if (outcome === 'committed') {
+    left = inOrder(
+      handOver(
+        work.filter((entry) => entry.forHost),
+        holder.around,
+        false,
+        'around',
+      ),
+      handOver(
+        work.filter((entry) => !entry.forHost),
+        holder.outward,
+        false,
+      ),
+    );
+  } else {
+    left = handOver(undoAll(work), holder.outward, true);
+  }
+
+  // Not reachable: the frame the holder is registered with is open while it settles its holders, and every walk meets it. Still
+  // fail closed without throwing (the driver calls this in the middle of its bookkeeping): after-commit work is dropped, the rest runs.
+  if (left.length > 0) void runOutside(undoAll(left), 'rolled back');
+}
+
+/**
+ * Hands work of a level that ended to `target`, or when that is not open, to the nearest open level or transaction around
+ * it (a transaction continues in the level it began in, else the transaction around it). Work that was registered in a
+ * level or transaction that rolled back on the way is undone (see `undo`); so is all of it when `rolledBack`. Returns what
+ * nothing open was left to take: the caller runs it now. End work is never dropped. `via` is the side a scope passes work on
+ * to: `around` for work for a host transaction ({@link addAfterCommitOf}), else `outward`.
+ */
+function handOver(
+  entriesIn: readonly Pending[],
   target: SavepointScope | TransactionFrame | undefined,
   rolledBack: boolean,
+  via: 'outward' | 'around' = 'outward',
 ): Pending[] {
-  const undo = (entry: Pending): Pending => (entry.undone ? entry : { ...entry, undone: true });
-  let entries = rolledBack ? ends.map(undo) : [...ends];
+  let entries = rolledBack ? undoAll(entriesIn) : [...entriesIn];
   let current = target;
 
   while (current && current.state !== 'open' && entries.length > 0) {
     if (current.state === 'rolled back') {
-      const ended = current.endedAt;
+      // Whatever reaches a holder that rolled back came from inside its level (see `Holder.add`), whenever it was registered.
+      const ended = current instanceof Holder ? Number.POSITIVE_INFINITY : current.endedAt;
 
-      entries = entries.map((entry) => (entry.order <= ended ? undo(entry) : entry));
+      entries = entries.flatMap((entry) => {
+        if (entry.order > ended) return [entry];
+        const undone = undo(entry);
+
+        return undone ? [undone] : [];
+      });
     }
 
-    current = current instanceof SavepointScope ? current.outward : (openedIn.get(current) ?? current.parent);
+    current = current instanceof SavepointScope ? current[via] : (openedIn.get(current) ?? current.parent);
   }
 
   if (entries.length === 0) return [];
@@ -305,6 +464,15 @@ function handOverEnds(
   current.add(entries);
 
   return [];
+}
+
+/** {@link handOver} for end work only, which is never dropped. */
+function handOverEnds(
+  ends: readonly Pending[],
+  target: SavepointScope | TransactionFrame | undefined,
+  rolledBack: boolean,
+): Pending[] {
+  return handOver(ends, target, rolledBack);
 }
 
 /** Two lists in registration order, as one. */
@@ -354,9 +522,17 @@ function isInChain(frame: TransactionFrame, host: TransactionFrame): boolean {
  */
 function innermostLevelOf(host: TransactionFrame): SavepointScope | undefined {
   const context = storage.getStore();
-  let scope = context?.scope;
 
-  for (let current = context?.frame; ; current = current.parent) {
+  return innermostLevelFrom(host, context?.scope, context?.frame);
+}
+
+/** {@link innermostLevelOf} for a call chain that is in `frame`, with `scope` the innermost scope opened in its context. */
+function innermostLevelFrom(
+  host: TransactionFrame,
+  scope: SavepointScope | undefined,
+  frame: TransactionFrame | undefined,
+): SavepointScope | undefined {
+  for (let current = frame; ; current = current.parent) {
     const level = innermostScope(scope, host);
 
     if (level) return level;
@@ -448,7 +624,8 @@ export function openTransactionOf(owner: object): TransactionFrame | undefined {
  * and finishes it with `body`'s outcome:
  *
  * - **Committed:** nested, its after-commit, after-rollback and end work go to the transaction around it, or to the savepoint
- *   level of that transaction it began in, if any (see {@link runInSavepoint}); all still depend on that one; outermost,
+ *   level of that transaction it began in, if any (see {@link runInSavepoint}), or to the levels of a {@link LevelHold} it
+ *   began above (see {@link holdInLevels}); all still depend on that one; outermost,
  *   the after-commit work and the end work run — outside of any transaction — and the after-rollback work is dropped.
  * - **Rolled back** (outermost or a savepoint): the after-commit work is dropped, and the after-rollback work runs at
  *   once — outside of any transaction — because what it was for is undone for good, whatever the transactions around it
@@ -598,21 +775,41 @@ export function refuseSavepointOutside(host: TransactionFrame | undefined): void
  * It throws a {@link TransactionError} when an open `host` is not in the call chain: a level there could not gate what
  * the chain registers.
  *
+ * `holds` are levels of a {@link LevelHold} that `body` runs above (innermost first): work that leaves the level is held by
+ * them until the driver ends them ({@link endLevelHold}). They are only the holds between the level and the level or transaction it
+ * was opened in: a driver that passes the whole stack makes a holder per level and row.
+ *
  * Everything the call chain registers for itself inside `body` waits for its outcome: after-commit and after-rollback work
  * (`afterCommit()`, `afterRollback()`), and what a nested transaction of any connection that committed inside it handed
  * over. Work for `host` registered through {@link addAfterCommitOf} waits for the levels on `host`.
- * - **Resolved:** the work of the call chain goes to the savepoint level or transaction the level was opened in. The work
+ * - **Resolved:** the work of the call chain goes to the savepoint level or transaction the level was opened in, or to the
+ *   levels of a {@link LevelHold} it began above. The work
  *   for `host` goes to the level around it on the connection of `host`, or to `host`. A transaction there that has finished (the level was not awaited) throws a {@link TransactionFinishedError}.
  * - **Rejected:** the after-commit work is dropped and the after-rollback work runs at once, outside of any transaction;
  *   end work ({@link afterTransactionEnds}) is handed on marked as rolled back. Its failures are thrown like those of {@link runTransaction}; with none, the error of `body` is rethrown itself (so
  *   {@link errOfRollback} still reads an `err`).
  */
-export async function runInSavepoint<R>(host: TransactionFrame | undefined, body: () => Promise<R>): Promise<R> {
+export async function runInSavepoint<R>(
+  host: TransactionFrame | undefined,
+  body: () => Promise<R>,
+  holds: readonly LevelHold[] = [],
+): Promise<R> {
   if (!host?.open) return body();
   const frame = chainFrameIn(host);
   const context = storage.getStore()!;
+  let parent = context.scope;
+  let around: SavepointScope | TransactionFrame = innermostLevelOf(host) ?? host;
 
-  const scope = new SavepointScope(host, context.scope, frame, innermostLevelOf(host) ?? host);
+  if (holds.length > 0) {
+    const top = holderChain(holds, host, context.scope ?? frame, around);
+
+    if (top) {
+      parent = top;
+      around = top;
+    }
+  }
+
+  const scope = new SavepointScope(host, parent, frame, around);
   let result: R;
 
   try {
@@ -641,6 +838,46 @@ export async function runInSavepoint<R>(host: TransactionFrame | undefined, body
   if (lost.length > 0) await runEndsNow(lost);
 
   return result;
+}
+
+/** @internal — for database drivers: a hold for a savepoint level they track that is no `transaction()` (see {@link LevelHold}). */
+export function openLevelHold(): LevelHold {
+  return LevelHold.open();
+}
+
+/**
+ * @internal — for database drivers: called at the begin of the savepoint of `frame`, a transaction nested on the connection of
+ * an ancestor, when that savepoint sits above the levels of `holds` (innermost first; only the holds between the savepoint and the level
+ * or transaction it was opened in, not the whole stack). The work `frame` hands outward is
+ * held by them until {@link endLevelHold}. Throws a {@link TransactionError} when `frame` has no ancestor of its owner, or a {@link TransactionFinishedError} when that ancestor has finished.
+ */
+export function holdInLevels(frame: TransactionFrame, holds: readonly LevelHold[]): void {
+  if (holds.length === 0) return;
+  let base = frame.parent;
+
+  while (base && base.owner !== frame.owner) base = base.parent;
+
+  if (!base) throw new TransactionError('holdInLevels needs a nested transaction of the same owner; this is a driver bug.');
+  // A holder on a finished transaction would never be settled.
+  if (!base.open) throw new TransactionFinishedError(base);
+  const destination = openedIn.get(frame) ?? frame.parent!;
+  const around = innermostLevelFrom(base, openedIn.get(frame), frame.parent) ?? base;
+  const top = holderChain(holds, base, destination, around);
+
+  if (top) openedIn.set(frame, top);
+}
+
+/**
+ * @internal — for database drivers: ends the level of `hold`. Committed, the work it holds goes on; rolled back, its
+ * after-commit work is dropped and its after-rollback and end work runs once the outermost transaction has ended. Synchronous,
+ * never throws, and a second call changes nothing.
+ */
+export function endLevelHold(hold: LevelHold, outcome: TransactionOutcome): void {
+  if (hold.state !== 'open') return;
+  hold.state = outcome;
+  for (const holder of hold.holders.splice(0)) settleHolder(holder, outcome);
+  // An ended hold never reuses a holder.
+  hold.byDestination.clear();
 }
 
 /**
@@ -745,7 +982,8 @@ export async function afterCommit(fn: () => unknown): Promise<void> {
 /**
  * Runs `fn` right after the current (innermost) transaction, or the savepoint it was registered in (a nested `transaction()`
  * or a savepoint of the same transaction), rolls back, outside of any transaction; never after a commit or
- * outside a transaction — to undo work done outside it on its behalf. An error of `fn` does not hide the rollback's:
+ * outside a transaction — to undo work done outside it on its behalf. When that savepoint committed and a level around it that is
+ * no `transaction()` of its own (a `db.transaction()`) then rolls back, `fn` runs once the outermost transaction has ended. An error of `fn` does not hide the rollback's:
  * `transaction()` throws a `SuppressedError`. See docs/transactions.md#after-a-rollback.
  */
 export async function afterRollback(fn: () => unknown): Promise<void> {
@@ -760,7 +998,7 @@ export async function afterRollback(fn: () => unknown): Promise<void> {
  * @internal — for framework cleanup that must run whatever the outcome, on a free connection: runs `fn` once the
  * outermost transaction of the call chain has ended, outside of any transaction, and at once outside a transaction. Its
  * outcome is `'committed'` only when every level it was registered in and every level above it committed; a savepoint
- * (a nested `transaction()` or a level of {@link runInSavepoint}) that rolled back makes it `'rolled back'`. It never
+ * (a nested `transaction()`, a level of {@link runInSavepoint} or a `db.transaction()` of your own) that rolled back makes it `'rolled back'`. It never
  * runs earlier, at that savepoint's rollback, and is never dropped: when no open transaction is left around, it runs at
  * once. That makes it `'rolled back'` only for work registered while that level was open; work a timer registers after
  * the level ended follows the level around it. Registered after the transaction of the call chain finished (not awaited),

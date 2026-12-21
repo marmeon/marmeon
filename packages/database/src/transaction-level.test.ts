@@ -908,6 +908,77 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
   );
 
   it.runIf(driver !== 'sqlite')(
+    'under isolate(), a connections.transaction() inside a frameless db.transaction() is not refused, and its after-commit work runs when it commits',
+    async () => {
+      await withTable(async (connections) => {
+        const isolation = await connections.isolate();
+        const committed = vi.fn();
+        let nested = false;
+
+        try {
+          await connections
+            .get()
+            .transaction()
+            .execute(async () => {
+              await connections.transaction(async (trx) => {
+                await insert(trx as Trx, 1);
+                await afterCommit(committed);
+                nested = true;
+              });
+            });
+
+          expect(nested).toBe(true);
+          expect(await rows(connections)).toEqual([1]);
+          expect(committed).toHaveBeenCalledTimes(1);
+        } finally {
+          await expect(isolation.rollback()).resolves.toEqual({ ended: false });
+        }
+      });
+    },
+  );
+
+  it.runIf(driver !== 'sqlite')(
+    "under isolate(), a request's connections.transaction() beside a frameless db.transaction() of another request is not refused",
+    async () => {
+      await withTable(async (connections) => {
+        const isolation = await connections.isolate();
+        const reached = gate();
+        const go = gate();
+        const committed = vi.fn();
+
+        try {
+          const first = connections
+            .get()
+            .transaction()
+            .execute(async (trx) => {
+              await insert(trx, 1);
+              reached.open();
+              await go.promise;
+            });
+
+          await reached.promise;
+          const second = await settle(
+            connections.transaction(async (trx) => {
+              await insert(trx as Trx, 2);
+              await afterCommit(committed);
+            }),
+          );
+
+          go.open();
+          await first;
+
+          expect(second).toBeUndefined();
+          expect(committed).toHaveBeenCalledTimes(1);
+          expect(await rows(connections)).toEqual([1, 2]);
+        } finally {
+          go.open();
+          await expect(isolation.rollback()).resolves.toEqual({ ended: false });
+        }
+      });
+    },
+  );
+
+  it.runIf(driver !== 'sqlite')(
     "under isolate(), the own work of a request's transaction beside a work of another request's frameless transaction is not refused",
     async () => {
       await withTable(async (connections) => {
@@ -1458,6 +1529,316 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
         expect(worked).not.toHaveBeenCalled();
         expect(await rows(connections)).toEqual([1, 2]);
         await followedBy(connections);
+      });
+    });
+  });
+
+  describe('the work of a savepoint inside a db.transaction() of your own', () => {
+    const boom = new Error('db.transaction() fails');
+
+    /**
+     * Runs `body` inside the callback of a db.transaction() of connections.transaction(), which then throws (or returns, with `rollsBack` false), and returns
+     * what the db.transaction() threw: the test asserts it, so a body that failed on its own cannot pass for a rollback.
+     */
+    const inDbTransaction = async (
+      connections: Connections,
+      body: (dbTrx: Trx) => Promise<void>,
+      rollsBack = true,
+    ): Promise<unknown> => {
+      let thrown: unknown;
+
+      await connections.transaction(async () => {
+        thrown = await settle(
+          connections
+            .get()
+            .transaction()
+            .execute(async (dbTrx) => {
+              await body(dbTrx as Trx);
+              if (rollsBack) throw boom;
+            }),
+        );
+      });
+
+      return thrown;
+    };
+
+    it('after-commit work of a nested connections.transaction() that committed inside a db.transaction() that rolls back does not run when the outer transaction commits', async () => {
+      await withTable(async (connections) => {
+        const committed = vi.fn();
+        let registered = false;
+        let thrown: unknown;
+
+        await connections.transaction(async (trx) => {
+          await insert(trx as Trx, OUTER_ROW);
+          thrown = await settle(
+            connections
+              .get()
+              .transaction()
+              .execute(async () => {
+                await connections.transaction(async (nested) => {
+                  await insert(nested as Trx, 1);
+                  await afterCommit(committed);
+                  registered = true;
+                });
+                throw boom;
+              }),
+          );
+        });
+
+        expect(thrown).toBe(boom);
+        expect(registered).toBe(true);
+        expect(await rows(connections)).toEqual([OUTER_ROW]);
+        expect(committed).not.toHaveBeenCalled();
+      });
+    });
+
+    it('its after-rollback work does not run while the outer transaction runs; it runs once after that transaction ended', async () => {
+      await withTable(async (connections) => {
+        const events: string[] = [];
+        let thrown: unknown;
+
+        await connections.transaction(async (trx) => {
+          await insert(trx as Trx, OUTER_ROW);
+          thrown = await settle(
+            connections
+              .get()
+              .transaction()
+              .execute(async () => {
+                await connections.transaction(async () => afterRollback(() => void events.push('nested rollback')));
+                throw boom;
+              }),
+          );
+          events.push('callback done');
+        });
+        events.push('transaction() returned');
+
+        expect(thrown).toBe(boom);
+        expect(events).toEqual(['callback done', 'nested rollback', 'transaction() returned']);
+      });
+    });
+
+    it('after-commit work of a nested connections.transaction() that committed inside a db.startTransaction() that is rolled back does not run when the outer transaction commits', async () => {
+      await withTable(async (connections) => {
+        const committed = vi.fn();
+        let registered = false;
+
+        await connections.transaction(async (trx) => {
+          await insert(trx as Trx, OUTER_ROW);
+          const started = await connections.get().startTransaction().execute();
+
+          await connections.transaction(async (nested) => {
+            await insert(nested as Trx, 1);
+            await afterCommit(committed);
+            registered = true;
+          });
+          await started.rollback().execute();
+        });
+
+        expect(registered).toBe(true);
+        expect(await rows(connections)).toEqual([OUTER_ROW]);
+        expect(committed).not.toHaveBeenCalled();
+      });
+    });
+
+    it('when the db.startTransaction() is committed, the nested one after-commit work runs once, after the outer commit and not before', async () => {
+      await withTable(async (connections) => {
+        const events: string[] = [];
+
+        await connections.transaction(async () => {
+          const started = await connections.get().startTransaction().execute();
+
+          await connections.transaction(async () => afterCommit(() => void events.push('after-commit')));
+          await started.commit().execute();
+          events.push('callback done');
+        });
+
+        expect(events).toEqual(['callback done', 'after-commit']);
+      });
+    });
+
+    it('when the db.transaction() commits, the nested one after-commit work runs once, after the outer commit and not before', async () => {
+      await withTable(async (connections) => {
+        const events: string[] = [];
+
+        await connections.transaction(async () => {
+          await connections
+            .get()
+            .transaction()
+            .execute(async () => {
+              await connections.transaction(async () => afterCommit(() => void events.push('after-commit')));
+            });
+          events.push('callback done');
+        });
+
+        expect(events).toEqual(['callback done', 'after-commit']);
+      });
+    });
+
+    it('when the db.transaction() commits and the outer transaction rolls back: no after-commit work, after-rollback work once', async () => {
+      await withTable(async (connections) => {
+        const committed = vi.fn();
+        const rolledBack = vi.fn();
+        const outcome = await settle(
+          connections.transaction(async () => {
+            await connections
+              .get()
+              .transaction()
+              .execute(async () => {
+                await connections.transaction(async () => {
+                  await afterCommit(committed);
+                  await afterRollback(rolledBack);
+                });
+              });
+            throw boom;
+          }),
+        );
+
+        expect(outcome).toBe(boom);
+        expect(committed).not.toHaveBeenCalled();
+        expect(rolledBack).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('a db.transaction() inside a db.transaction(): the inner one commits, the outer one rolls back: the nested one after-commit work is dropped', async () => {
+      await withTable(async (connections) => {
+        const committed = vi.fn();
+        let ran = false;
+
+        const thrown = await inDbTransaction(connections, async () => {
+          await connections
+            .get()
+            .transaction()
+            .execute(async () => {
+              await connections.transaction(async () => {
+                await afterCommit(committed);
+                ran = true;
+              });
+            });
+        });
+
+        expect(thrown).toBe(boom);
+        expect(ran).toBe(true);
+        expect(committed).not.toHaveBeenCalled();
+      });
+    });
+
+    it('a db.transaction() inside a db.transaction(): the inner one rolls back and is caught, the outer one commits: after-commit work dropped, after-rollback work once', async () => {
+      await withTable(async (connections) => {
+        const committed = vi.fn();
+        const rolledBack = vi.fn();
+        let registered = false;
+        let inner: unknown;
+
+        const thrown = await inDbTransaction(
+          connections,
+          async () => {
+            inner = await settle(
+              connections
+                .get()
+                .transaction()
+                .execute(async () => {
+                  await connections.transaction(async () => {
+                    await afterCommit(committed);
+                    await afterRollback(rolledBack);
+                    registered = true;
+                  });
+                  throw boom;
+                }),
+            );
+          },
+          false,
+        );
+
+        expect(thrown).toBeUndefined();
+        expect(inner).toBe(boom);
+        expect(registered).toBe(true);
+        expect(committed).not.toHaveBeenCalled();
+        expect(rolledBack).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('a connections.transaction() between two db.transaction() levels: the work of the one above the upper level is dropped when the lower one rolls back', async () => {
+      await withTable(async (connections) => {
+        const committed = vi.fn();
+        let registered = false;
+
+        const thrown = await inDbTransaction(connections, async () => {
+          await connections.transaction(async () => {
+            await connections
+              .get()
+              .transaction()
+              .execute(async () => {
+                await connections.transaction(async () => {
+                  await afterCommit(committed);
+                  registered = true;
+                });
+              });
+          });
+        });
+
+        expect(thrown).toBe(boom);
+        expect(registered).toBe(true);
+        expect(committed).not.toHaveBeenCalled();
+      });
+    });
+
+    it('after-commit work registered inside transaction() of a repository bound to the db.transaction() trx, which resolved, does not run when that db.transaction() rolls back', async () => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        const committed = vi.fn();
+        let registered = false;
+
+        const thrown = await inDbTransaction(connections, async (dbTrx) => {
+          await notes.using(dbTrx).transaction(async () => {
+            await afterCommit(committed);
+            registered = true;
+          });
+        });
+
+        expect(thrown).toBe(boom);
+        expect(registered).toBe(true);
+        expect(committed).not.toHaveBeenCalled();
+      });
+    });
+
+    it('through a repository bound to the db.transaction() trx: its after-rollback work runs once after the outer transaction ended, and its after-commit work waits for the outer commit when the db.transaction() commits', async () => {
+      await withTable(async (connections) => {
+        const notes = new Notes(connections as never);
+        const events: string[] = [];
+        let thrown: unknown;
+
+        await connections.transaction(async () => {
+          thrown = await settle(
+            connections
+              .get()
+              .transaction()
+              .execute(async (dbTrx) => {
+                await notes.using(dbTrx as Trx).transaction(async () => afterRollback(() => void events.push('rollback')));
+                throw boom;
+              }),
+          );
+          await connections
+            .get()
+            .transaction()
+            .execute(async (dbTrx) => {
+              await notes.using(dbTrx as Trx).transaction(async () => afterCommit(() => void events.push('commit')));
+            });
+          events.push('callback done');
+        });
+
+        expect(thrown).toBe(boom);
+        expect(events).toEqual(['callback done', 'rollback', 'commit']);
+      });
+    });
+
+    it('the documented limit: after-commit work registered directly in a db.transaction() callback still waits only for the transaction() around it', async () => {
+      await withTable(async (connections) => {
+        const committed = vi.fn();
+
+        const thrown = await inDbTransaction(connections, async () => afterCommit(committed));
+
+        expect(thrown).toBe(boom);
+        expect(committed).toHaveBeenCalledTimes(1);
       });
     });
   });

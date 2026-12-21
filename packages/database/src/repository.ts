@@ -353,8 +353,8 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    * callback (`Promise.all` over two of them) — see `docs/transactions.md#savepoints-beside-each-other`. A transaction of no Marmeon driver
    * keeps a plain savepoint.
    * Inside `connections.transaction()`, after-commit and after-rollback work registered inside the callback waits for that savepoint: it is
-   * dropped, or run, when it rolls back (an `err` the callback returns counts as a rollback). A `db.transaction()` or `startTransaction()` of
-   * your own, inside `connections.transaction()`, holds nothing back. Started from code outside the callback of that transaction, the call is refused with a `TransactionError`.
+   * dropped, or run, when it rolls back (an `err` the callback returns counts as a rollback). Inside a `db.transaction()` or `startTransaction()` of
+   * your own, the work waits for that one too: its rollback drops after-commit work and defers after-rollback work until the outermost transaction has ended (`docs/transactions.md#after-a-rollback`). Started from code outside the callback of that transaction, the call is refused with a `TransactionError`.
    */
   async transaction<R>(callback: (repository: this) => Promise<R>): Promise<R> {
     const db = this.db;
