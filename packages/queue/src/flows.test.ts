@@ -2624,25 +2624,46 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       expect(await ctx.under.failed.all()).toEqual([]);
     });
 
-    it('skips an inner parent that is on the queue again while the outer flow is cancelled, and the skip takes its failure back without calling failed() again', async () => {
+    describe('an inner parent that is on the queue again while the outer flow is cancelled', () => {
       // The worker path: `queue:retry` refuses such a parent, but a retry that was queued before the cancel is still there when the worker claims it.
-      await using ctx = await setup();
-      failing.add(0);
-      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1));
-      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, [[ChartJob, { n: 5 }]] as const, { flows: [node] });
-      const inner = flow.flows[0]!;
+      const failInner = async (ctx: Awaited<ReturnType<typeof setup>>) => {
+        failing.add(0);
+        const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1));
+        const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, [[ChartJob, { n: 5 }]] as const, { flows: [node] });
+        const inner = flow.flows[0]!;
 
-      await ctx.work();
-      expect(nestedFailures.map((entry) => entry.job)).toEqual(['section', 'summary']);
-      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ cancelled: true, failedJobIds: [inner.jobId] });
-      const failed = await ctx.under.failed.find(inner.jobId);
+        await ctx.work();
+        expect(nestedFailures.map((entry) => entry.job)).toEqual(['section', 'summary']);
+        expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ cancelled: true, failedJobIds: [inner.jobId] });
 
-      await ctx.under.driver.push('default', failed!.payload, 0);
-      expect(await ctx.work()).toMatchObject({ failed: 0 });
-      expect(nestedFailures.map((entry) => entry.job)).toEqual(['section', 'summary']);
-      expect(calls).not.toContain('section:s');
-      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ cancelled: true, failedJobIds: [] });
-      expect(await ctx.queue.size('default')).toBe(0);
+        return { flow, inner, entry: (await ctx.under.failed.find(inner.jobId))! };
+      };
+
+      it('is counted as failed again without running, keeps its failure and its entry, and failed() does not run again', async () => {
+        await using ctx = await setup();
+        const { flow, inner, entry } = await failInner(ctx);
+
+        await ctx.under.driver.push('default', entry.payload, 0);
+        expect(await ctx.work()).toMatchObject({ failed: 0 });
+        expect(nestedFailures.map((entry) => entry.job)).toEqual(['section', 'summary']);
+        expect(calls).not.toContain('section:s');
+        expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ cancelled: true, failedJobIds: [inner.jobId] });
+        expect((await ctx.under.failed.find(inner.jobId))?.exception).toBe(entry.exception);
+        expect(await ctx.queue.size('default')).toBe(0);
+      });
+
+      it('is skipped when its record says nothing of how it ended, as a release before wrote it, and the skip takes its failure back without calling failed() again', async () => {
+        await using ctx = await setup();
+        const { flow, entry } = await failInner(ctx);
+        const { outcome: _outcome, ...before } = JSON.parse(entry.payload) as Record<string, unknown>;
+
+        await ctx.under.driver.push('default', JSON.stringify(before), 0);
+        expect(await ctx.work()).toMatchObject({ failed: 0 });
+        expect(nestedFailures.map((entry) => entry.job)).toEqual(['section', 'summary']);
+        expect(calls).not.toContain('section:s');
+        expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ cancelled: true, failedJobIds: [] });
+        expect(await ctx.queue.size('default')).toBe(0);
+      });
     });
 
     it('does not reach the inner children when the outer flow is cancelled: they run on, and the inner parent is skipped', async () => {

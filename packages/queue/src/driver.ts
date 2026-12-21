@@ -476,6 +476,13 @@ export interface JobRecord {
    * queues an alert would otherwise loop). Older workers do not know the field and report such a failure.
    */
   readonly fromReporter?: true;
+  /**
+   * How the job ended for its batch when a worker wrote it into the failed jobs: `failed` for a failure (counted or not), `succeeded` for a run whose count
+   * the store refused. Only a member of a batch carries it, and `queue:retry` queues it with the record. A worker that finds `failed` on a member of a
+   * cancelled batch counts it as failed without running it and keeps its failed entry, where it skips any other member; any value but `succeeded` reads
+   * as `failed`. Older workers do not know the field and skip the member. See `docs/queues.md#failed-jobs`.
+   */
+  readonly outcome?: 'succeeded' | 'failed';
 }
 
 /** The unique lock of a job, as its record carries it: the lock's name (the job's id is its owner), how long it holds, until when. */
@@ -505,7 +512,7 @@ export interface FailedJob {
   readonly queue: string;
   /** The job's name (`static job`), or `?` when the payload was not even a job record. */
   readonly job: string;
-  /** The payload as it was queued (encrypted payloads stay encrypted). */
+  /** The payload as it was queued (encrypted payloads stay encrypted); a member of a batch carries its `outcome` too. */
   readonly payload: string;
   /** Why it failed: the error with its stack, redacted like a log entry. */
   readonly exception: string;

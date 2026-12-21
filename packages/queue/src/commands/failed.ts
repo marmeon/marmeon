@@ -117,48 +117,79 @@ function needsOf(parsed: ParsedRecord, raw: Record<string, unknown>): Needs {
   };
 }
 
-/** Why a job that needs the stored batch or flow `id` cannot be retried on `driver` — as the rest of a sentence — or `undefined` when it is stored (and, for a batch, not cancelled with the job counted as failed). Fails closed: no store, an unreadable one and a flow that is none refuse too. */
+/** Why a job cannot be retried, as the rest of a sentence that names it; given the connection it would be queued on. */
+type Problem = (connection: string) => string;
+
+/** What becomes of a failed entry whose job may be retried: `cancelled`, its batch was cancelled when it was read; `keep`, the entry stays after the push. */
+interface Retryable {
+  readonly cancelled: boolean;
+  readonly keep: boolean;
+}
+
+/**
+ * Why a job that needs the stored batch or flow `id` cannot be retried on `driver`, or what becomes of its entry when it can. Fails closed: no store, an
+ * unreadable one and a flow that is none refuse too. `outcome` is the record's own (`JobRecord.outcome`), read as it is stored.
+ */
 async function storeProblem(
   driver: QueueDriver,
   uuid: string,
   role: 'batch' | 'flow',
   id: string | null,
-): Promise<((connection: string) => string) | undefined> {
+  outcome: unknown,
+): Promise<{ readonly problem: Problem } | Retryable> {
+  const retryable = { cancelled: false, keep: false };
   const what = role === 'batch' ? 'belongs to the batch' : 'is the parent of the flow';
 
   if (id === null)
-    return () =>
-      `has a "${role === 'batch' ? 'batch' : 'parentOf'}" that does not read as a ${role} id, so no ${role} could count it.`;
+    return {
+      problem: () =>
+        `has a "${role === 'batch' ? 'batch' : 'parentOf'}" that does not read as a ${role} id, so no ${role} could count it.`,
+    };
   let found;
 
   try {
     const store = await driver.composition?.();
 
-    if (store === undefined) return (connection) => `${what} ${id}, but the ${connection} connection keeps no batches.`;
+    if (store === undefined)
+      return { problem: (connection) => `${what} ${id}, but the ${connection} connection keeps no batches.` };
     found = await store.find(id);
   } catch (error) {
-    return () => `${what} ${id}, which could not be read (${error instanceof Error ? error.message : String(error)}).`;
+    return {
+      problem: () => `${what} ${id}, which could not be read (${error instanceof Error ? error.message : String(error)}).`,
+    };
   }
 
   if (found === undefined)
-    return () =>
-      `${what} ${id}, which is gone (deleted or pruned): the job cannot complete it any more. Forget it with queue:forget if you do not need it.`;
-  // A job the cancelled batch counts as failed would be skipped by the worker, counted as ended and taken off the batch's failed list, and its failed entry would be gone.
-  // An entry the store could not count (its ack or fail was refused) is not on that list: it stays retryable, the skip counts it as ended and `finally` can still run.
-  // That holds for an uncounted failure too ("refused to count the failure"): `queue:retry` takes it, the worker skips it without running it, and its entry is gone afterwards.
+    return {
+      problem: () =>
+        `${what} ${id}, which is gone (deleted or pruned): the job cannot complete it any more. Forget it with queue:forget if you do not need it.`,
+    };
+  if (role === 'flow')
+    // A parent is not turned away by a cancelled flow: it fails again with `failed()`, which says why.
+    return found.kind === 'flow'
+      ? retryable
+      : {
+          problem: () =>
+            `${what} ${id}, which is no flow: the job cannot run. Forget it with queue:forget if you do not need it.`,
+        };
+  if (found.cancelledAt === undefined) return retryable;
+  // A job the cancelled batch counts as failed ends there without a run: retrying it changes nothing, so it is refused and its entry stays.
   // A store that lists fewer ids than it counts (`failedJobIds.length < failedJobs`) does not let us tell whether the job is counted: refuse.
-  // A parent (role `flow`) is not turned away: it fails again with `failed()`, which says why.
-  if (
-    role === 'batch' &&
-    found.cancelledAt !== undefined &&
-    (found.failedJobIds.includes(uuid) || found.failedJobIds.length < found.failedJobs)
-  )
-    return () =>
-      `${what} ${id}, which is cancelled: the worker would skip the job without running it. Forget it with queue:forget if you do not need it.`;
-  if (role === 'flow' && found.kind !== 'flow')
-    return () => `${what} ${id}, which is no flow: the job cannot run. Forget it with queue:forget if you do not need it.`;
+  if (found.failedJobIds.includes(uuid))
+    return {
+      problem: () =>
+        `${what} ${id}, which is cancelled and counts it as failed already: a retry ends there without running. Forget it with queue:forget if you do not need it.`,
+    };
+  if (found.failedJobIds.length < found.failedJobs)
+    return {
+      problem: () =>
+        `${what} ${id}, which is cancelled and does not list all its failed jobs, so whether it counts this one cannot be told: a retry may end there without running. Forget it with queue:forget if you do not need it.`,
+    };
 
-  return undefined;
+  // Not counted: the store refused the count. A run that succeeded (`succeeded`, or no outcome from a release before) is skipped by the worker and counted as
+  // ended, so `finally` can run, and its entry goes. A failure (`failed`, or an outcome this release does not know) is counted as failed without a run, and
+  // its entry stays: it is the only one that says the job failed.
+  return { cancelled: true, keep: outcome !== undefined && outcome !== 'succeeded' };
 }
 
 /**
@@ -255,12 +286,17 @@ export class QueueRetryCommand {
       });
       const driver = this.#connections.driver(connection);
       const kind = this.#connections.options(connection).driver;
-      // A job of a batch that is gone or cancelled would be dropped unrun by the worker, and its failed entry would be gone: refuse here, where the entry is still kept.
-      const needs = needsOf(parsed, JSON.parse(job.payload) as Record<string, unknown>);
-      let refused: ((connection: string) => string) | undefined;
+      // A job of a batch that is gone, or that its cancelled batch counts as failed, would end unrun by the worker: refuse here, where the entry is still kept.
+      const needs = needsOf(parsed, record);
+      let refused: Problem | undefined;
+      let batch: Retryable | undefined;
 
       for (const role of ['batch', 'flow'] as const) {
-        if (needs[role] !== undefined && refused === undefined) refused = await storeProblem(driver, job.uuid, role, needs[role]);
+        if (needs[role] === undefined || refused !== undefined) continue;
+        const found = await storeProblem(driver, job.uuid, role, needs[role], record.outcome);
+
+        if ('problem' in found) refused = found.problem;
+        else if (role === 'batch') batch = found;
       }
 
       if (refused !== undefined) {
@@ -312,6 +348,54 @@ export class QueueRetryCommand {
           ),
         );
         code = 1;
+        continue;
+      }
+
+      // A batch that was cancelled between the read above and the push ends the job unrun: read it again, and keep the entry where the read before would have refused.
+      // A failure that this read would take is not kept: the job may have run and succeeded before the cancel, and a worker that counts it as failed writes its entry anew.
+      if (batch !== undefined && !batch.cancelled) {
+        const again = await storeProblem(driver, job.uuid, 'batch', needs.batch!, record.outcome);
+
+        // A worker that ran the job and failed it again meanwhile wrote a newer entry, which says what happened: it stays, as below.
+        const current = 'problem' in again ? await store.find(job.uuid) : undefined;
+        const replaced =
+          current !== undefined &&
+          (current.failedAt !== job.failedAt || current.payload !== job.payload || current.exception !== job.exception);
+
+        if ('problem' in again && replaced) {
+          output.success(escapeControls(`Queued ${job.job} (${job.uuid}) again on ${connection}/${job.queue}`));
+          output.line(escapeControls(`A newer failure of ${job.uuid} was recorded meanwhile and stays in queue:failed.`));
+          continue;
+        }
+
+        // Forgotten or pruned meanwhile: there is no entry left to keep.
+        if ('problem' in again && current === undefined) {
+          output.error(
+            escapeControls(
+              `The failed job ${job.uuid} was queued again on ${connection}/${job.queue}, and its entry was removed meanwhile: it ${again.problem(connection)}`,
+            ),
+          );
+          code = 1;
+          continue;
+        }
+
+        if ('problem' in again) {
+          output.error(
+            escapeControls(
+              `The failed job ${job.uuid} was queued again on ${connection}/${job.queue}, but its entry stays in queue:failed: meanwhile it ${again.problem(connection)}`,
+            ),
+          );
+          code = 1;
+          continue;
+        }
+      }
+
+      if (batch?.keep === true) {
+        output.success(
+          escapeControls(
+            `Queued ${job.job} (${job.uuid}) again on ${connection}/${job.queue}: its batch ${needs.batch} is cancelled, so a worker counts it as failed without running it, and its entry stays in queue:failed.`,
+          ),
+        );
         continue;
       }
 

@@ -274,6 +274,7 @@ export interface JobRecord {
     readonly requestId?: string;
     readonly traceparent?: string;
     readonly fromReporter?: true;
+    readonly outcome?: 'succeeded' | 'failed';
 }
 // JobRegistry
 export declare class JobRegistry {

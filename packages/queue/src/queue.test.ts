@@ -2472,6 +2472,7 @@ describe('the version of the job record', () => {
             fromReporter?: true;
             exceptions?: number;
             priority?: number;
+            outcome?: string;
           };
         }
       ).record;
@@ -2492,6 +2493,23 @@ describe('the version of the job record', () => {
     expect(parsed('v2-follows.json')).toMatchObject({ follows: 'e0000000-0000-4000-8000-000000000001' });
     expect(parsed('v2-parent.json')).toMatchObject({ parentOf: 'e0000000-0000-4000-8000-000000000002' });
     expect(parsed('v2-encrypted.json').encrypted).toBe(true);
+    expect(parsed('v2-batch-outcome.json')).toMatchObject({ outcome: 'failed' });
+    expect(parsed('v2-batch.json')).not.toHaveProperty('outcome');
+    const outcome = (value: unknown) => {
+      const read = parseRecord(
+        JSON.stringify({ ...JSON.parse(files.find((file) => file.name === 'v2-batch.json')!.text), outcome: value }),
+      );
+
+      return read.kind === 'record' ? read.record.outcome : read.kind;
+    };
+
+    // An outcome this release does not know reads as a failure: the gate of a cancelled batch keeps the entry instead of skipping the job.
+    expect([outcome('succeeded'), outcome('failed'), outcome('later'), outcome(null)]).toEqual([
+      'succeeded',
+      'failed',
+      'failed',
+      'failed',
+    ]);
 
     await using application = await app();
     // The time the fixtures were dispatched: a held record is not yet old enough to fail.
@@ -2500,7 +2518,7 @@ describe('the version of the job record', () => {
 
     for (const { text } of files) await driver.push('default', text, 0);
     // The parent of a flow and a member of a batch are dropped (their flow and batch are gone here), and a continuation runs with the rest.
-    expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 13, failed: 0, released: 0 });
+    expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 14, failed: 0, released: 0 });
     expect(await failed.all()).toEqual([]);
     expect(driver.entries()).toEqual([]);
     expect(application.seen.entries.map(({ payload }) => payload)).toEqual(
