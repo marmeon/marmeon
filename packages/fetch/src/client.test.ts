@@ -711,6 +711,106 @@ describe('HttpClient — the signal wins', () => {
     await closed;
   });
 
+  it("cancelling the body returns although the transport's cancel never ends, and the deadline still aborts the transport", async () => {
+    let seen: AbortSignal | undefined;
+    const transport: FetchTransport = {
+      send: async (_request, context) => {
+        seen = context.signal;
+
+        return { status: 200, headers: new Headers(), body: new ReadableStream({ cancel: () => new Promise(() => {}) }) };
+      },
+    };
+    const response = await new HttpClient({ transport }).fetch('http://example.test/', { timeout: { milliseconds: 50 } });
+
+    await response.body?.cancel();
+    const signal = seen as AbortSignal;
+
+    expect(signal.aborted).toBe(false);
+    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    expect(signal.reason).toBeInstanceOf(FetchError);
+    expect((signal.reason as FetchError).reason).toBe('timeout');
+  });
+
+  const discarded: { name: string; status: number; headers?: Record<string, string>; options?: FetchOptions; read?: boolean }[] =
+    [
+      { name: 'HEAD', status: 200, options: { method: 'HEAD' } },
+      { name: '204', status: 204 },
+      { name: 'a status that is not a response', status: 101 },
+      {
+        name: 'a declared length past the limit',
+        status: 200,
+        headers: { 'content-length': '2048' },
+        options: { maxResponseBytes: 1024 },
+      },
+      { name: "redirect: 'error'", status: 302, headers: { location: '/x' }, options: { redirect: 'error' } },
+      { name: 'a streamed body past the limit', status: 200, options: { maxResponseBytes: 1 }, read: true },
+    ];
+
+  it.each(discarded)(
+    'a body the client discards itself ($name) keeps the deadline for a transport whose cancel never ends',
+    async ({ status, headers, options, read }) => {
+      let seen: AbortSignal | undefined;
+      let cancels = 0;
+      const transport: FetchTransport = {
+        send: async (_request, context) => {
+          seen = context.signal;
+          const body = new ReadableStream<Uint8Array>({
+            pull: (controller) => controller.enqueue(new Uint8Array(8)),
+            cancel: () => {
+              cancels++;
+
+              return new Promise(() => {});
+            },
+          });
+
+          return { status, headers: new Headers(headers), body };
+        },
+      };
+      const fetching = new HttpClient({ transport }).fetch('http://example.test/', { ...options, timeout: { milliseconds: 50 } });
+
+      await (read ? fetching.then((response) => response.arrayBuffer()) : fetching).catch(() => {});
+      const signal = seen as AbortSignal;
+
+      expect(cancels).toBe(1);
+      expect(signal.aborted).toBe(false);
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+      expect((signal.reason as FetchError).reason).toBe('timeout');
+    },
+  );
+
+  it("cancelling the body keeps the deadline until the transport's cancel ends, and then clears it", async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+    try {
+      for (const outcome of ['resolves', 'rejects'] as const) {
+        let seen: AbortSignal | undefined;
+        let finish: () => void = () => {};
+        const finished = new Promise<void>((resolve) => (finish = resolve));
+        const transport: FetchTransport = {
+          send: async (_request, context) => {
+            seen = context.signal;
+            const cancel = () =>
+              outcome === 'resolves' ? finished : finished.then(() => Promise.reject(new Error('cancel failed')));
+
+            return { status: 200, headers: new Headers(), body: new ReadableStream({ cancel }) };
+          },
+        };
+        const response = await new HttpClient({ transport }).fetch('http://example.test/', { timeout: { milliseconds: 50 } });
+
+        await response.body?.cancel();
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(vi.getTimerCount(), outcome).toBe(1);
+        finish();
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(vi.getTimerCount(), outcome).toBe(0);
+        vi.advanceTimersByTime(100);
+        expect(seen?.aborted, outcome).toBe(false);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("redirect: 'error' throws for every redirect status, with or without Location", async () => {
     for (const status of [301, 302, 303, 307, 308]) {
       for (const headers of [{ location: '/x' }, undefined]) {

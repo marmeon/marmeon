@@ -218,6 +218,13 @@ export class HttpClient {
     const signal = options.signal ? AbortSignal.any([deadline.signal, options.signal]) : deadline.signal;
     const timer = setTimeout(() => deadline.abort(new FetchError('timeout', 'The request did not complete in time.')), timeout);
     const done = () => clearTimeout(timer);
+    let releasing = false;
+    // A body the client gives up is cancelled without waiting: a transport whose cancel never ends would hold the caller with no
+    // deadline. The timer runs until that cancel ends, so a hung transport still sees its signal aborted when the deadline passes.
+    const release = (body: { cancel(reason?: unknown): Promise<void> }, reason?: unknown) => {
+      releasing = true;
+      void body.cancel(reason).then(done, done);
+    };
     // The caller's abort and the deadline reach the transport as one signal; this says which of them it was.
     const classify = (error: unknown): FetchError => {
       if (error instanceof FetchError && error.reason !== 'aborted' && error.reason !== 'timeout' && error.reason !== 'network')
@@ -277,12 +284,12 @@ export class HttpClient {
         const redirects = REDIRECT_STATUSES.has(response.status);
 
         if (redirects && redirect === 'error') {
-          void response.body.cancel().catch(() => {});
+          release(response.body);
           throw new FetchError('redirects', "The server answered with a redirect, and redirect is 'error'.");
         }
 
         if (!redirects || location === null || redirect === 'manual') {
-          return await this.#respond(response, method, url, followed > 0, maxBytes, { done, classify, race });
+          return await this.#respond(response, method, url, followed > 0, maxBytes, { done, release, classify, race });
         }
 
         await race(response.body.cancel()).catch((error: unknown) => {
@@ -319,7 +326,7 @@ export class HttpClient {
         url = next;
       }
     } catch (error) {
-      done();
+      if (!releasing) done();
       throw classify(error);
     }
   }
@@ -331,20 +338,24 @@ export class HttpClient {
     url: URL,
     redirected: boolean,
     maxBytes: number,
-    control: { done: () => void; classify: (error: unknown) => FetchError; race: <T>(promise: Promise<T>) => Promise<T> },
+    control: {
+      done: () => void;
+      release: (body: { cancel(reason?: unknown): Promise<void> }, reason?: unknown) => void;
+      classify: (error: unknown) => FetchError;
+      race: <T>(promise: Promise<T>) => Promise<T>;
+    },
   ): Promise<Response> {
-    const { done, classify, race } = control;
+    const { done, release, classify, race } = control;
     const { status, headers } = response;
     const reader = response.body.getReader();
 
     if (status < 200 || status > 599) {
-      void reader.cancel().catch(() => {});
+      release(reader);
       throw new FetchError('network', 'The server answered with a status that is not a response.');
     }
 
     if (method === 'HEAD' || NO_BODY_STATUSES.has(status)) {
-      void reader.cancel().catch(() => {});
-      done();
+      release(reader);
 
       return wrap(new Response(null, { status, headers }), url.href, redirected);
     }
@@ -352,15 +363,19 @@ export class HttpClient {
     const declared = headers.get('content-length');
 
     if (declared !== null && /^\d+$/.test(declared) && Number(declared) > maxBytes) {
-      void reader.cancel().catch(() => {});
+      release(reader);
       throw new FetchError('too-large', 'The response is larger than maxResponseBytes.');
     }
 
     let total = 0;
+    let cancelled = false;
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
           const next = await race(reader.read());
+
+          // A read that was pending when the body was cancelled ends at once; the timer belongs to the transport's cancel then.
+          if (cancelled) return;
 
           if (next.done) {
             done();
@@ -373,15 +388,13 @@ export class HttpClient {
           if (total > maxBytes) throw new FetchError('too-large', 'The response is larger than maxResponseBytes.');
           controller.enqueue(next.value);
         } catch (error) {
-          done();
-          void reader.cancel().catch(() => {});
+          release(reader);
           controller.error(classify(error));
         }
       },
       cancel(reason) {
-        done();
-
-        return reader.cancel(reason);
+        cancelled = true;
+        release(reader, reason);
       },
     });
 
