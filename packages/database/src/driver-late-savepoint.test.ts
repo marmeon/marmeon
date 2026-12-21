@@ -1,6 +1,15 @@
 import { TransactionError, TransactionFinishedError } from '@marmeon/core';
 import { runTransaction } from '@marmeon/core/internal';
-import { CompiledQuery, type DatabaseConnection, type Driver } from 'kysely';
+import {
+  CompiledQuery,
+  DummyDriver,
+  Kysely,
+  SqliteAdapter,
+  SqliteIntrospector,
+  SqliteQueryCompiler,
+  type DatabaseConnection,
+  type Driver,
+} from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runAsCallback as inCallback } from './transaction-callback.ts';
 import { BESIDE_DB_TRANSACTION, CONCURRENT_LEVEL, LEVEL_TAKEN, MarmeonDriver, OPEN_NESTED } from './driver.ts';
@@ -276,6 +285,46 @@ describe.each([{ driver: 'pgsql' as const }, { driver: 'sqlite' as const }])(
           return nested;
         }),
       );
+
+      expect(outcome).toBeInstanceOf(TransactionError);
+      expect((outcome as Error).message).toContain(BESIDE_DB_TRANSACTION);
+    });
+
+    it('a lease begun by an unwrapped Kysely copy inside the callback of a transaction that reached no Marmeon lease takes no mark from it: a nested transaction() beside the lease is refused', async () => {
+      const inner = stub(driver);
+      const plain = new Kysely<object>({
+        dialect: {
+          createAdapter: () => new SqliteAdapter(),
+          createDriver: () => new DummyDriver(),
+          createIntrospector: (db) => new SqliteIntrospector(db),
+          createQueryCompiler: () => new SqliteQueryCompiler(),
+        },
+      });
+      const outcome = await run(inner, async () => {
+        const own = await begin(inner);
+        const nested = await plain.transaction().execute(async () => {
+          // A Kysely copy Marmeon did not wrap begins its transaction on a lease directly.
+          const lease = await begin(inner);
+          const beside = await settle(
+            run(inner, async () => {
+              const level = await begin(inner);
+
+              await inner.marmeon.commitTransaction(level);
+              await inner.marmeon.releaseConnection(level);
+            }),
+          );
+
+          await inner.marmeon.commitTransaction(lease);
+          await inner.marmeon.releaseConnection(lease);
+
+          return beside;
+        });
+
+        await inner.marmeon.commitTransaction(own);
+        await inner.marmeon.releaseConnection(own);
+
+        return nested;
+      });
 
       expect(outcome).toBeInstanceOf(TransactionError);
       expect((outcome as Error).message).toContain(BESIDE_DB_TRANSACTION);

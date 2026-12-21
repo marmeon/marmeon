@@ -8,8 +8,11 @@ import { ControlledTransactionBuilder, TransactionBuilder } from 'kysely';
  * @internal
  */
 export interface CallbackMark {
-  readonly parent: CallbackMark | undefined;
+  /** The nearest mark of the callbacks around it that has not finished: a finished one is skipped, so no chain outlives its transactions. */
+  parent: CallbackMark | undefined;
   claimed: boolean;
+  /** Its `execute()` settled: no lease of it runs any more. */
+  finished: boolean;
 }
 
 // One store per process, so two evaluations of this module (Vitest, a bundle with two copies) share it.
@@ -18,12 +21,39 @@ const WRAPPED_KEY = Symbol.for('marmeon.database.transactionCallbacks.wrapped');
 const globals = globalThis as { [STORE_KEY]?: AsyncLocalStorage<CallbackMark> };
 const store = (globals[STORE_KEY] ??= new AsyncLocalStorage<CallbackMark>());
 
-/** Wraps `execute` of `prototype` once; `claimed` is the state of the mark the wrapper runs it under. */
+/** The nearest mark at or above `mark` that has not finished; every unfinished mark on the way is re-pointed past the finished ones. */
+function unfinished(mark: CallbackMark | undefined): CallbackMark | undefined {
+  while (mark?.finished) mark = mark.parent;
+  for (let current = mark; current; current = current.parent)
+    while (current.parent?.finished) current.parent = current.parent.parent;
+
+  return mark;
+}
+
+/**
+ * Wraps `execute` of `prototype` once; `claimed` is the state of the mark the wrapper runs it under. A callback (the first argument, when it is a
+ * function) claims the mark before it runs: Kysely begins before it calls the callback, so a begin inside the callback is never the begin of this
+ * `execute()`, and a lease an unwrapped Kysely copy begins there must not take the mark for its own.
+ */
 function wrap(prototype: { execute: (...args: any[]) => Promise<unknown> }, claimed: boolean): void {
   if ((prototype.execute as { [WRAPPED_KEY]?: true })[WRAPPED_KEY]) return;
   const original = prototype.execute;
   const wrapped = function (this: unknown, ...args: unknown[]) {
-    return store.run({ parent: store.getStore(), claimed }, () => original.apply(this, args));
+    const mark: CallbackMark = { parent: unfinished(store.getStore()), claimed, finished: false };
+    const callback = args[0];
+
+    if (typeof callback === 'function')
+      args[0] = function (this: unknown, ...inner: unknown[]) {
+        mark.claimed = true;
+
+        return callback.apply(this, inner);
+      };
+
+    return store
+      .run(mark, () => original.apply(this, args))
+      .finally(() => {
+        mark.finished = true;
+      });
   };
 
   Object.defineProperty(wrapped, WRAPPED_KEY, { value: true });
@@ -50,7 +80,7 @@ wrap(ControlledTransactionBuilder.prototype as never, true);
  * @internal
  */
 export function runAsCallback<T>(work: () => T): T {
-  return store.run({ parent: store.getStore(), claimed: false }, work);
+  return store.run({ parent: unfinished(store.getStore()), claimed: false, finished: false }, work);
 }
 
 /**
@@ -61,7 +91,7 @@ export function runAsCallback<T>(work: () => T): T {
 export function claimCallbackMark(): CallbackMark | undefined {
   const mark = store.getStore();
 
-  if (mark === undefined || mark.claimed) return undefined;
+  if (mark === undefined || mark.claimed || mark.finished) return undefined;
 
   mark.claimed = true;
 

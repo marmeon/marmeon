@@ -2,7 +2,7 @@ import { DummyDriver, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryComp
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { freshConnections } from './__fixtures__/databases.ts';
 import type { Connections } from './connections.ts';
-import { claimCallbackMark, currentCallbackMark, insideCallback } from './transaction-callback.ts';
+import { claimCallbackMark, currentCallbackMark, insideCallback, runAsCallback } from './transaction-callback.ts';
 
 // SQLite only: the wrapper sits on Kysely's TransactionBuilder, which no dialect changes.
 describe('the mark of a db.transaction() callback', () => {
@@ -96,10 +96,46 @@ describe('the mark of a db.transaction() callback', () => {
       const mark = currentCallbackMark();
 
       expect(mark).toBeDefined();
-      expect(claimCallbackMark()).toBe(mark);
+      // The callback claimed it before it ran: a begin inside it is no begin of this execute().
       expect(claimCallbackMark()).toBeUndefined();
     });
     expect(claimCallbackMark()).toBeUndefined();
+    runAsCallback(() => {
+      const mark = currentCallbackMark();
+
+      expect(claimCallbackMark()).toBe(mark);
+      expect(claimCallbackMark()).toBeUndefined();
+    });
+  });
+
+  it('keeps no chain of finished marks: a poller that starts its next db.transaction() from the callback of the last one stays at a bounded depth', async () => {
+    const bare = new Kysely<object>({
+      dialect: {
+        createAdapter: () => new SqliteAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (db) => new SqliteIntrospector(db),
+        createQueryCompiler: () => new SqliteQueryCompiler(),
+      },
+    });
+    const depths: number[] = [];
+    let finished!: () => void;
+    const done = new Promise<void>((resolve) => (finished = resolve));
+    const poll = (left: number): Promise<void> =>
+      bare.transaction().execute(async () => {
+        let depth = 0;
+
+        for (let mark = currentCallbackMark(); mark; mark = mark.parent) depth++;
+        depths.push(depth);
+        if (left > 0) setImmediate(() => void poll(left - 1));
+        else finished();
+      });
+
+    await poll(300);
+    await done;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(depths).toHaveLength(301);
+    expect(Math.max(...depths)).toBeLessThanOrEqual(3);
   });
 
   it('is wrapped once, and one store serves two copies of the module', async () => {

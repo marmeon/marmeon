@@ -1182,4 +1182,41 @@ describe.each(drivers)('a nested transaction() that outlives the transaction aro
     },
     20_000,
   );
+
+  it('a call chain that carries the mark of a finished db.transaction() callback is refused beside a second, running db.transaction()', async () => {
+    const wrote = deferred();
+    const go = deferred();
+    let refused: Awaited<ReturnType<typeof settle>> | undefined;
+    let x!: Promise<unknown>;
+    const outcome = await settle(
+      connections.transaction(async () => {
+        let detached!: <T>(work: () => T) => T;
+
+        await connections
+          .get()
+          .transaction()
+          .execute(async () => {
+            detached = AsyncResource.bind(<T>(work: () => T): T => work());
+          });
+        x = connections
+          .get()
+          .transaction()
+          .execute(async (trx) => {
+            await sql`insert into late_notes values (1, 'X')`.execute(trx);
+            wrote.resolve();
+            await go.promise;
+          });
+        await wrote.promise;
+        refused = await settle(detached(() => connections.transaction(async () => {})));
+        go.resolve();
+        await settle(x);
+      }),
+    );
+
+    expect(outcome.error).toBeUndefined();
+    expect(refused).toBeDefined();
+    expect(refused!.error).toBeInstanceOf(TransactionError);
+    expect((refused!.error as Error).message).toContain(BESIDE_DB_TRANSACTION);
+    await following();
+  });
 });
