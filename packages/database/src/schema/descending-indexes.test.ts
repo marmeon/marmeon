@@ -104,6 +104,41 @@ describe.each(drivers)('an index with descending columns on %s', (driver) => {
   });
 });
 
+describe.each(drivers)('an index with ascending columns named like a direction on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver));
+    const odd: ModuleDefinition[] = [
+      { name: 'ddl', migrations: new URL('../__fixtures__/migrations/ddl/odd-index-names/', import.meta.url) },
+    ];
+
+    await new Migrator(
+      { modules: odd, root: workspaceTempDir('marmeon-odd-index-names-') } as unknown as Application,
+      connections,
+    ).migrate();
+  });
+  afterAll(() => close());
+
+  it('sits on the columns named, `rank asc` not being `rank`', async () => {
+    expect(await indexColumns(connections, driver, 'ddl_odd_index_names')).toEqual({
+      ddl_odd_index_names_plain: ['rank', 'rank asc'],
+      ddl_odd_index_names_unique: ['rank asc', 'meta.rank'],
+    });
+  });
+
+  it('keeps an ascending column with a direction in its name that column, and unique over it', async () => {
+    const db = connections.get();
+    const insert = (rank: number, rankAsc: number) =>
+      sql`insert into ddl_odd_index_names ("meta.rank", "rank", "rank asc") values (1, ${rank}, ${rankAsc})`.execute(db);
+
+    await insert(1, 1);
+    // Unique over (`rank asc`, `meta.rank`): a different `rank` does not make the row new.
+    await expect(insert(2, 1)).rejects.toThrow(/ddl_odd_index_names_unique|ddl_odd_index_names\.rank asc/);
+  });
+});
+
 describe('the descending columns of an index', () => {
   const indexes = (descending: unknown, unique = false) => {
     const blueprint = new Blueprint('entries');

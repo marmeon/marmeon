@@ -759,8 +759,10 @@ async function createIndexes(db: Kysely<any>, blueprint: Blueprint): Promise<voi
     let builder = db.schema
       .createIndex(index.name)
       .on(blueprint.table)
-      // A descending column is one quoted identifier: Kysely would parse a string `name desc`, and read a dot or a space in the name.
-      .columns(index.columns.map((column) => (index.descending?.includes(column) ? sql`${sql.id(column)} desc` : column)));
+      // Every column is one quoted identifier: Kysely reads a string with a space as a column and a direction (`rank asc` is column `rank` ascending), and only then a dot in the column as a table.
+      .columns(
+        index.columns.map((column) => (index.descending?.includes(column) ? sql`${sql.id(column)} desc` : sql.id(column))),
+      );
 
     if (index.unique) builder = builder.unique();
     // Kysely writes these values into the statement as literals, with its own escaping; the blueprint admits no other kind.
