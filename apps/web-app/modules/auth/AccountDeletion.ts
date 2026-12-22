@@ -100,6 +100,7 @@ export class AccountDeletion {
     const now = new Date(this.#clock.now());
     return this.#connections.transaction(async (): Promise<DeletionOutcome> => {
       const candidates = await this.#users.lockAccounts(ids, only);
+      await this.#lockCascades(candidates.map((user) => user.id));
       const refused: RefusedDeletion[] = [];
       const deleted: User[] = [];
       // One account at a time, in id order: the question about an account comes after the accounts before it are gone, with
@@ -122,5 +123,25 @@ export class AccountDeletion {
       }
       return { deleted, refused };
     });
+  }
+
+  /**
+   * On Postgres the delete's cascade locks in storage order, the stores in their own: the two can deadlock, so the rows of all
+   * accounts are locked in the stores' order first. They stay locked until the commit, also those of an account a listener
+   * refuses. No new row slips in meanwhile: the account rows are locked.
+   */
+  async #lockCascades(ids: readonly number[]): Promise<void> {
+    if (ids.length === 0 || this.#connections.options().driver !== 'pgsql') return;
+    const db = this.#connections.get();
+    await db.selectFrom('sign_ins').select('id').where('user_id', 'in', ids).orderBy('id').forUpdate().execute();
+    await db.selectFrom('passkeys').select('id').where('user_id', 'in', ids).orderBy('id').forUpdate().execute();
+    await db
+      .selectFrom('social_accounts')
+      .select('id')
+      .where('user_id', 'in', ids)
+      .orderBy('user_id')
+      .orderBy('provider')
+      .forUpdate()
+      .execute();
   }
 }
