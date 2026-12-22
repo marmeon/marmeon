@@ -1006,11 +1006,12 @@ describe('a statement of a transaction that waits to be resolved past its end', 
     expect(streamed).toBeInstanceOf(TransactionFinishedError);
   });
 
-  it('sends no more of the schema load when the savepoint of its statement ends during it, so the transaction around it commits', async () => {
+  it('finishes the catalog read under way before the savepoint of its statement ends, and sends no further read, so the transaction around it commits', async () => {
     const readHeld = Promise.withResolvers<void>();
     const inner = stub({
       context: waiting(async (own) => {
         await catalogRunnerOn(own, 'pgsql')('select catalog');
+        await catalogRunnerOn(own, 'pgsql')('select second catalog');
       }),
       savepoints: true,
     });
@@ -1031,7 +1032,7 @@ describe('a statement of a transaction that waits to be resolved past its end', 
         pending.catch(() => undefined);
         // The load has set its probe savepoint and pinned the path, and waits for its read.
         while (!inner.sent.includes('select catalog')) await new Promise((resolve) => setImmediate(resolve));
-        // The end queues behind the read of the load; the load goes on once the read answers.
+        // The end queues behind the whole read, its release included; the next read of the load is refused.
         const rolledBack = inner.marmeon.rollbackTransaction(connection);
 
         readHeld.resolve();
@@ -1045,8 +1046,14 @@ describe('a statement of a transaction that waits to be resolved past its end', 
       await inner.marmeon.releaseConnection(outer);
     });
     expect(inner.refusals).toEqual([]);
-    expect(inner.sent).not.toContain('release savepoint marmeon_catalog_probe');
-    expect(inner.sent.slice(-2)).toEqual(['select outer', 'commit']);
+    expect(inner.sent.slice(inner.sent.indexOf('select catalog'))).toEqual([
+      'select catalog',
+      `select pg_catalog.set_config('search_path', $1, true)`,
+      'release savepoint marmeon_catalog_probe',
+      'rollback to savepoint marmeon_savepoint_1',
+      'select outer',
+      'commit',
+    ]);
   });
 
   it('lets a caller that waited for a schema load that the end of its transaction refused load on its own connection', async () => {

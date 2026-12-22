@@ -24,6 +24,7 @@ import {
   serialQueries,
   UncheckedDriver,
 } from './driver.ts';
+import { exclusively } from './exclusive-turns.ts';
 import { InfrastructureDriver } from './infrastructure.ts';
 import { controlOf } from './mysql-transaction-control.ts';
 import type { Connections } from './index.ts';
@@ -98,6 +99,39 @@ describe('serialQueries()', () => {
     expect(results.map((result) => (result.rows[0] as { sql: string }).sql)).toEqual(['slow 1', 'two', 'three']);
     expect(inner.most).toBe(1);
     expect(log).toEqual(['start slow 1', 'end slow 1', 'start two', 'end two', 'start three', 'end three']);
+  });
+
+  it('runs a group of statements in one turn: what is sent meanwhile runs after it, also when the group fails', async () => {
+    const log: string[] = [];
+    let group!: Promise<unknown>;
+    const connection = serialQueries(new CountingConnection(log), {
+      deferred: (query) => query.sql === 'load',
+      resolve: async (query, own) => {
+        group = exclusively(own, async (grouped) => {
+          await grouped.executeQuery(raw('group 1'));
+          await grouped.executeQuery(raw('fail group 2')).catch(() => undefined);
+          await grouped.executeQuery(raw('group 3'));
+          throw new Error('group failed');
+        });
+        await group.catch(() => undefined);
+
+        return query;
+      },
+    });
+    const loading = connection.executeQuery(raw('load'));
+
+    await vi.waitFor(() => expect(log).toContain('start group 1'));
+    const other = connection.executeQuery(raw('other'));
+
+    await within(Promise.all([loading, other]));
+    await expect(group).rejects.toThrow('group failed');
+    expect(log.filter((entry) => entry.startsWith('start'))).toEqual([
+      'start group 1',
+      'start fail group 2',
+      'start group 3',
+      'start other',
+      'start load',
+    ]);
   });
 
   it('passes the turn on after a failed query — its error goes to its caller only', async () => {

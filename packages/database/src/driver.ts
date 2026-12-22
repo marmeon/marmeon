@@ -24,6 +24,7 @@ import {
 } from 'kysely';
 import { forgetConnectionKey } from './connection-key-state.ts';
 import { markEndedIsolation } from './deadlock.ts';
+import { EXCLUSIVE, exclusively, type Exclusive } from './exclusive-turns.ts';
 import { changesSchema, isRawSchemaChange, refusedLoad, type SchemaMetadata } from './metadata.ts';
 import { noteMysqlDuplicate } from './mysql-duplicates.ts';
 import { transactionControls } from './mysql-transaction-control.ts';
@@ -1972,7 +1973,8 @@ export class MarmeonDriver implements Driver {
   /**
    * `own` for the schema load that a statement of `frame` starts: it sends nothing once `frame` (or a transaction of this connection around it)
    * finished or queued its end, because the connection is then back in the pool, or about to be, and the load would run outside the transaction
-   * or in the middle of another caller's work. The check runs when a load statement sends: one sent before the end runs inside the transaction.
+   * or in the middle of another caller's work. The check runs when a load statement queues, and once for a whole catalog read ({@link exclusively}):
+   * what queued before the end runs inside the transaction, and a read is never cut off between setting its savepoint and search path and taking them back.
    * The error is marked ({@link refusedLoad}) so that callers that waited for the load do not take it on.
    */
   #loadView(own: DatabaseConnection, frame: TransactionFrame): DatabaseConnection {
@@ -1996,6 +1998,11 @@ export class MarmeonDriver implements Driver {
         if (ended) throw ended;
         yield* (own.streamQuery as (...args: unknown[]) => AsyncIterableIterator<QueryResult<unknown>>)(query, ...rest);
       },
+      [EXCLUSIVE]: ((work) => {
+        const ended = refusal();
+
+        return ended ? Promise.reject(ended) : exclusively(own, work);
+      }) satisfies Exclusive,
     } as unknown as DatabaseConnection;
   }
 
@@ -2801,13 +2808,21 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
       if (given) throw given;
       yield* turnedStream(ended, plain, admit, queuing, query, ...rest);
     };
-  // Resolved before it takes its turn: loading the metadata takes turns on this connection too. A query with nothing to
-  // resolve is queued at once, so queries keep the order they were sent in.
+  // What a group of statements sends through ({@link exclusively}): the group holds the turn, so its statements take none of their own.
+  const groupView = {
+    executeQuery: run,
+    streamQuery: () => {
+      throw new Error('A group of statements that holds the turn of its connection cannot stream.');
+    },
+  } as unknown as DatabaseConnection;
   const unloggedView = {
     executeQuery: turned,
     streamQuery: (query: CompiledQuery, ...rest: unknown[]) =>
       turnedStream(undefined, () => true, undefined, undefined, query, ...rest),
+    [EXCLUSIVE]: ((work) => turn(() => work(groupView))) satisfies Exclusive,
   } as unknown as DatabaseConnection;
+  // Resolved before it takes its turn: loading the metadata takes turns on this connection too. A query with nothing to
+  // resolve is queued at once, so queries keep the order they were sent in.
   const resolving = (query: CompiledQuery) => {
     if (hooks.deferred?.(query)) return hooks.resolve!(query, unloggedView);
     // Built on a Kysely without Marmeon's plugins (or compiled by one): nothing resolved its placeholders.
