@@ -234,8 +234,9 @@ all three hold:
 The deletion reads the accounts with a lock, and its delete checks all three again in the same transaction, so an account confirmed a moment ago stays. `AUTH_UNVERIFIED_DAYS=0`
 deletes none. The command works in batches of 100 accounts and logs how many it deleted.
 
-Each deletion goes through the module's `AccountDeletion`: the row, with its remember-me and API tokens, its reset token, and what
-other modules keep for it, all in one transaction; then its sessions. `AccountDeletion` asks about one account at a time, in the
+Each deletion goes through the module's `AccountDeletion`: the row, with its remember-me and API tokens, its reset link, and what
+other modules keep for it, all in one transaction. After the commit, its stored sessions and live streams end, and a reset link that a
+request stored meanwhile is deleted ([after an account is deleted](authentication.md#after-an-account-is-deleted)). `AccountDeletion` asks about one account at a time, in the
 order of their ids, and only after the accounts before it in the same call are gone, so a listener counts what is really left.
 `AccountDeleting` asks the other modules once per account. A module that must not lose the account, such as the last administrator
 of a workspace, refuses from its listener:

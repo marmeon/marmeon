@@ -229,7 +229,7 @@ it('the starter kit works: make:auth, migrate, typecheck, lint, build and its te
     4,
   );
   // AccountDeletion asks about one account after the earlier ones of the call are gone.
-  expect(ran('account-deletion', 'AccountDeletion asks about each account after the earlier ones of the call are gone')).toBe(3);
+  expect(ran('account-deletion', 'AccountDeletion asks about each account after the earlier ones of the call are gone')).toBe(5);
   // The passkey tests ran with the app's database (the software authenticator stands in for the browser), the mails' and the browser code's too.
   expect(ran('passkeys', 'passkeys')).toBe(24);
   expect(ran('passkeys', 'the mails about passkeys')).toBe(8);

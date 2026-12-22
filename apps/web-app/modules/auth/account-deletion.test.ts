@@ -1,7 +1,8 @@
+import { PasswordResetTokenStore, UserProvider } from '@marmeon/auth';
 import { EventRegistry } from '@marmeon/core';
 import { Connections } from '@marmeon/database';
 import { createTestApp, type TestApp } from '@marmeon/testing';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import application from '../../bootstrap/app.ts';
 import { AccountDeleted, AccountDeleting, AccountDeletion } from './AccountDeletion.ts';
 import { UserFactory } from './factories/UserFactory.ts';
@@ -16,6 +17,7 @@ beforeAll(warmUp, WARM_UP_TIMEOUT);
 // and Postgres.
 
 let app: TestApp;
+afterEach(() => void vi.restoreAllMocks());
 beforeEach(async () => {
   app = await createTestApp(application, { database: 'refresh' });
 }, 30_000);
@@ -87,5 +89,34 @@ describe('AccountDeletion asks about each account after the earlier ones of the 
     await expect(app.make(AccountDeletion).delete([first.id, second.id])).rejects.toThrow('a listener failed');
     expect(await exists(first)).toBe(true);
     expect(await exists(second)).toBe(true);
+  });
+
+  it('deletes a reset link that is stored while the deletion runs, once it commits', async () => {
+    const { first, other } = await accounts();
+    const links = app.make(PasswordResetTokenStore);
+    await links.create(first.email, 0);
+    await links.create(other.email, 0);
+    const stored = async () =>
+      (await app.make(Connections).get<any>().selectFrom('password_reset_tokens').select('email').execute()).map(
+        (row) => row.email,
+      );
+    const during: string[][] = [];
+    app.make(EventRegistry).listen(AccountDeleted, async (event: AccountDeleted) => {
+      during.push(await stored());
+      await links.create(event.user.email, 0); // stands for a request that read the account before it was deleted
+      during.push((await stored()).sort());
+    });
+    await app.make(AccountDeletion).delete([first.id]);
+    expect(during).toEqual([[other.email], [first.email, other.email]]);
+    expect(await stored()).toEqual([other.email]);
+  });
+
+  it('rolls the deletion back when the user provider still finds the account', async () => {
+    const { first } = await accounts();
+    const users = app.make(UserProvider);
+    const found = await users.findById(first.id);
+    vi.spyOn(Object.getPrototypeOf(users), 'findById').mockResolvedValue(found);
+    await expect(app.make(AccountDeletion).delete([first.id])).rejects.toThrow('the UserProvider still finds it');
+    expect(await exists(first)).toBe(true);
   });
 });

@@ -1107,38 +1107,36 @@ It prints how many stored sessions it deleted at once (the others end at their n
 and what it kept (second factors and passkeys, and the API tokens with `--keep-api-tokens`). It requires `--force` in every environment,
 exits with 1 for an unknown identifier, and shows an error of the call instead of hiding it. The password still signs in, so change it first when it may be known.
 
-`UserSessions` of `@marmeon/session` is the low-level variant. The starter kit's
-`AccountDeletion` calls it after the account is gone. It does not touch remember-me cookies, which sign the user in again, so use
-`AccountSessions` for an account that stays. For a row you delete yourself, see [after an account is deleted](#after-an-account-is-deleted):
+`end()` needs the account's row. For an account you delete, the starter kit's `AccountDeletion` calls
+[`AccountSessions.forget()`](#after-an-account-is-deleted) in the transaction that deletes the row:
 
 ```ts title="modules/auth/AccountDeletion.ts"
-import { PasswordResetTokenStore } from '@marmeon/auth';
+import { AccountSessions } from '@marmeon/auth';
 import { Connections } from '@marmeon/database';
-import { UserSessions } from '@marmeon/session';
 import type { User } from './users.ts';
 import { UserRepository } from './UserRepository.ts';
 
 export class AccountDeletion {
   readonly #connections: Connections;
   readonly #users: UserRepository;
-  readonly #resets: PasswordResetTokenStore;
-  readonly #sessions: UserSessions;
+  readonly #sessions: AccountSessions;
 
-  constructor(connections: Connections, users: UserRepository, resets: PasswordResetTokenStore, sessions: UserSessions) {
+  constructor(connections: Connections, users: UserRepository, sessions: AccountSessions) {
     this.#connections = connections;
     this.#users = users;
-    this.#resets = resets;
     this.#sessions = sessions;
   }
 
   async delete(ids: readonly number[]): Promise<User[]> {
-    const deleted = await this.#connections.transaction(async () => {
-      const users = await this.#users.deleteAccounts(ids);
-      for (const user of users) await this.#resets.forget(user.email);
-      return users;
+    return this.#connections.transaction(async () => {
+      const deleted = await this.#users.deleteAccounts(ids);
+      for (const user of deleted) {
+        const forgotten = await this.#sessions.forget(user);
+        // The provider still reads the account, so nothing of it was cleared: throwing rolls the deletion back.
+        if (!forgotten.ok) throw new Error(`Account ${user.id} was not deleted: the UserProvider still finds it after the delete.`);
+      }
+      return deleted;
     });
-    for (const user of deleted) await this.#sessions.end(user.id);
-    return deleted;
   }
 }
 ```
@@ -1148,7 +1146,8 @@ to keep the account, asked one account at a time after the accounts before it in
 as a "delete my account" page: `const { deleted, refused } = await accounts.delete([user.id])`. When `refused` has the account, show
 its `reasons` to the user and tell them nothing was deleted. See [verification](verification.md#unconfirmed-accounts).
 
-`UserSessions.canEnd()` tells whether the store is one of these. `UserSessions.end(id)` returns how many sessions it ended. Only the `database` driver can find a user's sessions, by the `user_id` column of its
+`UserSessions` of `@marmeon/session` is the low-level variant, which `end()` and `forget()` call for the stored sessions. It does not
+touch remember-me cookies, which sign the user in again, so use `AccountSessions`. `UserSessions.canEnd()` tells whether the store can find a user's sessions. `UserSessions.end(id)` returns how many sessions it ended. Only the `database` driver can find a user's sessions, by the `user_id` column of its
 table, and removes them. The other drivers cannot tell whose a session is, so `end()` returns `0` there: for a deleted account
 that does no harm, since its sessions end at their next request. For a user who still exists, a new fingerprint ends the other
 sessions with every driver: a new password or `updateSessionKey()`. `UserSessions.end(id)` ends every session of a user at once, the current one included, and only with the `database` driver.
@@ -1158,7 +1157,7 @@ sessions with every driver: a new password or `updateSessionKey()`. `UserSession
 `end()` needs the account's row: it finds the id there, and it writes a new session key into it. When you delete a row yourself,
 `AccountSessions.forget({ id, email })` ends what is left. The row is gone, so you hand it the id and the address you read before
 you deleted it; the deleted user object fits (`forget(user)`). Call it inside the transaction that deletes the row, right after the delete.
-The starter kit's `AccountDeletion` above already ends the sessions and reset links of the app's guard, so this is for a module that deletes
+The starter kit's `AccountDeletion` above already calls it for the accounts of the app's guard, so the example is for a module that deletes
 accounts of its own, such as the staff of a guard of a package, without the kit. `StaffRepository` stands for your own code that deletes the row:
 
 ```ts title="src/StaffRemoval.ts"

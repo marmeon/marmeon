@@ -1,7 +1,6 @@
-import { PasswordResetTokenStore } from '@marmeon/auth';
+import { AccountSessions } from '@marmeon/auth';
 import { Clock, EventDispatcher } from '@marmeon/core';
 import { Connections } from '@marmeon/database';
-import { UserSessions } from '@marmeon/session';
 import type { User } from './users.ts';
 import { UserRepository } from './UserRepository.ts';
 
@@ -66,30 +65,22 @@ export class AccountDeleted {
 
 /**
  * The one way an account is deleted — the unconfirmed ones `auth:prune-unverified` clears every night, and any deletion the
- * app adds (a "delete my account" page): the row (its remember-me and API tokens go with it — the foreign keys cascade, a pending
- * change of address lives on the row), its password reset token, what other modules keep ({@link AccountDeleted}) — in one
- * transaction, unless a module refuses ({@link AccountDeleting}) — then its sessions (`UserSessions`: the `database` driver removes them; with the others they end at their next
- * request, which finds no user). Irreversible.
+ * app adds (a "delete my account" page): the row (its remember-me and API tokens go with it — the foreign keys cascade), what else hangs on the account
+ * (`AccountSessions.forget()`: its password reset link among it) and what other modules keep ({@link AccountDeleted}) in one
+ * transaction (a module can refuse first: {@link AccountDeleting}). Once it commits, `forget()` ends the stored sessions (the `database`
+ * driver removes them; with the others they end at their next request, which finds no user) and the open live streams, and
+ * deletes a reset link that a request stored meanwhile. Irreversible.
  */
 export class AccountDeletion {
   readonly #connections: Connections;
   readonly #users: UserRepository;
-  readonly #resets: PasswordResetTokenStore;
-  readonly #sessions: UserSessions;
+  readonly #sessions: AccountSessions;
   readonly #events: EventDispatcher;
   readonly #clock: Clock;
 
-  constructor(
-    connections: Connections,
-    users: UserRepository,
-    resets: PasswordResetTokenStore,
-    sessions: UserSessions,
-    events: EventDispatcher,
-    clock: Clock,
-  ) {
+  constructor(connections: Connections, users: UserRepository, sessions: AccountSessions, events: EventDispatcher, clock: Clock) {
     this.#connections = connections;
     this.#users = users;
-    this.#resets = resets;
     this.#sessions = sessions;
     this.#events = events;
     this.#clock = clock;
@@ -105,7 +96,7 @@ export class AccountDeletion {
   async delete(ids: readonly number[], only?: { unconfirmedSince: Date }): Promise<DeletionOutcome> {
     if (ids.length === 0) return { deleted: [], refused: [] };
     const now = new Date(this.#clock.now());
-    const { deleted, refused } = await this.#connections.transaction(async (): Promise<DeletionOutcome> => {
+    return this.#connections.transaction(async (): Promise<DeletionOutcome> => {
       const candidates = await this.#users.lockAccounts(ids, only);
       const refused: RefusedDeletion[] = [];
       const deleted: User[] = [];
@@ -119,14 +110,15 @@ export class AccountDeletion {
           continue;
         }
         for (const gone of await this.#users.deleteAccounts([user.id], only)) {
-          await this.#resets.forget(gone.email);
+          const forgotten = await this.#sessions.forget(gone);
+          // The provider still reads the account, so nothing of it was cleared: throwing rolls the deletion back.
+          if (!forgotten.ok)
+            throw new Error(`Account ${gone.id} was not deleted: the UserProvider still finds it after the delete.`);
           await this.#events.dispatch(new AccountDeleted(gone, now));
           deleted.push(gone);
         }
       }
       return { deleted, refused };
     });
-    for (const user of deleted) await this.#sessions.end(user.id);
-    return { deleted, refused };
   }
 }
