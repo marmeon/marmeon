@@ -92,8 +92,8 @@ export class AccountDeletion {
    * and the others go. `unconfirmedSince`: only those that never confirmed
    * an address and were made before then, decided by a locking read and a delete that repeats the conditions, in one transaction (one confirmed a moment ago stays). A listener that
    * throws stops the call and rolls everything back: nothing is deleted. The reset links of the
- * address are deleted once more right after the commit, one just made for a new account included (asking again works): inside a
- * transaction of the caller, make such a link only after it commits.
+   * address are deleted once more right after the commit, one just made for a new account included (asking again works): inside a
+   * transaction of the caller, make such a link only after it commits.
    */
   async delete(ids: readonly number[], only?: { unconfirmedSince: Date }): Promise<DeletionOutcome> {
     if (ids.length === 0) return { deleted: [], refused: [] };
