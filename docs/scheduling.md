@@ -244,7 +244,7 @@ the runs still going `--stop-timeout` seconds, 30 by default and at most 2073600
 | `schedule:list [--json]` | Lists the tasks, their schedule in their time zone, the next run and their options. |
 | `schedule:test <name>` | Runs one task now, whatever its frequency, filters and environments say. Its overlap lock still counts. |
 
-The schedule commands mask what they print with the app's redactor, as the log does with a failed task's error. This covers task names, the error of a failed run, the message for an unknown task name and the lock warning. Where an error quotes a secret, you see `[redacted]`. In the terminal, control characters print escaped (`\n`, `\u001b`), so a task name or an error cannot start a line of its own. `schedule:list --json` prints names masked but unescaped, because JSON escapes them itself.
+The schedule commands mask what they print with the app's redactor, as the log does with a task's name and a failed task's error. This covers task names, the error of a failed run, the message for an unknown task name and the lock warning. Where an error quotes a secret, you see `[redacted]`. In the terminal, control characters print escaped (`\n`, `\u001b`), so a task name or an error cannot start a line of its own. `schedule:list --json` prints names masked but unescaped, because JSON escapes them itself.
 
 `schedule:list --json` prints the same as a [machine-readable document](console.md#machine-readable-output): `format` (2), `tasks` and
 `warnings`. Each task has `name`, `expression`, `timeZone`, `next` (the next run as a time with its offset, `2026-10-06T03:10+02:00`,
@@ -336,7 +336,8 @@ export class AlertOnFailedTask {
 
   handle(event: ScheduledTaskFailed): void {
     const message = event.error instanceof Error ? event.error.message : String(event.error);
-    this.#logger.error(`The scheduled task ${event.task} failed: ${this.#redactor.text(message)}`, { alert: true, task: event.task });
+    // The entry's `task` field names the task already: the listener runs inside its run.
+    this.#logger.error(this.#redactor.text(`The scheduled task ${event.task} failed: ${message}`), { alert: true });
   }
 }
 ```

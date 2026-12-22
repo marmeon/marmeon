@@ -378,6 +378,14 @@ describe('@marmeon/log', () => {
     expect(lines[1]).toMatchObject({ msg: 'Running', task: 'cache:prune' });
   });
 
+  it('masks a secret in the name of the running task', () => {
+    const { lines, raw, logger } = capture();
+
+    runWithTask({ task: 'import --token=s3cr3tvalue' }, () => logger.info('Importing'));
+    expect(lines[0]).toMatchObject({ msg: 'Importing', task: 'import --token=[redacted]' });
+    expect(raw[0]).not.toContain('s3cr3tvalue');
+  });
+
   it("writes a key of a call's context that names a field of the framework as context.<key> — logged data forges no level, request id or trace", async () => {
     const forged = {
       level: 99,

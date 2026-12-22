@@ -8,6 +8,7 @@ import {
   EventDispatcher,
   Logger,
   outsideTransaction,
+  REDACTED,
   Redactor,
   type Container,
 } from '@marmeon/core';
@@ -194,7 +195,7 @@ export class Scheduler {
   readonly #config: ScheduleConfig;
   readonly #clock: Clock;
   readonly #logger: Logger;
-  /** What a failure's text is masked with in the log: the app's (the names its packages add — the session cookie — count too). */
+  /** What a failure's text and a task's name are masked with in the log: the app's (the names its packages add — the session cookie — count too). */
   readonly #redactor: Redactor;
   #tasks: readonly Task[] | undefined;
   /** Overlap locks of runs in progress — freed when the process must stop before they end. */
@@ -743,7 +744,8 @@ export class Scheduler {
     return outsideTransaction(() =>
       runWithTask({ task: task.name }, async () => {
         const scope = this.#container.createScope();
-        const logger = this.#logger.child({ task: task.name });
+        const name = this.#logName(task);
+        const logger = this.#logger.child({ task: name });
         const about = { task: task.name, dueAt, reason };
         // The events go through the app's dispatcher; a listener's error is logged, never the run's.
         const emit = async (event: ScheduledTaskEvent) => {
@@ -764,7 +766,7 @@ export class Scheduler {
 
         try {
           if (reason !== 'test' && !(await this.#passes(task, scope))) {
-            logger.debug(`Skipped ${task.name}: its when()/skip() said no`);
+            logger.debug(`Skipped ${name}: its when()/skip() said no`);
 
             return await skip('filter');
           }
@@ -772,7 +774,7 @@ export class Scheduler {
           const cache = this.#cache();
 
           const stopping = async () => {
-            logger.info(`Skipped ${task.name}: the scheduler is stopping (withoutOverlapping)`);
+            logger.info(`Skipped ${name}: the scheduler is stopping (withoutOverlapping)`);
 
             return await skip('overlapping');
           };
@@ -786,7 +788,7 @@ export class Scheduler {
             oneServer = cache.lock(`schedule:${task.name}:${new Date(dueAt).toISOString().slice(0, 16)}`, ONE_SERVER_SECONDS);
 
             if (!(await oneServer.get())) {
-              logger.debug(`Skipped ${task.name}: another server runs it`);
+              logger.debug(`Skipped ${name}: another server runs it`);
 
               return await skip('other-server');
             }
@@ -805,25 +807,23 @@ export class Scheduler {
             }
 
             if (taken === 'held') {
-              logger.info(`Skipped ${task.name}: its previous run has not finished (withoutOverlapping)`);
+              logger.info(`Skipped ${name}: its previous run has not finished (withoutOverlapping)`);
 
               return await skip('overlapping');
             }
           }
 
           try {
-            logger.info(
-              reason === 'catch-up' ? `Running ${task.name} — missed while the scheduler was down` : `Running ${task.name}`,
-            );
+            logger.info(reason === 'catch-up' ? `Running ${name} — missed while the scheduler was down` : `Running ${name}`);
             await emit(new ScheduledTaskStarting(about));
             const queued = await this.#perform(task, dueAt, scope, logger);
 
             if (queued === false) {
-              logger.info(`Skipped ${task.name}: the job queued last time still waits for a worker`);
+              logger.info(`Skipped ${name}: the job queued last time still waits for a worker`);
               outcome = result('skipped', { skipped: 'job-waiting' });
             } else {
               outcome = result('ran');
-              logger.info(`Done: ${task.name}`, { ms: outcome.ms });
+              logger.info(`Done: ${name}`, { ms: outcome.ms });
             }
           } finally {
             if (overlap) {
@@ -839,13 +839,13 @@ export class Scheduler {
               source: 'schedule',
               context: { task: task.name },
               log: {
-                message: `Failed: ${task.name}`,
-                bindings: { task: task.name },
+                message: `Failed: ${name}`,
+                bindings: { task: name },
                 fields: { channel: 'schedule', exception },
               },
             });
           } else {
-            logger.error(`Failed: ${task.name}`, { exception });
+            logger.error(`Failed: ${name}`, { exception });
           }
 
           const failed = result('failed', { error });
@@ -861,6 +861,18 @@ export class Scheduler {
         return outcome;
       }),
     );
+  }
+
+  /**
+   * The task's name as the log shows it: a command's default name holds its arguments, and a logger does not look for
+   * secrets in a message or a plain string field. A redaction that throws (an app's pattern) hides the name; it must not fail the run.
+   */
+  #logName(task: Task): string {
+    try {
+      return this.#redactor.text(task.name);
+    } catch {
+      return REDACTED;
+    }
   }
 
   async #passes(task: Task, scope: Container): Promise<boolean> {

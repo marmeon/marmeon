@@ -3,7 +3,7 @@ import { ConsoleLogger, LogContextSources } from './logger.ts';
 import { createApplication } from './application.ts';
 import { channels } from './channels.ts';
 import { Redactor } from './redact.ts';
-import { runWithJob, runWithRequest, runWithTask } from './request-context.ts';
+import { currentTask, runWithJob, runWithRequest, runWithTask } from './request-context.ts';
 
 describe('ConsoleLogger', () => {
   it("writes a key of a call's context that names a field of the framework as context.<key>", () => {
@@ -203,6 +203,38 @@ describe('ConsoleLogger', () => {
       runWithTask({ task: 'session:prune' }, () => new ConsoleLogger().child({ task: 'session:prune' }).info('Done'));
       expect(String(log.mock.calls[0]![0])).toBe('[info] Done {"task":"session:prune"}');
     } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('masks a secret in the name of the running task, and leaves currentTask() as it is', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const name = runWithTask({ task: 'import --token=s3cr3tvalue' }, () => {
+        new ConsoleLogger().info('Importing');
+
+        return currentTask()?.task;
+      });
+
+      expect(String(log.mock.calls[0]![0])).toBe('[info] Importing {"task":"import --token=[redacted]"}');
+      expect(name).toBe('import --token=s3cr3tvalue');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("hides the running task's name when the redactor throws, and still writes the entry", () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const text = vi.spyOn(Redactor.prototype, 'text').mockImplementation(() => {
+      throw new Error('the pattern failed');
+    });
+
+    try {
+      runWithTask({ task: 'import --token=s3cr3tvalue' }, () => new ConsoleLogger().info('Importing'));
+      expect(String(log.mock.calls[0]![0])).toBe('[info] Importing {"task":"[redacted]"}');
+    } finally {
+      text.mockRestore();
       log.mockRestore();
     }
   });

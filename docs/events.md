@@ -465,7 +465,8 @@ export class AlertOnFailedTask {
 
   handle(event: ScheduledTaskFailed): void {
     const message = event.error instanceof Error ? event.error.message : String(event.error);
-    this.#logger.error(`The scheduled task ${event.task} failed: ${this.#redactor.text(message)}`, { alert: true, task: event.task });
+    // The entry's `task` field names the task already: the listener runs inside its run.
+    this.#logger.error(this.#redactor.text(`The scheduled task ${event.task} failed: ${message}`), { alert: true });
   }
 }
 ```

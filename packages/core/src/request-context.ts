@@ -66,7 +66,8 @@ export function currentTask(): CurrentTask | undefined {
 
 /**
  * What a log entry written now carries: `{ requestId }` in a request, `{ job, jobId, attempt }` in a job (both, when a job
- * runs inside a request), `{ task }` in a scheduled task.
+ * runs inside a request), `{ task }` in a scheduled task. The task's name comes as the app gave it: the framework's loggers mask
+ * it (`Redactor.text()`), and so must a logger of your own.
  */
 export function currentLogContext(): Readonly<Record<string, unknown>> {
   const request = requests.getStore();
