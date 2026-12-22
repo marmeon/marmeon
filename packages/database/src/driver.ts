@@ -1971,7 +1971,7 @@ export class MarmeonDriver implements Driver {
   }
 
   /**
-   * `own` for the schema load that a statement of `frame` starts: it sends nothing once `frame` (or a transaction of this connection around it)
+   * `own` for the schema load that a statement of `frame` starts: it queues nothing once `frame` (or a transaction of this connection around it)
    * finished or queued its end, because the connection is then back in the pool, or about to be, and the load would run outside the transaction
    * or in the middle of another caller's work. The check runs when a load statement queues, and once for a whole catalog read ({@link exclusively}):
    * what queued before the end runs inside the transaction, and a read is never cut off between setting its savepoint and search path and taking them back.
@@ -2897,6 +2897,13 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
       get(target, property) {
         if (property === UNLOGGED) return unloggedView;
         if (property === LEASE) return lease;
+        if (property === EXCLUSIVE)
+          return ((work) => {
+            carried = true;
+            const refusal = given();
+
+            return refusal ? Promise.reject(refusal) : exclusively(unloggedView, work);
+          }) satisfies Exclusive;
         if (property === DEMAND) return demanded;
         if (property === DEAD) return () => void (dead = true);
         if (property === CARRY) return () => void (carried = true);

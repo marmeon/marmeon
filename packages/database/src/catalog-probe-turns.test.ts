@@ -133,6 +133,14 @@ describe.runIf(PGSQL_URL !== undefined)('a catalog read of the driver inside an 
       expect(await late).toBeInstanceOf(TransactionFinishedError);
       expect(await waiter).toBeUndefined();
       expect(after).toBe(before);
+      // The read under way took its savepoint back before the nested transaction ended.
+      const probe = sent.indexOf(PROBE);
+      const released = sent.indexOf(`release ${PROBE}`);
+      const ended = sent.findIndex((text) => /^(?:release|rollback to) savepoint marmeon_savepoint_/.test(text));
+
+      expect(probe).toBeGreaterThan(-1);
+      expect(released).toBeGreaterThan(probe);
+      expect(ended).toBeGreaterThan(released);
       expect(await names()).toEqual(end === 'release' ? ['inner', 'outer'] : ['outer']);
     },
   );

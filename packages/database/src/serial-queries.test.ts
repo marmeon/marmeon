@@ -134,6 +134,23 @@ describe('serialQueries()', () => {
     ]);
   });
 
+  it('runs a group sent through the connection itself in one turn too, and refuses it once the lease was given up', async () => {
+    const log: string[] = [];
+    const connection = serialQueries(new CountingConnection(log));
+    const lease = leaseOf(connection, () => {})!;
+    const group = (on: DatabaseConnection) =>
+      exclusively(on, async (own) => {
+        await own.executeQuery(raw('group 1'));
+        await own.executeQuery(raw('group 2'));
+      });
+
+    await within(Promise.all([group(connection), connection.executeQuery(raw('other'))]));
+    expect(log.filter((entry) => entry.startsWith('start'))).toEqual(['start group 1', 'start group 2', 'start other']);
+    endLease(lease);
+    await expect(group(lease)).rejects.toThrow('D33');
+    expect(log).toHaveLength(6);
+  });
+
   it('passes the turn on after a failed query — its error goes to its caller only', async () => {
     const inner = new CountingConnection([]);
     const connection = serialQueries(inner);
