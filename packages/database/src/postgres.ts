@@ -39,6 +39,11 @@ export interface PostgresOptions {
    * listener, pg emits an unhandled 'error' event — which ends the Node process.
    */
   onIdleError?: (error: Error) => void;
+  /**
+   * A connection failed while it was in use: the server ended it between two statements, or its socket closed or broke without
+   * a message from the server, which also rejects a running query. Called at most once per connection.
+   */
+  onLentError?: (error: Error) => void;
 }
 
 /** How long a connection to Postgres may take to open: an unreachable host fails after it instead of hanging `migrate` and the readiness check. */
@@ -117,11 +122,27 @@ export function createPostgresDialect(options: PostgresOptions): PostgresDialect
           return pg.types.getTypeParser(oid, format);
         },
       };
+      const lent = new WeakSet<object>();
       const pool = new pg.Pool({
         ...postgresConnection(options.url, options.connectTimeoutMs),
         max: options.poolMax ?? 10,
         types,
+        Client: sessionAwareClient(pg),
       });
+
+      // pg-pool takes its listener off a client it lends, so a failure that no query takes is reported from here.
+      pool.on('connect', (client) => {
+        let reported = false;
+
+        client.on('error', (error) => {
+          // An idle client's failure is the pool's to report.
+          if (reported || !lent.has(client)) return;
+          reported = true;
+          options.onLentError?.(error);
+        });
+      });
+      pool.on('acquire', (client) => void lent.add(client));
+      pool.on('release', (_error, client) => void lent.delete(client));
 
       // The pool replaces a broken idle connection by itself; it only needs to be told not to crash.
       pool.on('error', (error) => options.onIdleError?.(error));
@@ -129,6 +150,52 @@ export function createPostgresDialect(options: PostgresOptions): PostgresDialect
       return pool;
     },
   });
+}
+
+/** SQLSTATEs the server sends as it ends a session. An app's `raise` or a parallel worker can carry one in a session that lives on. */
+const SESSION_ENDING_STATES = new Set(['57P01', '57P02', '57P03', '57P05', '25P03', '25P04']);
+
+/**
+ * `ERROR` leaves the session alive, whatever the SQLSTATE: closing it would lose an open transaction. The SQLSTATE decides only
+ * for a severity that `lc_messages` translated, where a false positive costs a connection and its open transaction.
+ */
+function endsSession(error: unknown): boolean {
+  const { severity, code } = (error ?? {}) as { severity?: unknown; code?: unknown };
+
+  if (severity === 'ERROR') return false;
+  if (severity === 'FATAL' || severity === 'PANIC') return true;
+
+  return typeof code === 'string' && SESSION_ENDING_STATES.has(code);
+}
+
+/**
+ * The pool's client, which Kysely also builds on its own for a control query. One whose query failed because the server ends the
+ * session still counts as usable until the socket closes, and the pool would lend it again. `end()` marks it at once.
+ */
+function sessionAwareClient(pg: Awaited<ReturnType<typeof importPg>>): (typeof pg)['Client'] {
+  return class extends pg.Client {
+    constructor(config?: ConstructorParameters<typeof pg.Client>[0]) {
+      super(config);
+      // Kysely cancels or kills an aborted query over a client no pool event reaches: without a listener, its socket dropping
+      // ends the process. The failure reaches Kysely as the rejected control query. Only after the login, because before it
+      // a listener would swallow errors that pg reports on the client alone.
+      this.once('connect', () => this.on('error', () => {}));
+    }
+
+    // `super.query`, so that a patch of `pg.Client.prototype.query` applies.
+    override query(...args: any[]): any {
+      const result: unknown = (super.query as (...args: any[]) => unknown).apply(this, args);
+
+      // Callbacks and submittables (a cursor) are not promises.
+      if (!(result instanceof Promise)) return result;
+
+      // Chained, not a detached `catch`: a rejection the caller leaves unhandled stays unhandled.
+      return result.then(undefined, (error: unknown) => {
+        if (endsSession(error)) this.end().catch(() => {});
+        throw error;
+      });
+    }
+  };
 }
 
 /** Kysely's Postgres compiler, with the text Kysely writes as it is checked (`compiler-text.ts`). */
