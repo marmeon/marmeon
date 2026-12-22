@@ -3,11 +3,32 @@ import { editableResponse } from './response.ts';
 /** Directives that let a shared cache store an answer or keep it fresh for others. */
 const SHARED = new Set(['public', 's-maxage', 'proxy-revalidate']);
 
+/** Headers a CDN or proxy obeys in place of `Cache-Control`. */
+const CDN_HEADERS: readonly string[] = ['cdn-cache-control', 'surrogate-control'];
+
 /**
- * Headers a CDN or proxy obeys in place of `Cache-Control`.
+ * Whether `name`, in any casing, is `CDN-Cache-Control` or `Surrogate-Control`, which a CDN obeys in place of `Cache-Control`.
+ * Every place that removes such headers asks here.
  * @internal
  */
-export const CDN_HEADERS: readonly string[] = ['cdn-cache-control', 'surrogate-control'];
+export function isCdnHeader(name: string): boolean {
+  return CDN_HEADERS.includes(name.toLowerCase());
+}
+
+/** Removes the headers {@link isCdnHeader} names. */
+function dropCdnHeaders(headers: Headers): void {
+  for (const name of [...headers.keys()].filter(isCdnHeader)) headers.delete(name);
+}
+
+/**
+ * Makes `headers` those of an answer no cache is to keep: `Cache-Control: no-store` in place of what was set, and none of the
+ * headers {@link isCdnHeader} names.
+ * @internal
+ */
+export function neverStore(headers: Headers): void {
+  headers.set('cache-control', 'no-store');
+  dropCdnHeaders(headers);
+}
 
 /** The most keys {@link SharedCacheWarnings} remembers: a key is a route, but a table that grows needs an end. */
 const MAX_WARNED = 500;
@@ -31,17 +52,17 @@ export function keepFromSharedCaches(response: Response): { response: Response; 
   const bare = directives.some((d) => d.name === 'private' && !d.qualified);
   const qualified = directives.some((d) => d.name === 'private' && d.qualified);
   const shared = directives.some((d) => SHARED.has(d.name));
-  const cdn = CDN_HEADERS.filter((name) => response.headers.has(name));
+  const cdn = [...response.headers.keys()].some(isCdnHeader);
 
-  if ((noStore || bare) && !qualified && !shared && cdn.length === 0) return { response, outcome: 'kept' };
+  if ((noStore || bare) && !qualified && !shared && !cdn) return { response, outcome: 'kept' };
 
   const editable = editableResponse(response);
   const rest = directives.filter((d) => !SHARED.has(d.name) && d.name !== 'private').map((d) => d.text);
 
   editable.headers.set('cache-control', (noStore ? rest : ['private', ...rest]).join(', '));
-  for (const name of cdn) editable.headers.delete(name);
+  dropCdnHeaders(editable.headers);
 
-  return { response: editable, outcome: shared || cdn.length > 0 ? 'downgraded' : 'changed' };
+  return { response: editable, outcome: shared || cdn ? 'downgraded' : 'changed' };
 }
 
 /**
