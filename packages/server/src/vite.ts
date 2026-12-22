@@ -36,8 +36,9 @@ const INSTALL =
  * peer: production servers never load it, `marmeon dev` and `marmeon build` need it.
  */
 export async function importVite(root: string): Promise<typeof import('vite')> {
-  // Only the app's node_modules chain counts, as for an ESM import: `require.resolve` would also search
-  // NODE_PATH, which pnpm's bin shims point at the store's hoisted packages — finding a Vite the app lacks.
+  // Only the app's node_modules chain counts: `require.resolve` would also search NODE_PATH, which pnpm's bin shims
+  // point at the store's hoisted packages — finding a Vite the app lacks. `require.resolve` below finds the file that
+  // `import()` loads: it passes over an empty folder, as this check does, and takes one with an index.js.
   if (!hasPackage(root, 'vite')) {
     throw new ViteSetupError(
       withCode('H5', `Vite is not installed in this app. \`marmeon dev\` and \`marmeon build\` need it: ${INSTALL}`),

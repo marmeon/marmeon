@@ -28,6 +28,7 @@ export { definingLocations } from './function-source.ts';
 export { findLockfile } from './discovery/trusted-folders.ts';
 export {
   findPackage,
+  inNodeModules,
   lenientPackageJsonText,
   nodeModulesSlot,
   packageJsonText,

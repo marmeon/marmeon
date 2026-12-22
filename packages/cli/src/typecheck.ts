@@ -30,7 +30,7 @@ export type TypecheckResult =
 /**
  * Type-checks the app with its own TypeScript (`tsc --noEmit -p <root>`), as `next build` does — so a renamed route,
  * a view that no longer exists or a wrong prop fails the build, not the user. TypeScript is looked up through the
- * app's `node_modules` chain, like an ESM import (pnpm's bin shims would point `require.resolve` elsewhere).
+ * app's `node_modules` chain with {@link findBin} (pnpm's bin shims would point `require.resolve` elsewhere).
  */
 export async function typecheckApp(root: string, options: { readonly pretty?: boolean } = {}): Promise<TypecheckResult> {
   if (!existsSync(join(root, 'tsconfig.json'))) return { status: 'skipped', reason: 'no tsconfig.json' };
@@ -92,7 +92,10 @@ function parseDiagnostics(plain: string, root: string, pretty: boolean): TypeDia
   return found;
 }
 
-/** `node_modules/<name>/<bin>` of the app (looked up through its `node_modules` chain), or undefined. */
+/**
+ * `node_modules/<name>/<bin>` of the app (looked up through its `node_modules` chain), or undefined. Only a
+ * `package.json` names a bin, so a folder without one is passed over.
+ */
 export function findBin(root: string, name: string, bin: string): string | undefined {
   for (let dir = resolve(root); ; dir = dirname(dir)) {
     const manifest = join(dir, 'node_modules', name, 'package.json');

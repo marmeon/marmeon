@@ -328,6 +328,40 @@ describe('registration site', () => {
     expect(userSite(stack)).toBe('/srv/app/modules/a/routes.ts:4');
   });
 
+  it.each([
+    ['a path that only contains the word node_modules', '/code/my-node_modules-tool/app/routes.ts'],
+    ['such a path as a file URL', 'file:///code/my-node_modules-tool/app/routes.ts'],
+    ['a folder with node: inside its name', '/srv/my-node:app/routes.ts'],
+  ])('keeps %s', (_label, file) => {
+    const path = file.replace(/^file:\/\//, '');
+
+    expect(userSite(`Error\n    at routes (${file}:4:3)`)).toBe(`${path}:4`);
+  });
+
+  it('judges the file of a frame, not the name of its function', () => {
+    expect(userSite('    at load_node_modules (/srv/app/routes.ts:4:3)')).toBe('/srv/app/routes.ts:4');
+  });
+
+  it('skips a pnpm path given as a file URL and an async frame of Node', () => {
+    const stack = [
+      'Error',
+      '    at get (file:///srv/app/node_modules/.pnpm/@marmeon+router@1.0.0/node_modules/@marmeon/router/dist/route.js:9:1)',
+      '    at async node:internal/modules/esm/loader:1:1',
+      '    at routes (file:///srv/app/modules/a/routes.ts:4:3)',
+    ].join('\n');
+
+    expect(userSite(stack)).toBe('/srv/app/modules/a/routes.ts:4');
+  });
+
+  it.each([
+    ['with a host', 'file://host/srv/node_modules/pkg/route.js'],
+    ['with an encoded slash', 'file:///srv/node_modules/a%2Fb/route.js'],
+  ])('passes over a node_modules frame whose file URL %s has no path', (_label, url) => {
+    const stack = ['Error', `    at get (${url}:9:1)`, '    at routes (/srv/app/routes.ts:4:3)'].join('\n');
+
+    expect(userSite(stack)).toBe('/srv/app/routes.ts:4');
+  });
+
   it('starts above the registrar method it is given', () => {
     function registerLikeAMethod() {
       return registrationSite(registerLikeAMethod);
