@@ -2153,6 +2153,543 @@ describe('TwoFactor: the session must still fit the account when the factor is s
   });
 });
 
+/**
+ * Makes `findById()` fail once for the first call outside a transaction after `arm()`: armed when the store's write is done, that call is the
+ * check after the commit, not the claim inside the transaction.
+ */
+function failingCheck(users: MemoryUsers, connections: Connections, meanwhile?: () => Promise<unknown>) {
+  const find = users.findById.bind(users);
+  let armed = false;
+  const check = { error: new Error('the user store went away'), threw: 0, arm: () => void (armed = true) };
+
+  vi.spyOn(users, 'findById').mockImplementation(async (...args) => {
+    if (armed && !connections.inTransaction()) {
+      armed = false;
+      check.threw++;
+      await meanwhile?.();
+      throw check.error;
+    }
+
+    return find(...args);
+  });
+
+  return check;
+}
+
+/** The remember-me token cannot be removed once, outside a transaction, after `arm()`. */
+function failingForget(signIns: SignInStore, connections: Connections) {
+  const forget = signIns.forgetToken.bind(signIns);
+  let armed = false;
+  const forgetting = { threw: 0, arm: () => void (armed = true) };
+
+  vi.spyOn(signIns, 'forgetToken').mockImplementation(async (cookie) => {
+    if (armed && !connections.inTransaction()) {
+      armed = false;
+      forgetting.threw++;
+      throw new Error('the token store went away');
+    }
+
+    return forget(cookie);
+  });
+
+  return forgetting;
+}
+
+/** Runs `after` once the store's `method` has written. */
+function afterWrite(method: 'confirm' | 'startSetup' | 'replaceRecoveryCodes', after: () => void) {
+  const write = TwoFactorStore.prototype[method] as (...args: unknown[]) => Promise<unknown>;
+
+  vi.spyOn(TwoFactorStore.prototype, method).mockImplementation(async function (this: TwoFactorStore, ...args: unknown[]) {
+    const written = await write.apply(this, args);
+
+    after();
+
+    return written as never;
+  });
+}
+
+/**
+ * Lets `TwoFactorStore.factors()` answer as `answer` does from the second sign-out of a first factor on (the third write of the session
+ * key: the sign-out before the transaction, the lock inside it, then that one).
+ */
+function factorsAfterSecondSignOut(users: MemoryUsers, answer: () => Promise<never[]>) {
+  const write = users.updateSessionKey.bind(users);
+  const read = TwoFactorStore.prototype.factors;
+  let writes = 0;
+
+  users.updateSessionKey = async (id, key, expected) => {
+    const wrote = await write(id, key, expected);
+
+    writes++;
+
+    return wrote;
+  };
+
+  vi.spyOn(TwoFactorStore.prototype, 'factors').mockImplementation(async function (this: TwoFactorStore, ...args) {
+    return writes >= 3 ? answer() : read.apply(this, args);
+  });
+}
+
+/** Runs `meanwhile` right before the second sign-out of a first factor writes the session key: after the check that follows the commit. */
+function beforeSecondSignOut(users: MemoryUsers, meanwhile: () => void) {
+  const write = users.updateSessionKey.bind(users);
+  let writes = 0;
+
+  users.updateSessionKey = async (id, key, expected) => {
+    if (++writes === 3) meanwhile(); // the sign-out before the transaction, the lock inside it, then this one
+
+    return write(id, key, expected);
+  };
+}
+
+describe('TwoFactor: a check after the commit that throws', () => {
+  /** A signed-in browser with a setup begun, and the code that confirms it. */
+  async function begun(booted: Booted, remember = false) {
+    const b = booted.browser();
+
+    await b.login(ada.email, 'secret', remember);
+    const { secret } = await b.tf('begin');
+
+    return { b, confirm: () => b.tf('confirm', { code: twoFactorCode(secret), password: 'secret' }) };
+  }
+
+  it('takes the factor and its recovery codes out again and hands on the error of the check, at confirm()', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { b, confirm } = await begun(booted);
+    const check = failingCheck(users, booted.connections);
+    const removal = vi.spyOn(TwoFactorStore.prototype, 'removeTotp');
+
+    afterWrite('confirm', check.arm);
+    try {
+      expect(await confirm()).toEqual({ thrown: check.error.message });
+      expect(check.threw).toBe(1);
+      expect(removal).toHaveBeenCalledWith(1, { lastFactor: false });
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.store.find(1)).toBeUndefined();
+    expect(await booted.store.remainingRecoveryCodes(1)).toBe(0);
+    expect(events.some((event) => event instanceof TwoFactorEnabled)).toBe(false);
+    expect(await b.tf('who')).toEqual({ id: 1 });
+    const again = await b.tf('begin');
+
+    expect(await b.tf('confirm', { code: twoFactorCode(again.secret), password: 'secret' })).toMatchObject({ ok: true });
+  });
+
+  it('takes the factor out again when the session really ended and dropping its remember-me token throws', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { b, confirm } = await begun(booted, true);
+    const forgetting = failingForget(booted.application.container.make(SignInStore), booted.connections);
+
+    afterWrite('confirm', () => {
+      users.keys.set(1, 'ended-elsewhere'); // AccountSessions.end() commits before the check that follows the transaction
+      forgetting.arm();
+    });
+    try {
+      expect(await confirm()).toEqual({ thrown: 'the token store went away' });
+      expect(forgetting.threw, 'the remember-me token of this device was reached').toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.store.find(1)).toBeUndefined();
+    expect(await booted.store.remainingRecoveryCodes(1)).toBe(0);
+    expect(await b.tf('who')).toEqual({ id: null });
+  });
+
+  it('logs a failing take-out once and hands on the error of the check, at confirm()', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { confirm } = await begun(booted);
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const check = failingCheck(users, booted.connections);
+    const failure = new Error('the database went away');
+
+    vi.spyOn(TwoFactorStore.prototype, 'removeTotp').mockRejectedValue(failure);
+    afterWrite('confirm', check.arm);
+    try {
+      expect(await confirm()).toEqual({ thrown: check.error.message });
+      expect(logged.mock.calls.filter(([message]) => message.includes('may be on without'))).toEqual([
+        [expect.stringContaining('a check after it did not pass'), { user: 1, error: failure }],
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each(SINK_FAILURES)('hands on the error of the check when the take-out fails too, with a logger that %s', async (sink) => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users, logger: failingLogger(sink) });
+    const unhandled = collectUnhandledRejections();
+    const { confirm } = await begun(booted);
+    const check = failingCheck(users, booted.connections);
+    const removal = vi.spyOn(TwoFactorStore.prototype, 'removeTotp').mockRejectedValue(new Error('the database went away'));
+
+    afterWrite('confirm', check.arm);
+    try {
+      expect(await confirm()).toEqual({ thrown: check.error.message });
+      expect(removal).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    await settle();
+    expect(unhandled).toEqual([]);
+  });
+
+  it('takes the setup out again and hands on the error of the check, at begin()', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const b = booted.browser();
+
+    await b.login();
+    const check = failingCheck(users, booted.connections);
+    const removal = vi.spyOn(TwoFactorStore.prototype, 'removeSetup');
+
+    afterWrite('startSetup', check.arm);
+    try {
+      expect(await b.tf('begin')).toEqual({ thrown: check.error.message });
+      expect(check.threw).toBe(1);
+      expect(removal).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.store.find(1)).toBeUndefined();
+    expect(await b.tf('who')).toEqual({ id: 1 });
+  });
+
+  it('takes the new recovery codes out again, warns that the old ones are gone and hands on the error of the check', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { b } = await enable(booted);
+    const warned = vi.spyOn(booted.application.container.make(Logger), 'warn');
+    const check = failingCheck(users, booted.connections);
+
+    events.length = 0;
+    afterWrite('replaceRecoveryCodes', check.arm);
+    try {
+      expect(await b.tf('regenerate')).toEqual({ thrown: check.error.message });
+      expect(check.threw).toBe(1);
+      expect(warned.mock.calls.filter(([message]) => message.includes('new codes out again'))).toEqual([
+        [expect.stringContaining('had ended or could not be checked'), { user: 1 }],
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.store.remainingRecoveryCodes(1)).toBe(0);
+    expect(await booted.store.factors(1)).toEqual(['totp']);
+    expect(events.some((event) => event instanceof RecoveryCodesGenerated)).toBe(false);
+  });
+
+  it.each([
+    ['begin', 'startSetup', 'removeSetup'],
+    ['regenerate', 'replaceRecoveryCodes', 'removeRecoveryCodes'],
+  ] as const)('logs a failing take-out and hands on the error of the check, at %s', async (method, write, undo) => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    let b = booted.browser();
+
+    if (method === 'regenerate') ({ b } = await enable(booted));
+    else await b.login();
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const warned = vi.spyOn(booted.application.container.make(Logger), 'warn');
+    const check = failingCheck(users, booted.connections);
+    const failure = new Error('the database went away');
+
+    vi.spyOn(TwoFactorStore.prototype, undo).mockRejectedValue(failure);
+    afterWrite(write, check.arm);
+    try {
+      expect(await b.tf(method)).toEqual({ thrown: check.error.message });
+      expect(logged.mock.calls.filter(([message]) => message.includes('taking it out again failed'))).toEqual([
+        [expect.stringContaining('had ended or could not be checked'), { user: 1, error: failure }],
+      ]);
+      // Nothing was taken out, so nothing says it was.
+      expect(warned.mock.calls.filter(([message]) => message.includes('new codes out again'))).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each([
+    ['begin', 'startSetup', 'What was stored was taken out again.'],
+    ['regenerate', 'replaceRecoveryCodes', 'The old codes were replaced by the commit and are gone: the owner makes new ones.'],
+  ] as const)('takes out what %s stored when the session ended after the commit', async (method, write, tail) => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    let b = booted.browser();
+
+    if (method === 'regenerate') ({ b } = await enable(booted));
+    else await b.login();
+    afterWrite(write, () => {
+      users.keys.set(1, 'ended-elsewhere'); // AccountSessions.end() commits before the check that follows the transaction
+    });
+    const caller = method === 'begin' ? 'begin' : 'regenerateRecoveryCodes';
+
+    try {
+      expect(await b.tf(method)).toEqual({ thrown: `twoFactor.${caller}(): the session ended while this was stored. ${tail}` });
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect((await booted.store.find(1))?.confirmed).toBe(method === 'begin' ? undefined : true);
+    expect(await booted.store.remainingRecoveryCodes(1)).toBe(0);
+    expect(await b.tf('who')).toEqual({ id: null });
+  });
+
+  it('takes the factor out again when the factors cannot be read after the second sign-out, and hands on that error', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { confirm } = await begun(booted);
+
+    factorsAfterSecondSignOut(users, async () => {
+      throw new Error('the factor store went away');
+    });
+    try {
+      expect(await confirm()).toEqual({ thrown: 'the factor store went away' });
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.store.find(1)).toBeUndefined();
+    expect(await booted.store.remainingRecoveryCodes(1)).toBe(0);
+    expect(events.some((event) => event instanceof TwoFactorEnabled)).toBe(false);
+  });
+
+  it.each([
+    ['the factors cannot be read', 'the factor store went away'],
+    ['the state does not report the authenticator', 'The TwoFactorState does not report the authenticator'],
+  ])('logs a failing take-out once when %s after the second sign-out', async (what, message) => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { confirm } = await begun(booted);
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const failure = new Error('the database went away');
+
+    vi.spyOn(TwoFactorStore.prototype, 'removeTotp').mockRejectedValue(failure);
+    factorsAfterSecondSignOut(users, async () => {
+      if (what === 'the factors cannot be read') throw new Error(message);
+
+      return [];
+    });
+    try {
+      expect(await confirm()).toEqual({ thrown: expect.stringContaining(message) });
+      expect(logged.mock.calls.filter(([entry]) => entry.includes('may be on without'))).toEqual([
+        [expect.stringContaining('a check after it did not pass'), { user: 1, error: failure }],
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('leaves the recovery codes it did not write alone when it takes the factor out', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { confirm } = await begun(booted);
+    const codes = async () => {
+      const stored = await booted.connections.get<any>().selectFrom(RECOVERY_CODES_TABLE).selectAll().execute();
+
+      return stored.map((row) => Number(row.created_at)); // the other row was made at 0
+    };
+    // Another request's code, written between the commit and the take-out.
+    const check = failingCheck(users, booted.connections, () =>
+      booted.connections
+        .get<any>()
+        .insertInto(RECOVERY_CODES_TABLE)
+        .values({ user_id: 1, code_hash: 'another', used_at: null, created_at: 0, updated_at: 0 })
+        .execute(),
+    );
+
+    afterWrite('confirm', check.arm);
+    try {
+      expect(await confirm()).toEqual({ thrown: check.error.message });
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.store.find(1)).toBeUndefined();
+    expect(await codes()).toEqual([0]);
+  });
+
+  it('takes the factor out while the factors cannot be read', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { confirm } = await begun(booted);
+    const check = failingCheck(users, booted.connections, async () => {
+      vi.spyOn(TwoFactorStore.prototype, 'factors').mockRejectedValue(new Error('the factor store went away'));
+    });
+
+    afterWrite('confirm', check.arm);
+    try {
+      expect(await confirm()).toEqual({ thrown: check.error.message });
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.store.find(1)).toBeUndefined();
+    expect(await booted.store.remainingRecoveryCodes(1)).toBe(0);
+  });
+
+  it('takes the factor out again and answers signed-out when the session ended before the second sign-out', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { b, confirm } = await begun(booted);
+
+    beforeSecondSignOut(users, () => void users.keys.set(1, 'ended-elsewhere'));
+    expect(await confirm()).toEqual({ ok: false, kind: 'signed-out' });
+    expect(await booted.store.find(1)).toBeUndefined();
+    expect(await booted.store.remainingRecoveryCodes(1)).toBe(0);
+    expect(events.some((event) => event instanceof TwoFactorEnabled || event instanceof RecoveryCodesGenerated)).toBe(false);
+    expect(await b.tf('who')).toEqual({ id: null });
+  });
+
+  it('throws and logs once when the take-out after that second sign-out fails', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { confirm } = await begun(booted);
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const failure = new Error('the database went away');
+
+    vi.spyOn(TwoFactorStore.prototype, 'removeTotp').mockRejectedValue(failure);
+    beforeSecondSignOut(users, () => void users.keys.set(1, 'ended-elsewhere'));
+    try {
+      expect(await confirm()).toEqual({ thrown: failure.message });
+      expect(logged.mock.calls).toEqual([[expect.stringContaining('may be on without'), { user: 1, error: failure }]]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('takes the factor out again when the second sign-out finds the session ended and then throws', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { b, confirm } = await begun(booted, true);
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const forgetting = failingForget(booted.application.container.make(SignInStore), booted.connections);
+
+    beforeSecondSignOut(users, () => {
+      users.keys.set(1, 'ended-elsewhere');
+      forgetting.arm();
+    });
+    let secondTimeLogged: unknown[] = [];
+
+    try {
+      expect(await confirm()).toEqual({ thrown: 'the token store went away' });
+      expect(forgetting.threw).toBe(1);
+      secondTimeLogged = logged.mock.calls.filter(([message]) => message.includes('a second time failed'));
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.store.find(1)).toBeUndefined();
+    expect(await booted.store.remainingRecoveryCodes(1)).toBe(0);
+    expect(events.some((event) => event instanceof TwoFactorEnabled)).toBe(false);
+    expect(await b.tf('who')).toEqual({ id: null });
+    expect(secondTimeLogged).toEqual([]);
+  });
+
+  it('keeps a confirmed factor and hands out its codes when the code attempts cannot be cleared', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { confirm } = await begun(booted);
+    const warned = vi.spyOn(booted.application.container.make(Logger), 'warn');
+    const clear = RateLimiter.prototype.clear;
+    const failure = new Error('the cache went away');
+    let armed = false;
+
+    vi.spyOn(RateLimiter.prototype, 'clear').mockImplementation(async function (this: RateLimiter, ...args) {
+      if (armed) throw failure;
+
+      return clear.apply(this, args);
+    });
+    afterWrite('confirm', () => void (armed = true));
+    try {
+      const done = await confirm();
+
+      expect(done).toMatchObject({ ok: true });
+      expect(done.recoveryCodes).toHaveLength(10);
+      expect(warned.mock.calls).toEqual([[expect.stringContaining('could not be cleared'), { user: 1, error: failure }]]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.store.factors(1)).toEqual(['totp']);
+    expect(events.some((event) => event instanceof TwoFactorEnabled)).toBe(true);
+  });
+
+  it('logs when the recovery codes cannot be taken out again', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { confirm } = await begun(booted);
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const check = failingCheck(users, booted.connections);
+    const failure = new Error('the database went away');
+
+    vi.spyOn(TwoFactorStore.prototype, 'removeRecoveryCodes').mockRejectedValue(failure);
+    afterWrite('confirm', check.arm);
+    try {
+      expect(await confirm()).toEqual({ thrown: check.error.message });
+      expect(logged.mock.calls.filter(([message]) => message.includes('may be on without'))).toEqual([
+        [expect.stringContaining('a check after it did not pass'), { user: 1, error: failure }],
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each([
+    ['the session was ended elsewhere, so the key write conflicts,', true],
+    ['its own key was written', false],
+  ])('takes the factor out again when %s and reading the key back throws', async (_, conflicts) => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { b, confirm } = await begun(booted);
+    const check = failingCheck(users, booted.connections);
+
+    beforeSecondSignOut(users, () => {
+      if (conflicts) users.keys.set(1, 'ended-elsewhere');
+      check.arm();
+    });
+    try {
+      expect(await confirm()).toEqual({ thrown: check.error.message });
+      expect(check.threw).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.store.find(1)).toBeUndefined();
+    expect(await booted.store.remainingRecoveryCodes(1)).toBe(0);
+    expect(events.some((event) => event instanceof TwoFactorEnabled)).toBe(false);
+    expect(await b.tf('who')).toEqual({ id: null });
+  });
+
+  it('keeps the factor and logs once when the second key write throws and the session still stands', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { b, confirm } = await begun(booted);
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const failure = new Error('the database went away');
+
+    beforeSecondSignOut(users, () => {
+      throw failure;
+    });
+    try {
+      expect(await confirm()).toEqual({ thrown: failure.message });
+      expect(logged.mock.calls).toEqual([[expect.stringContaining('a second time failed'), { user: 1, error: failure }]]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.store.factors(1)).toEqual(['totp']);
+    expect(await booted.store.remainingRecoveryCodes(1)).toBe(10);
+    expect(await b.tf('who')).toEqual({ id: 1 });
+  });
+});
+
 describe('TwoFactor: a failing log sink changes no outcome on a failure path', () => {
   it.each(SINK_FAILURES)(
     'rethrows the removal error when taking the factor out of an ended session fails, with a logger that %s',

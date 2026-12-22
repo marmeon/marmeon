@@ -63,7 +63,7 @@ export type ConfirmError =
   | { readonly kind: 'invalid-password' }
   | { readonly kind: 'invalid-code' }
   | { readonly kind: 'throttled'; readonly retryAfterSeconds: number; readonly account?: true }
-  /** The session ended while the factor was being set up (another device changed the password, `AccountSessions.end()`): nothing was stored. */
+  /** The session ended while the factor was being set up (another device changed the password, `AccountSessions.end()`): nothing is kept. */
   | { readonly kind: 'signed-out' };
 
 /** What the user needs to set up an authenticator app: the key to type, the `otpauth://` URI, and the QR code of it as one SVG path. */
@@ -257,7 +257,7 @@ export class TwoFactor {
    * Starts setting up an authenticator app: a new key, not yet in force. Needs a signed-in user with a recent confirmation
    * (`confirmedPassword()`: a password or a passkey); throws when an authenticator is already on (turn it off first), when no source of factors is bound
    * (`TwoFactorState` is still the default that knows none, so the factor would never be asked for) and for an account without a
-   * password (turning the factor on checks it, and signs the other devices out with a new session key), and when the session ends while the setup is stored (nothing is kept). On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql. Replaces an earlier unconfirmed key.
+   * password (turning the factor on checks it, and signs the other devices out with a new session key), and when the session ends while the setup is stored (nothing is kept). When the check of the session after the commit throws, the setup is taken out again (a failure to do that is logged) and you get that error. On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql. Replaces an earlier unconfirmed key.
    */
   async begin(): Promise<TotpSetup> {
     refuseInTransaction(this.#connections, 'TwoFactor.begin()');
@@ -310,7 +310,7 @@ export class TwoFactor {
    * `recoveryCodes` are the account's new codes, shown now and never again, when this is its first factor, else `null`.
    *
    * Order: the password check counts and the password is checked, the code budget counts, the code is checked without writing, the other devices are signed out, and
-   * only then the step is stored and the factor switched on. On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
+   * only then the step is stored and the factor switched on. When a check after the commit (of the session, or reading the factors) throws, the factor (with its new recovery codes) is taken out again (a failure to do that is logged) and you get that error. On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
    */
   async confirm(code: string, password: string): Promise<Result<{ recoveryCodes: readonly string[] | null }, ConfirmError>> {
     refuseInTransaction(this.#connections, 'TwoFactor.confirm()');
@@ -367,20 +367,19 @@ export class TwoFactor {
 
     if (!stored.value) return err({ kind: 'not-started' });
     // Once more now that the factor is committed, with a fresh read and no lock (also for a provider whose compare-and-set takes
-    // no lock): an ending that landed in between takes the factor out again. Before the second sign-out below, which
-    // writes the key anew.
-    if (!(await this.#auth[ACCOUNT_STILL_CLAIMED]())) {
-      try {
-        await this.#store.removeTotp(id, { lastFactor: (await this.#state.factors(id)).every((factor) => factor === 'totp') });
-      } catch (error) {
-        logQuietly(
-          this.#logger,
-          'error',
-          'Two-factor authentication was turned on for a session that had ended, and taking it out again failed: the factor may be on without its owner having set it up',
-          { user: id, error },
-        );
-        throw error;
-      }
+    // no lock): an ending that landed in between takes the factor out again, and so does a check that throws. Before the second
+    // sign-out below, which writes the key anew.
+    let claimed: boolean;
+
+    try {
+      claimed = await this.#auth[ACCOUNT_STILL_CLAIMED]();
+    } catch (error) {
+      await this.#takeOutConfirmed(id, hashes).catch(() => {}); // logged there; the error of the check is the one that counts
+      throw error;
+    }
+
+    if (!claimed) {
+      await this.#takeOutConfirmed(id, hashes);
 
       return err({ kind: 'signed-out' });
     }
@@ -388,10 +387,18 @@ export class TwoFactor {
     // Once more, now that the factor is committed: a session or remember-me token made in the window between the first sign-out and the
     // commit (its sign-in read "no factor") dies here. Later sign-ins see the factor and are held back. This device's token goes too,
     // as after a password change: the next sign-in makes a new one after the code.
+    // `false`, or a throw after which the session does not check out: it ended meanwhile (or nothing can tell), and the factor does not stay.
+    let stillSignedIn: boolean;
+
     try {
-      await this.#auth.updateSessionKey();
-      await this.#auth[DROP_REMEMBER_TOKEN]();
+      stillSignedIn = await this.#auth.updateSessionKey();
+      if (stillSignedIn) await this.#auth[DROP_REMEMBER_TOKEN]();
     } catch (error) {
+      if (!(await this.#auth[ACCOUNT_STILL_CLAIMED]().catch(() => false))) {
+        await this.#takeOutConfirmed(id, hashes).catch(() => {}); // logged there, as above
+        throw error;
+      }
+
       // The factor stays on (later sign-ins are asked for it); what is left to end are sessions that raced the activation: tell the operators.
       logQuietly(
         this.#logger,
@@ -402,18 +409,42 @@ export class TwoFactor {
       throw error;
     }
 
+    if (!stillSignedIn) {
+      await this.#takeOutConfirmed(id, hashes);
+
+      return err({ kind: 'signed-out' });
+    }
+
     this.#cookies.delete(this.#rememberCookie);
     // The state must see the factor, else sign-in would never ask for it: a state bound to something else than the store fails closed here.
-    if (!(await this.#state.factors(id)).includes('totp')) {
-      await this.#store.removeTotp(id, { lastFactor: (await this.#state.factors(id)).every((factor) => factor === 'totp') });
+    let reported: readonly SecondFactor[];
+
+    try {
+      reported = await this.#state.factors(id);
+    } catch (error) {
+      await this.#takeOutConfirmed(id, hashes).catch(() => {}); // logged there, as above
+      throw error;
+    }
+
+    if (!reported.includes('totp')) {
+      await this.#takeOutConfirmed(id, hashes).catch(() => {}); // logged there; the configuration error is what the caller has to see
       throw new Error(
-        'The TwoFactorState does not report the authenticator that was just confirmed: bind it to combineFactors(TwoFactorStore). The confirmation was rolled back.',
+        'The TwoFactorState does not report the authenticator that was just confirmed: bind it to combineFactors(TwoFactorStore). The confirmation is rolled back; a failure to do that is logged.',
       );
     }
 
     // Only the first factor proves anything about this session: a further one, set up with just the password, must not stand for the one already there.
     if (first) writeAuth(this.#session, 'twoFactorAt', this.#now(), this.#names);
-    await this.#limiter.clear(this.#codeKey('minute', id));
+    // Housekeeping: the factor is on, and a cache that fails must not cost the caller its recovery codes.
+    try {
+      await this.#limiter.clear(this.#codeKey('minute', id));
+    } catch (error) {
+      logQuietly(this.#logger, 'warn', 'Two-factor authentication was turned on, but its code attempts could not be cleared', {
+        user: id,
+        error,
+      });
+    }
+
     await this.#emit(new TwoFactorEnabled(user, 'totp'));
     if (first) await this.#emit(new RecoveryCodesGenerated(user));
 
@@ -424,7 +455,7 @@ export class TwoFactor {
    * New recovery codes, replacing all the old ones (spent or not); shown once. Needs a recent confirmation (`confirmedPassword()`: a
    * password or a passkey), a factor, and the password again in the same form — a passkey alone must not be able to void the owner's
    * codes. The check is counted per sign-in and account (see `Auth.checkPassword()`). `invalid-password` and `throttled` change nothing. Throws when the session ends while the codes are stored: if it ended
-   * before the write, nothing changes; if it ended after the commit, the new codes are taken out again and the old ones, replaced by that commit, are gone, so the owner makes new ones. On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
+   * before the write, nothing changes; if it ended after the commit, the new codes are taken out again and the old ones, replaced by that commit, are gone, so the owner makes new ones. The same happens to the codes when the check after the commit throws (a failure to do that is logged), and you get that error. On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
    */
   async regenerateRecoveryCodes(password: string): Promise<Result<readonly string[], PasswordCheckError>> {
     refuseInTransaction(this.#connections, 'TwoFactor.regenerateRecoveryCodes()');
@@ -525,8 +556,9 @@ export class TwoFactor {
 
   /**
    * Stores what a setup or new recovery codes need in the transaction that locks the signed-in account's row, so that a session that ended
-   * meanwhile (an account deleted and forgotten) stores nothing, and checks again after the commit, taking `undo` when the session ended in
-   * between. A session that ended throws, and the message says what holds; `leftBehind` names what the undo cannot bring back.
+   * meanwhile (an account deleted and forgotten) stores nothing, and checks again after the commit, running `undo` when the session ended in
+   * between or the check throws (that error is rethrown). A session that ended throws, and the message says what holds; `leftBehind` names
+   * what the undo cannot bring back.
    */
   async #storeForClaim(
     method: string,
@@ -556,29 +588,61 @@ export class TwoFactor {
       throw ended('Nothing was changed.');
     }
 
-    // Once more now that it is committed, with a fresh read and no lock: an ending that landed in between takes it out again.
-    if (!(await this.#auth[ACCOUNT_STILL_CLAIMED]())) {
+    const takeOut = async (): Promise<void> => {
       try {
         await undo();
       } catch (error) {
         logQuietly(
           this.#logger,
           'error',
-          `${caller} stored something for a session that had ended, and taking it out again failed`,
-          {
-            user: id,
-            error,
-          },
+          `${caller} stored something for a session that had ended or could not be checked, and taking it out again failed`,
+          { user: id, error },
         );
         throw error;
       }
 
       if (leftBehind !== undefined)
-        logQuietly(this.#logger, 'warn', `${caller} took the new codes out again for a session that had ended: ${leftBehind}`, {
-          user: id,
-        });
+        logQuietly(
+          this.#logger,
+          'warn',
+          `${caller} took the new codes out again for a session that had ended or could not be checked: ${leftBehind}`,
+          { user: id },
+        );
+    };
+    // Once more now that it is committed, with a fresh read and no lock: an ending that landed in between takes it out again, and so
+    // does a check that throws.
+    let claimed: boolean;
+
+    try {
+      claimed = await this.#auth[ACCOUNT_STILL_CLAIMED]();
+    } catch (error) {
+      await takeOut().catch(() => {}); // logged there; the error of the check is the one that counts
+      throw error;
+    }
+
+    if (!claimed) {
+      await takeOut();
 
       throw ended(leftBehind ?? 'What was stored was taken out again.');
+    }
+  }
+
+  /**
+   * Takes the authenticator just confirmed out again, with the recovery codes of `hashes` (the ones that call stored, no others); it reads no
+   * factors, so it works when they cannot be read. A failure is logged and thrown, since the factor may then be on.
+   */
+  async #takeOutConfirmed(id: AuthUserId, hashes: readonly string[] | null): Promise<void> {
+    try {
+      await this.#store.removeTotp(id, { lastFactor: false });
+      if (hashes !== null) await this.#store.removeRecoveryCodes(id, hashes);
+    } catch (error) {
+      logQuietly(
+        this.#logger,
+        'error',
+        'Two-factor authentication was turned on, but a check after it did not pass, and taking it out again failed: the factor may be on without its owner having set it up',
+        { user: id, error },
+      );
+      throw error;
     }
   }
 

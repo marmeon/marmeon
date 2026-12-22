@@ -99,7 +99,8 @@ export const CLAIM_ACCOUNT = Symbol('marmeon.auth.claimAccount');
 /**
  * The check of `CLAIM_ACCOUNT` without the lock: runs after every commit of what the caller stored (a provider whose compare-and-set takes no lock
  * needs it), and after a rollback that `CLAIM_ACCOUNT` asked for. `false`: the session ended meanwhile and is signed out; the
- * caller takes out what it stored. It assumes the caller's transaction was the outermost one. Shared through `@marmeon/auth/internal`
+ * caller takes out what it stored. When the check after a commit throws, the caller takes it out as well and rethrows that error.
+ * It assumes the caller's transaction was the outermost one. Shared through `@marmeon/auth/internal`
  * as `CLAIM_ACCOUNT` is.
  */
 export const ACCOUNT_STILL_CLAIMED = Symbol('marmeon.auth.accountStillClaimed');
