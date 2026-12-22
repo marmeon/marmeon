@@ -454,6 +454,16 @@ also when that `db.transaction()` rolls back, because Marmeon cannot tell its ca
 of a `startTransaction()` (`savepoint()`, `rollbackToSavepoint()`) hold nothing back, and neither does a transaction of a Kysely instance that is no Marmeon connection: work registered inside a
 repository `transaction()` bound to it waits for the `transaction()` around it. Code you start in a savepoint without awaiting it, and that registers `fn` only after the savepoint has ended,
 hands `fn` to the transaction around it even when the savepoint rolled back: await what you start there.
+A `transaction()` you start there is different: all its work belongs to the savepoint it began in, whenever it registers it. The
+exception is work that targets the default transaction, such as a search index write, registered after the savepoint ended: it
+follows that transaction.
+
+A `transaction()` on another connection commits its own rows by itself, but its after-commit work waits for the transaction around it and is
+dropped when that one rolls back. That holds in either order: also when you did not await the inner `transaction()` and it commits after the
+one around it has rolled back. Its rows on the other connection stay. A `db.transaction()` or `startTransaction()` of your own does
+not hold it back: its work waits for the `connections.transaction()` around it, also when that `db.transaction()` rolls back. To
+make it independent, start it in [`outsideTransaction()`](#outside-the-transaction).
+
 Work runs in the order you registered it, also when it was registered in savepoints.
 When `fn` fails, the `transaction()` call that committed throws its error, or an `AggregateError` when several failed: the data is
 committed by then. `fn` runs after the transaction has given up its connection, so it may open a transaction of its own, in a test with
@@ -527,7 +537,8 @@ savepoint (`tryInsert()` and `insertMany()`, for example), and a batch or flow o
 `startTransaction()` of your own rolls back, the after-rollback work of what it holds back runs once the outermost transaction has ended,
 also when that commits. The outermost `transaction()` throws a failure of it. Work registered directly in its callback is not held back: it belongs to the `transaction()` around it and runs only if that one rolls back.
 A savepoint that commits hands it on to the transaction
-around it. Outside a transaction it never runs. On a database with one connection (SQLite, or a test with `database: 'refresh'`),
+around it. When that transaction has already rolled back, because you did not await the inner one, `fn` runs once the outermost
+transaction has ended, or at once when none is open, and the call that ends last throws its failure. Outside a transaction it never runs. On a database with one connection (SQLite, or a test with `database: 'refresh'`),
 `fn` of a savepoint that rolls back runs while the transaction around it still holds that connection, so it cannot reach the
 database: a query in it throws a `TransactionError`. Marmeon's own cleanup after a reused remember-me cookie or a copied passkey, and
 the closing of an ended session's live streams, runs once the outermost transaction has ended. It does not run at the rollback of a
@@ -536,7 +547,9 @@ savepoint, so it can reach the database there.
 When `fn` fails, the error that rolled the transaction back is not lost: `transaction()` throws a `SuppressedError` whose `error`
 is the failure of `fn` and whose `suppressed` is the original error. For a savepoint of a repository, a batch or a flow, the
 `transaction()` of the repository, or the batch or dispatch call, throws it. After an `err` there is no error to keep, so
-`transaction()` throws the failure of `fn` itself, or an `AggregateError` when several failed.
+`transaction()` throws the failure of `fn` itself, or an `AggregateError` when several failed. When a call commits
+after the transaction around it rolled back and no other transaction is open, it throws the failure itself, or an `AggregateError` of
+several. When one further out is still open, the outermost `transaction()` throws it.
 
 A [unique job](queues.md#unique-jobs) does exactly this for you, so the lock of a unique dispatch needs no `afterRollback()` of
 your own.

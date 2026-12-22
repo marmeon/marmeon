@@ -26,12 +26,19 @@ export class TransactionFrame {
   #endedAt = 0;
   /** A transaction opened inside this one on the same connection (a savepoint), while it has not finished. */
   #child: TransactionFrame | undefined;
+  /**
+   * The number `transaction()` was called at, before it waited for its turn; a number of its own, so a begin and an end never tie
+   * (see `Pending.since`).
+   * @internal
+   */
+  readonly startedAt: number;
 
   /** @internal Built by runTransaction(). */
-  constructor(owner: object, label: string, parent: TransactionFrame | undefined) {
+  constructor(owner: object, label: string, parent: TransactionFrame | undefined, startedAt: number) {
     this.owner = owner;
     this.label = label;
     this.parent = parent;
+    this.startedAt = startedAt;
   }
 
   get state(): 'open' | 'committed' | 'rolled back' {
@@ -77,7 +84,10 @@ export class TransactionFrame {
     this.add(work.map((fn) => pending('rollback', () => fn())));
   }
 
-  /** The registration number the transaction ended at: end work registered up to it, in a transaction that rolled back, was undone with it. */
+  /**
+   * The registration number the transaction ended at: end work that counts as registered up to it (see `Pending.since`), in a
+   * transaction that rolled back, was undone with it.
+   */
   get endedAt(): number {
     return this.#endedAt;
   }
@@ -110,6 +120,11 @@ export type TransactionOutcome = 'committed' | 'rolled back';
  */
 export interface Pending {
   readonly order: number;
+  /**
+   * The number from which the entry counts as registered: `order`, or the begin of the outermost level it was inside of and
+   * has left. A level that ended before that number did not see the entry, whatever `order` says.
+   */
+  readonly since: number;
   readonly kind: 'commit' | 'rollback' | 'end';
   readonly run: (outcome: TransactionOutcome) => unknown;
   /** An `end` entry handed on from a level that rolled back: whatever the levels above do, it ran under a rollback. */
@@ -121,7 +136,9 @@ export interface Pending {
 let registered = 0;
 
 function pending(kind: Pending['kind'], run: Pending['run'], forHost = false): Pending {
-  return { order: ++registered, kind, run, undone: false, forHost };
+  const order = ++registered;
+
+  return { order, since: order, kind, run, undone: false, forHost };
 }
 
 /**
@@ -222,6 +239,8 @@ class SavepointScope {
   #state: 'open' | 'committed' | 'rolled back' = 'open';
   #pending: Pending[] = [];
   #endedAt = 0;
+  /** @internal */
+  readonly startedAt = ++registered;
 
   /** The level around this one on the connection of `host`: the innermost level on `host` the call chain is in, or `host` itself. */
   readonly around: SavepointScope | TransactionFrame;
@@ -247,7 +266,10 @@ class SavepointScope {
     return this.#state;
   }
 
-  /** The registration number the level ended at: end work registered up to it, in a level that rolled back, was undone with it. */
+  /**
+   * The registration number the level ended at: end work that counts as registered up to it (see `Pending.since`), in a level
+   * that rolled back, was undone with it.
+   */
   get endedAt(): number {
     return this.#endedAt;
   }
@@ -429,10 +451,12 @@ function settleHolder(holder: Holder, outcome: TransactionOutcome): void {
 
 /**
  * Hands work of a level that ended to `target`, or when that is not open, to the nearest open level or transaction around
- * it (a transaction continues in the level it began in, else the transaction around it). Work that was registered in a
- * level or transaction that rolled back on the way is undone (see `undo`); so is all of it when `rolledBack`. Returns what
- * nothing open was left to take: the caller runs it now. End work is never dropped. `via` is the side a scope passes work on
- * to: `around` for work for a host transaction ({@link addAfterCommitOf}), else `outward`.
+ * it (a transaction continues in the level it began in, else the transaction around it). Work that counts as registered in a
+ * level or transaction that rolled back on the way is undone (see `undo`); so is all of it when `rolledBack`. Leaving a level
+ * it was inside of moves an entry's `since` back to that level's begin: work of a transaction that began inside a level belongs
+ * to it, whenever it was registered. Returns what nothing open was left to take: the caller runs it now. End work is never
+ * dropped. `via` is the side a scope passes work on to: `around` for work for a host transaction ({@link addAfterCommitOf}),
+ * else `outward`. Work for a host that leaves an ended transaction is ordinary work from there on, as in `TransactionFrame.add`.
  */
 function handOver(
   entriesIn: readonly Pending[],
@@ -442,21 +466,35 @@ function handOver(
 ): Pending[] {
   let entries = rolledBack ? undoAll(entriesIn) : [...entriesIn];
   let current = target;
+  let side = via;
 
   while (current && current.state !== 'open' && entries.length > 0) {
-    if (current.state === 'rolled back') {
-      // Whatever reaches a holder that rolled back came from inside its level (see `Holder.add`), whenever it was registered.
-      const ended = current instanceof Holder ? Number.POSITIVE_INFINITY : current.endedAt;
+    const level = current;
+    // Whatever reaches a holder came from inside its level (see `Holder.add`), whenever it was registered. It has no begin of its own:
+    // levels share it, so it does not change `since`.
+    const holder = level instanceof Holder;
+    const ended = holder ? Number.POSITIVE_INFINITY : level.endedAt;
 
-      entries = entries.flatMap((entry) => {
-        if (entry.order > ended) return [entry];
-        const undone = undo(entry);
+    entries = entries.flatMap((entry) => {
+      // Registered by code that outlived the level: it belongs to the level around it.
+      if (entry.since > ended) return [entry];
+      const left = level.state === 'rolled back' ? undo(entry) : entry;
 
-        return undone ? [undone] : [];
-      });
+      if (!left) return [];
+
+      return [holder ? left : { ...left, since: Math.min(left.since, level.startedAt) }];
+    });
+
+    if (level instanceof SavepointScope) current = level[side];
+    else {
+      // The levels `around` of a host skip the transactions around it, and with them their rollbacks.
+      if (side === 'around') {
+        side = 'outward';
+        entries = entries.map((entry) => ({ ...entry, forHost: false }));
+      }
+
+      current = openedIn.get(level) ?? level.parent;
     }
-
-    current = current instanceof SavepointScope ? current[via] : (openedIn.get(current) ?? current.parent);
   }
 
   if (entries.length === 0) return [];
@@ -626,7 +664,8 @@ export function openTransactionOf(owner: object): TransactionFrame | undefined {
  * - **Committed:** nested, its after-commit, after-rollback and end work go to the transaction around it, or to the savepoint
  *   level of that transaction it began in, if any (see {@link runInSavepoint}), or to the levels of a {@link LevelHold} it
  *   began above (see {@link holdInLevels}); all still depend on that one; outermost,
- *   the after-commit work and the end work run — outside of any transaction — and the after-rollback work is dropped.
+ *   the after-commit work and the end work run — outside of any transaction — and the after-rollback work is dropped. When the
+ *   transaction around it has ended already (this one was not awaited), the work follows its outcome to the nearest open one.
  * - **Rolled back** (outermost or a savepoint): the after-commit work is dropped, and the after-rollback work runs at
  *   once — outside of any transaction — because what it was for is undone for good, whatever the transactions around it
  *   do. Its errors do not hide the error that rolled the transaction back (see {@link afterRollback}). Work for the end of
@@ -645,7 +684,9 @@ export async function runTransaction<R>(
   body: (frame: TransactionFrame) => Promise<R>,
   turn: <T>(run: () => Promise<T>) => Promise<T> = (run) => run(),
 ): Promise<R> {
-  const settle = await turn(() => runInside(owner, label, body));
+  // Taken before the turn: a level that rolls back while this one waits is one it was started in.
+  const startedAt = ++registered;
+  const settle = await turn(() => runInside(owner, label, startedAt, body));
 
   return settle();
 }
@@ -654,10 +695,11 @@ export async function runTransaction<R>(
 async function runInside<R>(
   owner: object,
   label: string,
+  startedAt: number,
   body: (frame: TransactionFrame) => Promise<R>,
 ): Promise<() => Promise<R>> {
   const parent = currentTransaction();
-  const frame = new TransactionFrame(owner, label, parent);
+  const frame = new TransactionFrame(owner, label, parent, startedAt);
 
   // Nested on the same connection: a savepoint — and only one at a time.
   transactionOf(owner)?.enterChild(frame);
@@ -683,33 +725,12 @@ async function runInside<R>(
     };
   }
 
-  const work = frame.finish('committed');
-
-  // Committed into the transaction around it, or into the savepoint level of that transaction it began in: all work waits
-  // for that one.
-  if (parent?.open) {
-    if (work.length > 0) (openedIn.get(frame) ?? parent).add(work);
-
-    return async () => result;
-  }
-
-  // The transaction around it finished while this one ran (not awaited): its end work waits for the nearest open one, if any.
-  const ends = handOverEnds(
-    work.filter((entry) => entry.kind === 'end'),
-    parent && (openedIn.get(frame) ?? parent),
-    false,
-  );
-  const run = inOrder(
-    work.filter((entry) => entry.kind === 'commit'),
-    ends,
-  );
+  // Committed: all its work waits for the transaction around it, or for the savepoint level of that transaction it began in. When that
+  // one has ended (this one was not awaited), the work follows its outcome to the nearest open one. With none left it is decided now.
+  const run = handOver(frame.finish('committed'), frame, false).filter((entry) => entry.kind !== 'rollback');
 
   return async () => {
-    const failures = await runOutside(run, 'committed');
-
-    if (failures.length === 1) throw failures[0];
-    if (failures.length > 1)
-      throw new AggregateError(failures, `${failures.length} pieces of after-commit work failed (the transaction is committed).`);
+    await runCommitted(run);
 
     return result;
   };
@@ -784,7 +805,11 @@ export function refuseSavepointOutside(host: TransactionFrame | undefined): void
  * over. Work for `host` registered through {@link addAfterCommitOf} waits for the levels on `host`.
  * - **Resolved:** the work of the call chain goes to the savepoint level or transaction the level was opened in, or to the
  *   levels of a {@link LevelHold} it began above. The work
- *   for `host` goes to the level around it on the connection of `host`, or to `host`. A transaction there that has finished (the level was not awaited) throws a {@link TransactionFinishedError}.
+ *   for `host` goes to the level around it on the connection of `host`, or to `host`. When what is there has ended (the level was not
+ *   awaited), the work follows its outcome to the nearest open one. With no open transaction left around the level, end work runs now
+ *   and the rest depends on how the levels and transactions on the way ended: all committed, after-commit and after-rollback
+ *   work throws a {@link TransactionFinishedError} (an `AggregateError` when end work failed too); one rolled back, after-commit
+ *   work is dropped and after-rollback work runs now, like end work.
  * - **Rejected:** the after-commit work is dropped and the after-rollback work runs at once, outside of any transaction;
  *   end work ({@link afterTransactionEnds}) is handed on marked as rolled back. Its failures are thrown like those of {@link runTransaction}; with none, the error of `body` is rethrown itself (so
  *   {@link errOfRollback} still reads an `err`).
@@ -823,19 +848,25 @@ export async function runInSavepoint<R>(
   }
 
   const work = scope.finish('committed');
-  const forHost = work.filter((entry) => entry.forHost);
-  const rest = work.filter((entry) => !entry.forHost && entry.kind !== 'end');
-  // End work does not depend on the outward level being open: it goes to the nearest open one.
-  const lost = handOverEnds(
-    work.filter((entry) => entry.kind === 'end'),
-    scope.outward,
-    false,
+  const left = inOrder(
+    handOver(
+      work.filter((entry) => !entry.forHost),
+      scope,
+      false,
+    ),
+    handOver(
+      work.filter((entry) => entry.forHost),
+      scope,
+      false,
+      'around',
+    ),
   );
+  const ends = left.filter((entry) => entry.kind === 'end');
+  // Nothing open was left around the level: its end work runs now, outside of any transaction. Nothing open is left to take the
+  // after-commit or after-rollback work either: refused loudly, after the end work ran.
+  const refused = ends.length < left.length ? [new TransactionFinishedError(frame.open ? host : frame)] : [];
 
-  if (rest.length > 0) scope.outward.add(rest);
-  if (forHost.length > 0) scope.around.add(forHost);
-  // Nothing open was left around the level: its end work runs now, outside of any transaction.
-  if (lost.length > 0) await runEndsNow(lost);
+  await runCommitted(ends, refused);
 
   return result;
 }
@@ -886,7 +917,8 @@ export function endLevelHold(hold: LevelHold, outcome: TransactionOutcome): void
  * ({@link runInSavepoint}) the call chain is in, so a level that rolls back drops it. With no level of `frame` in between,
  * it throws a {@link TransactionFinishedError} when `frame` is in the call chain but finished, and a
  * {@link TransactionError} when `frame` is neither in the call chain nor has a level in it: no level that could gate the
- * work is known.
+ * work is known. Registered after that savepoint level ended, `work` follows `frame`, also from a transaction that began in
+ * the level.
  */
 export function addAfterCommitOf(frame: TransactionFrame, work: () => unknown): void {
   const level = innermostLevelOf(frame);
@@ -946,13 +978,30 @@ async function runOutside(work: readonly Pending[], outcome: TransactionOutcome)
   return errors;
 }
 
-/** Runs end work that nothing open was left to take, outside of any transaction. Failures are thrown like those of after-commit work. */
-async function runEndsNow(work: readonly Pending[]): Promise<void> {
-  const failures = await runOutside(work, 'committed');
+/**
+ * Runs work after a commit, outside of any transaction, and throws its failures after those of `first`: one itself, several as
+ * an `AggregateError`.
+ */
+async function runCommitted(work: readonly Pending[], first: readonly unknown[] = []): Promise<void> {
+  const failures = [...first];
+  let undoneFailed = false;
+
+  for (const entry of work) {
+    const failed = await runOutside([entry], 'committed');
+
+    if (failed.length > 0 && entry.undone) undoneFailed = true;
+    failures.push(...failed);
+  }
 
   if (failures.length === 1) throw failures[0];
-  if (failures.length > 1)
-    throw new AggregateError(failures, `${failures.length} pieces of after-commit work failed (the transaction is committed).`);
+  if (failures.length > 1) {
+    throw new AggregateError(
+      failures,
+      undoneFailed
+        ? `${failures.length} pieces of work failed (the transaction is committed; work of a transaction or savepoint that rolled back is among them).`
+        : `${failures.length} pieces of after-commit work failed (the transaction is committed).`,
+    );
+  }
 }
 
 function messageOf(error: unknown): string {
@@ -983,8 +1032,11 @@ export async function afterCommit(fn: () => unknown): Promise<void> {
  * Runs `fn` right after the current (innermost) transaction, or the savepoint it was registered in (a nested `transaction()`
  * or a savepoint of the same transaction), rolls back, outside of any transaction; never after a commit or
  * outside a transaction — to undo work done outside it on its behalf. When that savepoint committed and a level around it that is
- * no `transaction()` of its own (a `db.transaction()`) then rolls back, `fn` runs once the outermost transaction has ended. An error of `fn` does not hide the rollback's:
- * `transaction()` throws a `SuppressedError`. See docs/transactions.md#after-a-rollback.
+ * no `transaction()` of its own (a `db.transaction()`) then rolls back, `fn` runs once the outermost transaction has ended. When a
+ * transaction around it had rolled back before this one committed, `fn` runs once the outermost has ended, or at once when none is
+ * open. An error of `fn` does not hide the rollback's: `transaction()` throws a `SuppressedError`. A call that commits
+ * after the transaction around it rolled back throws the failure itself, or an `AggregateError` of several, when no transaction is
+ * open any more; otherwise the outermost one throws it. See docs/transactions.md#after-a-rollback.
  */
 export async function afterRollback(fn: () => unknown): Promise<void> {
   const frame = currentTransaction();
@@ -1000,10 +1052,13 @@ export async function afterRollback(fn: () => unknown): Promise<void> {
  * outcome is `'committed'` only when every level it was registered in and every level above it committed; a savepoint
  * (a nested `transaction()`, a level of {@link runInSavepoint} or a `db.transaction()` of your own) that rolled back makes it `'rolled back'`. It never
  * runs earlier, at that savepoint's rollback, and is never dropped: when no open transaction is left around, it runs at
- * once. That makes it `'rolled back'` only for work registered while that level was open; work a timer registers after
- * the level ended follows the level around it. Registered after the transaction of the call chain finished (not awaited),
+ * once. That makes it `'rolled back'` only for work registered while that level was open, and for work of a transaction that
+ * began in that level, whenever it was registered; a `db.transaction()` holds a nested `transaction()` on its own connection only,
+ * not one on another connection. Work a timer registers after the level ended follows the level around it. Registered after the transaction of the call chain finished (not awaited),
  * it goes to the nearest open transaction instead of failing. Its errors are thrown like those of after-rollback work when the outermost transaction
- * rolled back, and like those of after-commit work when it committed.
+ * rolled back, and like those of after-commit work when it committed. A call that commits after the
+ * transaction around it rolled back throws the failure itself, or an `AggregateError` of several, when no transaction is open any
+ * more; otherwise the outermost one throws it.
  */
 export async function afterTransactionEnds(fn: (outcome: TransactionOutcome) => unknown): Promise<void> {
   const context = storage.getStore();
@@ -1019,7 +1074,7 @@ export async function afterTransactionEnds(fn: (outcome: TransactionOutcome) => 
 
   const lost = handOverEnds([pending('end', fn)], target, false);
 
-  if (lost.length > 0) await runEndsNow(lost);
+  if (lost.length > 0) await runCommitted(lost);
 }
 
 /**
