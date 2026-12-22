@@ -51,7 +51,7 @@ export function connectionError(context: Pick<DriverContext, 'name' | 'target'>,
         ? `${error.code}: ${error.message}`
         : (error as { code?: unknown } | null)?.code === 'PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED'
           ? // The driver's own message tells to switch on an option that a URL cannot set.
-            "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED: the server needs the password over an encrypted connection, and Marmeon asks a server for its public key instead only on a loopback host: set ssl-mode=REQUIRED or stricter in DB_URL, or in the url of the connection's definition. A connection given by DB_HOST or by parts needs such a URL for that."
+            "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED: the server needs the password over an encrypted connection, and Marmeon asks a server for its public key instead only on a loopback host: set ssl-mode=VERIFY_CA with ssl-ca, or VERIFY_IDENTITY, in DB_URL, or in the url of the connection's definition (REQUIRED encrypts too, but sends the password to whoever answers). A connection given by DB_HOST or by parts needs such a URL for that."
           : error instanceof Error && typeof (error as { path?: unknown }).path === 'string'
             ? `${(error as { code?: string }).code ?? 'error'}: a certificate or key file named in the URL (sslcert, sslkey, sslrootcert) could not be read`
             : error instanceof Error

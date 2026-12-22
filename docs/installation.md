@@ -160,8 +160,8 @@ uses for every query. You switch to PostgreSQL in four steps:
 For MySQL (8.4 or newer; MariaDB is not supported) the steps are the same with `pnpm add mysql2@^3` and `DB_DRIVER=mysql`; the port
 defaults to `3306` and the user to `root`, and `DB_URL` is `mysql://user:secret@host:3306/app`. The test database must exist, and the role in
 `.env.test` needs the right to create and drop databases. A MySQL server over a network needs TLS: set `DB_URL` with
-`ssl-mode=REQUIRED` or stricter. A Docker service name such as `mysql` is a network host too. [MySQL](database.md#mysql) lists the
-rest.
+`ssl-mode=VERIFY_CA` and `ssl-ca`, or with `VERIFY_IDENTITY`. A Docker service name such as `mysql` is a network host too.
+[MySQL](database.md#mysql) lists the rest and says what `REQUIRED` leaves open.
 
 ### Security from the start
 

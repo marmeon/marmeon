@@ -187,11 +187,16 @@ Over TCP without TLS, a password account of MySQL (`caching_sha2_password`) can 
 asks for it until it remembers the password: at the first login after it starts, at the first login of a new account, after a password
 change and after `flush privileges`. Marmeon lets the driver fetch that key only when the host is `localhost`, an address in
 `127.0.0.0/8` written as four numbers, or the IPv6 loopback `::1`. Anyone on a network path could answer with a key of their own and
-read the password. A short form such as `127.1` or another name of the machine counts as a network host, and so does a Docker service
-name such as `mysql`. There the login fails with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`, even if the same login worked before. Set
-`ssl-mode=REQUIRED` or stricter in the URL. A connection given by `DB_HOST` or by the parts of a definition has no `ssl-mode`, so give
-it a `url` (`DB_URL`). `REQUIRED` does not verify the server: on a network you do not trust, use `VERIFY_IDENTITY` or `VERIFY_CA`.
-A socket needs neither.
+read the password. `localhost` is taken at its word: Marmeon does not check what the machine resolves it to. A short form such as
+`127.1` or another name of the machine counts as a network host, and so does a Docker service name such as `mysql`. There the login
+fails with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`, even if the same login worked before.
+
+Set `ssl-mode` in the URL for such a host. Use `VERIFY_CA` with `ssl-ca` naming the server's certificate authority (MySQL writes its
+own as `ca.pem` into its data directory), or `VERIFY_IDENTITY` for a certificate made for the host name. Without `ssl-ca`,
+`VERIFY_CA` accepts a certificate of any public authority, whatever name it was made for. `REQUIRED` lets the login pass as well, but
+it does not verify the server, so the password goes to whoever answers: use it only on a network you trust. A connection given by
+`DB_HOST` or by the parts of a definition has no `ssl-mode`, so give it a `url` (`DB_URL`). A connection over a socket needs no TLS
+and no key of the server.
 
 Every connection of the pool is set up before its first query, and read back:
 

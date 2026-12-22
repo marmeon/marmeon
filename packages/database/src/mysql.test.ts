@@ -314,7 +314,7 @@ describe('connectionError for mysql2', () => {
     );
 
     expect(error.message).toBe(
-      `${prefix}PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED: the server needs the password over an encrypted connection, and Marmeon asks a server for its public key instead only on a loopback host: set ssl-mode=REQUIRED or stricter in DB_URL, or in the url of the connection's definition. A connection given by DB_HOST or by parts needs such a URL for that.`,
+      `${prefix}PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED: the server needs the password over an encrypted connection, and Marmeon asks a server for its public key instead only on a loopback host: set ssl-mode=VERIFY_CA with ssl-ca, or VERIFY_IDENTITY, in DB_URL, or in the url of the connection's definition (REQUIRED encrypts too, but sends the password to whoever answers). A connection given by DB_HOST or by parts needs such a URL for that.`,
     );
     expect(error.message).not.toContain('allowPublicKeyRetrieval');
   });
@@ -1597,7 +1597,7 @@ describe.runIf(MYSQL_URL !== undefined)('a Connections with a MySQL connection',
 
         expect(refused).toBeInstanceOf(DatabaseConnectionError);
         expect((refused as Error).message).toContain('PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED');
-        expect((refused as Error).message).toContain('ssl-mode=REQUIRED');
+        expect((refused as Error).message).toContain('ssl-mode=VERIFY_CA');
         expect((refused as Error).message).not.toContain(password);
         expect((refused as Error).message).not.toContain('allowPublicKeyRetrieval');
         expect(await login(accounts[0], '127.1', '?ssl-mode=REQUIRED')).toEqual([{ one: 1 }]);

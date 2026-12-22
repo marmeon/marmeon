@@ -257,7 +257,7 @@ export function mysqlConnection(url: string, override?: number): import('mysql2'
     user,
     password,
     database,
-    // Whoever answers on the network path could hand out a key of their own and read the password: asked for only where no network is.
+    // Whoever answers on the network path could hand out a key of their own and read the password: asked for only on a loopback host.
     allowPublicKeyRetrieval: !encrypted && isLoopback(host),
     ...(given.has('socket') ? { socketPath: given.get('socket')! } : {}),
     ...(encrypted ? { ssl: tls(mode, given) } : {}),
@@ -279,6 +279,7 @@ export function mysqlConnection(url: string, override?: number): import('mysql2'
 /**
  * Whether the host {@link parseMysqlUrl} returns, decoded and without brackets, is `localhost`, an address of 127.0.0.0/8 in four numbers
  * or `::1`. Any other name or form counts as a network host.
+ * `localhost` is taken at its word: what the machine resolves it to is not checked.
  */
 function isLoopback(host: string): boolean {
   return host === 'localhost' || host === '::1' || (isIPv4(host) && host.startsWith('127.'));
