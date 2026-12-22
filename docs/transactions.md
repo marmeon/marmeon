@@ -410,6 +410,13 @@ Once Kysely has released the connection of such a transaction, a statement that 
 
 A statement that is still running when the callback returns is no exception: if it fails while the transaction is still open, the transaction is rolled back and throws D24, as described under [Nested transactions](#nested-transactions).
 
+## While the schema is read
+
+A statement can have to wait until Marmeon has read the schema of the database, and statements share that read.
+A statement does not wait long for a read on another connection, because that read may itself wait for a row lock that your transaction holds.
+After about a second, one waiting statement reads the schema on its own connection, and the others use that read.
+When several connections are blocked like this, it can take about a second for each of them.
+
 ## After the commit
 
 Some work must happen only for data that exists: a mail, a cache write, a call to another service. `afterCommit(fn)` runs `fn`

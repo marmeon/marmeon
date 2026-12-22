@@ -97,17 +97,20 @@ export interface SchemaSource {
 /** How soon a refused connection looks at the database again. */
 const RECHECK_MS = 1000;
 
-const refusals = new WeakSet<object>();
+/** How old a load on another connection may get before a caller that waits for it loads on its own ({@link SchemaMetadata.refresh}). */
+const LOAD_WAIT_MS = 1000;
 
-/** @internal — marks `error` as the refusal of a connection that must no longer send the schema load ({@link SchemaMetadata.refresh}). */
-export function refusedLoad<T extends object>(error: T): T {
-  refusals.add(error);
-
-  return error;
-}
-
-function isRefusedLoad(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && refusals.has(error);
+/** One load of the schema. Loads overlap when one takes longer than {@link LOAD_WAIT_MS}. */
+interface Load {
+  /** The connection it runs on, as the driver knows it. */
+  readonly owner: object;
+  readonly startedAt: number;
+  /** Counts up with every load: an older one does not publish over a newer one. */
+  readonly order: number;
+  /** The change counter at its start: unchanged at its end, what it read is current. */
+  readonly changes: number;
+  /** It failed, outside a transaction and as the current load: the callers that waited for it fail with its error. */
+  failed: boolean;
 }
 
 /**
@@ -120,6 +123,7 @@ function isRefusedLoad(error: unknown): boolean {
  * from the database's catalog, **on the connection being acquired** — never through the pool. A lookup through the `Kysely` instance
  * from inside a transaction would wait for the very connection the transaction holds: on SQLite (one connection) forever, on
  * Postgres it would quietly take a second one. There schema changes mark it stale; the next acquired connection loads it again.
+ * Connections that ask while a load runs share it, for a limited time ({@link refresh}).
  */
 export class SchemaMetadata {
   readonly #driver: Driver;
@@ -144,7 +148,13 @@ export class SchemaMetadata {
   /** Postgres: the `server_encoding` of the database, once asked; `undefined` until then and when it could not be asked. */
   #encoding: string | undefined;
   #stale = true;
-  #loading: Promise<void> | undefined;
+  /** Counts the changes that made the metadata stale, see {@link #outdate}. */
+  #changes = 0;
+  /** The load that callers wait for: the newest one, until it ends or an older one brings the metadata up to date. */
+  #loading: (Load & { readonly done: Promise<void> }) | undefined;
+  #loads = 0;
+  /** The {@link Load.order} of the load whose facts are published. */
+  #publishedOrder = 0;
   /** Connections whose open transaction changed the schema: what was loaded may be their own, uncommitted view. */
   readonly #changing = new Set<object>();
   /** The connection the loaded metadata was read on — its view, while it holds a schema change. */
@@ -234,7 +244,7 @@ export class SchemaMetadata {
   }
 
   /**
-   * Whether a query may be compiled with what is loaded, synchronously: loaded, not stale, not loading, and no open
+   * Whether a query may be compiled with what is loaded, synchronously: loaded, not stale, no load that callers wait for, and no open
    * transaction has changed the schema (or sees one of its own, see {@link during}). Otherwise the connection resolves its
    * placeholders once it runs it.
    */
@@ -290,7 +300,13 @@ export class SchemaMetadata {
 
   invalidate(): void {
     if (this.#managed) return;
+    this.#outdate();
+  }
+
+  /** What is loaded, or being loaded, no longer counts as current. */
+  #outdate(): void {
     this.#stale = true;
+    this.#changes++;
   }
 
   /**
@@ -303,14 +319,14 @@ export class SchemaMetadata {
     this.#handedOver = false;
     this.#ready = false;
     this.#refused = undefined;
-    this.#stale = true;
+    this.#outdate();
   }
 
   /** A transaction on `connection` changed the schema: not fresh until it ends ({@link release}). */
   hold(connection: object): void {
     if (this.#managed) return;
     this.#changing.add(connection);
-    this.#stale = true;
+    this.#outdate();
     if (!this.#idle) {
       let resolve!: () => void;
       const promise = new Promise<void>((r) => (resolve = r));
@@ -327,7 +343,7 @@ export class SchemaMetadata {
   /** The transaction on `connection` ended — committed or rolled back: load again. */
   release(connection: object): void {
     if (!this.#changing.delete(connection)) return;
-    this.#stale = true;
+    this.#outdate();
     if (this.#changing.size === 0) {
       this.#idle?.resolve();
       this.#idle = undefined;
@@ -336,22 +352,55 @@ export class SchemaMetadata {
 
   /**
    * Loads what is stale, on `connection` — called by the driver whenever it hands out a connection. `owner` is the connection as
-   * the driver knows it (`connection` may be a view of it). A load that fails fails the callers that waited for it with the same error,
-   * except when the starter's connection refused it ({@link refusedLoad}: its transaction is over): the callers that waited then look
-   * again and load on their own connection.
+   * the driver knows it (`connection` may be a view of it), `inTransaction` whether the load runs inside a transaction of it.
+   * Callers share one load. A caller on another connection waits for it only until it is {@link LOAD_WAIT_MS} old: the load may be
+   * queued behind a lock that this caller's transaction holds, a wait the database cannot see. The first caller to give up starts a
+   * load on its own connection, and the others wait for that one the same way. A load that fails while it is still the current one
+   * fails the callers that waited for it with the same error, unless it ran inside a transaction: the error may be that transaction's
+   * own (it is aborted, over, or waited too long for a lock), so those callers look again: one of them
+   * loads on its own connection, and the others wait for that load.
    */
-  async refresh(connection: DatabaseConnection, owner: object = connection): Promise<void> {
+  async refresh(connection: DatabaseConnection, owner: object = connection, inTransaction = false): Promise<void> {
     // A load already under way may predate the latest change: wait for it, then look again.
     while (this.#loading || this.#stale) {
-      const started = this.#loading === undefined;
+      const current = this.#loading;
+      // The same connection has no limit: another load would only queue behind this one.
+      const left = !current || current.owner === owner ? Infinity : current.startedAt + LOAD_WAIT_MS - performance.now();
 
-      this.#loading ??= this.#load(connection, owner).finally(() => (this.#loading = undefined));
-      try {
-        await this.#loading;
-      } catch (error) {
-        if (started || !isRefusedLoad(error)) throw error;
-      }
+      if (current && left > 0) {
+        try {
+          await settledWithin(current.done, left);
+        } catch (error) {
+          if (current.failed) throw error;
+        }
+      } else await this.#start(connection, owner, inTransaction);
     }
+  }
+
+  #start(connection: DatabaseConnection, owner: object, inTransaction: boolean): Promise<void> {
+    const load: Load = { owner, startedAt: performance.now(), order: ++this.#loads, changes: this.#changes, failed: false };
+    const done = this.#load(connection, load).then(
+      () => {
+        const unchanged = load.changes === this.#changes;
+
+        // Also for an overtaken load: a database that takes longer than the limit would otherwise never count as loaded.
+        if (unchanged) this.#stale = false;
+        if (unchanged || this.#loading === load) this.#loading = undefined;
+      },
+      (error: unknown) => {
+        if (this.#loading === load) {
+          load.failed = !inTransaction;
+          this.#stale = true;
+          this.#loading = undefined;
+        }
+
+        throw error;
+      },
+    );
+
+    this.#loading = Object.assign(load, { done });
+
+    return done;
   }
 
   /**
@@ -361,8 +410,12 @@ export class SchemaMetadata {
    * uncommitted view nor the committed one it is about to replace — so this waits until it ends, at most `limit` ms, then throws.
    * The connection holding the change resolves with its own view.
    */
-  async settle(connection: DatabaseConnection, owner: object, { limit, name }: { limit: number; name: string }): Promise<void> {
-    if (this.#managed) return this.refresh(connection, owner);
+  async settle(
+    connection: DatabaseConnection,
+    owner: object,
+    { limit, name, inTransaction = false }: { limit: number; name: string; inTransaction?: boolean },
+  ): Promise<void> {
+    if (this.#managed) return this.refresh(connection, owner, inTransaction);
     const deadline = Date.now() + limit;
 
     for (;;) {
@@ -371,10 +424,10 @@ export class SchemaMetadata {
         continue;
       }
 
-      await this.refresh(connection, owner);
+      await this.refresh(connection, owner, inTransaction);
       if (this.#idle && !this.#changing.has(owner)) continue;
       if (this.#changing.has(owner) && this.#loadedOn !== owner) {
-        this.#stale = true; // loaded on another connection: not this transaction's view
+        this.#outdate(); // loaded on another connection: not this transaction's view
         continue;
       }
 
@@ -402,17 +455,21 @@ export class SchemaMetadata {
     }
   }
 
-  async #load(connection: DatabaseConnection, owner: object): Promise<void> {
-    // Stale from here on only if a schema change happens while loading.
-    this.#stale = false;
-    try {
-      if (this.#driver === 'pgsql' && this.#encoding === undefined) await this.#learnEncoding(connection);
-      if (this.#managed) await this.#loadMigrated(connection);
-      else await this.#loadCatalog(connection, owner);
-    } catch (error) {
-      this.#stale = true;
-      throw error;
-    }
+  async #load(connection: DatabaseConnection, load: Load): Promise<void> {
+    if (this.#driver === 'pgsql' && this.#encoding === undefined) await this.#learnEncoding(connection);
+    if (this.#managed) await this.#loadMigrated(connection, load);
+    else await this.#loadCatalog(connection, load);
+  }
+
+  /** Publishes what `load` read, unless a newer load has published, or what is loaded is current already: `false` then. */
+  #adopt(facts: Facts, { order, changes }: Load): boolean {
+    // Current with no change since this load began: another one read it, maybe as the view of a transaction that changes the schema.
+    if (order < this.#publishedOrder || (this.#loaded && !this.#stale && changes === this.#changes)) return false;
+    this.#publishedOrder = order;
+    this.#published = this.#current = facts;
+    this.#loaded = true;
+
+    return true;
   }
 
   /** Asks the server for its encoding, once: it is fixed for a database. An answer that does not come leaves it unknown, which every reader treats as the most careful case. */
@@ -430,19 +487,17 @@ export class SchemaMetadata {
     }
   }
 
-  /** Throws when the catalog cannot be read: nothing is loaded then, and every query of the connection fails (stale stays set). */
-  async #loadCatalog(connection: DatabaseConnection, owner: object): Promise<void> {
+  /** Throws when the catalog cannot be read: this load then publishes nothing. */
+  async #loadCatalog(connection: DatabaseConnection, load: Load): Promise<void> {
     const found = await introspect(catalogRunnerOn(connection, this.#driver), this.#driver);
 
     // Not a database Marmeon migrates: with its record of migrations the catalog alone would hide what the migrations say.
     assertNotMigrated(found.columns, this.#name);
-    this.#published = this.#current = factsFrom(found, this.#driver);
-    this.#loadedOn = owner;
-    this.#loaded = true;
+    if (this.#adopt(factsFrom(found, this.#driver), load)) this.#loadedOn = load.owner;
   }
 
   /** The schema of the migration files, once the database is known to have the migrations they stand for. */
-  async #loadMigrated(connection: DatabaseConnection): Promise<void> {
+  async #loadMigrated(connection: DatabaseConnection, load: Load): Promise<void> {
     if (this.#refused && Date.now() - this.#refused.at < RECHECK_MS) throw this.#refused.error;
     if (this.#handedOver) return;
     const generation = this.#generation;
@@ -463,22 +518,39 @@ export class SchemaMetadata {
             async (text) => (await connection.executeQuery<any>(CompiledQuery.raw(text))).rows,
           );
 
-          if (unknown.length > 0) this.#source?.ahead?.(unknown);
+          // Said once: not by a load that another one was faster than.
+          if (unknown.length > 0 && !this.#ready) this.#source?.ahead?.(unknown);
         }
       } catch (error) {
         // The migrator of this process handed over meanwhile, or a reload came: the refusal is out of date.
         if (this.#handedOver || this.#generation !== generation) return;
-        if (error instanceof MigrationStateError) this.#refused = { error, at: Date.now() };
+        if (error instanceof MigrationStateError) {
+          // Another load made the connection ready meanwhile: this refusal is out of date too.
+          if (this.#ready) return;
+          this.#refused = { error, at: Date.now() };
+        }
+
         throw error;
       }
 
       if (this.#handedOver || this.#generation !== generation) return;
       this.#ready = true;
+      this.#refused = undefined;
     }
 
-    this.#projection = projection;
-    this.#published = this.#current = factsOfProjection(projection, this.#driver);
-    this.#loaded = true;
+    if (this.#adopt(factsOfProjection(projection, this.#driver), load)) this.#projection = projection;
+  }
+}
+
+/** Waits for `work`, at most `ms`; an error of `work` within that time is thrown. */
+async function settledWithin(work: Promise<void>, ms: number): Promise<void> {
+  if (ms === Infinity) return work;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    await Promise.race([work, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
