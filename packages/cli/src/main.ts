@@ -26,7 +26,7 @@ import { loadApplication, redactorAfter } from './load.ts';
 import { appFrameOf } from './load-failure.ts';
 import { Output, printError, stdoutToStderr, style, terminalText } from './output.ts';
 import { createPrompt, isPromptCancelled } from './prompt.ts';
-import { shutDown } from './shut-down.ts';
+import { forceExit, shutDown } from './shut-down.ts';
 import { spawnMarmeon } from './spawn.ts';
 
 /** Exit code of a call that is wrong (unknown command, unknown option, missing option value), apart from a command that ran and failed (1). */
@@ -168,67 +168,80 @@ async function runCommandLine(
   }
 
   // The app's registry already holds the built-ins; without an app (a generator, a broken app) only they are known.
-  const registry = app?.container.has(CommandRegistry)
-    ? app.container.make(CommandRegistry)
-    : new CommandRegistry().add(BUILT_IN, 'marmeon');
+  let registry: CommandRegistry;
+  let Command: CommandClass | undefined;
+  let helped = false;
 
-  if (listing) {
-    // `list` and `help` take no options but --help/-h and --json; `help <command>` prints that command's help.
-    const flags = rest.slice(0, rest.includes('--') ? rest.indexOf('--') : undefined);
-    const stray = flags.find((flag) => flag.startsWith('-') && flag !== '--help' && flag !== '-h' && flag !== '--json');
+  // A provider may have replaced the registry, and an app's command may be malformed: without the `catch`, Node would dump the error unmasked.
+  try {
+    registry = app?.container.has(CommandRegistry)
+      ? app.container.make(CommandRegistry)
+      : new CommandRegistry().add(BUILT_IN, 'marmeon');
 
-    if (stray !== undefined) {
-      output.error(`Unknown option '${stray.split('=')[0]}'\nUsage: marmeon ${name === 'help' ? 'help [command]' : 'list'}`);
+    if (listing) {
+      // `list` and `help` take no options but --help/-h and --json; `help <command>` prints that command's help.
+      const flags = rest.slice(0, rest.includes('--') ? rest.indexOf('--') : undefined);
+      const stray = flags.find((flag) => flag.startsWith('-') && flag !== '--help' && flag !== '-h' && flag !== '--json');
 
-      return EXIT_USAGE;
-    }
-
-    const target = name === 'help' ? flags.find((flag) => !flag.startsWith('-')) : undefined;
-
-    if (target !== undefined) {
-      if (json) {
-        output.error(`--json lists every command and takes no command name.\nUsage: marmeon help --json`);
+      if (stray !== undefined) {
+        output.error(`Unknown option '${stray.split('=')[0]}'\nUsage: marmeon ${name === 'help' ? 'help [command]' : 'list'}`);
 
         return EXIT_USAGE;
       }
 
-      const Target = registry.get(target);
+      const target = name === 'help' ? flags.find((flag) => !flag.startsWith('-')) : undefined;
 
-      if (!Target && !app) {
-        // The app's commands are unknown while it does not boot: not a wrong call.
-        output.error(`Could not start the application, so "${target}" cannot be looked up.`);
+      if (target !== undefined) {
+        if (json) {
+          output.error(`--json lists every command and takes no command name.\nUsage: marmeon help --json`);
 
-        return 1;
+          return EXIT_USAGE;
+        }
+
+        const Target = registry.get(target);
+
+        if (!Target && !app) {
+          // The app's commands are unknown while it does not boot: not a wrong call.
+          output.error(`Could not start the application, so "${target}" cannot be looked up.`);
+
+          return 1;
+        }
+
+        if (!Target) {
+          output.error(`Command "${target}" is not defined. Run "marmeon list" to see all commands.`);
+
+          return EXIT_USAGE;
+        }
+
+        printCommandHelp({ output }, Target);
+
+        return 0;
       }
 
-      if (!Target) {
-        output.error(`Command "${target}" is not defined. Run "marmeon list" to see all commands.`);
-
-        return EXIT_USAGE;
-      }
-
-      printCommandHelp({ output }, Target);
+      if (json) printCommandListJson({ output }, registry.all(), warning === undefined, warning === undefined ? [] : [warning]);
+      else printCommandList({ output }, registry.all());
 
       return 0;
     }
 
-    if (json) printCommandListJson({ output }, registry.all(), warning === undefined, warning === undefined ? [] : [warning]);
-    else printCommandList({ output }, registry.all());
+    Command = registry.get(name);
 
-    return 0;
+    if (!Command) {
+      output.error(`Command "${name}" is not defined. Run "marmeon list" to see all commands.`);
+
+      return EXIT_USAGE;
+    }
+
+    if (wantsHelp(rest, Command)) {
+      printCommandHelp({ output }, Command);
+      helped = true;
+    }
+  } catch (error) {
+    return await lookupFailed(output, app, root, error);
   }
 
-  const Command = registry.get(name);
-
-  if (!Command) {
-    output.error(`Command "${name}" is not defined. Run "marmeon list" to see all commands.`);
-
-    return EXIT_USAGE;
-  }
-
-  if (wantsHelp(rest, Command)) {
+  if (helped) {
     await shutDown(app);
-    printCommandHelp({ output }, Command);
 
     return 0;
   }
@@ -296,6 +309,29 @@ async function runCommandLine(
   } finally {
     await shutDown(app);
   }
+}
+
+/**
+ * Looking a command up or printing its help or the list threw: printed like a failed command, but not reported, as no command ran
+ * and the typed name may be raw input. The exit is forced, so an open handle cannot keep the process alive.
+ */
+async function lookupFailed(output: Output, app: Application | undefined, root: string, error: unknown): Promise<number> {
+  const redactor = await redactorAfter(app, root);
+
+  printError(output, error, redactor);
+
+  try {
+    await shutDown(app);
+  } catch (failure) {
+    printError(output, failure, redactor);
+
+    // Two or more providers that fail come as one AggregateError, of which `printError` prints the count alone.
+    if (failure instanceof AggregateError) for (const each of failure.errors) printError(output, each, redactor);
+  }
+
+  forceExit();
+
+  return 1;
 }
 
 /**
