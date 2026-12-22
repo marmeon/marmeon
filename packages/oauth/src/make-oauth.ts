@@ -5,9 +5,11 @@ import { AUTH_STUBS } from '@marmeon/auth/internal';
 import { CommandArgumentsError, editDefinitionFile } from '@marmeon/core';
 import {
   escapesRoot,
+  linkBelow,
   packageJsonText,
   readStubManifest,
   recordStubSet,
+  refusedOverwrite,
   removeLeftovers,
   STUB_MANIFEST,
 } from '@marmeon/core/internal';
@@ -119,25 +121,32 @@ export class MakeOAuthCommand {
     // `escapesRoot` refuses only a link that leaves the project. A link that stays inside it is refused as well: `cpSync` with `force` writes
     // through a link at its destination, so a link in the module (or at the two files it edits) would overwrite another file of the app.
     // Every directory between the project and a written file is checked too: a link at `bootstrap` would send the edit of app.ts elsewhere.
-    const ancestors = new Set<string>();
+    for (const path of [target, ...written]) {
+      const link = linkBelow(input.root, path);
 
-    for (const path of written) {
-      for (
-        let directory = join(path, '..');
-        directory !== input.root && relative(input.root, directory).startsWith('..') === false;
-        directory = join(directory, '..')
-      )
-        ancestors.add(directory);
-    }
-
-    for (const path of [...ancestors, target, ...written]) {
-      if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true) {
+      if (link !== undefined) {
         input.output.error(
-          `${relative(input.root, path).split(sep).join('/')} is a link, and make:oauth would write through it. Replace the link with a real file or directory, then run marmeon make:oauth again. Nothing was written.`,
+          `${relative(input.root, link).split(sep).join('/')} is a link, and make:oauth would write through it. Replace the link with a real file or directory, then run marmeon make:oauth again. Nothing was written.`,
         );
 
         return 1;
       }
+    }
+
+    const copied = readdirSync(source, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(source, join(entry.parentPath, entry.name)).split(sep).join('/'))
+      .sort();
+    // A hard link has no path to check, and `cpSync` writes through it.
+    const shared = refusedOverwrite(
+      input.root,
+      copied.map((file) => join(target, file)),
+    );
+
+    if (shared !== undefined) {
+      input.output.error(shared);
+
+      return 1;
     }
 
     // Read before anything is written: a manifest of a newer Marmeon is not ours to overwrite, and then the module is not either.
@@ -150,11 +159,6 @@ export class MakeOAuthCommand {
     }
 
     cpSync(source, target, { recursive: true, force: true });
-    const copied = readdirSync(source, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => relative(source, join(entry.parentPath, entry.name)).split(sep).join('/'))
-      .sort();
-
     input.output.success(`Created modules/oauth (${copied.length} files)`);
     const set = `@marmeon/oauth:${adapter}/modules/oauth`;
 

@@ -1,7 +1,7 @@
 import { closeSync, constants, lstatSync, mkdirSync, openSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ServiceProviderClass } from '@marmeon/core';
-import { escapesRoot, readStubManifest, recordStubSet, STUB_MANIFEST } from '@marmeon/core/internal';
+import { escapesRoot, readStubManifest, recordStubSet, refusedWrite, STUB_MANIFEST } from '@marmeon/core/internal';
 import type { CommandInput } from 'marmeon';
 import {
   assignPublishes,
@@ -83,7 +83,7 @@ function recordedVersion(
 /**
  * Writes the language files of `lang` into `lang/marmeon/` and records them in `marmeon-stubs.json`. Everything is checked before
  * the first write, so a refusal leaves the app as it was: no path may lead out of the project, `lang/marmeon` must be a real
- * directory, the manifest must be readable, and with `--force` no target may be a link. A file that is there stays unless
+ * directory, the manifest must be readable and no link to nothing, and with `--force` no target may be a link. A file that is there stays unless
  * `force`; files are created with `wx`, which follows no link. Returns the exit code.
  */
 export function writeLang(input: CommandInput, pkg: Installed, lang: PackageLang, force: boolean): number {
@@ -107,6 +107,15 @@ export function writeLang(input: CommandInput, pkg: Installed, lang: PackageLang
     const entry = lstatSync(join(root, path), { throwIfNoEntry: false });
 
     if (entry !== undefined && !entry.isDirectory()) return refuse(`${path} is not a directory.`);
+  }
+
+  // A link to nothing inside the project passes the check above, and recording would create what it points at.
+  const unwritable = refusedWrite(root, [join(root, STUB_MANIFEST)]);
+
+  if (unwritable !== undefined) {
+    output.error(unwritable);
+
+    return 1;
   }
 
   const manifest = readStubManifest(root);

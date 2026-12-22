@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -16,6 +17,7 @@ import type { Application, ServiceProviderClass } from '@marmeon/core';
 import { readStubManifest, recordStubSet, STUB_MANIFEST, stubHash } from '@marmeon/core/internal';
 import type { CheckProblem, CommandInput } from 'marmeon';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { tree } from '../../../../scripts/test/link-refusal.js';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import { PackageMigrationsCheck } from '../checks.ts';
 import { PublishCommand, publishOwnMigrations } from './publish.ts';
@@ -1632,6 +1634,111 @@ describe('marmeon publish: the declarations of service providers', () => {
   });
 });
 
+type LinkKind = 'a link out' | 'a link to nothing';
+
+const PLACES = ['modules', 'modules/<m>', 'modules/<m>/migrations', 'modules/<m>/index.ts', 'bootstrap/app.ts'];
+const linkCases = PLACES.flatMap((place) => (['a link out', 'a link to nothing'] as const).map((kind) => [place, kind] as const));
+
+/**
+ * Makes `place` (with `module` for `<m>`) a link of the kind `kind`, and returns the directory outside the app: what a link out leads
+ * into. A link to nothing points inside the app.
+ */
+function linked(root: string, module: string, place: string, kind: LinkKind): string {
+  const outside = tempDir('marmeon-publish-outside-');
+  const path = join(root, place.replace('<m>', module));
+  const isFile = path.endsWith('.ts');
+
+  writeFileSync(join(outside, 'kept.ts'), 'export default {};\n');
+  mkdirSync(dirname(path), { recursive: true });
+  rmSync(path, { recursive: true, force: true });
+  if (kind === 'a link to nothing') symlinkSync(join(root, 'gone'), path);
+  else symlinkSync(isFile ? join(outside, 'kept.ts') : outside, path);
+
+  return outside;
+}
+
+const refusalFor = (place: string, kind: LinkKind, module = 'system') =>
+  kind === 'a link out'
+    ? `✗ ${place.replace('<m>', module)} leads out of the project, and the command would write through it. Replace the link with a real file or directory. Nothing was written.`
+    : `✗ ${place.replace('<m>', module)} is a link to nothing, and the command would create what it points at. Remove the link. Nothing was written.`;
+
+describe('marmeon publish: links', () => {
+  it.each(PLACES)('refuses %s as a link out, and writes nothing', async (place) => {
+    const root = makeApp();
+    const outside = linked(root, 'permissions', place, 'a link out');
+    const before = [tree(root), tree(outside)];
+    const { code, lines } = await publish(root, ['@acme/perm'], { module: 'permissions' });
+
+    expect(code).toBe(1);
+    expect(lines).toEqual([refusalFor(place, 'a link out', 'permissions')]);
+    expect([tree(root), tree(outside)]).toEqual(before);
+  });
+
+  it('refuses marmeon-stubs.json as a link to nothing, and writes nothing', async () => {
+    const root = makeApp();
+
+    symlinkSync(join(root, 'gone.json'), join(root, STUB_MANIFEST));
+    const before = tree(root);
+    const { code, lines } = await publish(root);
+
+    expect(code).toBe(1);
+    expect(lines).toEqual([refusalFor(STUB_MANIFEST, 'a link to nothing')]);
+    expect(tree(root)).toEqual(before);
+  });
+
+  it('does not refuse a linked migrations folder when there is nothing to write', async () => {
+    const root = makeApp();
+
+    expect((await publish(root)).code).toBe(0);
+    const outside = tempDir('marmeon-publish-outside-');
+    const migrations = join(root, 'modules/permissions/migrations');
+
+    cpSync(migrations, outside, { recursive: true });
+    rmSync(migrations, { recursive: true });
+    symlinkSync(outside, migrations);
+    // Without the manifest: its entries for files that now lie outside the project are dropped.
+    const files = () => Object.entries(tree(root)).filter(([path]) => path !== STUB_MANIFEST);
+    const before = [files(), tree(outside)];
+    const { code, lines } = await publish(root);
+
+    expect(code).toBe(0);
+    expect(lines.at(-1)).toBe('✓ Nothing to publish — every migration of @acme/perm is in your app');
+    expect([files(), tree(outside)]).toEqual(before);
+  });
+
+  it('writes nothing for the first of several packages when only the second is refused', async () => {
+    const root = twoPackages();
+
+    mkdirSync(join(root, 'modules'));
+    symlinkSync(join(root, 'gone'), join(root, 'modules/two'));
+    const before = tree(root);
+    const { code, lines } = await publish(
+      root,
+      [],
+      {},
+      fakePrompt(true, () => [0, 1]),
+    );
+
+    expect(code).toBe(1);
+    expect(lines.filter((line) => line.startsWith('✗'))).toEqual([refusalFor('modules/two', 'a link to nothing')]);
+    expect(tree(root)).toEqual(before);
+  });
+
+  it('refuses --accept with marmeon-stubs.json as a link to nothing, and creates nothing behind it', async () => {
+    const root = makeApp();
+
+    expect((await publish(root)).code).toBe(0);
+    rmSync(join(root, STUB_MANIFEST));
+    symlinkSync(join(root, 'gone.json'), join(root, STUB_MANIFEST));
+    const before = tree(root);
+    const { code, lines } = await publish(root, ['@acme/perm'], { accept: true });
+
+    expect(code).toBe(1);
+    expect(lines).toEqual([refusalFor(STUB_MANIFEST, 'a link to nothing')]);
+    expect(tree(root)).toEqual(before);
+  });
+});
+
 describe('publishOwnMigrations: the make:*-table command of a package', () => {
   const ONE = { 'stubs/migrations/create_a_table.ts': STUB('a') };
 
@@ -1672,6 +1779,30 @@ describe('publishOwnMigrations: the make:*-table command of a package', () => {
 
     return { code, lines };
   }
+
+  it.each(linkCases)('refuses %s as %s, and writes nothing', async (place, kind) => {
+    const root = makeApp({ name: '@acme/other' });
+    const source = packageRoot('@marmeon/a');
+    const outside = linked(root, 'system', place, kind);
+    const before = [tree(root), tree(outside)];
+    const { code, lines } = await own(root, source);
+
+    expect(code).toBe(1);
+    expect(lines).toEqual([refusalFor(place, kind)]);
+    expect([tree(root), tree(outside)]).toEqual(before);
+  });
+
+  it('writes into a module that is a link inside the project', async () => {
+    const root = makeApp({ name: '@acme/other' });
+
+    mkdirSync(join(root, 'modules'));
+    mkdirSync(join(root, 'shared'));
+    symlinkSync(join(root, 'shared'), join(root, 'modules/system'), 'dir');
+    const { code } = await own(root, packageRoot('@marmeon/a'));
+
+    expect(code).toBe(0);
+    expect(readdirSync(join(root, 'shared/migrations'))).toHaveLength(1);
+  });
 
   it('writes what the package ships, though the app does not list it, and ends with 0 once it is all there', async () => {
     const root = makeApp({ name: '@acme/other' });

@@ -1,11 +1,28 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  cpSync,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { CommandArgumentsError, editDefinitionFile, importedBindings } from '@marmeon/core';
 import {
   escapesRoot,
+  linkBelow,
   packageJsonText,
   readStubManifest,
   recordStubSet,
+  refusedOverwrite,
+  refusedWrite,
   removeLeftovers,
   STUB_MANIFEST,
   stubHash,
@@ -56,6 +73,33 @@ const exact = (names: readonly string[]) =>
 /** The names for `marmeon add`, which takes a framework package short (`@marmeon/redis` as `redis`). */
 const shortNames = (names: readonly string[]) =>
   names.map((name) => (name.startsWith('@marmeon/') ? name.slice('@marmeon/'.length) : name)).join(' ');
+
+/**
+ * Why `make:auth` may not write what the `escapesRoot` check lets through: a link to nothing at `modules` or the manifest, a link
+ * inside the project at `modules/auth` or on the way to a module file it writes, or such a file that has other hard links or is no
+ * regular file. The migrations have their own check.
+ */
+function refusedModuleWrite(root: string, source: string, target: string): string | undefined {
+  const modules = join(root, 'modules');
+  const toNothing = refusedWrite(root, [modules, join(root, STUB_MANIFEST)]);
+
+  if (toNothing !== undefined) return toNothing;
+  const templates = (readdirSync(source, { recursive: true }) as string[]).filter(
+    (file) => file !== 'migrations' && !file.startsWith(`migrations${sep}`),
+  );
+
+  for (const path of [target, ...templates.map((file) => join(target, file))]) {
+    const link = linkBelow(modules, path);
+
+    if (link !== undefined)
+      return `${relative(root, link).split(sep).join('/')} is a link, and make:auth would write through it. Replace the link with a real file or directory, then run marmeon make:auth again. Nothing was written.`;
+  }
+
+  return refusedOverwrite(
+    root,
+    templates.filter((file) => statSync(join(source, file)).isFile()).map((file) => join(target, file)),
+  );
+}
 
 /**
  * `marmeon make:auth`: writes a complete auth module into the app — sign-in, registration, remember-me, password reset,
@@ -117,6 +161,14 @@ export class MakeAuthCommand {
 
         return 1;
       }
+    }
+
+    const unwritable = refusedModuleWrite(input.root, source, target);
+
+    if (unwritable !== undefined) {
+      input.output.error(unwritable);
+
+      return 1;
     }
 
     // Read before anything is written: a manifest of a newer Marmeon is not ours to overwrite, and then the module is not either.
@@ -456,21 +508,45 @@ function copyMigrations(
 /** The client entry's import of the module's stylesheet. */
 export const AUTH_STYLES_IMPORT = "import '../modules/auth/auth.css';";
 
-/** Adds the import of `modules/auth/auth.css` after the client entry's last import — or says it cannot. */
+/**
+ * Adds the import of `modules/auth/auth.css` after the client entry's last import — or says it cannot. The entry may be a link inside the
+ * project, so it is opened once and checked, read and written on that descriptor: what was checked is what is written.
+ */
 function importStyles(file: string): 'added' | 'present' | 'manual' {
-  if (!existsSync(file)) return 'manual';
-  const source = readFileSync(file, 'utf8');
+  let fd: number;
 
-  if (source.includes('modules/auth/auth.css')) return 'present';
-  // oxlint-disable-next-line regexp/no-super-linear-backtracking -- the text is the app's source that the generator edits
-  const lastImport = [...source.matchAll(/^import .*;.*$/gm)].at(-1);
+  try {
+    fd = openSync(file, constants.O_RDWR | (constants.O_NONBLOCK ?? 0));
+  } catch {
+    return 'manual'; // missing, a directory, not writable: the command prints the line to add
+  }
 
-  if (!lastImport) return 'manual';
-  const at = lastImport.index + lastImport[0].length;
+  try {
+    const entry = fstatSync(fd);
 
-  writeFileSync(file, `${source.slice(0, at)}\n${AUTH_STYLES_IMPORT} // the auth module's look (make:auth)${source.slice(at)}`);
+    // Reading a FIFO or a device would hang.
+    if (!entry.isFile()) return 'manual';
+    const source = readFileSync(fd, 'utf8');
 
-  return 'added';
+    if (source.includes('modules/auth/auth.css')) return 'present';
+    // A hard link shares its content, with a package manager's store for one: writing would change the other names too.
+    if (entry.nlink > 1) return 'manual';
+    // oxlint-disable-next-line regexp/no-super-linear-backtracking -- the text is the app's source that the generator edits
+    const lastImport = [...source.matchAll(/^import .*;.*$/gm)].at(-1);
+
+    if (!lastImport) return 'manual';
+    const at = lastImport.index + lastImport[0].length;
+    const edited = Buffer.from(
+      `${source.slice(0, at)}\n${AUTH_STYLES_IMPORT} // the auth module's look (make:auth)${source.slice(at)}`,
+    );
+
+    // From the start, and longer than before: nothing of the old text is left behind it.
+    for (let done = 0; done < edited.length;) done += writeSync(fd, edited, done, edited.length - done, done);
+
+    return 'added';
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Adds `auth` to the front of `modules` of the application definition — or says why it cannot. */

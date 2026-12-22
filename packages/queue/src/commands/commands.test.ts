@@ -1,3 +1,4 @@
+import { MIGRATIONS_LINKED_OUT, migrationsLinkedOut, tree } from '../../../../scripts/test/link-refusal.js';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CliServiceProvider, DevProcesses } from 'marmeon';
@@ -1390,6 +1391,17 @@ describe('the queue commands', () => {
     expect(await on({ QUEUE_DATABASE_CONNECTION: 'queue' })).toBe('queue');
     expect(await on({})).toBe('default');
     expect(await on({ QUEUE_DATABASE_CONNECTION: 'queue', QUEUE_FAILED_CONNECTION: 'archive' })).toBe('queue');
+  });
+
+  it('writes nothing when its migrations directory is a link out of the project', async () => {
+    const root = tempDir('marmeon-queue-table-');
+    const { input: run, lines } = input(root);
+    const outside = migrationsLinkedOut(root);
+    const before = [tree(root), tree(outside)];
+
+    expect(await command().handle(run)).toBe(1);
+    expect(lines).toEqual([MIGRATIONS_LINKED_OUT]);
+    expect([tree(root), tree(outside)]).toEqual(before);
   });
 
   it('make:queue-table writes the migration of jobs and failed_jobs into the system module', async () => {

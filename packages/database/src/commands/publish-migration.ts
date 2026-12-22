@@ -35,7 +35,7 @@ export function publishMigration(
 
   if (created) {
     mkdirSync(directory, { recursive: true });
-    writeFileSync(join(directory, 'index.ts'), MODULE(module, migration.owner));
+    writeFileSync(join(directory, 'index.ts'), MODULE(module, migration.owner), { flag: 'wx' });
     input.output.success(`Created ${relative(input.root, join(directory, 'index.ts'))}`);
   } else {
     const edited = editDefinitionFile(
@@ -59,10 +59,10 @@ export function publishMigration(
     }
   }
 
-  const file = join(directory, 'migrations', `${migrationTimestamp(migration.at ?? new Date())}_${migration.name}.ts`);
+  const file = migrationFile(directory, migration.name, migration.at ?? new Date());
 
   mkdirSync(join(directory, 'migrations'), { recursive: true });
-  writeFileSync(file, migration.contents);
+  writeFileSync(file, migration.contents, { flag: 'wx' });
   input.output.success(`Created ${relative(input.root, file)}`);
 
   if (created) {
@@ -82,6 +82,11 @@ export function publishMigration(
   if (migration.hint !== false) input.output.line('Then: marmeon migrate');
 
   return 0;
+}
+
+/** The file `publishMigration` creates for the migration `name` of the module in `directory`. */
+export function migrationFile(directory: string, name: string, at: Date): string {
+  return join(directory, 'migrations', `${migrationTimestamp(at)}_${name}.ts`);
 }
 
 /** The path of the migration named `name` (without timestamp) in any module under `modules`, or only in `only` when it is given. */
