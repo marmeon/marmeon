@@ -310,7 +310,7 @@ export class DocsRepository {
 /** The file of a page of `docs.config.ts`: `docs/<slug>.md`, or its own `file` at the root. */
 export const fileOf = (entry: DocsPageEntry): string => entry.file ?? `docs/${entry.slug}.md`;
 
-/** What the sections and the repository must agree on: slugs of words with dashes, slugs and files once, every file there, every `docs/*.md` listed. */
+/** What the sections and the repository must agree on: slugs of words with dashes, slugs and files once, every file there, every `docs/*.md` listed (hidden names are ignored). */
 function checkPages(source: string, sections: readonly DocsSection[]): string[] {
   const problems: string[] = [];
   const slugs = new Set<string>();
@@ -352,7 +352,7 @@ function checkPages(source: string, sections: readonly DocsSection[]): string[] 
   const docsDir = join(source, 'docs');
   if (existsSync(docsDir)) {
     for (const name of readdirSync(docsDir)
-      .filter((file) => file.endsWith('.md'))
+      .filter((file) => file.endsWith('.md') && !file.startsWith('.'))
       .sort()) {
       if (!files.has(`docs/${name}`)) problems.push(`docs/${name} has no entry in docs.config.ts — add it to a section.`);
     }

@@ -1,4 +1,4 @@
-import { appendFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTestApp, startSsrServer, type SsrServer } from '@marmeon/testing';
@@ -38,6 +38,19 @@ describe('the repository and docs.config.ts', () => {
         `docs.config.ts lists docs/routing.md, but it does not exist in ${dir}.`,
         'docs/brandnew.md has no entry in docs.config.ts — add it to a section.',
       ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores hidden files in docs/ (an editor lock file, the metadata macOS writes next to a file)', async () => {
+    const dir = copy();
+    try {
+      // Emacs locks a file with a symlink whose target does not exist.
+      symlinkSync('user@host.1234:1', join(dir, 'docs/.#routing.md'));
+      writeFileSync(join(dir, 'docs/._routing.md'), 'x');
+      const docs = await new DocsRepository({ source: dir }).load();
+      expect(docs.pages().map((page) => page.file)).toEqual(ENTRIES.map(fileOf));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
