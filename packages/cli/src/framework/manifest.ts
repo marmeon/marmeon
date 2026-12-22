@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { packageJsonText } from '@marmeon/core/internal';
+import { nodeModulesSlot, packageJsonText } from '@marmeon/core/internal';
 
 /** A version a registry serves, not a range or a tag: `1.0.0`, `1.0.0-rc.1`. */
 export const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -69,8 +69,12 @@ export function resolveInstalled(
 }
 
 /**
- * The first directory with a `package.json` that `name` resolves to from `from`, as Node would load it, however that file looks:
- * `manifest` is `undefined` when it cannot be parsed, and its `version` is whatever it says. The caller refuses what it cannot judge.
+ * The first folder `node_modules/<name>` that `name` resolves to from `from`, which is the one Node's `import` takes, whatever it holds.
+ * One that cannot be looked into (EACCES, ELOOP) ends the search too, though `import` may pass over it, and so does one without a
+ * `package.json`, which `require` may pass over: which copy is then loaded is not guessed. Not judged here: `require` also loads a file
+ * at `node_modules/<name>` or `<name>.js` beside it, and skips `node_modules/node_modules`.
+ * `manifest` is `undefined` when the folder has no `package.json` that can be read and parsed (or cannot be looked into), and its
+ * `version` is whatever it says. The caller refuses what it cannot judge.
  * With `within`, the search ends at that directory. With `cache`, a manifest is read once per real directory.
  */
 export function resolveFirst(
@@ -80,9 +84,13 @@ export function resolveFirst(
   cache?: Map<string, Manifest | undefined>,
 ): { readonly dir: string; readonly manifest: Manifest | undefined } | undefined {
   for (let dir = from; ; dir = dirname(dir)) {
-    for (const candidate of candidatesAt(dir, name)) {
-      if (!existsSync(join(candidate, 'package.json'))) continue;
-      const real = realpathSync.native(candidate);
+    // The folders of `candidatesAt`, judged as `import` sees them.
+    for (const parent of [dir, ...(basename(dir) === 'node_modules' ? [dirname(dir)] : [])]) {
+      const slot = nodeModulesSlot(parent, name);
+
+      if (slot.kind === 'none') continue;
+      if (slot.kind === 'shadowed') return { dir: slot.at, manifest: undefined };
+      const real = realpathSync.native(dirname(slot.file));
 
       if (cache?.has(real)) return { dir: real, manifest: cache.get(real) };
       const manifest = readManifest(join(real, 'package.json'));

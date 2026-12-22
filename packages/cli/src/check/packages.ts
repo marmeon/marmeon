@@ -37,7 +37,7 @@ export class UnreadableTree extends Error {}
 
 /**
  * How {@link problemsAgainst} looks. `transitive` follows every dependency of the app (its listed groups and, below them, dependencies, peers
- * and optionals) for a second copy, judging the first `package.json` Node would load. `strict` takes the app's own packages the same way from
+ * and optionals) for a second copy, judging the first folder Node's `import` takes. `strict` takes the app's own packages the same way from
  * the app's `node_modules` only, never from above it, and lists its `optionalDependencies` and `peerDependencies` too.
  */
 export interface ProblemOptions {
@@ -155,7 +155,7 @@ export function problemsAgainst(
 
     if (first === undefined) return undefined;
     if (first.manifest === undefined || Array.isArray(first.manifest))
-      throw new UnreadableTree(`${plain(relative(root, first.dir) || first.dir)} has a package.json that cannot be read`);
+      throw new UnreadableTree(`${plain(relative(root, first.dir) || first.dir)} has no package.json that can be read`);
 
     return { dir: first.dir, manifest: first.manifest };
   };
@@ -229,7 +229,7 @@ export function problemsAgainst(
           if (!found) continue;
           // A package no one can read is not judged by looking away: its dependencies could be anything.
           if (found.manifest === undefined || Array.isArray(found.manifest))
-            throw new UnreadableTree(`${plain(relative(root, found.dir) || found.dir)} has a package.json that cannot be read`);
+            throw new UnreadableTree(`${plain(relative(root, found.dir) || found.dir)} has no package.json that can be read`);
           // The installed copy decides, by the name in its manifest as well as by the key that declared it (`"legacy": "npm:@marmeon/core@1.0.0"`).
           const realName = typeof found.manifest.name === 'string' ? found.manifest.name : other;
 
@@ -382,9 +382,9 @@ function installedBelow(root: string, dir: string): boolean {
  * directory the walk resolves `name` to (by its key or by the `name` of the installed manifest, so an alias counts) other than the one {@link findPackage}
  * gives the app, the copy the app loads. The walk starts at the app's `dependencies`, `devDependencies`, `optionalDependencies` and `peerDependencies` and follows
  * the `dependencies`, `optionalDependencies` and `peerDependencies` of every package it finds (and the `devDependencies` of one that lies outside every
- * `node_modules`, a workspace package), each resolved from that package's real directory as Node does and whatever its version; a package is visited once
+ * `node_modules`, a workspace package), each resolved from that package's real directory as Node's `import` does and whatever its version; a package is visited once
  * per real directory. Reads the disk when called. None when the tree holds one copy.
- * Unlike {@link packageAdvice} it never looks away: it throws {@link UnreadableTree} when a `package.json` of the app or of an installed package cannot be read,
+ * Unlike {@link packageAdvice} it never looks away: it throws {@link UnreadableTree} when the `package.json` of the app cannot be read, or an installed package has none that can be read,
  * when the app has no copy of `name` or when the walk exceeds `maxWalk` directories, so a caller that must be sure refuses.
  */
 export function secondCopies(root: string, name: `@marmeon/${string}`, maxWalk = MAX_WALK): string[] {
@@ -445,7 +445,7 @@ export function secondCopies(root: string, name: `@marmeon/${string}`, maxWalk =
         const where = plain(relative(base, found.dir) || found.dir);
 
         if (found.manifest === undefined || Array.isArray(found.manifest))
-          throw new UnreadableTree(`${where} has a package.json that cannot be read`);
+          throw new UnreadableTree(`${where} has no package.json that can be read`);
         const realName = typeof found.manifest.name === 'string' ? found.manifest.name : key;
 
         if ((key === name || realName === name) && found.dir !== mine.dir && !seen.has(`${label}|${found.dir}`)) {

@@ -316,7 +316,7 @@ export interface PackageLookup {
 }
 
 /** What lies at `node_modules/<name>` of a folder, as Node sees it: no folder, a folder with a package.json file, or one without. */
-type Slot =
+export type Slot =
   | { readonly kind: 'none' }
   | { readonly kind: 'package'; readonly file: string }
   | (NonNullable<PackageLookup['shadowed']> & { readonly kind: 'shadowed' });
@@ -327,7 +327,7 @@ type Slot =
  * that name) Node loads as no package. A failure to look (EACCES, ELOOP) is a `shadowed` slot with its `code`: Node may pass over it, and
  * which copy it then loads is not guessed.
  */
-function nodeModulesSlot(dir: string, name: string): Slot {
+export function nodeModulesSlot(dir: string, name: string): Slot {
   const at = join(dir, 'node_modules', name);
   const failed = (cause: unknown): Slot => ({
     kind: 'shadowed',
