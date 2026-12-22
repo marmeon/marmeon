@@ -253,10 +253,12 @@ export function shownName(name: string): string {
 /**
  * Finds a package in `node_modules/<name>` of `fromDir` and every parent as Node does: the first such folder, its package.json read
  * strictly through its real path; `undefined` when there is none. Throws a K7 error when that folder has no package.json or cannot be
- * looked into: Node takes it all the same, and what it loads there is no package this can read.
+ * looked into: Node takes it all the same, and what it loads there is no package this can read. With `last`, the way up ends there: it is
+ * the last folder looked into. When `last` is neither `fromDir` nor a folder above it, `fromDir` is the only one. The two are compared as
+ * paths, so pass real ones.
  */
-export function findPackage(name: string, fromDir: string): PackageInfo | undefined {
-  return findFoundPackage(name, fromDir);
+export function findPackage(name: string, fromDir: string, last?: string): PackageInfo | undefined {
+  return findFoundPackage(name, fromDir, last);
 }
 
 function realDir(dir: string): string {
@@ -859,13 +861,26 @@ export function untrustedPackageFolder(
  * up to the folder of its outermost `node_modules`, or just its own `node_modules` when it lies in none. As Node, the lookup ends at the
  * first folder `node_modules/<name>`: one without a package.json, or one it cannot look into, comes back as `shadowed`, never as a copy
  * further out. With `lenient`, a package.json that Node refuses to load does not throw: the package comes back with its `refused` reason
- * (broken JSON still throws). With `bound`, notes each folder `node_modules/<name>` it looks at in the workspace in `bound.slots`.
+ * (broken JSON still throws). With `bound`, notes each folder `node_modules/<name>` it looks at in the workspace in `bound.slots`. `last`
+ * ends a lookup without `bound` as {@link findPackage} says; the types refuse the two together.
  */
 export function lookupPackage(
   name: string,
   fromDir: string,
+  bound: undefined,
+  options: { readonly lenient?: boolean; readonly last?: string },
+): PackageLookup;
+export function lookupPackage(
+  name: string,
+  fromDir: string,
   bound?: LookupBound,
-  options: { readonly lenient?: boolean } = {},
+  options?: { readonly lenient?: boolean },
+): PackageLookup;
+export function lookupPackage(
+  name: string,
+  fromDir: string,
+  bound?: LookupBound,
+  options: { readonly lenient?: boolean; readonly last?: string } = {},
 ): PackageLookup {
   if (!PACKAGE_NAME.test(name)) return {};
   if (bound === undefined) {
@@ -874,7 +889,8 @@ export function lookupPackage(
 
       if (slot.kind === 'package') return { found: readPackage(name, slot.file, options.lenient) };
       if (slot.kind === 'shadowed') return { shadowed: { at: slot.at, ...(slot.code === undefined ? {} : { code: slot.code }) } };
-      if (dirname(dir) === dir) return {};
+      // Asked as "still below `last`", not "reached `last`": a `last` that is not on the way up ends it at once.
+      if (dirname(dir) === dir || (options.last !== undefined && !isInside(options.last, dir))) return {};
     }
   }
 
@@ -911,8 +927,8 @@ export function lookupPackage(
  * {@link findPackage} with the digest of the `package.json` it parsed: discovery hashes those bytes, not a second read. Throws as
  * {@link findPackage} does where the lookup ends at a folder that is no package.
  */
-export function findFoundPackage(name: string, fromDir: string): FoundPackage | undefined {
-  const { found, shadowed } = lookupPackage(name, fromDir);
+export function findFoundPackage(name: string, fromDir: string, last?: string): FoundPackage | undefined {
+  const { found, shadowed } = lookupPackage(name, fromDir, undefined, { last });
 
   if (shadowed) throw new Error(shadowedMessage(name, shadowed));
 

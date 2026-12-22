@@ -120,6 +120,53 @@ describe('findPackage', () => {
     expect(findPackage('dep', app)?.dir).toBe(join(top, 'node_modules/dep'));
     expect(lookupPackage('dep', app).shadowed).toBeUndefined();
   });
+
+  it('finds the copy in the last folder it may look in', () => {
+    const { top, app } = tree();
+
+    expect(findPackage('dep', app, top)?.dir).toBe(join(top, 'node_modules/dep'));
+    expect(findPackage('dep', app, `${top}/`)?.dir).toBe(join(top, 'node_modules/dep'));
+  });
+
+  it('does not find a copy above the last folder', () => {
+    const { app } = tree();
+    const below = join(app, 'web');
+
+    mkdirSync(below);
+    expect(findPackage('dep', app, app)).toBeUndefined();
+    expect(findPackage('dep', below, app)).toBeUndefined();
+  });
+
+  it('looks in the start folder only when the last folder is not on the way up', () => {
+    const { top, app, near } = tree();
+    const aside = join(top, 'aside');
+    const below = join(app, 'web');
+
+    mkdirSync(aside);
+    mkdirSync(below);
+    mkdirSync(near, { recursive: true });
+    writeFileSync(join(near, 'package.json'), '{"name":"dep"}');
+    expect(findPackage('dep', app, aside)?.dir).toBe(near);
+    // The copy in `app` lies one folder up from `below`.
+    expect(findPackage('dep', below, aside)).toBeUndefined();
+    expect(findPackage('dep', app, below)?.dir).toBe(near);
+    expect(findPackage('dep', below, join(below, 'deeper'))).toBeUndefined();
+  });
+
+  it('takes a last folder only without the bound of discovery', () => {
+    const { top, app } = tree();
+
+    // @ts-expect-error a lookup with a bound ends at its limit and would ignore `last`
+    lookupPackage('dep', app, { app, limit: top }, { last: app });
+    expect(lookupPackage('dep', app, undefined, { last: app })).toEqual({});
+  });
+
+  it('throws at a folder of the name without package.json when a last folder is given', () => {
+    const { top, app, near } = tree();
+
+    mkdirSync(near, { recursive: true });
+    expect(() => findPackage('dep', app, top)).toThrow(/Node uses .*node_modules\/dep for "dep", which has no package\.json/);
+  });
 });
 
 describe('installedPackage', () => {
