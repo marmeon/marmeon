@@ -12,16 +12,17 @@ import {
 import { ViteSetupError } from '@marmeon/server';
 import { marmeonEntries, explainConfigError, importVite } from '@marmeon/server/internal';
 import type { CommandInput } from '../command.ts';
+import { keepLastBuild, type LastBuild } from '../last-build.ts';
 import { precompressAssets } from '../precompress.ts';
 import { internalImports } from '../check/internal-imports.ts';
 import { escapeControl } from '../check/report.ts';
-import { terminalText } from '../output.ts';
+import { terminalText, type Output } from '../output.ts';
 import { typecheckApp } from '../typecheck.ts';
 
 /**
  * `marmeon build`: the app's injection lists, its compiled mail views (`.marmeon/mail-views.json`, needs `oxc-transform` when there are any), the route types, the schema projection of the migrations (`.marmeon/schema.json`) and a warning for job classes no module or app provider lists and notification classes no module lists (each in a process of its own, with the app in its build phase — no
  * `.env`, no key, so no secret can end up in `dist/`; the build stops when the app cannot be registered, e.g. a command name used twice or a broken module), the type check (`--no-typecheck` skips it), the client and SSR bundles
- * with the app's own Vite, the precompressed assets and the production discovery manifest. See
+ * with the app's own Vite (`dist/client` and `dist/server` are put back when one fails), the precompressed assets and the production discovery manifest. See
  * docs/deployment.md#building-and-starting.
  */
 export class BuildCommand {
@@ -131,8 +132,10 @@ export class BuildCommand {
       });
 
       marmeonEntries(config);
-      await vite.build(shared);
-      await vite.build({ ...shared, build: { ssr: true } });
+      await bothOrNeither(root, output, async () => {
+        await vite.build(shared);
+        await vite.build({ ...shared, build: { ssr: true } });
+      });
     } catch (error) {
       const problems = pluginProblems(error);
 
@@ -187,6 +190,65 @@ export class BuildCommand {
 
     return 0;
   }
+}
+
+/**
+ * Runs the two Vite builds and puts the last `dist/client` and `dist/server` back when one throws. A copy that cannot be
+ * made does not stop the build.
+ */
+async function bothOrNeither(root: string, output: Output, builds: () => Promise<void>): Promise<void> {
+  const reason = (error: unknown) => new Redactor().text(error instanceof Error ? error.message : String(error));
+  const mixed = (why: string) =>
+    output.error(`dist/client and dist/server may be from two builds (${why}): do not start them until a build succeeds.`);
+  let last: LastBuild | undefined;
+  let uncopied = '';
+
+  try {
+    last = await keepLastBuild(root);
+    if (last.reused)
+      output.warn(
+        'There is already a copy of an earlier build in .marmeon/last-build (from a build that was stopped, could not clean up or still runs). If this build fails, that copy is put back, not the dist/ from before this run.',
+      );
+  } catch (error) {
+    uncopied = reason(error);
+    output.warn(
+      `Could not keep a copy of the last build (${uncopied}) — if this build fails, dist/client and dist/server are not put back.`,
+    );
+  }
+
+  const discard = async (kept: LastBuild): Promise<boolean> => {
+    try {
+      return await kept.discard();
+    } catch (error) {
+      output.warn(
+        `The copy of the last build could not be removed (${reason(error)}). Delete .marmeon/last-build: a later failed build would put it back.`,
+      );
+
+      return true;
+    }
+  };
+
+  try {
+    await builds();
+  } catch (error) {
+    let putBack = false;
+
+    try {
+      if (last === undefined) mixed(`there is no copy of the last build: ${uncopied}`);
+      else if (!(putBack = await last.putBack())) mixed('the copy of the last build is gone or incomplete');
+    } catch (failure) {
+      mixed(`the last build could not be put back: ${reason(failure)}`);
+    }
+
+    if (last !== undefined && putBack && !(await discard(last))) mixed('another build ended in this folder meanwhile');
+
+    throw error;
+  }
+
+  if (last !== undefined && !(await discard(last)))
+    output.warn(
+      'The copy of the last build is gone: another build may have ended in this folder meanwhile, and dist/client and dist/server may be from two builds: do not start them until a build succeeds.',
+    );
 }
 
 /**

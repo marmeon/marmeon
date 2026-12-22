@@ -65,6 +65,11 @@ prints a fresh key for `APP_KEY`. The files are yours from now on, and `make:doc
 7. writes the list of the packages your app lists, `.marmeon/manifest.json`. When `NODE_OPTIONS` adds conditions, the file is named
    after them: `.marmeon/manifest.source.json` for `@marmeon/source` alone ([build from the sources](package-workspace.md#build-from-the-sources)).
 
+When step 5 fails, `marmeon build` puts `dist/client/` and `dist/server/` back as they were, or removes them if there was
+no build before. It keeps a copy of them in `.marmeon/last-build/` meanwhile. If the command cannot keep that copy or put it
+back, it says so. A build that you stop, or that the system kills, puts nothing back: build again before you start the app.
+A build stopped during step 5 leaves the copy behind. The next build uses it and says so. If that build fails too, the older build comes back.
+
 `marmeon build` also warns about every import of a framework internal (`@marmeon/*/internal`) in your code, and builds anyway; [`marmeon check`](check.md#imports-of-framework-internals) fails on them.
 
 `marmeon build` runs with the development dependencies. `oxc-transform` is an optional peer of `@marmeon/core`, so it can stay out of the production image. A start loads the compiled mail views and never `oxc-transform`. A mail view that changed after the build is compiled at start when `oxc-transform` is installed, and counted in the "stale" warning. Without it the start fails with "changed since marmeon build — run marmeon build". The file is never loaded as written.
