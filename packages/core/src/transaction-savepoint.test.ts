@@ -4,6 +4,7 @@ import {
   addAfterCommitOf,
   afterCommit,
   afterRollback,
+  afterTransactionEnds,
   currentTransaction,
   errOfRollback,
   inTransaction,
@@ -948,4 +949,109 @@ describe('runInSavepoint', () => {
 
     expect(seen).toEqual(['a', 'b', 'c', 'd', 'e']);
   });
+});
+
+describe('a savepoint level that ends after the transaction its call chain is in', () => {
+  const other = {};
+  const settle = (work: Promise<unknown>) =>
+    work.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+  const register = (log: string[]) => {
+    void afterCommit(() => void log.push('commit'));
+    void afterRollback(() => void log.push('rollback'));
+    void afterTransactionEnds((outcome) => void log.push(`end:${outcome}`));
+  };
+  const committed = ['commit', 'end:committed'];
+  const rolledBack = ['rollback', 'end:rolled back'];
+
+  it.each([
+    ['after-commit work once, after its commit', false, committed],
+    ['and undoes it when that one rolled back', true, rolledBack],
+  ])(
+    'hands work of a level on default to default when the transaction on another connection it began in has committed: %s',
+    async (_name, fails, expected) => {
+      const log: string[] = [];
+      const ended = Promise.withResolvers<void>();
+      let late!: Promise<void>;
+
+      await settle(
+        inTransactionOn(async (frame) => {
+          await runTransaction(other, 'other', async () => {
+            // Registered while the other transaction is open: once it has ended, `afterCommit()` in its call chain is refused.
+            late = runInSavepoint(frame, async () => {
+              register(log);
+              await ended.promise;
+            });
+            late.catch(() => undefined);
+          });
+          ended.resolve();
+          await late;
+          log.push('outer ending');
+          if (fails) throw boom;
+        }),
+      );
+
+      expect(log).toEqual(['outer ending', ...expected]);
+    },
+  );
+
+  it('drops the work of a level on another connection begun in a level on default that rolled back', async () => {
+    const log: string[] = [];
+    const rolled = Promise.withResolvers<void>();
+    let late!: Promise<void>;
+
+    await inTransactionOn(async (frame) => {
+      await runTransaction(other, 'other', async (otherFrame) => {
+        await settle(
+          runInSavepoint(frame, async () => {
+            late = runInSavepoint(otherFrame, async () => {
+              await rolled.promise;
+              register(log);
+            });
+            throw boom;
+          }),
+        );
+        rolled.resolve();
+        await late;
+      });
+      log.push('outer ending');
+    });
+
+    expect(log).toEqual(['outer ending', ...rolledBack]);
+  });
+
+  it.each([false, true])(
+    'a refused late level still runs its end work, and throws an AggregateError when that fails too (end work fails: %s)',
+    async (endFails) => {
+      const log: string[] = [];
+      const failure = new Error('cleanup failed');
+      const ended = Promise.withResolvers<void>();
+      let late!: Promise<unknown>;
+
+      await inTransactionOn(async (frame) => {
+        late = settle(
+          runInSavepoint(frame, async () => {
+            register(log);
+            if (endFails)
+              void afterTransactionEnds(() => {
+                throw failure;
+              });
+            await ended.promise;
+          }),
+        );
+      });
+      ended.resolve();
+      const error = await late;
+
+      // The end work depends on no outcome that is left, so it runs; the rest is refused.
+      expect(log).toEqual(['end:committed']);
+
+      if (endFails) {
+        expect(error).toBeInstanceOf(AggregateError);
+        expect((error as AggregateError).errors).toEqual([expect.any(TransactionFinishedError), failure]);
+      } else expect(error).toBeInstanceOf(TransactionFinishedError);
+    },
+  );
 });

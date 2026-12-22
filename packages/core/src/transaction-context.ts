@@ -715,11 +715,7 @@ async function runInside<R>(
   const run = handOver(frame.finish('committed'), frame, false).filter((entry) => entry.kind !== 'rollback');
 
   return async () => {
-    const failures = await runOutside(run, 'committed');
-
-    if (failures.length === 1) throw failures[0];
-    if (failures.length > 1)
-      throw new AggregateError(failures, `${failures.length} pieces of after-commit work failed (the transaction is committed).`);
+    throwCommittedFailures(await runOutside(run, 'committed'));
 
     return result;
   };
@@ -794,7 +790,9 @@ export function refuseSavepointOutside(host: TransactionFrame | undefined): void
  * over. Work for `host` registered through {@link addAfterCommitOf} waits for the levels on `host`.
  * - **Resolved:** the work of the call chain goes to the savepoint level or transaction the level was opened in, or to the
  *   levels of a {@link LevelHold} it began above. The work
- *   for `host` goes to the level around it on the connection of `host`, or to `host`. A transaction there that has finished (the level was not awaited) throws a {@link TransactionFinishedError}.
+ *   for `host` goes to the level around it on the connection of `host`, or to `host`. When what is there has ended (the level was not
+ *   awaited), the work follows its outcome to the nearest open one. With no open transaction left around the level, end work runs now
+ *   and other work throws a {@link TransactionFinishedError} (an `AggregateError` when end work failed too).
  * - **Rejected:** the after-commit work is dropped and the after-rollback work runs at once, outside of any transaction;
  *   end work ({@link afterTransactionEnds}) is handed on marked as rolled back. Its failures are thrown like those of {@link runTransaction}; with none, the error of `body` is rethrown itself (so
  *   {@link errOfRollback} still reads an `err`).
@@ -833,19 +831,26 @@ export async function runInSavepoint<R>(
   }
 
   const work = scope.finish('committed');
-  const forHost = work.filter((entry) => entry.forHost);
-  const rest = work.filter((entry) => !entry.forHost && entry.kind !== 'end');
-  // End work does not depend on the outward level being open: it goes to the nearest open one.
-  const lost = handOverEnds(
-    work.filter((entry) => entry.kind === 'end'),
-    scope.outward,
-    false,
+  const left = inOrder(
+    handOver(
+      work.filter((entry) => !entry.forHost),
+      scope,
+      false,
+    ),
+    handOver(
+      work.filter((entry) => entry.forHost),
+      scope,
+      false,
+      'around',
+    ),
   );
-
-  if (rest.length > 0) scope.outward.add(rest);
-  if (forHost.length > 0) scope.around.add(forHost);
+  const ends = left.filter((entry) => entry.kind === 'end');
   // Nothing open was left around the level: its end work runs now, outside of any transaction.
-  if (lost.length > 0) await runEndsNow(lost);
+  const failures = await runOutside(ends, 'committed');
+
+  // Nothing open is left to take the after-commit or after-rollback work: refused loudly, after the end work ran.
+  if (ends.length < left.length) failures.unshift(new TransactionFinishedError(frame.open ? host : frame));
+  throwCommittedFailures(failures);
 
   return result;
 }
@@ -956,13 +961,16 @@ async function runOutside(work: readonly Pending[], outcome: TransactionOutcome)
   return errors;
 }
 
-/** Runs end work that nothing open was left to take, outside of any transaction. Failures are thrown like those of after-commit work. */
-async function runEndsNow(work: readonly Pending[]): Promise<void> {
-  const failures = await runOutside(work, 'committed');
-
+/** Throws the failures of work that ran after a commit: one itself, several as an `AggregateError`. */
+function throwCommittedFailures(failures: readonly unknown[]): void {
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1)
     throw new AggregateError(failures, `${failures.length} pieces of after-commit work failed (the transaction is committed).`);
+}
+
+/** Runs end work that nothing open was left to take, outside of any transaction. Failures are thrown like those of after-commit work. */
+async function runEndsNow(work: readonly Pending[]): Promise<void> {
+  throwCommittedFailures(await runOutside(work, 'committed'));
 }
 
 function messageOf(error: unknown): string {

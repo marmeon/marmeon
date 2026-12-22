@@ -3,6 +3,7 @@ import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { drivers, freshDatabase, silent } from './__fixtures__/databases.ts';
 import { Connections, type QueryEvent } from './connections.ts';
+import { withinTransactionLevel } from './transaction-level.ts';
 
 // The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
 // Through the public API a transaction() on `default` begins at once, so every case here holds what the driver does for a frame that owns a level.
@@ -202,4 +203,79 @@ describe.each(drivers)('late work from a transaction on another connection after
       await sql`delete from late_marks`.execute(connections.get());
     },
   );
+
+  it('hands work of a level on default to default when the transaction on other it began in has committed', async () => {
+    const calls: string[] = [];
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let late!: Promise<unknown>;
+
+    await connections.transaction(async (trx) => {
+      await connections.transaction(
+        async () => {
+          late = withinTransactionLevel(
+            trx,
+            async () => {
+              await sql`insert into late_marks values (4)`.execute(connections.get());
+              await afterCommit(() => void calls.push('commit'));
+              started.resolve();
+              await gate.promise;
+            },
+            async () => undefined,
+          );
+          late.catch(() => undefined);
+          await started.promise;
+        },
+        { connection: 'other' },
+      );
+      gate.resolve();
+      await late;
+      calls.push('outer ending');
+    });
+
+    expect(calls).toEqual(['outer ending', 'commit']);
+    expect(await marks()).toEqual([4]);
+    await sql`delete from late_marks`.execute(connections.get());
+  });
+
+  it('drops the work of a level on other begun in a level on default that rolled back', async () => {
+    const calls: string[] = [];
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let late!: Promise<unknown>;
+
+    await connections.transaction(async (trx) => {
+      await connections.transaction(
+        async (otherTrx) => {
+          await settle(
+            withinTransactionLevel(
+              trx,
+              async () => {
+                late = withinTransactionLevel(
+                  otherTrx,
+                  async () => {
+                    started.resolve();
+                    await gate.promise;
+                    await afterCommit(() => void calls.push('commit'));
+                    await afterRollback(() => void calls.push('rollback'));
+                  },
+                  async () => undefined,
+                );
+                late.catch(() => undefined);
+                await started.promise;
+                throw new Error('level failed');
+              },
+              async () => undefined,
+            ),
+          );
+          gate.resolve();
+          await late;
+        },
+        { connection: 'other' },
+      );
+      calls.push('outer ending');
+    });
+
+    expect(calls).toEqual(['outer ending', 'rollback']);
+  });
 });
