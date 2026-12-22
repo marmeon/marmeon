@@ -151,6 +151,17 @@ describe('serialQueries()', () => {
     expect(log).toHaveLength(6);
   });
 
+  it.each(['admit', 'queued', 'queuedBy'] as const)(
+    'refuses a group sent through the connection itself when its %s hook refuses, and sends nothing of it',
+    async (hook) => {
+      const log: string[] = [];
+      const connection = serialQueries(new CountingConnection(log), { [hook]: () => new Error(`${hook} refused`) });
+
+      await expect(exclusively(connection, (own) => own.executeQuery(raw('group')))).rejects.toThrow(`${hook} refused`);
+      expect(log).toEqual([]);
+    },
+  );
+
   it('passes the turn on after a failed query — its error goes to its caller only', async () => {
     const inner = new CountingConnection([]);
     const connection = serialQueries(inner);

@@ -2900,7 +2900,9 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
         if (property === EXCLUSIVE)
           return ((work) => {
             carried = true;
-            const refusal = given();
+            // The group is asked for as a statement of the lease is: its own statements pass none of these checks.
+            const group = CompiledQuery.raw('');
+            const refusal = given() ?? admit?.(group) ?? queuedHere(group);
 
             return refusal ? Promise.reject(refusal) : exclusively(unloggedView, work);
           }) satisfies Exclusive;
