@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addAfterCommitOf,
   afterCommit,
   afterRollback,
   afterTransactionEnds,
@@ -307,14 +308,115 @@ describe('a transaction on another connection that commits after the one around 
 
   it('work handed over while the end of the transaction around it is still running follows that end', async () => {
     const log: string[] = [];
+    const release = gate();
+    let late!: Promise<void>;
 
     await settle(
       on(owner, async () => {
-        await on(other, async () => register(log, 'late'));
+        late = on(other, async () => {
+          register(log, 'late');
+          await release.promise;
+        });
+        // The outer transaction() is still busy with its own end while this one commits.
+        await afterRollback(async () => {
+          release.resolve();
+          await late;
+          log.push('outer cleanup done');
+        });
         throw boom;
       }),
     );
 
-    expect(log).toEqual(rolledBack('late'));
+    expect(log).toEqual([...rolledBack('late'), 'outer cleanup done']);
+  });
+
+  it('runs after-commit work of a transaction begun after the savepoint level rolled back by code that outlived it', async () => {
+    const log: string[] = [];
+    const rolled = gate();
+    let late!: Promise<void>;
+
+    await on(owner, async (frame) => {
+      await settle(
+        runInSavepoint(frame, async () => {
+          late = rolled.promise.then(() => on(other, async () => void (await afterCommit(() => void log.push('commit')))));
+          throw boom;
+        }),
+      );
+      // Nothing is registered between the rollback and the late begin: the two must still not tie.
+      rolled.resolve();
+      await late;
+    });
+
+    expect(log).toEqual(['commit']);
+  });
+
+  it('drops work for a host that ended when it goes on through a rolled-back transaction on another connection', async () => {
+    const log: string[] = [];
+    const hostEnded = gate();
+    let late!: Promise<void>;
+
+    await on(owner, async (outermost) => {
+      await settle(
+        on(other, async () => {
+          await runInSavepoint(outermost, async () => {
+            await on(third, async (host) => {
+              late = runInSavepoint(host, async () => {
+                addAfterCommitOf(host, () => void log.push('for host'));
+                await hostEnded.promise;
+              });
+            });
+          });
+          throw boom;
+        }),
+      );
+      hostEnded.resolve();
+      await late;
+      log.push('outer ending');
+    });
+
+    expect(log).toEqual(['outer ending']);
+  });
+
+  it('names no after-commit work when several pieces of after-rollback work of a late transaction fail', async () => {
+    const rolled = gate();
+    const failures = [new Error('first cleanup'), new Error('second cleanup')];
+    let late!: Promise<void>;
+
+    await settle(
+      on(owner, async () => {
+        late = on(other, async () => {
+          await rolled.promise;
+          for (const failure of failures)
+            await afterRollback(() => {
+              throw failure;
+            });
+        });
+        late.catch(() => undefined);
+        throw boom;
+      }),
+    );
+    rolled.resolve();
+    const error = await settle(late);
+
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).errors).toEqual(failures);
+    expect((error as AggregateError).message).toBe(
+      '2 pieces of work failed (the transaction is committed; work of a transaction or savepoint that rolled back is among them).',
+    );
+  });
+
+  it('names after-commit work when several pieces of it fail', async () => {
+    const failures = [new Error('first mail'), new Error('second mail')];
+    const error = await settle(
+      on(owner, async () => {
+        for (const failure of failures)
+          await afterCommit(() => {
+            throw failure;
+          });
+      }),
+    );
+
+    expect((error as AggregateError).errors).toEqual(failures);
+    expect((error as AggregateError).message).toBe('2 pieces of after-commit work failed (the transaction is committed).');
   });
 });

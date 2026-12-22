@@ -1022,6 +1022,35 @@ describe('a savepoint level that ends after the transaction its call chain is in
     expect(log).toEqual(['outer ending', ...rolledBack]);
   });
 
+  it("names the host, not the open transaction of the call chain, when the host's work has nowhere left to go", async () => {
+    const work = vi.fn();
+    const started = Promise.withResolvers<void>();
+    const ended = Promise.withResolvers<void>();
+    let late!: Promise<unknown>;
+
+    await inTransactionOn(async (host) => {
+      late = runTransaction(other, 'other', async () => {
+        const level = settle(
+          runInSavepoint(host, async () => {
+            addAfterCommitOf(host, work);
+            started.resolve();
+            await ended.promise;
+          }),
+        );
+
+        return level;
+      });
+      await started.promise;
+    });
+    ended.resolve();
+    const error = await late;
+
+    expect(error).toBeInstanceOf(TransactionFinishedError);
+    expect((error as TransactionFinishedError).connection).toBe('conn');
+    expect((error as Error).message).toContain('was committed');
+    expect(work).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     'a refused late level still runs its end work, and throws an AggregateError when that fails too (end work fails: %s)',
     async (endFails) => {

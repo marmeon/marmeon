@@ -1,6 +1,6 @@
 import { afterCommit, afterRollback, TransactionFinishedError } from '@marmeon/core';
 import { sql } from 'kysely';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { drivers, freshDatabase, silent } from './__fixtures__/databases.ts';
 import { Connections, type QueryEvent } from './connections.ts';
 import { withinTransactionLevel } from './transaction-level.ts';
@@ -38,6 +38,11 @@ describe.each(drivers)('late work from a transaction on another connection after
     await sql`delete from late_marks`.execute(connections.get());
     log = [];
     stop = connections.onQuery((event) => void log.push(event));
+  });
+
+  // The cases share the table: each starts with it empty, whatever the one before left.
+  beforeEach(async () => {
+    await sql`delete from late_marks`.execute(connections.get());
   });
 
   afterAll(async () => {
@@ -200,7 +205,6 @@ describe.each(drivers)('late work from a transaction on another connection after
 
       expect(calls).toEqual(expected);
       expect(await marks()).toEqual(rows);
-      await sql`delete from late_marks`.execute(connections.get());
     },
   );
 
@@ -235,7 +239,6 @@ describe.each(drivers)('late work from a transaction on another connection after
 
     expect(calls).toEqual(['outer ending', 'commit']);
     expect(await marks()).toEqual([4]);
-    await sql`delete from late_marks`.execute(connections.get());
   });
 
   it('drops the work of a level on other begun in a level on default that rolled back', async () => {
