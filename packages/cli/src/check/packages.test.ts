@@ -462,7 +462,7 @@ describe('packageProblems', () => {
 
     writeFileSync(join(root, 'node_modules/some-plugin/package.json'), '{ not json');
     expect(() => problemsAgainst(root, '@marmeon/core', { strict: true })).toThrow(
-      'node_modules/some-plugin has a package.json that cannot be read',
+      'node_modules/some-plugin has no package.json that can be read',
     );
   });
 

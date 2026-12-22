@@ -497,6 +497,70 @@ describe('readFrameworkState', () => {
     }
   });
 
+  it('refuses a listed package whose folder has no package.json as unreadable, not as not installed', () => {
+    const root = app({ '@marmeon/core': '1.1.0' }, {});
+
+    mkdirSync(join(root, 'node_modules/@marmeon/core'), { recursive: true });
+    expect(readFrameworkState(root)).toMatchObject({
+      ok: false,
+      reason: 'unreadable',
+      message: 'the installed @marmeon/core has no package.json with a readable version',
+    });
+  });
+
+  it('refuses marmeon whose own folder of the core has no package.json, though a good core lies further up', () => {
+    const root = app({ marmeon: '1.2.0' }, { marmeon: '1.2.0', '@marmeon/core': '1.2.0' });
+
+    mkdirSync(join(root, 'node_modules/marmeon/node_modules/@marmeon/core'), { recursive: true });
+    expect(readFrameworkState(root)).toMatchObject({
+      ok: false,
+      reason: 'mixed',
+      message: 'marmeon 1.2.0 uses @marmeon/core (not installed or not readable), not its own version',
+    });
+  });
+
+  it('refuses a dependency whose folder has no package.json in the walk of the tree', () => {
+    const root = app({}, { '@marmeon/core': '1.1.0' });
+
+    // Only the walk follows an optional dependency that is no framework package.
+    manifest(root, { dependencies: { '@marmeon/core': '1.1.0' }, optionalDependencies: { legacy: '1.0.0' } });
+    mkdirSync(join(root, 'node_modules/legacy'), { recursive: true });
+    expect(readFrameworkState(root)).toMatchObject({
+      ok: false,
+      reason: 'unreadable',
+      message: 'node_modules/legacy has no package.json that can be read',
+    });
+  });
+
+  it('stops at a folder without package.json, though a good copy of it lies further up', () => {
+    // The copy of a framework package a third-party package takes, judged without the walk; then any dependency, found by the walk.
+    const direct = app({ '@marmeon/core': '1.1.0', plugin: '1.0.0' }, { '@marmeon/core': '1.1.0' });
+
+    write(join(direct, 'node_modules/plugin/package.json'), {
+      name: 'plugin',
+      version: '1.0.0',
+      dependencies: { '@marmeon/core': '1.1.0' },
+    });
+    mkdirSync(join(direct, 'node_modules/plugin/node_modules/@marmeon/core'), { recursive: true });
+    expect(() => problemsAgainst(direct, '@marmeon/core', { strict: true })).toThrow(
+      'node_modules/plugin/node_modules/@marmeon/core has no package.json that can be read',
+    );
+
+    const walked = app({ '@marmeon/core': '1.1.0', plugin: '1.0.0' }, { '@marmeon/core': '1.1.0', left: '1.0.0' });
+
+    write(join(walked, 'node_modules/plugin/package.json'), {
+      name: 'plugin',
+      version: '1.0.0',
+      dependencies: { left: '1.0.0' },
+    });
+    mkdirSync(join(walked, 'node_modules/plugin/node_modules/left'), { recursive: true });
+    expect(readFrameworkState(walked)).toMatchObject({
+      ok: false,
+      reason: 'unreadable',
+      message: 'node_modules/plugin/node_modules/left has no package.json that can be read',
+    });
+  });
+
   it('judges a framework package that is listed only in peerDependencies', () => {
     const root = app({}, { '@marmeon/core': '1.2.0', '@marmeon/http': '1.0.0' });
 

@@ -12,7 +12,7 @@ import {
 import { PassThrough } from 'node:stream';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import {
   createApplication,
   defineModule,
@@ -849,7 +849,7 @@ describe('the jobs a provider lists in a tinker session', () => {
       });
 
       expect(await message(app)).toBe(
-        `--sandbox refuses: the install could not be checked for a second copy of ${NAME} (node_modules/acme has a package.json that cannot be read).`,
+        `--sandbox refuses: the install could not be checked for a second copy of ${NAME} (node_modules/acme has no package.json that can be read).`,
       );
       expect(calls).toEqual([]);
     });
@@ -911,6 +911,58 @@ describe('the jobs a provider lists in a tinker session', () => {
         /^the app's copy of @marmeon\/database cannot be read \("\[marmeon:K7\] Node uses .*, which has no package\.json/,
       );
     });
+
+    const nested = (root: string) => join(root, 'node_modules/acme/node_modules/@marmeon/database');
+    const acme = (root: string) => {
+      holder(root, 'acme', { peerDependencies: { [NAME]: '1.0.0' } });
+      list(root, 'dependencies', { acme: '2.0.0' });
+    };
+    const refusal = `--sandbox refuses: the install could not be checked for a second copy of ${NAME} (node_modules/acme/node_modules/@marmeon/database has no package.json that can be read).`;
+
+    it('refuses --sandbox for a folder without package.json that import takes before the one copy', async () => {
+      const { app, calls } = await layout((root) => {
+        acme(root);
+        mkdirSync(nested(root), { recursive: true });
+        writeFileSync(join(nested(root), 'index.js'), 'export {};\n');
+      });
+
+      expect(() => secondCopies(app.root, NAME)).toThrow(
+        new UnreadableTree('node_modules/acme/node_modules/@marmeon/database has no package.json that can be read'),
+      );
+      expect(await message(app)).toBe(refusal);
+      expect(calls).toEqual([]);
+    });
+
+    it.each([
+      ['a plain file', (at: string) => writeFileSync(at, 'not a folder')],
+      ['a dangling link', (at: string) => symlinkSync(join(at, '../gone'), at, 'dir')],
+    ])('opens --sandbox past %s at node_modules/<name>, as import passes over it', async (_label, make) => {
+      const { app, calls } = await layout((root) => {
+        acme(root);
+        mkdirSync(join(nested(root), '..'), { recursive: true });
+        make(nested(root));
+      });
+      const tinker = new TinkerSession(app, { sandbox: true });
+
+      await tinker.open();
+      expect(calls).toEqual(['transaction']);
+      await tinker.close();
+    });
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+      'refuses --sandbox for a folder of the package that cannot be looked into',
+      async () => {
+        const { app, calls } = await layout((root) => {
+          acme(root);
+          copyIn(join(root, 'node_modules/acme'), '1.0.0');
+          chmodSync(nested(root), 0o000);
+          onTestFinished(() => chmodSync(nested(root), 0o755));
+        });
+
+        expect(await message(app)).toBe(refusal);
+        expect(calls).toEqual([]);
+      },
+    );
 
     it('opens --sandbox when every package resolves the one copy', async () => {
       const { app, calls } = await layout((root) => {

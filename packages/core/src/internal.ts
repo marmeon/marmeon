@@ -28,6 +28,7 @@ export { findLockfile } from './discovery/trusted-folders.ts';
 export {
   findPackage,
   lenientPackageJsonText,
+  nodeModulesSlot,
   packageJsonText,
   parsePackageJson,
   printable,

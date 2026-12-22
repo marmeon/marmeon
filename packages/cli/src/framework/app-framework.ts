@@ -85,7 +85,7 @@ const patchesFramework = (value: unknown): boolean =>
  * The framework version of the app in `root`, when it is unambiguous: every `marmeon` and `@marmeon/*` package the app lists (in
  * `dependencies`, `optionalDependencies`, `devDependencies` or `peerDependencies`) is installed in the app's own `node_modules/` (never from
  * above it) in one version, no second copy of one is installed through anything the app installs (its listed packages and,
- * transitively, their dependencies, peers and optionals, judged by the first `package.json` Node would load), each is listed with a spec a
+ * transitively, their dependencies, peers and optionals, judged by the first folder Node's `import` takes), each is listed with a spec a
  * registry resolves, and no override or patch changes that. Otherwise the refusal says why. The reference is the installed
  * `@marmeon/core`, else the installed `marmeon` (which must bring that very `@marmeon/core`).
  */
@@ -170,13 +170,13 @@ export function readFrameworkState(root: string, { maxWalk }: { readonly maxWalk
         continue;
       }
 
-      // The first package.json Node would load, whatever it says.
+      // The first folder Node's `import` takes, whatever it holds.
       const found = resolveFirst(root, name, root);
 
       if (found && typeof found.manifest?.version !== 'string')
         return refuse(
           'unreadable',
-          `the installed ${name} has no readable version in its package.json`,
+          `the installed ${name} has no package.json with a readable version`,
           'reinstall it from the registry',
           packages,
         );
