@@ -2,6 +2,7 @@ import {
   ACCOUNT_STILL_CLAIMED,
   CLAIM_ACCOUNT,
   CONFIRM_REAUTHENTICATED,
+  SIGN_IN_WHILE,
   type ReauthenticationProof,
   type Reauthenticator,
 } from '@marmeon/auth/internal';
@@ -141,6 +142,8 @@ export function world(connections: Connections, options: WorldOptions = {}) {
     lookupNull: false,
     /** What `emailConfirmed` answers instead of the user's flag (a provider that answers loosely). */
     confirmedAnswer: undefined as unknown,
+    /** Runs when `auth[SIGN_IN_WHILE]` is called, before it asks its check the first time: a parallel request landing before the sign-in. */
+    beforeCheck: undefined as (() => Promise<void>) | undefined,
     /** Runs once `auth.signIn` has signed somebody in: a parallel request landing at that moment. */
     afterAuthSignIn: undefined as (() => Promise<void>) | undefined,
     /** Whether each dispatched event went out inside a transaction. */
@@ -175,6 +178,20 @@ export function world(connections: Connections, options: WorldOptions = {}) {
     return full;
   };
   const auth = {
+    [SIGN_IN_WHILE]: async (user: TestUser, stillHolds: () => Promise<boolean>) => {
+      await state.beforeCheck?.();
+      if (!(await stillHolds())) return 'refused' as const;
+      const outcome = await auth.signIn(user);
+
+      // As `Auth`: a held sign-in is asked once, any other again before it stands.
+      if (outcome === 'signed-in' && !(await stillHolds())) {
+        state.signedIn = undefined;
+
+        return 'refused' as const;
+      }
+
+      return outcome;
+    },
     check: async () => state.signedIn !== undefined,
     user: async () => state.signedIn,
     id: async () => state.signedIn?.id,
