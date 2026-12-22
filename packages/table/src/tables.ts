@@ -568,6 +568,8 @@ export class DataTables {
       },
     });
 
+    ctx.cookies.markNeverStored();
+
     return new Response(body, {
       headers: {
         'content-type': 'text/csv; charset=utf-8',
@@ -1256,6 +1258,8 @@ function answer(ctx: HttpContext, result: unknown, counts: Omit<TableActionResul
   const payload: TableActionResult = result === undefined ? counts : { ...counts, data: result };
 
   // About this user's rows: never cached, also when it is no action request (an API client, a test).
+  ctx.cookies.markNeverStored();
+
   return json(payload, { headers: { 'cache-control': 'no-store', ...vary } }) satisfies JsonResult<TableActionResult>;
 }
 

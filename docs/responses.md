@@ -417,12 +417,31 @@ The answer to an action or a live validation, and the `409` that makes the clien
 session. That replaces a `Cache-Control` of your route or middleware and removes `CDN-Cache-Control` and `Surrogate-Control`. When an
 island's route refuses or fails, the answer is `no-store` unless you set a `Cache-Control` of your own; that one is made `private`, and the two CDN headers are removed.
 
+The framework also sends these answers as `no-store` without `CDN-Cache-Control` and `Surrogate-Control`, even when a middleware sets
+`Cache-Control` or one of the other two on them later:
+
+- an answer of [`credentialPage()`](security.md#a-link-that-is-a-credential), with `query` only for a URL that carries one of the parameters
+- every answer of a [temporary file link](storage.md#public-and-private-files), a refused signature included
+- a page that carries a flash message, `_old` or `_conflict`
+- the `409` of `conflict()` to an API client
+- the answer of `closeLayer()` to an open layer
+- the redirect of a localized route to the visitor's locale
+- the session's epoch and the live stream
+- an MCP endpoint
+- a table's CSV export and the [answer of a table action](tables.md#the-answer)
+- the document of a layer whose base is one of these
+
+Their `Cache-Control` keeps `private`, `no-cache`, `no-transform` and `must-revalidate` beside `no-store`. A
+`no-store` that you set yourself does not make an answer one of these. A CDN header that you set beside it stays, as long as the
+answer belongs to no session and sets no cookie. An answer that your middleware puts in place of one of these is treated the same. A header that only one CDN or proxy reads, such as `X-Accel-Expires`, is not removed: do not
+set one on these routes. A page that renders an island of a `credentialPage()` route needs the middleware on its own route too.
+
 Never use `public` for anything that depends on the user: a shared cache would hand it to the next visitor. A page whose URL is a
 credential takes the `credentialPage()` middleware instead; it also sets `Referrer-Policy: no-referrer`, so the token does not leave in a `Referer`.
 That leaves `back()` without a `Referer` on such a page: a form on it returns by an explicit redirect. See
 [a link that is a credential](security.md#a-link-that-is-a-credential).
 
-A response that sets a cookie, or belongs to a session, is never shared: the framework turns `public` into `private` (dropping `s-maxage`, `proxy-revalidate`, `CDN-Cache-Control` and `Surrogate-Control`) and logs a warning once per route. Cache public pages in a group without the session. Such a page's islands run without the visitor's cookies, and an island whose route starts the session loads in the browser instead ([how islands load](deferred-props.md#how-islands-load)).
+A response that sets a cookie, or belongs to a session, is never shared: the framework turns `public` into `private` (dropping `s-maxage`, `proxy-revalidate`, `CDN-Cache-Control` and `Surrogate-Control`) and logs a warning once per route. Beside `no-store`, it also drops `must-understand`. Cache public pages in a group without the session. Such a page's islands run without the visitor's cookies, and an island whose route starts the session loads in the browser instead ([how islands load](deferred-props.md#how-islands-load)).
 
 Since that answer stays in the browser's cache, the app signs out with `history.clear({ siteData: ['cache', 'storage'] })` after `signOut()`; see [the browser's storage on sign-out](client-features.md#the-browsers-storage-on-sign-out).
 

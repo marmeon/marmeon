@@ -1661,6 +1661,8 @@ async function redirectToLocale(
     locale,
   });
 
+  ctx.cookies.markNeverStored();
+
   return ownResponse(
     new Response(null, {
       status: 302,

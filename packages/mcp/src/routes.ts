@@ -22,7 +22,8 @@ export interface McpRoutesOptions {
  * response before it reaches this middleware, so only responses are handled here.
  */
 class NoStore {
-  async handle(_ctx: HttpContext, next: Next<{}>): Promise<Response> {
+  async handle(ctx: HttpContext, next: Next<{}>): Promise<Response> {
+    ctx.cookies.markNeverStored();
     const response = await next();
 
     try {

@@ -111,7 +111,9 @@ Every answer of those routes then carries `Cache-Control: no-store, private`, `X
 binder's 404, `abort()`, the 403 of `signed()`, the 429 of `throttle()`, a 422, a 500 in production). Put the middleware in front of
 `throttle()` and `signed()`, so their refusals carry the headers too. A middleware that answers before the route, such as the CSRF check
 (419), the protocol gate (409) or, in development, the error page for a 5xx, does not. `Cache-Control` replaces any value the route set;
-a `Referrer-Policy` of `no-referrer` or `same-origin` that a controller set stays.
+a `Referrer-Policy` of `no-referrer` or `same-origin` that a controller set stays. A
+middleware outside the route cannot undo `no-store`, and `CDN-Cache-Control` and `Surrogate-Control` are removed. Other
+headers of a CDN or proxy are not ([response headers](responses.md#headers)).
 
 - **`public` binding, one throttle, one 404.** A binder with `{ public: true }` finds the row by the token's hash; a wrong token, a
   used link and a token of the wrong shape all answer the same 404. Throttle the route, so a token cannot be guessed by trying.
