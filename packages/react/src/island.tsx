@@ -188,8 +188,9 @@ function RefusedIsland({ error, as = 'div', className, id }: IslandOptions) {
 function LoadedIsland({ name, url, ...props }: NamedIslandProps) {
   const { fallback = null, load = 'eager', as = 'div', className, id } = props;
   const scriptId = `marmeon-island-${useId()}`;
-  // Until its part has rendered in the browser (hydrated), the element stays the same: a page update reaching a boundary
-  // that is still streaming would make React render it in the browser instead — and load the island again.
+  // Until its part has rendered in the browser (hydrated, its view too), the element stays the same: an update reaching a
+  // boundary that is still streaming, or whose view is still loading, would make React drop the server's markup for the
+  // fallback and render it in the browser instead — and, while it streams, load the island again.
   const [shown, setShown] = useState(false);
   const onShown = useCallback(() => setShown(true), []);
   const body = (
@@ -314,23 +315,32 @@ function BrowserIsland({ url, streamed, scriptId, onShown, ...props }: BodyProps
     return () => observer.disconnect();
   }, [load, visible, buffer]);
 
-  useEffect(onShown, [onShown]);
+  // Streamed with its view: the view hydrates in a boundary of its own, once its chunk is here. Until then the element
+  // stays pinned and the island starts no request of its own. Without a region object there is no view to wait for: a
+  // live region still loading (another island of the URL made it), or a refusal that came first.
+  const [viewed, setViewed] = useState(() => parseResult(text)?.status !== 'ready');
+  const onView = useCallback(() => setViewed(true), []);
+  const settled = viewed || !snapshot.region;
+
+  useEffect(() => {
+    if (settled) onShown();
+  }, [settled, onShown]);
 
   useEffect(() => {
     // Streamed with the page: nothing to load (only deferred props of its own, if it has any).
-    if (region && visible) void region.load();
-  }, [region, visible]);
+    if (region && visible && settled) void region.load();
+  }, [region, visible, settled]);
 
   const ready = snapshot.status === 'ready';
 
   useEffect(() => {
-    if (!region || !visible || !ready || !pollMs) return undefined;
+    if (!region || !visible || !ready || !settled || !pollMs) return undefined;
     const polling = createPoll(() => region.reload(), { intervalMs: pollMs, keepAlive });
 
     polling.start();
 
     return () => polling.stop();
-  }, [region, visible, ready, pollMs, keepAlive]);
+  }, [region, visible, ready, settled, pollMs, keepAlive]);
 
   const value = useMemo<IslandValue | null>(
     () => (region ? { snapshot, query: region.query, reload: (options) => region.reload(options), region } : null),
@@ -339,7 +349,7 @@ function BrowserIsland({ url, streamed, scriptId, onShown, ...props }: BodyProps
 
   return (
     <>
-      <IslandContent {...props} snapshot={snapshot} value={value} frameRef={element} />
+      <IslandContent {...props} snapshot={snapshot} value={value} frameRef={element} onView={onView} />
       {text !== undefined && <DataScript id={scriptId} json={text} />}
     </>
   );
@@ -356,6 +366,8 @@ type ContentProps = IslandOptions & {
   snapshot: RegionSnapshot;
   value: IslandValue | null;
   frameRef?: RefObject<HTMLElement | null>;
+  /** The view is on screen (hydrated), or its place is taken by `error`. */
+  onView?: () => void;
 };
 
 /** What an island shows for its snapshot — the same on the server and in the browser, so it hydrates. */
@@ -370,6 +382,7 @@ function IslandContent({
   snapshot,
   value,
   frameRef,
+  onView,
 }: ContentProps) {
   const { resolve } = useRouterContext();
   const retry = () => void value?.reload();
@@ -379,12 +392,12 @@ function IslandContent({
 
   if (snapshot.region && value) {
     content = (
-      <ErrorBoundary resetKey={snapshot.region} fallback={() => failed}>
+      <ErrorBoundary resetKey={snapshot.region} onError={onView} fallback={() => failed}>
         <IslandContext.Provider value={value}>
           <IslandScopeContext.Provider value={value.region?.id ?? 'ssr'}>
             <IslandHeadContext.Provider value={snapshot.region.component}>
               <Suspense fallback={fallback}>
-                <IslandView resolve={resolve} region={snapshot.region} />
+                <IslandView resolve={resolve} region={snapshot.region} onView={onView} />
               </Suspense>
             </IslandHeadContext.Provider>
           </IslandScopeContext.Provider>
@@ -436,8 +449,18 @@ function IslandFrame({ as, name, className, id, snapshot, frameRef, children }: 
  * The island's view, by name — resolved like a page (and without its layouts: the page has them). A view that is not
  * loaded yet suspends: its boundary shows the fallback — or, hydrating, keeps the server's markup until it is there.
  */
-function IslandView({ resolve, region }: { resolve: ResolvePage; region: RegionObject }) {
+function IslandView({
+  resolve,
+  region,
+  onView,
+}: {
+  resolve: ResolvePage;
+  region: RegionObject;
+  onView?: (() => void) | undefined;
+}) {
   const Component = viewOf(resolve, region.component);
+
+  useEffect(() => onView?.(), [onView]);
 
   return <Component {...region.props} />;
 }

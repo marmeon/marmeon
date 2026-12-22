@@ -65,7 +65,7 @@ export default function People({ people, now }: Props) {
               {/* The avatar, from the public disk — decorative next to the name, so no alt text of its own. The profile shows
                   the same one: a view transition moves it there and back. */}
               {person.avatar && (
-                <ViewTransition name={`avatar-${person.publicId}`} share="avatar">
+                <ViewTransition name={`avatar-${person.publicId}`} share="avatar" default="none">
                   <img src={person.avatar} alt="" width={24} height={24} loading="lazy" className="avatar avatar-small" />
                 </ViewTransition>
               )}{' '}

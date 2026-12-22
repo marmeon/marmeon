@@ -229,8 +229,8 @@ html:active-view-transition-type(back)::view-transition-new(page) {
 }
 
 /*
- * Reduced motion: the navigator starts no view transition then — but React also reveals streamed Suspense boundaries in one when a
- * <ViewTransition> is on the page (its own, not a page change): those end at once, without animating.
+ * Reduced motion: the navigator starts no view transition then. React starts its own for a streamed Suspense boundary inside a
+ * <ViewTransition> that does not say `default="none"` for it: those end at once, without animating.
  */
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*),

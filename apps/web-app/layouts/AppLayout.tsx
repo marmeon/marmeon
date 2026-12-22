@@ -102,8 +102,11 @@ export function AppLayout({ children }: LayoutProps) {
         )}
       </header>
       <NewVersionBanner />
-      {/* The page, apart from the layout: it slides on a page change — forward or back (styles/app.css). */}
-      <ViewTransition name="page">{children}</ViewTransition>
+      {/* The page, apart from the layout: it slides on a page change — forward or back (styles/app.css). Only then: without `none` for
+          the rest, React would fade the whole page for each streamed island of a document that loads. */}
+      <ViewTransition name="page" default={{ forward: 'auto', back: 'auto', replace: 'auto', default: 'none' }}>
+        {children}
+      </ViewTransition>
       {/* Flash messages: each once, as a toast. */}
       <Toasts />
     </>
