@@ -61,6 +61,9 @@ export const RECOVERY_CODE_COLUMNS = [
   'updated_at',
 ] as const satisfies readonly (keyof RecoveryCodeTable)[];
 
+/** The class of the advisory locks under which recovery codes are replaced on Postgres ("RCOV" in ASCII), in the two-`int4` form. */
+const REPLACE_LOCK_CLASS = 0x52434f56;
+
 /**
  * @internal
  * Deletes every recovery code of the account inside the caller's transaction; it opens none. `what` names the store for the error that a driver without SQL support for the stores gives.
@@ -70,6 +73,8 @@ export const RECOVERY_CODE_COLUMNS = [
  * accounts until the commit. The codes are locked with a covering read through the `(user_id, code_hash)` index, in its own order (an order by id adds a sort and can move the read to the
  * primary key), and deleted one by one by id.
  *
+ * `keep`: hashes whose codes stay (MySQL only, the one driver that passes any). Throws, before it deletes, unless each of them is found.
+ *
  * Postgres keeps one delete: it locks in the order of its plan, as the foreign key cascade of a deleted account does, and an order of this statement alone would differ from the
  * cascade's and could deadlock with it. SQLite keeps it too: it has one writer and no row locks.
  */
@@ -78,6 +83,7 @@ export async function deleteRecoveryCodes(
   table: typeof RECOVERY_CODES_TABLE,
   userId: AuthUserId,
   what: string,
+  keep: readonly string[] = [],
 ): Promise<void> {
   const db = storeDatabase<{ [RECOVERY_CODES_TABLE]: Pick<RecoveryCodeTable, 'id' | 'user_id' | 'code_hash'> }>(
     connections,
@@ -85,14 +91,28 @@ export async function deleteRecoveryCodes(
   );
 
   if (!onMysql(connections)) {
+    // The one delete below would take the codes to keep as well.
+    if (keep.length > 0) throw new Error(`${what}: recovery codes can be kept from a delete on MySQL only.`);
     await db.deleteFrom(table).where('user_id', '=', userId).execute();
 
     return;
   }
 
-  const ids = (
-    await db.selectFrom(table).select('id').where('user_id', '=', userId).orderBy('code_hash', 'asc').forUpdate().execute()
-  ).map((row) => row.id);
+  const locked = await db
+    .selectFrom(table)
+    .select((eb) => ['id', secret(eb, 'code_hash')])
+    .where('user_id', '=', userId)
+    .orderBy('code_hash', 'asc')
+    .forUpdate()
+    .execute();
+  // Filtered here: a condition on `code_hash` gives the server another plan, which can lock codes of other accounts. `String()`: a binary column reads as bytes.
+  const ids = locked.filter((row) => !keep.includes(String(row.code_hash))).map((row) => row.id);
+
+  // A kept code that does not read back would be deleted: refuse instead, and the transaction rolls back.
+  if (keep.length > 0 && locked.length - ids.length !== keep.length)
+    throw new Error(
+      `${what}: the recovery codes do not read back as they were written, so the new codes are not stored. Make \`${table}.code_hash\` a text column of at least 64 characters.`,
+    );
 
   for (const id of ids) await db.deleteFrom(table).where('id', '=', id).where('user_id', '=', userId).execute();
 }
@@ -371,7 +391,7 @@ export class TwoFactorStore extends TwoFactorState {
     const db = await this.#db();
 
     await this.#transaction(async () => {
-      // Two requests making new codes at once would interleave their deletes and inserts: the account's row is the lock.
+      // `confirm()` locks the authenticator's row before it replaces codes: the same order here. Accounts without one have no row to lock.
       await db.selectFrom(this.#twoFactor).select('id').where('user_id', '=', userId).forUpdate().execute();
       await this.#replaceCodes(db, userId, codeHashes);
     });
@@ -450,8 +470,19 @@ export class TwoFactorStore extends TwoFactorState {
     await this.removeTotp(userId, { lastFactor: true });
   }
 
-  /** `db` is the checked connection of the caller, which has the check behind it before its transaction opens. */
+  /**
+   * `db` is the checked connection of the caller, which has the check behind it before its transaction opens.
+   *
+   * Two calls for one account leave the codes of one, also when nothing else keeps them apart. Inside a REPEATABLE READ or SERIALIZABLE
+   * transaction of the app on Postgres the snapshot is older than the lock's wait: deleting codes another call replaced ends in a serialization failure, but
+   * codes that call inserted for an account that had none are not seen.
+   */
   async #replaceCodes(db: Connection<Tables>, userId: AuthUserId, codeHashes: readonly string[]): Promise<void> {
+    // Before the delete, so that its snapshot is taken after the wait. Accounts whose hashes collide only wait for each other.
+    if (this.#connections.options().driver === 'pgsql')
+      await sql`select pg_catalog.pg_advisory_xact_lock(${REPLACE_LOCK_CLASS}, pg_catalog.hashtext(${this.#recoveryCodes} || pg_catalog.chr(1) || ${String(userId)}))`.execute(
+        db,
+      );
     await deleteRecoveryCodes(this.#connections, this.#recoveryCodes, userId, 'The two-factor store');
     if (codeHashes.length === 0) return;
     const now = this.#now();
@@ -460,6 +491,11 @@ export class TwoFactorStore extends TwoFactorState {
       .insertInto(this.#recoveryCodes)
       .values(codeHashes.map((hash) => ({ user_id: userId, code_hash: hash, used_at: null, created_at: now, updated_at: now })))
       .execute();
+    // MySQL: this locking read waits for another call's uncommitted codes. Each call has inserted before it reads, so at least one of two sees
+    // the other's codes and deletes them. When both do, one is the deadlock victim; a transaction of the store's own runs again. A lock before
+    // the insert would not do: an account without codes has no row to wait on.
+    if (onMysql(this.#connections))
+      await deleteRecoveryCodes(this.#connections, this.#recoveryCodes, userId, 'The two-factor store', codeHashes);
   }
 
   /** A transaction; on MySQL a store's own at read committed, which locks no gaps (the recovery codes are deleted by id after a locking read by `user_id`, and inserted) and runs again after a deadlock. */
