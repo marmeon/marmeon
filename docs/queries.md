@@ -160,9 +160,11 @@ The pattern escapes `!`, `%` and `_` with `!` and names it in `escape '!'`. Do n
 as a parameter and never becomes part of the SQL text. `sql.raw()` is the exception: it puts a string into the SQL as it is, so
 never give it input. `marmeon check` warns about `sql.raw()` and `sql.lit()` with an argument that is not a literal ([raw SQL](check.md#raw-sql)).
 
-The name of a function (`eb.fn()`, `eb.fn.agg()`) and the format of an `explain()` are written into the SQL as they are too. One
-that is no plain identifier (ASCII letters, digits and `_`, with dots between the parts of a qualified function name, as in
-`pg_catalog.lower`) is refused with D10 before anything is sent, on every connection. A minus before an operand that is written with
+The name of a function (`eb.fn()`, `eb.fn.agg()`) is written into the SQL as it is too. One that is no plain identifier (ASCII
+letters, digits and `_`, with dots between the parts of a qualified name, as in `pg_catalog.lower`) is refused with D10 before
+anything is sent, on every connection. `explain()` takes only the formats its types name, such as `'json'`, and refuses any other
+one itself. Its options must not contain `#`, `--`, `/*`, `;` or `)`. An explain node that you build by hand with a format that is
+no plain identifier is refused with D10. A minus before an operand that is written with
 a leading minus, such as `eb.neg(eb.lit(-1))`, is written as `- -1`, never as `--`, which would start a comment. An operator that
 contains the start of a comment (`--` or `/*`, and on MySQL `#`) is refused with D10 on every connection; none of the operators the
 builder accepts contains one. So is a JSON operator other than `->` and `->>`, which is written against what follows it. Other text written as it is, is raw SQL like `sql.raw()`: the index type of `using()` in migration code
@@ -939,10 +941,12 @@ too. On SQLite, only such a query does: a query from outside waits for the trans
 another connection of the pool. On a test's isolated connection (`database: 'refresh'`) on MySQL, every request shares the one
 connection, so a query of any request ends an open stream, the transaction's streams included.
 
-A query on the very handle that opened the stream, such as the `trx` of `transaction()` or the connection of `db.connection()`, waits
-in Kysely's queue until the stream ends. It never reaches Marmeon, so it waits forever when you do not read or close the stream first.
-The commit, the rollback and the savepoint release of a transaction you began with `db.startTransaction()` are queries on that handle
-too: close the stream before you end the transaction.
+While the callback of a handle runs, such as the `trx` of `transaction()` or the connection of `db.connection()`, a query on that very
+handle waits in Kysely's queue until a stream of the handle ends. It never reaches Marmeon, so it waits forever when you do not read
+or close the stream first. When the callback has returned or thrown, and the first rows of the stream have arrived, the stream no longer holds the handle: the commit or rollback of
+the transaction ends it (D33), and `db.connection()` ends too. On MySQL, the pool gets that connection back only when the result
+set has been read or closed. The commit, the rollback and the savepoint release of a transaction you began with
+`db.startTransaction()` wait for the stream, and no callback ends that wait. Close the stream before you end the transaction.
 
 On a MySQL pool outside a transaction, no other query uses the stream's connection. An iterator you drop without closing it keeps
 that pooled connection. When all pooled connections are kept, further queries wait for a free one and fail after the connect timeout

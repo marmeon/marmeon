@@ -816,7 +816,7 @@ describe('dispatching', () => {
       await using application = await app({ env: { QUEUE_DRIVER: 'sync' }, modules: recording });
       const queue = application.container.make(Queue);
       const connections = application.container.make(Connections);
-      const db = connections.get();
+      const db = connections.get<any>();
 
       await connections.transaction(async () => {
         const trx = await db.startTransaction().execute();
@@ -834,7 +834,7 @@ describe('dispatching', () => {
       await using application = await app({ modules: recording });
       const queue = application.container.make(Queue);
       const connections = application.container.make(Connections);
-      const db = connections.get();
+      const db = connections.get<any>();
 
       await connections.transaction(async () => {
         const trx = await db.startTransaction().execute();

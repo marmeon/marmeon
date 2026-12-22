@@ -149,6 +149,7 @@ export class RowLockFreeCompiler extends SqliteQueryCompiler {
  */
 export function adaptNodeSqlite(db: DatabaseSync): SqliteDatabase {
   return {
+    // No `inTransaction`: with it Kysely marks the error of a statement that ended the transaction and skips the rollback that the driver has to see.
     close: () => db.close(),
     prepare(sql: string): SqliteStatement {
       const statement = db.prepare(sql);

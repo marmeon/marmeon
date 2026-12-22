@@ -121,16 +121,17 @@ a savepoint can go on. Use `tryInsert()` where a taken value is expected. A save
 of its own that starts with `rollback to`: a recovery behind a comment or after another statement in the same query is not
 recognized, and the commit still throws D24.
 
-A statement you started inside `transaction()` and did not await can also fail after the callback has returned. When the failure
-reaches Postgres before the commit does, Postgres aborts the transaction, so nothing in it is committed, and `transaction()` throws `TransactionError` (D24) instead of reporting a commit.
-Its `cause` is the database's answer to the commit, or to the release of the savepoint; the failed statement's own error reaches only
-the promise of that statement. In a nested `transaction()`, and in every `transaction()` of a test with `database: 'refresh'` (these
+A statement you started inside `transaction()` and did not await can also fail after the callback has returned. Postgres aborts the
+transaction then, so nothing in it is committed, and `transaction()` throws `TransactionError` (D24) instead of reporting a commit. The
+failed statement's own error reaches only the promise of that statement. The transaction waits for a statement on the `trx` before it
+commits, so this D24 has no `cause`. A statement through `db` or a repository can fail when the commit, or the release of the
+savepoint, is already on its way: then `cause` is the database's answer to it. In a nested `transaction()`, and in every `transaction()` of a test with `database: 'refresh'` (these
 run as savepoints), only that savepoint is undone: Marmeon rolls it back, and the transaction around it stays open and can go on.
 [Await every statement](#await-everything) before the callback returns.
 
 A `db.transaction()` or `db.startTransaction()` that you open inside `transaction()` and never close leaves a level open. The usual cause:
-Kysely does not roll back a `db.transaction()` whose callback throws an `AbortedTransactionError`, even when you catch the error outside
-the callback. Wrap that error before it leaves the callback, for example `new Error(message, { cause })`, or open nested transactions with
+Kysely does not roll back a `db.transaction()` whose callback throws an `AbortedTransactionError` or a `CommittedTransactionError` (a
+statement on a committed `trx` of your own throws it), even when you catch the error outside the callback. Wrap that error before it leaves the callback, for example `new Error(message, { cause })`, or open nested transactions with
 `connections.transaction()`, which does it for you. The `transaction()` around the open level is rolled back instead of committed, and
 throws `TransactionError` (D24); its after-commit work does not run. In a nested `transaction()` that undoes the nested one, and the
 transaction around it can go on.
@@ -400,15 +401,23 @@ This work was started inside transaction() on "default" but ran after that trans
 ```
 
 The error is a `TransactionFinishedError`.
-It also covers a query that was already on its way when the transaction ended: it holds the transaction's connection but reaches it after the commit or rollback, so it is not sent.
+A statement on the `trx` that is running when the callback resolves still runs before the commit, and is part of it. One that still
+waits its turn normally does too. The end can overtake it when the statement ahead of it has only just ended: it then does not run, and
+its promise rejects with `TransactionFinishedError`. Only `await` guarantees that a statement is part of the transaction. Without it, the
+statement still never runs outside the transaction. When the callback throws or returns an `err`, the running statement ends before the
+rollback, and the queued ones throw `TransactionFinishedError`. A statement you did not await can make the end of its transaction wait, as an awaited one does: a schema
+load can wait for another transaction, which waits for a row lock of this one. That ends only at the server's lock timeout, and Postgres
+has none unless you set `lock_timeout`.
+The error also covers a query through `db` or a repository that was already on its way when the transaction ended: it holds the transaction's connection but reaches it after the commit or rollback, so it is not sent.
 The same holds for a nested `transaction()`: work that arrives after its savepoint ended throws a `TransactionFinishedError` and does not run in the transaction around it.
-This includes a statement on the `trx` of a nested `transaction()` whose rollback to its savepoint failed: Kysely keeps that `trx` open, but once the transaction around it ended, the statement throws instead of running on its own.
+This includes a statement on the `trx` of a nested `transaction()` whose rollback to its savepoint failed.
 Work on this connection that you started inside the callback also throws a `TransactionFinishedError` when it runs inside a `transaction()` on another connection that you started in the callback and that is still running after this transaction ended. Statements on the other connection itself are not affected.
 Such work never runs on the bare connection by accident.
-This guarantee covers work started inside the callback, in its call chain. A `trx` that you use outside that call chain, and Kysely's own transactions, rely on Kysely's checks: an un-awaited statement on them can still run after the end, so await every one.
-Once Kysely has released the connection of such a transaction, a statement that reaches it is refused with a `TransactionError`: it never runs in the transaction of whoever gets the connection next.
+This guarantee covers work started inside the callback, in its call chain, and every statement on the `trx` of `connections.transaction()`,
+wherever you send it. A transaction you begin with Kysely's own `db.transaction()` or `db.startTransaction()` relies on Kysely's checks:
+after its end, a statement on its `trx` fails with Kysely's error and is not sent. Await every one all the same.
 
-A statement that is still running when the callback returns is no exception: if it fails while the transaction is still open, the transaction is rolled back and throws D24, as described under [Nested transactions](#nested-transactions).
+A statement that is still running when the callback returns is no exception: if it fails while the transaction is still open, on Postgres the transaction is rolled back and throws D24, as described under [Nested transactions](#nested-transactions).
 
 ## After the commit
 
@@ -557,7 +566,10 @@ your own.
 ## Transactions you control yourself
 
 The callback of `connections.transaction()` also receives the transaction as a `Transaction`, for code outside the call
-chain. Three helpers bind to a transaction explicitly:
+chain. A helper of your own takes it as `Transaction<Tables>`. Until `Tables` has a table (a fresh app, or `managed: false` without
+types of your own), type the parameter as `Transaction<any>`: `Connection<any>` does not take a `trx` then, and a transaction from
+`db.startTransaction()` fits `Transaction<any>` only when you start it from `connections.get<any>()`. Three helpers bind to a
+transaction explicitly:
 
 - `repository.using(trx)` builds the repository again, working in `trx`. This is why a repository's constructor takes only
   `Connections`: with more parameters, `using()` throws and says so.
@@ -587,11 +599,16 @@ Code outside the callback's call chain may not open a savepoint on the `trx` of 
 savepoint, a batch or flow of `queue.using(trx)`, and `create()` of a factory bound with `using(trx)` on MySQL are refused there with a `TransactionError`, such as inside
 `outsideTransaction()`. Start them inside the callback and await them there.
 
-`commit()` can throw: on Postgres it throws `TransactionError` (D24) when a statement inside the transaction failed.
+`commit()` can throw: on Postgres it throws `TransactionError` (D24) when a statement inside the transaction failed. On every driver
+it throws D24 when a write that runs in a savepoint of its own, such as a batch of `queue.using(trx)`, was still running when you
+called it and did not finish with its own commit. Such a write that still waits its turn is normally waited for, or `commit()` throws D24.
+The commit can also overtake it: it then does not run, and its promise rejects. Only `await` guarantees that a write is part of the
+transaction.
 Call `rollback()` in the `catch` (as above): it ends the transaction if it is still open, and hands the connection back to the pool.
 
 A connection that is released while its transaction is still open is rolled back by Marmeon, with a `MarmeonDatabaseWarning` (code
-`MARMEON_TRANSACTION_LEFT_OPEN`) that names the connection only, and the release throws `TransactionError` (D24). The operation that
+`MARMEON_TRANSACTION_LEFT_OPEN`) that names the connection only, and the release throws `TransactionError` (D24). The release waits
+for a begin, commit or rollback that is still under way, so it also sees what one of them leaves open. The operation that
 released the connection rejects with D24 instead of its own error. Through `startTransaction()` Kysely swallows that rejection, so only the
 warning appears. Both are a sign that some code left a transaction open.
 
@@ -599,9 +616,12 @@ Kysely's own `db.transaction().execute(callback)` is not ambient either. Outside
 transaction, and inside its callback only `trx`, or a repository bound with `using(trx)`, is in it. A query on the plain `db`
 there waits for the connection the transaction holds: on SQLite, which has one connection, it waits forever.
 
-A statement you send on a `trx` you began yourself while `commit()` or `rollback()` is running waits behind that call, and Kysely answers it with its own error ("Transaction is already committed" or "…rolled back"): it is not sent. Kysely's checks do not stop a statement that was already queued, so await every statement before `commit()` or `rollback()`.
-After a failed `commit()` the transaction is in a state nobody decided on, so `trx` refuses every statement with a `TransactionError` until you call `rollback()`. Call it in the `catch`, as the example above does.
-This applies to a transaction that starts on its own connection. Inside a `transaction()` or a test's isolated connection, `startTransaction()` opens a savepoint: a statement after a failed `commit()` is sent in that savepoint, which is still open, and `rollback()` undoes it.
+A statement you send on a `trx` you began yourself while `commit()` or `rollback()` is running is refused at once with Kysely's own
+error, such as "Transaction is already committing": it is not sent. A statement that is queued before `commit()` runs before the commit.
+One that is queued before `rollback()` is refused, and a running one ends first. Await every statement before you call either of them.
+After a failed `commit()` the transaction is in a state nobody decided on, so Kysely refuses every statement until you call
+`rollback()`, also inside a `transaction()` or a test's isolated connection. Call it in the `catch`, as the example above does. Once a
+transaction has ended, `rollback()` throws.
 
 ## Testing
 

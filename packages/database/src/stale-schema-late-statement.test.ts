@@ -3,6 +3,7 @@ import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { drivers, freshConnections, freshDatabase, silent } from './__fixtures__/databases.ts';
 import { Connections, type QueryEvent } from './connections.ts';
+import type { Connection, Transaction } from './builder.ts';
 
 // The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
 
@@ -13,7 +14,7 @@ const settle = (work: Promise<unknown>) =>
   );
 
 /** A statement that needs the schema (it is an `insert ... select`); every run of the builder shares one query id. */
-const lateStatement = (trx: Connections['get'] extends (...args: never[]) => infer T ? T : never, id: number) =>
+const lateStatement = (trx: Connection<any> | Transaction<any>, id: number) =>
   trx
     .insertInto('late_rows' as never)
     .columns(['id'] as never)
@@ -92,18 +93,32 @@ describe.each(drivers)(
       ['rollback', 'rolled back', []],
       ['savepoint', 'rolled back', [9]],
     ] as const)('refuses the statement that comes after a %s, and writes no row for it', async (mode, state, expected) => {
-      const held = await stale();
+      let held!: Awaited<ReturnType<typeof stale>>;
       let late!: Promise<unknown>;
-      const start = async (trx: ReturnType<Connections['get']>) => {
+      const start = async (trx: Transaction<any>) => {
         await sql`insert into late_rows values (1)`.execute(trx);
-        held.arm();
-        late = lateInsert(trx, 2);
-        late.catch(() => undefined);
+        const sent = Promise.withResolvers<void>();
+
+        // Through a handle of the connection: the trx refuses a late statement in Kysely already, and the driver's refusal is the one under
+        // test. The handle has its connection before the schema goes stale, so the statement waits for the schema on it.
+        void settle(
+          connections
+            .get()
+            .connection()
+            .execute(async (connection) => {
+              held = await stale();
+              held.arm();
+              late = lateInsert(connection, 2);
+              late.catch(() => undefined);
+              sent.resolve();
+            }),
+        );
+        await sent.promise;
       };
-      const request = connections.transaction(async (trx) => {
+      const request = connections.transaction(async (trx: Transaction<any>) => {
         if (mode === 'savepoint') {
           await connections
-            .transaction(async (inner) => {
+            .transaction(async (inner: Transaction<any>) => {
               await start(inner);
               throw new Error('rolled back');
             })
@@ -127,9 +142,50 @@ describe.each(drivers)(
       expect(sentLate()).toEqual([]);
     });
 
+    it.each([
+      ['commit', [1, 2]],
+      ['rollback', []],
+      ['savepoint', [9]],
+    ] as const)(
+      'runs a statement of the trx that is under way at a %s inside the transaction, so that its row follows it',
+      async (mode, expected) => {
+        const held = await stale();
+        let late!: Promise<unknown>;
+        const start = async (trx: Transaction<any>) => {
+          await sql`insert into late_rows values (1)`.execute(trx);
+          held.arm();
+          late = settle(lateInsert(trx, 2));
+        };
+        const request = settle(
+          connections.transaction(async (trx: Transaction<any>) => {
+            if (mode === 'savepoint') {
+              await settle(
+                connections.transaction(async (inner: Transaction<any>) => {
+                  await start(inner);
+                  throw new Error('rolled back');
+                }),
+              );
+              await sql`insert into late_rows values (9)`.execute(trx);
+
+              return;
+            }
+
+            await start(trx);
+            if (mode === 'rollback') throw new Error('rolled back');
+          }),
+        );
+
+        // Postgres: the other transaction's schema change ends first, because the end of this one waits for the statement.
+        await held.release();
+        await request;
+        expect(await late).toBeUndefined();
+        expect(await rows()).toEqual(expected);
+      },
+    );
+
     it('lets a statement that is awaited inside the open transaction go through while the schema is changing or stale', async () => {
       const held = await stale();
-      const request = connections.transaction(async (trx) => {
+      const request = connections.transaction(async (trx: Transaction<any>) => {
         held.arm();
         await lateInsert(trx, 2);
       });
@@ -142,7 +198,7 @@ describe.each(drivers)(
     it('refuses the late run of a savepoint that rolled back and lets the same builder run by the transaction around it go through', async () => {
       const held = await stale();
       let inSavepoint!: Promise<unknown>;
-      const request = connections.transaction(async (trx) => {
+      const request = connections.transaction(async (trx: Transaction<any>) => {
         const statement = lateStatement(trx, 2);
 
         await connections
@@ -237,16 +293,28 @@ describe.runIf(drivers.includes('pgsql'))('a schema load that starts in a transa
     ['savepoint', 'rolled back'],
   ] as const)('refuses the late statement after a %s and lets the transaction that comes next commit', async (mode, state) => {
     let late!: Promise<unknown>;
-    const start = async (trx: ReturnType<Connections['get']>) => {
+    const start = async (trx: Transaction<any>) => {
       await sql`select 1`.execute(trx);
-      connections.metadata('default').invalidate();
-      late = lateInsert(trx, 2);
-      late.catch(() => undefined);
+      const sent = Promise.withResolvers<void>();
+
+      // Through a handle that has its connection before the schema goes stale: the trx refuses a late statement in Kysely already.
+      void settle(
+        connections
+          .get()
+          .connection()
+          .execute(async (connection) => {
+            connections.metadata('default').invalidate();
+            late = lateInsert(connection, 2);
+            late.catch(() => undefined);
+            sent.resolve();
+          }),
+      );
+      await sent.promise;
     };
-    const first = connections.transaction(async (trx) => {
+    const first = connections.transaction(async (trx: Transaction<any>) => {
       if (mode === 'savepoint') {
         await connections
-          .transaction(async (inner) => {
+          .transaction(async (inner: Transaction<any>) => {
             await start(inner);
             throw new Error('rolled back');
           })

@@ -1,4 +1,4 @@
-import type { Connection } from '@marmeon/database';
+import type { Connection, Transaction } from '@marmeon/database';
 import { sql } from '@marmeon/database';
 import { nowOf } from '@marmeon/database/internal';
 import type { PasswordHash } from './hashing.ts';
@@ -21,12 +21,15 @@ const SHORT_KEY = 'A session key is at least 32 characters: use a random value, 
  * plain lower-case name. A guard of a package names its user type and must pass its own table, so that it never writes the app's.
  * See docs/authentication.md#for-your-own-user-provider.
  */
-export function credentialWriter(db: Connection<any>, options?: { table?: string }): CredentialWriter;
+export function credentialWriter(db: Connection<any> | Transaction<any>, options?: { table?: string }): CredentialWriter;
 export function credentialWriter<U extends { readonly id: string | number }>(
-  db: Connection<any>,
+  db: Connection<any> | Transaction<any>,
   options: { table: string },
 ): CredentialWriter<U>;
-export function credentialWriter(db: Connection<any>, options: { table?: string } = {}): CredentialWriter<any> {
+export function credentialWriter(
+  db: Connection<any> | Transaction<any>,
+  options: { table?: string } = {},
+): CredentialWriter<any> {
   const table = options.table ?? 'users';
 
   assertTableName('credentialWriter()', table);

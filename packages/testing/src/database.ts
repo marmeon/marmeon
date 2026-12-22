@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { threadId } from 'node:worker_threads';
 import { environment, Logger, resolveConfig, type Application } from '@marmeon/core';
 import { withCode, withoutCode } from '@marmeon/core/internal';
+import type { Transaction } from '@marmeon/database';
 
 type DatabaseModule = typeof import('@marmeon/database');
 type Env = Readonly<Record<string, string | undefined>>;
@@ -240,7 +241,7 @@ export async function emptyWorkerDatabase(database: EmptyingModule, app: Applica
   if (driver === 'sqlite') {
     await sql`pragma foreign_keys = off`.execute(db);
     try {
-      await connections.transaction(async (trx) => {
+      await connections.transaction(async (trx: Transaction<any>) => {
         const triggers =
           names.length === 0
             ? []
@@ -315,7 +316,7 @@ export async function emptyWorkerDatabase(database: EmptyingModule, app: Applica
   if (driver !== 'pgsql')
     throw new Error(`A test app with a database cannot empty its database on the ${String(driver satisfies never)} driver.`);
   if (names.length === 0) return;
-  await connections.transaction(async (trx) => {
+  await connections.transaction(async (trx: Transaction<any>) => {
     // The tables as an unqualified name finds them (see `tableColumns`), with what the role may do to each.
     const tables = (
       await underCatalogPath(

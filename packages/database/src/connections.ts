@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { Redactor, TransactionError, token, type Application, type Logger } from '@marmeon/core';
+import { Redactor, TransactionError, TransactionFinishedError, token, type Application, type Logger } from '@marmeon/core';
 import {
   bindTransaction,
   guardedLog,
@@ -37,6 +37,7 @@ import {
   UncheckedDriver,
   withMarmeonDriver,
 } from './driver.ts';
+import { refuseAfterEnd } from './handle-guard.ts';
 import { InfrastructureDriver, type InfrastructureUsage } from './infrastructure.ts';
 import { onlyMigratorTables, registerInspection, registerMigrator } from './migrator-connection.ts';
 import { SchemaMetadata, type SchemaSource } from './metadata.ts';
@@ -178,19 +179,41 @@ export class Connections {
       (frame) => {
         const builder = options.isolationLevel ? db.transaction().setIsolationLevel(options.isolationLevel) : db.transaction();
 
+        // What the callback asked for, and what execute() came to.
+        let ending: 'commit' | 'rollback' | undefined;
+        let outcome: 'committed' | 'rolled back' | undefined;
+
         return builder
           .execute(async (trx) => {
             bindTransaction(trx, frame);
+            // The end is known once execute() has settled: until then a commit that was started may still fail and roll back.
+            refuseAfterEnd(trx, () => {
+              if (outcome) return new TransactionFinishedError(frame, outcome);
+              if (ending === 'commit') return new TransactionFinishedError(frame, 'finished');
+              if (ending === 'rollback') return new TransactionFinishedError(frame, 'rolled back');
 
-            return rollBackOnErr(await shielded(async () => callback(trx as Transaction<Tables>)));
+              return driver.endedError(frame);
+            });
+            try {
+              const result = rollBackOnErr(await shielded(async () => callback(trx as Transaction<Tables>)));
+
+              ending = 'commit';
+
+              return result;
+            } catch (error) {
+              ending = 'rollback';
+              throw error;
+            }
           })
           .then(
             async (result) => {
+              outcome = 'committed';
               await driver.closed(frame, true);
 
               return result;
             },
             async (error: unknown) => {
+              outcome = 'rolled back';
               await driver.closed(frame, false);
               throw unshielded(error);
             },

@@ -575,11 +575,24 @@ describe.each(drivers)('the text Kysely writes as it is, on a %s connection', (d
           .selectNoFrom((eb: any) => eb.fn.agg('count(*) --', [eb.lit(1)]).as('x'))
           .execute(),
       ).rejects.toThrow(D10);
+      // The builder of explain() refuses the format by itself; a node built by hand reaches the compiler.
       await expect(
         db()
           .selectNoFrom((eb: any) => eb.lit(1).as('x'))
           .explain('json; drop table x' as never),
-      ).rejects.toThrow(D10);
+      ).rejects.toThrow(/invalid ExplainFormat/);
+      const node = {
+        ...db()
+          .selectNoFrom((eb: any) => eb.lit(1).as('x'))
+          .toOperationNode(),
+        explain: ExplainNode.create('json; drop table x' as never),
+      };
+
+      expect(() =>
+        db()
+          .getExecutor()
+          .compileQuery(node, { queryId: 'explain' } as never),
+      ).toThrow(D10);
       expect(sent).toEqual([]);
     },
   );

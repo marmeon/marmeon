@@ -32,6 +32,7 @@ import {
 import { QueueError } from '../registry.ts';
 import { gatedAtStatement, gatedAtUnitStart, startsUnit, turns, type Plugin } from '../__fixtures__/gates.ts';
 import { DatabaseFailedJobStore, DatabaseQueueDriver } from './database.ts';
+import type { Transaction } from '@marmeon/database';
 
 // The conformance suite of the composition contract: one table of scenarios that every driver which composes has to pass unchanged.
 // A driver that gets the capability turns its flag on in COMPOSES; the table is not copied.
@@ -2109,7 +2110,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
       await queue
         .connections!.get()
         .transaction()
-        .execute(async (trx) => {
+        .execute(async (trx: Transaction<any>) => {
           await (await driver.using(trx).composition())!.create([batch], jobs);
           expect(await (await driver.using(trx).composition())!.find(id)).toBeDefined();
           throw new Error('rollback');
@@ -2125,7 +2126,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
       await queue
         .connections!.get()
         .transaction()
-        .execute(async (trx) => (await driver.using(trx).composition())!.create([batch], jobs));
+        .execute(async (trx: Transaction<any>) => (await driver.using(trx).composition())!.create([batch], jobs));
       expect((await (await driver.composition())!.find(id))?.members).toEqual(
         batch.members?.map((member) => ({ ...member, state: 'pending' })),
       );
@@ -2267,7 +2268,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         await queue
           .connections!.get()
           .transaction()
-          .execute(async (trx) => {
+          .execute(async (trx: Transaction<any>) => {
             const settlement = {
               batch: h.settlement(id, members[0]!, outcome),
               result: resultOf(members[0]!, h.clock.now() + 1000, id),
@@ -2307,7 +2308,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         await queue
           .connections!.get()
           .transaction()
-          .execute(async (trx) => {
+          .execute(async (trx: Transaction<any>) => {
             await refused(end(driver.using(trx), job, { batch: h.settlement(id, members[0]!, outcome) }));
           });
         expect(await driver.size(`member:${members[0]}`)).toBe(1);
@@ -2333,7 +2334,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
       await queue
         .connections!.get()
         .transaction()
-        .execute(async (trx) => {
+        .execute(async (trx: Transaction<any>) => {
           const store = (await driver.using(trx).composition())!;
 
           await expect(store.add(id, [{ queue: 'late', payload: 'explode', delaySeconds: 0 }])).rejects.toThrow(/refused/);
@@ -2441,7 +2442,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
       await queue
         .connections!.get()
         .transaction()
-        .execute(async (trx) => {
+        .execute(async (trx: Transaction<any>) => {
           const first = (await driver.using(trx).composition())!;
           const second = (await driver.using(trx).composition())!;
 
@@ -2537,7 +2538,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         await queue
           .connections!.get()
           .transaction()
-          .execute(async (trx) => {
+          .execute(async (trx: Transaction<any>) => {
             const store = (await driver.using(trx).composition())!;
 
             outcomes = await Promise.allSettled([
@@ -2582,7 +2583,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         await queue
           .connections!.get()
           .transaction()
-          .execute(async (trx) => {
+          .execute(async (trx: Transaction<any>) => {
             let release!: () => void;
             const open = new Promise<void>((resolve) => (release = resolve));
             // Read before the unit runs: a statement sent through `trx` beside it is refused.
@@ -2651,7 +2652,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         await queue
           .connections!.get()
           .transaction()
-          .execute(async (trx) => {
+          .execute(async (trx: Transaction<any>) => {
             let release!: () => void;
             const open = new Promise<void>((resolve) => (release = resolve));
             let unitSettled!: Promise<unknown>;
@@ -2815,7 +2816,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         let outcomes: PromiseSettledResult<unknown>[] = [];
         let kept: unknown;
 
-        await queue.connections!.transaction(async (trx) => {
+        await queue.connections!.transaction(async (trx: Transaction<any>) => {
           let release!: () => void;
           const open = new Promise<void>((resolve) => (release = resolve));
           const { gate, driver } = await unitOf(unitSide, queue, trx, () => open);
@@ -2861,7 +2862,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
      * `trx` as a handle whose connection no Marmeon driver owns, as the transaction of a Kysely of the app's own is: its statements still go through `trx`, but
      * the connection it hands out is a plain object the driver does not know.
      */
-    const foreignOf = (trx: Connection<any>): Connection<any> => {
+    const foreignOf = (trx: Connection<any> | Transaction<any>): Connection<any> => {
       const real = trx as unknown as { getExecutor(): object };
       const executor = real.getExecutor();
       // One plain wrapper per held connection: the connection key of a wrapper must be the same on every call.
@@ -2939,7 +2940,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
     const followedBy = async (queue: Under) => {
       const id = crypto.randomUUID();
 
-      await queue.connections!.transaction(async (trx) => {
+      await queue.connections!.transaction(async (trx: Transaction<any>) => {
         await validBatch((queue.driver as DatabaseQueueDriver).using(trx), id);
       });
       expect(await batchRows(queue, id)).toBe(1);
@@ -2948,17 +2949,17 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
     it.each([
       [
         'connections.transaction()',
-        (queue: Under, work: (trx: Connection<any>) => Promise<void>) => queue.connections!.transaction(work),
+        (queue: Under, work: (trx: Transaction<any>) => Promise<void>) => queue.connections!.transaction(work),
         'batch',
       ],
       [
         "Kysely's db.transaction()",
-        (queue: Under, work: (trx: Connection<any>) => Promise<void>) => queue.connections!.get().transaction().execute(work),
+        (queue: Under, work: (trx: Transaction<any>) => Promise<void>) => queue.connections!.get().transaction().execute(work),
         'batch',
       ],
       [
         'connections.transaction(), a flow',
-        (queue: Under, work: (trx: Connection<any>) => Promise<void>) => queue.connections!.transaction(work),
+        (queue: Under, work: (trx: Transaction<any>) => Promise<void>) => queue.connections!.transaction(work),
         'flow',
       ],
     ] as const)(
@@ -3017,7 +3018,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           for (let ticks = 0; ticks <= 440; ticks += ticks < 400 ? 4 : 1) {
             const id = crypto.randomUUID();
             let unit!: Promise<unknown>;
-            const body = async (trx: Connection<any>) => {
+            const body = async (trx: Transaction<any>) => {
               unit = validBatch((queue.driver as DatabaseQueueDriver).using(trx), id).then(
                 () => 'fulfilled',
                 (error: unknown) => error,
@@ -3067,10 +3068,10 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         let valid!: Promise<void>;
         let nested: unknown;
 
-        await queue.connections!.transaction(async (outer) => {
+        await queue.connections!.transaction(async (outer: Transaction<any>) => {
           await insertMarker(outer, 'outer');
           nested = await queue
-            .connections!.transaction(async (trxN) => {
+            .connections!.transaction(async (trxN: Transaction<any>) => {
               const held = heldBatch(queue, trxN, kept, open);
 
               valid = held.valid;
@@ -3114,13 +3115,13 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         let nested: unknown;
         let batch: unknown;
 
-        await queue.connections!.transaction(async (trx) => {
+        await queue.connections!.transaction(async (trx: Transaction<any>) => {
           const held = heldBatch(queue, trx, kept, open);
 
           held.refused.catch(() => {});
           await held.gate.reached;
           nested = await queue
-            .connections!.transaction(async (inner) => {
+            .connections!.transaction(async (inner: Transaction<any>) => {
               nestedRan = true;
               await insertMarker(inner, 'nested');
             })
@@ -3158,13 +3159,13 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         let nested: unknown;
         let batch: unknown;
 
-        await queue.connections!.transaction(async (trx) => {
+        await queue.connections!.transaction(async (trx: Transaction<any>) => {
           const held = heldBatch(queue, trx, kept, open);
 
           held.refused.catch(() => {});
           await held.gate.reached;
           const failing = queue
-            .connections!.transaction(async (inner) => {
+            .connections!.transaction(async (inner: Transaction<any>) => {
               await insertMarker(inner, 'nested');
               throw new Error('nested fails');
             })
@@ -3203,9 +3204,9 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         let batch: unknown;
         let nested: unknown;
 
-        await queue.connections!.transaction(async (trx) => {
+        await queue.connections!.transaction(async (trx: Transaction<any>) => {
           const running = queue
-            .connections!.transaction(async (inner) => {
+            .connections!.transaction(async (inner: Transaction<any>) => {
               await insertMarker(inner, 'nested');
               written.open();
               await refused.promise;
@@ -3248,11 +3249,11 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           let batch: unknown;
           let running: unknown;
 
-          await queue.connections!.transaction(async (trx) => {
+          await queue.connections!.transaction(async (trx: Transaction<any>) => {
             const own = queue
               .connections!.get()
               .transaction()
-              .execute(async (inner) => {
+              .execute(async (inner: Transaction<any>) => {
                 await insertMarker(inner, 'db-transaction');
                 written.open();
                 await refused.promise;
@@ -3296,7 +3297,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         const through = crypto.randomUUID();
         let refused: unknown;
 
-        await queue.connections!.transaction(async (trx) => {
+        await queue.connections!.transaction(async (trx: Transaction<any>) => {
           const started = await queue.connections!.get().startTransaction().execute();
 
           refused = await validBatch((queue.driver as DatabaseQueueDriver).using(trx), beside).then(
@@ -3323,11 +3324,11 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
       try {
         const kept = crypto.randomUUID();
 
-        await queue.connections!.transaction(async (trx) => {
+        await queue.connections!.transaction(async (trx: Transaction<any>) => {
           await queue
             .connections!.get()
             .transaction()
-            .execute(async (inner) => {
+            .execute(async (inner: Transaction<any>) => {
               await insertMarker(inner, 'db-transaction');
               await validBatch((queue.driver as DatabaseQueueDriver).using(trx), kept);
             });
@@ -3427,7 +3428,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
             let settledWhileOpen: boolean | undefined;
             let outcomes: PromiseSettledResult<unknown>[] = [];
 
-            await queue.connections!.transaction(async (trx) => {
+            await queue.connections!.transaction(async (trx: Transaction<any>) => {
               let release!: () => void;
               const open = new Promise<void>((resolve) => (release = resolve));
               const { gate, driver } = await unitOf(unitSide, queue, trx, () => open);
@@ -3488,7 +3489,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         let outcomes: PromiseSettledResult<unknown>[] = [];
         let inside: unknown;
 
-        await queue.connections!.transaction(async (trx) => {
+        await queue.connections!.transaction(async (trx: Transaction<any>) => {
           let release!: () => void;
           const open = new Promise<void>((resolve) => (release = resolve));
           let unitSettled!: Promise<unknown>;
@@ -3570,7 +3571,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           };
           const driver = await ambient(queue, queue.connections!.get().withPlugin(plugin));
 
-          await queue.connections!.transaction(async (trx) => {
+          await queue.connections!.transaction(async (trx: Transaction<any>) => {
             const unit = validBatch(driver, crypto.randomUUID());
 
             outcome = await Promise.race([unit.then(() => 'done'), turns(trx, 200).then(() => 'blocked')]);
@@ -3724,7 +3725,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           const driver = await ambient(queue, handle);
           let state: string | undefined;
 
-          await queue.connections!.transaction(async (trx) => {
+          await queue.connections!.transaction(async (trx: Transaction<any>) => {
             const unit = validBatch(driver, crypto.randomUUID());
 
             state = await Promise.race([unit.then(() => 'ended'), turns(trx, 200).then(() => 'blocked')]);
@@ -3758,7 +3759,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           const driver = await ambient(queue, handle);
           let state: string | undefined;
 
-          await queue.connections!.transaction(async (trx) => {
+          await queue.connections!.transaction(async (trx: Transaction<any>) => {
             const unit = validBatch(driver, crypto.randomUUID());
 
             state = await Promise.race([unit.then(() => 'ended'), turns(trx, 200).then(() => 'blocked')]);
@@ -3850,7 +3851,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         await queue
           .connections!.get()
           .transaction()
-          .execute(async (trx) => {
+          .execute(async (trx: Transaction<any>) => {
             const schema = await currentSchema(trx, kind);
             const handle = atUnitStart(trx, () => inside(driver, trx, schema, 'inner', kept));
             const store = (await driver.using(handle).composition())!;
@@ -3898,7 +3899,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           await queue
             .connections!.get()
             .transaction()
-            .execute(async (trx) => {
+            .execute(async (trx: Transaction<any>) => {
               const schema = await currentSchema(trx, kind);
               const childStore = (await driver.using(derive(trx, schema)).composition())!;
               let child: Promise<void> | undefined;
@@ -3960,7 +3961,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           await queue
             .connections!.get()
             .transaction()
-            .execute(async (trx) => {
+            .execute(async (trx: Transaction<any>) => {
               const schema = await currentSchema(trx, kind);
               let go!: () => void;
               const mayStart = new Promise<void>((resolve) => (go = resolve));
@@ -4035,7 +4036,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         const ended = connections
           .get()
           .transaction()
-          .execute(async (trx) => {
+          .execute(async (trx: Transaction<any>) => {
             const gate = gatedAtUnitStart(trx, () => open);
 
             // Stops after its first statement, and the transaction ends without it.
@@ -4055,7 +4056,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         await connections
           .get()
           .transaction()
-          .execute(async (trx) => {
+          .execute(async (trx: Transaction<any>) => {
             state = await Promise.race([
               driver
                 .using(trx)
@@ -4086,7 +4087,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
       await queue
         .connections!.get()
         .transaction()
-        .execute(async (trx) => {
+        .execute(async (trx: Transaction<any>) => {
           const store = (await driver.using(trx).composition())!;
           const pusher = driver.using(trx);
           let refused: Promise<void> | undefined;
@@ -4136,11 +4137,11 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         await queue
           .connections!.get()
           .transaction()
-          .execute(async (first) => {
+          .execute(async (first: Transaction<any>) => {
             await otherPool
               .get()
               .transaction()
-              .execute(async (other) => {
+              .execute(async (other: Transaction<any>) => {
                 await sql`select 1`.execute(first);
                 await sql`select 1`.execute(other);
                 // The write of the plugin is a unit on the other transaction, and stops inside its savepoint.
@@ -4196,7 +4197,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           await queue
             .connections!.get()
             .transaction()
-            .execute(async (first) => {
+            .execute(async (first: Transaction<any>) => {
               await sql`select 1`.execute(first);
               // The batch of the plugin joins the transaction of the other connection, and stops inside its savepoint.
               const gate = gatedAtUnitStart(otherPool.get(), () => open);
@@ -4256,11 +4257,11 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         await queue
           .connections!.get()
           .transaction()
-          .execute(async (first) => {
+          .execute(async (first: Transaction<any>) => {
             await otherPool
               .get()
               .transaction()
-              .execute(async (other) => {
+              .execute(async (other: Transaction<any>) => {
                 await sql`select 1`.execute(first);
                 await sql`select 1`.execute(other);
                 const gate = gatedAtUnitStart(first, () => open);

@@ -1,16 +1,20 @@
 import { afterCommit, afterRollback, ok, TransactionError } from '@marmeon/core';
 import {
   AbortedTransactionError,
+  CommittedTransactionError,
   isAbortedTransactionError,
+  isCommittedTransactionError,
   sql,
   type Kysely,
+  type KyselyPlugin,
   type Transaction as KyselyTransaction,
 } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { drivers, freshConnections, freshDatabase, PGSQL_URL, silent } from './__fixtures__/databases.ts';
 import { Connections } from './connections.ts';
-import { isServerError, LATE_FAILURE, releasedOpen, UNCLOSED_LEVEL } from './driver.ts';
+import { ABORTED_TRANSACTION, isServerError, LATE_FAILURE, releasedOpen, UNCLOSED_LEVEL } from './driver.ts';
 import { Repository } from './index.ts';
+import type { Transaction } from './builder.ts';
 
 // The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
 
@@ -498,11 +502,12 @@ describe.runIf(PGSQL_URL !== undefined)(
       expect(rows.map((row) => row.id)).toEqual([2]);
       expect(outcome.resolved).toBe(false);
       expect(outcome.error).toBeInstanceOf(TransactionError);
-      expect((outcome.error as Error).message).toContain(LATE_FAILURE);
+      // The transaction of Kysely waits for the statement, so its failure is seen before the commit, which is not sent.
+      expect((outcome.error as Error).message).toContain(ABORTED_TRANSACTION);
     });
 
     it('startTransaction(): commit() throws D24 for a statement that is still running, rollback() then resolves, and the connection begins the next transaction', async () => {
-      const trx = await connections.get().startTransaction().execute();
+      const trx = await connections.get<any>().startTransaction().execute();
       const later = await startFailingLater(trx);
       // commit() waits for the pending statement, which fails first and taints the transaction: the driver refuses the commit
       // (the message of a failure seen before the commit) without sending it. Postgres is never asked, so there is no rollback answer here.
@@ -668,251 +673,384 @@ describe.runIf(PGSQL_URL !== undefined)(
  * with a rollback), even when the error is caught outside it. What the callback of `transaction()` or a raw Kysely transaction inside it
  * does with that error must never leave a level open or report a commit.
  */
-describe.each(drivers)('a transaction callback that throws the marker of an aborted commit, on %s', (driver) => {
-  const pgsql = driver === 'pgsql';
-  let connections: Connections;
-  let reader: Connections;
-  let close: () => Promise<void>;
+const markers = [
+  ['an aborted commit', AbortedTransactionError, isAbortedTransactionError],
+  ['a finished transaction', CommittedTransactionError, isCommittedTransactionError],
+] as const;
 
-  beforeAll(async () => {
-    ({ connections, close } = await freshConnections(driver, { managed: false }));
-    await sql`create table marker_notes (id integer primary key)`.execute(connections.get());
-    // Another connection sees what is committed: on SQLite there is one for everyone, and nothing is open when a test ends.
-    reader = connections;
-  });
+describe.each(drivers.flatMap((driver) => markers.map((marker) => [driver, ...marker] as const)))(
+  'a transaction callback that throws a marker of Kysely, on %s: the one of %s',
+  (driver, _marked, Marker, isMarker) => {
+    const pgsql = driver === 'pgsql';
+    let connections: Connections;
+    let reader: Connections;
+    let close: () => Promise<void>;
 
-  afterAll(async () => {
-    await close();
-  });
+    beforeAll(async () => {
+      ({ connections, close } = await freshConnections(driver, { managed: false }));
+      await sql`create table marker_notes (id integer primary key)`.execute(connections.get());
+      // Another connection sees what is committed: on SQLite there is one for everyone, and nothing is open when a test ends.
+      reader = connections;
+    });
 
-  afterEach(() => vi.restoreAllMocks());
+    afterAll(async () => {
+      await close();
+    });
 
-  const ids = async (): Promise<number[]> => {
-    const { rows } = await sql<{ id: number }>`select id from marker_notes order by id`.execute(reader.get());
+    afterEach(() => vi.restoreAllMocks());
 
-    return rows.map((row) => row.id);
-  };
-  const clear = async () => void (await sql`delete from marker_notes`.execute(connections.get()));
-  const settle = (work: Promise<unknown>) =>
-    work.then(
-      () => ({ resolved: true as const, error: undefined }),
-      (error: unknown) => ({ resolved: false as const, error }),
-    );
-  const nextTransactionBegins = async () => {
-    for (let i = 0; i < 3; i++) {
-      const value = await connections.transaction(async () =>
-        ok((await sql<{ one: number }>`select 1 as one`.execute(connections.get())).rows[0]!.one),
+    const ids = async (): Promise<number[]> => {
+      const { rows } = await sql<{ id: number }>`select id from marker_notes order by id`.execute(reader.get());
+
+      return rows.map((row) => row.id);
+    };
+    const clear = async () => void (await sql`delete from marker_notes`.execute(connections.get()));
+    const settle = (work: Promise<unknown>) =>
+      work.then(
+        () => ({ resolved: true as const, error: undefined }),
+        (error: unknown) => ({ resolved: false as const, error }),
       );
+    const nextTransactionBegins = async () => {
+      for (let i = 0; i < 3; i++) {
+        const value = await connections.transaction(async () =>
+          ok((await sql<{ one: number }>`select 1 as one`.execute(connections.get())).rows[0]!.one),
+        );
 
-      expect(value).toMatchObject({ ok: true, value: 1 });
-    }
-  };
-  const opened = async (work: (trx: KyselyTransaction<any>) => Promise<unknown>) => {
-    try {
-      await connections.get<any>().transaction().execute(work);
-    } catch {
-      // the caller handles it and goes on
-    }
-  };
+        expect(value).toMatchObject({ ok: true, value: 1 });
+      }
+    };
+    const opened = async (work: (trx: KyselyTransaction<any>) => Promise<unknown>) => {
+      try {
+        await connections.get<any>().transaction().execute(work);
+      } catch {
+        // the caller handles it and goes on
+      }
+    };
 
-  it('outermost transaction(): rejects with that very error, rolls back, and fires no warning', async () => {
-    await clear();
-    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
-    const marker = new AbortedTransactionError();
-    const ran: string[] = [];
-
-    try {
-      const outcome = await settle(
-        connections.transaction(async () => {
-          await sql`insert into marker_notes values (1)`.execute(connections.get());
-          await afterCommit(() => void ran.push('commit'));
-          await afterRollback(() => void ran.push('rollback'));
-          throw marker;
-        }),
-      );
-
-      expect(outcome.resolved).toBe(false);
-      expect(outcome.error).toBe(marker);
-      expect(ran).toEqual(['rollback']);
-      expect(await ids()).toEqual([]);
-      expect(warn).not.toHaveBeenCalled();
-      await nextTransactionBegins();
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it('nested transaction(): the savepoint is rolled back, and the transaction around it commits what it did itself', async () => {
-    await clear();
-    const ran: string[] = [];
-    let escaped: unknown;
-    const outcome = await settle(
-      connections.transaction(async () => {
-        await sql`insert into marker_notes values (1)`.execute(connections.get());
-        await afterCommit(() => void ran.push('outer commit'));
-        try {
-          await connections.transaction(async () => {
-            await sql`insert into marker_notes values (2)`.execute(connections.get());
-            await afterCommit(() => void ran.push('inner commit'));
-            throw new AbortedTransactionError();
-          });
-        } catch (error) {
-          escaped = error;
-        }
-
-        await sql`insert into marker_notes values (3)`.execute(connections.get());
-
-        return ok('done');
-      }),
-    );
-
-    expect(isAbortedTransactionError(escaped)).toBe(true);
-    expect(outcome.resolved).toBe(true);
-    expect(await ids()).toEqual([1, 3]);
-    expect(ran).toEqual(['outer commit']);
-    await nextTransactionBegins();
-  });
-
-  it('a raw Kysely transaction left open inside transaction(): it rejects with D24 and commits nothing', async () => {
-    await clear();
-    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
-
-    try {
+    it('outermost transaction(): rejects with that very error, rolls back, and fires no warning', async () => {
+      await clear();
+      const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+      const marker = new Marker();
       const ran: string[] = [];
+
+      try {
+        const outcome = await settle(
+          connections.transaction(async () => {
+            await sql`insert into marker_notes values (1)`.execute(connections.get());
+            await afterCommit(() => void ran.push('commit'));
+            await afterRollback(() => void ran.push('rollback'));
+            throw marker;
+          }),
+        );
+
+        expect(outcome.resolved).toBe(false);
+        expect(outcome.error).toBe(marker);
+        expect(ran).toEqual(['rollback']);
+        expect(await ids()).toEqual([]);
+        expect(warn).not.toHaveBeenCalled();
+        await nextTransactionBegins();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('nested transaction(): the savepoint is rolled back, and the transaction around it commits what it did itself', async () => {
+      await clear();
+      const ran: string[] = [];
+      let escaped: unknown;
       const outcome = await settle(
         connections.transaction(async () => {
           await sql`insert into marker_notes values (1)`.execute(connections.get());
-          await afterCommit(() => void ran.push('commit'));
-          await afterRollback(() => void ran.push('rollback'));
-          await opened(async (trx) => {
-            await sql`insert into marker_notes values (2)`.execute(trx);
-            throw new AbortedTransactionError();
-          });
+          await afterCommit(() => void ran.push('outer commit'));
+          try {
+            await connections.transaction(async () => {
+              await sql`insert into marker_notes values (2)`.execute(connections.get());
+              await afterCommit(() => void ran.push('inner commit'));
+              throw new Marker();
+            });
+          } catch (error) {
+            escaped = error;
+          }
+
           await sql`insert into marker_notes values (3)`.execute(connections.get());
 
           return ok('done');
         }),
       );
 
-      expect(outcome.resolved).toBe(false);
-      expect(outcome.error).toBeInstanceOf(TransactionError);
-      expect((outcome.error as Error).message).toContain(releasedOpen('default'));
-      expect((outcome.error as Error).message).toContain('D24');
-      expect(ran).toEqual(['rollback']);
-      expect(await ids()).toEqual([]);
-      expect(warn).toHaveBeenCalledExactlyOnceWith(
-        'A transaction on "default" was still open when its connection was released; Marmeon rolled it back',
-        {
-          type: 'MarmeonDatabaseWarning',
-          code: 'MARMEON_TRANSACTION_LEFT_OPEN',
-        },
-      );
-    } finally {
-      warn.mockRestore();
-    }
+      expect(isMarker(escaped)).toBe(true);
+      expect(outcome.resolved).toBe(true);
+      expect(await ids()).toEqual([1, 3]);
+      expect(ran).toEqual(['outer commit']);
+      await nextTransactionBegins();
+    });
 
-    await nextTransactionBegins();
-  });
+    it('a raw Kysely transaction left open inside transaction(): it rejects with D24 and commits nothing', async () => {
+      await clear();
+      const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
 
-  it('a raw Kysely transaction left open inside a nested transaction(): the nested one is undone with D24, the one around it commits its own rows', async () => {
-    await clear();
-    const ran: string[] = [];
-    let nested: Awaited<ReturnType<typeof settle>> | undefined;
-    const outcome = await settle(
-      connections.transaction(async () => {
-        await sql`insert into marker_notes values (1)`.execute(connections.get());
-        nested = await settle(
+      try {
+        const ran: string[] = [];
+        const outcome = await settle(
           connections.transaction(async () => {
-            await sql`insert into marker_notes values (2)`.execute(connections.get());
-            await afterCommit(() => void ran.push('nested commit'));
+            await sql`insert into marker_notes values (1)`.execute(connections.get());
+            await afterCommit(() => void ran.push('commit'));
+            await afterRollback(() => void ran.push('rollback'));
             await opened(async (trx) => {
-              await sql`insert into marker_notes values (3)`.execute(trx);
-              throw new AbortedTransactionError();
+              await sql`insert into marker_notes values (2)`.execute(trx);
+              throw new Marker();
             });
+            await sql`insert into marker_notes values (3)`.execute(connections.get());
 
-            return ok('nested done');
+            return ok('done');
           }),
         );
-        await sql`insert into marker_notes values (4)`.execute(connections.get());
 
-        return ok('done');
-      }),
-    );
+        expect(outcome.resolved).toBe(false);
+        expect(outcome.error).toBeInstanceOf(TransactionError);
+        expect((outcome.error as Error).message).toContain(releasedOpen('default'));
+        expect((outcome.error as Error).message).toContain('D24');
+        expect(ran).toEqual(['rollback']);
+        expect(await ids()).toEqual([]);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          'A transaction on "default" was still open when its connection was released; Marmeon rolled it back',
+          {
+            type: 'MarmeonDatabaseWarning',
+            code: 'MARMEON_TRANSACTION_LEFT_OPEN',
+          },
+        );
+      } finally {
+        warn.mockRestore();
+      }
 
-    expect(nested?.resolved).toBe(false);
-    expect(((nested?.error ?? new Error('no error')) as Error).message).toContain(UNCLOSED_LEVEL);
-    expect(outcome.resolved).toBe(true);
-    expect(await ids()).toEqual([1, 4]);
-    expect(ran).toEqual([]);
-    await nextTransactionBegins();
-  });
+      await nextTransactionBegins();
+    });
 
-  it("a db.transaction() that Kysely leaves open inside transaction(): the outer transaction is rolled back with D24, the nested one's after-commit work does not run and its after-rollback work runs once", async () => {
-    await clear();
-    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
-
-    try {
+    it('a raw Kysely transaction left open inside a nested transaction(): the nested one is undone with D24, the one around it commits its own rows', async () => {
+      await clear();
       const ran: string[] = [];
+      let nested: Awaited<ReturnType<typeof settle>> | undefined;
       const outcome = await settle(
         connections.transaction(async () => {
           await sql`insert into marker_notes values (1)`.execute(connections.get());
-          await opened(async (trx) => {
-            await sql`insert into marker_notes values (2)`.execute(trx);
-            await connections.transaction(async () => {
-              await sql`insert into marker_notes values (3)`.execute(connections.get());
+          nested = await settle(
+            connections.transaction(async () => {
+              await sql`insert into marker_notes values (2)`.execute(connections.get());
               await afterCommit(() => void ran.push('nested commit'));
-              await afterRollback(() => void ran.push('nested rollback'));
-            });
-            throw new AbortedTransactionError();
-          });
+              await opened(async (trx) => {
+                await sql`insert into marker_notes values (3)`.execute(trx);
+                throw new Marker();
+              });
+
+              return ok('nested done');
+            }),
+          );
+          await sql`insert into marker_notes values (4)`.execute(connections.get());
 
           return ok('done');
         }),
       );
 
-      expect(outcome.resolved).toBe(false);
-      expect(outcome.error).toBeInstanceOf(TransactionError);
-      expect((outcome.error as Error).message).toContain(releasedOpen('default'));
-      expect(await ids()).toEqual([]);
-      expect(ran).toEqual(['nested rollback']);
-    } finally {
-      warn.mockRestore();
-    }
+      expect(nested?.resolved).toBe(false);
+      expect(((nested?.error ?? new Error('no error')) as Error).message).toContain(UNCLOSED_LEVEL);
+      expect(outcome.resolved).toBe(true);
+      expect(await ids()).toEqual([1, 4]);
+      expect(ran).toEqual([]);
+      await nextTransactionBegins();
+    });
 
-    await nextTransactionBegins();
+    it("a db.transaction() that Kysely leaves open inside transaction(): the outer transaction is rolled back with D24, the nested one's after-commit work does not run and its after-rollback work runs once", async () => {
+      await clear();
+      const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+
+      try {
+        const ran: string[] = [];
+        const outcome = await settle(
+          connections.transaction(async () => {
+            await sql`insert into marker_notes values (1)`.execute(connections.get());
+            await opened(async (trx) => {
+              await sql`insert into marker_notes values (2)`.execute(trx);
+              await connections.transaction(async () => {
+                await sql`insert into marker_notes values (3)`.execute(connections.get());
+                await afterCommit(() => void ran.push('nested commit'));
+                await afterRollback(() => void ran.push('nested rollback'));
+              });
+              throw new Marker();
+            });
+
+            return ok('done');
+          }),
+        );
+
+        expect(outcome.resolved).toBe(false);
+        expect(outcome.error).toBeInstanceOf(TransactionError);
+        expect((outcome.error as Error).message).toContain(releasedOpen('default'));
+        expect(await ids()).toEqual([]);
+        expect(ran).toEqual(['nested rollback']);
+      } finally {
+        warn.mockRestore();
+      }
+
+      await nextTransactionBegins();
+    });
+
+    it('a repository whose connections have no transaction() returns that very error and writes nothing', async () => {
+      await clear();
+      const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+      const marker = new Marker();
+
+      try {
+        const repository = new MarkerNotes({ get: () => connections.get() } as unknown as Connections);
+        const outcome = await settle(
+          repository.transaction(async (bound) => {
+            await bound.insert({ id: 1 });
+            throw marker;
+          }),
+        );
+
+        expect(outcome.error).toBe(marker);
+        expect(await ids()).toEqual([]);
+        expect(warn).not.toHaveBeenCalled();
+        await nextTransactionBegins();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it.runIf(pgsql)('(pgsql) nothing stays open in the database after any of them', async () => {
+      const { rows } = await sql<{
+        n: number;
+      }>`select count(*)::int as n from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state like 'idle in transaction%'`.execute(
+        connections.get(),
+      );
+
+      expect(rows[0]!.n).toBe(0);
+    });
+  },
+);
+
+describe.each(drivers)('an error with a marker of Kysely that is not thrown out of the callback by the app, on %s', (driver) => {
+  let connections: Connections;
+  let drop: () => Promise<void>;
+
+  beforeAll(async () => {
+    const fresh = await freshDatabase(driver, { managed: false });
+
+    drop = fresh.drop;
+    connections = new Connections({ connections: { default: fresh.options, other: fresh.options }, root: '/', logger: silent });
+    await sql`create table marked (id integer primary key)`.execute(connections.get());
   });
 
-  it('a repository whose connections have no transaction() returns that very error and writes nothing', async () => {
-    await clear();
-    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
-    const marker = new AbortedTransactionError();
+  afterAll(async () => {
+    await connections.destroy();
+    await drop();
+  });
 
-    try {
-      const repository = new MarkerNotes({ get: () => connections.get() } as unknown as Connections);
-      const outcome = await settle(
-        repository.transaction(async (bound) => {
-          await bound.insert({ id: 1 });
-          throw marker;
+  afterEach(() => vi.restoreAllMocks());
+
+  const ids = async (): Promise<number[]> =>
+    (await sql<{ id: number }>`select id from marked order by id`.execute(connections.get())).rows.map((row) => row.id);
+  const settle = (work: Promise<unknown>) =>
+    work.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+  const nextTransactionCommits = async (id: number) => {
+    await connections.transaction(async () => {
+      await sql`insert into marked values (${id})`.execute(connections.get());
+    });
+    expect(await ids()).toEqual([id]);
+    await sql`delete from marked`.execute(connections.get());
+  };
+
+  it('of a late statement on a finished db.transaction() of another connection: the caller gets that error, without a warning', async () => {
+    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    let finished!: KyselyTransaction<any>;
+    let thrown: unknown;
+
+    await connections
+      .get<any>('other')
+      .transaction()
+      .execute(async (trx) => {
+        finished = trx;
+      });
+    const error = await settle(
+      connections.transaction(async () => {
+        await sql`insert into marked values (1)`.execute(connections.get());
+        await sql`select 1`.execute(finished).catch((cause: unknown) => {
+          thrown = cause;
+          throw cause;
+        });
+      }),
+    );
+
+    expect(isCommittedTransactionError(thrown)).toBe(true);
+    expect(error).toBe(thrown);
+    expect(await ids()).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+    await nextTransactionCommits(2);
+  });
+
+  /** A plugin whose result transformation fails with `marker`: Kysely takes the transaction of the statement for ended. */
+  const failing = (marker: Error): KyselyPlugin => ({
+    transformQuery: ({ node }) => node,
+    transformResult: async () => {
+      throw marker;
+    },
+  });
+
+  describe.each([AbortedTransactionError, CommittedTransactionError])('a plugin that throws a %o, caught', (Marker) => {
+    it('in the callback of connections.transaction(): the transaction rejects, and no row is kept', async () => {
+      vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+      let caught: unknown;
+      const marker = new Marker();
+      const error = await settle(
+        connections.transaction(async (trx: Transaction<any>) => {
+          caught = await settle(trx.withPlugin(failing(marker)).insertInto('marked').values({ id: 1 }).execute());
         }),
       );
 
-      expect(outcome.error).toBe(marker);
+      expect(caught).toBe(marker);
+      // Kysely skips the rollback of a callback it takes to be over, so the release of the connection undoes it.
+      expect(error).toBeInstanceOf(TransactionError);
+      expect((error as Error).message).toContain('was still open when its connection was released');
       expect(await ids()).toEqual([]);
-      expect(warn).not.toHaveBeenCalled();
-      await nextTransactionBegins();
-    } finally {
-      warn.mockRestore();
-    }
+      await nextTransactionCommits(2);
+    });
+
+    it('on the trx of startTransaction(): the connection is given back, no row is kept, and the next transaction begins', async () => {
+      vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+      const marker = new Marker();
+      const trx = await connections.get<any>().startTransaction().execute();
+      const caught = await settle(trx.withPlugin(failing(marker)).insertInto('marked').values({ id: 1 }).execute());
+
+      expect(caught).toBe(marker);
+      expect(await settle(trx.commit().execute())).toBeInstanceOf(Marker);
+      expect(await settle(trx.rollback().execute())).toBeInstanceOf(Marker);
+      await vi.waitFor(async () => expect(await ids()).toEqual([]));
+      await nextTransactionCommits(2);
+    });
   });
 
-  it.runIf(pgsql)('(pgsql) nothing stays open in the database after any of them', async () => {
-    const { rows } = await sql<{
-      n: number;
-    }>`select count(*)::int as n from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state like 'idle in transaction%'`.execute(
-      connections.get(),
+  it.runIf(driver === 'sqlite')('of `insert or rollback` on SQLite: none, so Kysely rolls back as before', async () => {
+    let thrown: unknown;
+    const error = await settle(
+      connections.transaction(async (trx: Transaction<any>) => {
+        await sql`insert into marked values (1)`.execute(trx);
+        await sql`insert or rollback into marked values (1)`.execute(trx).catch((cause: unknown) => {
+          thrown = cause;
+          throw cause;
+        });
+      }),
     );
 
-    expect(rows[0]!.n).toBe(0);
+    // SQLite ended the transaction itself, so Kysely's rollback has nothing to undo and its error is what the caller gets.
+    expect((error as Error).message).toBe('cannot rollback - no transaction is active');
+    expect((thrown as Error).message).toBe('UNIQUE constraint failed: marked.id');
+    expect(isAbortedTransactionError(thrown)).toBe(false);
+    expect(isCommittedTransactionError(thrown)).toBe(false);
+    expect(await ids()).toEqual([]);
+    await nextTransactionCommits(2);
   });
 });
 

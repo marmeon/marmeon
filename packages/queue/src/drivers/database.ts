@@ -1721,7 +1721,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   }
 
   /** The same driver, writing through `db` — a transaction: its dispatches commit or roll back with it. It knows about the column and the tables from this driver. */
-  using(db: Connection<any>): DatabaseQueueDriver {
+  using(db: Connection<any> | Transaction<any>): DatabaseQueueDriver {
     const outer = this.#connection;
     const driver = new DatabaseQueueDriver(
       async () => ({

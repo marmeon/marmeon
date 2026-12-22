@@ -32,10 +32,10 @@ describe.each(drivers)('the isolation level a transaction began with on %s', (dr
   it('is the level given to connections.transaction(), for the ambient transaction, the trx and a nested transaction()', async () => {
     await withConnections(async (connections) => {
       await connections.transaction(
-        async (trx) => {
+        async (trx: Transaction<any>) => {
           expect(ambientTransactionIsolation(connections, 'default')).toBe('read committed');
           expect(await isolationOf(trx)).toBe('read committed');
-          await connections.transaction(async (inner) => {
+          await connections.transaction(async (inner: Transaction<any>) => {
             expect(ambientTransactionIsolation(connections, 'default')).toBe('read committed');
             expect(await isolationOf(inner)).toBe('read committed');
           });
@@ -51,7 +51,7 @@ describe.each(drivers)('the isolation level a transaction began with on %s', (dr
         .get()
         .transaction()
         .setIsolationLevel('serializable')
-        .execute(async (trx) => {
+        .execute(async (trx: Transaction<any>) => {
           expect(await isolationOf(trx)).toBe('serializable');
         });
     });
@@ -60,7 +60,7 @@ describe.each(drivers)('the isolation level a transaction began with on %s', (dr
   it('is undefined for a transaction begun without a level and outside any transaction', async () => {
     await withConnections(async (connections) => {
       expect(ambientTransactionIsolation(connections, 'default')).toBeUndefined();
-      await connections.transaction(async (trx) => {
+      await connections.transaction(async (trx: Transaction<any>) => {
         expect(ambientTransactionIsolation(connections, 'default')).toBeUndefined();
         expect(await isolationOf(trx)).toBeUndefined();
       });
@@ -72,12 +72,12 @@ describe.each(drivers)('the isolation level a transaction began with on %s', (dr
     await withConnections(
       async (connections) => {
         await connections.transaction(
-          async (trx) => {
+          async (trx: Transaction<any>) => {
             expect(await isolationOf(trx)).toBe('read committed');
           },
           { isolationLevel: 'read committed' },
         );
-        await connections.transaction(async (trx) => {
+        await connections.transaction(async (trx: Transaction<any>) => {
           expect(ambientTransactionIsolation(connections, 'default')).toBeUndefined();
           expect(await isolationOf(trx)).toBeUndefined();
         });
@@ -88,7 +88,7 @@ describe.each(drivers)('the isolation level a transaction began with on %s', (dr
 
   it('rejects an ended transaction', async () => {
     await withConnections(async (connections) => {
-      const trx = await connections.get().startTransaction().setIsolationLevel('read committed').execute();
+      const trx = await connections.get<any>().startTransaction().setIsolationLevel('read committed').execute();
 
       expect(await isolationOf(trx)).toBe('read committed');
       await trx.commit().execute();
@@ -98,7 +98,7 @@ describe.each(drivers)('the isolation level a transaction began with on %s', (dr
 
   it('rejects a rolled back transaction', async () => {
     await withConnections(async (connections) => {
-      const trx = await connections.get().startTransaction().setIsolationLevel('read committed').execute();
+      const trx = await connections.get<any>().startTransaction().setIsolationLevel('read committed').execute();
 
       await trx.rollback().execute();
       await expect(isolationOf(trx)).rejects.toThrow('Transaction is already rolled back');
@@ -109,7 +109,7 @@ describe.each(drivers)('the isolation level a transaction began with on %s', (dr
     await withConnections(async (connections) => {
       await connections.transaction(
         async () => {
-          await connections.transaction(async (inner) => {
+          await connections.transaction(async (inner: Transaction<any>) => {
             expect(await isolationOf(inner)).toBe('serializable');
             expect(ambientTransactionIsolation(connections, 'default')).toBe('serializable');
           });
@@ -125,7 +125,7 @@ describe.each(drivers)('the isolation level a transaction began with on %s', (dr
   it('reads the same level through a handle derived from the trx', async () => {
     await withConnections(async (connections) => {
       await connections.transaction(
-        async (trx) => {
+        async (trx: Transaction<any>) => {
           const derived = trx.withPlugin({
             transformQuery: ({ node }: { node: unknown }) => node,
             transformResult: async ({ result }: { result: unknown }) => result,
@@ -175,7 +175,7 @@ describe.each(drivers)('the isolation level a transaction began with on %s', (dr
         const opened = new Promise<void>((resolve) => (checked = resolve));
         let ownSeen: unknown[] = [];
         const first = connections.transaction(
-          async (trx) => {
+          async (trx: Transaction<any>) => {
             started();
             await opened;
             ownSeen = [await isolationOf(trx), ambientTransactionIsolation(connections, 'default')];
@@ -187,7 +187,7 @@ describe.each(drivers)('the isolation level a transaction began with on %s', (dr
         try {
           await running;
           // A transaction of another call chain, begun without a level while the first still runs on the shared connection.
-          const other = await connections.get().startTransaction().execute();
+          const other = await connections.get<any>().startTransaction().execute();
 
           try {
             expect(await isolationOf(other)).toBeUndefined();
@@ -229,14 +229,14 @@ describe.each(drivers)('the isolation level a transaction began with on %s', (dr
 
       expect(ambientTransactionIsolation(connections, 'default')).toBeUndefined();
       await connections.transaction(
-        async (trx) => {
+        async (trx: Transaction<any>) => {
           expect(ambientTransactionIsolation(connections, 'default')).toBe('read committed');
           expect(await isolationOf(trx)).toBe('read committed');
         },
         { isolationLevel: 'read committed' },
       );
       expect(ambientTransactionIsolation(connections, 'default')).toBeUndefined();
-      await connections.transaction(async (trx) => {
+      await connections.transaction(async (trx: Transaction<any>) => {
         expect(ambientTransactionIsolation(connections, 'default')).toBeUndefined();
         expect(await isolationOf(trx)).toBeUndefined();
       });
@@ -254,7 +254,7 @@ describe.runIf(MYSQL_URL)('the isolation level a transaction began with on MySQL
 
       try {
         await connections.transaction(
-          async (trx) => {
+          async (trx: Transaction<any>) => {
             const { rows } = await sql<{
               level: string;
             }>`select isolation_level as level from performance_schema.events_transactions_current where thread_id = ps_current_thread_id()`.execute(

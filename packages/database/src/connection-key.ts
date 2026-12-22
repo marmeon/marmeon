@@ -2,6 +2,7 @@ import type { DatabaseConnection, IsolationLevel, QueryExecutor, Transaction } f
 import type { Connections } from './connections.ts';
 import { tokens } from './connection-key-state.ts';
 import { beganIsolation, canonicalConnection } from './driver.ts';
+import { provideUnlessFinished, refusalOf } from './handle-guard.ts';
 
 /** Per handle: the key promise. Kept so that callers that chain on it keep their order. */
 const keys = new WeakMap<object, Promise<object>>();
@@ -17,7 +18,8 @@ export const REFUSED =
  *
  * It sends no statement. On its first call for a handle it waits for a statement that runs on the handle at that moment. A value that is no transaction is refused
  * before anything is asked of it: a plain connection would take a connection from the pool, and on SQLite wait for the transaction of its own
- * call chain. An ended transaction is refused with the error of Kysely, also for a handle that got its key while the transaction was open: the
+ * call chain. An ended transaction is refused (the `trx` of `connections.transaction()` with `TransactionFinishedError`, a handle of your own
+ * with the error of Kysely), also for a handle that got its key while the transaction was open: the
  * handle is asked again each time, since a pooled connection is by then another transaction's. The promise of an accepted handle is kept, and
  * is the same for every call while the transaction is open. A rejected promise is dropped once it has settled.
  * @internal
@@ -51,10 +53,12 @@ export function transactionConnectionKey(handle: Pick<Transaction<any>, 'isTrans
  * no state to read for that, so the executor is asked for a connection and the answer is not waited for. It sends no statement.
  */
 function endedWith(handle: Pick<Transaction<any>, 'getExecutor'>): { readonly error: unknown } | undefined {
+  const executor = handle.getExecutor();
+
   try {
-    void Promise.resolve(handle.getExecutor().provideConnection(async (held) => held)).catch(() => {});
+    void Promise.resolve(executor.provideConnection(async (held) => held)).catch(() => {});
   } catch (error) {
-    return { error };
+    return { error: refusalOf(executor) ?? error };
   }
 
   return undefined;
@@ -63,7 +67,7 @@ function endedWith(handle: Pick<Transaction<any>, 'getExecutor'>): { readonly er
 function find(handle: Pick<Transaction<any>, 'isTransaction' | 'getExecutor'>): Promise<object> {
   // Kysely throws at once on an ended transaction: the `then` turns that into a rejection.
   return Promise.resolve()
-    .then(() => executorOf(handle).provideConnection(async (held) => held))
+    .then(() => provideUnlessFinished(executorOf(handle), async (held) => held))
     .then((held) => {
       if (typeof held !== 'object' || held === null) throw new TypeError(REFUSED);
 
@@ -132,13 +136,14 @@ export function ambientConnectionKey(connections: Pick<Connections, 'openTransac
  * Marmeon driver owns its connection. A savepoint keeps the level of its outermost transaction. It is the level asked for, not the
  * server's view: the server runs it except under `isolate()` (a test's transaction, where the app's outermost one is a savepoint) and on
  * SQLite (`begin immediate` ignores it); without one the level is the session's, which is not known. It sends no statement. An ended
- * transaction is rejected with the error of Kysely, a value that is no transaction with a `TypeError`.
+ * transaction is refused (the `trx` of `connections.transaction()` with `TransactionFinishedError`, a handle of your own with the error of
+ * Kysely), a value that is no transaction with a `TypeError`.
  * @internal
  */
 export async function transactionIsolation(
   handle: Pick<Transaction<any>, 'isTransaction' | 'getExecutor'>,
 ): Promise<IsolationLevel | undefined> {
-  const held = await executorOf(handle).provideConnection(async (connection) => connection);
+  const held = await provideUnlessFinished(executorOf(handle), async (connection) => connection);
 
   if (typeof held !== 'object' || held === null) throw new TypeError(REFUSED);
 

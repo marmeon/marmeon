@@ -3,6 +3,7 @@ import { sql, type Generated } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freshConnections } from './__fixtures__/databases.ts';
 import { Migrator, Repository, type Connections } from './index.ts';
+import type { Transaction } from './builder.ts';
 
 interface Tables {
   tenant_members: { id: Generated<number>; tenant_id: number; email: string };
@@ -57,7 +58,7 @@ describe.runIf(process.env.MARMEON_TEST_PGSQL_URL)("the columns of a duplicate w
 
     expect((raw as { detail?: string }).detail).toBeUndefined();
     expect((raw as { constraint?: string }).constraint).toBe('tenant_members_tenant_id_email_unique');
-    await db.transaction().execute(async (trx) => {
+    await db.transaction().execute(async (trx: Transaction<any>) => {
       await sql`set local role ${sql.id(role)}`.execute(trx);
       const bound = members.using(trx);
 
@@ -81,7 +82,7 @@ describe.runIf(process.env.MARMEON_TEST_PGSQL_URL)("the columns of a duplicate w
     const members = new MemberRepository(connections);
 
     await members.insert({ tenant_id: 9, email: 'solo-1' });
-    await db.transaction().execute(async (trx) => {
+    await db.transaction().execute(async (trx: Transaction<any>) => {
       await sql`set local role ${sql.id(role)}`.execute(trx);
       expect(await members.using(trx).tryInsert({ tenant_id: 9, email: 'solo-2' })).toEqual({
         ok: false,

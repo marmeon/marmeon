@@ -5,6 +5,7 @@ import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import { define, UserFactory } from './__fixtures__/factories.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Factories, Migrator, Repository, type Connections } from './index.ts';
+import type { Transaction } from './builder.ts';
 
 class PostRepository extends Repository<'posts', FixtureTables> {
   static table = 'posts' as const;
@@ -109,7 +110,7 @@ describe.each(drivers)('stamping with the app clock on %s', (driver) => {
   }, 60_000);
 
   it('stamps inside a transaction and through using(trx) the same way', async () => {
-    await connections.transaction(async (trx) => {
+    await connections.transaction(async (trx: Transaction<any>) => {
       clock.travel({ days: 3 });
       const row = await users.using(trx).insert({ name: 'Ada', email: 'ada@example.com' });
 

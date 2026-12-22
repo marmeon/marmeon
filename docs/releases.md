@@ -32,7 +32,7 @@ framework packages](package-publishing.md#ranges-on-framework-packages)).
 Breaking changes come only in a major version, except for a [security hardening](#what-is-public-api). A feature to be
 removed is [deprecated](#deprecations) first, in a minor version, and goes in the next major version, with its entry in the
 upgrade guide. A minor version adds, a patch fixes; neither breaks. What is outside the [public API](#what-is-public-api) is outside
-this promise. [Which versions get fixes](#which-versions-get-fixes) is a separate question.
+this promise, apart from one [type exception](#libraries-the-framework-builds-on) for Kysely. [Which versions get fixes](#which-versions-get-fixes) is a separate question.
 
 Pin the exact version, as `create-marmeon` does.
 
@@ -110,7 +110,9 @@ An app needs TypeScript 7 and the options of the starter's `tsconfig.json`: `era
 - **Kysely**: you write Kysely's builder through `@marmeon/database` and never import the `kysely` package. It is an exact
   dependency of the framework, not a peer. The shape of the builder (methods, `eb`, result types) is public API: a Kysely update
   that changes it comes only in a Marmeon major version, with an entry in the [upgrade guide](../UPGRADING.md). An update an app
-  does not notice comes in a minor version, with a `Low` entry there. Security fixes of Kysely are taken into every supported
+  does not notice comes in a minor version, with a `Low` entry there. One exception: a type that Kysely corrects or
+  tightens, while the query it builds stays the same, may change in a minor or patch version. A column can become nullable where the
+  database returns `null`, or a parameter can refuse a value it took before. The release notes and the upgrade guide say what to change. Security fixes of Kysely are taken into every supported
   line. Which version that is: [database](database.md#kysely-and-its-version).
 - **`@faire/mjml-react`**: the components of `@marmeon/react/mail` stand on it, in an exact version that is a dependency of
   `@marmeon/react`. You never install or import it. The promise covers the API of `@marmeon/react/mail`: the names of its components,

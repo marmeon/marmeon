@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { commitAnyway, err, ok, type Result } from '@marmeon/core';
-import { sql, type Generated, type Kysely } from 'kysely';
+import { sql, type Generated, type Kysely, type KyselyPlugin } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { freshConnections, silent, MYSQL_URL, otherDrivers } from './__fixtures__/databases.ts';
+import { transactionConnectionKey, transactionIsolation } from './connection-key.ts';
 import { DatabaseConnectionError } from './driver.ts';
 import { migratorConnection } from './migrator-connection.ts';
 import {
@@ -16,6 +17,7 @@ import {
   TransactionError,
   TransactionFinishedError,
 } from './index.ts';
+import type { Transaction } from './builder.ts';
 
 // The ambient transaction context: `connections.transaction(callback)` and everything awaited inside it.
 
@@ -454,7 +456,7 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
     try {
       await expect(
         within(
-          connections.transaction(async (trx) => {
+          connections.transaction(async (trx: Transaction<any>) => {
             handle = trx;
             await notes.insert({ title: 'rolled back' });
             throw new Rollback();
@@ -518,6 +520,155 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
     }
 
     expect(await notes.titles()).toEqual(['inner, kept', 'outer, after']);
+  });
+
+  const thrownBy = (work: Promise<unknown>) =>
+    work.then(
+      () => 'ran',
+      (error: unknown) => error,
+    );
+  const refusedAs = (error: unknown, state: 'committed' | 'rolled back') => {
+    expect(error).toBeInstanceOf(TransactionFinishedError);
+    expect((error as Error).message).toContain(`ran after that transaction was ${state}`);
+  };
+  const add = (on: Transaction<any>, title: string) => on.insertInto('notes').values({ title }).execute();
+
+  it('refuses a statement or a stream on the trx, and on a handle derived from it, after the commit', async () => {
+    let handle!: Transaction<any>;
+
+    await within(
+      connections.transaction(async (trx: Transaction<any>) => {
+        handle = trx;
+        await add(trx, 'kept');
+      }),
+    );
+    const unchanged: KyselyPlugin = {
+      transformQuery: ({ node }) => node,
+      transformResult: async ({ result }) => result,
+    };
+
+    for (const on of [
+      handle,
+      handle.withoutPlugins() as Transaction<any>,
+      handle.withPlugin(unchanged) as Transaction<any>,
+      handle.withSchema(driver === 'sqlite' ? 'main' : 'public') as Transaction<any>,
+    ]) {
+      refusedAs(await thrownBy(add(on, 'late')), 'committed');
+      refusedAs(await thrownBy(on.selectFrom('notes').selectAll().stream()[Symbol.asyncIterator]().next()), 'committed');
+    }
+
+    // A raw statement with a plugin of its own runs on an executor of its own (`withPlugins`).
+    refusedAs(await thrownBy(sql`select 1`.withPlugin(unchanged).execute(handle)), 'committed');
+
+    expect(await notes.titles()).toEqual(['kept']);
+  });
+
+  it('refuses a write through the finished trx, and the key of its connection, as finished', async () => {
+    let handle!: Transaction<any>;
+    let keyed!: Transaction<any>;
+
+    await within(
+      connections.transaction(async (trx: Transaction<any>) => {
+        handle = trx;
+        // A second handle of the transaction, whose key is kept while it is open.
+        keyed = trx.withoutPlugins() as Transaction<any>;
+        await transactionConnectionKey(keyed);
+      }),
+    );
+    const bound = notes.using(handle as never);
+
+    refusedAs(await thrownBy(bound.transaction(async () => {})), 'committed');
+    refusedAs(await thrownBy(bound.tryInsert({ title: 'late' })), 'committed');
+    refusedAs(await thrownBy(transactionConnectionKey(handle)), 'committed');
+    refusedAs(await thrownBy(transactionConnectionKey(keyed)), 'committed');
+    refusedAs(await thrownBy(transactionIsolation(handle)), 'committed');
+    expect(await notes.titles()).toEqual([]);
+  });
+
+  it('leaves the error of Kysely to a write through a finished transaction of your own', async () => {
+    const trx = await db.startTransaction().execute();
+
+    await trx.commit().execute();
+    for (const work of [notes.using(trx as never).transaction(async () => {}), transactionConnectionKey(trx)]) {
+      const error = await thrownBy(work);
+
+      expect(error).not.toBeInstanceOf(TransactionError);
+      expect((error as Error).message).toBe('Transaction is already committed');
+    }
+  });
+
+  it('refuses a statement that was queued when the callback threw, and keeps none of it', async () => {
+    let queued!: Promise<unknown>;
+
+    await expect(
+      within(
+        connections.transaction(async (trx: Transaction<any>) => {
+          void thrownBy(add(trx, 'under way'));
+          queued = thrownBy(add(trx, 'queued'));
+          throw new Rollback();
+        }),
+      ),
+    ).rejects.toBeInstanceOf(Rollback);
+    refusedAs(await queued, 'rolled back');
+    expect(await notes.titles()).toEqual([]);
+  });
+
+  it('keeps the own error of a statement that the database refused, awaited in the callback or still running when it returned', async () => {
+    const violation =
+      driver === 'sqlite' ? 'UNIQUE constraint failed: notes.id' : 'duplicate key value violates unique constraint "notes_pkey"';
+    const duplicate = (on: Transaction<any>) => on.insertInto('notes').values({ id: 1, title: 'duplicate' }).execute();
+    const outcomeOf = (work: Promise<unknown>) =>
+      work.then(
+        () => 'committed',
+        (error: unknown) => (error as Error).message,
+      );
+    let awaited!: unknown;
+    let running!: Promise<unknown>;
+
+    await db.insertInto('notes').values({ id: 1, title: 'taken' }).execute();
+    const first = await outcomeOf(
+      within(
+        connections.transaction(async (trx: Transaction<any>) => {
+          awaited = await thrownBy(duplicate(trx));
+        }),
+      ),
+    );
+    const second = await outcomeOf(
+      within(
+        connections.transaction(async (trx: Transaction<any>) => {
+          running = thrownBy(duplicate(trx));
+        }),
+      ),
+    );
+
+    for (const error of [awaited, await running]) {
+      expect(error).not.toBeInstanceOf(TransactionError);
+      expect((error as Error).message).toBe(violation);
+    }
+
+    // Postgres aborted the transaction the statement failed in, so neither reports a commit; SQLite undid the statement alone.
+    for (const outcome of [first, second]) {
+      if (driver === 'sqlite') expect(outcome).toBe('committed');
+      else expect(outcome).toContain('[marmeon:D24]');
+    }
+
+    expect(await notes.titles()).toEqual(['taken']);
+  });
+
+  it('refuses a statement on the finished trx of an inner transaction as finished, and the outer one commits', async () => {
+    await within(
+      connections.transaction(async () => {
+        let inner!: Transaction<any>;
+
+        await connections.transaction(async (trx: Transaction<any>) => {
+          inner = trx;
+          await add(trx, 'inner');
+        });
+        refusedAs(await thrownBy(add(inner, 'late')), 'committed');
+        await notes.insert({ title: 'outer' });
+      }),
+    );
+    expect(await notes.titles()).toEqual(['inner', 'outer']);
   });
 
   it('refuses late work of a nested transaction after the middle savepoint rolled back, and a transaction started after it', async () => {
@@ -612,10 +763,11 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
     async () => {
       let late!: Promise<unknown>;
       const outcome = await connections
-        .transaction(async (trx) => {
+        .transaction(async () => {
           await notes.insert({ title: 'first' });
-          // Volatile, so it fails only after the sleep: the commit is queued behind it, long before it fails.
-          const failing = sql`select 1 / (0 * extract(epoch from clock_timestamp()))::int from pg_sleep(0.2)`.execute(trx);
+          // Volatile, so it fails only after the sleep: the commit is queued behind it, long before it fails. Through `db`, not the trx:
+          // Kysely would wait for a statement of the trx, and the driver would see the failure before it sends the commit.
+          const failing = sql`select 1 / (0 * extract(epoch from clock_timestamp()))::int from pg_sleep(0.2)`.execute(db);
 
           late = failing
             .catch(() => db.insertInto('notes').values({ title: 'late' }).execute())
@@ -651,7 +803,7 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
         // SQLite rolls the transaction back itself at the conflict, so Kysely's own rollback fails and leaves the handle active.
         await expect(
           within(
-            connections.transaction(async (trx) => {
+            connections.transaction(async (trx: Transaction<any>) => {
               handle = trx;
               await sql`insert into taken (id) values (1)`.execute(trx);
               await sql`insert or rollback into taken (id) values (1)`.execute(trx);
@@ -677,6 +829,32 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
     },
   );
 
+  it.runIf(driver === 'pgsql')(
+    'refuses a statement after a failed commit() of a startTransaction() inside transaction(), and rollback() leaves the outer one usable',
+    async () => {
+      const sent: string[] = [];
+
+      await within(
+        connections.transaction(async () => {
+          await notes.insert({ title: 'outer, before' });
+          const trx = await db.startTransaction().execute();
+
+          await thrownBy(sql`select 1 / 0`.execute(trx));
+          await expect(trx.commit().execute()).rejects.toThrow('[marmeon:D24]');
+          const stop = connections.onQuery((query) => sent.push(query.sql));
+          const refused = await thrownBy(trx.insertInto('notes').values({ title: 'late' }).execute());
+
+          stop();
+          expect((refused as Error).message).toBe('Transaction is in an unknown state');
+          expect(sent).toEqual([]);
+          await trx.rollback().execute();
+          await notes.insert({ title: 'outer, after' });
+        }),
+      );
+      expect(await notes.titles()).toEqual(['outer, before', 'outer, after']);
+    },
+  );
+
   it('refuses a statement on a startTransaction() whose commit failed, until rollback() — never on the bare connection', async () => {
     const any = db as Kysely<any>;
 
@@ -690,6 +868,8 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
       await (trx as Kysely<any>).insertInto('late_children').values({ id: 1, parent_id: 999 }).execute();
       // The foreign key is checked at the commit.
       await expect(trx.commit().execute()).rejects.toThrow();
+      const sent: string[] = [];
+      const stop = connections.onQuery((query) => sent.push(query.sql));
       const refused = await trx
         .insertInto('notes')
         .values({ title: 'after the failed commit' })
@@ -699,9 +879,23 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
           (error: unknown) => error,
         );
 
-      expect(refused).toBeInstanceOf(TransactionError);
-      expect(refused).not.toBeInstanceOf(TransactionFinishedError);
-      expect((refused as Error).message).toContain('was sent, so this statement was not sent');
+      // Kysely refuses it itself: the state of the transaction is unknown until the rollback.
+      expect(refused).not.toBeInstanceOf(TransactionError);
+      expect((refused as Error).message).toBe('Transaction is in an unknown state');
+      // These two reach the connection, which Kysely still hands out: the driver's seal is what refuses them.
+      const late = any.insertInto('notes').values({ title: 'past Kysely' }).compile();
+      const sealed = [
+        await thrownBy(notes.using(trx as never).transaction((bound) => bound.insert({ title: 'through a repository' }))),
+        await thrownBy(trx.getExecutor().provideConnection((connection) => connection.executeQuery(late))),
+      ];
+
+      stop();
+      for (const error of sealed) {
+        expect(error).toBeInstanceOf(TransactionError);
+        expect((error as Error).message).toContain('was sent, so this statement was not sent');
+      }
+
+      expect(sent).toEqual([]);
       await trx.rollback().execute();
       expect(await notes.titles()).toEqual([]);
       expect(await (any as Kysely<any>).selectFrom('late_children').selectAll().execute()).toEqual([]);
@@ -1253,13 +1447,13 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
         ? sql.raw(`update lockers set v = ${first} where id = ${second}`).execute(trx)
         : trx.updateTable('lockers').set({ v: first }).where('id', '=', second).execute();
     const run = (first: number, second: number, name: string) =>
-      connections.transaction(async (trx: Kysely<any>) => {
+      connections.transaction(async (trx: Transaction<any>) => {
         await trx.updateTable('lockers').set({ v: first }).where('id', '=', first).execute();
         if (++arrived === 2) release();
         await both;
         try {
           if (how === 'nested')
-            await connections.transaction(async (inner: Kysely<any>) => void (await cross(inner, first, second)));
+            await connections.transaction(async (inner: Transaction<any>) => void (await cross(inner, first, second)));
           else await cross(trx, first, second);
         } catch (error) {
           expect((error as { errno?: number }).errno).toBe(1213);
@@ -1311,7 +1505,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
 
   it('does not let a statement after a deadlock autocommit: a transaction of the next caller on the same connection starts clean', async () => {
     await deadlock(async (trx) => void (await thrown(trx.insertInto('marks').values({ name: 'after the deadlock' }).execute())));
-    await connections.transaction(async (trx: Kysely<any>) => {
+    await connections.transaction(async (trx: Transaction<any>) => {
       await trx.insertInto('marks').values({ name: 'next' }).execute();
     });
     expect(await names()).toEqual(['next']);
@@ -1323,7 +1517,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     let done!: () => void;
     const finished = new Promise<void>((resolve) => (done = resolve));
     const timer = setTimeout(() => (held(), done()), 10_000);
-    const holder = connections.transaction(async (trx: Kysely<any>) => {
+    const holder = connections.transaction(async (trx: Transaction<any>) => {
       await trx.updateTable('lockers').set({ v: 5 }).where('id', '=', 1).execute();
       held();
       await finished;
@@ -1333,7 +1527,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     let after: unknown;
     const commit = await thrown(
       within(
-        connections.transaction(async (trx: Kysely<any>) => {
+        connections.transaction(async (trx: Transaction<any>) => {
           await sql`set session innodb_lock_wait_timeout = 1`.execute(trx);
           const timeout = await thrown(trx.updateTable('lockers').set({ v: 6 }).where('id', '=', 1).execute());
 
@@ -1356,7 +1550,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
   it('refuses what follows a raw schema change in a transaction, with D24 for the statement and the commit; what ran before it is committed', async () => {
     let after: unknown;
     const commit = await thrown(
-      connections.transaction(async (trx: Kysely<any>) => {
+      connections.transaction(async (trx: Transaction<any>) => {
         await trx.insertInto('marks').values({ name: 'before' }).execute();
         await sql`create table t2 (id int)`.execute(trx);
         after = await thrown(trx.insertInto('marks').values({ name: 'after' }).execute());
@@ -1372,7 +1566,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     await sql`drop table t2`.execute(db);
     // The connection is clean for the next transaction.
     await connections.transaction(
-      async (trx: Kysely<any>) => void (await trx.insertInto('marks').values({ name: 'next' }).execute()),
+      async (trx: Transaction<any>) => void (await trx.insertInto('marks').values({ name: 'next' }).execute()),
     );
     expect(await names()).toEqual(['before', 'next']);
   });
@@ -1386,7 +1580,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     );
     let after: unknown;
     const commit = await thrown(
-      connections.transaction(async (trx: Kysely<any>) => {
+      connections.transaction(async (trx: Transaction<any>) => {
         await sql`call commits_in(${7})`.execute(trx);
         after = await thrown(trx.insertInto('marks').values({ name: 'after the call' }).execute());
       }),
@@ -1396,7 +1590,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     expect(commit).toBeInstanceOf(TransactionError);
     expect(await names()).toEqual([]);
     // A call with a parameter that stays in the transaction is not an alarm, and commits with it.
-    await connections.transaction(async (trx: Kysely<any>) => {
+    await connections.transaction(async (trx: Transaction<any>) => {
       await sql`call keeps_in(${8})`.execute(trx);
       await trx.insertInto('marks').values({ name: 'after the second call' }).execute();
     });
@@ -1408,7 +1602,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     const events: Array<{ sql: string; error?: unknown }> = [];
     const stop = connections.onQuery((query) => events.push({ sql: query.sql, error: query.error }));
     const error = await thrown(
-      connections.transaction(async (trx: Kysely<any>) => {
+      connections.transaction(async (trx: Transaction<any>) => {
         await trx.insertInto('marks').values({ name: 'before' }).execute();
         await trx.schema.createTable('t3').addColumn('id', 'integer').execute();
       }),
@@ -1433,7 +1627,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
 
   it('lets a temporary table through, made and dropped, which MySQL does not commit for: the transaction stays open and rolls back', async () => {
     const error = await thrown(
-      connections.transaction(async (trx: Kysely<any>) => {
+      connections.transaction(async (trx: Transaction<any>) => {
         await trx.insertInto('marks').values({ name: 'before' }).execute();
         await trx.schema.createTable('scratch').temporary().addColumn('id', 'integer').execute();
         await trx.insertInto('marks').values({ name: 'middle' }).execute();
@@ -1448,11 +1642,11 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
   });
 
   it('keeps the outer transaction when a savepoint of a caught duplicate-key error is rolled back, as on SQLite', async () => {
-    await connections.transaction(async (trx: Kysely<any>) => {
+    await connections.transaction(async (trx: Transaction<any>) => {
       await trx.insertInto('marks').values({ name: 'taken' }).execute();
       const error = await thrown(
         connections.transaction(
-          async (inner: Kysely<any>) => void (await inner.insertInto('marks').values({ name: 'taken' }).execute()),
+          async (inner: Transaction<any>) => void (await inner.insertInto('marks').values({ name: 'taken' }).execute()),
         ),
       );
 
@@ -1465,12 +1659,12 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
   it('runs a transaction at its isolation level, shown by what it locks, and refuses a write in a read only one', async () => {
     // A serializable read takes a shared lock, so another connection cannot lock the row for update.
     const nowait = (id: number) =>
-      connections.transaction((other: Kysely<any>) =>
+      connections.transaction((other: Transaction<any>) =>
         sql`select id from lockers where id = ${id} for update nowait`.execute(other),
       );
 
     await connections.transaction(
-      async (trx: Kysely<any>) => {
+      async (trx: Transaction<any>) => {
         await sql`select v from lockers where id = 1`.execute(trx);
         const blocked = await thrown(outsideTransaction(() => nowait(1)));
 
@@ -1479,7 +1673,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
       { isolationLevel: 'serializable' },
     );
     // At the default level the same read takes no lock.
-    await connections.transaction(async (trx: Kysely<any>) => {
+    await connections.transaction(async (trx: Transaction<any>) => {
       await sql`select v from lockers where id = 1`.execute(trx);
       expect((await outsideTransaction(() => nowait(1))).rows).toEqual([{ id: 1 }]);
     });
@@ -1503,7 +1697,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
 
   it('does not take `set autocommit = 1` for an end: the transaction stays open, and rolls back whole', async () => {
     const error = await thrown(
-      connections.transaction(async (trx: Kysely<any>) => {
+      connections.transaction(async (trx: Transaction<any>) => {
         await trx.insertInto('marks').values({ name: 'before' }).execute();
         await sql`set autocommit = 1`.execute(trx);
         await trx.insertInto('marks').values({ name: 'after' }).execute();
@@ -1561,7 +1755,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
       let seen: unknown;
       let failure: unknown;
       const commit = await thrown(
-        connections.transaction(async (trx: Kysely<any>) => {
+        connections.transaction(async (trx: Transaction<any>) => {
           failure = await thrown(statement(trx));
           seen = await thrown(trx.insertInto('marks').values({ name: 'after' }).execute());
         }),
@@ -1591,7 +1785,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
       let streamed: unknown;
       let failure: unknown;
       const commit = await thrown(
-        connections.transaction(async (trx: Kysely<any>) => {
+        connections.transaction(async (trx: Transaction<any>) => {
           await trx.insertInto('marks').values({ name: 'before' }).execute();
           failure = await thrown(sql`create table lockers (id int)`.execute(trx));
           streamed = await thrown(
@@ -1611,7 +1805,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     });
 
     it('asks after a stream that was left before its end: the next statement is asked about first, and the transaction goes on', async () => {
-      await connections.transaction(async (trx: Kysely<any>) => {
+      await connections.transaction(async (trx: Transaction<any>) => {
         const before = await counted(trx, 'Com_do');
 
         for await (const _row of trx.selectFrom('lockers').selectAll().stream()) {
@@ -1638,10 +1832,10 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
       let inner: unknown;
       let after: unknown;
       const commit = await thrown(
-        connections.transaction(async (trx: Kysely<any>) => {
+        connections.transaction(async (trx: Transaction<any>) => {
           await trx.insertInto('marks').values({ name: 'before' }).execute();
           inner = await thrown(
-            connections.transaction((nested: Kysely<any>) => sql`create table lockers (id int)`.execute(nested)),
+            connections.transaction((nested: Transaction<any>) => sql`create table lockers (id int)`.execute(nested)),
           );
           after = await thrown(trx.insertInto('marks').values({ name: 'after' }).execute());
         }),
@@ -1656,7 +1850,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     });
 
     it('asks only after such an answer: a select in a transaction sends no question, a call that failed does', async () => {
-      await connections.transaction(async (trx: Kysely<any>) => {
+      await connections.transaction(async (trx: Transaction<any>) => {
         const before = await counted(trx, 'Com_do');
 
         await sql`select 1`.execute(trx);
@@ -1673,7 +1867,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
 
   describe('a version comment', () => {
     it('is read against the version of the server: one of a newer version hides nothing that runs, so no commit is taken for one (a transaction that goes on)', async () => {
-      await connections.transaction(async (trx: Kysely<any>) => {
+      await connections.transaction(async (trx: Transaction<any>) => {
         await trx.insertInto('marks').values({ name: 'before' }).execute();
         await sql.raw('/*!99999 COMMIT */ SELECT 1').execute(trx);
         await sql.raw('/*!80000 select 1 */').execute(trx);
@@ -1690,7 +1884,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     ])('that runs a begin or commit ends the transaction for what follows: %s', async (statement) => {
       let after: unknown;
       const commit = await thrown(
-        connections.transaction(async (trx: Kysely<any>) => {
+        connections.transaction(async (trx: Transaction<any>) => {
           await sql.raw(statement).execute(trx);
           after = await thrown(trx.insertInto('marks').values({ name: 'after' }).execute());
         }),
@@ -1706,7 +1900,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     it('refuses what follows a change of completion_type, the commit included, before anything is committed: another connection sees nothing', async () => {
       let after: unknown;
       const error = await thrown(
-        connections.transaction(async (trx: Kysely<any>) => {
+        connections.transaction(async (trx: Transaction<any>) => {
           await trx.insertInto('marks').values({ name: 'chained' }).execute();
           await sql`set session completion_type = 1`.execute(trx);
           after = await thrown(trx.insertInto('marks').values({ name: 'after' }).execute());
@@ -1719,7 +1913,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
       // The connection was discarded with its transaction: the commit never went out.
       expect(await names()).toEqual([]);
       await connections.transaction(
-        async (trx: Kysely<any>) => void (await trx.insertInto('marks').values({ name: 'next' }).execute()),
+        async (trx: Transaction<any>) => void (await trx.insertInto('marks').values({ name: 'next' }).execute()),
       );
       expect(await names()).toEqual(['next']);
     });
@@ -1748,7 +1942,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     });
 
     it('that stays in the transaction leaves it open: its answer says IN_TRANS', async () => {
-      await connections.transaction(async (trx: Kysely<any>) => {
+      await connections.transaction(async (trx: Transaction<any>) => {
         await sql`call keeps()`.execute(trx);
         await trx.insertInto('marks').values({ name: 'after the call' }).execute();
         await sql`call keeps()`.execute(trx);
@@ -1760,7 +1954,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     it('that commits ends the transaction for what follows, however its answer is read', async () => {
       let after: unknown;
       const commit = await thrown(
-        connections.transaction(async (trx: Kysely<any>) => {
+        connections.transaction(async (trx: Transaction<any>) => {
           await sql`call commits()`.execute(trx);
           after = await thrown(trx.insertInto('marks').values({ name: 'after the call' }).execute());
         }),
@@ -1785,7 +1979,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
         // Checked from another connection before `one` closes, for a closed connection ends its transaction too. `nowait` fails at once on a
         // row that another transaction still holds, and the row's old value tells a rollback from a commit.
         expect(
-          await connections.transaction((trx: Kysely<any>) =>
+          await connections.transaction((trx: Transaction<any>) =>
             sql`select id, v from lockers where id = 2 for update nowait`.execute(trx).then((result) => result.rows),
           ),
         ).toEqual([{ id: 2, v: 0 }]);

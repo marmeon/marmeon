@@ -1246,12 +1246,12 @@ export declare function combineFactors(...sources: readonly TwoFactorState[]): T
 // confirmedPassword
 export declare function confirmedPassword<const N extends RouteNameInput = never>(options?: ConfirmedPasswordOptions<N>): MiddlewareClass<Authenticated, {}>;
 // credentialWriter
-export declare function credentialWriter(db: Connection<any>, options?: {
+export declare function credentialWriter(db: Connection<any> | Transaction<any>, options?: {
     table?: string;
 }): CredentialWriter;
 export declare function credentialWriter<U extends {
     readonly id: string | number;
-}>(db: Connection<any>, options: {
+}>(db: Connection<any> | Transaction<any>, options: {
     table: string;
 }): CredentialWriter<U>;
 // defineGuard

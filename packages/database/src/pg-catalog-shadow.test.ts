@@ -9,6 +9,7 @@ import { introspect } from './introspection.ts';
 import { dropAllTables } from './migrations/drop-all.ts';
 import { assertNamesFitPgsql, executePlan, pgsqlCompared, pgsqlCuts, planOf } from './schema/plan.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
+import type { Transaction } from './builder.ts';
 
 // The Postgres cases run in `pnpm test:pgsql`, which sets MARMEON_TEST_PGSQL_URL.
 
@@ -107,7 +108,7 @@ describe.runIf(PGSQL_URL !== undefined)(
 
     /** Runs `body` in a transaction whose search_path names the shadow schema before pg_catalog. */
     const shadowed = <T>(body: (trx: Kysely<any>) => Promise<T>, path = searchPath): Promise<T> =>
-      connections.transaction(async (trx) => {
+      connections.transaction(async (trx: Transaction<any>) => {
         await sql`select pg_catalog.set_config('search_path', ${path}, true)`.execute(trx);
 
         return body(trx);

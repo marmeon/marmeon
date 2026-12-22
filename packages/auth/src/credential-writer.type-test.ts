@@ -1,5 +1,5 @@
 // Type guarantees of `credentialWriter()` — checked by `tsc` (typecheck), never run.
-import type { Connection } from '@marmeon/database';
+import type { Connection, Transaction } from '@marmeon/database';
 import { expectTypeOf } from 'vitest';
 import { credentialWriter, type CredentialWriter } from './credential-writer.ts';
 import type { PasswordHash } from './hashing.ts';
@@ -42,4 +42,10 @@ export async function credentialWriterTypes(db: Connection<any>, hash: PasswordH
   credentialWriter<{ readonly name: string }>(db, { table: 'office_users' });
   expectTypeOf(credentialWriter(db)).toEqualTypeOf<CredentialWriter<AuthUser>>();
   expectTypeOf<CredentialWriter>().toEqualTypeOf<CredentialWriter<AuthUser>>();
+}
+
+/** A `trx` is a handle too, also before the app's `Tables` has a table. */
+export function credentialWriterOnTransaction(trx: Transaction<{}>) {
+  credentialWriter(trx);
+  credentialWriter<NumberedUser>(trx, { table: 'office_users' });
 }

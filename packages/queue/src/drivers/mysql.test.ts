@@ -31,6 +31,7 @@ import {
   JOBS_TABLE_SHAPE,
   PICK_ATTEMPTS,
 } from './database.ts';
+import type { Transaction } from '@marmeon/database';
 
 // Runs when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the claims, pushes, settling and failed jobs of the database queue on MySQL, as the queue runs there
 // (a `jobs` table with or without the priority column; these suites drive the driver and the failed store directly).
@@ -2608,13 +2609,13 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
             connections!
               .get()
               .transaction()
-              .execute((trx) => fresh().using(trx).push('default', 'x', 0)),
+              .execute((trx: Transaction<any>) => fresh().using(trx).push('default', 'x', 0)),
           ).rejects.toThrow(/^\[marmeon:D6\].*job_batch_members/s);
           await expect(
             connections!
               .get()
               .transaction()
-              .execute((trx) => fresh().using(trx).composition()),
+              .execute((trx: Transaction<any>) => fresh().using(trx).composition()),
           ).rejects.toThrow(/^\[marmeon:D6\].*job_batch_members/s);
           expect(
             Number((await sql<{ n: number | string }>`select count(*) as n from jobs`.execute(connections!.get())).rows[0]!.n),
@@ -2634,7 +2635,7 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
             await connections!
               .get()
               .transaction()
-              .execute(async (trx) => {
+              .execute(async (trx: Transaction<any>) => {
                 expect(await parent.using(watched(trx, { fail: () => (statements++, undefined) })).composition()).toBeDefined();
               });
 
@@ -2650,7 +2651,7 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
             connections!
               .get()
               .transaction()
-              .execute((trx) => fresh.using(trx).composition()),
+              .execute((trx: Transaction<any>) => fresh.using(trx).composition()),
           ).rejects.toThrow(/^\[marmeon:D6\].*job_results/s);
         },
         { priorities: true, batches: true },

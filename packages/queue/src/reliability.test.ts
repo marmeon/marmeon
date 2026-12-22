@@ -711,7 +711,7 @@ describe.each(databaseKinds)('unique jobs through a savepoint the app began itse
       const connections = app.container.make(Connections);
 
       await connections.transaction(async () => {
-        const trx = await connections.get().startTransaction().execute();
+        const trx = await connections.get<any>().startTransaction().execute();
 
         await expect(app.queue.using(trx).dispatch(NoteJob, { n: 1 }, { unique: 'report' })).rejects.toThrow(
           /unique job cannot follow a transaction you began yourself/,
@@ -1076,7 +1076,7 @@ describe('QueueFake', () => {
 
       await connections.transaction((trx) => fake.using(trx).dispatch(NoteJob, { n: 1 }, { unique: 'through-trx' }));
       fake.assertDispatched(NoteJob, { n: 1 }, { unique: 'through-trx' });
-      const trx = await connections.get().startTransaction().execute();
+      const trx = await connections.get<any>().startTransaction().execute();
 
       await expect(fake.using(trx).dispatch(NoteJob, { n: 2 }, { unique: 'detached' })).rejects.toThrow(
         /unique job cannot follow a transaction you began yourself/,

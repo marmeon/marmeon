@@ -40,6 +40,7 @@ import {
   queueHeadsStatement,
   queueLevelStatement,
 } from './database.ts';
+import type { Transaction } from '@marmeon/database';
 
 // Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the contract suite, the settling and failed jobs of a `jobs` table (without the priority column unless a suite asks for it).
 async function withQueue(
@@ -1235,7 +1236,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, in a tran
       try {
         await db
           .transaction()
-          .execute(async (trx) => {
+          .execute(async (trx: Transaction<any>) => {
             await database.using(trx).push('default', 'rolled back', 0);
             throw new Error('rollback');
           })
@@ -1244,7 +1245,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, in a tran
 
         let seenBeforeCommit = -1;
 
-        await db.transaction().execute(async (trx) => {
+        await db.transaction().execute(async (trx: Transaction<any>) => {
           await database.using(trx).push('default', 'committed', 0);
           // SQLite has one writer: the other connection reads the last committed state (WAL).
           seenBeforeCommit = await outside.size('default');
@@ -1284,7 +1285,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, in a tran
       await driver.push('default', 'first', 0);
       const job = (await driver.reserve(['default']))!;
 
-      await db.transaction().execute(async (trx) => {
+      await db.transaction().execute(async (trx: Transaction<any>) => {
         await expect(
           (driver as DatabaseQueueDriver).using(trx).ack(job, [{ queue: 'default', payload: 'next', delaySeconds: Number.NaN }]),
         ).rejects.toBeInstanceOf(QueueError);
@@ -1338,7 +1339,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, in a tran
         await connections!
           .get()
           .transaction()
-          .execute(async (trx) => {
+          .execute(async (trx: Transaction<any>) => {
             await expect((driver as DatabaseQueueDriver).using(trx).pushMany(bad)).rejects.toBeInstanceOf(QueueError);
             const { rows: counted } = await sql<{ n: number | string }>`select count(*) as n from jobs`.execute(trx);
 
@@ -1388,14 +1389,14 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, in a tran
 
         await db
           .transaction()
-          .execute(async (trx) => {
+          .execute(async (trx: Transaction<any>) => {
             await database.using(trx).pushMany(entries());
             expect(await database.using(trx).size('default')).toBe(rows);
             throw new Error('rollback');
           })
           .catch(() => {});
         expect(await database.size('default')).toBe(0);
-        await db.transaction().execute((trx) => database.using(trx).pushMany(entries()));
+        await db.transaction().execute((trx: Transaction<any>) => database.using(trx).pushMany(entries()));
         expect(await database.size('default')).toBe(rows);
       });
     });
@@ -1922,7 +1923,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, with a pr
       const begin = connections!.get().transaction();
 
       // A claim on MySQL joins only a transaction begun at READ COMMITTED; the other databases take what they are given.
-      await (kind === 'mysql' ? begin.setIsolationLevel('read committed') : begin).execute(async (trx) => {
+      await (kind === 'mysql' ? begin.setIsolationLevel('read committed') : begin).execute(async (trx: Transaction<any>) => {
         const inside = database.using(trx);
 
         expect(await inside.priorities()).toBe(true);
@@ -2161,7 +2162,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, with a pr
         await connections!
           .get()
           .transaction()
-          .execute(async (trx) => {
+          .execute(async (trx: Transaction<any>) => {
             // A schema change in the transaction makes the metadata stale: the next load has to go through the transaction.
             await sql`create table scratch_notes (id integer)`.execute(trx);
             // It answers instead of waiting: the load went through the transaction. Taken during a schema change, the answer counts as no.

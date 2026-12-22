@@ -736,7 +736,7 @@ describe('the QueueFake with static queues and connections', () => {
   it('builds the provider driver of a connection when a dispatch goes through using(trx), and the dispatch records nothing', async () => {
     factoryRuns.boom = 0;
     await using ctx = await boot();
-    const trx = await ctx.application.container.make(Connections).get().startTransaction().execute();
+    const trx = await ctx.application.container.make(Connections).get<any>().startTransaction().execute();
 
     try {
       const fake = new QueueFake(ctx.application.container).using(trx) as QueueFake;
@@ -852,7 +852,7 @@ describe('the QueueFake with static queues and connections', () => {
 
   it('refuses a chain of a sync job through a transaction the app began itself, like the real queue', async () => {
     await using ctx = await boot();
-    const trx = await ctx.application.container.make(Connections).get().startTransaction().execute();
+    const trx = await ctx.application.container.make(Connections).get<any>().startTransaction().execute();
 
     try {
       const fake = new QueueFake(ctx.application.container).using(trx);
