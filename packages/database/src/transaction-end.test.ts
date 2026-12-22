@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { TransactionError, TransactionFinishedError } from '@marmeon/core';
-import { sql, type ControlledTransaction, type Kysely, type KyselyPlugin } from 'kysely';
+import { outsideTransaction, TransactionError, TransactionFinishedError } from '@marmeon/core';
+import { CommittedTransactionError, sql, type ControlledTransaction, type Kysely, type KyselyPlugin } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { drivers, freshDatabase, silent } from './__fixtures__/databases.ts';
 import { Connections } from './connections.ts';
@@ -465,6 +465,112 @@ describe.each(drivers)('a write of a startTransaction() with commit() called rig
     if (error !== 'committed') await trx.rollback().execute();
     expect(error).toBeInstanceOf(TransactionError);
     expect((error as Error).message).toContain(OPEN_UNIT);
+    expect(await ids()).toEqual([]);
+  });
+});
+
+describe.each(drivers)('a transaction left running inside connections.transaction() after that one ended, on %s', (driver) => {
+  let connections: Connections;
+  let ids: () => Promise<number[]>;
+  let close: () => Promise<void>;
+  let db: Kysely<any>;
+
+  beforeAll(async () => {
+    ({ connections, ids, close } = await open(driver, 3));
+    db = connections.get();
+  });
+  afterAll(() => close());
+  beforeEach(async () => {
+    await db.deleteFrom('end_rows').execute();
+  });
+
+  /**
+   * Starts `level` in connections.transaction() without awaiting it, and ends that one while the callback of `level` still runs. `late` is
+   * sent on the trx of `level` then, from the call chain of that callback or from one that holds no transaction.
+   */
+  const outlived = async (
+    level: (callback: (inner: Transaction<any>) => Promise<void>) => Promise<unknown>,
+    end: 'throws' | 'returns',
+    from: 'outsideTransaction()' | 'a chain without a transaction',
+  ) => {
+    const captured = Promise.withResolvers<Transaction<any>>();
+    const ended = Promise.withResolvers<void>();
+    const sent = Promise.withResolvers<unknown>();
+    const late = (inner: Transaction<any>) =>
+      insert(inner, 3).then(
+        () => sent.resolve('sent'),
+        (error: unknown) => sent.resolve(error),
+      );
+    let nested!: Promise<unknown>;
+
+    await within(
+      connections.transaction(async () => {
+        nested = level(async (inner) => {
+          await insert(inner, 2);
+          captured.resolve(inner);
+          await ended.promise;
+          if (from === 'outsideTransaction()') await outsideTransaction(() => late(inner));
+          else await sent.promise;
+        });
+        nested.catch(() => undefined);
+        await captured.promise;
+        if (end === 'throws') throw new Error('the outer one fails');
+      }),
+    ).catch(() => undefined);
+    ended.resolve();
+    if (from === 'a chain without a transaction') void late(await captured.promise);
+    const error = await within(sent.promise);
+
+    await within(Promise.allSettled([nested]));
+
+    return error;
+  };
+
+  describe.each(['throws', 'returns'] as const)('which %s', (end) => {
+    it.each(['outsideTransaction()', 'a chain without a transaction'] as const)(
+      'refuses a statement on the trx of a nested transaction(), sent from %s',
+      async (from) => {
+        const error = await outlived((callback) => connections.transaction(callback), end, from);
+
+        expect(error).toBeInstanceOf(TransactionFinishedError);
+        expect(await ids()).toEqual([]);
+      },
+    );
+
+    it.each(['outsideTransaction()', 'a chain without a transaction'] as const)(
+      'refuses a statement on the trx of a db.transaction(), sent from %s',
+      async (from) => {
+        const error = await outlived((callback) => db.transaction().execute((trx) => callback(trx as never)), end, from);
+
+        expect(error).toBeInstanceOf(TransactionError);
+        expect(await ids()).toEqual([]);
+      },
+    );
+  });
+
+  it('tells a late statement that a nested transaction() was rolled back, when its end rolled it back', async () => {
+    let inner!: Transaction<any>;
+    let refused: unknown;
+
+    await within(
+      connections.transaction(async () => {
+        refused = await connections
+          .transaction(async (trx: Transaction<any>) => {
+            inner = trx;
+            await db
+              .transaction()
+              .execute(async () => {
+                throw new CommittedTransactionError();
+              })
+              .catch(() => undefined);
+          })
+          .catch((error: unknown) => error);
+
+        await expect(insert(inner, 3)).rejects.toThrow('ran after that transaction was rolled back');
+      }),
+    );
+
+    expect((refused as Error).message).toContain('[marmeon:D24]');
     expect(await ids()).toEqual([]);
   });
 });

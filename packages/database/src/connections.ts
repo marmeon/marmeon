@@ -207,8 +207,15 @@ export class Connections {
           })
           .then(
             async (result) => {
+              // closed() can still roll back and throw: until it has resolved, nobody is told how the transaction ended.
+              try {
+                await driver.closed(frame, true);
+              } catch (error) {
+                outcome = 'rolled back';
+                throw error;
+              }
+
               outcome = 'committed';
-              await driver.closed(frame, true);
 
               return result;
             },

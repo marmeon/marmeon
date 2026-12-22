@@ -380,14 +380,17 @@ export class MarmeonDriver implements Driver {
   }
 
   /**
-   * The connection a frame's own begin runs on, as Kysely's `trx` keeps it: a view that refuses every statement once Kysely released it. A
-   * statement sent on the `trx` after that (Kysely leaves the `trx` of a nested transaction open when its `rollback to savepoint` failed) has no
-   * query id of the transaction, and on the connection itself it would pass as infrastructure that merely shares the connection and run outside the transaction.
+   * The connection a frame's own begin runs on, as Kysely's `trx` keeps it: a view that refuses every statement once Kysely released it, or once
+   * the end of a transaction around it took its level. A statement sent on the `trx` then (of a nested transaction still running, or left open by
+   * Kysely when its `rollback to savepoint` failed) has no query id of the transaction, and on the connection itself it would pass as infrastructure
+   * that merely shares the connection and run outside the transaction.
    */
   #ownView(connection: DatabaseConnection, frame: TransactionFrame): DatabaseConnection {
     const entry = { connection, frame, released: false };
     const view = leaseOf(connection, ignore, () =>
-      entry.released ? (this.#endedAround(frame) ?? new TransactionFinishedError(frame)) : undefined,
+      entry.released || this.#overtaken.has(frame)
+        ? (this.#endedAround(frame) ?? new TransactionFinishedError(frame))
+        : undefined,
     );
 
     if (!view) return connection;
