@@ -4,6 +4,7 @@ import { hostname } from 'node:os';
 import type { Logger } from '@marmeon/core';
 import { sql } from 'kysely';
 import { Connections } from '../connections.ts';
+import { mysqlConnection } from '../mysql.ts';
 import { PGSQL_URL } from './databases.ts';
 
 /** Its statements are not worth a line; a failure is. */
@@ -154,8 +155,8 @@ export async function dropRunMysqlDatabases(url: string, tag: string, sweep?: Sw
 
 /**
  * Drops, on the MySQL server at `url`, the databases `pick` chooses among the server's, then those `sweep` chooses (a failure there is
- * a warning). The driver is used directly: nothing here
- * depends on a MySQL connection layer. The callback API, in a promise of its own: the promise API of `mysql2` captures a stack on a
+ * a warning). The driver is used directly: no statement
+ * here goes through a MySQL connection layer. The callback API, in a promise of its own: the promise API of `mysql2` captures a stack on a
  * failed connect, which crashes Vite's source-map handling in a global setup and hides the cause (`code.charCodeAt is not a function`).
  */
 async function dropMysqlDatabases(
@@ -164,7 +165,9 @@ async function dropMysqlDatabases(
   sweep?: (databases: readonly string[]) => string[],
 ): Promise<void> {
   const { createConnection } = await import('mysql2');
-  const connection = createConnection(url);
+  // The server may need its public key to take the password: fetched by the rule of Marmeon's own connections.
+  const { allowPublicKeyRetrieval } = mysqlConnection(url);
+  const connection = createConnection({ uri: url, allowPublicKeyRetrieval: allowPublicKeyRetrieval === true });
   const query = <Row>(statement: string) =>
     new Promise<Row[]>((resolve, reject) =>
       connection.query(statement, (error, rows) =>

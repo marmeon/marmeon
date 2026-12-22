@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { isIP } from 'node:net';
+import { isIP, isIPv4 } from 'node:net';
 import { MysqlDialect, type MysqlPool, type QueryCompiler } from 'kysely';
 import { isoTimestamp } from './iso-timestamp.ts';
 import { MarmeonMysqlCompiler } from './mysql-compiler.ts';
-import { CastFailure, MAX_PREPARED_STATEMENTS } from './mysql-lease.ts';
+import { CastFailure } from './mysql-lease.ts';
 import { CONNECT_TIMEOUT_MS, guardedPool } from './mysql-session.ts';
 
 export interface MysqlOptions {
@@ -29,15 +29,18 @@ type Mysql2Field = Parameters<
   Extract<NonNullable<import('mysql2').PoolOptions['typeCast']>, (...parameters: never[]) => unknown>
 >[0];
 
-/** The oldest `mysql2` the framework runs on: earlier ones have known flaws in authentication and compression handling. */
-const MYSQL2_MINIMUM = [3, 24, 6] as const;
+/**
+ * The oldest `mysql2` the framework runs on: before 3.26.0 it fetches a server's public key over an unencrypted connection unasked and
+ * takes forged answers before the TLS handshake completes, before 3.26.5 it takes a packet of any size from a server.
+ */
+const MYSQL2_MINIMUM = [3, 26, 5] as const;
 
 /** The installed `mysql2`'s version, from its package.json. Replaced in tests. */
 const installedVersion = (): unknown => (createRequire(import.meta.url)('mysql2/package.json') as { version?: unknown }).version;
 
 /**
  * Imports `mysql2`, or says how to install it — for `connection`: `DB_DRIVER=mysql` for `default`, the connection's name for any
- * other — and refuses any version but a 3.x from {@link MYSQL2_MINIMUM} on (an older one, another major, or one whose version is not `major.minor.patch`). Other failures
+ * other — and refuses any version but a 3.x from {@link MYSQL2_MINIMUM} on (an older one, a pre-release of that oldest one, another major, or one whose version is not `major.minor.patch`). Other failures
  * (a broken install) pass through. A module whose `TypedParameter` cannot be read (under plain Node it is on `default`) is refused too. `load` and `versionOf` are replaced in tests.
  */
 export async function importMysql2(
@@ -69,8 +72,11 @@ export async function importMysql2(
   const version = versionOf();
   const match = typeof version === 'string' ? /^(\d+)\.(\d+)\.(\d+)(?:[-+][\x21-\x7e]*)?$/.exec(version) : null;
   const found = match ? match.slice(1, 4).map(Number) : undefined;
+  // `3.26.5-canary.1` comes before 3.26.5 and may lack what it brought.
+  const early = match !== null && match[0][match[1]!.length + match[2]!.length + match[3]!.length + 2] === '-';
   const old =
     found === undefined ||
+    (early && found.every((part, index) => part === MYSQL2_MINIMUM[index])) ||
     found[0] !== MYSQL2_MINIMUM[0] ||
     (found[0] === MYSQL2_MINIMUM[0] &&
       (found[1]! < MYSQL2_MINIMUM[1] || (found[1] === MYSQL2_MINIMUM[1] && found[2]! < MYSQL2_MINIMUM[2])));
@@ -81,7 +87,7 @@ export async function importMysql2(
     );
   }
 
-  // Under plain Node the CommonJS exports of mysql2 are on `default` (`TypedParameter` is a getter that the named exports do not see); bundlers differ.
+  // Under plain Node the CommonJS exports of mysql2 are on `default`; bundlers differ.
   const exported = ((module as unknown as { default?: Mysql2 }).default ?? module) as Mysql2;
 
   if (typeof (exported.TypedParameter as { LONGLONG?: unknown } | undefined)?.LONGLONG !== 'function') {
@@ -128,6 +134,11 @@ const MYSQL2_OPTIONS = [
   'trace',
   'compress',
   'maxPreparedStatements',
+  'allowPublicKeyRetrieval',
+  'serverPublicKey',
+  'maxAllowedPacket',
+  'noBackslashEscapes',
+  'pipelining',
 ];
 
 /** MySQL's names for how much of the connection's TLS is checked. */
@@ -229,13 +240,16 @@ export function parseMysqlUrl(url: string): ParsedMysqlUrl {
 /**
  * What `mysql2` is given for `url`, spelled out: the URL's parts ({@link parseMysqlUrl}, which throws a `TypeError` for what it refuses),
  * the TLS it asks for, and none of what a URL could otherwise switch on. `ssl-mode` is one of DISABLED, REQUIRED (encrypted, not
- * verified), VERIFY_CA and VERIFY_IDENTITY, with `ssl-ca`, `ssl-cert` and `ssl-key` as file paths, read here; without a mode the
- * connection is not encrypted. The connect timeout is `override`, else `connect_timeout` (seconds) of the URL, else {@link CONNECT_TIMEOUT_MS}.
+ * verified), VERIFY_CA and VERIFY_IDENTITY, with `ssl-ca`, `ssl-cert` and `ssl-key` as file paths, read here; without a mode, or with
+ * DISABLED, the connection is not encrypted, and `mysql2` may ask the server for its public key to send a password only when the host is a loopback
+ * one ({@link isLoopback}). The connect timeout is `override`, else `connect_timeout` (seconds) of the URL, else {@link CONNECT_TIMEOUT_MS}.
  *
  * Values come back as on the other drivers: `bigint` columns as numbers (see `typeCast`), dates and times as text.
  */
 export function mysqlConnection(url: string, override?: number): import('mysql2').PoolOptions & { connectTimeout: number } {
   const { host, port, user, password, database, given, mode, seconds } = parseMysqlUrl(url);
+
+  const encrypted = mode !== undefined && mode !== 'DISABLED';
 
   return {
     host,
@@ -243,8 +257,10 @@ export function mysqlConnection(url: string, override?: number): import('mysql2'
     user,
     password,
     database,
+    // Whoever answers on the network path could hand out a key of their own and read the password: asked for only on a loopback host.
+    allowPublicKeyRetrieval: !encrypted && isLoopback(host),
     ...(given.has('socket') ? { socketPath: given.get('socket')! } : {}),
-    ...(mode === undefined || mode === 'DISABLED' ? {} : { ssl: tls(mode, given) }),
+    ...(encrypted ? { ssl: tls(mode, given) } : {}),
     connectTimeout: override ?? (seconds === undefined ? CONNECT_TIMEOUT_MS : Number(seconds) * 1000),
     charset: 'utf8mb4',
     // One statement per query: the server refuses a second statement in the text (a statement with parameters is prepared, which allows one anyway).
@@ -258,6 +274,15 @@ export function mysqlConnection(url: string, override?: number): import('mysql2'
     decimalNumbers: false,
     typeCast,
   };
+}
+
+/**
+ * Whether the host {@link parseMysqlUrl} returns, decoded and without brackets, is `localhost`, an address of 127.0.0.0/8 in four numbers
+ * or `::1`. Any other name or form counts as a network host.
+ * `localhost` is taken at its word: what the machine resolves it to is not checked.
+ */
+function isLoopback(host: string): boolean {
+  return host === 'localhost' || host === '::1' || (isIPv4(host) && host.startsWith('127.'));
 }
 
 function tls(mode: string, given: ReadonlyMap<string, string>): import('mysql2').SslOptions {
@@ -315,10 +340,6 @@ export async function mysqlPool(options: MysqlOptions): Promise<MysqlPool> {
     // The guard holds the callers that wait for a connection, so a caller that timed out leaves nothing behind in the queue of `mysql2`;
     // it asks for a connection only when one is free or there is room for one. If that ever failed, this says so instead of queueing.
     waitForConnections: false,
-    // A lease keeps at most MAX_PREPARED_STATEMENTS prepared and closes the least recently used itself (poolMax times it per process,
-    // none between leases: the reset of the way back closes them all). The cache of `mysql2` up to 3.24 does not see the lease reuse one,
-    // so its limit is set high enough never to be reached: at MAX_PREPARED_STATEMENTS it would close one the lease still uses.
-    maxPreparedStatements: 4 * MAX_PREPARED_STATEMENTS,
     // The guard resets a connection itself on the way back, and sets the session up again after it: a reset of `mysql2` behind ours would
     // take that set-up away.
     resetOnRelease: false,

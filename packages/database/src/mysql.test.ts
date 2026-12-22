@@ -3,16 +3,15 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Kysely, MysqlDialect, sql, type MysqlPool } from 'kysely';
-import mysql2 from 'mysql2';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { freshConnections, freshDatabase, MYSQL_URL, silent } from './__fixtures__/databases.ts';
 import { Connections } from './connections.ts';
 import { tableColumns } from './introspection.ts';
 import { connectionError, DatabaseConnectionError } from './driver.ts';
 import { migratorConnection } from './migrator-connection.ts';
-import { CastFailure, MAX_PREPARED_STATEMENTS } from './mysql-lease.ts';
+import { CastFailure } from './mysql-lease.ts';
 import { guardedPool } from './mysql-session.ts';
-import { createMysqlDialect, importMysql2, MYSQL_INSTALL, mysqlConnection, mysqlPool, textOnly, typeCast } from './mysql.ts';
+import { createMysqlDialect, importMysql2, MYSQL_INSTALL, mysqlConnection, textOnly, typeCast } from './mysql.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // The tests that need a server run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL; the others run everywhere.
@@ -114,6 +113,47 @@ describe('mysqlConnection', () => {
     expect(() => mysqlConnection('mysql://app@db/shop?ssl-mode=PREFERRED')).toThrow('ssl-mode');
   });
 
+  it('lets the driver ask for the server’s public key only without TLS and for a loopback host written in an exact form', () => {
+    const allows = (host: string, query = '') => mysqlConnection(`mysql://app@${host}/shop${query}`).allowPublicKeyRetrieval;
+
+    for (const host of ['localhost', '127.0.0.1', '127.255.255.254', '127%2E0%2E0%2E1', '[::1]', '[0:0:0:0:0:0:0:1]']) {
+      expect(allows(host), host).toBe(true);
+      expect(allows(host, '?ssl-mode=DISABLED'), host).toBe(true);
+      expect(allows(host, '?ssl-mode=REQUIRED'), host).toBe(false);
+      expect(allows(host, '?ssl-mode=VERIFY_CA'), host).toBe(false);
+    }
+
+    expect(allows('localhost', '?ssl-mode=VERIFY_IDENTITY')).toBe(false);
+    for (const host of [
+      'db',
+      'mysql',
+      'db.example',
+      '10.0.0.5',
+      '128.0.0.1',
+      '0.0.0.0',
+      '127.1',
+      '127.0.0.01',
+      '127.0.0.1.example',
+      'LOCALHOST',
+      'localhost.',
+      'localhost.example',
+      '[::]',
+      '[::2]',
+      '[::ffff:127.0.0.1]',
+    ]) {
+      expect(allows(host), host).toBe(false);
+      expect(allows(host, '?ssl-mode=DISABLED'), host).toBe(false);
+    }
+  });
+
+  it('refuses a URL that sets one of the newer options of mysql2, and names it', () => {
+    for (const option of ['allowPublicKeyRetrieval', 'serverPublicKey', 'maxAllowedPacket', 'noBackslashEscapes', 'pipelining']) {
+      expect(() => mysqlConnection(`mysql://app@db/shop?${option}=true`)).toThrow(
+        `has a query parameter ${JSON.stringify(option)} that Marmeon does not pass on`,
+      );
+    }
+  });
+
   it('refuses VERIFY_IDENTITY for an IP address: there is no name to check a certificate against', () => {
     for (const host of ['127.0.0.1', '[::1]', '10.0.0.5']) {
       expect(() => mysqlConnection(`mysql://app@${host}/shop?ssl-mode=VERIFY_IDENTITY`)).toThrow(
@@ -175,34 +215,36 @@ describe('importMysql2', () => {
     );
   });
 
-  it('refuses a version older than 3.24.6 and one of an unknown form, and takes the one it asks for or a newer one', async () => {
+  it('refuses a version older than 3.26.5 and one of an unknown form, and takes the one it asks for or a newer one', async () => {
     const mysql2 = { TypedParameter: { LONGLONG: () => 0 } } as never;
     const load = () => Promise.resolve({ default: mysql2 } as never);
 
-    await expect(importMysql2(load, 'default', () => '3.24.5')).rejects.toThrow(
-      'DB_DRIVER=mysql needs "mysql2" 3.x from 3.24.6 on, and this app has "3.24.5": pnpm add mysql2@^3',
+    await expect(importMysql2(load, 'default', () => '3.26.4')).rejects.toThrow(
+      'DB_DRIVER=mysql needs "mysql2" 3.x from 3.26.5 on, and this app has "3.26.4": pnpm add mysql2@^3',
     );
     await expect(importMysql2(load, 'reporting', () => '2.9.9')).rejects.toThrow(
-      'The MySQL connection "reporting" needs "mysql2" 3.x from 3.24.6 on',
+      'The MySQL connection "reporting" needs "mysql2" 3.x from 3.26.5 on',
     );
     await expect(importMysql2(load, 'default', () => 'latest')).rejects.toThrow('this app has "latest"');
-    await expect(importMysql2(load, 'default', () => undefined)).rejects.toThrow('needs "mysql2" 3.x from 3.24.6 on');
+    await expect(importMysql2(load, 'default', () => undefined)).rejects.toThrow('needs "mysql2" 3.x from 3.26.5 on');
     await expect(importMysql2(load, 'default', () => '4.0.0')).rejects.toThrow('this app has "4.0.0": pnpm add mysql2@^3');
-    for (const version of ['3.24.6', '3.25.0', '3.24.7-beta.1'])
+    // A pre-release of the oldest version may lack what that version brought.
+    await expect(importMysql2(load, 'default', () => '3.26.5-canary.1')).rejects.toThrow('this app has "3.26.5-canary.1"');
+    for (const version of ['3.26.5', '3.26.5+build-1', '3.27.0', '3.26.6-beta.1'])
       await expect(
         importMysql2(load, 'default', () => version),
         version,
       ).resolves.toBe(mysql2);
   });
 
-  it('takes mysql2 from `default` — under plain Node its TypedParameter is only there — and refuses a module that has none', async () => {
+  it('takes mysql2 from `default`, or the module itself, and refuses one without a TypedParameter', async () => {
     const typed = { TypedParameter: { LONGLONG: () => 0 }, createPool: () => 0 };
 
     await expect(
       importMysql2(
         () => Promise.resolve({ default: typed, createPool: () => 1 } as never),
         'default',
-        () => '3.24.6',
+        () => '3.26.5',
       ),
     ).resolves.toBe(typed);
     // a bundler may hand the module itself
@@ -210,21 +252,21 @@ describe('importMysql2', () => {
       importMysql2(
         () => Promise.resolve(typed as never),
         'default',
-        () => '3.24.6',
+        () => '3.26.5',
       ),
     ).resolves.toBe(typed);
     await expect(
       importMysql2(
         () => Promise.resolve({ createPool: () => 1 } as never),
         'default',
-        () => '3.24.6',
+        () => '3.26.5',
       ),
     ).rejects.toThrow('TypedParameter could not be read');
     await expect(
       importMysql2(
         () => Promise.resolve({ default: { createPool: () => 1 } } as never),
         'reporting',
-        () => '3.24.6',
+        () => '3.26.5',
       ),
     ).rejects.toThrow('The MySQL connection "reporting" needs "mysql2"');
   });
@@ -263,6 +305,20 @@ describe('connectionError for mysql2', () => {
     ).toBe(`${prefix}ER_BAD_DB_ERROR: Unknown database 'shop'`);
   });
 
+  it('says in its own words that a password login needs TLS when the driver will not fetch the server’s key', () => {
+    const error = connectionError(
+      context,
+      Object.assign(new Error('Server requested authentication ... set `allowPublicKeyRetrieval` to `true`'), {
+        code: 'PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED',
+      }),
+    );
+
+    expect(error.message).toBe(
+      `${prefix}PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED: the server needs the password over an encrypted connection, and Marmeon asks a server for its public key instead only on a loopback host: set ssl-mode=VERIFY_CA with ssl-ca, or VERIFY_IDENTITY, in DB_URL, or in the url of the connection's definition (REQUIRED encrypts too, but sends the password to whoever answers). A connection given by DB_HOST or by parts needs such a URL for that.`,
+    );
+    expect(error.message).not.toContain('allowPublicKeyRetrieval');
+  });
+
   it('says another code the way it says any error: its message, or its code when it has none', () => {
     expect(
       connectionError(context, Object.assign(new Error('connect ECONNREFUSED 10.0.0.2:3306'), { code: 'ECONNREFUSED' })).message,
@@ -273,22 +329,6 @@ describe('connectionError for mysql2', () => {
     expect(
       connectionError(context, Object.assign(new Error('Too many connections'), { code: 'ER_CON_COUNT_ERROR' })).message,
     ).toBe(`${prefix}Too many connections`);
-  });
-});
-
-describe('mysqlPool', () => {
-  it('gives the driver a limit of prepared statements above the one the lease keeps, so that the lease drops first', async () => {
-    const createPool = vi.spyOn(mysql2, 'createPool').mockReturnValue({} as never);
-
-    try {
-      await mysqlPool({ url: 'mysql://user:secret@127.0.0.1:1/app' });
-      expect(createPool.mock.calls[0]![0]).toHaveProperty('maxPreparedStatements', expect.any(Number));
-      const { maxPreparedStatements } = createPool.mock.calls[0]![0] as { maxPreparedStatements: number };
-
-      expect(maxPreparedStatements).toBeGreaterThan(MAX_PREPARED_STATEMENTS);
-    } finally {
-      createPool.mockRestore();
-    }
   });
 });
 
@@ -915,42 +955,38 @@ describe.runIf(MYSQL_URL !== undefined)('the session of a MySQL connection', () 
     },
   );
 
-  it(
-    'runs a bigint parameter under plain Node, not through Vite: mysql2 keeps TypedParameter on its default export there',
-    { timeout: 60_000 },
-    async () => {
-      const { url } = await open();
-      const mysqlModule = fileURLToPath(new URL('./mysql.ts', import.meta.url));
-      const script =
-        `import { Kysely, sql } from 'kysely'; import { createMysqlDialect } from ${JSON.stringify(mysqlModule)};` +
-        `const db = new Kysely({ dialect: createMysqlDialect({ url: process.env.SMOKE_URL, poolMax: 1 }) });` +
-        `try { const { rows } = await sql\`select \${5n} as v, cast(\${2n ** 63n} as char) as w\`.execute(db); console.log(JSON.stringify(rows.map((row) => [row.v, typeof row.w]))); } finally { await db.destroy(); }`;
-      const child = spawn(process.execPath, ['--conditions=@marmeon/source', '--input-type=module', '-e', script], {
-        cwd: fileURLToPath(new URL('..', import.meta.url)),
-        env: { ...process.env, SMOKE_URL: url, NODE_OPTIONS: '' },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+  it('runs a bigint parameter under plain Node, not through Vite', { timeout: 60_000 }, async () => {
+    const { url } = await open();
+    const mysqlModule = fileURLToPath(new URL('./mysql.ts', import.meta.url));
+    const script =
+      `import { Kysely, sql } from 'kysely'; import { createMysqlDialect } from ${JSON.stringify(mysqlModule)};` +
+      `const db = new Kysely({ dialect: createMysqlDialect({ url: process.env.SMOKE_URL, poolMax: 1 }) });` +
+      `try { const { rows } = await sql\`select \${5n} as v, cast(\${2n ** 63n} as char) as w\`.execute(db); console.log(JSON.stringify(rows.map((row) => [row.v, typeof row.w]))); } finally { await db.destroy(); }`;
+    const child = spawn(process.execPath, ['--conditions=@marmeon/source', '--input-type=module', '-e', script], {
+      cwd: fileURLToPath(new URL('..', import.meta.url)),
+      env: { ...process.env, SMOKE_URL: url, NODE_OPTIONS: '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
 
-      onTestFinished(() => void child.kill());
-      const timer = setTimeout(() => child.kill(), 40_000);
-      let out = '';
-      let err = '';
+    onTestFinished(() => void child.kill());
+    const timer = setTimeout(() => child.kill(), 40_000);
+    let out = '';
+    let err = '';
 
-      child.stdout.on('data', (chunk: Buffer) => (out += chunk));
-      child.stderr.on('data', (chunk: Buffer) => (err += chunk));
-      const code = await new Promise<number | null>((resolve, reject) => {
-        child.once('error', reject);
-        child.once('close', resolve);
-      });
+    child.stdout.on('data', (chunk: Buffer) => (out += chunk));
+    child.stderr.on('data', (chunk: Buffer) => (err += chunk));
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
 
-      clearTimeout(timer);
-      expect(
-        err.split('\n').filter((line) => !line.includes('Warning') && !line.includes('--trace') && line.trim() !== ''),
-      ).toEqual([]);
-      expect(code).toBe(0);
-      expect(JSON.parse(out)).toEqual([[5, 'string']]);
-    },
-  );
+    clearTimeout(timer);
+    expect(
+      err.split('\n').filter((line) => !line.includes('Warning') && !line.includes('--trace') && line.trim() !== ''),
+    ).toEqual([]);
+    expect(code).toBe(0);
+    expect(JSON.parse(out)).toEqual([[5, 'string']]);
+  });
 
   it(
     'reads the new database after a `use`, also for a statement text that was prepared before it',
@@ -1511,4 +1547,65 @@ describe.runIf(MYSQL_URL !== undefined)('a Connections with a MySQL connection',
     expect(unknown!.message).toContain('ER_BAD_DB_ERROR');
     expect(unknown!.message).not.toContain(url.password);
   });
+
+  it(
+    'logs a fresh account in over loopback without TLS, and elsewhere only with it, saying so without the password',
+    { timeout: 60_000 },
+    async () => {
+      const { connections: owner, close } = await freshConnections('mysql');
+      const suffix = Math.random().toString(36).slice(2, 8);
+      // Two accounts: the server keeps a password it has checked once, and a later login then needs no key and no TLS.
+      const accounts = [`mkey_a_${suffix}`, `mkey_b_${suffix}`] as const;
+      const password = ['fresh', Math.random().toString(36).slice(2)].join('-');
+      const admin = migratorConnection(owner);
+
+      try {
+        const options = owner.options();
+
+        if (options.driver !== 'mysql') throw new Error('a MySQL connection');
+        const login = async (user: string, host: string, query = '') => {
+          const url = new URL(options.url!);
+
+          url.username = user;
+          url.password = password;
+          url.hostname = host;
+          url.search = query;
+          const limited = new Connections({
+            connections: { default: { driver: 'mysql', url: url.href } },
+            root: '/',
+            logger: silent,
+          });
+
+          try {
+            return await sql<{ one: number }>`select 1 as one`.execute(limited.get()).then(
+              (result) => result.rows,
+              (caught: unknown) => caught as Error,
+            );
+          } finally {
+            await limited.destroy();
+          }
+        };
+        const database = decodeURIComponent(new URL(options.url!).pathname.slice(1));
+
+        for (const account of accounts) {
+          await sql.raw(`create user '${account}'@'%' identified by '${password}'`).execute(admin);
+          await sql.raw(`grant select on \`${database}\`.* to '${account}'@'%'`).execute(admin);
+        }
+
+        // `127.1` reaches the same server and is not one of the exact loopback forms.
+        const refused = await login(accounts[0], '127.1');
+
+        expect(refused).toBeInstanceOf(DatabaseConnectionError);
+        expect((refused as Error).message).toContain('PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED');
+        expect((refused as Error).message).toContain('ssl-mode=VERIFY_CA');
+        expect((refused as Error).message).not.toContain(password);
+        expect((refused as Error).message).not.toContain('allowPublicKeyRetrieval');
+        expect(await login(accounts[0], '127.1', '?ssl-mode=REQUIRED')).toEqual([{ one: 1 }]);
+        expect(await login(accounts[1], '127.0.0.1')).toEqual([{ one: 1 }]);
+      } finally {
+        for (const account of accounts) await sql.raw(`drop user if exists '${account}'@'%'`).execute(admin);
+        await close();
+      }
+    },
+  );
 });

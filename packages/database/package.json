@@ -82,7 +82,7 @@
   },
   "peerDependencies": {
     "marmeon": "workspace:*",
-    "mysql2": "^3.24.6",
+    "mysql2": "^3.26.5",
     "pg": "^8.23.0"
   },
   "peerDependenciesMeta": {
@@ -99,7 +99,7 @@
   "devDependencies": {
     "marmeon": "workspace:*",
     "@types/pg": "^8.23.1",
-    "mysql2": "^3.25.0",
+    "mysql2": "^3.27.0",
     "pg": "^8.23.1"
   }
 }
