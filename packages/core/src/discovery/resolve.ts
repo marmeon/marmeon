@@ -874,7 +874,7 @@ export function lookupPackage(
   name: string,
   fromDir: string,
   bound?: LookupBound,
-  options?: { readonly lenient?: boolean },
+  options?: { readonly lenient?: boolean; readonly last?: never },
 ): PackageLookup;
 export function lookupPackage(
   name: string,

@@ -155,9 +155,11 @@ describe('findPackage', () => {
 
   it('takes a last folder only without the bound of discovery', () => {
     const { top, app } = tree();
+    // A variable: the check for excess properties looks at literals only.
+    const options = { lenient: true, last: app };
 
     // @ts-expect-error a lookup with a bound ends at its limit and would ignore `last`
-    lookupPackage('dep', app, { app, limit: top }, { last: app });
+    lookupPackage('dep', app, { app, limit: top }, options);
     expect(lookupPackage('dep', app, undefined, { last: app })).toEqual({});
   });
 
