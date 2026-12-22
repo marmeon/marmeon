@@ -1,6 +1,6 @@
 import type { Application } from './application.ts';
 import { channels, messageBase } from './channels.ts';
-import { Redactor } from './redact.ts';
+import { REDACTED, Redactor } from './redact.ts';
 import { currentLogContext } from './request-context.ts';
 import { token } from './token.ts';
 
@@ -189,13 +189,29 @@ export function redactedLogPart(redactor: Redactor, part: LogContext, probe = fa
   }
 }
 
-/** The request's or job's context and the fields of each log context source of `app`, each part redacted on its own ({@link redactedLogPart}). @internal */
+/**
+ * {@link currentLogContext} with the scheduled task's name masked as text: a command's default name holds its arguments, and
+ * the redaction of a context does not look for secrets in a plain string. `currentTask()` keeps the real name.
+ */
+function maskedLogContext(redactor: Redactor): LogContext {
+  const context = currentLogContext();
+
+  if (typeof context.task !== 'string') return context;
+
+  try {
+    return { ...context, task: redactor.text(context.task) };
+  } catch {
+    return { ...context, task: REDACTED };
+  }
+}
+
+/** The request's, job's or task's context and the fields of each log context source of `app`, each part redacted on its own ({@link redactedLogPart}). @internal */
 export function redactedFrameworkFields(
   redactor: Redactor,
   app: Application | undefined,
   probe = false,
 ): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...(redactedLogPart(redactor, currentLogContext(), probe) ?? UNREADABLE_PART) };
+  const out: Record<string, unknown> = { ...(redactedLogPart(redactor, maskedLogContext(redactor), probe) ?? UNREADABLE_PART) };
   const sources = logContextSourcesOf(app);
 
   if (sources) for (const part of sources.parts()) Object.assign(out, redactedLogPart(redactor, part, probe) ?? UNREADABLE_PART);

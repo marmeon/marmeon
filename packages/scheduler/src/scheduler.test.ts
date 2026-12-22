@@ -2277,6 +2277,109 @@ describe('events', () => {
     await app.shutdown();
   });
 
+  it("masks a task's name in every line about its run and in the task field: running, done, failed, caught up, skipped", async () => {
+    const secret = 'marmeon_session=s3ss10nvalue';
+    const masked = 'marmeon_session=[redacted]';
+    const { scheduler, app, clock, gate, log, runs, events } = await withEvents(
+      defineSchedule((s) => {
+        s.call(CountRun).everyMinute().name(`runs ${secret}`);
+        s.call(FailingTask).everyMinute().name(`fails ${secret}`);
+        s.call(CountRun)
+          .everyMinute()
+          .name(`filtered ${secret}`)
+          .when(() => false);
+        s.call(CountRun).everyMinute().name(`elsewhere ${secret}`).onOneServer();
+        s.call(SlowTask).everyMinute().name(`slow ${secret}`).withoutOverlapping();
+        s.call(CountRun).hourlyAt(5).name(`late ${secret}`);
+      }),
+    );
+
+    app.container.make(Redactor).addKeys('marmeon_session');
+    const first = await scheduler.tick(clock.now());
+
+    // Another server holds the minute of the second tick.
+    clock.travel({ minutes: 10 });
+    await app.container
+      .make(Cache)
+      .lock(`schedule:elsewhere ${secret}:${new Date(clock.now()).toISOString().slice(0, 16)}`, 60)
+      .get();
+    const second = await scheduler.tick(clock.now());
+
+    await Promise.all(second.runs.map((run) => run.done));
+    gate.open();
+    await Promise.all(first.runs.map((run) => run.done));
+
+    const messages = log.entries.map((entry) => entry.message);
+
+    for (const message of [
+      `Running runs ${masked}`,
+      `Done: runs ${masked}`,
+      `Failed: fails ${masked}`,
+      `Running late ${masked} — missed while the scheduler was down`,
+      `Skipped filtered ${masked}: its when()/skip() said no`,
+      `Skipped elsewhere ${masked}: another server runs it`,
+      `Skipped slow ${masked}: its previous run has not finished (withoutOverlapping)`,
+    ])
+      expect(messages).toContain(message);
+    expect(log.entries.find((entry) => entry.message === `Running runs ${masked}`)!.context.task).toBe(`runs ${masked}`);
+    expect(log.entries.find((entry) => entry.message === `Failed: fails ${masked}`)!.context.task).toBe(`fails ${masked}`);
+    expect(JSON.stringify(log.entries)).not.toContain('s3ss10nvalue');
+    // Only the log is masked: the run's own context, its events and its result keep the name the app gave.
+    expect(runs.count(`runs ${secret}`)).toBe(2);
+    expect(names(events)).toContain(`ScheduledTaskFailed fails ${secret}`);
+    expect((await first.runs[0]!.done).task).toBe(`runs ${secret}`);
+    await app.shutdown();
+  });
+
+  it('masks the name of a run that is skipped because the scheduler stops', async () => {
+    const filter = Promise.withResolvers<boolean>();
+    const { scheduler, app, clock, log } = await boot(
+      defineSchedule(
+        (s) =>
+          void s
+            .call(CountRun)
+            .everyMinute()
+            .name('sync marmeon_session=s3ss10nvalue')
+            .withoutOverlapping()
+            .when(() => filter.promise),
+      ),
+    );
+
+    app.container.make(Redactor).addKeys('marmeon_session');
+    const [run] = (await scheduler.tick(clock.now())).runs;
+
+    await scheduler.releaseHeld();
+    filter.resolve(true);
+    await run!.done;
+    expect(log.entries.map((entry) => entry.message)).toContain(
+      'Skipped sync marmeon_session=[redacted]: the scheduler is stopping (withoutOverlapping)',
+    );
+    await app.shutdown();
+  });
+
+  it('runs a task whose name the redactor cannot judge, and hides the name', async () => {
+    const { scheduler, runs, app, clock, log } = await boot(
+      defineSchedule((s) => void s.call(CountRun).everyMinute().name('count')),
+    );
+    const text = vi.spyOn(app.container.make(Redactor), 'text').mockImplementation(() => {
+      throw new Error('the pattern failed');
+    });
+
+    try {
+      const [run] = (await scheduler.tick(clock.now())).runs;
+
+      expect(await run!.done).toMatchObject({ outcome: 'ran' });
+      expect(runs.count('count')).toBe(1);
+      expect(log.entries.map((entry) => entry.message)).toEqual(
+        expect.arrayContaining(['Running [redacted]', 'Done: [redacted]']),
+      );
+    } finally {
+      text.mockRestore();
+    }
+
+    await app.shutdown();
+  });
+
   describe('the output of schedule:run and schedule:test', () => {
     async function print(
       schedule: ModuleDefinition['schedule'],
@@ -2540,6 +2643,21 @@ describe('s.job()', () => {
     expect(outcomes).toEqual(['queued', 'job-waiting', 'job-waiting']);
     expect(await queue.size('mail')).toBe(1);
     expect(await queue.size('default')).toBe(0);
+    await app.shutdown();
+  });
+
+  it('masks the name of a task whose job still waits', async () => {
+    const { scheduler, clock, app, log } = await withQueue(
+      defineSchedule((s) => void s.job(StatsJob, { scope: 'all' }).everyMinute().name('stats marmeon_session=s3ss10nvalue')),
+    );
+
+    app.container.make(Redactor).addKeys('marmeon_session');
+    for (let minute = 0; minute < 2; minute++)
+      await Promise.all((await scheduler.tick(clock.now() + minute * MINUTE)).runs.map((run) => run.done));
+
+    expect(log.entries.map((entry) => entry.message)).toContain(
+      'Skipped stats marmeon_session=[redacted]: the job queued last time still waits for a worker',
+    );
     await app.shutdown();
   });
 

@@ -90,7 +90,7 @@ message is not part of it.
 | `appEnv` | The environment's name, see above. Absent when the app has none. |
 | `requestId` | The id of the request the entry was written in, the one `x-request-id` carries. |
 | `job`, `jobId`, `attempt` | The job that was running, its id and its attempt. |
-| `task` | The scheduled task that was running. |
+| `task` | The scheduled task that was running. Its name is masked [as text](#keeping-secrets-out-of-the-log), with the limits named there. |
 | `trace_id`, `span_id`, `trace_flags` | The active span, with `@marmeon/otel`: its W3C trace flags as two hex digits (`01` = sampled). |
 | `err` | An error the app logs as `{ err: error }`: `type`, `message` and `stack`. The fields the framework writes for its own errors (`exception`, `stack` and sometimes `message`) are not part of the frozen set yet. |
 

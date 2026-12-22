@@ -176,7 +176,7 @@ describe('Server-Timing in the web app', () => {
 });
 
 describe('a failed scheduled task', () => {
-  it("raises one alert: an error with alert: true, the message masked by the app's Redactor", async () => {
+  it("raises one alert: an error with alert: true, the task's name and the message masked by the app's Redactor", async () => {
     const entries: { message: string; context: LogContext }[] = [];
     const recorder = (bindings: LogContext): Logger => ({
       debug() {},
@@ -189,7 +189,7 @@ describe('a failed scheduled task', () => {
     const app = await createTestApp(application, { override: (container) => container.instance(Logger, recording) });
     await app.make(EventDispatcher).dispatch(
       new ScheduledTaskFailed({
-        task: 'user-profile.prune-data-exports',
+        task: 'exports:prune --token=abc123',
         dueAt: Date.parse('2026-10-03T12:10:00Z'),
         reason: 'due',
         error: new Error('disk full, token=abc123, Cookie: a=1; marmeon_session=s3ss10nvalue'),
@@ -201,11 +201,11 @@ describe('a failed scheduled task', () => {
       {
         // The app's Redactor: the session cookie's value after another cookie is masked too.
         message:
-          'The scheduled task user-profile.prune-data-exports failed: Error: disk full, token=[redacted], Cookie: [redacted]; marmeon_session=[redacted]',
+          'The scheduled task exports:prune --token=[redacted] failed: Error: disk full, token=[redacted], Cookie: [redacted]; marmeon_session=[redacted]',
         context: {
           channel: 'alerts',
           alert: true,
-          task: 'user-profile.prune-data-exports',
+          task: 'exports:prune --token=[redacted]',
           due: '2026-10-03T12:10:00.000Z',
           ms: 12,
         },
