@@ -148,6 +148,8 @@ export interface UploadsOptions {
 export interface PruneOutcome {
   /** Rows removed (file deleted or already gone, or on a disk uploads no longer use), earlier leftovers included. */
   readonly pruned: number;
+  /** Rows kept marked, their file deleted, because an S3 POST policy can still create the object again. */
+  readonly waiting: number;
   /** Rows kept marked because their file could not be deleted — the next prune tries again. */
   readonly failed: number;
   /** The first such error, for the command's line. */
@@ -178,11 +180,14 @@ const SETTLE_ATTEMPTS = 5;
 /** What `keep()` writes before its scope into the route column: no route is named so, so a kept upload fits no field's token any more. */
 const STAGED_PREFIX = 'staged:';
 
-/** What a row's field becomes while uploads:prune or discard() deletes its file: no field path is named so (`FIELD` of http.ts has no ":"), so no token resolves it. */
+/** What a row's field becomes once uploads:prune or discard() takes the upload, until its row is deleted: no field path is named so (`FIELD` of http.ts has no ":"), so no token resolves it. */
 const PRUNING = ':pruning';
 
 /** How long uploads:prune leaves a used upload's row alone, whatever its age: `store()` moves the file after it used the upload up, and a large copy to S3 takes minutes. */
 const USED_GRACE_MILLISECONDS = 3_600_000;
+
+/** How long after the send window a POST still counts: S3 checks a policy when a POST starts, so it can finish later; also covers clock skew and the policy being signed just after `created_at`. */
+const POLICY_GRACE_MILLISECONDS = 3_600_000;
 
 /** The key of an upload's file: the row's id, a v4 UUID from `randomUUID()`, at the root of the uploads disk. */
 const UPLOAD_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -558,7 +563,7 @@ export class TemporaryUploads {
         read: (limit) => readWhole(disk, row.key, etag, limit),
         consume: () => this.consume(id),
         keep: (scope, minutes) => this.#keep(id, row.session, scope, minutes, etag),
-        discard: () => this.#discard(id, disk, row.key),
+        discard: () => this.#discard(id, disk, row.key, row.created_at),
       },
     );
   }
@@ -589,10 +594,32 @@ export class TemporaryUploads {
   }
 
   /**
-   * Claims upload `id` (so `store()` can no longer win) and marks its row so no token resolves it, in one statement; then deletes its
-   * file (already gone is done) and its row. If the file cannot be deleted the marked row stays, and the next `uploads:prune` takes both.
+   * Whether the POST policy of a row made at `createdAt` can still create the object on `disk`. The send window is the one configured
+   * now: after it was lowered, an older policy can create a file without a row, which the sweep of `uploads:prune` takes only where
+   * it runs.
    */
-  async #discard(id: string, disk: Disk, key: string): Promise<boolean> {
+  #sendable(disk: Disk, createdAt: number | string, now: number): boolean {
+    return disk instanceof S3Disk && now < Number(createdAt) + this.#options.sendWithinSeconds * 1000 + POLICY_GRACE_MILLISECONDS;
+  }
+
+  /** Deletes an upload's file; one that is gone already counts as deleted. */
+  async #deleteFile(disk: Disk, key: string): Promise<void> {
+    // Not `delete()` on S3: it asks first, and a row that waits names a key that is usually gone.
+    if (disk instanceof S3Disk) return disk.remove(key);
+
+    try {
+      await disk.delete(key);
+    } catch (error) {
+      if (!(error instanceof FileNotFoundError)) throw error;
+    }
+  }
+
+  /**
+   * Claims upload `id` (so `store()` can no longer win) and marks its row so no token resolves it, in one statement; then deletes its
+   * file (already gone is done) and its row. On S3 the marked row stays while its POST policy can create the object again, and a later
+   * `uploads:prune` takes both, as it does when the file cannot be deleted.
+   */
+  async #discard(id: string, disk: Disk, key: string, createdAt: number | string): Promise<boolean> {
     const now = this.#options.clock.now();
     const { db, retryDeadlock } = await this.#use();
     // One statement each, so a deadlock rolled none of it back and the statement runs again.
@@ -607,11 +634,8 @@ export class TemporaryUploads {
     );
 
     if (Number(result.numUpdatedRows) !== 1) return false;
-    try {
-      await disk.delete(key);
-    } catch (error) {
-      if (!(error instanceof FileNotFoundError)) throw error;
-    }
+    await this.#deleteFile(disk, key);
+    if (this.#sendable(disk, createdAt, now)) return true;
 
     await retryDeadlock(() => db.deleteFrom(UPLOADS_TABLE).where('id', '=', id).where('field', '=', PRUNING).execute());
 
@@ -637,7 +661,8 @@ export class TemporaryUploads {
    * Removes the uploads that expired unused and those made before `before` (epoch ms), except a kept upload that is still waiting
    * (it expires at the latest 24 hours after it was made, and goes then). It marks them in one statement — no token resolves them,
    * nothing can claim them and no file can arrive for them through `receive()` — then deletes each file and only then its row: a token not used yet either still finds
-   * its row (and its file) or is refused. A row used less than an hour ago is spared whatever its age, so a `store()` past its `consume()` keeps the
+   * its row (and its file) or is refused. On S3 a row whose POST policy can still create the object (the send window plus an hour after
+   * it was made) stays marked and is counted in `waiting`; every prune deletes its key again, and the first one after that takes the row. A row used less than an hour ago is spared whatever its age, so a `store()` past its `consume()` keeps the
    * file it is moving; a `store()` that takes longer than that can lose it. A file the uploads disk does not have counts as deleted; a row whose file could not be deleted stays
    * marked for the next prune, which also takes the leftovers of earlier runs. A row on another disk than the one uploads use now
    * is dropped (its file stays there) and named in `elsewhere`; with no uploads disk configured the prune throws before it marks anything.
@@ -678,12 +703,13 @@ export class TemporaryUploads {
     );
     const marked = await db
       .selectFrom(UPLOADS_TABLE)
-      .select(['id', 'disk', 'key'])
+      .select(['id', 'disk', 'key', 'created_at'])
       .where('field', '=', PRUNING)
       .where('consumed_at', 'is not', null)
       .execute();
     let pruned = 0;
     let failed = 0;
+    let waiting = 0;
     let error: unknown;
     const elsewhere = new Map<string, number>();
 
@@ -692,13 +718,17 @@ export class TemporaryUploads {
 
       if (here) {
         try {
-          await disk.delete(row.key);
+          await this.#deleteFile(disk, row.key);
         } catch (cause) {
-          if (!(cause instanceof FileNotFoundError)) {
-            if (failed === 0) error = cause;
-            failed++;
-            continue;
-          }
+          if (failed === 0) error = cause;
+          failed++;
+          continue;
+        }
+
+        // `now` was read before the delete: a row dropped here had a dead policy already when its file went.
+        if (this.#sendable(disk, row.created_at, now)) {
+          waiting++;
+          continue;
         }
       }
 
@@ -713,7 +743,7 @@ export class TemporaryUploads {
 
     const orphans = await this.#sweep(db, disk, now);
 
-    return { pruned, failed, ...(failed > 0 ? { error } : {}), elsewhere, orphans };
+    return { pruned, waiting, failed, ...(failed > 0 ? { error } : {}), elsewhere, orphans };
   }
 
   /** Deletes the files at the root of `disk` that are in upload-key form, have no row and were last written more than a day before `now`. */

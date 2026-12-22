@@ -43,7 +43,7 @@ const HOUR = 3_600_000;
 /**
  * `marmeon uploads:prune [--hours=24] [--force]`: deletes unused uploads at once when they expire (after `UPLOADS_LIFETIME_MINUTES`: the open
  * ones count against the limits of `UPLOADS_MAX_OPEN`), and every other upload — used ones — once it was made more than `--hours`
- * ago (a kept upload still waiting is spared, and goes when it expires; an upload used less than an hour ago is spared, as `store()` may still be moving its file). It marks them in one statement — no token resolves them, nothing can claim them and no file can arrive for them through the app's upload route — then deletes each file and only then its row; a file the uploads disk does not have counts as deleted, and a row whose file could not be deleted stays marked: the command ends with 1 and the next run tries again. `--hours` below `UPLOADS_LIFETIME_MINUTES` would delete
+ * ago (a kept upload still waiting is spared, and goes when it expires; an upload used less than an hour ago is spared, as `store()` may still be moving its file). It marks them in one statement — no token resolves them, nothing can claim them and no file can arrive for them through the app's upload route — then deletes each file and only then its row; a file the uploads disk does not have counts as deleted, and a row whose file could not be deleted stays marked: the command ends with 1 and the next run tries again. On S3 a row also stays marked, with exit code 0, until the send window plus an hour has passed since it was made, because the POST policy can create the object again until then. `--hours` below `UPLOADS_LIFETIME_MINUTES` would delete
  * uploads whose token still works (a form still open): refused unless `--force`. For the scheduler:
  * `s.command('uploads:prune').hourly().withoutOverlapping().onOneServer()` — with one shared uploads disk on several servers, run it
  * on one; with a local uploads disk on each server, run it on every server without `onOneServer()` and without
@@ -93,9 +93,15 @@ export class PruneUploadsCommand {
       return 1;
     }
 
-    const { pruned, failed, error, elsewhere, orphans } = await this.#uploads.prune(this.#clock.now() - hours * HOUR);
+    const { pruned, waiting, failed, error, elsewhere, orphans } = await this.#uploads.prune(this.#clock.now() - hours * HOUR);
 
     output.success(`Pruned ${pruned} temporary ${pruned === 1 ? 'upload' : 'uploads'}.`);
+    if (waiting > 0) {
+      output.success(
+        `${waiting === 1 ? 'The file of 1 upload was' : `The files of ${waiting} uploads were`} deleted; ${waiting === 1 ? 'its row stays' : 'their rows stay'} until the browser can no longer send to S3 (UPLOADS_SEND_WITHIN_MINUTES plus an hour after ${waiting === 1 ? 'it was' : 'they were'} made), and a later uploads:prune removes ${waiting === 1 ? 'it' : 'them'}.`,
+      );
+    }
+
     for (const [disk, count] of elsewhere) {
       output.warn(
         `${count} ${count === 1 ? 'file stays' : 'files stay'} on the disk "${disk}", which uploads no longer use (UPLOADS_DISK): delete ${count === 1 ? 'it' : 'them'} there.`,

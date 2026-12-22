@@ -23,6 +23,10 @@ export class FakeS3 {
   biggestPutChunk = 0;
   /** Runs before each `GetObject` is answered — a test swaps the object here. */
   beforeGet: (() => void) | undefined;
+  /** Answers `HeadObject` on a missing key with 403, as S3 does for credentials without `s3:ListBucket`. */
+  withoutListBucket = false;
+  /** Runs before each `DeleteObject` — a test moves the clock here, or throws to refuse the delete. */
+  beforeDelete: (() => void) | undefined;
   /** Answers `HeadObject` without an ETag. */
   headWithoutEtag = false;
   /** Answers `GetObject` and `HeadObject` without a `ContentLength` (a store or proxy that sends none). */
@@ -117,6 +121,7 @@ export class FakeS3 {
 
     switch (command) {
       case 'HeadObject': {
+        if (this.withoutListBucket && !this.objects.has(id)) throw failure('Forbidden', 403);
         const object = this.#find(id, undefined);
 
         return {
@@ -253,6 +258,7 @@ export class FakeS3 {
       }
 
       case 'DeleteObject':
+        this.beforeDelete?.();
         this.objects.delete(id);
 
         return {};

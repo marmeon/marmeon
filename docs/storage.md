@@ -538,16 +538,19 @@ if (!file) abort(404);
   flow; the token the form sent stops working once the upload is kept.
 - **Not for ever.** `minutes` is 1 to 1 440. Holding an upload again restarts the wait, but never past 24 hours after it was
   made. Once the wait is over `staged()` finds nothing, and `uploads:prune` deletes the file and its row like any other expired
-  upload.
+  upload. On S3 the row can [stay a little longer](#the-uploads-table).
 - **Counted.** A kept upload is one of the session's open uploads (`UPLOADS_MAX_OPEN` and the byte limits) until it is used up,
   discarded or expired.
 - **Pinned.** On S3 a presigned POST can send to the key again until it expires, so `keep()` pins the object the form's check saw
   (its ETag, kept with the scope) and `staged()` returns it only if it is still that object: a file replaced after the check, by
   another type or by anything else, is `undefined`. `staged()` also reads the type from the bytes again, and a file that is HTML,
   SVG or XML, or larger than the field allowed, is not returned. On a local disk the bytes arrive once, so there is nothing to swap.
-- **Use it up or drop it.** `store()` uses a kept upload up like any other. `await upload.discard()` deletes the file and the row
-  when the flow ends without storing it (`false` when it was used already). If the file cannot be deleted, `discard()` throws:
-  the upload is unusable already, and the next `uploads:prune` deletes file and row.
+- **Use it up or drop it.** `store()` uses a kept upload up like any other. `await upload.discard()` makes the upload unusable and
+  deletes the file when the flow ends without storing it (`false` when it was used already). On a disk that is not S3 it
+  deletes the row at once. On S3 the row stays, marked, until the send window plus an hour has passed since the upload was made: S3
+  takes a new send until the send window ends, and a send that started in time can finish later. So schedule `uploads:prune` for
+  discarded uploads too. If the file cannot be deleted, `discard()` throws: the upload is unusable already, and the next
+  `uploads:prune` deletes the file.
 - **A new session id drops it.** Whatever gives the session a new id — signing in or out, confirming the password, a second factor, a
   passkey — starts a new session scope, so a flow does not carry over: the uploads kept before expire on their own.
 
@@ -612,7 +615,13 @@ or large files in one session raise the first two. Every open upload counts for 
 run into the limits. A file larger than a limit could ever take gets a 422 with the real maximum, never a 429.
 
 `uploads:prune` deletes every unused upload whose token has expired (`UPLOADS_LIFETIME_MINUTES`) and every upload made more than a day
-ago, used or not. It first makes the rows unusable, then deletes each file and only then its row. A file it cannot delete keeps its row, the command ends with exit code 1, and the next run tries again; a file the uploads disk does not have counts as deleted. Last it lists the root of the uploads disk and deletes each file named like an upload key (a lowercase v4 UUID with no extension) that has no row and was last written more than a day ago, whatever `--hours` says. A file with a row is never touched by this sweep. A disk that cannot be listed keeps all its files, and so does a file whose time or delete fails; the command ends with exit code 1 and the next run tries again. Rows on another disk than the one `UPLOADS_DISK` names now are dropped with a warning that names the disk, and their files stay there. With no uploads disk configured, the command fails before it touches a row. `--hours` changes the age, and a value below `UPLOADS_LIFETIME_MINUTES` would delete uploads
+ago, used or not. It first makes the rows unusable, then deletes each file and only then its row.
+
+On S3 it keeps a row, marked, until the send window (`UPLOADS_SEND_WITHIN_MINUTES`) plus an hour has passed since the upload was made. S3 takes a new send until the send window ends. A send that started in time can finish later, so the row waits one more hour. Every run deletes the file again, and the first run after that time removes the row. The command prints how many rows wait and still ends with exit code 0.
+
+With the default settings, an upload whose token expired is past that time already. A kept upload that expires sooner than that after it was made can wait.
+
+A file that `uploads:prune` cannot delete keeps its row, the command ends with exit code 1, and the next run tries again; a file the uploads disk does not have counts as deleted. Last it lists the root of the uploads disk and deletes each file named like an upload key (a lowercase v4 UUID with no extension) that has no row and was last written more than a day ago, whatever `--hours` says. A file with a row is never touched by this sweep. A disk that cannot be listed keeps all its files, and so does a file whose time or delete fails; the command ends with exit code 1 and the next run tries again. Rows on another disk than the one `UPLOADS_DISK` names now are dropped with a warning that names the disk, and their files stay there. With no uploads disk configured, the command fails before it touches a row. `--hours` changes the age, and a value below `UPLOADS_LIFETIME_MINUTES` would delete uploads
 whose form is still open, so it needs `--force`. A blank `--hours=` is a wrong call (exit code 2), not 0 hours. An upload kept for a later request is spared while it waits, whatever `--hours` says. An upload that `store()` used less than an hour ago is spared too, because `store()` may still be moving its file. A `store()` that takes longer than an hour can still lose its file. Unsent files stay on the disk until it runs, so schedule it every hour:
 
 ```ts title="modules/system/schedule.ts"
@@ -637,6 +646,12 @@ disk's, because the sweep reads only the files directly in the root. A disk of a
 the command cannot inspect (an error other than a missing directory) cannot be compared, so the sweep is skipped as well. Two apps
 that share a bucket are not seen by this check, and neither are your own UUID-named files directly in the root of a disk that only
 uploads use: the sweep deletes them.
+
+On S3 the prune uses the send window that you configure now. After you lower `UPLOADS_SEND_WITHIN_MINUTES`, an older POST can still
+create a file whose row is gone. The sweep deletes it a day after it was written. If the sweep is skipped, stop handing out upload
+targets and wait for the old window plus an hour before you lower the value, or delete such files by hand afterwards.
+In a bucket with versioning every delete of a key that is gone already adds a delete marker, so give the bucket a lifecycle rule that
+removes expired markers.
 
 On S3 the sweep lists the root prefix of the disk, so the credentials of the uploads disk need `s3:ListBucket` on the bucket in
 addition to the object permissions. Without it the listing fails, the sweep deletes nothing and the command ends with exit code 1.
@@ -669,7 +684,7 @@ up exactly once, however many submits race for it. A target that cannot take its
 repeated deadlocks leaves that row without a token, and the row still counts against the limits, the session's and the one over all sessions, until it expires.
 
 `uploads:prune` and `discard()` work the same way on MySQL as on the other databases: every step is one statement on the uploads connection, which has
-no transactions. The prune marks the rows that qualify in one `UPDATE`, deletes each file, and only then deletes the row. A file that cannot be deleted
+no transactions. The prune marks the rows that qualify in one `UPDATE`, deletes each file, and only then deletes the row (on S3 [not before the send window plus an hour has passed](#the-uploads-table)). A file that cannot be deleted
 keeps its marked row, which no token resolves, and the next prune takes it; a file that is gone already counts as deleted. A statement that InnoDB picks
 as a deadlock victim runs again, three times in all, and any other error ends the prune with the rows it did not finish still marked.
 

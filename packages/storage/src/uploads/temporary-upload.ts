@@ -23,7 +23,7 @@ export interface UploadSource {
   consume(): Promise<boolean>;
   /** Holds the upload for later requests of its session under `scope` for `minutes`; `false` when it was used or has expired. */
   keep(scope: string, minutes: number): Promise<boolean>;
-  /** Makes the upload unusable and deletes its file and row; `false` when it was used already (the file is where `store()` put it). A file that cannot be deleted throws — the marked row stays for the next `uploads:prune`. */
+  /** Makes the upload unusable and deletes its file and row (on S3 the row can stay marked for `uploads:prune`, while the POST policy works); `false` when it was used already (the file is where `store()` put it). A file that cannot be deleted throws — the marked row stays for the next `uploads:prune`. */
   discard(): Promise<boolean>;
 }
 
@@ -177,7 +177,7 @@ export class TemporaryUpload {
     return this.id;
   }
 
-  /** Deletes the upload and its file, so nothing is left to prune; `false` when it was used already. A kept upload that is not wanted any more. A file that cannot be deleted throws: the upload is unusable already, and the next `uploads:prune` deletes file and row. */
+  /** Makes the upload unusable and deletes its file, for a kept upload that is not wanted any more; `false` when it was used already. On S3 the row can stay, until the send window plus an hour has passed since the upload was made, so schedule `uploads:prune`. A file that cannot be deleted throws: the upload is unusable already, and the next `uploads:prune` deletes it (`docs/storage.md#an-upload-over-several-requests`). */
   async discard(): Promise<boolean> {
     if (this.#stored) return false;
 

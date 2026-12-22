@@ -453,7 +453,7 @@ describe('a kept upload on S3', () => {
     ).rejects.toBeInstanceOf(ValidationError);
   });
 
-  it('discard() and uploads:prune remove the object', async () => {
+  it('discard() and uploads:prune remove the object, and the rows go once the POST policy is over', async () => {
     const fake = new FakeS3();
     const first = await target(fake, PNG);
 
@@ -466,7 +466,9 @@ describe('a kept upload on S3', () => {
 
     await ((await second.uploads.resolve(second.token, SCOPE)) as TemporaryUpload).keep({ scope: 'avatar-crop', minutes: 10 });
     clock.travel({ minutes: 10 });
-    expect((await second.uploads.prune(clock.now() - 24 * HOUR)).pruned).toBe(1);
+    expect(await second.uploads.prune(clock.now() - 24 * HOUR)).toMatchObject({ pruned: 0, waiting: 2 });
     expect(fake.objects.has(`uploads/${second.id}`)).toBe(false);
+    clock.travel({ minutes: 65 });
+    expect(await second.uploads.prune(clock.now() - 24 * HOUR)).toMatchObject({ pruned: 2, waiting: 0 });
   });
 });
