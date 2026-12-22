@@ -58,7 +58,7 @@ export default function Show({ profile, email, isOwnProfile, abilities, lastLogi
       <ProfileNav user={profile.public_id} />
       {/* The avatar the list showed small: it moves here and grows — and back to the list with Back. */}
       {profile.avatar && (
-        <ViewTransition name={`avatar-${profile.public_id}`} share="avatar">
+        <ViewTransition name={`avatar-${profile.public_id}`} share="avatar" default="none">
           {profile.avatarSize ? (
             <Image
               src={{ src: profile.avatar, ...profile.avatarSize }}

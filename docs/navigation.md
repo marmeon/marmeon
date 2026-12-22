@@ -623,12 +623,16 @@ import type { LayoutProps } from '@marmeon/react';
 import { ViewTransition } from 'react';
 
 export function AppLayout({ children }: LayoutProps) {
-  return <ViewTransition name="page">{children}</ViewTransition>;
+  return (
+    <ViewTransition name="page" default={{ forward: 'auto', back: 'auto', replace: 'auto', default: 'none' }}>
+      {children}
+    </ViewTransition>
+  );
 }
 ```
 
 ```tsx
-<ViewTransition name={`cover-${note.id}`} share="cover">
+<ViewTransition name={`cover-${note.id}`} share="cover" default="none">
   <img src={note.cover} alt="" className="cover" />
 </ViewTransition>
 ```
@@ -639,8 +643,11 @@ and waits for an async action of React's that is under way. React sets each name
 server markup carries no `style` attribute, so a strict policy blocks nothing of it. React animates only elements inside the
 viewport, so a list item scrolled out of view has nothing to share.
 
-React also animates streamed parts of a page that appear while a `<ViewTransition>` is on screen. Those animations do not ask the
-app, so the reduced-motion rule above is what stops them.
+React also runs a view transition for a streamed part of a page that appears inside a `<ViewTransition>`, such as an island.
+Without `default`, the whole page crossfades for each streamed island of a document that loads. A page change has the type
+`forward`, `back` or `replace`, and a streamed part has none. The `default` of the layout therefore animates page changes only,
+and `default="none"` keeps a shared element still unless it moves between two pages. A `<ViewTransition>` without these props
+animates streamed parts too. React does not check the reduced-motion preference for those, so the rule above is what stops them.
 
 ### When nothing animates
 

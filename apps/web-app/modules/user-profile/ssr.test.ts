@@ -107,6 +107,9 @@ describe('view transitions: the avatars the list and the profile share, rendered
         /\sstyle=|view-transition-name/.test(tag),
       );
       expect(styled, `${url}: inline styles in the server's markup — ${styled.join(' ')}`).toEqual([]);
+      // It moves only between the two pages (`share`): nothing animates it while a document loads.
+      for (const avatar of avatars) expect(avatar, url).toContain('vt-update="none"');
+      for (const avatar of avatars) expect(avatar, url).toContain('vt-share="avatar"');
       expect(body, 'the app’s stylesheet (the animations live there, not inline)').toMatch(
         /<link rel="stylesheet" href="[^"]*app[^"]*\.css"/,
       );

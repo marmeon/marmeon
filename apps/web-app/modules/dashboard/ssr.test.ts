@@ -59,6 +59,17 @@ describe('the dashboard, rendered on the server with its islands', () => {
     });
   });
 
+  it('does not animate the page while the document loads', async () => {
+    await app.close();
+    const streaming = await createTestApp(application, { database: 'refresh', ssr: 'stream', ssrServer: server });
+    const user = await streaming.factory(UserFactory).create();
+    const response = await streaming.actingAs(user).get('/dashboard', document).assertOk().assertServerRendered();
+    // An island arrived after the shell, in a boundary React reveals with a script of its own.
+    expect(response.body).toContain('<template id="B:');
+    expect(response.body).toMatch(/<main[^>]* vt-update="none"/);
+    expect(response.body).not.toContain('startViewTransition');
+  });
+
   it('an island its route refuses streams no data — the fallback, only its outcome', async () => {
     const response = await app.actingAs(alan).get('/dashboard', document).assertOk().assertServerRendered().assertHydrates();
     expect(response.body).toMatch(/data-island="dashboard\.members" data-status="forbidden"/);

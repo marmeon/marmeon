@@ -9,7 +9,7 @@
  */
 import { loadHistoryFallback, loadInstant, type Navigator } from '@marmeon/http/client/adapter';
 import { PAGE_HEADER, PARTIAL_DATA_HEADER, type PageObject, PROTOCOL_VERSION } from '@marmeon/http/protocol';
-import { Suspense, use, ViewTransition, type ReactNode } from 'react';
+import { startTransition, Suspense, use, useState, ViewTransition, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarmeonApp, useRouterContext, type MarmeonAppProps } from './app.tsx';
@@ -40,7 +40,7 @@ function People() {
     <ul data-page="people">
       {[1, 2].map((id) => (
         <li key={id}>
-          <ViewTransition name={`avatar-${id}`}>
+          <ViewTransition name={`avatar-${id}`} share="avatar" default="none">
             <img data-avatar={id} alt="" />
           </ViewTransition>
         </li>
@@ -54,7 +54,7 @@ People.layout = Layout;
 function Person({ id }: { id: number }) {
   return (
     <main data-page="person">
-      <ViewTransition name={`avatar-${id}`}>
+      <ViewTransition name={`avatar-${id}`} share="avatar" default="none">
         <img data-avatar={id} alt="" />
       </ViewTransition>
     </main>
@@ -114,7 +114,31 @@ function Slow() {
 
 Slow.layout = Waiting;
 
-const pages: Record<string, PageComponent> = { People, Person, Activity, Dirty, Calm, Slow };
+/** As docs/navigation.md wraps the page: only a page change — a transition with its type — animates. */
+function PageChangesOnly({ children }: { children: ReactNode }) {
+  navigator = useRouterContext().navigator()!;
+
+  return (
+    <ViewTransition name="page" default={{ forward: 'auto', back: 'auto', replace: 'auto', default: 'none' }}>
+      {children}
+    </ViewTransition>
+  );
+}
+
+/** Changes the page without a page change, in a transition of no type — as React reveals a streamed part. */
+let fill: () => void;
+
+function Streamed() {
+  const [filled, setFilled] = useState(false);
+
+  fill = () => startTransition(() => setFilled(true));
+
+  return <p data-page="streamed">{filled ? 'filled' : 'empty'}</p>;
+}
+
+Streamed.layout = PageChangesOnly;
+
+const pages: Record<string, PageComponent> = { People, Person, Activity, Dirty, Calm, Slow, Streamed };
 const resolve = resolveModulePages(
   Object.fromEntries(
     Object.entries(pages).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })]),
@@ -141,7 +165,9 @@ beforeEach(() => {
   started = [];
   // The document's view transitions, as a browser has them: the old state is captured, then the update runs.
   Object.assign(document, {
-    startViewTransition: ({ update, types = [] }: { update: () => unknown; types?: string[] }) => {
+    startViewTransition: ({ update, types: given }: { update: () => unknown; types?: string[] | null }) => {
+      const types = given ?? []; // React passes `null` for a transition without a type
+
       started.push(`${/view-transitions\.ts/.test(new Error().stack ?? '') ? 'core' : 'react'}:${types.join(' ')}`);
       const updateCallbackDone = new Promise((resolve) => setTimeout(resolve)).then(update).then(() => undefined);
       // Animated a task after the update — no animations here (happy-dom draws nothing).
@@ -201,6 +227,30 @@ describe('view transitions in the React adapter', () => {
     await visit('/people', { viewTransition: { types: ['slide'] } });
     await until(() => expect(onScreen()).toBe('people'));
     expect(started).toEqual(['react:forward', 'react:slide forward']);
+  });
+
+  it("'react' with a `default` per page change type: a page change animates, a typeless update of the page does not", async () => {
+    history.replaceState(null, '', '/streamed');
+    server = () => respond(page('Streamed', '/streamed/next'));
+    await mount(page('Streamed', '/streamed'), { viewTransition: 'react' });
+    fill();
+    await until(() => expect($('[data-page]')!.textContent).toBe('filled'));
+    await quiet();
+    expect(started, 'a view transition without a page change').toEqual([]);
+    await visit('/streamed/next');
+    await until(() => expect(started).toEqual(['react:forward']));
+    await visit('/streamed/other', { replace: true });
+    await until(() => expect(started).toEqual(['react:forward', 'react:replace']));
+    history.back();
+    await until(() => expect(started).toEqual(['react:forward', 'react:replace', 'react:back']));
+  });
+
+  it('\'react\': a shared element with `default="none"` still moves between the two pages', async () => {
+    // The avatar is the only <ViewTransition> of both pages: a transition that starts is the shared one.
+    await mount(page('People', '/people'), { viewTransition: 'react' });
+    await visit('/people/1');
+    await until(() => expect(onScreen()).toBe('person'));
+    expect(started).toEqual(['react:forward']);
   });
 
   it("'react': the render's promise resolves once the page is committed — the history entry, the page event and the scroll after it", async () => {
