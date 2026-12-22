@@ -1,7 +1,7 @@
 import { Cache, CacheServiceProvider } from '@marmeon/cache';
 import { createApplication, defineModule, type Application } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
-import { cacheControl, Controller, HttpServiceProvider, Router, type HttpContext } from '@marmeon/http';
+import { cacheControl, Controller, HttpServiceProvider, Router, type HttpContext, type Next } from '@marmeon/http';
 import { UPLOAD_HEADER } from '@marmeon/http/protocol';
 import { UrlLocales } from '@marmeon/router/internal';
 import { createHttpKernel } from '@marmeon/server';
@@ -62,6 +62,20 @@ class Uploads {
   }
 }
 
+/** A global middleware that lets a CDN keep the public page, with the headers that override `Cache-Control` there. */
+class KeptByCdn {
+  async handle(ctx: HttpContext, next: Next<{}>) {
+    const response = await next();
+
+    if (new URL(ctx.request.url).pathname === '/public') {
+      response.headers.set('cdn-cache-control', 'max-age=600');
+      response.headers.set('surrogate-control', 'max-age=600');
+    }
+
+    return response;
+  }
+}
+
 /** An interceptor that never takes a request. */
 class Declines {
   boot(app: Application) {
@@ -91,6 +105,7 @@ async function boot(providers: (new () => object)[] = [], debug = false) {
         CacheServiceProvider,
         ...(providers as []),
       ],
+      middleware: { global: [KeptByCdn] },
       modules: [defineModule({ name: 'vouchers', routes })],
     },
     {
@@ -204,6 +219,7 @@ describe('x-marmeon-upload', () => {
 
     expect([page.status, page.headers.get('cache-control')]).toEqual([200, 'private, max-age=600']);
     expect([refused.status, refused.headers.get('cache-control')]).toEqual([404, 'no-store']);
+    expect([refused.headers.get('cdn-cache-control'), refused.headers.get('surrogate-control')]).toEqual([null, null]);
     expect(refused.headers.get('vary')?.toLowerCase().split(', ')).toEqual(expect.arrayContaining(['accept', UPLOAD_HEADER]));
   });
 

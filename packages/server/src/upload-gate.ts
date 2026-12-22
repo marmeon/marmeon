@@ -1,5 +1,6 @@
 import { UPLOAD_HEADER } from '@marmeon/http/protocol';
-import { addVary, ownResponse, type RouteDefinition, type Router } from '@marmeon/router';
+import { addVary, editableResponse, type RouteDefinition, type Router } from '@marmeon/router';
+import { neverStore } from '@marmeon/router/internal';
 
 /**
  * The 404 for an upload's request (`x-marmeon-upload`) that no interceptor answers, such as in an app without
@@ -26,10 +27,10 @@ export function unansweredUpload(
 
 /** The answer to an upload's request: never cached (`no-store`), and it varies on the header that made it one. */
 export function keepUploadAnswer(response: Response): Response {
-  const headers = new Headers(response.headers);
+  const editable = editableResponse(response);
 
-  headers.set('cache-control', 'no-store');
-  headers.set('vary', addVary({ vary: headers.get('vary') ?? '' }, [UPLOAD_HEADER]).vary);
+  neverStore(editable.headers);
+  editable.headers.set('vary', addVary({ vary: editable.headers.get('vary') ?? '' }, [UPLOAD_HEADER]).vary);
 
-  return ownResponse(new Response(response.body, { status: response.status, statusText: response.statusText, headers }));
+  return editable;
 }
