@@ -1,4 +1,5 @@
 import { CompiledQuery, type DatabaseConnection, type Kysely } from 'kysely';
+import { exclusively } from './exclusive-turns.ts';
 import type { CatalogQuery } from './introspection.ts';
 
 /**
@@ -103,53 +104,55 @@ const code = (error: unknown): unknown =>
 /**
  * A {@link CatalogQuery} of one driver connection that may be inside a transaction of the caller (the metadata of a connection another tool
  * manages), with the guarantees of {@link underCatalogPath}: outside a transaction the read gets one of its own. A probe with `savepoint`
- * tells which (Postgres answers 25P01 outside one).
+ * tells which (Postgres answers 25P01 outside one). The probe, the read and the way back are one turn of the connection ({@link exclusively}): a statement
+ * of the caller between them would be undone by the rollback of a failed read, and an end of the caller's savepoint would take the probe's savepoint along.
  */
 export function catalogRunnerOn(connection: DatabaseConnection, driver: string): CatalogQuery {
+  if (driver !== 'pgsql') return executeOn(connection as unknown as Pick<Kysely<any>, 'executeQuery'>) as CatalogQuery;
+
+  return (text) => exclusively(connection, (own) => probedRead(own, text)) as Promise<never>;
+}
+
+async function probedRead(connection: DatabaseConnection, text: string): Promise<unknown[]> {
   const execute = executeOn(connection as unknown as Pick<Kysely<any>, 'executeQuery'>);
+  const run = () =>
+    pinned(
+      execute,
+      () => (text.includes('$1') ? visibleRelations(execute) : Promise.resolve(undefined)),
+      (visible) => execute(text, visible === undefined ? [] : [visible]),
+    );
+  let inside = true;
 
-  if (driver !== 'pgsql') return execute as CatalogQuery;
+  try {
+    await execute('savepoint marmeon_catalog_probe');
+  } catch (error) {
+    if (code(error) !== '25P01') throw error;
+    inside = false;
+  }
 
-  return async (text) => {
-    const run = () =>
-      pinned(
-        execute,
-        () => (text.includes('$1') ? visibleRelations(execute) : Promise.resolve(undefined)),
-        (visible) => execute(text, visible === undefined ? [] : [visible]),
-      );
-    let inside = true;
-
-    try {
-      await execute('savepoint marmeon_catalog_probe');
-    } catch (error) {
-      if (code(error) !== '25P01') throw error;
-      inside = false;
-    }
-
-    if (!inside) {
-      await execute('begin');
-      try {
-        const rows = await run();
-
-        await execute('commit');
-
-        return rows as never;
-      } catch (error) {
-        await execute('rollback').catch(() => undefined);
-        throw error;
-      }
-    }
-
+  if (!inside) {
+    await execute('begin');
     try {
       const rows = await run();
 
-      await execute('release savepoint marmeon_catalog_probe');
+      await execute('commit');
 
-      return rows as never;
+      return rows;
     } catch (error) {
-      // The savepoint is rolled back so that a failed read leaves the caller's transaction usable.
-      await execute('rollback to savepoint marmeon_catalog_probe').catch(() => undefined);
+      await execute('rollback').catch(() => undefined);
       throw error;
     }
-  };
+  }
+
+  try {
+    const rows = await run();
+
+    await execute('release savepoint marmeon_catalog_probe');
+
+    return rows;
+  } catch (error) {
+    // The savepoint is rolled back so that a failed read leaves the caller's transaction usable.
+    await execute('rollback to savepoint marmeon_catalog_probe').catch(() => undefined);
+    throw error;
+  }
 }
