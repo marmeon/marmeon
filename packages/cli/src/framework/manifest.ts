@@ -69,8 +69,10 @@ export function resolveInstalled(
 }
 
 /**
- * The first folder `node_modules/<name>` that `name` resolves to from `from`, which is the one Node's `import` takes, whatever it holds
- * (`require` may pass over one without a `package.json`; which copy it then loads is not guessed):
+ * The first folder `node_modules/<name>` that `name` resolves to from `from`, which is the one Node's `import` takes, whatever it holds.
+ * One that cannot be looked into (EACCES, ELOOP) ends the search too, though `import` may pass over it, and so does one without a
+ * `package.json`, which `require` may pass over: which copy is then loaded is not guessed. Not judged here: `require` also loads a file
+ * at `node_modules/<name>` or `<name>.js` beside it, and skips `node_modules/node_modules`.
  * `manifest` is `undefined` when the folder has no `package.json` that can be read and parsed (or cannot be looked into), and its
  * `version` is whatever it says. The caller refuses what it cannot judge.
  * With `within`, the search ends at that directory. With `cache`, a manifest is read once per real directory.
@@ -82,7 +84,7 @@ export function resolveFirst(
   cache?: Map<string, Manifest | undefined>,
 ): { readonly dir: string; readonly manifest: Manifest | undefined } | undefined {
   for (let dir = from; ; dir = dirname(dir)) {
-    // The folders of `candidatesAt`, judged as Node sees them.
+    // The folders of `candidatesAt`, judged as `import` sees them.
     for (const parent of [dir, ...(basename(dir) === 'node_modules' ? [dirname(dir)] : [])]) {
       const slot = nodeModulesSlot(parent, name);
 

@@ -382,7 +382,7 @@ function installedBelow(root: string, dir: string): boolean {
  * directory the walk resolves `name` to (by its key or by the `name` of the installed manifest, so an alias counts) other than the one {@link findPackage}
  * gives the app, the copy the app loads. The walk starts at the app's `dependencies`, `devDependencies`, `optionalDependencies` and `peerDependencies` and follows
  * the `dependencies`, `optionalDependencies` and `peerDependencies` of every package it finds (and the `devDependencies` of one that lies outside every
- * `node_modules`, a workspace package), each resolved from that package's real directory as Node does and whatever its version; a package is visited once
+ * `node_modules`, a workspace package), each resolved from that package's real directory as Node's `import` does and whatever its version; a package is visited once
  * per real directory. Reads the disk when called. None when the tree holds one copy.
  * Unlike {@link packageAdvice} it never looks away: it throws {@link UnreadableTree} when the `package.json` of the app cannot be read, or an installed package has none that can be read,
  * when the app has no copy of `name` or when the walk exceeds `maxWalk` directories, so a caller that must be sure refuses.
