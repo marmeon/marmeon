@@ -335,6 +335,34 @@ describe.skipIf(process.platform === 'win32')('the folder of a package that disc
     );
   });
 
+  describe.skipIf(process.getuid?.() === 0)('with an install root that carries the sticky bit', () => {
+    function stickyStore() {
+      const store = listedStore();
+
+      onTestFinished(() => chmodSync(store.folder, 0o755));
+      chmodSync(store.folder, 0o1777);
+
+      return store;
+    }
+
+    const refusal = /^\[marmeon:K7\] pa lies in \.\.\/store\/a, which everyone can write to: /;
+
+    it('stops the start when another user owns it', () => {
+      const { root, folder } = stickyStore();
+
+      ownedByStranger(folder);
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusal);
+    });
+
+    it('stops the next start when another user comes to own it', async () => {
+      const { root, folder } = stickyStore();
+
+      expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(true);
+      ownedByStranger(folder);
+      await expect(loadDiscoveredPackages({ root, conditions: PROD })).rejects.toThrow(refusal);
+    });
+  });
+
   it.each([
     ['store/a', '../store/a'],
     ['store/a/node_modules/pa', '../store/a/node_modules/pa'],

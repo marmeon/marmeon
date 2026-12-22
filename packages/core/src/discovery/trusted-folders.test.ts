@@ -122,6 +122,38 @@ describe('distrust', () => {
     expect(distrust(dir)).toEqual({ kind: 'open' });
   });
 
+  it.skipIf(unavailable)('marks a folder that everyone can write to as sticky when it carries the sticky bit', () => {
+    const dir = realpathSync(tempDir('marmeon-trusted-'));
+
+    onTestFinished(() => chmodSync(dir, 0o755));
+    chmodSync(dir, 0o1777);
+    expect(distrust(dir)).toStrictEqual({ kind: 'open', sticky: true });
+    chmodSync(dir, 0o777);
+    expect(distrust(dir)).toStrictEqual({ kind: 'open' });
+    chmodSync(dir, 0o1755);
+    expect(distrust(dir)).toBeUndefined();
+  });
+
+  it.skipIf(unavailable)('marks a sticky folder only when its owner is trusted', () => {
+    const dir = realpathSync(tempDir('marmeon-trusted-'));
+    const me = process.getuid!();
+    const spy = vi.spyOn(process, 'getuid').mockReturnValue(me + 1);
+
+    onTestFinished(() => spy.mockRestore());
+    onTestFinished(() => chmodSync(dir, 0o755));
+    chmodSync(dir, 0o1777);
+    expect(distrust(dir)).toStrictEqual({ kind: 'open' });
+    expect(distrust(dir, me)).toStrictEqual({ kind: 'open', sticky: true });
+    // Root owns `/tmp`.
+    onTestFinished(() => void owners.delete(dir));
+    owners.set(dir, 0);
+    expect(distrust(dir)).toStrictEqual({ kind: 'open', sticky: true });
+    owners.delete(dir);
+    // Without a user of the process there is nothing to compare the owner with.
+    spy.mockReturnValue(undefined as unknown as number);
+    expect(distrust(dir, me)).toStrictEqual({ kind: 'open' });
+  });
+
   it.skipIf(unavailable)('names a folder of another user as owned by that user, unless it is the owner of the app', () => {
     const dir = realpathSync(tempDir('marmeon-trusted-'));
     const me = process.getuid!();
@@ -174,6 +206,18 @@ describe('trustedWay', () => {
     chmodSync(join(top, 'project'), 0o777);
     onTestFinished(() => chmodSync(join(top, 'project'), 0o755));
     expect(trustedWay(app)).toEqual({ top: app, refused: { at: join(top, 'project'), because: { kind: 'open' } } });
+  });
+
+  it.skipIf(unavailable)('ends the way and the lockfile search at a folder with the sticky bit too', () => {
+    const top = realpathSync(tempDir('marmeon-trusted-'));
+    const app = join(top, 'project/app');
+
+    mkdirSync(app, { recursive: true });
+    writeFileSync(join(top, 'project/pnpm-lock.yaml'), '');
+    onTestFinished(() => chmodSync(join(top, 'project'), 0o755));
+    chmodSync(join(top, 'project'), 0o1777);
+    expect(trustedWay(app)).toMatchObject({ top: app, refused: { at: join(top, 'project'), because: { kind: 'open' } } });
+    expect(findLockfile(app, CORE)).toBeUndefined();
   });
 
   it.skipIf(process.platform === 'win32')('names the user of a folder that another user owns', () => {

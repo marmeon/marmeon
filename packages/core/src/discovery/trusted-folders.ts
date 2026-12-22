@@ -1,9 +1,13 @@
 import { existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-/** Why a folder is not trusted: everyone can write to it, another user owns it, or its owner and permissions cannot be read. */
+/**
+ * Why a folder is not trusted: everyone can write to it, another user owns it, or its owner and permissions cannot be read. `sticky`
+ * marks an open folder of a trusted owner that carries the sticky bit, so only that owner, root or an entry's owner can rename or
+ * delete an entry.
+ */
 export type Distrust =
-  | { readonly kind: 'open' }
+  | { readonly kind: 'open'; readonly sticky?: true }
   | { readonly kind: 'owner'; readonly uid: number }
   | { readonly kind: 'unreadable'; readonly code: string };
 
@@ -18,10 +22,13 @@ export function distrust(dir: string, owner?: number): Distrust | undefined {
   try {
     const { mode, uid } = statSync(dir);
 
-    if (mode & 0o002) return { kind: 'open' };
     const me = process.getuid?.();
+    const trusted = uid === me || uid === 0 || uid === owner;
 
-    if (me === undefined || uid === me || uid === 0 || uid === owner) return undefined;
+    // The owner of a sticky folder can rename any entry in it, so the bit says nothing in a folder of anyone else.
+    if (mode & 0o002) return mode & 0o1000 && me !== undefined && trusted ? { kind: 'open', sticky: true } : { kind: 'open' };
+
+    if (me === undefined || trusted) return undefined;
 
     return { kind: 'owner', uid };
   } catch (error) {
