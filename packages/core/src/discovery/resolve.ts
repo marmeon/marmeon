@@ -176,19 +176,6 @@ export function shownPath(text: string): string {
   return /^[\w@./%?#\\+~=,-]{1,128}[ \p{Cc}]?$/u.test(text) ? `"${text}"` : NOT_SHOWN;
 }
 
-/**
- * Whether `text` is path-shaped for an installed package: the characters of {@link shownPath}, up to 1024 of them. A pnpm store path
- * (`node_modules/.pnpm/@scope+name@1.2.3_peer…/node_modules/@scope/name/…`) is often longer than 128, and a copy cannot be told apart without it.
- */
-function shownInstalledPath(text: string): boolean {
-  return /^[\w@./%?#\\+~=,-]{1,1024}[ \p{Cc}]?$/u.test(text);
-}
-
-/** `text` as `shownFile` and `installedLabel` write a path of an installed package: as it is when path-shaped, else {@link NOT_SHOWN}. */
-export function installedPathText(text: string): string {
-  return shownInstalledPath(text) ? text : NOT_SHOWN;
-}
-
 /** A segment of a path that is someone else's: ASCII letters, digits and `_ @ . # + ~ = , -`, no space; at most 255 characters. */
 const FOREIGN_SEGMENT = /^[\w@.#+~=,-]{1,255}$/;
 /** The most characters of a foreign path a message shows (after the install prefix of the workspace's own packages), as `shownPath` allows. */
