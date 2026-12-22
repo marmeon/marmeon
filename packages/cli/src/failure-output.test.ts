@@ -19,7 +19,7 @@ describe('what marmeon prints about a failure', { timeout: 60_000 }, () => {
   // Built at run time: a literal of this shape would look like a leaked key.
   const key = ['wa', 'live', 'q8fz0kzb3t5wyvlp9nr2xcj7'].join('_');
 
-  /** A copy of the blank app with a command that throws `message`, a `redact` pattern for the partner key, and a provider that fails at boot when `BOOT_FAILS` is set. */
+  /** A copy of the blank app with a command that throws `message`, a `redact` pattern for the partner key, and a provider that fails at boot when `BOOT_FAILS` is set, replaces the command registry with one that throws `REGISTRY_ERROR` when `REGISTRY_THROWS` is set, fails to shut down in two providers when `SHUTDOWN_THROWS` or `SECOND_SHUTDOWN_THROWS` is set, and leaves a timer open when `HANDLE_OPEN` is set. */
   function appThrowing(message: string): string {
     const app = realpathSync(tempDir('marmeon-failure-'));
 
@@ -34,10 +34,26 @@ describe('what marmeon prints about a failure', { timeout: 60_000 }, () => {
       join(app, 'modules/system/Failing.ts'),
       [
         "import { CommandArgumentsError } from 'marmeon';",
+        "import { CommandRegistry } from 'marmeon/internal';",
         'export class FailingProvider {',
-        '  register() {',
+        '  register(container) {',
+        '    const refuse = () => { throw new Error(process.env.REGISTRY_ERROR); };',
+        "    if (process.env.REGISTRY_THROWS === 'make') container.singleton(CommandRegistry, refuse);",
+        '    else if (process.env.REGISTRY_THROWS) container.instance(CommandRegistry, { get: refuse, all: refuse });',
         '    if (process.env.BOOT_FAILS_CODE) throw Object.assign(new Error(`Unknown file extension ".tsx" for ${process.env.BOOT_FAILS_FILE}`), { code: process.env.BOOT_FAILS_CODE });',
         '    if (process.env.BOOT_FAILS) throw new Error(process.env.BOOT_FAILS);',
+        '  }',
+        '  boot() {',
+        '    if (process.env.HANDLE_OPEN) setInterval(() => {}, 1000);',
+        '  }',
+        '  shutdown() {',
+        '    if (process.env.SHUTDOWN_THROWS) throw new Error(process.env.SHUTDOWN_THROWS);',
+        '  }',
+        '}',
+        'export class SecondFailingProvider {',
+        '  register() {}',
+        '  shutdown() {',
+        '    if (process.env.SECOND_SHUTDOWN_THROWS) throw new Error(process.env.SECOND_SHUTDOWN_THROWS);',
         '  }',
         '}',
         'export class FailCommand {',
@@ -59,7 +75,7 @@ describe('what marmeon prints about a failure', { timeout: 60_000 }, () => {
     );
     writeFileSync(
       join(app, 'modules/system/index.ts'),
-      "import { defineModule } from '@marmeon/core';\nimport { FailCommand, FailingProvider, UsageCommand } from './Failing.ts';\nexport default defineModule({ name: 'system', providers: [FailingProvider], commands: [FailCommand, UsageCommand], migrations: new URL('./migrations/', import.meta.url) });\n",
+      "import { defineModule } from '@marmeon/core';\nimport { FailCommand, FailingProvider, SecondFailingProvider, UsageCommand } from './Failing.ts';\nexport default defineModule({ name: 'system', providers: [FailingProvider, SecondFailingProvider], commands: [FailCommand, UsageCommand], migrations: new URL('./migrations/', import.meta.url) });\n",
     );
     const definition = join(app, 'bootstrap/app.ts');
 
@@ -73,6 +89,87 @@ describe('what marmeon prints about a failure', { timeout: 60_000 }, () => {
 
     return app;
   }
+
+  /** Exit 1 and the masked error of the registry on stderr, not Node's dump of an uncaught one. */
+  function expectRegistryFailure(run: ReturnType<typeof marmeon>, call: string): void {
+    expect(run.code, call).toBe(1);
+    expect(run.stderr, call).toContain('Error: registry refused [redacted]');
+    // `REGISTRY_ERROR` shows in the source line of the throw alone.
+    for (const leak of [key, 'REGISTRY_ERROR', 'node:internal', 'Node.js v']) {
+      expect(run.stdout + run.stderr, call).not.toContain(leak);
+    }
+  }
+
+  it('masks the error of a command registry whose get() throws, without a dump', () => {
+    const app = appThrowing('x');
+    const env = { REGISTRY_THROWS: 'get', REGISTRY_ERROR: `registry refused ${key}` };
+
+    for (const args of [['route:list'], ['fail'], ['fail', '--help'], ['help', 'fail']]) {
+      expectRegistryFailure(marmeon(app, args, env, 30_000), args.join(' '));
+    }
+  });
+
+  it('masks the error of a command registry whose all() throws, for list, and leaves stdout empty with --json', () => {
+    const app = appThrowing('x');
+    const env = { REGISTRY_THROWS: 'all', REGISTRY_ERROR: `registry refused ${key}` };
+
+    expectRegistryFailure(marmeon(app, ['list'], env, 30_000), 'list');
+    const json = marmeon(app, ['list', '--json'], env, 30_000);
+
+    expectRegistryFailure(json, 'list --json');
+    expect(json.stdout).toBe('');
+  });
+
+  it('masks the error of a factory that throws when the command registry is made', () => {
+    const app = appThrowing('x');
+    const env = { REGISTRY_THROWS: 'make', REGISTRY_ERROR: `registry refused ${key}` };
+
+    for (const args of [['fail'], ['list']]) expectRegistryFailure(marmeon(app, args, env, 30_000), args.join(' '));
+  });
+
+  it('masks a shutdown that fails after the command registry did, and ends although a timer stays open', () => {
+    const app = appThrowing('x');
+    const run = marmeon(
+      app,
+      ['fail'],
+      {
+        REGISTRY_THROWS: 'get',
+        REGISTRY_ERROR: `registry refused ${key}`,
+        SHUTDOWN_THROWS: `shutdown refused ${key}`,
+        HANDLE_OPEN: '1',
+      },
+      30_000,
+    );
+
+    expectRegistryFailure(run, 'fail');
+    expect(run.stderr).toContain('shutdown refused [redacted]');
+  });
+
+  it('prints each error, masked, when two providers fail to shut down after the command registry did', () => {
+    const app = appThrowing('x');
+    const run = marmeon(
+      app,
+      ['fail'],
+      {
+        REGISTRY_THROWS: 'get',
+        REGISTRY_ERROR: `registry refused ${key}`,
+        SHUTDOWN_THROWS: `first refused ${key}`,
+        SECOND_SHUTDOWN_THROWS: `second refused ${key}`,
+      },
+      30_000,
+    );
+
+    expectRegistryFailure(run, 'fail');
+    expect(run.stderr).toContain('first refused [redacted]');
+    expect(run.stderr).toContain('second refused [redacted]');
+  });
+
+  it('ends after the command registry threw although a timer stays open and the shutdown succeeds', () => {
+    const app = appThrowing('x');
+    const env = { REGISTRY_THROWS: 'get', REGISTRY_ERROR: `registry refused ${key}`, HANDLE_OPEN: '1' };
+
+    expectRegistryFailure(marmeon(app, ['fail'], env, 30_000), 'fail');
+  });
 
   it('masks a secret in the error of a command with the redactor of the app', () => {
     const app = appThrowing(`refused ${key} and postgres://u:s3cret@h/db`);
