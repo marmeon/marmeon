@@ -9,7 +9,8 @@
  *
  * The suites that need a database start only this repository's `compose.yaml` containers (`marmeon-*`, `docker compose up -d
  * --wait`), never another project's, and the parts run one after the other.
- * A new check is one more entry in `parts`.
+ * A new check is one more entry in `parts`; for CI it also joins a job of `.github/workflows/ci.yml` and `CI_JOBS` in
+ * `scripts/check-release.ts`.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
