@@ -348,6 +348,12 @@ controller, the [validation](validation.md#uploads) page the rule, and the [form
 - **The types a rule can name** are those known by their first bytes: PNG, JPEG, GIF, WebP and AVIF images, PDF, ZIP, MP4 and MP3.
   Any other type in `mime` throws when the rule is built. A file of another format, such as CSV, counts as
   `application/octet-stream`, which only a rule without `mime` accepts.
+- **A HEIF image is no MP4, and an ID3 tag alone is no MP3.** HEIC and AVIF use the container of MP4 and name their format as a
+  brand at the start of the file. A file that names a common HEIF brand (`mif1`, `heic` and the like) is never `video/mp4`. It is
+  `image/avif` when it names an AVIF brand, otherwise `application/octet-stream`. A file with an ID3 tag is `audio/mpeg` only when
+  the header of an MPEG audio frame follows the tag, directly or after fewer than 1 024 zero bytes.
+- **MP4 and MP3 can still hold an image.** An image that names only MP4 brands counts as MP4, an MP3 can have a cover, and an image
+  can stand behind a frame header. ffmpeg decodes all of them. A job that runs a decoder over uploads sets its own pixel limit.
 - **A text file of any format.** `upload({ maxBytes, text: true })` takes a file such as a CSV that passes as text, by its first
   1 024 bytes: no signature known here (image, PDF, ZIP, MP4, MP3), no markup at the start (HTML, SVG, XML, in UTF-8 and UTF-16
   alike), and no `0x00` byte, which is how binary files and executables show. Behind a UTF-16 byte order mark text has NUL bytes, so

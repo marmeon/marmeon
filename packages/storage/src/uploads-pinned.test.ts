@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { ConsoleLogger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, sql } from '@marmeon/database';
@@ -156,6 +159,149 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
     await expect(checked.store(disk, 'avatars')).rejects.toMatchObject({
       issues: [{ message: expect.stringContaining('saved already') }],
     });
+  });
+
+  /** An ID3 tag of `size` bytes, longer than the bytes the type is read from, and `after` it. */
+  const tagged = (size: number, after: Uint8Array) =>
+    Uint8Array.from([
+      0x49,
+      0x44,
+      0x33,
+      4,
+      0,
+      0,
+      0,
+      (size >> 14) & 0x7f,
+      (size >> 7) & 0x7f,
+      size & 0x7f,
+      ...new Uint8Array(size).fill(0x41),
+      ...after,
+    ]);
+  const FRAME = Uint8Array.from([0xff, 0xfb, 0x90, 0, 1, 2, 3]);
+
+  it('reads what follows a long ID3 tag from S3 as a range of the pinned object: audio is MP3, an image is not', async () => {
+    for (const [after, mime] of [
+      [FRAME, 'audio/mpeg'],
+      [PNG, 'application/octet-stream'],
+      [new Uint8Array(0), 'application/octet-stream'],
+    ] as const) {
+      const fake = new FakeS3();
+      const { uploads, token, id } = await target(fake);
+
+      fake.post('uploads', id, tagged(200_000, after));
+      expect(upload(await uploads.resolve(token, SCOPE)).mime).toBe(mime);
+      const gets = fake.calledWith('GetObject');
+
+      expect(gets.every((get) => typeof get.IfMatch === 'string')).toBe(true);
+      // A tag that fills the file leaves nothing to ask for.
+      expect(gets.slice(1).map((get) => get.Range)).toEqual(after.length === 0 ? [] : ['bytes=200010-201033']);
+    }
+  });
+
+  it('holds none of the bytes it skips on a disk that cannot open a range', async () => {
+    setFlagsFromString('--expose-gc');
+    const collect = runInNewContext('gc') as () => void;
+    const disk = memory();
+    const chunk = 64 * 1024;
+    const file = tagged(20 * chunk, FRAME);
+    const seen: WeakRef<ArrayBuffer>[] = [];
+    let held: number | undefined;
+
+    vi.spyOn(disk, 'open').mockImplementation(async () => {
+      let at = 0;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          async pull(controller) {
+            if (at >= file.byteLength) return controller.close();
+            if (at + chunk >= file.byteLength) {
+              await nextTurn();
+              collect();
+              held = seen.filter((buffer) => buffer.deref() !== undefined).length;
+            }
+
+            const bytes = file.slice(at, at + chunk);
+
+            seen.push(new WeakRef(bytes.buffer));
+            at += chunk;
+            controller.enqueue(bytes);
+          },
+        },
+        { highWaterMark: 0 },
+      );
+
+      return { body, size: file.byteLength, lastModified: new Date(0), contentType: 'audio/mpeg' };
+    });
+    const uploads = service(disk);
+    const { token } = await uploads.target(request(file.byteLength));
+
+    await uploads.receive(token.slice(3, 39), SCOPE.session, new Blob([file]).stream(), file.byteLength);
+    expect(upload(await uploads.resolve(token, SCOPE)).mime).toBe('audio/mpeg');
+    expect(seen.length).toBeGreaterThan(20);
+    expect(held).toBeLessThanOrEqual(2); // the last one read may still be on the stack
+  });
+
+  it('follows up to four long ID3 tags in a row', async () => {
+    const tags = (count: number, after: Uint8Array): Uint8Array => (count === 0 ? after : tagged(5000, tags(count - 1, after)));
+
+    for (const [file, mime] of [
+      [tags(2, FRAME), 'audio/mpeg'],
+      [tags(4, FRAME), 'audio/mpeg'],
+      [tags(2, PNG), 'application/octet-stream'],
+      [tags(5, FRAME), 'application/octet-stream'],
+    ] as const) {
+      const fake = new FakeS3();
+      const { uploads, token, id } = await target(fake);
+
+      fake.post('uploads', id, file);
+      expect(upload(await uploads.resolve(token, SCOPE)).mime).toBe(mime);
+      expect(fake.calledWith('GetObject').length).toBeLessThanOrEqual(5);
+    }
+  });
+
+  it('finds the bytes behind the ID3 tag when the store ignores the range, and refuses another range', async () => {
+    const fake = new FakeS3();
+    const { uploads, token, id } = await target(fake);
+
+    fake.post('uploads', id, tagged(200_000, FRAME));
+    fake.ignoreRange = true;
+    expect(upload(await uploads.resolve(token, SCOPE)).mime).toBe('audio/mpeg');
+    fake.ignoreRange = false;
+    fake.contentRange = 'bytes 5-1028/200017';
+    await expect(uploads.resolve(token, SCOPE)).rejects.toThrow('with another range: bytes 5-1028/200017');
+  });
+
+  it('a POST between the first bytes and those behind the ID3 tag: invalid', async () => {
+    const fake = new FakeS3();
+    const { uploads, token, id } = await target(fake);
+    let gets = 0;
+
+    fake.post('uploads', id, tagged(5000, PNG));
+    fake.beforeGet = () => {
+      if (++gets === 2) fake.post('uploads', id, tagged(5000, FRAME));
+    };
+
+    expect(await uploads.resolve(token, SCOPE)).toEqual(new RejectedUpload('invalid'));
+    expect(gets).toBe(2);
+  });
+
+  it('reads what follows a long ID3 tag from any other disk, also one that cannot open a range', async () => {
+    for (const ranges of [true, false]) {
+      for (const [after, mime] of [
+        [FRAME, 'audio/mpeg'],
+        [PNG, 'application/octet-stream'],
+      ] as const) {
+        const disk = memory();
+        const open = disk.open.bind(disk);
+
+        if (!ranges) vi.spyOn(disk, 'open').mockImplementation((key) => open(key));
+        const uploads = service(disk);
+        const file = tagged(200_000, after);
+        const { token } = await uploads.target(request(file.byteLength));
+
+        await uploads.receive(token.slice(3, 39), SCOPE.session, new Blob([file]).stream(), file.byteLength);
+        expect(upload(await uploads.resolve(token, SCOPE)).mime, `ranges: ${ranges}`).toBe(mime);
+      }
+    }
   });
 
   it('a store that answers without an ETag cannot pin the object: invalid', async () => {

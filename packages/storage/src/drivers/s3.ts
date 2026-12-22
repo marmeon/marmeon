@@ -264,6 +264,30 @@ export class S3Disk implements Disk {
 
   /** The object's bytes (only the first `bytes` of them, if given — a ranged read), only if it still has `etag` — otherwise {@link ObjectChangedError}. */
   async streamIfMatch(key: string, etag: string, bytes?: number): Promise<ReadableStream<Uint8Array>> {
+    return (await this.#getIfMatch(key, etag, bytes === undefined ? undefined : `bytes=0-${bytes - 1}`)).body;
+  }
+
+  /**
+   * `count` bytes of the object from `start` on, only if it still has `etag` — otherwise {@link ObjectChangedError}. The result's
+   * `start` is where `body` begins: 0 when the store ignored the range and sent the whole object.
+   */
+  async rangeIfMatch(
+    key: string,
+    etag: string,
+    start: number,
+    count: number,
+  ): Promise<{ readonly body: ReadableStream<Uint8Array>; readonly start: number }> {
+    const { body, contentRange } = await this.#getIfMatch(key, etag, `bytes=${start}-${start + count - 1}`);
+
+    if (contentRange === undefined) return { body, start: 0 };
+    if (contentRange.startsWith(`bytes ${start}-`)) return { body, start };
+    await body.cancel().catch(() => {});
+    throw new StorageError(
+      `The store answered the bytes from ${start} on of "${key}" on the disk "${this.name}" with another range: ${contentRange}.`,
+    );
+  }
+
+  async #getIfMatch(key: string, etag: string, range: string | undefined) {
     const { modules, client } = await this.#client();
 
     try {
@@ -272,11 +296,11 @@ export class S3Disk implements Disk {
           Bucket: this.#bucket,
           Key: this.#key(key),
           IfMatch: etag,
-          ...(bytes === undefined ? {} : { Range: `bytes=0-${bytes - 1}` }),
+          ...(range === undefined ? {} : { Range: range }),
         }),
       );
 
-      return object.Body!.transformToWebStream() as ReadableStream<Uint8Array>;
+      return { body: object.Body!.transformToWebStream() as ReadableStream<Uint8Array>, contentRange: object.ContentRange };
     } catch (error) {
       throw this.#conditional(error, key);
     }

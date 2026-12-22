@@ -541,7 +541,7 @@ with a `mime` that names no measured type (`['application/pdf']`, `[]`), is a ty
 does not know, too, so a typo never drops a limit.
 
 The rule measures PNG, JPEG, GIF and WebP. AVIF, MP4 and MP3 are refused: an MP4 container can hold an image, and ffmpeg, the usual
-consumer of an MP3, skips its ID3 tag and decodes an image behind it. Give video and audio their own field without `dimensions`.
+consumer of an MP3, decodes an image inside it, such as the cover. Give video and audio their own field without `dimensions`.
 A PDF and a ZIP may stand beside the measured types, as their usual consumer is no image decoder. They pass without a pixel check,
 and so does an image inside them. A job that runs ffmpeg or a renderer over them sets its own pixel limit:
 

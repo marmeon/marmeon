@@ -43,15 +43,45 @@ const ascii = (bytes: Uint8Array, at: number, text: string) => {
 
 const startsWith = (bytes: Uint8Array, signature: readonly number[]) => signature.every((byte, i) => bytes[i] === byte);
 
-/** ISO base media (`ftyp` box): the brands an MP4 or an AVIF names. */
-function isoBrands(bytes: Uint8Array): string[] {
-  if (!ascii(bytes, 4, 'ftyp') || bytes.length < 16) return [];
-  const size = Math.min(bytes.length, ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0);
+/** Brands that make an ISO base media file an MP4. */
+const MP4_BRANDS: readonly string[] = ['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'M4V '];
+
+/**
+ * Brands of HEIF, the image format on the same container (AVIF and HEIC are HEIF): stills, collections and sequences. An image
+ * decoder reads a file with one of them as an image, whatever MP4 brands stand beside it.
+ */
+const HEIF_BRANDS: readonly string[] = [
+  ...['mif1', 'mif2', 'mif3', 'msf1', 'miaf', 'avif', 'avis'],
+  ...['heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'hevm', 'hevs'],
+  ...['avci', 'avcs', 'vvic', 'vvis', 'evbi', 'evbs', 'evmi', 'evms'],
+  ...['jpeg', 'jpgs', 'j2ki', 'j2is', '1pic', 'MA1A', 'MA1B', 'MiHA', 'MiHB', 'MiHE', 'MiPr'],
+];
+
+/** ISO base media (`ftyp` box): the brands it names, and whether `bytes` hold the whole box — a cut-off one may name more. */
+function isoBrands(bytes: Uint8Array): { readonly brands: readonly string[]; readonly whole: boolean } {
+  if (!ascii(bytes, 4, 'ftyp') || bytes.length < 16) return { brands: [], whole: false };
+  const stated = ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0;
+  const size = Math.min(bytes.length, stated);
   const brands = [String.fromCharCode(...bytes.subarray(8, 12))];
 
   for (let at = 16; at + 4 <= size; at += 4) brands.push(String.fromCharCode(...bytes.subarray(at, at + 4)));
 
-  return brands;
+  return { brands, whole: stated >= 16 && stated <= bytes.length };
+}
+
+/**
+ * Where the ID3v2 tag at the start of `bytes` ends, by the size its header states; `undefined` without a readable header. The tag
+ * holds the cover art, so its end often lies past {@link SNIFF_BYTES}.
+ */
+export function id3End(bytes: Uint8Array): number | undefined {
+  if (!ascii(bytes, 0, 'ID3') || bytes.length < 10) return undefined;
+  const size = bytes.subarray(6, 10);
+
+  // Four bytes of seven bits each; a set high bit is no ID3 size.
+  if (size.some((byte) => byte > 0x7f)) return undefined;
+  const footer = (bytes[5]! & 0x10) === 0 ? 0 : 10;
+
+  return 10 + ((size[0]! << 21) | (size[1]! << 14) | (size[2]! << 7) | size[3]!) + footer;
 }
 
 /** The encoding a byte order mark at the start names, if there is one. */
@@ -88,8 +118,8 @@ function markup(bytes: Uint8Array): ActiveType | undefined {
 /**
  * Whether `bytes` open with a valid MPEG audio frame header (11 sync bits, then version, layer, bitrate and sample-rate
  * fields none of which is reserved or invalid). `FF FE` is the UTF-16LE byte order mark and also a valid MPEG-1 Layer I
- * header with CRC; it is refused on purpose, or UTF-16LE text would pass for audio (the price: an MP1 file with CRC and
- * no ID3 tag is sniffed as `bin`).
+ * header with CRC; it is refused on purpose, or UTF-16LE text would pass for audio (the price: an MP1 file with CRC
+ * is sniffed as `bin`).
  */
 function isMpegFrame(bytes: Uint8Array): boolean {
   const [b0, b1, b2] = bytes;
@@ -104,8 +134,28 @@ function isMpegFrame(bytes: Uint8Array): boolean {
   return version !== 0b01 && layer !== 0b00 && bitrate !== 0b0000 && bitrate !== 0b1111 && sampleRate !== 0b11;
 }
 
-/** The type of a file by its first bytes ({@link SNIFF_BYTES} are enough). */
-export function sniff(bytes: Uint8Array): Sniffed {
+/** `bytes` behind the ID3 tags they start with (some taggers put a second one in front of the first); `undefined` without a tag. */
+function behindTags(bytes: Uint8Array): Uint8Array | undefined {
+  let rest: Uint8Array | undefined;
+
+  for (let end = id3End(bytes); end !== undefined; end = id3End(rest)) rest = (rest ?? bytes).subarray(end);
+
+  return rest;
+}
+
+/** Whether an MPEG audio frame header follows the ID3 tags: `bytes` start where they end, and zeros before the frame are padding. */
+function isMpegAfterTag(bytes: Uint8Array): boolean {
+  const start = bytes.findIndex((byte) => byte !== 0);
+
+  return start !== -1 && isMpegFrame(bytes.subarray(start));
+}
+
+/**
+ * The type of a file by its first bytes ({@link SNIFF_BYTES} are enough). A file with an ID3 tag is `audio/mpeg` only when an MPEG
+ * frame header follows the tag, because a decoder such as ffmpeg skips the tag and decodes whatever is there: `afterTag` are the
+ * bytes behind the last tag, for tags that end past `bytes`.
+ */
+export function sniff(bytes: Uint8Array, afterTag?: Uint8Array): Sniffed {
   const found = (mime: UploadMime): Sniffed => ({ mime, extension: UPLOAD_TYPES[mime] });
 
   if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return found('image/png');
@@ -114,11 +164,16 @@ export function sniff(bytes: Uint8Array): Sniffed {
   if (ascii(bytes, 0, 'RIFF') && ascii(bytes, 8, 'WEBP')) return found('image/webp');
   if (ascii(bytes, 0, '%PDF-')) return found('application/pdf');
   if (startsWith(bytes, [0x50, 0x4b, 0x03, 0x04]) || startsWith(bytes, [0x50, 0x4b, 0x05, 0x06])) return found('application/zip');
-  if (ascii(bytes, 0, 'ID3') || isMpegFrame(bytes)) return found('audio/mpeg');
-  const brands = isoBrands(bytes);
+  if (isMpegFrame(bytes)) return found('audio/mpeg');
+  const behind = behindTags(bytes);
+
+  if (behind && isMpegAfterTag(afterTag ?? behind)) return found('audio/mpeg');
+  const { brands, whole } = isoBrands(bytes);
 
   if (brands.some((brand) => brand === 'avif' || brand === 'avis')) return found('image/avif');
-  if (brands.some((brand) => ['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'M4V '].includes(brand))) return found('video/mp4');
+  // Only a box seen whole: an image brand could stand behind the bytes read here.
+  if (whole && brands.some((brand) => MP4_BRANDS.includes(brand)) && !brands.some((brand) => HEIF_BRANDS.includes(brand)))
+    return found('video/mp4');
   const active = markup(bytes);
 
   if (active) return { mime: active, extension: active === 'text/html' ? 'html' : active === 'image/svg+xml' ? 'svg' : 'xml' };
@@ -126,20 +181,29 @@ export function sniff(bytes: Uint8Array): Sniffed {
   return { mime: 'application/octet-stream', extension: 'bin' };
 }
 
+/** Whether `bytes` open like a format {@link sniff} knows, also when it names no type for the file (an ID3 tag without audio, a HEIC). */
+function hasSignature(bytes: Uint8Array): boolean {
+  return (
+    sniff(bytes).mime !== 'application/octet-stream' ||
+    ascii(bytes, 0, 'ID3') ||
+    isoBrands(bytes).brands.some((brand) => MP4_BRANDS.includes(brand) || HEIF_BRANDS.includes(brand))
+  );
+}
+
 /**
- * Whether a file passes as text, by its first bytes: {@link sniff} finds no type for it, also not behind a byte order mark,
+ * Whether a file passes as text, by its first bytes: it has no signature known here, also not behind a byte order mark,
  * and no byte is `0x00` — behind a UTF-16 byte order mark no 16-bit unit is. What `upload({ text: true })` accepts; an empty
  * file is text. A script (shell, JavaScript, PostScript) is text too: this says the file is no known binary format and no
  * markup, not that its content is harmless. `size` is the file's size when `bytes` are only its start: a long file whose
  * start is blank cannot be judged by it (a browser looks further than {@link SNIFF_BYTES}) and is refused.
  */
 export function isPlainText(bytes: Uint8Array, size = bytes.length): boolean {
-  if (sniff(bytes).mime !== 'application/octet-stream') return false;
+  if (hasSignature(bytes)) return false;
   const encoding = byteOrderMark(bytes);
   const start = encoding === undefined ? 0 : encoding === 'utf-8' ? 3 : 2;
 
   // A signature behind the mark is still that format for a reader that skips junk (a PDF reader does).
-  if (start > 0 && sniff(bytes.subarray(start)).mime !== 'application/octet-stream') return false;
+  if (start > 0 && hasSignature(bytes.subarray(start))) return false;
   const head = bytes.subarray(start, SNIFF_BYTES);
 
   if (size > SNIFF_BYTES && head.every((byte) => byte === 0 || (byte >= 0x09 && byte <= 0x0d) || byte === 0x20)) return false;
