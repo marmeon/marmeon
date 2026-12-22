@@ -463,7 +463,7 @@ The package serves `POST {path}/mcp` to the agents of its editors, with the guar
 
 `end()` needs the row, so it cannot come after the delete. `forget()` is the call for a row you delete yourself ([after an account is deleted](authentication.md#after-an-account-is-deleted)): you pass the `id` and the `email` you read before the delete, and it ends what is left. For the guard of a package that is the sign-ins with their remember-me tokens, the reset links of the address in both forms that a stored address and the broker's token methods (`createToken()`, `createTokenForTrustedCaller()`) can have, the API tokens where the guard is defined with `accessTokens: true`, and the guard's second factors, recovery codes and passkeys where it is defined with them. Once the transaction commits it also clears the counters keyed by the account's id: its sign-ins, its password checks, its second-factor codes and its passkey confirmations. It has no stored sessions or changes of address to end. It announces the guard's account scope to the live package, but the streams of a package guard are not part of its audience ([what a package guard does not have](authentication.md#what-a-package-guard-does-not-have)), so no stream closes: a package that streams to its editors refuses them with its own `LiveAuthorizer` at their next connection, and a stream that is open runs until `LIVE_MAX_STREAM_SECONDS` ([realtime](realtime.md)).
 
-Call `forget()` after the delete and inside its transaction, so the row, its sign-ins, its tokens, its second factors, passkeys and its reset links are deleted together or roll back together: a failed delete keeps the account and everything that signs it in. A sign-in, an API token (with `accessTokens: true`) or a link another request stores while the transaction runs goes in a second pass right after the commit; a failure of that pass is logged, not thrown. A link stored after it is the window described below. `forget()` answers `exists` and writes nothing when the provider still finds the account, for example because it reads outside the transaction. The recipe turns that into a throw, which rolls the delete back.
+Call `forget()` after the delete and inside its transaction, so the row, its sign-ins, its tokens, its second factors, passkeys and its reset links are deleted together or roll back together: a failed delete keeps the account and everything that signs it in. A sign-in, an API token (with `accessTokens: true`) or a link another request stores while the transaction runs goes in a second pass right after the commit; a failure of that pass is logged, not thrown. A link stored after it is the window described below. `forget()` answers `exists` and writes nothing when the provider still finds the account, for example because it reads outside the transaction. The recipe turns that into a throw, which rolls the delete back. On Postgres the recipe also locks the editor's sign-ins and passkeys before the delete, so that it queues behind the statements that end the editor's sign-ins or remove a passkey ([Postgres](authentication.md#postgres)).
 
 A reset link is stored under the address but sealed to the account it was made for, so it opens no editor invited later under the same address, even one with the same id, except in a delete and a new account with the same id while the request that makes the link runs ([the link](passwords.md#the-link)). The web app's `OfficeUsersSeeder` creates editors with a `null` session key and explicit ids; a seeded editor gets its key at its first sign-in or when its first link is made. The link should still go with the row: a link that outlives it would block a new invitation within the resend lock (the guard's `resetThrottleSeconds`, `AUTH_RESET_THROTTLE_SECONDS`, 60 seconds by default).
 
@@ -472,9 +472,11 @@ import { err, ok, type Result } from '@marmeon/core';
 import { Connections } from '@marmeon/database';
 import { OfficeAccountSessions } from './guard.ts';
 
-/** The table this class writes: the editors. */
+/** The tables this class writes or locks: the editors, their sign-ins and passkeys. */
 interface Tables {
   office_users: { id: number; email: string };
+  office_sign_ins: { id: string; user_id: number };
+  office_passkeys: { id: number; user_id: number };
 }
 
 /**
@@ -505,6 +507,12 @@ export class DeleteEditorAccount {
         .executeTakeFirst();
 
       if (row === undefined) return err({ kind: 'missing' } as const);
+
+      // On Postgres the delete's cascade locks these rows in storage order, the guard's stores in id order: locked in id order first, the two cannot deadlock.
+      if (this.#connections.options().driver === 'pgsql') {
+        await db().selectFrom('office_sign_ins').select('id').where('user_id', '=', id).orderBy('id').forUpdate().execute();
+        await db().selectFrom('office_passkeys').select('id').where('user_id', '=', id).orderBy('id').forUpdate().execute();
+      }
 
       await db().deleteFrom('office_users').where('id', '=', id).execute();
 

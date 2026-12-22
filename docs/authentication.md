@@ -1130,6 +1130,8 @@ export class AccountDeletion {
 
   async delete(ids: readonly number[]): Promise<User[]> {
     return this.#connections.transaction(async () => {
+      const accounts = await this.#users.lockAccounts(ids);
+      await this.#lockCascades(accounts.map((user) => user.id));
       const deleted = await this.#users.deleteAccounts(ids);
       for (const user of deleted) {
         const forgotten = await this.#sessions.forget(user);
@@ -1139,13 +1141,22 @@ export class AccountDeletion {
       return deleted;
     });
   }
+
+  // On Postgres the delete's cascade locks in storage order, the stores in id order: lock in id order first (see "Postgres").
+  async #lockCascades(ids: readonly number[]): Promise<void> {
+    if (ids.length === 0 || this.#connections.options().driver !== 'pgsql') return;
+    const db = this.#connections.get();
+    await db.selectFrom('sign_ins').select('id').where('user_id', 'in', ids).orderBy('id').forUpdate().execute();
+    await db.selectFrom('passkeys').select('id').where('user_id', 'in', ids).orderBy('id').forUpdate().execute();
+  }
 }
 ```
 
 The starter kit's own version also asks the other modules before it deletes (`AccountDeleting`: a listener calls `refuse(reason)`
 to keep the account, asked one account at a time after the accounts before it in the same call are deleted) and dispatches `AccountDeleted` for them inside the transaction. Use it for every deletion of an account, such
 as a "delete my account" page: `const { deleted, refused } = await accounts.delete([user.id])`. When `refused` has the account, show
-its `reasons` to the user and tell them nothing was deleted. See [verification](verification.md#unconfirmed-accounts).
+its `reasons` to the user and tell them nothing was deleted. See [verification](verification.md#unconfirmed-accounts). On Postgres it also
+[locks the account's sign-ins and passkeys in id order](#postgres).
 
 `UserSessions` of `@marmeon/session` is the low-level variant, which `end()` and `forget()` call for the stored sessions. It does not
 touch remember-me cookies, which sign the user in again, so use `AccountSessions`. `UserSessions.canEnd()` tells whether the store can find a user's sessions. `UserSessions.end(id)` returns how many sessions it ended. Only the `database` driver can find a user's sessions, by the `user_id` column of its
@@ -1159,7 +1170,8 @@ sessions with every driver: a new password or `updateSessionKey()`. `UserSession
 `AccountSessions.forget({ id, email })` ends what is left. The row is gone, so you hand it the id and the address you read before
 you deleted it; the deleted user object fits (`forget(user)`). Call it inside the transaction that deletes the row, right after the delete.
 The starter kit's `AccountDeletion` above already calls it for the accounts of the app's guard, so the example is for a module that deletes
-accounts of its own, such as the staff of a guard of a package, without the kit. `StaffRepository` stands for your own code that deletes the row:
+accounts of its own, such as the staff of a guard of a package, without the kit. `StaffRepository` stands for your own code that deletes the row.
+On Postgres, `StaffRepository.delete()` locks the row and takes [these locks](#postgres) itself before it deletes:
 
 ```ts title="src/StaffRemoval.ts"
 import { err, ok } from '@marmeon/core';
@@ -2278,7 +2290,27 @@ Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); this is how th
 
 ### Postgres
 
-Every statement that locks several sign-ins locks them in id order: ending an account's sign-ins, `prune()` and `endEveryone()`. Those statements queue behind each other instead of deadlocking, unless a transaction of yours already holds one of the rows, such as the request's own sign-in after it was touched. Deleting an account, whose foreign keys delete its rows on their own, locks them in the order of its plan, so it can still deadlock with `prune()`, `endEveryone()` or the ending of that account's sign-ins. The statement that loses fails with the deadlock error and leaves nothing of its own behind; running the step again is safe.
+Every statement that locks several sign-ins locks them in id order: ending an account's sign-ins, `prune()` and `SignInStore.endEveryone()`. Those statements queue behind each other instead of deadlocking, unless a transaction of yours already holds one of the rows, such as the request's own sign-in after it was touched.
+
+The foreign keys that delete an account's rows lock them in the order of their own plan. The starter kit's `AccountDeletion` therefore locks the sign-ins and passkeys of all its accounts in id order first, so it queues too. `AccountDeletion` in [the example](#ending-every-session-of-a-user) shows `#lockCascades()`. If your app's class has no such method, copy it and call it right after `lockAccounts()`, before the first account is deleted: `await this.#lockCascades(candidates.map((user) => user.id));`.
+
+If your app has the table `social_accounts` ([OAuth](oauth.md)), lock it in `#lockCascades()` too, by `user_id` and then `provider`:
+
+```ts
+await db.selectFrom('social_accounts').select('id').where('user_id', 'in', ids).orderBy('user_id').orderBy('provider').forUpdate().execute();
+```
+
+A module that deletes accounts of a guard of its own does the same with its own table names. Lock the accounts' rows first, so that no new sign-in slips in. Leave out the passkeys statement when there is no such table.
+
+What can still deadlock with a deletion:
+
+- A new password, by a change or a reset, on MySQL too: it takes the sign-ins first and the account's row in `users` second. On Postgres this also holds for an account that a listener refuses to delete, because the call holds its sign-ins until it commits.
+- The confirmation of a new address: it takes the row in `email_changes` first and the account's row second.
+- New recovery codes that are taken out again, because the session ended while they were stored: they are locked in another order.
+- A transaction of yours that holds a row the deletion takes later, such as an API token or a row that a listener of `AccountDeleting` locks, and then needs the account's row, a sign-in or a passkey. The same goes for one that holds a sign-in and then needs the account's row.
+- When one call deletes several accounts, `auth:prune-tokens` and `auth:end-all-sessions`: they take the API tokens, the reset links and the changes of address in storage order, and `auth:end-all-sessions` the rows in `users` too. With an index of your own on `user_id` of the API tokens, this can happen with one account as well.
+
+One side fails with the deadlock error, and its transaction rolls back whole. A reset that loses has used up its link, so the owner asks for a new one. `auth:prune-tokens`, `auth:prune-unverified` and `auth:end-all-sessions` are safe to run again.
 
 Storing new recovery codes takes `pg_advisory_xact_lock` in its two-key form, with the first key 1380142934 (`RCOV` in ASCII), and holds it until the transaction ends. Call `TwoFactor.confirm()`, `TwoFactor.regenerateRecoveryCodes()` and `Passkeys.register()` outside a `REPEATABLE READ` or `SERIALIZABLE` transaction of yours: its snapshot can be older than the codes another request stored for an account that had none, and then both sets can stay valid.
 

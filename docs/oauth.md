@@ -822,7 +822,7 @@ account, and the e-mail address and nickname the provider reported last. Two uni
 one user (`provider`, `provider_id`), and one user links one account per provider (`user_id`, `provider`). A provider account is never moved
 to another user: creating a link for an account that exists is refused with `taken`, and a second account at one provider with
 `provider-linked`. A provider ID is at most 255 characters, the limit of an OpenID Connect `sub`; the store throws a `TypeError` for a longer
-one or an empty one and never cuts it. Deleting a user deletes their rows: the foreign key of the migration does it, and where your table has none, [`AccountSessions.forget()`](authentication.md#after-an-account-is-deleted) deletes the rows of the account, in your transaction and without a `SocialAccountUnlinked` event.
+one or an empty one and never cuts it. Deleting a user deletes their rows: the foreign key of the migration does it, and where your table has none, [`AccountSessions.forget()`](authentication.md#after-an-account-is-deleted) deletes the rows of the account, in your transaction and without a `SocialAccountUnlinked` event. On Postgres, [lock the rows first](authentication.md#postgres), so that the deletion does not deadlock with an unlinking.
 
 The migration of the table ships with the package. It goes into the `system` module of your app, with a fresh timestamp, so it sorts after the migration that makes `users`.
 A fresh `marmeon add oauth` copies it and records it in `marmeon-stubs.json`.

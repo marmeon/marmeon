@@ -218,4 +218,25 @@ describe('deleting an account of the guard of a package', () => {
     expect(await app.make(DeleteEditorAccount).delete(eve.id)).toEqual({ ok: false, error: { kind: 'missing' } });
     expect(await app.make(DeleteEditorAccount).delete(999_999)).toEqual({ ok: false, error: { kind: 'missing' } });
   });
+
+  it('on Postgres, locks the sign-ins and the passkeys of the editor before it deletes the row', async () => {
+    const connections = app.make(Connections);
+    const seen: string[] = [];
+    const stop = connections.onQuery((query) => seen.push(query.sql));
+
+    expect((await app.make(DeleteEditorAccount).delete(eve.id)).ok).toBe(true);
+    stop();
+    const deleted = seen.findIndex((sql) => /^delete from ["`]office_users["`]/.test(sql));
+
+    expect(deleted).toBeGreaterThan(0);
+    // Before the delete only: `forget()` locks the passkeys again after it.
+    const locks = seen.slice(0, deleted).filter((sql) => /^select ["`]id["`] from ["`]office_(sign_ins|passkeys)["`] /.test(sql));
+
+    if (connections.options().driver === 'pgsql')
+      expect(locks).toEqual([
+        'select "id" from "office_sign_ins" where "user_id" = $1 order by "id" for update',
+        'select "id" from "office_passkeys" where "user_id" = $1 order by "id" for update',
+      ]);
+    else expect(locks).toEqual([]);
+  });
 });

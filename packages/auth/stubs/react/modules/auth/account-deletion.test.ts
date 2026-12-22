@@ -1,4 +1,4 @@
-import { PasswordResetTokenStore, UserProvider } from '@marmeon/auth';
+import { PasswordResetTokenStore, SignInStore, UserProvider } from '@marmeon/auth';
 import { EventRegistry } from '@marmeon/core';
 import { Connections } from '@marmeon/database';
 import { createTestApp, type TestApp } from '@marmeon/testing';
@@ -91,6 +91,43 @@ describe('AccountDeletion clears what hangs on the account', { timeout: 30_000 }
     await app.make(AccountDeletion).delete([first.id]);
     expect(during).toEqual([[other.email], [first.email, other.email]]);
     expect(await stored()).toEqual([other.email]);
+  });
+
+  it('on Postgres, locks the sign-ins and then the passkeys of all its accounts before it asks about the first one', async () => {
+    const { first, second } = await accounts();
+    for (const user of [first, second]) await app.make(SignInStore).create({ userId: user.id, userAgent: undefined });
+    const seen: { sql: string; parameters: readonly unknown[] }[] = [];
+    const note = (sql: string, parameters: readonly unknown[] = []) => void seen.push({ sql, parameters });
+    app.make(EventRegistry).listen(AccountDeleting, (event: AccountDeleting) => {
+      note('asked');
+      if (event.user.id === second.id) event.refuse('This account stays.');
+    });
+    const connections = app.make(Connections);
+    const stop = connections.onQuery((query) => note(query.sql, query.parameters));
+    await app.make(AccountDeletion).delete([first.id, second.id, second.id + 1000]); // no account has the third id
+    stop();
+    const at = (statement: RegExp) => seen.findIndex((entry) => statement.test(entry.sql));
+    const lockOf = (table: string) => new RegExp(`^select ["\x60]id["\x60] from ["\x60]${table}["\x60] where ["\x60]user_id["\x60] in `);
+    if (connections.options().driver === 'pgsql') {
+      const users = at(/^select .* from "users" .* for update$/);
+      const signIns = at(lockOf('sign_ins'));
+      const passkeys = at(lockOf('passkeys'));
+      expect(users).toBeGreaterThanOrEqual(0);
+      expect(signIns).toBeGreaterThan(users);
+      expect(passkeys).toBeGreaterThan(signIns);
+      expect(at(/^asked$/)).toBeGreaterThan(passkeys);
+      expect(at(/^delete from "users"/)).toBeGreaterThan(passkeys);
+      for (const lock of [seen[signIns]!, seen[passkeys]!]) {
+        expect(lock.sql).toMatch(/ order by "id"( asc)? for update$/);
+        expect(lock.parameters).toEqual([first.id, second.id]); // the accounts found, not the ids asked for
+      }
+    } else {
+      // Without `for update` in the pattern: a driver that has no row locks leaves it out of the statement.
+      expect([at(lockOf('sign_ins')), at(lockOf('passkeys'))]).toEqual([-1, -1]);
+    }
+    // Locking deletes nothing: the refused account keeps its sign-in, the deleted one's is gone.
+    const left = await connections.get<any>().selectFrom('sign_ins').select('user_id').execute();
+    expect(left.map((row) => Number(row.user_id))).toEqual([second.id]);
   });
 
   it('rolls the deletion back when the user provider still finds the account', async () => {
