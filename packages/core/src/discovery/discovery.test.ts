@@ -1673,6 +1673,35 @@ describe('where discovery looks for packages', () => {
         await expect(loadDiscoveredPackages({ root, conditions: PROD })).rejects.toThrow(K7('pa', '../store/a'));
       });
 
+      it.skipIf(unavailable)('judges again when the node_modules of a sticky install root is replaced by a link', async () => {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+        const root = stored(top);
+        const modules = join(top, 'sticky/node_modules');
+        const kept = join(top, 'kept/node_modules');
+
+        dependency(join(modules, 'pb'), 'pb');
+        mkdirSync(join(top, 'store/a/node_modules'), { recursive: true });
+        symlinkSync(join(modules, 'pb'), join(top, 'store/a/node_modules/pb'), 'dir');
+        open(join(top, 'sticky'), 0o1777);
+        const load = async () => {
+          const { regenerated } = await loadDiscoveredPackages({ root, conditions: PROD });
+          const manifest = JSON.parse(readFileSync(manifestPath(root, PROD), 'utf8')) as { modules: string[] };
+
+          return { regenerated, modules: manifest.modules.join() };
+        };
+
+        expect((await load()).modules).toContain('sticky/node_modules/pb/index.js');
+        expect((await load()).regenerated).toBe(false);
+        // The same files through a link: every folder still passes by its target, so only the link itself can tell.
+        mkdirSync(dirname(kept));
+        renameSync(modules, kept);
+        symlinkSync(kept, modules, 'dir');
+        const after = await load();
+
+        expect(after.regenerated).toBe(true);
+        expect(after.modules).toContain('kept/node_modules/pb/index.js');
+      });
+
       it.skipIf(unavailable)('binds a class to a package linked from below a sticky install root', () => {
         const top = realpathSync(tempDir('marmeon-bounded-'));
         const workspace = join(top, 'workspace');

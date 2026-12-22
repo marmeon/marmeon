@@ -1,10 +1,10 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /**
- * Why a folder is not trusted: everyone can write to it, another user owns it, or its owner and permissions cannot be read. `sticky`
- * marks an open folder of a trusted owner that carries the sticky bit, so only that owner, root or an entry's owner can rename or
- * delete an entry.
+ * Why a folder is not trusted: everyone can write to it, another user owns it, or it cannot be judged (its owner and permissions cannot
+ * be read, or it is no folder itself). `sticky` marks an open folder of a trusted owner that carries the sticky bit, so only that owner,
+ * root or an entry's owner can rename or delete an entry.
  */
 export type Distrust =
   | { readonly kind: 'open'; readonly sticky?: true }
@@ -15,13 +15,17 @@ export type Distrust =
  * Why `dir` may not be a root above the app, or `undefined` when it may: not writable by everyone (so not `/tmp`, where anyone can plant a
  * marker), and owned by the user of the process, by root or by `owner` (the owner of the app: a deploy user owns the code, another user
  * runs the service). A directory a group may write counts as trusted: its members work on the repository and could change it anyway.
- * Windows has no `getuid`, and its `mode` says nothing about who may write, so there the check passes.
+ * Windows has no `getuid`, and its `mode` says nothing about who may write, so there the check passes. `dir` is a real path: anything
+ * that is no folder itself, a link above all, is `unreadable` with `ENOTDIR`.
  */
 export function distrust(dir: string, owner?: number): Distrust | undefined {
   if (process.platform === 'win32') return undefined;
   try {
-    const { mode, uid } = statSync(dir);
+    // Not `stat`: whoever owns a link can point it elsewhere later, so what it points at now says nothing.
+    const stat = lstatSync(dir);
 
+    if (!stat.isDirectory()) return { kind: 'unreadable', code: 'ENOTDIR' };
+    const { mode, uid } = stat;
     const me = process.getuid?.();
     const trusted = uid === me || uid === 0 || uid === owner;
 

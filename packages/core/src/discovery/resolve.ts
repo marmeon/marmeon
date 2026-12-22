@@ -819,7 +819,8 @@ function judge(bound: LookupBound, owner: number | undefined, dir: string): Dist
  * of its install tree (a package outside it), that {@link distrust} refuses, with the reason. `dir` itself counts, unlike the start of a
  * lookup. The folders the lookup does not judge (the app's own, the install tree of the workspace) are skipped, and the verdicts land in
  * `bound.judged` like the lookup's. The root of the install tree passes though everyone can write to it when it is `sticky`
- * ({@link Distrust}) and is not `dir`: the `node_modules` in it, judged on the way up, cannot be swapped.
+ * ({@link Distrust}) and is not `dir`: while the `node_modules` in it, judged on the way up, exists, nobody untrusted can swap it. Once
+ * it is removed, anyone can create that name, and only the next start judges again.
  */
 export function untrustedPackageFolder(
   dir: string,

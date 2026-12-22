@@ -13,15 +13,20 @@ const unreadable = vi.hoisted(() => new Set<string>());
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
 
-  return {
-    ...actual,
-    statSync: ((path: string, ...rest: unknown[]) => {
+  const faked =
+    (read: unknown) =>
+    (path: string, ...rest: unknown[]) => {
       if (unreadable.has(String(path))) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
-      const stat = (actual.statSync as (...args: unknown[]) => import('node:fs').Stats)(path, ...rest);
+      const stat = (read as (...args: unknown[]) => import('node:fs').Stats)(path, ...rest);
       const uid = owners.get(String(path));
 
       return uid === undefined ? stat : Object.create(stat, { uid: { value: uid } });
-    }) as typeof actual.statSync,
+    };
+
+  return {
+    ...actual,
+    statSync: faked(actual.statSync) as typeof actual.statSync,
+    lstatSync: faked(actual.lstatSync) as typeof actual.lstatSync,
   };
 });
 

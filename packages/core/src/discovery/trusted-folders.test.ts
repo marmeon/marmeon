@@ -1,25 +1,30 @@
-import { chmodSync, mkdirSync, realpathSync, writeFileSync, type Stats } from 'node:fs';
+import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { join, parse } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import { distrust, findLockfile, trustedTop, trustedWay } from './trusted-folders.ts';
 
-// `stat` reports another user for the folders in `owners` and throws the value in `failures`; everything else is the real file system.
+// `stat` and `lstat` report another user for the folders in `owners` and throws the value in `failures`; everything else is the real file system.
 const owners = vi.hoisted(() => new Map<string, number>());
 const failures = vi.hoisted(() => new Map<string, unknown>());
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
 
-  return {
-    ...actual,
-    statSync: ((path: string, ...rest: unknown[]) => {
+  const faked =
+    (read: unknown) =>
+    (path: string, ...rest: unknown[]) => {
       if (failures.has(String(path))) throw failures.get(String(path));
-      const stat = (actual.statSync as (...args: unknown[]) => Stats)(path, ...rest);
+      const stat = (read as (...args: unknown[]) => Stats)(path, ...rest);
       const uid = owners.get(String(path));
 
       return uid === undefined ? stat : Object.create(stat, { uid: { value: uid } });
-    }) as typeof actual.statSync,
+    };
+
+  return {
+    ...actual,
+    statSync: faked(actual.statSync) as typeof actual.statSync,
+    lstatSync: faked(actual.lstatSync) as typeof actual.lstatSync,
   };
 });
 
@@ -162,6 +167,30 @@ describe('distrust', () => {
     onTestFinished(() => spy.mockRestore());
     expect(distrust(dir)).toEqual({ kind: 'owner', uid: me });
     expect(distrust(dir, me)).toBeUndefined();
+  });
+
+  it.skipIf(unavailable)('names a link to a trusted folder as unreadable with ENOTDIR, whoever owns the link', () => {
+    const top = realpathSync(tempDir('marmeon-trusted-'));
+    const target = join(top, 'target');
+    const link = join(top, 'link');
+
+    mkdirSync(target);
+    chmodSync(target, 0o755);
+    symlinkSync(target, link, 'dir');
+    expect(distrust(target)).toBeUndefined();
+    // A link can be pointed elsewhere at any time, so what it points at now says nothing.
+    expect(distrust(link)).toStrictEqual({ kind: 'unreadable', code: 'ENOTDIR' });
+    owners.set(link, 4242);
+    onTestFinished(() => void owners.delete(link));
+    expect(distrust(link)).toStrictEqual({ kind: 'unreadable', code: 'ENOTDIR' });
+  });
+
+  it.skipIf(process.platform === 'win32')('names a file as unreadable with ENOTDIR, also one that everyone can write to', () => {
+    const file = join(realpathSync(tempDir('marmeon-trusted-')), 'file');
+
+    writeFileSync(file, '');
+    chmodSync(file, 0o666);
+    expect(distrust(file)).toStrictEqual({ kind: 'unreadable', code: 'ENOTDIR' });
   });
 
   it.skipIf(process.platform === 'win32')('names a folder that does not exist as unreadable, with the code of the error', () => {
