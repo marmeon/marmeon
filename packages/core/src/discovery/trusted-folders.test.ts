@@ -1,25 +1,30 @@
-import { chmodSync, mkdirSync, realpathSync, writeFileSync, type Stats } from 'node:fs';
+import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { join, parse } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import { distrust, findLockfile, trustedTop, trustedWay } from './trusted-folders.ts';
 
-// `stat` reports another user for the folders in `owners` and throws the value in `failures`; everything else is the real file system.
+// `stat` and `lstat` report another user for the folders in `owners` and throws the value in `failures`; everything else is the real file system.
 const owners = vi.hoisted(() => new Map<string, number>());
 const failures = vi.hoisted(() => new Map<string, unknown>());
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
 
-  return {
-    ...actual,
-    statSync: ((path: string, ...rest: unknown[]) => {
+  const faked =
+    (read: unknown) =>
+    (path: string, ...rest: unknown[]) => {
       if (failures.has(String(path))) throw failures.get(String(path));
-      const stat = (actual.statSync as (...args: unknown[]) => Stats)(path, ...rest);
+      const stat = (read as (...args: unknown[]) => Stats)(path, ...rest);
       const uid = owners.get(String(path));
 
       return uid === undefined ? stat : Object.create(stat, { uid: { value: uid } });
-    }) as typeof actual.statSync,
+    };
+
+  return {
+    ...actual,
+    statSync: faked(actual.statSync) as typeof actual.statSync,
+    lstatSync: faked(actual.lstatSync) as typeof actual.lstatSync,
   };
 });
 
@@ -122,6 +127,38 @@ describe('distrust', () => {
     expect(distrust(dir)).toEqual({ kind: 'open' });
   });
 
+  it.skipIf(unavailable)('marks a folder that everyone can write to as sticky when it carries the sticky bit', () => {
+    const dir = realpathSync(tempDir('marmeon-trusted-'));
+
+    onTestFinished(() => chmodSync(dir, 0o755));
+    chmodSync(dir, 0o1777);
+    expect(distrust(dir)).toStrictEqual({ kind: 'open', sticky: true });
+    chmodSync(dir, 0o777);
+    expect(distrust(dir)).toStrictEqual({ kind: 'open' });
+    chmodSync(dir, 0o1755);
+    expect(distrust(dir)).toBeUndefined();
+  });
+
+  it.skipIf(unavailable)('marks a sticky folder only when its owner is trusted', () => {
+    const dir = realpathSync(tempDir('marmeon-trusted-'));
+    const me = process.getuid!();
+    const spy = vi.spyOn(process, 'getuid').mockReturnValue(me + 1);
+
+    onTestFinished(() => spy.mockRestore());
+    onTestFinished(() => chmodSync(dir, 0o755));
+    chmodSync(dir, 0o1777);
+    expect(distrust(dir)).toStrictEqual({ kind: 'open' });
+    expect(distrust(dir, me)).toStrictEqual({ kind: 'open', sticky: true });
+    // Root owns `/tmp`.
+    onTestFinished(() => void owners.delete(dir));
+    owners.set(dir, 0);
+    expect(distrust(dir)).toStrictEqual({ kind: 'open', sticky: true });
+    owners.delete(dir);
+    // Without a user of the process there is nothing to compare the owner with.
+    spy.mockReturnValue(undefined as unknown as number);
+    expect(distrust(dir, me)).toStrictEqual({ kind: 'open' });
+  });
+
   it.skipIf(unavailable)('names a folder of another user as owned by that user, unless it is the owner of the app', () => {
     const dir = realpathSync(tempDir('marmeon-trusted-'));
     const me = process.getuid!();
@@ -130,6 +167,30 @@ describe('distrust', () => {
     onTestFinished(() => spy.mockRestore());
     expect(distrust(dir)).toEqual({ kind: 'owner', uid: me });
     expect(distrust(dir, me)).toBeUndefined();
+  });
+
+  it.skipIf(unavailable)('names a link to a trusted folder as unreadable with ENOTDIR, whoever owns the link', () => {
+    const top = realpathSync(tempDir('marmeon-trusted-'));
+    const target = join(top, 'target');
+    const link = join(top, 'link');
+
+    mkdirSync(target);
+    chmodSync(target, 0o755);
+    symlinkSync(target, link, 'dir');
+    expect(distrust(target)).toBeUndefined();
+    // A link can be pointed elsewhere at any time, so what it points at now says nothing.
+    expect(distrust(link)).toStrictEqual({ kind: 'unreadable', code: 'ENOTDIR' });
+    owners.set(link, 4242);
+    onTestFinished(() => void owners.delete(link));
+    expect(distrust(link)).toStrictEqual({ kind: 'unreadable', code: 'ENOTDIR' });
+  });
+
+  it.skipIf(process.platform === 'win32')('names a file as unreadable with ENOTDIR, also one that everyone can write to', () => {
+    const file = join(realpathSync(tempDir('marmeon-trusted-')), 'file');
+
+    writeFileSync(file, '');
+    chmodSync(file, 0o666);
+    expect(distrust(file)).toStrictEqual({ kind: 'unreadable', code: 'ENOTDIR' });
   });
 
   it.skipIf(process.platform === 'win32')('names a folder that does not exist as unreadable, with the code of the error', () => {
@@ -174,6 +235,18 @@ describe('trustedWay', () => {
     chmodSync(join(top, 'project'), 0o777);
     onTestFinished(() => chmodSync(join(top, 'project'), 0o755));
     expect(trustedWay(app)).toEqual({ top: app, refused: { at: join(top, 'project'), because: { kind: 'open' } } });
+  });
+
+  it.skipIf(unavailable)('ends the way and the lockfile search at a folder with the sticky bit too', () => {
+    const top = realpathSync(tempDir('marmeon-trusted-'));
+    const app = join(top, 'project/app');
+
+    mkdirSync(app, { recursive: true });
+    writeFileSync(join(top, 'project/pnpm-lock.yaml'), '');
+    onTestFinished(() => chmodSync(join(top, 'project'), 0o755));
+    chmodSync(join(top, 'project'), 0o1777);
+    expect(trustedWay(app)).toMatchObject({ top: app, refused: { at: join(top, 'project'), because: { kind: 'open' } } });
+    expect(findLockfile(app, CORE)).toBeUndefined();
   });
 
   it.skipIf(process.platform === 'win32')('names the user of a folder that another user owns', () => {

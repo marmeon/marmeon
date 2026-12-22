@@ -1615,6 +1615,111 @@ describe('where discovery looks for packages', () => {
         ]);
       });
 
+      it.skipIf(unavailable)('loads a listed package below an install root that carries the sticky bit', () => {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+        const root = stored(top);
+
+        dependency(join(top, 'store/a/node_modules/pb'), 'pb');
+        open(join(top, 'store/a'), 0o1777);
+        expect(listed(root)).toEqual(['pa']);
+        // The lookup still ends at the root: a dependency beside the package is not found.
+        expect(reached(root, 'pb')).toBe(false);
+        expect(dropped(root)).toEqual([
+          'pa depends on pb (the search stopped at ../store/a, which everyone can write to): installed, but out of reach of discovery, so not listed.',
+        ]);
+        dependency(join(top, 'store/a/node_modules/pa/node_modules/pb'), 'pb');
+        expect(reached(root, 'pb')).toBe(true);
+      });
+
+      it.skipIf(unavailable).each([
+        ['the folder of the package', 'store/a/node_modules/.pnpm/pa@1/node_modules/pa'],
+        ['a node_modules', 'store/a/node_modules'],
+        ['a folder between them', 'store/a/node_modules/.pnpm'],
+      ])('stops the start when %s carries the sticky bit and everyone can write to it', (_name, folder) => {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+        const root = join(top, 'app');
+        const dir = join(top, 'store/a/node_modules/.pnpm/pa@1/node_modules/pa');
+
+        write(root, { name: 'app', type: 'module', dependencies: { pa: '1.0.0' } });
+        writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+        injecting(dir, 'pa', 'pb');
+        mkdirSync(join(root, 'node_modules'), { recursive: true });
+        symlinkSync(dir, join(root, 'node_modules/pa'), 'dir');
+        open(join(top, folder), 0o1777);
+        expect(() => generateManifest({ root, conditions: PROD })).toThrow(K7('pa', `../${folder}`));
+      });
+
+      it.skipIf(unavailable)('stops the start when a package in no node_modules carries the sticky bit itself', () => {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+        const root = join(top, 'app');
+
+        write(root, { name: 'app', type: 'module', dependencies: { pa: '1.0.0' } });
+        writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+        injecting(join(top, 'lib'), 'pa', 'pb');
+        mkdirSync(join(root, 'node_modules'), { recursive: true });
+        symlinkSync(join(top, 'lib'), join(root, 'node_modules/pa'), 'dir');
+        open(join(top, 'lib'), 0o1777);
+        expect(() => generateManifest({ root, conditions: PROD })).toThrow(K7('pa', '../lib'));
+      });
+
+      it.skipIf(unavailable)('stops the next start when the sticky bit of the install root is removed', async () => {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+        const root = stored(top);
+
+        open(join(top, 'store/a'), 0o1777);
+        expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(true);
+        expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(false);
+        chmodSync(join(top, 'store/a'), 0o777);
+        await expect(loadDiscoveredPackages({ root, conditions: PROD })).rejects.toThrow(K7('pa', '../store/a'));
+      });
+
+      it.skipIf(unavailable)('judges again when the node_modules of a sticky install root is replaced by a link', async () => {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+        const root = stored(top);
+        const modules = join(top, 'sticky/node_modules');
+        const kept = join(top, 'kept/node_modules');
+
+        dependency(join(modules, 'pb'), 'pb');
+        mkdirSync(join(top, 'store/a/node_modules'), { recursive: true });
+        symlinkSync(join(modules, 'pb'), join(top, 'store/a/node_modules/pb'), 'dir');
+        open(join(top, 'sticky'), 0o1777);
+        const load = async () => {
+          const { regenerated } = await loadDiscoveredPackages({ root, conditions: PROD });
+          const manifest = JSON.parse(readFileSync(manifestPath(root, PROD), 'utf8')) as { modules: string[] };
+
+          return { regenerated, modules: manifest.modules.join() };
+        };
+
+        expect((await load()).modules).toContain('sticky/node_modules/pb/index.js');
+        expect((await load()).regenerated).toBe(false);
+        // The same files through a link: every folder still passes by its target, so only the link itself can tell.
+        mkdirSync(dirname(kept));
+        renameSync(modules, kept);
+        symlinkSync(kept, modules, 'dir');
+        const after = await load();
+
+        expect(after.regenerated).toBe(true);
+        expect(after.modules).toContain('kept/node_modules/pb/index.js');
+      });
+
+      it.skipIf(unavailable)('binds a class to a package linked from below a sticky install root', () => {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+        const workspace = join(top, 'workspace');
+        const root = join(workspace, 'apps/app');
+
+        injecting(join(workspace, 'libs/foo'), '@acme/foo', '@acme/dep');
+        writeFileSync(join(workspace, 'pnpm-lock.yaml'), '');
+        dependency(join(top, 'store/node_modules/@acme/dep'), '@acme/dep');
+        mkdirSync(join(workspace, 'libs/foo/node_modules/@acme'), { recursive: true });
+        symlinkSync(join(top, 'store/node_modules/@acme/dep'), join(workspace, 'libs/foo/node_modules/@acme/dep'), 'dir');
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/foo': '*' } });
+        mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+        symlinkSync(join(workspace, 'libs/foo'), join(root, 'node_modules/@acme/foo'), 'dir');
+        open(join(top, 'store'), 0o1777);
+        expect(unresolvable(root)).toEqual([undefined]);
+        expect(reached(root, 'dep')).toBe(true);
+      });
+
       it.skipIf(unavailable)('starts as before when only the group may write to the store', () => {
         const top = realpathSync(tempDir('marmeon-bounded-'));
         const root = stored(top);

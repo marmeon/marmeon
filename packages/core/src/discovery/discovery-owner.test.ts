@@ -13,15 +13,20 @@ const unreadable = vi.hoisted(() => new Set<string>());
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
 
-  return {
-    ...actual,
-    statSync: ((path: string, ...rest: unknown[]) => {
+  const faked =
+    (read: unknown) =>
+    (path: string, ...rest: unknown[]) => {
       if (unreadable.has(String(path))) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
-      const stat = (actual.statSync as (...args: unknown[]) => import('node:fs').Stats)(path, ...rest);
+      const stat = (read as (...args: unknown[]) => import('node:fs').Stats)(path, ...rest);
       const uid = owners.get(String(path));
 
       return uid === undefined ? stat : Object.create(stat, { uid: { value: uid } });
-    }) as typeof actual.statSync,
+    };
+
+  return {
+    ...actual,
+    statSync: faked(actual.statSync) as typeof actual.statSync,
+    lstatSync: faked(actual.lstatSync) as typeof actual.lstatSync,
   };
 });
 
@@ -333,6 +338,34 @@ describe.skipIf(process.platform === 'win32')('the folder of a package that disc
     expect(() => generateManifest({ root, conditions: PROD })).toThrow(
       /pa lies in \.\.\/store\/a\/node_modules\/pa, which user 4242 owns/,
     );
+  });
+
+  describe.skipIf(process.getuid?.() === 0)('with an install root that carries the sticky bit', () => {
+    function stickyStore() {
+      const store = listedStore();
+
+      onTestFinished(() => chmodSync(store.folder, 0o755));
+      chmodSync(store.folder, 0o1777);
+
+      return store;
+    }
+
+    const refusal = /^\[marmeon:K7\] pa lies in \.\.\/store\/a, which everyone can write to: /;
+
+    it('stops the start when another user owns it', () => {
+      const { root, folder } = stickyStore();
+
+      ownedByStranger(folder);
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusal);
+    });
+
+    it('stops the next start when another user comes to own it', async () => {
+      const { root, folder } = stickyStore();
+
+      expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(true);
+      ownedByStranger(folder);
+      await expect(loadDiscoveredPackages({ root, conditions: PROD })).rejects.toThrow(refusal);
+    });
   });
 
   it.each([
