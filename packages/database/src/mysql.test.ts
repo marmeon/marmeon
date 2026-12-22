@@ -3,15 +3,16 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Kysely, MysqlDialect, sql, type MysqlPool } from 'kysely';
-import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import mysql2 from 'mysql2';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { freshConnections, freshDatabase, MYSQL_URL, silent } from './__fixtures__/databases.ts';
 import { Connections } from './connections.ts';
 import { tableColumns } from './introspection.ts';
 import { connectionError, DatabaseConnectionError } from './driver.ts';
 import { migratorConnection } from './migrator-connection.ts';
-import { CastFailure } from './mysql-lease.ts';
+import { CastFailure, MAX_PREPARED_STATEMENTS } from './mysql-lease.ts';
 import { guardedPool } from './mysql-session.ts';
-import { createMysqlDialect, importMysql2, MYSQL_INSTALL, mysqlConnection, textOnly, typeCast } from './mysql.ts';
+import { createMysqlDialect, importMysql2, MYSQL_INSTALL, mysqlConnection, mysqlPool, textOnly, typeCast } from './mysql.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // The tests that need a server run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL; the others run everywhere.
@@ -272,6 +273,22 @@ describe('connectionError for mysql2', () => {
     expect(
       connectionError(context, Object.assign(new Error('Too many connections'), { code: 'ER_CON_COUNT_ERROR' })).message,
     ).toBe(`${prefix}Too many connections`);
+  });
+});
+
+describe('mysqlPool', () => {
+  it('gives the driver a limit of prepared statements above the one the lease keeps, so that the lease drops first', async () => {
+    const createPool = vi.spyOn(mysql2, 'createPool').mockReturnValue({} as never);
+
+    try {
+      await mysqlPool({ url: 'mysql://user:secret@127.0.0.1:1/app' });
+      expect(createPool.mock.calls[0]![0]).toHaveProperty('maxPreparedStatements', expect.any(Number));
+      const { maxPreparedStatements } = createPool.mock.calls[0]![0] as { maxPreparedStatements: number };
+
+      expect(maxPreparedStatements).toBeGreaterThan(MAX_PREPARED_STATEMENTS);
+    } finally {
+      createPool.mockRestore();
+    }
   });
 });
 
@@ -1009,6 +1026,42 @@ describe.runIf(MYSQL_URL !== undefined)('the session of a MySQL connection', () 
         expect(await id(lease)).toBe(during.id); // the same connection, reset
         expect(await instances(lease)).toEqual([]);
       });
+    },
+  );
+
+  it('holds one statement for a text that runs many times in a lease', { timeout: 30_000 }, async () => {
+    const { db } = await open({ poolMax: 1 });
+    const held = await db.connection().execute(async (lease) => {
+      for (let n = 0; n < 40; n += 1)
+        expect((await sql<{ x: number }>`select ${n} as x`.execute(lease)).rows).toEqual([{ x: n }]);
+
+      return instances(lease);
+    });
+
+    expect(held).toEqual(['select ? as x']);
+  });
+
+  it(
+    'keeps a text that is used between 40 others usable and correct, within 16 statements on the server',
+    { timeout: 30_000 },
+    async () => {
+      const { db } = await open({ poolMax: 1 });
+      const held = await db.connection().execute(async (lease) => {
+        const often = async (n: number) =>
+          expect((await sql<{ often: number }>`select ${n} as often`.execute(lease)).rows).toEqual([{ often: n }]);
+
+        for (let n = 0; n < 40; n += 1) {
+          await often(n);
+          expect((await sql`select ${n} as ${sql.ref(`c${n}`)}`.execute(lease)).rows).toEqual([{ [`c${n}`]: n }]);
+        }
+
+        await often(40);
+
+        return instances(lease);
+      });
+
+      expect(held).toHaveLength(16);
+      expect(held.filter((text) => text === 'select ? as often')).toHaveLength(1);
     },
   );
 

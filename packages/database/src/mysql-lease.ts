@@ -18,7 +18,7 @@ export const SQL_MODE =
 /** The collation of every session: binary, so `'A' = 'a'` is false as it is on SQLite and Postgres. */
 export const COLLATION = 'utf8mb4_0900_bin';
 
-/** Most statements a lease keeps prepared on its connection (`mysql2` closes the least recently used one beyond it). */
+/** Most statements a lease keeps prepared on its connection; it closes the least recently used one beyond it. */
 export const MAX_PREPARED_STATEMENTS = 16;
 
 /** `serverStatus` bit of an OK packet: the session has `NO_BACKSLASH_ESCAPES`. */
@@ -69,6 +69,7 @@ export class CastFailure {
 interface Statement {
   parameters: readonly unknown[];
   execute: (values: unknown[], callback?: Callback) => unknown;
+  close: () => unknown;
 }
 
 /** What `mysql2` hands back for a statement without a callback: asked for a stream. */
@@ -123,8 +124,16 @@ export class LeasedConnection {
   #changed: string | undefined;
   /** The refusal every statement after it gets: the connection was destroyed with it. */
   #refusal: DatabaseConnectionError | undefined;
-  /** The statements prepared in this lease: `mysql2` keeps them per text, and the server parsed each one against the database of that time. */
-  readonly #kept = new Set<string>();
+  /**
+   * The statements prepared in this lease, per text, the least recently used first. The lease keeps them itself: the `prepare` of `mysql2`
+   * from 3.25 on neither reuses nor closes one. The server parsed each one against the database of that time.
+   */
+  readonly #kept = new Map<string, Statement>();
+  /**
+   * Statements of this lease sent over the text protocol and not answered yet: one of them may be a `use`. An object per lease, so that
+   * one that ends after its lease, or never, does not count in the next.
+   */
+  #unanswered = { count: 0 };
   #transaction: TransactionRecord;
 
   private constructor(
@@ -207,17 +216,36 @@ export class LeasedConnection {
   }
 
   /**
-   * Notes a text as used just now. `kept` holds the texts of the 4 x {@link MAX_PREPARED_STATEMENTS} most recently used statements: `mysql2` keeps
-   * only the 16 most recently used ones prepared, so those are always among them, and an `unprepare` of a text that `mysql2` dropped long ago does nothing.
+   * Closes a statement, once: `mysql2` up to 3.24 closes the one its cache holds in `unprepare`. From 3.25 on `unprepare` finds nothing
+   * there, and the lease closes the statement itself.
    */
-  #touch(sql: string): void {
-    this.#kept.delete(sql);
-    this.#kept.add(sql);
-    if (this.#kept.size > 4 * MAX_PREPARED_STATEMENTS) this.#kept.delete(this.#kept.values().next().value as string);
+  #drop(sql: string, statement: Statement): void {
+    if ((this.#raw as unknown as { unprepare: (sql: string) => unknown }).unprepare(sql) === undefined) statement.close();
   }
 
-  #unprepare(sql: string): unknown {
-    return (this.#raw as unknown as { unprepare: (sql: string) => unknown }).unprepare(sql);
+  /**
+   * Keeps a statement as the one used last and closes what that pushes out. Commands run in the order they were sent, and a statement is
+   * executed as soon as it is handed out, so a close here never overtakes its execute. The close after a `use` can, see `#prepareFor`.
+   */
+  #keep(sql: string, statement: Statement): void {
+    const held = this.#kept.get(sql);
+
+    this.#kept.delete(sql);
+    this.#kept.set(sql, statement);
+    try {
+      // Another statement for a kept text: two prepares of it were in flight, or it was prepared again behind an unanswered text
+      // statement. `mysql2` up to 3.24 may answer with the same one.
+      if (held !== undefined && held !== statement) held.close();
+
+      if (this.#kept.size > MAX_PREPARED_STATEMENTS) {
+        const [oldest, dropped] = this.#kept.entries().next().value!;
+
+        this.#kept.delete(oldest);
+        this.#drop(oldest, dropped);
+      }
+    } catch {
+      this.#changed ??= 'a prepared statement could not be dropped';
+    }
   }
 
   /** What an answer tells of the session. */
@@ -226,7 +254,7 @@ export class LeasedConnection {
       // A `use` moves the names in a statement to another database, but a statement prepared before keeps reading the old one: prepare it anew.
       if (typeof packet.stateChanges?.schema === 'string') {
         try {
-          for (const sql of this.#kept) this.#unprepare(sql);
+          for (const [sql, statement] of this.#kept) this.#drop(sql, statement);
           this.#kept.clear();
         } catch {
           // The statement that moved the database was answered; the ones after it could read the old one, so they are refused.
@@ -296,16 +324,46 @@ export class LeasedConnection {
     });
   }
 
-  /** The statement as the server prepared it, when its placeholders are as many as the values. */
+  /** The statement as the server prepared it, kept or new, when its placeholders are as many as the values. */
   #prepareFor(sql: string, count: number): Promise<Statement> {
-    return new Promise<Statement>((resolve, reject) =>
-      this.#prepare(sql, (error, statement) => {
-        if (!error) this.#touch(sql);
-        if (error) reject(error);
-        else if (statement.parameters.length !== count) reject(mismatch(statement.parameters.length, count));
+    return new Promise<Statement>((resolve, reject) => {
+      const answer = (statement: Statement) => {
+        if (statement.parameters.length !== count) reject(mismatch(statement.parameters.length, count));
         else resolve(statement);
-      }),
-    );
+      };
+      // While a statement over the text protocol is unanswered, it may be a `use`, which a kept statement would run after and still read
+      // the old database: the text is prepared again behind it. `mysql2` from 3.25 on makes a new statement. The cache of 3.24 may hand
+      // the old one back before the `use` is answered, which then closes it, and the server refuses the execute (it fails closed). No
+      // `unprepare` before this prepare: an earlier hit may still have its execute waiting.
+      const kept = this.#unanswered.count === 0 ? this.#kept.get(sql) : undefined;
+
+      if (kept) {
+        this.#keep(sql, kept);
+        answer(kept);
+
+        return;
+      }
+
+      this.#prepare(sql, (error, statement) => {
+        if (error) return reject(error);
+        // Answered after the release, it is closed by the reset of the way back: the next lease must not find it.
+        if (this.#inUse) this.#keep(sql, statement);
+        answer(statement);
+      });
+    });
+  }
+
+  /** Counts a statement of the text protocol as unanswered until the returned function is called, however often it is. */
+  #sending(): () => void {
+    const unanswered = this.#unanswered;
+    let open = true;
+
+    unanswered.count += 1;
+
+    return () => {
+      if (open) unanswered.count -= 1;
+      open = false;
+    };
   }
 
   /** One statement with an answer to call back. */
@@ -326,7 +384,22 @@ export class LeasedConnection {
       else callback(error, result);
     };
 
-    if (values.length === 0) return void this.#query(sql, [], answer);
+    if (values.length === 0) {
+      const answered = this.#sending();
+
+      try {
+        this.#query(sql, [], (error, result) => {
+          answered();
+          answer(error, result);
+        });
+      } catch (error) {
+        answered();
+        throw error;
+      }
+
+      return;
+    }
+
     this.#prepareFor(sql, values.length).then(
       (statement) => {
         try {
@@ -348,42 +421,48 @@ export class LeasedConnection {
     const stop = this.#notLent() ?? this.#refused() ?? this.#transaction.refusal();
 
     if (stop) throw stop;
-    const running =
-      values.length === 0
-        ? (this.#query(sql, []) as StreamQuery)
-        : ((await this.#prepareFor(sql, values.length)).execute(values) as StreamQuery);
-    // A statement without rows streams its OK packet as a 'result' that follows a 'fields' event without fields; a row follows one with
-    // fields. That is how the two are told apart: no column of a select can look like a packet.
-    let fields: unknown = [];
-
-    running.on?.('fields', (columns) => void (fields = columns));
+    // Given back however the stream ends: read to its end, left early, failed, or never sent because `query` threw.
+    const done = values.length === 0 ? this.#sending() : undefined;
     let answered = false;
 
-    running.on?.('result', (row) => {
-      if (fields === undefined) {
-        answered = true;
-        this.#watch(row);
-        this.#transaction.answered(sql, undefined, undefined, row);
-      }
-    });
-    let completed = false;
-
     try {
-      for await (const row of running.stream(streamOptions)) {
-        // A destroyed stream is drained by `mysql2`'s command: the statements after it work.
-        const failure = castFailure([row]);
+      const running =
+        values.length === 0
+          ? (this.#query(sql, []) as StreamQuery)
+          : ((await this.#prepareFor(sql, values.length)).execute(values) as StreamQuery);
+      // A statement without rows streams its OK packet as a 'result' that follows a 'fields' event without fields; a row follows one with
+      // fields. That is how the two are told apart: no column of a select can look like a packet.
+      let fields: unknown = [];
 
-        if (failure) throw failure;
-        yield row;
+      running.on?.('fields', (columns) => void (fields = columns));
+      running.on?.('result', (row) => {
+        if (fields === undefined) {
+          answered = true;
+          this.#watch(row);
+          this.#transaction.answered(sql, undefined, undefined, row);
+        }
+      });
+      let completed = false;
+
+      try {
+        for await (const row of running.stream(streamOptions)) {
+          // A destroyed stream is drained by `mysql2`'s command: the statements after it work.
+          const failure = castFailure([row]);
+
+          if (failure) throw failure;
+          yield row;
+        }
+
+        completed = true;
+      } catch (error) {
+        completed = true;
+        this.#transaction.answered(sql, undefined, error, undefined);
+        throw error;
+      } finally {
+        if (!completed) this.#transaction.streamLeft();
       }
-
-      completed = true;
-    } catch (error) {
-      completed = true;
-      this.#transaction.answered(sql, undefined, error, undefined);
-      throw error;
     } finally {
-      if (!completed) this.#transaction.streamLeft();
+      done?.();
     }
 
     if (!answered) this.#transaction.answered(sql, undefined, undefined, undefined);
@@ -451,8 +530,9 @@ export class LeasedConnection {
     this.#inUse = false;
     // The reset of the way back ends a transaction the lease left open, and the next lease starts without one.
     this.#transaction = new TransactionRecord(this.#version);
-    // The reset of the way back closes them on the server and in `mysql2`.
+    // The reset of the way back closes them on the server and in the cache of `mysql2`.
     this.#kept.clear();
+    this.#unanswered = { count: 0 };
     // The way back has a limit, which also covers the last statement of the lease: `mysql2` queues the reset behind it, and a server that
     // stops answering must not keep the connection out of the pool for good.
     let finished = false;
