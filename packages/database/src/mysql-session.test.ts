@@ -36,6 +36,14 @@ const SESSION = {
 /** How the tests send a `bigint`: the real one is a typed LONGLONG of `mysql2`. */
 const integer = (value: bigint, unsigned: boolean) => ({ integer: value, unsigned });
 
+/** A statement of the stub, numbered as the server numbers its ids. */
+type Prepared = {
+  id: number;
+  parameters: unknown[];
+  close: () => void;
+  execute: (values: unknown[], executed?: (error: unknown, result: unknown) => void) => unknown;
+};
+
 type Answer = { change?: Record<string, unknown>; result?: unknown; error?: Error; hold?: boolean };
 
 /** A pooled connection that answers like a server: the three statements of the setup, and whatever `answers` says for others. */
@@ -53,8 +61,27 @@ function stubConnection(session: Record<string, unknown> = SESSION) {
     prepareError: undefined as Error | undefined,
     /** The statements `unprepare` was called for. */
     unprepared: [] as string[],
+    /**
+     * `true` stands for `mysql2` up to 3.24: `prepare` answers a text from a cache and `unprepare` finds and closes it there.
+     * `false` stands for 3.25 on: every `prepare` is a new statement and `unprepare` finds nothing.
+     */
+    cached: false,
+    cache: new Map<string, Prepared>(),
+    /** Every `execute` and close of a prepared statement, in the order the connection would send them. */
+    log: [] as string[],
+    /** The ids of the statements that were closed, one entry per close. */
+    closed: [] as number[],
+    ids: 0,
+    holdPrepare: false,
+    closeError: undefined as Error | undefined,
     unprepare(sql: string) {
       raw.unprepared.push(sql);
+      const statement = raw.cache.get(sql);
+
+      raw.cache.delete(sql);
+      statement?.close();
+
+      return statement;
     },
     session: { ...session } as Record<string, unknown>,
     /** What an OK packet says: a statement of the app can answer with its own. */
@@ -111,16 +138,36 @@ function stubConnection(session: Record<string, unknown> = SESSION) {
     prepare(sql: string, callback: (error: unknown, statement?: unknown) => void) {
       raw.prepared.push(sql);
       if (raw.prepareError) return callback(raw.prepareError);
-      const count = raw.placeholders ?? sql.split('?').length - 1;
+      const answer = () => {
+        const held = raw.cache.get(sql);
 
-      callback(null, {
-        parameters: Array.from({ length: count }),
-        execute: (values: unknown[], executed?: (error: unknown, result: unknown) => void) => {
-          raw.executed.push({ sql, values });
+        if (held) return callback(null, held);
+        const count = raw.placeholders ?? sql.split('?').length - 1;
+        const id = (raw.ids += 1);
+        const statement: Prepared = {
+          id,
+          parameters: Array.from({ length: count }),
+          close: () => {
+            if (raw.closeError) throw raw.closeError;
+            raw.closed.push(id);
+            raw.log.push(`close ${id}`);
+          },
+          execute: (values, executed) => {
+            raw.executed.push({ sql, values });
+            raw.log.push(`execute ${id}`);
+            // What the server answers for a statement that is closed.
+            if (raw.closed.includes(id)) return executed?.(new Error(`Unknown prepared statement handler (${id})`), undefined);
 
-          return raw.answer(sql, executed);
-        },
-      });
+            return raw.answer(sql, executed);
+          },
+        };
+
+        if (raw.cached) raw.cache.set(sql, statement);
+        callback(null, statement);
+      };
+
+      if (raw.holdPrepare) return void raw.held.push(answer);
+      answer();
     },
   });
 
@@ -1274,18 +1321,15 @@ describe('a lease whose answers say that the session changed', () => {
     expect(released).not.toHaveBeenCalled();
   });
 
-  it('remembers the 64 texts used last, and a text used again counts as used last: a `use` drops them, so the 16 that mysql2 still holds are among them', async () => {
+  it('knows exactly the 16 statements it keeps: a `use` drops those, and the ones beyond were dropped before', async () => {
     const { raw, connection } = await lease([[/^use /, { result: ok(0x2, undefined, 'other') }]]);
 
     for (let n = 0; n < 100; n += 1) await run(connection, `select ? as c${n}`, [1]);
-    await run(connection, 'select ? as c36', [1]); // the oldest of the 64, used again: the newest
-    await run(connection, 'select ? as c100', [1]); // pushes the oldest out
+    expect(raw.unprepared).toHaveLength(84);
+    raw.unprepared.length = 0;
     await run(connection, 'use other');
-    expect(raw.unprepared).toHaveLength(64);
-    expect(raw.unprepared).toContain('select ? as c36');
-    expect(raw.unprepared).not.toContain('select ? as c37');
-    for (let n = 85; n <= 100; n += 1) expect(raw.unprepared).toContain(`select ? as c${n}`);
-    expect(raw.unprepared).not.toContain('select ? as c1');
+    expect(raw.unprepared).toEqual(Array.from({ length: 16 }, (_, n) => `select ? as c${n + 84}`));
+    expect(raw.closed.toSorted((a, b) => a - b)).toEqual(Array.from({ length: 100 }, (_, n) => n + 1));
   });
 
   it('forgets what it prepared when the connection goes back: the next lease drops nothing of the last one', async () => {
@@ -1344,6 +1388,304 @@ describe('a lease whose answers say that the session changed', () => {
     expect(raw.destroy).toHaveBeenCalledTimes(1);
     expect(released).not.toHaveBeenCalled();
   });
+});
+
+describe('the prepared statements a lease keeps', () => {
+  const back = () => new Promise((resolve) => setImmediate(resolve));
+  const USE = [/^use /, { result: ok(0x2, undefined, 'other') }] as const;
+  const open = async (cached: boolean, connections = 1) => {
+    const raw = stubConnection();
+
+    raw.cached = cached;
+    raw.answers.set(...USE);
+    const guarded = guardedPool(stubPool(...Array.from({ length: connections }, () => raw)), { integer, poolMax: 10 });
+    const next = () =>
+      new Promise<MysqlPoolConnection>((resolve) => guarded.getConnection((_error, connection) => resolve(connection!)));
+
+    return { raw, next, connection: await next() };
+  };
+  const run = (connection: MysqlPoolConnection, sql: string, parameters: unknown[] = [1]) =>
+    new Promise<unknown>((resolve) => connection.query(sql, parameters, (error, result) => resolve(error ?? result)));
+  const text = (n: number) => `select ? as c${n}`;
+  const answerAll = async (raw: ReturnType<typeof stubConnection>) => {
+    while (raw.held.length > 0) {
+      raw.held.shift()!();
+      await back();
+    }
+  };
+
+  describe.each([
+    ['mysql2 up to 3.24, whose prepare answers from its cache', true],
+    ['mysql2 from 3.25, whose prepare is always new', false],
+  ])('on %s', (_name, cached) => {
+    it('prepares a text once however often it runs, as a query and as a stream', async () => {
+      const { raw, connection } = await open(cached);
+
+      for (let n = 0; n < 3; n += 1) await run(connection, 'select ?', [n]);
+      await drain(connection.query('select ?', [3]));
+      expect(raw.prepared).toEqual(['select ?']);
+      expect(raw.executed.map((statement) => statement.values)).toEqual([[0], [1], [2], [3]]);
+      expect(raw.closed).toEqual([]);
+    });
+
+    it('still compares the placeholders of a kept statement with the values, without preparing it again', async () => {
+      const { raw, connection } = await open(cached);
+
+      await run(connection, 'select ?');
+      expect(await run(connection, 'select ?', [1, 2])).toEqual(
+        new TypeError(
+          'MySQL sees 1 placeholders in the statement and 2 parameters were given; a ? inside a comment, a string or a "name" is not one.',
+        ),
+      );
+      expect(raw.prepared).toEqual(['select ?']);
+      expect(raw.executed).toHaveLength(1);
+    });
+
+    it('drops the least recently used beyond 16, a hit counting as use, and closes each statement once', async () => {
+      const { raw, connection } = await open(cached);
+
+      for (let n = 0; n < 16; n += 1) await run(connection, text(n));
+      await run(connection, text(0));
+      expect(raw.closed).toEqual([]);
+      await run(connection, text(16));
+      // the statement of c1 (id 2): c0 was used again
+      expect(raw.unprepared).toEqual([text(1)]);
+      expect(raw.closed).toEqual([2]);
+      await run(connection, text(0));
+      expect(raw.prepared).toHaveLength(17);
+      await run(connection, text(1));
+      expect(raw.prepared).toHaveLength(18);
+      expect(raw.closed).toEqual([2, 3]);
+      await run(connection, 'use other', []);
+      expect(raw.closed.toSorted((a, b) => a - b)).toEqual(Array.from({ length: 18 }, (_, n) => n + 1));
+    });
+
+    it('closes each statement once at a `use` and prepares it anew afterwards', async () => {
+      const { raw, connection } = await open(cached);
+
+      await run(connection, text(0));
+      await run(connection, text(1));
+      await run(connection, 'use other', []);
+      expect(raw.closed).toEqual([1, 2]);
+      await run(connection, text(0));
+      expect(raw.prepared).toEqual([text(0), text(1), text(0)]);
+      expect(raw.log.at(-1)).toBe('execute 3');
+    });
+  });
+
+  it.each([
+    ['unprepare, on mysql2 up to 3.24', true],
+    ['close, on mysql2 from 3.25', false],
+  ])('answers the statement that evicts and refuses the ones after it when the drop fails at %s', async (_name, cached) => {
+    const { raw, connection } = await open(cached);
+
+    for (let n = 0; n < 16; n += 1) await run(connection, text(n));
+    const failing = () => {
+      throw new Error('gone');
+    };
+
+    if (cached) raw.unprepare = failing;
+    else raw.closeError = new Error('gone');
+
+    expect(await run(connection, text(16))).toEqual({});
+    expect(raw.executed).toHaveLength(17);
+    const error = await run(connection, 'select 1', []);
+
+    expect(error).toBeInstanceOf(DatabaseConnectionError);
+    expect((error as Error).message).toContain('could not be dropped');
+    expect(raw.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps one statement of two prepares of one text that were in flight, and closes the other after it was executed', async () => {
+    const { raw, connection } = await open(false);
+
+    raw.holdPrepare = true;
+    const both = [run(connection, 'select ?', [1]), run(connection, 'select ?', [2])];
+
+    await answerAll(raw);
+    await Promise.all(both);
+    expect(raw.log).toEqual(['execute 1', 'close 1', 'execute 2']);
+    await run(connection, 'select ?', [3]);
+    expect(raw.log.at(-1)).toBe('execute 2');
+    expect(raw.prepared).toHaveLength(2);
+  });
+
+  it('closes nothing when two prepares in flight answer with the same statement', async () => {
+    const { raw, connection } = await open(true);
+
+    raw.holdPrepare = true;
+    const both = [run(connection, 'select ?', [1]), run(connection, 'select ?', [2])];
+
+    await answerAll(raw);
+    await Promise.all(both);
+    expect(raw.log).toEqual(['execute 1', 'execute 1']);
+  });
+
+  it('prepares a kept text again while a statement over the text protocol, which may be a `use`, is unanswered', async () => {
+    const { raw, connection } = await open(false);
+
+    await run(connection, 'select ?');
+    raw.answers.clear();
+    raw.answers.set(/^use slow/, { result: ok(0x2, undefined, 'other'), hold: true });
+    const used = run(connection, 'use slow', []);
+
+    await run(connection, 'select ?');
+    expect(raw.prepared).toEqual(['select ?', 'select ?']);
+    expect(raw.log.at(-1)).toBe('execute 2');
+    raw.held.shift()!();
+    await used;
+  });
+
+  it('prepares anew behind a `use` on mysql2 up to 3.24, whose cache can hand the statement back that the `use` then closes: the execute is refused', async () => {
+    const { raw, connection } = await open(true);
+
+    await run(connection, 'select ?');
+    raw.answers.clear();
+    raw.answers.set(/^use slow/, { result: ok(0x2, undefined, 'other'), hold: true });
+    const used = run(connection, 'use slow', []);
+
+    raw.holdPrepare = true;
+    const behind = run(connection, 'select ?');
+    const [useAnswer, prepareAnswer] = raw.held.splice(0);
+
+    // `mysql2` starts the next command before it calls the callback of a query, and its cache answers a prepare right there.
+    prepareAnswer!();
+    useAnswer!();
+    await used;
+    expect(await behind).toEqual(new Error('Unknown prepared statement handler (1)'));
+    expect(raw.log).toEqual(['execute 1', 'close 1', 'execute 1']);
+    raw.holdPrepare = false;
+    expect(await run(connection, 'select ?')).toEqual({});
+    expect(raw.log.at(-1)).toBe('execute 2');
+  });
+
+  const rowsOf = (connection: MysqlPoolConnection) =>
+    (connection.query('select rows', []) as unknown as { stream: () => AsyncIterable<unknown> }).stream()[Symbol.asyncIterator]();
+
+  it('prepares a kept text again while a text stream is open', async () => {
+    const { raw, connection } = await open(false);
+
+    raw.answers.set(/^select rows/, { result: { row: 1 } });
+    await run(connection, 'select ?');
+    const rows = rowsOf(connection);
+
+    await rows.next();
+    await run(connection, 'select ?');
+    expect(raw.prepared).toEqual(['select ?', 'select ?']);
+    await rows.return!();
+  });
+
+  it('prepares a kept text again while the second of two text statements is still unanswered', async () => {
+    const { raw, connection } = await open(false);
+
+    await run(connection, 'select ?');
+    raw.answers.clear();
+    raw.answers.set(/^do /, { result: ok(0x2), hold: true });
+    const first = run(connection, 'do 1', []);
+    const second = run(connection, 'do 2', []);
+
+    raw.held.shift()!();
+    await first;
+    await run(connection, 'select ?');
+    expect(raw.prepared).toEqual(['select ?', 'select ?']);
+    raw.held.shift()!();
+    await second;
+  });
+
+  it('reuses statements in the next lease after a text stream that was abandoned, and its late end does not count there', async () => {
+    const { raw, connection, next } = await open(false, 2);
+
+    raw.answers.set(/^select rows/, { result: { row: 1 } });
+    const abandoned = rowsOf(connection);
+
+    await abandoned.next();
+    connection.release();
+    await back();
+    const second = await next();
+
+    await run(second, 'select ?');
+    await run(second, 'select ?');
+    expect(raw.prepared).toEqual(['select ?']);
+    raw.answers.set(/^do 1/, { result: ok(0x2), hold: true });
+    const unanswered = run(second, 'do 1', []);
+
+    await abandoned.return!();
+    await run(second, 'select ?');
+    expect(raw.prepared).toEqual(['select ?', 'select ?']);
+    raw.held.shift()!();
+    await unanswered;
+  });
+
+  it.each([
+    ['answered', async (connection: MysqlPoolConnection) => void (await run(connection, 'select 1', []))],
+    ['refused by the server', async (connection: MysqlPoolConnection) => void (await run(connection, 'select broken', []))],
+    [
+      'not sent, as `query` threw',
+      async (connection: MysqlPoolConnection) =>
+        expect(() => connection.query('select throws', [], () => {})).toThrow('not sent'),
+    ],
+    ['streamed to its end', async (connection: MysqlPoolConnection) => void (await drain(connection.query('select rows', [])))],
+    [
+      'streamed and left after the first row',
+      async (connection: MysqlPoolConnection) => {
+        for await (const row of (
+          connection.query('select rows', []) as unknown as { stream: () => AsyncIterable<unknown> }
+        ).stream()) {
+          expect(row).toEqual({ row: 1 });
+          break;
+        }
+      },
+    ],
+    [
+      'streamed and failed',
+      async (connection: MysqlPoolConnection) => expect(drain(connection.query('select broken', []))).rejects.toThrow('broken'),
+    ],
+    [
+      'streamed, but not sent as `query` threw',
+      async (connection: MysqlPoolConnection) => expect(drain(connection.query('select throws', []))).rejects.toThrow('not sent'),
+    ],
+  ])('reuses a kept statement again after a statement over the text protocol was %s', async (_name, statement) => {
+    const raw = stubConnection();
+    const query = raw.query;
+
+    raw.query = (sql, parameters, callback) => {
+      if (sql === 'select throws') throw new Error('not sent');
+
+      return query(sql, parameters, callback);
+    };
+
+    raw.answers.set(/^select broken/, { error: new Error('broken') });
+    raw.answers.set(/^select rows/, { result: { row: 1 } });
+    const { connection } = await acquire(stubPool(raw));
+
+    await run(connection!, 'select ?');
+    await statement(connection!);
+    await run(connection!, 'select ?');
+    expect(raw.prepared).toEqual(['select ?']);
+    expect(raw.executed).toHaveLength(2);
+  });
+
+  it.each([
+    ['mysql2 up to 3.24', true],
+    ['mysql2 from 3.25', false],
+  ])(
+    'does not keep a statement that is prepared after the release, which the reset closes, for the next lease — %s',
+    async (_name, cached) => {
+      const { raw, connection, next } = await open(cached, 2);
+
+      raw.holdPrepare = true;
+      const late = run(connection, 'select ?');
+
+      connection.release();
+      raw.holdPrepare = false;
+      await answerAll(raw);
+      await late;
+      await back();
+      raw.cache.clear();
+      await run(await next(), 'select ?');
+      expect(raw.prepared).toEqual(['select ?', 'select ?']);
+    },
+  );
 });
 
 describe('the way back into the pool', () => {

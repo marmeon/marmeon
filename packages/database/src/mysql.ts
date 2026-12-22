@@ -315,9 +315,10 @@ export async function mysqlPool(options: MysqlOptions): Promise<MysqlPool> {
     // The guard holds the callers that wait for a connection, so a caller that timed out leaves nothing behind in the queue of `mysql2`;
     // it asks for a connection only when one is free or there is room for one. If that ever failed, this says so instead of queueing.
     waitForConnections: false,
-    // A lease holds at most this many prepared statements (poolMax times it per process, none between leases): the reset of the way back
-    // closes them all. `mysql2` evicts the least recently used one beyond it.
-    maxPreparedStatements: MAX_PREPARED_STATEMENTS,
+    // A lease keeps at most MAX_PREPARED_STATEMENTS prepared and closes the least recently used itself (poolMax times it per process,
+    // none between leases: the reset of the way back closes them all). The cache of `mysql2` up to 3.24 does not see the lease reuse one,
+    // so its limit is set high enough never to be reached: at MAX_PREPARED_STATEMENTS it would close one the lease still uses.
+    maxPreparedStatements: 4 * MAX_PREPARED_STATEMENTS,
     // The guard resets a connection itself on the way back, and sets the session up again after it: a reset of `mysql2` behind ours would
     // take that set-up away.
     resetOnRelease: false,
