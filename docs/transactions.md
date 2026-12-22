@@ -405,9 +405,8 @@ A statement on the `trx` that is running when the callback resolves still runs b
 waits its turn normally does too. The end can overtake it when the statement ahead of it has only just ended: it then does not run, and
 its promise rejects with `TransactionFinishedError`. Only `await` guarantees that a statement is part of the transaction. Without it, the
 statement still never runs outside the transaction. When the callback throws or returns an `err`, the running statement ends before the
-rollback, and the queued ones throw `TransactionFinishedError`. A statement you did not await can make the end of its transaction wait, as an awaited one does: a schema
-load can wait for another transaction, which waits for a row lock of this one. That ends only at the server's lock timeout, and Postgres
-has none unless you set `lock_timeout`.
+rollback, and the queued ones throw `TransactionFinishedError`. A statement you did not await can make the end of its transaction wait, as an awaited one does,
+for example [while the schema is read](#while-the-schema-is-read).
 The error also covers a query through `db` or a repository that was already on its way when the transaction ended: it holds the transaction's connection but reaches it after the commit or rollback, so it is not sent.
 The same holds for a nested `transaction()`: work that arrives after its savepoint ended throws a `TransactionFinishedError` and does not run in the transaction around it.
 This includes a statement on the `trx` of a nested `transaction()` whose rollback to its savepoint failed.
@@ -418,6 +417,13 @@ wherever you send it. A transaction you begin with Kysely's own `db.transaction(
 after its end, a statement on its `trx` fails with Kysely's error and is not sent. Await every one all the same.
 
 A statement that is still running when the callback returns is no exception: if it fails while the transaction is still open, on Postgres the transaction is rolled back and throws D24, as described under [Nested transactions](#nested-transactions).
+
+## While the schema is read
+
+A statement can have to wait until Marmeon has read the schema of the database, and statements share that read.
+A statement does not wait long for a read on another connection, because that read may itself wait for a row lock that your transaction holds.
+After about a second, one waiting statement reads the schema on its own connection, and the others use that read.
+When several connections are blocked like this, it can take about a second for each of them.
 
 ## After the commit
 

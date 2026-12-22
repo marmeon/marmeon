@@ -142,6 +142,11 @@ Values come back as the same JavaScript types on both drivers, so code and tests
 An error message names the connection and where it points, with the password masked. When the server drops an idle connection,
 the pool replaces it and the log says so with a warning.
 
+A connection in use can end too, for example when the server restarts in the middle of a transaction. The running or the next
+statement then fails with an error, and so does its transaction. Your app keeps running, and the next query gets another
+connection. The log also has a warning when the connection ends between two statements, or breaks without a message from the
+server.
+
 ### MySQL
 
 Select MySQL with `DB_DRIVER=mysql`, or return `driver: 'mysql'` from a [connection definition](#more-connections). The server and the

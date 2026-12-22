@@ -2,7 +2,7 @@ import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ModuleDefinition } from '@marmeon/core';
 import { CompiledQuery, Kysely, sql, SqliteDialect, type DatabaseConnection, type QueryResult } from 'kysely';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { appOf, drivers, freshDatabase, silent } from './__fixtures__/databases.ts';
 import { testEncrypter } from './__fixtures__/encrypter.ts';
 import './__fixtures__/relations.ts';
@@ -11,7 +11,7 @@ import { deriveRelations } from './introspection.ts';
 import { MigrationStateError } from './migration-state.ts';
 import { emptyProjection, factsOf } from './schema/projection.ts';
 import { MarmeonDriver } from './driver.ts';
-import { changesSchema, isRawSchemaChange, refusedLoad, SchemaMetadata } from './metadata.ts';
+import { changesSchema, isRawSchemaChange, SchemaMetadata } from './metadata.ts';
 import { softDelete, softDeleteFilter } from './schema-resolver.ts';
 import { Connections, cursorPaginate, Migrator, Repository } from './index.ts';
 import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
@@ -515,12 +515,24 @@ describe('schema metadata, unit', () => {
       }),
   });
 
-  it('lets a caller that only waited for a load that its starter was refused load on its own connection', async () => {
+  /** A connection whose catalog holds one table, `t`, with the column `column`; the read of the columns waits for `held`. */
+  const catalog = (column: string, held?: Promise<void>, reads = { count: 0 }): DatabaseConnection => ({
+    async executeQuery<R>(query: CompiledQuery): Promise<QueryResult<R>> {
+      reads.count++;
+      if (!query.sql.includes('lower(p.type)')) return { rows: [] };
+      await held;
+
+      return { rows: [{ table_name: 't', column_name: column, type: 'text', nullable: 0 }] as R[] };
+    },
+    async *streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> {},
+  });
+  const never = new Promise<void>(() => {});
+
+  it('lets a caller that only waited for a load that failed inside its starter’s transaction load on its own connection', async () => {
     const metadata = new SchemaMetadata('sqlite', 'default', false);
     const { gate: failing, open } = gate();
-    const starter = metadata.refresh(
-      unreadableConnection(failing, () => refusedLoad(new Error('the starter was refused')), { count: 0 }),
-    );
+    const connection = unreadableConnection(failing, () => new Error('the starter was refused'), { count: 0 });
+    const starter = metadata.refresh(connection, connection, true);
     const waiter = metadata.refresh(fake());
 
     open();
@@ -529,21 +541,42 @@ describe('schema metadata, unit', () => {
     expect(metadata.fresh).toBe(true);
   });
 
-  it('gives each caller its own refusal when no connection may send the load, each one reading once', async () => {
+  it('gives each caller its own error when every load fails inside a transaction, each one reading once', async () => {
     const metadata = new SchemaMetadata('sqlite', 'default', false);
     const { gate: failing, open } = gate();
     const reads = { starter: { count: 0 }, waiter: { count: 0 } };
-    const starter = metadata.refresh(
-      unreadableConnection(failing, () => refusedLoad(new Error('the starter was refused')), reads.starter),
-    );
-    const waiter = metadata.refresh(
-      unreadableConnection(failing, () => refusedLoad(new Error('the waiter was refused')), reads.waiter),
-    );
+    const [first, second] = [
+      unreadableConnection(failing, () => new Error('the starter was refused'), reads.starter),
+      unreadableConnection(failing, () => new Error('the waiter was refused'), reads.waiter),
+    ];
+    const starter = metadata.refresh(first, first, true);
+    const waiter = metadata.refresh(second, second, true);
 
     open();
     await expect(starter).rejects.toThrow('the starter was refused');
     await expect(waiter).rejects.toThrow('the waiter was refused');
     expect([reads.starter.count, reads.waiter.count]).toEqual([1, 1]);
+  });
+
+  it.each([
+    ['frozen', Object.freeze(new Error('aborted'))],
+    ['no object', 'aborted'],
+  ])('gives the starter in a transaction its error as it is, and spares the waiter, when it is %s', async (_, thrown) => {
+    const metadata = new SchemaMetadata('sqlite', 'default', false);
+    const { gate: failing, open } = gate();
+    const connection: DatabaseConnection = {
+      async executeQuery() {
+        await failing;
+        throw thrown;
+      },
+      async *streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> {},
+    };
+    const starter = metadata.refresh(connection, connection, true).catch((error: unknown) => error);
+    const waiter = metadata.refresh(fake());
+
+    open();
+    expect(await starter).toBe(thrown);
+    await expect(waiter).resolves.toBeUndefined();
   });
 
   it('fails every caller that waited with the error of a load that failed for another reason, after one load', async () => {
@@ -706,6 +739,401 @@ describe('schema metadata, unit', () => {
     expect(changesSchema(builder.schema.dropTable('x').toOperationNode())).toBe(true);
     expect(changesSchema(builder.insertInto('users').values({ name: 'a' }).toOperationNode())).toBe(false);
     expect(changesSchema(builder.deleteFrom('migrations').toOperationNode())).toBe(false);
+  });
+
+  describe('a load on another connection that does not finish', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Whether `work` has finished, once every callback that is due has run. */
+    const finished = async (work: Promise<unknown>) => {
+      let done = false;
+
+      void work.then(
+        () => (done = true),
+        () => (done = true),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      return done;
+    };
+
+    it('is waited for until it is a second old, then the caller loads on its own connection', async () => {
+      const metadata = new SchemaMetadata('sqlite', 'default', false);
+      const reads = { count: 0 };
+
+      void metadata.refresh(catalog('stuck', never));
+      const other = metadata.refresh(catalog('own', undefined, reads));
+
+      await vi.advanceTimersByTimeAsync(999);
+      expect(reads.count).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await finished(other)).toBe(true);
+      expect(reads.count).toBeGreaterThan(0);
+      expect(metadata.columns.get('t')).toEqual(['own']);
+      expect(metadata.fresh).toBe(true);
+    });
+
+    it('is not waited for by a caller that comes when it is already a second old', async () => {
+      const metadata = new SchemaMetadata('sqlite', 'default', false);
+
+      void metadata.refresh(catalog('stuck', never));
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(await finished(metadata.refresh(catalog('own')))).toBe(true);
+      expect(metadata.columns.get('t')).toEqual(['own']);
+    });
+
+    it('is waited for without a limit by a caller on the connection it runs on', async () => {
+      const metadata = new SchemaMetadata('sqlite', 'default', false);
+      const { gate: slow, open } = gate();
+      const owner = {};
+      const reads = { count: 0 };
+      const starter = metadata.refresh(catalog('first', slow), owner);
+      const same = metadata.refresh(catalog('second', undefined, reads), owner);
+
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(reads.count).toBe(0);
+      open();
+      await starter;
+      await same;
+      expect(reads.count).toBe(0);
+      expect(metadata.columns.get('t')).toEqual(['first']);
+    });
+
+    it('is taken over by one of two waiting callers, and the other uses its result', async () => {
+      const metadata = new SchemaMetadata('sqlite', 'default', false);
+      const reads = { one: { count: 0 }, two: { count: 0 } };
+
+      void metadata.refresh(catalog('stuck', never));
+      const one = metadata.refresh(catalog('one', undefined, reads.one));
+      const two = metadata.refresh(catalog('two', undefined, reads.two));
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await finished(Promise.all([one, two]))).toBe(true);
+      expect(reads.one.count).toBeGreaterThan(0);
+      expect(reads.two.count).toBe(0);
+      expect(metadata.columns.get('t')).toEqual(['one']);
+    });
+
+    /** A load on `old` that is held, and one a second later that took over, on `new`. */
+    async function overtaken(older: DatabaseConnection, newer: DatabaseConnection, between?: (m: SchemaMetadata) => void) {
+      const metadata = new SchemaMetadata('sqlite', 'default', false);
+      const first = metadata.refresh(older);
+
+      first.catch(() => undefined);
+      between?.(metadata);
+      await vi.advanceTimersByTimeAsync(1000);
+      const second = metadata.refresh(newer);
+
+      second.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+
+      return { metadata, first, second };
+    }
+
+    it('keeps the facts of the newer load when the older one finishes after it', async () => {
+      const { gate: slow, open } = gate();
+      const { metadata, first, second } = await overtaken(catalog('old', slow), catalog('new'));
+
+      await second;
+      open();
+      await first;
+      expect(metadata.columns.get('t')).toEqual(['new']);
+      expect(metadata.fresh).toBe(true);
+    });
+
+    it('makes the metadata fresh when the older load finishes first with no change since, while the newer one still hangs', async () => {
+      const { gate: slow, open } = gate();
+      const older = { count: 0 };
+      const { metadata, first, second } = await overtaken(catalog('old', slow, older), catalog('new', never));
+      const reads = { count: 0 };
+
+      open();
+      expect(await finished(first)).toBe(true);
+      // One load: what it read counts, so its starter does not read again.
+      expect(older.count).toBe(await oneLoad());
+      expect(await finished(second)).toBe(false);
+      expect(metadata.fresh).toBe(true);
+      expect(metadata.columns.get('t')).toEqual(['old']);
+      expect(await finished(metadata.refresh(catalog('third', undefined, reads)))).toBe(true);
+      expect(reads.count).toBe(0);
+    });
+
+    it('does not make the metadata fresh with an older load that a change came after', async () => {
+      const { gate: slow, open } = gate();
+      const { metadata, first } = await overtaken(catalog('old', slow), catalog('new', never), (m) => m.invalidate());
+
+      open();
+      // The first load finished; its starter looks again and waits for the newer one.
+      expect(await finished(first)).toBe(false);
+      expect(metadata.columns.get('t')).toEqual(['old']);
+      expect(metadata.fresh).toBe(false);
+    });
+
+    it('keeps the view of a transaction that changes the schema when a load that took over finishes after it', async () => {
+      const metadata = new SchemaMetadata('sqlite', 'default', false);
+      const { gate: slow, open } = gate();
+      const { gate: slower, open: openOther } = gate();
+      const changing = {};
+
+      metadata.hold(changing);
+      const own = metadata.refresh(catalog('own', slow), changing);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      const other = metadata.refresh(catalog('committed', slower));
+
+      open();
+      await own;
+      openOther();
+      await other;
+      expect(metadata.columns.get('t')).toEqual(['own']);
+    });
+
+    it('does not take an overtaken load for the view of its connection', async () => {
+      const metadata = new SchemaMetadata('sqlite', 'default', false);
+      const { gate: slow, open } = gate();
+      const changing = {};
+      const overtakenLoad = metadata.refresh(catalog('old', slow), changing);
+
+      metadata.hold(changing);
+      await vi.advanceTimersByTimeAsync(1000);
+      await metadata.refresh(catalog('theirs'), {});
+      open();
+      await overtakenLoad;
+      await metadata.settle(catalog('mine'), changing, { limit: 100, name: 'default' });
+      expect(metadata.columns.get('t')).toEqual(['mine']);
+    });
+
+    it('keeps the projection of the newer load of a managed connection when the older one finishes after it', async () => {
+      const { gate: slow, open } = gate();
+      const [older, newer] = [{ ...emptyProjection }, { ...emptyProjection }];
+      let projections = 0;
+      let comparisons = 0;
+      const metadata = new SchemaMetadata('sqlite', 'other', true, {
+        projection: async () => (++projections === 1 ? older : newer),
+        follow: async () => {
+          if (++comparisons === 1) await slow;
+        },
+      });
+      const first = metadata.refresh(fake());
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await metadata.refresh(fake());
+      open();
+      await first;
+      expect(metadata.projection).toBe(newer);
+    });
+
+    it('stays fresh when the older load fails after the newer one succeeded: only its starter gets the error', async () => {
+      const { gate: failing, open } = gate();
+      const older = unreadableConnection(failing, () => new Error('the older load failed'), { count: 0 });
+      const { metadata, first, second } = await overtaken(older, catalog('new'));
+      const reads = { count: 0 };
+
+      await second;
+      open();
+      await expect(first).rejects.toThrow('the older load failed');
+      expect(metadata.fresh).toBe(true);
+      await metadata.refresh(catalog('third', undefined, reads));
+      expect(reads.count).toBe(0);
+    });
+
+    it('does not fail a caller that still waited for the older load when that fails while the newer one is pending', async () => {
+      const metadata = new SchemaMetadata('sqlite', 'default', false);
+      const { gate: failing, open: fail } = gate();
+      const { gate: slow, open } = gate();
+      const older = unreadableConnection(failing, () => new Error('the older load failed'), { count: 0 });
+      const starter = metadata.refresh(older);
+
+      starter.catch(() => undefined);
+      // The same connection: waits for the older load however old it gets.
+      const waiter = metadata.refresh(older);
+
+      waiter.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(1000);
+      const newer = metadata.refresh(catalog('new', slow));
+
+      fail();
+      await expect(starter).rejects.toThrow('the older load failed');
+      expect(await finished(waiter)).toBe(false);
+      open();
+      await newer;
+      await waiter;
+      expect(metadata.fresh).toBe(true);
+    });
+
+    it('does not refuse a ready connection when the older comparison of a managed one refuses late', async () => {
+      const { gate: slow, open } = gate();
+      let comparisons = 0;
+      const follow = async () => {
+        if (++comparisons > 1) return;
+        await slow;
+        throw new MigrationStateError('pending', 'other', 'pending', ['2026_01_01_000000_new']);
+      };
+      const metadata = new SchemaMetadata('sqlite', 'other', true, { projection: async () => emptyProjection, follow });
+      const first = metadata.refresh(fake());
+
+      first.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(1000);
+      await metadata.refresh(fake());
+      expect(metadata.ready).toBe(true);
+      open();
+      await first;
+      await metadata.refresh(fake());
+      expect(metadata.ready).toBe(true);
+      expect(metadata.fresh).toBe(true);
+    });
+
+    it('reports migrations the code does not know once, not again from the older comparison', async () => {
+      const { gate: slow, open } = gate();
+      const reported: (readonly string[])[] = [];
+      /** A database whose record of migrations names one the code does not have. */
+      const recorded = (held?: Promise<void>): DatabaseConnection => ({
+        async executeQuery<R>(query: CompiledQuery): Promise<QueryResult<R>> {
+          if (query.sql.includes('lower(p.type)')) {
+            await held;
+
+            return {
+              rows: ['batch', 'checksum', 'id', 'module', 'name'].map((column) => ({
+                table_name: 'migrations',
+                column_name: column,
+                type: 'text',
+                nullable: 0,
+              })) as R[],
+            };
+          }
+
+          return { rows: query.sql.startsWith('select name from') ? ([{ name: 'unknown' }] as R[]) : [] };
+        },
+        async *streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> {},
+      });
+      const metadata = new SchemaMetadata('sqlite', 'default', true, {
+        projection: async () => emptyProjection,
+        ahead: (migrations) => void reported.push(migrations),
+      });
+      const first = metadata.refresh(recorded(slow));
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await metadata.refresh(recorded());
+      open();
+      await first;
+      expect(reported).toEqual([['unknown']]);
+    });
+  });
+
+  /** How often one load reads. */
+  const oneLoad = async () => {
+    const reads = { count: 0 };
+
+    await new SchemaMetadata('sqlite', 'default', false).refresh(catalog('c', undefined, reads));
+
+    return reads.count;
+  };
+
+  it('loads again when a transaction changes the schema while a load runs', async () => {
+    const metadata = new SchemaMetadata('sqlite', 'default', false);
+    const { gate: slow, open } = gate();
+    const reads = { count: 0 };
+    const loading = metadata.refresh(catalog('c', slow, reads));
+
+    metadata.hold({});
+    open();
+    await loading;
+    expect(reads.count).toBe(2 * (await oneLoad()));
+  });
+
+  it('loads again when a transaction that changed the schema ends while a load runs', async () => {
+    const metadata = new SchemaMetadata('sqlite', 'default', false);
+    const { gate: slow, open } = gate();
+    const reads = { count: 0 };
+    const changing = {};
+
+    metadata.hold(changing);
+    const loading = metadata.refresh(catalog('c', slow, reads));
+
+    metadata.release(changing);
+    open();
+    await loading;
+    expect(reads.count).toBe(2 * (await oneLoad()));
+  });
+
+  describe('through the driver, outside a transaction', () => {
+    /** Hands out a connection of its own each time; while `failing`, a read of the columns fails once the gate opens. */
+    function failingDriver() {
+      const { gate: slow, open } = gate();
+      const state = { failing: false, reads: 0 };
+      const connection = (): DatabaseConnection => ({
+        async executeQuery<R>(query: CompiledQuery): Promise<QueryResult<R>> {
+          if (query.sql.includes('lower(p.type)') && state.failing) {
+            state.reads++;
+            await slow;
+            throw new Error('the catalog is unreadable');
+          }
+
+          return { rows: [] };
+        },
+        async *streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> {},
+      });
+      const metadata = new SchemaMetadata('sqlite', 'default', false);
+      // As `pgsql`: several connections, no lock that lets one caller at a time through.
+      const driver = new MarmeonDriver(
+        {
+          init: async () => {},
+          acquireConnection: async () => connection(),
+          releaseConnection: async () => {},
+          beginTransaction: async () => {},
+          commitTransaction: async () => {},
+          rollbackTransaction: async () => {},
+          destroy: async () => {},
+        },
+        {
+          name: 'default',
+          driver: 'pgsql',
+          target: 'fake',
+          metadata,
+          deferred: { deferred: () => true, resolve: (query) => query },
+        },
+      );
+
+      return { driver, metadata, state, open };
+    }
+
+    const oneErrorFromOneRead = async (works: Promise<unknown>[], state: { reads: number }, open: () => void) => {
+      const settled = Promise.allSettled(works);
+
+      // Both are waiting for the load before it fails.
+      await new Promise((resolve) => setImmediate(resolve));
+      open();
+      const [first, second] = (await settled) as PromiseRejectedResult[];
+
+      expect(first!.reason).toMatchObject({ message: 'the catalog is unreadable' });
+      expect(second!.reason).toBe(first!.reason);
+      expect(state.reads).toBe(1);
+    };
+
+    it('fails two connections that are handed out with the error of one load', async () => {
+      const { driver, state, open } = failingDriver();
+
+      state.failing = true;
+      await oneErrorFromOneRead([driver.acquireConnection(), driver.acquireConnection()], state, open);
+    });
+
+    it('fails two statements that need the schema on two connections with the error of one load', async () => {
+      const { driver, metadata, state, open } = failingDriver();
+      const [one, two] = [await driver.acquireConnection(), await driver.acquireConnection()];
+
+      metadata.invalidate();
+      state.failing = true;
+      const query = CompiledQuery.raw('select 1');
+
+      await oneErrorFromOneRead([one.executeQuery(query), two.executeQuery(query)], state, open);
+    });
   });
 
   it('is stale after a schema change has run — also when it was loaded again while the change was under way', async () => {

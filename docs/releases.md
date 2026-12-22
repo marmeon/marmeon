@@ -111,8 +111,9 @@ An app needs TypeScript 7 and the options of the starter's `tsconfig.json`: `era
   dependency of the framework, not a peer. The shape of the builder (methods, `eb`, result types) is public API: a Kysely update
   that changes it comes only in a Marmeon major version, with an entry in the [upgrade guide](../UPGRADING.md). An update an app
   does not notice comes in a minor version, with a `Low` entry there. One exception: a type that Kysely corrects or
-  tightens, while the query it builds stays the same, may change in a minor or patch version. A column can become nullable where the
-  database returns `null`, or a parameter can refuse a value it took before. The release notes and the upgrade guide say what to change. Security fixes of Kysely are taken into every supported
+  tightens, while the query it builds stays the same, may change in a minor version, never in a patch. A column can become nullable
+  where the database returns `null`, or a parameter can refuse a value it took before. Your app then runs as before, but `tsc` can report
+  a new error. The [upgrade guide](../UPGRADING.md) lists each such type and what to write instead. Security fixes of Kysely are taken into every supported
   line. Which version that is: [database](database.md#kysely-and-its-version).
 - **`@faire/mjml-react`**: the components of `@marmeon/react/mail` stand on it, in an exact version that is a dependency of
   `@marmeon/react`. You never install or import it. The promise covers the API of `@marmeon/react/mail`: the names of its components,

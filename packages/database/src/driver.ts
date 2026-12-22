@@ -26,7 +26,7 @@ import {
 import { forgetConnectionKey } from './connection-key-state.ts';
 import { markEndedIsolation } from './deadlock.ts';
 import { EXCLUSIVE, exclusively, type Exclusive } from './exclusive-turns.ts';
-import { changesSchema, isRawSchemaChange, refusedLoad, type SchemaMetadata } from './metadata.ts';
+import { changesSchema, isRawSchemaChange, type SchemaMetadata } from './metadata.ts';
 import { noteMysqlDuplicate } from './mysql-duplicates.ts';
 import { transactionControls } from './mysql-transaction-control.ts';
 import { PREFIX, SECRET } from './placeholders.ts';
@@ -747,7 +747,8 @@ export class MarmeonDriver implements Driver {
 
     if (!checked) return connection;
     try {
-      await this.#context.metadata?.refresh(unlogged(connection), connection);
+      // The pinned connection of an isolation is inside its transaction.
+      await this.#context.metadata?.refresh(unlogged(connection), connection, connection === this.#pinned);
     } catch (error) {
       await this.#release(connection);
       throw error;
@@ -793,7 +794,7 @@ export class MarmeonDriver implements Driver {
     if (holders !== undefined) this.#holders.set(connection, holders + 1);
     this.#routed.set(frame, (this.#routed.get(frame) ?? 0) + 1);
     try {
-      await this.#context.metadata?.refresh(this.#loadView(unlogged(connection), frame), connection);
+      await this.#context.metadata?.refresh(this.#loadView(unlogged(connection), frame), connection, true);
       // The wait can outlast the transaction (or a savepoint around it): work that began before the end and arrives after it is refused here.
       this.#refuseEnded(frame);
     } catch (error) {
@@ -2053,6 +2054,8 @@ export class MarmeonDriver implements Driver {
           await metadata?.settle(frame ? this.#loadView(own, frame) : own, serial!, {
             limit: SCHEMA_CHANGE_WAIT_MS,
             name: this.#context.name,
+            // A transaction of Kysely's own has no frame: its open level tells.
+            inTransaction: frame !== undefined || (this.#depth.get(serial!) ?? 0) > 0,
           });
 
           return seen(() => deferred.resolve(query));
@@ -2110,14 +2113,9 @@ export class MarmeonDriver implements Driver {
    * finished or queued its end, because the connection is then back in the pool, or about to be, and the load would run outside the transaction
    * or in the middle of another caller's work. The check runs when a load statement queues, and once for a whole catalog read ({@link exclusively}):
    * what queued before the end runs inside the transaction, and a read is never cut off between setting its savepoint and search path and taking them back.
-   * The error is marked ({@link refusedLoad}) so that callers that waited for the load do not take it on.
    */
   #loadView(own: DatabaseConnection, frame: TransactionFrame): DatabaseConnection {
-    const refusal = () => {
-      const ended = this.#endedAround(frame);
-
-      return ended && refusedLoad(ended);
-    };
+    const refusal = () => this.#endedAround(frame);
 
     return {
       executeQuery: (query: CompiledQuery, ...rest: unknown[]) => {

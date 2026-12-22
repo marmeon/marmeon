@@ -556,6 +556,7 @@ export class Connections {
           name,
           poolMax: options.poolMax,
           onIdleError: (error) => this.#idleFailed(error),
+          onLentError: (error) => this.#lentFailed(error),
         });
       case 'mysql':
         return createMysqlDialect({
@@ -569,17 +570,25 @@ export class Connections {
     }
   }
 
-  /**
-   * Logs a failure of an idle connection (the server ended it, the network dropped it). It runs in the driver's `error` listener, where a
-   * throw would be an uncaught exception and a rejected promise an unhandled rejection, so the app's logger is guarded (as it is wherever
-   * this class logs inside a driver's or Kysely's call).
-   */
+  /** Logs a failure of an idle connection (the server ended it, the network dropped it). */
   #idleFailed(error: Error): void {
-    guardedLog(() =>
-      this.#logger.warn('An idle database connection failed; the pool replaces it', {
-        error: this.#redactor.text(error.message),
-      }),
-    );
+    this.#connectionFailed('An idle database connection failed; the pool replaces it', error);
+  }
+
+  /**
+   * Logs a failure of a connection in use: one between two statements, or a socket that closed or broke without a message from
+   * the server (or with one whose severity is translated), which also rejects a running query.
+   */
+  #lentFailed(error: Error): void {
+    this.#connectionFailed('A database connection failed while it was in use; the pool replaces it', error);
+  }
+
+  /**
+   * It runs in the driver's `error` listener, where a throw would be an uncaught exception and a rejected promise an unhandled
+   * rejection, so the app's logger is guarded (as it is wherever this class logs inside a driver's or Kysely's call).
+   */
+  #connectionFailed(message: string, error: Error): void {
+    guardedLog(() => this.#logger.warn(message, { error: this.#redactor.text(error.message) }));
   }
 
   /** @internal — the file of a SQLite connection as the app opens it; `undefined` for an in-memory database and for Postgres. */
