@@ -7,7 +7,15 @@ import { Connections } from './connections.ts';
 import type { Tables } from './types.ts';
 import { withinTransactionLevel } from './transaction-level.ts';
 import { migratorConnection } from './migrator-connection.ts';
-import { BESIDE_DB_TRANSACTION, SAVEPOINT_BESIDE, BESIDE_NESTED, CONCURRENT_LEVEL, LEVEL_TAKEN, OPEN_NESTED } from './driver.ts';
+import {
+  BESIDE_DB_TRANSACTION,
+  BESIDE_NESTED,
+  BESIDE_STATEMENT,
+  CONCURRENT_LEVEL,
+  LEVEL_TAKEN,
+  OPEN_NESTED,
+  SAVEPOINT_BESIDE,
+} from './driver.ts';
 
 // The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
 
@@ -271,6 +279,74 @@ describe.each(drivers)('a nested transaction() that outlives the transaction aro
     expect(x.error).toBeInstanceOf(TransactionError);
     expect((x.error as Error).message).toContain(BESIDE_NESTED);
     expect(nested.error).toBe(failure);
+    expect(outcome.resolved).toBe(true);
+    expect(await labels()).toEqual(['A']);
+    await following();
+  });
+
+  /**
+   * A nested transaction() Y that has written and waits, and beside it, in the outer callback's own call chain, a plain statement: the insert of
+   * 'X' or a select. Y ends after the statement was sent: it would have run inside Y's savepoint.
+   */
+  const besideStatement = async (y: 'throw' | 'return', statement: 'insert' | 'select') => {
+    const failure = new Rollback();
+    const yBegun = deferred();
+    const yGo = deferred();
+    let nested!: Promise<unknown>;
+    let sent!: { resolved: boolean; error: unknown };
+    const outer = settle(
+      connections.transaction(async () => {
+        await insert(1, 'A');
+        nested = connections.transaction(async () => {
+          await insert(2, 'Y');
+          yBegun.resolve();
+          await yGo.promise;
+          if (y === 'throw') throw failure;
+        });
+        await yBegun.promise;
+        sent = await settle(
+          statement === 'insert'
+            ? sql`insert into late_notes values (3, 'X')`.execute(connections.get())
+            : sql`select label from late_notes`.execute(connections.get()),
+        );
+        yGo.resolve();
+        await settle(nested);
+      }),
+    );
+    const outcome = await outer;
+
+    return { failure, outcome, sent, nested: await settle(nested) };
+  };
+
+  it("a statement sent beside a running nested transaction() is refused before it is sent, so the nested one's rollback takes back no reported write", async () => {
+    const { failure, outcome, sent, nested } = await besideStatement('throw', 'insert');
+
+    expect(sent.resolved).toBe(false);
+    expect(sent.error).toBeInstanceOf(TransactionError);
+    expect((sent.error as Error).message).toContain(BESIDE_STATEMENT);
+    expect(nested.error).toBe(failure);
+    expect(outcome.resolved).toBe(true);
+    expect(await labels()).toEqual(['A']);
+    await following();
+  });
+
+  it('a statement sent beside a running nested transaction() that then commits is refused as well, and the outer one commits its own row and the nested one', async () => {
+    const { outcome, sent, nested } = await besideStatement('return', 'insert');
+
+    expect((sent.error as Error).message).toContain(BESIDE_STATEMENT);
+    expect(nested.resolved).toBe(true);
+    expect(outcome.resolved).toBe(true);
+    expect(await labels()).toEqual(['A', 'Y']);
+    await following();
+  });
+
+  it("a select sent beside a running nested transaction() is refused too: it would read the nested level's rows that its rollback takes back", async () => {
+    const { outcome, sent, nested } = await besideStatement('throw', 'select');
+
+    expect(sent.resolved).toBe(false);
+    expect(sent.error).toBeInstanceOf(TransactionError);
+    expect((sent.error as Error).message).toContain(BESIDE_STATEMENT);
+    expect(nested.resolved).toBe(false);
     expect(outcome.resolved).toBe(true);
     expect(await labels()).toEqual(['A']);
     await following();

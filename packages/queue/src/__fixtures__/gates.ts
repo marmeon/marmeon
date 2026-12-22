@@ -1,4 +1,4 @@
-import { sql, type Connection } from '@marmeon/database';
+import type { Connection } from '@marmeon/database';
 
 export type Plugin = Parameters<Connection<any>['withPlugin']>[0];
 
@@ -56,7 +56,10 @@ export function gatedAtUnitStart(handle: Connection<any>, wait: () => Promise<un
   return gatedAtStatement(handle, startsUnit, wait);
 }
 
-/** Sends `select 1` through `trx` `count` times, one after the other: work to count, not time to wait. */
-export async function turns(trx: Connection<any>, count: number): Promise<void> {
-  for (let turn = 0; turn < count; turn += 1) await sql`select 1`.execute(trx);
+/**
+ * Gives the event loop `count` timer turns, one after the other: work to count, not a time to wait for. It sends nothing through `trx` (the argument keeps the
+ * call sites as they were): a plain statement sent beside a running unit through a transaction handle is refused, and a refused statement would end the wait.
+ */
+export async function turns(_trx: Connection<any>, count: number): Promise<void> {
+  for (let turn = 0; turn < count; turn += 1) await new Promise<void>((resolve) => setTimeout(resolve, 1));
 }

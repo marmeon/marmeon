@@ -718,6 +718,36 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     expect(await queue.size()).toBe(0);
   });
 
+  it('database queue: a dispatch beside a running nested connections.transaction() is refused and writes no job, and frees the lock of a unique job', async () => {
+    await using application = await app();
+    const queue = application.container.make(Queue);
+    const connections = application.container.make(Connections);
+    let refused: unknown;
+
+    await connections.transaction(async () => {
+      let begun!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>((resolve) => (begun = resolve));
+      const open = new Promise<void>((resolve) => (release = resolve));
+      const nested = connections.transaction(async () => {
+        await queue.dispatch(ContextJob, { n: 1 });
+        begun();
+        await open;
+      });
+
+      await started;
+      refused = await queue.dispatch(ContextJob, { n: 2 }, { unique: 'k' }).catch((error: unknown) => error);
+      release();
+      await nested;
+      // The nested one's own job is kept; the refused one wrote none and left its key free.
+      expect(await queue.dispatch(ContextJob, { n: 3 }, { unique: 'k' })).toEqual(expect.any(String));
+    });
+    expect(refused).toBeInstanceOf(TransactionError);
+    expect(await queue.size()).toBe(2);
+    // Only the two written jobs are announced; the refused dispatch fires no JobQueued.
+    expect(QueuedRecorder.seen).toHaveLength(2);
+  });
+
   describe('a unique job whose dispatch never gives a job', () => {
     /** A dispatch begun inside a transaction that runs only once `finish()` is called — after the transaction ended. */
     function late(run: () => Promise<unknown>): { readonly result: Promise<unknown>; readonly finish: () => void } {
