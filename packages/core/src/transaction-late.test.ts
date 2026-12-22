@@ -330,6 +330,34 @@ describe('a transaction on another connection that commits after the one around 
     expect(log).toEqual([...rolledBack('late'), 'outer cleanup done']);
   });
 
+  it('drops the work of a transaction called in a savepoint level that rolled back while it waited for its turn', async () => {
+    const log: string[] = [];
+    const turn = gate();
+    let late!: Promise<void>;
+
+    await on(owner, async (frame) => {
+      await settle(
+        runInSavepoint(frame, async () => {
+          late = runTransaction(
+            other,
+            'conn',
+            async () => register(log, 'late'),
+            async (run) => {
+              await turn.promise;
+
+              return run();
+            },
+          );
+          throw boom;
+        }),
+      );
+      turn.resolve();
+      await late;
+    });
+
+    expect(log).toEqual(rolledBack('late'));
+  });
+
   it('runs after-commit work of a transaction begun after the savepoint level rolled back by code that outlived it', async () => {
     const log: string[] = [];
     const rolled = gate();

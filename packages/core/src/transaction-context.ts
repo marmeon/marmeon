@@ -27,16 +27,18 @@ export class TransactionFrame {
   /** A transaction opened inside this one on the same connection (a savepoint), while it has not finished. */
   #child: TransactionFrame | undefined;
   /**
-   * The number the transaction began at; a number of its own, so a begin and an end never tie (see `Pending.since`).
+   * The number `transaction()` was called at, before it waited for its turn; a number of its own, so a begin and an end never tie
+   * (see `Pending.since`).
    * @internal
    */
-  readonly startedAt = ++registered;
+  readonly startedAt: number;
 
   /** @internal Built by runTransaction(). */
-  constructor(owner: object, label: string, parent: TransactionFrame | undefined) {
+  constructor(owner: object, label: string, parent: TransactionFrame | undefined, startedAt: number) {
     this.owner = owner;
     this.label = label;
     this.parent = parent;
+    this.startedAt = startedAt;
   }
 
   get state(): 'open' | 'committed' | 'rolled back' {
@@ -682,7 +684,9 @@ export async function runTransaction<R>(
   body: (frame: TransactionFrame) => Promise<R>,
   turn: <T>(run: () => Promise<T>) => Promise<T> = (run) => run(),
 ): Promise<R> {
-  const settle = await turn(() => runInside(owner, label, body));
+  // Taken before the turn: a level that rolls back while this one waits is one it was started in.
+  const startedAt = ++registered;
+  const settle = await turn(() => runInside(owner, label, startedAt, body));
 
   return settle();
 }
@@ -691,10 +695,11 @@ export async function runTransaction<R>(
 async function runInside<R>(
   owner: object,
   label: string,
+  startedAt: number,
   body: (frame: TransactionFrame) => Promise<R>,
 ): Promise<() => Promise<R>> {
   const parent = currentTransaction();
-  const frame = new TransactionFrame(owner, label, parent);
+  const frame = new TransactionFrame(owner, label, parent, startedAt);
 
   // Nested on the same connection: a savepoint — and only one at a time.
   transactionOf(owner)?.enterChild(frame);
