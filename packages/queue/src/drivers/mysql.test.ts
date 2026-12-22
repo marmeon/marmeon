@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { TestClock } from '@marmeon/core/testing';
 import { sql, type Connection, type Connections } from '@marmeon/database';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -1847,6 +1848,161 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
         }
       });
     }, 20_000);
+
+    describe('asked by several calls at once', () => {
+      /** The connection as the app's container wires it, with its check stopped at `stage` until `release` resolves: only the first call that gets there. */
+      const stoppedAt = (connections: Connections, stage: string) => {
+        const reached = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        let stopped = false;
+        let shapes = 0;
+        const stop = async (at: string) => {
+          if (at !== stage || stopped) return;
+          stopped = true;
+          reached.resolve();
+          await release.promise;
+        };
+        const wired = databaseQueueConnection(connections, 'default', 'mysql', {
+          tableHasColumn,
+          ambientConnectionKey,
+          ambientTransactionIsolation,
+        });
+
+        return {
+          reached,
+          release,
+          connection: {
+            ...wired,
+            db: watched(connections.get(), {
+              after: async (text) => {
+                // One statement on `information_schema.tables` per shape check: that of the first table, then that of the batches.
+                if (text.includes('from information_schema.tables')) await stop(++shapes === 1 ? 'first shape' : 'batches shape');
+              },
+            }),
+            hasPriority: async (through?: Connection<any>) => {
+              await stop('priority');
+
+              return wired.hasPriority!(through);
+            },
+            hasTables: async (through?: Connection<any>) => {
+              await stop('tables');
+
+              return wired.hasTables!(through);
+            },
+          },
+        };
+      };
+      const late = () =>
+        new Promise<string>((resolve) => setTimeout(() => resolve('waited for the other check'), 15_000).unref());
+
+      it.each(['first shape', 'tables', 'batches shape', 'priority'])(
+        'does not make a push inside a transaction wait for the check of another call: %s',
+        async (stage) => {
+          await withQueue(
+            async ({ connections, clock }) => {
+              const { connection, reached, release } = stoppedAt(connections!, stage);
+              const driver = new DatabaseQueueDriver(connection, { retryAfterSeconds: 90, clock });
+              const outside = driver.push('default', 'outside', 0);
+
+              await reached.promise;
+              const inside = connections!.transaction(() => driver.push('default', 'inside', 0)).then(() => 'pushed');
+
+              try {
+                expect(await Promise.race([inside, late()])).toBe('pushed');
+              } finally {
+                release.resolve();
+                await Promise.allSettled([inside, outside]);
+              }
+
+              await expect(outside).resolves.toBeTypeOf('string');
+              expect(await driver.size('default')).toBe(2);
+            },
+            { priorities: true, batches: true },
+          );
+        },
+        30_000,
+      );
+
+      it.each(['first shape', 'tables', 'batches shape', 'priority'])(
+        'does not make a push through using(trx) wait for the check of another call: %s',
+        async (stage) => {
+          await withQueue(
+            async ({ connections, clock }) => {
+              const { connection, reached, release } = stoppedAt(connections!, stage);
+              const driver = new DatabaseQueueDriver(connection, { retryAfterSeconds: 90, clock });
+              const outside = driver.push('default', 'outside', 0);
+
+              await reached.promise;
+              const inside = connections!
+                .get<any>()
+                .transaction()
+                .execute((trx: Connection<any>) => driver.using(trx).push('default', 'inside', 0))
+                .then(() => 'pushed');
+
+              try {
+                expect(await Promise.race([inside, late()])).toBe('pushed');
+              } finally {
+                release.resolve();
+                await Promise.allSettled([inside, outside]);
+              }
+
+              await expect(outside).resolves.toBeTypeOf('string');
+              expect(await driver.size('default')).toBe(2);
+            },
+            { priorities: true, batches: true },
+          );
+        },
+        30_000,
+      );
+
+      it('does not make the failed-job store inside a transaction wait for the check of another call', async () => {
+        await withQueue(async ({ connections }) => {
+          const { connection, reached, release } = stoppedAt(connections!, 'first shape');
+          const failed = new DatabaseFailedJobStore(connection);
+          const outside = failed.all();
+
+          await reached.promise;
+          const inside = connections!.transaction(() => failed.all()).then((jobs) => jobs.length);
+
+          try {
+            expect(await Promise.race([inside, late()])).toBe(0);
+          } finally {
+            release.resolve();
+            await Promise.allSettled([inside, outside]);
+          }
+
+          expect(await outside).toEqual([]);
+        });
+      }, 30_000);
+
+      it('does not fail a call with the finished transaction of another call that started the check', async () => {
+        await withQueue(
+          async ({ connections, clock }) => {
+            // Work a transaction started and nobody waited for: it goes on in the call chain of a transaction that has ended.
+            const leftBehind = await connections!.transaction(async () => AsyncLocalStorage.snapshot());
+            const { connection } = stoppedAt(connections!, 'nowhere');
+            const driver = new DatabaseQueueDriver(connection, { retryAfterSeconds: 90, clock });
+            const failed = new DatabaseFailedJobStore(connection);
+
+            for (const [what, call, expected] of [
+              ['size', () => driver.size('default'), 0],
+              ['priorities', () => driver.priorities(), true],
+              ['failed jobs', () => failed.all(), []],
+            ] as const) {
+              const first = Promise.resolve(leftBehind<unknown, []>(call)).then(
+                () => 'answered',
+                (error: unknown) => String(error),
+              );
+              const second = call();
+
+              await expect(second, what).resolves.toEqual(expected);
+              expect(await first, what).toMatch(/transaction/i);
+            }
+          },
+          { priorities: true, batches: true },
+        );
+      }, 30_000);
+    });
 
     it('names a missing column', async () => {
       await withQueue(async ({ connections, clock }) => {

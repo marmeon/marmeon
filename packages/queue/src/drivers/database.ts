@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { SystemClock, type Clock } from '@marmeon/core';
+import { FirstUseCheck, type CheckAnswer } from '@marmeon/core/internal';
 import type { Connection, Transaction } from '@marmeon/database';
 import type { MysqlColumnShape, MysqlTableShape } from '@marmeon/database/internal';
 import {
@@ -173,6 +174,9 @@ export const COMPOSITION_TABLES_MISSING =
 export const PRIORITY_COLUMN_MISSING =
   "has no integer column `priority` that this process knows of: run marmeon make:queue-table (or marmeon publish @marmeon/queue, if your app publishes the queue's migrations) and marmeon migrate (rename a column `priority` of your own first), then restart the processes that dispatch or work jobs.";
 
+/** How the shape checks of the driver's tables name them. */
+const QUEUE_TABLES = { what: 'QUEUE_DRIVER=database', command: 'marmeon make:queue-table' };
+
 const BATCHES = { what: 'Job batches, flows and stored results of the database queue' };
 
 /** The most values one statement binds. */
@@ -229,9 +233,19 @@ function asInteger(sql: Sql, driver: QueueSqlDriver, value: number | null) {
   return driver === 'mysql' ? sql`cast(${value} as signed)` : sql`cast(${value} as integer)`;
 }
 
-/** Whether statements on `connection` run inside a transaction this code does not own: the app's (`inTransaction`), or a transaction handle (`using(trx)`). */
-function joinsTransaction(connection: DatabaseQueueConnection): boolean {
-  return (connection.inTransaction?.() ?? false) || (connection.db as { isTransaction?: boolean }).isTransaction === true;
+/** Whether statements on `db`, by default that of `connection`, run inside a transaction this code does not own: the app's (`inTransaction`), or a transaction handle (`using(trx)`). */
+function joinsTransaction(connection: DatabaseQueueConnection, db: Connection<any> = connection.db): boolean {
+  return (db as { isTransaction?: boolean }).isTransaction === true || (connection.inTransaction?.() ?? false);
+}
+
+/**
+ * What a connection answered about its schema. An answer taken while a transaction of this process changes the schema cannot be kept: the change may roll back. It counts as
+ * `false` for everyone who shares the question, until the first answer that can be kept: a priority is refused, or no store of batches and results is offered, and the statements that need neither run on either outcome.
+ */
+function schemaAnswer(answer: boolean | { readonly found: boolean; readonly keep: boolean } | undefined): CheckAnswer<boolean> {
+  if (typeof answer !== 'object') return { value: answer === true, keep: true };
+
+  return { value: answer.keep && answer.found, keep: answer.keep };
 }
 
 /** What a claim of the database queue on MySQL inside a transaction is told when that transaction was not begun at READ COMMITTED. See `docs/queues.md#mysql`. */
@@ -1682,12 +1696,12 @@ export class DatabaseQueueDriver implements QueueDriver {
   readonly #retryAfterSeconds: number;
   readonly #pickBounds: PickBounds;
   readonly #cache: ModuleCache = {};
-  #column: Promise<boolean> | undefined;
-  #tables: Promise<boolean> | undefined;
+  readonly #column = new FirstUseCheck<boolean>();
+  readonly #tables = new FirstUseCheck<boolean>();
   /** MySQL: the check of the shape of `jobs`, kept once it passed. */
-  #shapeChecked: Promise<string> | undefined;
+  readonly #shapeChecked = new FirstUseCheck<string>();
   /** MySQL: the check of the shape of the tables of batches and results, kept once it passed. */
-  #compositionChecked: Promise<void> | undefined;
+  readonly #compositionChecked = new FirstUseCheck();
   /** The transaction of the app this driver writes through (`using(trx)`), if it is one. */
   #transaction: Transaction<any> | undefined;
 
@@ -1723,12 +1737,12 @@ export class DatabaseQueueDriver implements QueueDriver {
           // Asked for MySQL connections only.
           if (parent.driver !== 'mysql') throw new Error('Only a MySQL connection has a shape check of jobs.');
 
-          return this.#checkMysql(db, parent.requireMysqlTables);
+          return this.#checkMysql(parent, db);
         },
         compositionChecked: async () => {
           const parent = await use(outer, this.#cache);
 
-          if (parent.driver === 'mysql') await this.#requireCompositionShape(db, parent.requireMysqlTables);
+          if (parent.driver === 'mysql') await this.#requireCompositionShape(parent, db);
         },
       }),
       {
@@ -1744,59 +1758,32 @@ export class DatabaseQueueDriver implements QueueDriver {
   }
 
   /**
-   * Whether the jobs table has the column `priority`: exactly what the connection's schema metadata says, asked once and kept (a failing
+   * Whether the jobs table has the column `priority`: exactly what the connection's schema metadata says, asked until an answer can be kept (a failing
    * load is not kept, it throws like any other operation; an answer taken while a transaction or migration of this process changes the
    * schema is not kept either, and counts as no column). A connection that cannot tell counts as a table without it.
    */
-  priorities(through?: Connection<any>): Promise<boolean> {
-    if (this.#column) return this.#column;
-    const asked = this.#connection()
-      .then(async (connection) => {
-        const answer = await connection.hasPriority?.(through);
+  async priorities(through?: Connection<any>): Promise<boolean> {
+    if (this.#column.kept) return this.#column.kept.value;
+    const connection = await this.#connection();
 
-        // An answer taken while a transaction of this process changes the schema cannot be kept: the change may roll back. It counts as
-        // `false` for everyone who shares the question, a priority is refused until the first answer that can be kept, and the statements
-        // of a table without the column run on either outcome.
-        if (typeof answer === 'object' && !answer.keep) {
-          if (this.#column === asked) this.#column = undefined;
-
-          return false;
-        }
-
-        return typeof answer === 'object' ? answer.found : answer === true;
-      })
-      .catch((error: unknown) => {
-        if (this.#column === asked) this.#column = undefined;
-        throw error;
-      });
-
-    return (this.#column = asked);
+    return this.#column.run(
+      async () => schemaAnswer(await connection.hasPriority?.(through)),
+      () => joinsTransaction(connection, through),
+    );
   }
 
   /**
    * Whether the tables of job batches and results exist with every column the store writes: asked and remembered like {@link priorities}
    * (not while a transaction or migration of this process changes the schema). A connection that cannot tell counts as without them.
    */
-  #hasTables(through?: Connection<any>): Promise<boolean> {
-    if (this.#tables) return this.#tables;
-    const asked = this.#connection()
-      .then(async (connection) => {
-        const answer = await connection.hasTables?.(through);
+  async #hasTables(through?: Connection<any>): Promise<boolean> {
+    if (this.#tables.kept) return this.#tables.kept.value;
+    const connection = await this.#connection();
 
-        if (typeof answer === 'object' && !answer.keep) {
-          if (this.#tables === asked) this.#tables = undefined;
-
-          return false;
-        }
-
-        return typeof answer === 'object' ? answer.found : answer === true;
-      })
-      .catch((error: unknown) => {
-        if (this.#tables === asked) this.#tables = undefined;
-        throw error;
-      });
-
-    return (this.#tables = asked);
+    return this.#tables.run(
+      async () => schemaAnswer(await connection.hasTables?.(through)),
+      () => joinsTransaction(connection, through),
+    );
   }
 
   /**
@@ -1819,10 +1806,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   async #tablesChecked(connection: Used, through?: Connection<any>): Promise<boolean> {
     if (!(await this.#hasTables(through))) return false;
     if (connection.driver === 'mysql')
-      await (
-        connection.compositionChecked ??
-        (() => this.#requireCompositionShape(through ?? connection.db, connection.requireMysqlTables))
-      )();
+      await (connection.compositionChecked ?? (() => this.#requireCompositionShape(connection, through ?? connection.db)))();
 
     return true;
   }
@@ -1838,30 +1822,29 @@ export class DatabaseQueueDriver implements QueueDriver {
 
     return {
       ...connection,
-      idIndex: await (connection.keysChecked ?? (() => this.#checkMysql(connection.db, connection.requireMysqlTables)))(),
+      idIndex: await (connection.keysChecked ?? (() => this.#checkMysql(connection, connection.db)))(),
     };
   }
 
   /** MySQL: the shape of `jobs`, and of the tables of batches and results when they exist; each check is kept once it passed. */
-  async #checkMysql(db: Connection<any>, check: Modules['requireMysqlTables']): Promise<string> {
-    const idIndex = await this.#requireShape(db, check);
+  async #checkMysql(connection: Used, db: Connection<any>): Promise<string> {
+    const idIndex = await this.#requireShape(connection, db);
 
-    if (await this.#hasTables(db)) await this.#requireCompositionShape(db, check);
+    if (await this.#hasTables(db)) await this.#requireCompositionShape(connection, db);
 
     return idIndex;
   }
 
   /** MySQL: the shape check of the tables of batches and results; kept once it passed, a refusal is checked again by the next call. */
-  #requireCompositionShape(db: Connection<any>, check: Modules['requireMysqlTables']): Promise<void> {
-    return (this.#compositionChecked ??= check(db, COMPOSITION_TABLE_SHAPES, {
-      what: 'QUEUE_DRIVER=database',
-      command: 'marmeon make:queue-table',
-    })
-      .then(() => undefined)
-      .catch((error: unknown) => {
-        this.#compositionChecked = undefined;
-        throw error;
-      }));
+  #requireCompositionShape(connection: Used, db: Connection<any>): Promise<void> {
+    return this.#compositionChecked.run(
+      async () => {
+        await connection.requireMysqlTables(db, COMPOSITION_TABLE_SHAPES, QUEUE_TABLES);
+
+        return { value: undefined, keep: true };
+      },
+      () => joinsTransaction(connection, db),
+    );
   }
 
   /** The connection, and whether `jobs` has the column — asked first by every operation that writes or claims. */
@@ -1872,23 +1855,18 @@ export class DatabaseQueueDriver implements QueueDriver {
   }
 
   /** MySQL: the shape check of `jobs` (`requireMysqlTables`); kept once it passed, a refusal is checked again by the next call. */
-  #requireShape(db: Connection<any>, check: Modules['requireMysqlTables']): Promise<string> {
-    return (this.#shapeChecked ??= check(db, [JOBS_TABLE_SHAPE], {
-      what: 'QUEUE_DRIVER=database',
-      command: 'marmeon make:queue-table',
-    })
-      .then((keys) => {
-        const idIndex = keys.get(JOBS_TABLE);
+  #requireShape(connection: Used, db: Connection<any>): Promise<string> {
+    return this.#shapeChecked.run(
+      async () => {
+        const idIndex = (await connection.requireMysqlTables(db, [JOBS_TABLE_SHAPE], QUEUE_TABLES)).get(JOBS_TABLE);
 
         // Fail closed: a check that names no index is no proof of the index the lock hints.
         if (idIndex === undefined) throw new Error(`The shape check of ${JOBS_TABLE} named no unique index on its id.`);
 
-        return idIndex;
-      })
-      .catch((error: unknown) => {
-        this.#shapeChecked = undefined;
-        throw error;
-      }));
+        return { value: idIndex, keep: true };
+      },
+      () => joinsTransaction(connection, db),
+    );
   }
 
   /** A priority as the table takes it: a whole number from -1000 to 1000, and other than 0 only with the column. Throws a `QueueError` before any SQL. */
@@ -2909,7 +2887,7 @@ export class DatabaseFailedJobStore implements FailedJobStore {
   readonly #connection: () => Promise<DatabaseQueueConnection>;
   readonly #cache: ModuleCache = {};
   /** MySQL: the check of the shape of `failed_jobs`, kept once it passed. */
-  #shapeChecked: Promise<void> | undefined;
+  readonly #shapeChecked = new FirstUseCheck();
 
   constructor(connection: DatabaseQueueConnection | (() => Promise<DatabaseQueueConnection>)) {
     this.#connection = typeof connection === 'function' ? connection : async () => connection;
@@ -2920,17 +2898,17 @@ export class DatabaseFailedJobStore implements FailedJobStore {
     const connection = await use(this.#connection, this.#cache);
 
     if (connection.driver === 'mysql') {
-      this.#shapeChecked ??= connection
-        .requireMysqlTables(connection.db, [FAILED_JOBS_TABLE_SHAPE], {
-          what: 'QUEUE_FAILED_DRIVER=database',
-          command: 'marmeon make:queue-table',
-        })
-        .then(() => undefined)
-        .catch((error: unknown) => {
-          this.#shapeChecked = undefined;
-          throw error;
-        });
-      await this.#shapeChecked;
+      await this.#shapeChecked.run(
+        async () => {
+          await connection.requireMysqlTables(connection.db, [FAILED_JOBS_TABLE_SHAPE], {
+            what: 'QUEUE_FAILED_DRIVER=database',
+            command: 'marmeon make:queue-table',
+          });
+
+          return { value: undefined, keep: true };
+        },
+        () => joinsTransaction(connection),
+      );
     }
 
     return connection;
