@@ -2307,7 +2307,7 @@ What can still deadlock with a deletion:
 - A new password, by a change or a reset, on MySQL too: it takes the sign-ins first and the account's row in `users` second. On Postgres this also holds for an account that a listener refuses to delete, because the call holds its sign-ins until it commits.
 - The confirmation of a new address: it takes the row in `email_changes` first and the account's row second.
 - New recovery codes that are taken out again, because the session ended while they were stored: they are locked in another order.
-- A transaction of yours that holds a row the deletion takes, such as a sign-in, and then needs the account's row.
+- A transaction of yours that holds a row the deletion takes later, such as an API token or a row that a listener of `AccountDeleting` locks, and then needs the account's row, a sign-in or a passkey. The same goes for one that holds a sign-in and then needs the account's row.
 - When one call deletes several accounts, `auth:prune-tokens` and `auth:end-all-sessions`: they take the API tokens, the reset links and the changes of address in storage order, and `auth:end-all-sessions` the rows in `users` too. With an index of your own on `user_id` of the API tokens, this can happen with one account as well.
 
 One side fails with the deadlock error, and its transaction rolls back whole. A reset that loses has used up its link, so the owner asks for a new one. `auth:prune-tokens`, `auth:prune-unverified` and `auth:end-all-sessions` are safe to run again.
