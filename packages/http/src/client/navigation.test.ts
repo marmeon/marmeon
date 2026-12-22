@@ -245,10 +245,12 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     function slowBoot(
       win: FakeWindow,
       initial: PageObject,
-      options: Pick<ConstructorParameters<typeof Navigator>[0], 'loadLayers'> = {},
+      options: Pick<ConstructorParameters<typeof Navigator>[0], 'loadLayers' | 'cacheSize'> = {},
     ) {
       const held = new Map<string, () => void>();
       const hold = new Set<string>();
+      /** Pages whose render fails — their view's code is gone. */
+      const broken = new Set<string>();
       const shown: string[] = [];
       const owners = new Map<string, RegionOwner>();
       const navigator = new Navigator({
@@ -262,6 +264,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
             await new Promise<void>((release) => held.set(next.url, release));
           }
 
+          if (broken.has(next.url)) throw new Error('view code gone');
           if (signal?.aborted) return;
           shown.push(next.url);
         },
@@ -269,7 +272,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
       navigator.start();
 
-      return { navigator, held, hold, shown, owners };
+      return { navigator, held, hold, broken, shown, owners };
     }
 
     it('lets a newer visit win when an older one’s view is still loading', async () => {
@@ -924,6 +927,291 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
         await settle();
         expect(fired).toEqual([]);
         release();
+        await settle();
+        expect(fired).toEqual(['m1 on /start']);
+      });
+
+      /** An instant visit to `/c` (gated) from `/start`: its placeholder is what was rendered last. */
+      async function placeholderUp({ fragment = false } = {}) {
+        const win = new FakeWindow(`${ORIGIN}/start`);
+        const answers = new Map<string, ReturnType<typeof gate>>();
+        const answer = (path: string) => answers.get(path) ?? answers.set(path, gate()).get(path)!;
+
+        win.handler = (url) => answer(new URL(url).pathname).promise;
+
+        const booted = slowBoot(win, page('/start'));
+        const fired = watch(booted.navigator, booted.shown);
+        const core = booted.navigator.use(defineFeature('test-core', (host) => host));
+
+        booted.navigator.use(instant);
+        if (fragment) {
+          // A fragment link's entry (`null` state) after the page's own, and on it.
+          win.entries.push(new FakeEntry(`${ORIGIN}/start#links`));
+          win.forward();
+          await settle();
+        }
+
+        const visit = booted.navigator.visit('/c', { instant: { component: 'C' } });
+
+        await settle();
+        expect(booted.shown).toEqual(['/c']);
+
+        return { ...booted, win, core, fired, visit, answer };
+      }
+
+      it('a message waiting when an instant visit fails fires once on the page that stays — not on the placeholder', async () => {
+        const { core, visit, answer, fired } = await placeholderUp();
+
+        core.inbox.push(message('m1') as never);
+        answer('/c').reject(new TypeError('offline'));
+        await visit;
+        await settle();
+        expect(fired).toEqual(['m1 on /start']);
+      });
+
+      it('a message an action held during an instant visit that fails fires once on the page that stays', async () => {
+        const { core, visit, answer, fired } = await placeholderUp();
+
+        actionHost(core).flash([message('a') as never]);
+        expect(fired).toEqual([]);
+        answer('/c').reject(new TypeError('offline'));
+        await visit;
+        await settle();
+        expect(fired).toEqual(['a on /start']);
+      });
+
+      it('the messages of an instant visit’s failure page fire on the page that stays — not on the placeholder', async () => {
+        const { visit, answer, fired } = await placeholderUp();
+        const failure = { ...page('/c'), flash: [message('m1')] as never };
+
+        answer('/c').open(new Response(JSON.stringify(failure), { status: 500, headers: { [PAGE_HEADER]: PROTOCOL_VERSION } }));
+        await visit;
+        await settle();
+        expect(fired).toEqual(['m1 on /start']);
+      });
+
+      it('while the page under a failed instant visit is still being redrawn, an action ending meanwhile does not fire', async () => {
+        const { core, hold, held, visit, answer, fired } = await placeholderUp();
+
+        core.inbox.push(message('m1') as never);
+        hold.add('/start');
+        answer('/c').reject(new TypeError('offline'));
+        await visit;
+        await settle();
+        expect(held.has('/start')).toBe(true);
+        actionHost(core).flash([message('a') as never]);
+        expect(fired).toEqual([]);
+        held.get('/start')!();
+        await settle();
+        expect(fired).toEqual(['m1 on /start', 'a on /start']);
+      });
+
+      it('a redraw that rejects after a failed instant visit does not hold the message back — it fires once', async () => {
+        const { core, broken, visit, answer, fired } = await placeholderUp();
+        // The redraw's rejection is meant to stay unhandled: it reaches the app's error reporting. This one is taken here,
+        // every other one still reaches the runner.
+        const others = process.listeners('unhandledRejection');
+        const rejected: unknown[] = [];
+
+        process.removeAllListeners('unhandledRejection');
+        process.on('unhandledRejection', (reason, promise) => {
+          if (reason instanceof Error && reason.message === 'view code gone') rejected.push(reason);
+          else for (const other of others) other(reason, promise);
+        });
+        try {
+          core.inbox.push(message('m1') as never);
+          broken.add('/start');
+          answer('/c').reject(new TypeError('offline'));
+          await visit;
+          await settle();
+          await settle();
+          expect(rejected).toHaveLength(1);
+          expect(fired).toEqual(['m1 on /c']);
+        } finally {
+          process.removeAllListeners('unhandledRejection');
+          for (const other of others) process.on('unhandledRejection', other);
+        }
+      });
+
+      it('an instant visit that lands fires its messages with its page', async () => {
+        const { visit, answer, fired } = await placeholderUp();
+
+        answer('/c').open(pageResponse({ ...page('/d'), flash: [message('m1')] as never }));
+        await visit;
+        expect(fired).toEqual(['m1 on /d']);
+      });
+
+      it('after an instant visit landed, a later message fires — the placeholder holds nothing any more', async () => {
+        const { core, visit, answer, fired } = await placeholderUp();
+
+        answer('/c').open(pageResponse(page('/d')));
+        await visit;
+        await settle();
+        actionHost(core).flash([message('a') as never]);
+        expect(fired).toEqual(['a on /d']);
+      });
+
+      it('Back from memory during an instant visit fires what waits on that page — and a later message too', async () => {
+        const win = new FakeWindow(`${ORIGIN}/start`);
+        const open = gate();
+
+        win.handler = (url) => {
+          const path = new URL(url).pathname;
+
+          return path === '/c' ? open.promise : pageResponse(page(path));
+        };
+
+        const { navigator, shown } = slowBoot(win, page('/start'));
+        const fired = watch(navigator, shown);
+        const core = navigator.use(defineFeature('test-core', (host) => host));
+
+        navigator.use(instant);
+        await navigator.visit('/b');
+        const visit = navigator.visit('/c', { instant: { component: 'C' } });
+
+        await settle();
+        core.inbox.push(message('m1') as never);
+        win.back();
+        await settle();
+        open.open(pageResponse(page('/c')));
+        await visit;
+        await settle();
+        expect(fired).toEqual(['m1 on /start']);
+        actionHost(core).flash([message('a') as never]);
+        expect(fired).toEqual(['m1 on /start', 'a on /start']);
+      });
+
+      it('Back to an evicted entry during an instant visit, overtaken by a visit that fails, does not hold messages for good', async () => {
+        const win = new FakeWindow(`${ORIGIN}/a`);
+        const gates = new Map<string, ReturnType<typeof gate>>();
+        const gated = new Set<string>();
+
+        win.handler = (url) => {
+          const path = new URL(url).pathname;
+
+          if (!gated.has(path)) return pageResponse(page(path));
+          const held = gate();
+
+          gates.set(path, held);
+
+          return held.promise;
+        };
+
+        const { navigator, shown } = slowBoot(win, page('/a'), { cacheSize: 1 });
+        const fired = watch(navigator, shown);
+        const core = navigator.use(defineFeature('test-core', (host) => host));
+
+        navigator.use(instant);
+        await navigator.visit('/b');
+        await navigator.visit('/c');
+        gated.add('/b').add('/d').add('/e');
+        void navigator.visit('/d', { instant: { component: 'D' } });
+        await settle();
+        core.inbox.push(message('m1') as never);
+        win.back();
+        await settle();
+        // The entry's page is asked for again.
+        expect(gates.has('/b')).toBe(true);
+        gates.get('/d')!.reject(new DOMException('aborted', 'AbortError'));
+        await settle();
+        expect(fired).toEqual([]);
+        const failing = navigator.visit('/e');
+
+        await settle();
+        expect(fired).toEqual([]);
+        gates.get('/e')!.reject(new TypeError('offline'));
+        await failing;
+        await settle();
+        // The placeholder stays on screen because nothing draws after it — the point here is that the message is not withheld.
+        expect(fired).toEqual(['m1 on /d']);
+        actionHost(core).flash([message('a') as never]);
+        expect(fired).toEqual(['m1 on /d', 'a on /d']);
+      });
+
+      it('Forward to a layer no longer in memory during an instant visit, its request failing, does not hold messages for good', async () => {
+        const win = new FakeWindow(`${ORIGIN}/a`);
+        const gates = new Map<string, ReturnType<typeof gate>>();
+        const gated = new Set<string>();
+
+        win.handler = (url) => {
+          const path = new URL(url).pathname;
+
+          if (gated.has(path)) {
+            const held = gate();
+
+            gates.set(path, held);
+
+            return held.promise;
+          }
+
+          return pageResponse(path === '/a/edit' ? { ...page(path), layer: { key: 'users/Edit', base: '/a' } } : page(path));
+        };
+
+        const { navigator, shown } = slowBoot(win, page('/a'), { loadLayers: async () => layers });
+        const fired = watch(navigator, shown);
+        const core = navigator.use(defineFeature('test-core', (host) => host));
+
+        navigator.use(instant);
+        await navigator.visit('/a/edit', { layer: true });
+        // Closed, it is forgotten: Forward asks the server again.
+        await navigator.layers[0]!.close();
+        await settle();
+        gated.add('/a/edit').add('/d');
+        void navigator.visit('/d', { instant: { component: 'D' } });
+        await settle();
+        core.inbox.push(message('m1') as never);
+        win.forward();
+        await settle();
+        expect(gates.has('/a/edit')).toBe(true);
+        gates.get('/d')!.reject(new DOMException('aborted', 'AbortError'));
+        await settle();
+        expect(fired).toEqual([]);
+        gates.get('/a/edit')!.reject(new TypeError('offline'));
+        await settle();
+        // The placeholder stays on screen because nothing draws after it — the point here is that the message is not withheld.
+        expect(fired).toEqual(['m1 on /d']);
+        actionHost(core).flash([message('a') as never]);
+        expect(fired).toEqual(['m1 on /d', 'a on /d']);
+      });
+
+      it.runIf(path === 'history')(
+        'Back from a fragment’s entry during an instant visit, without layers, does not hold messages for good',
+        async () => {
+          const { win, core, visit, answer, fired } = await placeholderUp({ fragment: true });
+
+          core.inbox.push(message('m1') as never);
+          win.back();
+          await settle();
+          expect(fired).toEqual([]);
+          answer('/c').reject(new DOMException('aborted', 'AbortError'));
+          await visit;
+          await settle();
+          // The placeholder stays on screen because nothing draws after it — the point here is that the message is not withheld.
+          expect(fired).toEqual(['m1 on /c']);
+          actionHost(core).flash([message('a') as never]);
+          expect(fired).toEqual(['m1 on /c', 'a on /c']);
+        },
+      );
+
+      it('a redraw ending after a newer instant visit showed its placeholder does not let messages fire over it', async () => {
+        const { navigator, core, hold, held, visit, answer, fired } = await placeholderUp();
+
+        hold.add('/start');
+        answer('/c').reject(new TypeError('offline'));
+        await visit;
+        await settle();
+        const older = held.get('/start')!;
+        const newer = navigator.visit('/e', { instant: { component: 'E' } });
+
+        await settle();
+        older();
+        await settle();
+        core.inbox.push(message('m1') as never);
+        answer('/e').reject(new TypeError('offline'));
+        await newer;
+        await settle();
+        expect(fired).toEqual([]);
+        held.get('/start')!();
         await settle();
         expect(fired).toEqual(['m1 on /start']);
       });

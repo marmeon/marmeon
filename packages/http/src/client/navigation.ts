@@ -370,6 +370,12 @@ export class Navigator {
   #awaited: AbortSignal | undefined;
   /** The page render under way (`#show`, `#arrive`): a later one, Back/Forward or leaving the document aborts it. */
   #drawing: AbortController | undefined;
+  /**
+   * The instant visit's placeholder on screen, a token of its own each: no flash message fires over it while a draw may still
+   * replace it. Cleared when a later draw is through (rendered, failed or dropped — unless a newer placeholder showed
+   * meanwhile), or when Back/Forward ended the visit without one.
+   */
+  #placeholder: object | undefined;
   /** Requests in the background (`visit.async`): they die with the document's pages when it is left. */
   readonly #background = new Set<AbortController>();
   /** Development only: the routes (or paths) already warned about as slow — once each per document. */
@@ -486,7 +492,11 @@ export class Navigator {
           return false;
         }
       },
-      render: (page, renderOptions) => this.#render(page, renderOptions),
+      render: (page, renderOptions) => {
+        if (renderOptions.placeholder) this.#placeholder = {};
+
+        return this.#render(page, renderOptions);
+      },
       draw: async (page, drawOptions, visitSignal) => {
         await this.#draw(page, drawOptions);
         // A render dropped as stale leaves the messages in the inbox: they fire with the page that lands.
@@ -1259,6 +1269,9 @@ export class Navigator {
     const stack = this.#first('stack', state.key) ?? (core.cache.get(state.key) && { page: state.key });
 
     if (stack) return this.#arriveAt(state, stack, own);
+    // The server is asked, and that request can fail or be overtaken without anything drawing: the placeholder holds the messages
+    // no longer (while it runs, the visit under way holds what waits).
+    this.#placeholder = undefined;
     this.#all('popped');
     if (!this.#first('restore', state)) await this.#restore(state.url, state.key, core.scroll.of(state));
   }
@@ -1273,7 +1286,11 @@ export class Navigator {
 
     try {
       if (stack.page === core.key && !core.left) {
-        await this.#first('rearrange', stack, own);
+        const rearranged = this.#first('rearrange', stack, own);
+
+        // Nothing over the page changes (no layers attached): nothing draws, so the placeholder holds the messages no longer.
+        if (rearranged === undefined) this.#placeholder = undefined;
+        await rearranged;
 
         return;
       }
@@ -1435,7 +1452,8 @@ export class Navigator {
       if (this.#visiting === visit) this.#setVisiting(undefined);
       this.#background.delete(controller);
       // Messages of an answer that did not land (moved on meanwhile, a failure page): they were taken — they fire anyway, once no
-      // newer visit is under way or drawing (its page is not on screen yet: its messages wait for it, and its draw flushes them).
+      // newer visit is under way or drawing (its page is not on screen yet: its messages wait for it, and its draw flushes them)
+      // and no instant visit's placeholder is up.
       this.#flushFlashWhenIdle();
       events.emit('finish', callbacks.onFinish, visit);
     }
@@ -1680,11 +1698,12 @@ export class Navigator {
   }
 
   /**
-   * Fires what waits — unless a page is drawing (its draw, or its end, fires it): the inbox when no visit's answer is still on
-   * its way, what actions held once no visit is under way at all.
+   * Fires what waits — unless a page is drawing (its draw, or its end, fires it) or an instant visit's placeholder is on screen
+   * (then once a later draw is through or has failed, or Back/Forward ended the visit without one): the inbox when no visit's
+   * answer is still on its way, what actions held once no visit is under way at all.
    */
   #flushFlashWhenIdle(): void {
-    if (this.#drawing !== undefined) return;
+    if (this.#drawing !== undefined || this.#placeholder !== undefined) return;
     if (this.#mayFire(undefined)) this.#flushFlash();
     if (this.#inFlight === undefined) this.#releaseHeld();
   }
@@ -1698,8 +1717,13 @@ export class Navigator {
   async #draw(page: PageObject, options: DrawOptions, how?: 'push' | 'replace' | 'traverse', keep = false): Promise<void> {
     this.#all('draw');
     const run = () => this.#render(page, { owner: this.#core.owner, layers: [], ...this.#extras(), ...options });
+    const placeholder = this.#placeholder;
 
-    await ((how && this.#first('swap', run, how, keep)) ?? run());
+    try {
+      await ((how && this.#first('swap', run, how, keep)) ?? run());
+    } finally {
+      if (this.#placeholder === placeholder) this.#placeholder = undefined;
+    }
   }
 
   #setVisiting(visit: Visit | undefined): void {

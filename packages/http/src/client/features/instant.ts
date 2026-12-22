@@ -21,7 +21,19 @@ export interface InstantShown {
 
 type InstantCore = Pick<
   FeatureHost,
-  'window' | 'scroll' | 'cache' | 'page' | 'key' | 'owner' | 'left' | 'transitioning' | 'render' | 'draw' | 'paint' | 'setPage'
+  | 'window'
+  | 'scroll'
+  | 'cache'
+  | 'page'
+  | 'key'
+  | 'owner'
+  | 'left'
+  | 'transitioning'
+  | 'render'
+  | 'draw'
+  | 'paint'
+  | 'setPage'
+  | 'flushFlashWhenIdle'
 >;
 
 /** The instant visits of one navigator — the placeholder on screen, if any. */
@@ -90,7 +102,9 @@ export class InstantVisits {
     this.#core.setPage(page);
     void this.#core
       .draw(this.#core.paint(key, page), { preserveState: false })
-      .then(() => this.#core.scroll.apply(shown.leaving));
+      .then(() => this.#core.scroll.apply(shown.leaving))
+      // A redraw that rejects fires nothing itself, and nothing else would fire what waited under the placeholder.
+      .finally(() => this.#core.flushFlashWhenIdle());
   }
 
   /** A page takes the place of the placeholder. */

@@ -161,10 +161,12 @@ export interface FeatureHost {
   render(page: PageObject, options: RenderOptions): Promise<void>;
   /**
    * Renders — with the owner on screen and the features' contributions — then fires what waits: unless a visit's answer is still
-   * on its way or a page is drawing (then with its page, or the end of the draw). A render dropped as stale (`options.signal`
-   * aborted) fires nothing: the messages stay for the page that lands. `visitSignal`: the visit whose answer this render shows (a layer
-   * opening, closing) — as the visit waiting for its answer, it fires the inbox as with its page (what actions hold waits for the
-   * end of the visit). Any other token counts as none: what waits fires only once nothing waits for an answer.
+   * on its way or a page is drawing (then with its page, or the end of the draw) or an instant visit's placeholder is still up
+   * (then once a later draw is through or has failed, or Back/Forward ended the visit without one). A render dropped as stale
+   * (`options.signal` aborted) fires nothing: the messages stay for the page that lands. `visitSignal`: the visit whose answer
+   * this render shows (a layer opening, closing) — as the visit waiting for its answer, it fires the inbox as with its page (what
+   * actions hold waits for the end of the visit). Any other token counts as none: what waits fires only once nothing waits for an
+   * answer.
    */
   draw(page: PageObject, options: DrawOptions, visitSignal?: AbortSignal): Promise<void>;
   /** The page of entry `key` as it is shown: with what features paint over it (optimistic patches). */
@@ -189,9 +191,10 @@ export interface FeatureHost {
   /** Whether a response came from another origin than the page's: nothing of it is read as a page. */
   foreign(response: Response): boolean;
   /**
-   * Fires the flash messages that wait — unless a page is drawing (then at the end of the draw). The inbox fires once no visit's
-   * answer is on its way (else with that visit's page); what actions held fires only once no visit is under way at all. The
-   * only flush a feature has.
+   * Fires the flash messages that wait — unless a page is drawing (then at the end of the draw) or an instant visit's placeholder
+   * is on screen (then once a later draw is through or has failed, or Back/Forward ended the visit without one). The inbox fires
+   * once no visit's answer is on its way (else with that visit's page); what actions held fires only once no visit is under way
+   * at all. The only flush a feature has.
    */
   flushFlashWhenIdle(): void;
   /** What a feature has under way changed (`pending` hook): who follows `navigator.visiting` and `isPending` reads again. */
