@@ -135,6 +135,17 @@ function snapshotOf(given: SocialUser, subject: VerifiedInfo['subject']): Social
   };
 }
 
+/** What a thrown value says, for a message that quotes it: its message, else its name. Never throws, whatever shape an app's error has. */
+function reasonOf(error: unknown): string {
+  try {
+    if (error instanceof Error) return String(error.message) || String(error.name);
+  } catch {
+    return 'an error that cannot be printed';
+  }
+
+  return 'a value that is not an Error';
+}
+
 /**
  * Signs people in with provider accounts, registers them, and links and unlinks accounts of the signed-in user. It accepts only a
  * `SocialUser` that `OAuth.callback()` returned, for the intent of the call: a flow that signs in cannot link, and the other way round.
@@ -240,8 +251,9 @@ export class SocialAccounts {
    * An account that belongs to another user is `taken` and never moves; a second account at one provider is `provider-linked`. The link
    * is written under the same claim of the account as a new passkey: a session that ended meanwhile links nothing (`signed-out`). The claim locks the account's row, which protects against an ended session, not against the address changing: an address
    * that becomes unconfirmed after the read under the claim keeps the link. Throws an A5 error when the `UserProvider` refuses the claim for the key the session holds (see docs/errors.md#server-error-codes),
-   * throws when called inside a database transaction (the check after the commit assumes the outermost one), and rethrows a failed
-   * take-out of a link after logging it. See docs/oauth.md#linking-and-unlinking.
+   * throws when called inside a database transaction (the check after the commit assumes the outermost one). When the check after the commit
+   * throws, `link()` takes a new link out and throws the check's error. When taking it out fails or finds the link already gone, it throws
+   * an `AggregateError` of both, and the link may be on. After a check that answers `false`, such a take-out is logged and its error thrown. See docs/oauth.md#linking-and-unlinking.
    */
   async link(given: SocialUser): Promise<Result<SocialAccountSummary, SocialLinkError>> {
     if (inTransaction()) {
@@ -322,7 +334,21 @@ export class SocialAccounts {
     try {
       claimed = await this.#auth[ACCOUNT_STILL_CLAIMED]();
     } catch (error) {
-      if (created) await this.#takeOut(record.userId, record.id, subject.provider).catch(() => {}); // logged there; the original error is the one that counts
+      if (created) {
+        try {
+          await this.#takeOut(record.userId, record.id, subject.provider);
+        } catch (takeOutError) {
+          // Both are carried and quoted: the link may stay on, the log line of the take-out is gone when the sink fails, and the
+          // log line of a thrown error has its own message and stack only, not `errors` or `cause`.
+          throw new AggregateError(
+            [takeOutError, error],
+            // The fixed text first and each reason on its own line: masking one reason (an open quote, the length cut) must not take the warning along.
+            `The check of the session after a provider account ("${subject.provider}") was linked failed, and taking the link out again failed too: the link may be on without its owner having added it.\nTaking it out: ${reasonOf(takeOutError)}\nThe check: ${reasonOf(error)}`,
+            { cause: error },
+          );
+        }
+      }
+
       throw error;
     }
 

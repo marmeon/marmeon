@@ -1,4 +1,5 @@
 import type { AuthUserId } from '@marmeon/auth';
+import { withCode } from '@marmeon/core/internal';
 import type { Connections } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SocialUser } from '../definition.ts';
@@ -509,14 +510,135 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
       expect(await providersOf(1)).toEqual(['github:gh-1']);
     });
 
-    it('logs the failed take-out and still rethrows the error of the check, when both throw', async () => {
+    const expectBoth = (
+      error: unknown,
+      takeOutError: unknown,
+      checkError: unknown,
+      takeOutReason: string,
+      checkReason = 'read failed',
+    ) => {
+      expect(error).toBeInstanceOf(AggregateError);
+      const both = error as AggregateError;
+
+      expect(both.errors).toHaveLength(2);
+      expect(both.errors[0]).toBe(takeOutError);
+      expect(both.errors[1]).toBe(checkError);
+      expect(both.cause).toBe(checkError);
+      expect(both.message).toBe(
+        `The check of the session after a provider account ("github") was linked failed, and taking the link out again failed too: the link may be on without its owner having added it.\nTaking it out: ${takeOutReason}\nThe check: ${checkReason}`,
+      );
+    };
+
+    it('logs the failed take-out and throws both errors, when the check and the take-out throw', async () => {
       w.signInAs(await w.add({ id: 1 }));
       const failure = new Error('read failed');
+      const takeOutFailure = new Error('database gone');
 
       w.state.stillClaimed = [failure];
-      vi.mocked(removeLinkById).mockRejectedValueOnce(new Error('database gone'));
-      await expect(w.accounts.link(link('gh-1'))).rejects.toBe(failure);
+      vi.mocked(removeLinkById).mockRejectedValueOnce(takeOutFailure);
+      const thrown = await w.accounts.link(link('gh-1')).catch((error: unknown) => error);
+
+      expectBoth(thrown, takeOutFailure, failure, 'database gone');
       expect(w.state.logs.filter((entry) => entry.level === 'error')).toHaveLength(1);
+      expect(w.state.events).toEqual([]);
+    });
+
+    it('throws both errors when the take-out rejects with a value that is not an Error', async () => {
+      w.signInAs(await w.add({ id: 1 }));
+      const failure = new Error('read failed');
+      // No prototype: turning it into a string throws.
+      const takeOutFailure: unknown = Object.create(null);
+
+      w.state.stillClaimed = [failure];
+      vi.mocked(removeLinkById).mockRejectedValueOnce(takeOutFailure);
+      const thrown = await w.accounts.link(link('gh-1')).catch((error: unknown) => error);
+
+      expectBoth(thrown, takeOutFailure, failure, 'a value that is not an Error');
+    });
+
+    it('quotes the check error with its code, and the name of a take-out error that has no message', async () => {
+      w.signInAs(await w.add({ id: 1 }));
+      const failure = new Error(withCode('A5', 'read failed'));
+      const takeOutFailure = new AggregateError([], '');
+
+      w.state.stillClaimed = [failure];
+      vi.mocked(removeLinkById).mockRejectedValueOnce(takeOutFailure);
+      const thrown = await w.accounts.link(link('gh-1')).catch((error: unknown) => error);
+
+      expectBoth(thrown, takeOutFailure, failure, 'AggregateError', '[marmeon:A5] read failed');
+    });
+
+    it("throws both errors when the check's error has a message that cannot be printed", async () => {
+      w.signInAs(await w.add({ id: 1 }));
+      // As a user API's error body assigned to an error: the message is no string.
+      const failure = Object.assign(new Error(), { message: Object.create(null) as unknown });
+      const takeOutFailure = new Error('database gone');
+
+      w.state.stillClaimed = [failure as Error];
+      vi.mocked(removeLinkById).mockRejectedValueOnce(takeOutFailure);
+      const thrown = await w.accounts.link(link('gh-1')).catch((error: unknown) => error);
+
+      expectBoth(thrown, takeOutFailure, failure, 'database gone', 'an error that cannot be printed');
+    });
+
+    it.each([
+      [
+        'throws',
+        () => {
+          throw new Error('sink is down');
+        },
+      ],
+      ['rejects', () => Promise.reject(new Error('sink rejected'))],
+    ])('throws both errors and keeps the trace of the link that stays on, when the logger %s', async (_how, sink) => {
+      w.signInAs(await w.add({ id: 1 }));
+      const failure = new Error('read failed');
+      const takeOutFailure = new Error('database gone');
+      let calls = 0;
+      const unhandled: unknown[] = [];
+      const listener = (reason: unknown) => void unhandled.push(reason);
+      let thrown: unknown;
+
+      w.state.stillClaimed = [failure];
+      w.state.afterLog = () => {
+        calls++;
+
+        return sink();
+      };
+
+      vi.mocked(removeLinkById).mockRejectedValueOnce(takeOutFailure);
+      process.on('unhandledRejection', listener);
+      try {
+        thrown = await w.accounts.link(link('gh-1')).catch((error: unknown) => error);
+        for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        process.off('unhandledRejection', listener);
+      }
+
+      expectBoth(thrown, takeOutFailure, failure, 'database gone');
+      expect(calls).toBe(1);
+      expect(await providersOf(1)).toEqual(['github:gh-1']);
+      expect(w.state.events).toEqual([]);
+      expect(unhandled).toEqual([]);
+    });
+
+    it('throws both errors when the link was already gone at the take-out after the check threw, and the logger fails', async () => {
+      w.signInAs(await w.add({ id: 1 }));
+      const failure = new Error('read failed');
+      let calls = 0;
+
+      w.state.stillClaimed = [failure];
+      w.state.afterLog = () => {
+        calls++;
+        throw new Error('sink is down');
+      };
+
+      vi.mocked(removeLinkById).mockResolvedValueOnce(false);
+      const thrown = await w.accounts.link(link('gh-1')).catch((error: unknown) => error);
+      const gone = (thrown as AggregateError).errors?.[0] as Error;
+
+      expect(gone?.message).toMatch(/already gone/);
+      expectBoth(thrown, gone, failure, gone.message);
+      expect(calls).toBe(1);
       expect(w.state.events).toEqual([]);
     });
   });

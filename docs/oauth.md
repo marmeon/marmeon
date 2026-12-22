@@ -634,6 +634,8 @@ the provider's label. Both changes need a recent confirmation of the user (`auth
 
 The link is written under the same claim of the account as a new passkey: a session that ended meanwhile (another device changed the password, `AccountSessions.end()` ran, a password reset) links nothing, and the answer is `signed-out`. The claim locks the account's row on its session key, and a check after the commit takes out a link that an ending wrote past. `link()` throws when it runs inside a database transaction.
 
+When the check after the commit throws, `link()` takes the new link out, and you get the check's error. When taking it out fails, or finds the link already gone, you get an `AggregateError`. Its `errors` hold the take-out's error first and the check's error second, and its `cause` is the check's error. The link may be on then. When the check finds that the session ended and taking the link out fails, or finds it already gone, `link()` throws that error instead of answering `signed-out`. The link may be on then too.
+
 Linking an account the user holds already adds nothing and dispatches no event, but it updates the address, the nickname, the time and the
 tokens, as a sign-in does.
 
