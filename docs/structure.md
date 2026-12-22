@@ -143,7 +143,7 @@ Three folders appear once you run the app or build it. Git ignores them:
 | Folder | Written by | What it holds |
 | --- | --- | --- |
 | `node_modules/` | the package manager | The dependencies. |
-| `.marmeon/` | `marmeon` itself | The list of the packages your app lists and their providers, the routes the browser may learn, the schema the migrations describe, and after a build the precomputed injection lists. |
+| `.marmeon/` | `marmeon` itself | The list of the packages your app lists and their providers, the routes the browser may learn, the schema the migrations describe, after a build the precomputed injection lists, and a copy of the last build while `marmeon build` runs, or after a run that could not finish with it. |
 | `dist/` | `marmeon build` | The browser's files in `dist/client/` and the server rendering in `dist/server/`. |
 
 `marmeon` does not use `.marmeon/` when it is a link that leads out of the app (a cloned repository can bring one): it neither writes

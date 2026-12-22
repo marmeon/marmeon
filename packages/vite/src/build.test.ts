@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -1641,4 +1642,200 @@ describe('the texts of packages in a build', () => {
     expect(strays(root, 'index.html', idOf(root, 'index.html'))).toEqual([]);
     expect(strays(root, entries.status!.client, idOf(root, 'node_modules/status-board/dist/client.js'))).toEqual([]);
   }, 90_000);
+});
+
+describe('a marmeon build whose Vite step fails', () => {
+  /** Every file below `dist/`, path → content. */
+  const dist = (root: string): Record<string, string> => {
+    const dir = join(root, 'dist');
+
+    return Object.fromEntries(
+      readdirSync(dir, { recursive: true, encoding: 'utf8' })
+        .filter((file) => statSync(join(dir, file)).isFile())
+        .map((file) => [file, readFileSync(join(dir, file), 'base64')]),
+    );
+  };
+
+  const client = (marker: string) => `document.title = '${marker}';\n`;
+
+  it('keeps the last build when the server entry is gone, and builds the new code once it is back', () => {
+    const root = app({ files: { 'bootstrap/client.ts': client('first-build') } });
+
+    expect(build(root).code).toBe(0);
+    const before = dist(root);
+    const ssr = readFileSync(join(root, 'bootstrap/ssr.ts'), 'utf8');
+
+    write(root, { 'bootstrap/client.ts': client('second-build') });
+    rmSync(join(root, 'bootstrap/ssr.ts'));
+
+    expect(build(root).code).toBe(1);
+    expect(dist(root)).toEqual(before);
+    expect(existsSync(join(root, '.marmeon/last-build'))).toBe(false);
+
+    write(root, { 'bootstrap/ssr.ts': ssr });
+
+    expect(build(root).code).toBe(0);
+    expect(bundle(join(root, 'dist/client'))).toContain('second-build');
+    expect(existsSync(join(root, '.marmeon/last-build'))).toBe(false);
+  }, 120_000);
+
+  it('keeps the last build when the server bundle does not compile', () => {
+    const root = app({ files: { 'bootstrap/client.ts': client('first-build') } });
+
+    expect(build(root).code).toBe(0);
+    const before = dist(root);
+
+    write(root, {
+      'bootstrap/client.ts': client('second-build'),
+      'bootstrap/ssr.ts': "import './missing.ts';\nexport const render = async () => ({ html: '' });\n",
+    });
+    const failed = build(root);
+
+    expect(failed.out).toContain('missing.ts');
+    expect(failed.code).toBe(1);
+    expect(dist(root)).toEqual(before);
+  }, 120_000);
+
+  it('leaves no dist/client and no dist/server when there was no build before', () => {
+    const root = app();
+
+    rmSync(join(root, 'bootstrap/ssr.ts'));
+
+    expect(build(root).code).toBe(1);
+    expect(existsSync(join(root, 'dist/client'))).toBe(false);
+    expect(existsSync(join(root, 'dist/server'))).toBe(false);
+  }, 60_000);
+
+  it('builds in dist/client and dist/server themselves: a plugin of the SSR pass reads the manifest of this build', () => {
+    const root = app({
+      files: {
+        'bootstrap/client.ts': client('first-build'),
+        'vite.config.ts': [
+          "import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';",
+          "import { marmeon } from '@marmeon/vite';",
+          'let ssr = false;',
+          'const spy = {',
+          "  name: 'spy',",
+          '  configResolved(config) {',
+          '    ssr = Boolean(config.build.ssr);',
+          "    appendFileSync('out-dirs.txt', `${config.build.outDir}\\n`);",
+          '  },',
+          '  buildStart() {',
+          "    if (ssr) writeFileSync('seen.json', readFileSync('dist/client/.vite/manifest.json'));",
+          '  },',
+          '};',
+          "export default { plugins: [marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' } }), spy] };",
+        ].join('\n'),
+      },
+    });
+    const read = (file: string) => readFileSync(join(root, file), 'utf8');
+
+    expect(build(root).code).toBe(0);
+    const first = read('dist/client/.vite/manifest.json');
+
+    write(root, { 'bootstrap/client.ts': client('second-build'), 'out-dirs.txt': '' });
+
+    expect(build(root).code).toBe(0);
+    expect(read('seen.json')).toBe(read('dist/client/.vite/manifest.json'));
+    expect(read('seen.json')).not.toBe(first);
+    expect([...new Set(read('out-dirs.txt').split('\n').filter(Boolean))]).toEqual(['dist/client', 'dist/server']);
+  }, 120_000);
+
+  it('builds without the copy when it cannot be made, and says that a failed build may then mix two builds', () => {
+    const root = app({ files: { '.marmeon/last-build': 'not a directory' } });
+    const built = build(root);
+
+    expect(built.out).toContain('Could not keep a copy of the last build');
+    expect(built.out).not.toContain('may be from two builds');
+    expect(built.code).toBe(0);
+
+    rmSync(join(root, 'bootstrap/ssr.ts'));
+    const failed = build(root);
+
+    expect(failed.out).toContain('Could not keep a copy of the last build');
+    expect(failed.out).toContain('dist/client and dist/server may be from two builds');
+    expect(failed.code).toBe(1);
+  }, 120_000);
+
+  /** An app whose plugin does what `action.txt` says in the SSR pass, with `run` to build it so. */
+  const meddled = () => {
+    const root = app({
+      files: {
+        'action.txt': '',
+        'vite.config.ts': [
+          "import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';",
+          "import { marmeon } from '@marmeon/vite';",
+          'let ssr = false;',
+          'const meddle = {',
+          "  name: 'meddle',",
+          '  configResolved(config) { ssr = Boolean(config.build.ssr); },',
+          '  buildStart() {',
+          "    const action = ssr ? readFileSync('action.txt', 'utf8') : '';",
+          "    if (action.startsWith('remove-copy')) rmSync('.marmeon/last-build', { recursive: true });",
+          "    if (action === 'lock-fail') chmodSync('.marmeon', 0o500);",
+          "    if (action === 'block-client') { rmSync('dist/client', { recursive: true }); writeFileSync('dist/client', ''); }",
+          "    if (action.endsWith('fail') || action === 'block-client') throw new Error('meddled');",
+          '  },',
+          '};',
+          "export default { plugins: [marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' } }), meddle] };",
+        ].join('\n'),
+      },
+    });
+    const run = (action: string) => {
+      write(root, { 'action.txt': action });
+
+      return build(root);
+    };
+
+    return { root, run };
+  };
+
+  it('says what happened to the copy: gone, not put back, or left by an earlier build', () => {
+    const { root, run } = meddled();
+
+    expect(run('').code).toBe(0);
+
+    const gone = run('remove-copy-and-fail');
+
+    expect(gone.out).toContain('may be from two builds (the copy of the last build is gone or incomplete)');
+    expect(gone.code).toBe(1);
+
+    const removed = run('remove-copy');
+
+    expect(removed.out).toContain('another build may have ended in this folder meanwhile');
+    expect(removed.code).toBe(0);
+
+    const blocked = run('block-client');
+
+    expect(blocked.out).toContain('the last build could not be put back');
+    expect(blocked.out).not.toContain('There is already a copy');
+    expect(blocked.code).toBe(1);
+    expect(existsSync(join(root, '.marmeon/last-build/folders.json'))).toBe(true);
+
+    rmSync(join(root, 'dist/client'));
+    const next = run('');
+
+    expect(next.out).toContain('There is already a copy of an earlier build in .marmeon/last-build');
+    expect(next.code).toBe(0);
+    expect(existsSync(join(root, '.marmeon/last-build'))).toBe(false);
+  }, 180_000);
+
+  it.skipIf(process.getuid?.() === 0)(
+    'says that the copy could not be removed, not that it could not be put back',
+    () => {
+      const { root, run } = meddled();
+
+      expect(run('').code).toBe(0);
+      try {
+        const failed = run('lock-fail');
+
+        expect(failed.out).toContain('The copy of the last build could not be removed');
+        expect(failed.out).not.toContain('could not be put back');
+        expect(failed.code).toBe(1);
+      } finally {
+        chmodSync(join(root, '.marmeon'), 0o755);
+      }
+    },
+    120_000,
+  );
 });
