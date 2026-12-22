@@ -1,7 +1,7 @@
 import { Redactor } from '@marmeon/core';
 import { setImmediate } from 'node:timers/promises';
 import { describeFailure } from './app.ts';
-import { heldFailure, UNOWNED_FAILURE, type StrayHold } from './report.ts';
+import { heldFailure, UNOWNED_FAILURE, type StrayHold, type TextMask } from './report.ts';
 
 /**
  * The window of a command that runs checks against app code: from before the app loads until its checks end, a
@@ -18,10 +18,10 @@ export interface StrayWindow {
    * meanwhile while no `aside` ran, as warnings masked with the redactor `redactor` gives (asked after `work` ended, with the
    * listeners still on). The listeners go one turn of the loop later, whatever `work` did. When the loop runs empty while `work`
    * is pending, it ends `unsettled`: `work` can never finish, and the warnings end with {@link UNSETTLED_WARNING}. When `work`
-   * throws (or throws synchronously), the error is described right after the window ended, with no `await` in between, with the
-   * masking `runAppChecks` last knew or else `redactor`, and returned as `threw`; the failures caught are kept.
+   * throws (or throws synchronously), the error is described right after the window ended, with no `await` in between, with
+   * `hold.mask` or else `redactor`, and returned as `threw`; the failures caught are kept.
    */
-  watch<T>(work: () => Promise<T>, redactor: () => Promise<Redactor>): Promise<Watched<T>>;
+  watch<T>(work: () => Promise<T>, redactor: () => Promise<TextMask>): Promise<Watched<T>>;
   /**
    * Runs `work` (`runAppChecks`) with the window leaving every failure to the listeners of `work`, which record it on the running
    * check; without a running check it becomes a warning that has no owner.
@@ -30,7 +30,7 @@ export interface StrayWindow {
   /**
    * Pass it to `runAppChecks`: the failures that function holds for its closing loop. When that loop is never reached (`watch` ends
    * unsettled, or `runAppChecks` threw first) `runAppChecks` leaves them in the hold, so `watch` describes whatever it holds and did not
-   * describe, on every outcome (with the masking `runAppChecks` last knew), after the ones it caught.
+   * describe, on every outcome (with `hold.mask`), after the ones it caught.
    */
   readonly hold: StrayHold;
 }
@@ -58,7 +58,7 @@ export function strayWindow(root: string): StrayWindow {
         asideDepth--;
       }
     },
-    async watch<T>(work: () => Promise<T>, redactor: () => Promise<Redactor>): Promise<Watched<T>> {
+    async watch<T>(work: () => Promise<T>, redactor: () => Promise<TextMask>): Promise<Watched<T>> {
       const caught: unknown[] = [];
       const onStray = (error: unknown) => {
         if (asideDepth === 0) caught.push(error);
@@ -66,7 +66,7 @@ export function strayWindow(root: string): StrayWindow {
       let emptied!: () => void;
       const loopEmpty = new Promise<void>((resolve) => (emptied = resolve));
       let outcome: { readonly result: T } | { readonly error: unknown } | undefined;
-      let mask: Redactor;
+      let mask: TextMask;
 
       process.on('unhandledRejection', onStray);
       process.on('uncaughtException', onStray);

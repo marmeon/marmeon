@@ -20,6 +20,7 @@ import {
   type CheckReport,
   type SilencedProblem,
   type StrayHold,
+  type TextMask,
 } from './report.ts';
 
 /** How long one check of a package may take before it counts as one that could not run (ms). Readiness checks have their own limits. */
@@ -75,7 +76,7 @@ function messageOf(error: unknown): string {
  * What an error says, for a report: the messages of the error and its causes (five deep) with the app's path cut off and secrets
  * masked by `redactor` — never a stack, and never the error's own fields. Whatever was thrown, this does not throw.
  */
-export function describeFailure(error: unknown, redactor: Redactor, root: string): string {
+export function describeFailure(error: unknown, redactor: TextMask, root: string): string {
   try {
     const parts: string[] = [];
     let current: unknown = error;

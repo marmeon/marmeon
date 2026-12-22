@@ -912,6 +912,84 @@ export class ProbeProvider { boot(app: { container: { instance(token: unknown, v
     expect(stdout + stderr).not.toMatch(/\n\s+at /);
   });
 
+  // With `route-types` the checks of the app run too, but on the build app alone, which never boots.
+  it.each(['migrations', 'route-types,migrations'])(
+    'masks a rejection of the app that the migrations check boots with what a provider added in boot() (--only=%s)',
+    (only) => {
+      const marker = ['boot', 'k3v9q0d2mz'].join('_');
+      const stray = `import { Redactor } from '@marmeon/core';\nclass Stray { boot(app: { container: { make(token: unknown): Redactor } }) { app.container.make(Redactor).addPatterns(/\\bboot_[a-z0-9]{10}\\b/); void Promise.reject(new Error('stray ${marker}')); } }\n`;
+      const root = migrated();
+
+      writeFileSync(
+        join(root, 'bootstrap/app.ts'),
+        stray +
+          readFileSync(join(root, 'bootstrap/app.ts'), 'utf8').replace(
+            'defineApplication({',
+            'defineApplication({ providers: [Stray],',
+          ),
+      );
+      const { stdout, stderr } = doctor(root, [`--only=${only}`, '--json']);
+
+      expect(JSON.parse(stdout).warnings).toContain('Unhandled failure that belongs to no check: stray [redacted]');
+      expect(stdout + stderr).not.toContain(marker);
+    },
+  );
+
+  it('masks a failure with the patterns of both apps that boot when the checks of the app and migrations run', () => {
+    // Each boot() adds a pattern for a value of its own; the second app rejects with both values.
+    const value = (n: number) => ['own', `value${n}`].join('_');
+    const probe = `import { Redactor } from '@marmeon/core';
+const seen: string[] = [];
+export class ProbeProvider {
+  boot(app: { container: { make(token: unknown): Redactor } }) {
+    seen.push(['own', 'value' + (seen.length + 1)].join('_'));
+    app.container.make(Redactor).addPatterns(new RegExp(seen.at(-1)!));
+    if (seen.length === 2) void Promise.reject(new Error('stray ' + seen.join(' and ')));
+  }
+}
+`;
+    const root = migrated({ 'probe.ts': probe, 'bootstrap/app.ts': withProvider() });
+    const { stdout, stderr } = doctor(root, ['--only=boot,migrations', '--json']);
+
+    expect(JSON.parse(stdout).warnings).toEqual(['Unhandled failure that belongs to no check: stray [redacted] and [redacted]']);
+    for (const n of [1, 2]) expect(stdout + stderr).not.toContain(value(n));
+  });
+
+  it('keeps the report of migrations when the shutdown() of the app throws', () => {
+    const probe =
+      "export class ProbeProvider { boot(app: { shutdown: unknown }) { app.shutdown = () => { throw new Error('shutdown failed'); }; } }\n";
+    const root = migrated();
+
+    writeFileSync(join(root, 'probe.ts'), probe);
+    writeFileSync(join(root, 'bootstrap/app.ts'), withProvider());
+    const { stdout } = doctor(root, ['--only=migrations', '--json']);
+
+    expect(JSON.parse(stdout).warnings).toEqual([]);
+    // The child's app throws there too: its answer, and not a failure to load, is what the report holds.
+    expect(reportOf(stdout, 'migrations')).toMatchObject({
+      status: 'error',
+      reason: expect.stringMatching(/^marmeon migrate:status failed: [\s\S]*shutdown failed/),
+    });
+  });
+
+  it('masks a pending migration with what a provider added to the redactor in boot()', () => {
+    const root = app({
+      'modules/system/migrations/2099_01_01_000000_create_customer_acme_table.ts':
+        "export default { up(schema) { schema.create('notes', (t) => { t.id(); }); } };\n",
+      'probe.ts': `import { Redactor } from '@marmeon/core';
+export class ProbeProvider { boot(app: { container: { make(token: unknown): Redactor } }) { app.container.make(Redactor).addPatterns(/customer_acme/); } }
+`,
+      'bootstrap/app.ts': withProvider(),
+    });
+    const { code, stdout } = doctor(root, ['--only=migrations', '--json']);
+
+    expect(code).toBe(1);
+    const messages = reportOf(stdout, 'migrations').problems.map((problem: { message: string }) => problem.message);
+
+    expect(messages).toContain('2099_01_01_000000_create_[redacted]_table (module system) has not run');
+    expect(stdout).not.toContain('customer_acme');
+  });
+
   it('masks a pending migration with the patterns of the app', () => {
     const root = app({
       'modules/system/migrations/2099_01_01_000000_create_customer_acme_table.ts':

@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Application } from '@marmeon/core';
+import { Application, type Redactor } from '@marmeon/core';
 import { loadDiscoveredPackages } from '@marmeon/core/internal';
 import { CommandRegistry, type CommandClass } from '../command.ts';
 import { appRedactor, loadApplication, safeRedactor } from '../load.ts';
@@ -30,10 +30,12 @@ export function statusCommandOf(build: Application | Error): StatusCommand {
     : { registry: false };
 }
 
-/** What the check is told by `marmeon doctor`: the command of the build app, and the report of `boot` when that ran. */
+/** What the check is told by `marmeon doctor`: the command of the build app, the report of `boot` when that ran, and who gets the booted app's redactor. */
 export interface MigrationsInput {
   readonly status: StatusCommand;
   readonly boot?: CheckReport;
+  /** Called with the redactor of the app the check boots, as soon as it booted, for the failures that belong to no check. */
+  readonly onBooted?: (redactor: Redactor) => void;
 }
 
 /** Whether `command` is the one `DatabaseServiceProvider` of the app's own copy of @marmeon/database brings: an app may register any class under any name. */
@@ -61,7 +63,7 @@ const INTERRUPTS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
  * or the command does not answer (it fails, cannot start, runs out of time, prints what this version does not read, or is
  * interrupted with doctor). See docs/check.md#the-environment-marmeon-doctor.
  */
-export async function migrationsCheck(root: string, { status, boot }: MigrationsInput): Promise<CheckRun> {
+export async function migrationsCheck(root: string, { status, boot, onBooted }: MigrationsInput): Promise<CheckRun> {
   const started = performance.now();
   const ms = () => Math.round(performance.now() - started);
   const unrun = (state: 'skipped' | 'error', reason: string): CheckRun => ({
@@ -69,7 +71,7 @@ export async function migrationsCheck(root: string, { status, boot }: Migrations
   });
 
   if (boot !== undefined && boot.status !== 'passed') return unrun('skipped', 'the app did not load');
-  const redactor = await appRedactor(root);
+  let redactor = await appRedactor(root);
 
   if (status instanceof Error) return unrun('error', `the app did not load: ${describeFailure(status, redactor, root)}`);
   if (!status.registry)
@@ -100,6 +102,9 @@ export async function migrationsCheck(root: string, { status, boot }: Migrations
   const booted = await loadApplication(root, 'run');
 
   if (booted instanceof Error) return unrun('error', `the app did not load: ${describeFailure(booted, redactor, root)}`);
+  // From here on with what the providers added in `boot()`. Taken before the shutdown, which app code can disturb.
+  redactor = safeRedactor(booted, redactor);
+  onBooted?.(redactor);
   let bootedCommand: CommandClass | undefined;
 
   try {
@@ -107,13 +112,14 @@ export async function migrationsCheck(root: string, { status, boot }: Migrations
       ? booted.container.make(CommandRegistry).get('migrate:status')
       : undefined;
   } catch (error) {
-    // App code threw (a registry a `boot()` bound): described here, while the booted app's redactor, with what its providers added, is at hand.
-    return unrun(
-      'error',
-      `the app's commands could not be read: ${describeFailure(error, safeRedactor(booted, redactor), root)}`,
-    );
+    // App code threw (a registry a `boot()` bound).
+    return unrun('error', `the app's commands could not be read: ${describeFailure(error, redactor, root)}`);
   } finally {
-    await booted.shutdown().catch(() => undefined);
+    try {
+      await booted.shutdown();
+    } catch {
+      // The answer was read; a shutdown that fails must not take the report with it.
+    }
   }
 
   if (bootedCommand === undefined || !(await isOwnStatus(root, bootedCommand))) {
