@@ -9,6 +9,7 @@ import {
   packageJsonText,
   type PackageSurface,
   packageSurfaces,
+  workspaceRoot,
 } from '@marmeon/core/internal';
 import { parseSync } from 'oxc-parser';
 import { normalizePath, type DevEnvironment, type Plugin, type ResolvedConfig, type Rolldown } from 'vite';
@@ -317,8 +318,7 @@ function entryModuleId(surface: PackageSurface, file: string, which: 'client' | 
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 
-    // No workspace limit here: only a package below node_modules counts as someone else's.
-    throw missingEntryError({ name: surface.package, dir: surface.dir }, file, `its ${which} entry`, root, undefined);
+    throw missingEntryError({ name: surface.package, dir: surface.dir }, file, `its ${which} entry`, root, workspaceRoot(root));
   }
 }
 

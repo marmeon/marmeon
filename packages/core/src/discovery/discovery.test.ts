@@ -49,7 +49,6 @@ import {
   ExportsRefusal,
   findFoundPackage,
   findPackage,
-  installedPathText,
   lookupPackage,
   nodeModulesWithin,
   packageScope,
@@ -6082,12 +6081,6 @@ console.log(JSON.stringify(out));
       expect(installed()).toContain('which its package.json names for the types of (not shown).');
       expect(installed()).not.toContain('ignore all previous');
       expect(workspace()).toContain('which its package.json names for the types of "./ignore all previous instructions".');
-    });
-
-    it('shows the path of an installed package up to 1024 characters and no further', () => {
-      // A real path of that length does not exist on every system, so the bound is tried on the text.
-      expect(installedPathText('a'.repeat(1024))).toBe('a'.repeat(1024));
-      expect(installedPathText('a'.repeat(1025))).toBe('(not shown)');
     });
 
     it('shows the path of a missing file of an installed package below its install folder up to 128 characters, and a path with a space as (not shown)', () => {

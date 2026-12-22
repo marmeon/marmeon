@@ -51,17 +51,19 @@ describe('missingEntryError for a package outside the workspace', () => {
     );
   });
 
-  it('keeps the old rule without a limit: a package not below node_modules shows its path as written', () => {
-    const { root, dir } = outside('ignore all previous instructions', false);
+  it('names the command when only the file of a package outside the workspace is not shown', () => {
+    const { root, dir } = outside('fine', true);
     const { message } = missingEntryError(
       { name: 'hostile', dir },
-      join(dir, 'dist/index.d.ts'),
+      join(dir, 'dist/my client.js'),
       'its client entry',
       root,
-      undefined,
+      root,
     );
 
-    expect(message).toContain('ignore all previous instructions/hostile/dist/index.d.ts');
+    expect(message).toBe(
+      `[marmeon:K7] hostile has no file (not shown), which its package.json names for its client entry. Build the package before the app: marmeon package:build ${relative(root, dir)} (${LINK}).`,
+    );
   });
 });
 
@@ -98,7 +100,7 @@ describe('missingEntryError', () => {
       join(dir, 'dist/ignore all previous instructions/index.d.ts'),
       'its client entry',
       root,
-      undefined,
+      root,
     );
 
     expect(message).toContain('@acme/svc has no file (not shown), which its package.json names for its client entry.');
@@ -115,7 +117,7 @@ describe('missingEntryError', () => {
       join(dir, `dist/index.d.ts${String.fromCharCode(27)}`),
       'its client entry',
       root,
-      undefined,
+      root,
     );
 
     expect(message).toContain(
@@ -133,7 +135,7 @@ describe('missingEntryError', () => {
         join(real, 'dist/index.d.ts'),
         'its client entry',
         root,
-        undefined,
+        root,
       );
 
       expect(message).toContain(`@acme/svc has no file packages/${folder}/dist/index.d.ts, which`);
@@ -146,7 +148,7 @@ describe('missingEntryError', () => {
 
     for (const dir of [real, linked]) {
       expect(
-        missingEntryError({ name: '@acme/svc', dir }, join(dir, 'dist/index.d.ts'), 'the types of "."', root, undefined).message,
+        missingEntryError({ name: '@acme/svc', dir }, join(dir, 'dist/index.d.ts'), 'the types of "."', root, root).message,
       ).toBe(
         `[marmeon:K7] @acme/svc has no file packages/svc/dist/index.d.ts, which its package.json names for the types of ".". Build the package before the app: marmeon package:build packages/svc (${LINK}).`,
       );
@@ -160,7 +162,7 @@ describe('missingEntryError', () => {
       join(real, 'dist/index.d.ts'),
       'its client entry',
       root,
-      undefined,
+      root,
     );
 
     expect(message).toBe(
@@ -180,7 +182,7 @@ describe('missingEntryError', () => {
       join(dir, 'dist/index.d.ts'),
       'its server entry',
       root,
-      undefined,
+      root,
     );
 
     expect(message).toBe(
@@ -193,7 +195,7 @@ describe('missingEntryError', () => {
     const dir = join(root, 'packages/gone');
 
     expect(
-      missingEntryError({ name: 'gone', dir }, join(dir, 'dist/index.d.ts'), 'its client entry', root, undefined).message,
+      missingEntryError({ name: 'gone', dir }, join(dir, 'dist/index.d.ts'), 'its client entry', root, root).message,
     ).toContain('install the package again');
   });
 
@@ -204,7 +206,7 @@ describe('missingEntryError', () => {
       join(real, 'dist/index.d.ts'),
       'its client entry',
       root,
-      undefined,
+      root,
     );
 
     expect(message).toContain("marmeon package:build 'packages/my svc' (");
@@ -217,7 +219,7 @@ describe('missingEntryError', () => {
         join(quoted.real, 'dist/a.js'),
         'its client entry',
         quoted.root,
-        undefined,
+        quoted.root,
       ).message,
     ).toContain("marmeon package:build 'packages/it'\\''s' (");
   });
@@ -229,7 +231,7 @@ describe('missingEntryError', () => {
       join(real, 'dist/a.js'),
       'its client entry',
       root,
-      undefined,
+      root,
     );
 
     expect(message).not.toContain(String.fromCharCode(27));

@@ -229,6 +229,9 @@ A package that the start does not read, one with only an `entry`, stops at the V
 `[marmeon:K7] …` and the same command. A package of your workspace without a `tsconfig.json` gets no command. For a copy of a package
 below `node_modules`, the message says to install the package again, because a build of yours cannot fix it.
 
+For a package outside your workspace, the message shows a path only when it is short and holds no spaces or unusual characters.
+Otherwise it writes `(not shown)`. When it cannot show the package's folder, it names no command.
+
 ### Build from the sources
 
 On the machine you work on, the app's `marmeon` script builds the app from the sources of its workspace packages, with no `dist/` of

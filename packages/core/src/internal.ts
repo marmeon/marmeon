@@ -17,7 +17,7 @@ export { collectDrivers } from './drivers.ts';
 export { bindingNameOf } from './definition-edit.ts';
 export { migrationTimestamp, newestMigration, stampsBehind } from './migration-stamps.ts';
 export { loadDiscoveredPackages, writeManifest } from './discovery/discover.ts';
-export { packageServerEntries, packageSurfaces, packageTexts } from './discovery/discover.ts';
+export { packageServerEntries, packageSurfaces, packageTexts, workspaceRoot } from './discovery/discover.ts';
 export { missingEntryError } from './discovery/unbuilt.ts';
 export { importPackage } from './discovery/import-package.ts';
 export { isNamespace, isViewName } from './discovery/surface.ts';

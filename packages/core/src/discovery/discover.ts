@@ -1955,7 +1955,7 @@ function hasLockfile(dir: string): boolean {
  * either, the app folder. The way up ends below the first folder that others can write to or another user (neither the user of the
  * process, root nor the owner of the app) owns: what it holds is no one's to trust. A real path, like the directories of the packages.
  */
-function workspaceRoot(root: string): string {
+export function workspaceRoot(root: string): string {
   return workspaceLookup(root).limit;
 }
 
