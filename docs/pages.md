@@ -296,6 +296,11 @@ it is drawn. When a guard refuses the visit, you are offline or the target is no
 stays. When a newer visit overtakes it, it fires with the newer page. When the browser loads a new document instead, such as after
 a sign-out or a new build, nothing fires.
 
+A message fires once, so what shows it has to stay on screen. A listener in a [layout that stays](#layouts-that-stay) keeps its
+state across visits, which suits toasts. A page can listen too, for messages that arrive with it or after it: a visit to another
+page, or to the same one without `preserveState`, mounts the page anew and drops what the one before had heard. The actions page
+shows [the result of an action on the page it redirects to](actions.md#showing-the-result-after-a-redirect).
+
 `useFlash()` runs in the browser only. On the server, the page's `flash` list is there for a `<noscript>`, so a browser without
 JavaScript still sees the message. The [responses](responses.md#flash-data-and-flash-messages) page shows how to flash one.
 
