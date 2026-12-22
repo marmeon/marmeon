@@ -323,8 +323,10 @@ async function lookupFailed(output: Output, app: Application | undefined, root: 
   try {
     await shutDown(app);
   } catch (failure) {
+    printError(output, failure, redactor);
+
     // Two or more providers that fail come as one AggregateError, of which `printError` prints the count alone.
-    for (const each of failure instanceof AggregateError ? failure.errors : [failure]) printError(output, each, redactor);
+    if (failure instanceof AggregateError) for (const each of failure.errors) printError(output, each, redactor);
   }
 
   forceExit();

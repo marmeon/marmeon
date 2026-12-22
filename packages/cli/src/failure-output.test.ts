@@ -160,6 +160,8 @@ describe('what marmeon prints about a failure', { timeout: 60_000 }, () => {
     );
 
     expectRegistryFailure(run, 'fail');
+    // The error itself, too: a provider may throw an AggregateError whose own message is all it says.
+    expect(run.stderr).toContain('AggregateError: 2 providers failed to shut down.');
     expect(run.stderr).toContain('first refused [redacted]');
     expect(run.stderr).toContain('second refused [redacted]');
   });
