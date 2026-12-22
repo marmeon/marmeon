@@ -22,6 +22,25 @@ import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import { PackageMigrationsCheck } from '../checks.ts';
 import { PublishCommand, publishOwnMigrations } from './publish.ts';
 
+/** Runs once, after the first `statSync` of `path` has returned; inert until a test sets it. */
+const afterStat = vi.hoisted(() => ({ path: undefined as string | undefined, run: () => {} }));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  const statSync = ((...args: Parameters<typeof fs.statSync>) => {
+    const stats = fs.statSync(...args);
+
+    if (afterStat.path !== undefined && args[0] === afterStat.path) {
+      afterStat.path = undefined;
+      afterStat.run();
+    }
+
+    return stats;
+  }) as typeof fs.statSync;
+
+  return { ...fs, default: { ...fs, statSync }, statSync };
+});
+
 const STUB = (set: string) => `export default {}; // ${set}\n`;
 const ELSEWHERE = (file: string, pkg: string, where: string) =>
   `✗ Your app already has a migration named ${file} in modules/${where}, and ${pkg} ships one by that name. If publish should put the files of ${pkg} there, pass --module=${where}; otherwise ${pkg} ships a name your app uses for something else.`;
@@ -518,7 +537,36 @@ describe('marmeon publish', () => {
     },
   );
 
-  it('looks for a package from the real path of an app root that is a symlink', async () => {
+  it('does not take a copy above the install root when the folder of the package vanishes during the lookup', async () => {
+    const above = makeApp();
+    const app = join(realpathSync(above), 'app');
+    const folder = join(app, 'node_modules/@acme/perm');
+
+    mkdirSync(join(app, 'bootstrap'), { recursive: true });
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(app, 'pnpm-lock.yaml'), '');
+    writeFileSync(join(app, 'package.json'), JSON.stringify({ dependencies: { '@acme/perm': '1.0.0' } }));
+    writeFileSync(join(folder, 'package.json'), JSON.stringify({ name: '@acme/perm', version: '1.0.0' }));
+    writeFileSync(
+      join(app, 'bootstrap/app.ts'),
+      "import { defineApplication } from '@marmeon/core';\n\nexport default defineApplication({ root: '', modules: [] });\n",
+    );
+    const vanish = vi.fn(() => rmSync(folder, { recursive: true }));
+
+    Object.assign(afterStat, { path: folder, run: vanish });
+    onTestFinished(() => void (afterStat.path = undefined));
+    // With the provider of the copy above, a lookup that takes that copy publishes its files.
+    const refused = await publish(app, ['@acme/perm'], {}, fakePrompt(false), providersOf(above));
+
+    expect(vanish).toHaveBeenCalledOnce();
+    expect(refused.lines[0]).toMatch(
+      /^✗ .*Node uses .*app\/node_modules\/@acme\/perm for "@acme\/perm", which has no package\.json/,
+    );
+    expect(refused.code).toBe(1);
+    expect(written(app)).toEqual([]);
+  });
+
+  it('does not take the copy beside a symlink to the app root', async () => {
     const repo = tempDir('marmeon-publish-');
 
     writeFileSync(join(repo, 'pnpm-lock.yaml'), '');
@@ -557,10 +605,10 @@ describe('marmeon publish', () => {
     const link = join(tempDir('marmeon-publish-'), 'link');
 
     symlinkSync(app, link);
-    const result = await publish(link);
+    const result = await publish(link, ['@acme/perm'], {}, fakePrompt(false), providersOf(repo));
 
-    // Found: whatever comes after (the provider is resolved from the link, not from the repository) is not "not installed".
-    expect(result.lines[0]).not.toMatch(/not installed/);
+    expect(result.code).toBe(0);
+    expect(readdirSync(join(app, 'modules/permissions/migrations'))).toHaveLength(2);
   });
 
   it.skipIf(process.platform === 'win32')(

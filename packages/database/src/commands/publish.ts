@@ -46,37 +46,14 @@ type StubManifest = NonNullable<Extract<ReturnType<typeof readStubManifest>, { o
  * lockfile (a workspace root, where the package manager hoists). The way up ends below the first folder that others can write to or
  * that a user other than this user, root or the owner of the app owns (see `installRoot`) — a `node_modules` next to the home directory is not the app's.
  * As Node, the first folder `node_modules/<name>` on the way is the package: one without a package.json, or one that cannot be looked
- * into, throws the K7 error of `findPackage`.
+ * into, throws the K7 error of `findPackage`. One walk decides: a check before a second lookup would leave that one without the bound
+ * when the folder vanishes in between (a parallel install).
  */
 function locate(name: string, root: string): Package | undefined {
-  const top = installRoot(root);
-  // From the real path: the way up from a symlinked app root would pass `top` without ever meeting it.
-  const directories: string[] = [];
+  // From the real path: the install root is one, and a symlinked app root does not lie below it.
+  const start = realpathSync.native(root);
 
-  for (let dir = realpathSync.native(root); ; dir = dirname(dir)) {
-    directories.push(dir);
-    if (dir === top || dirname(dir) === dir) break;
-  }
-
-  for (const dir of directories) {
-    if (isFolder(join(dir, 'node_modules', name))) return findPackage(name, dir);
-  }
-
-  return undefined;
-}
-
-/**
- * Whether `path` is a folder, following links, as Node asks before it takes `node_modules/<name>`. A failure to look other than a missing
- * path counts as one, so `findPackage` refuses it with its K7 message rather than this taking a copy further up.
- */
-function isFolder(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-
-    return !(code === 'ENOENT' || code === 'ENOTDIR' || code === 'ENAMETOOLONG');
-  }
+  return findPackage(name, start, installRoot(start));
 }
 
 /** The version in the package's `package.json`, when it has one. */
