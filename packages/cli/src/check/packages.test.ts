@@ -1,8 +1,8 @@
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
-import { packageAdvice, packageProblems, packagesCheck, problemsAgainst } from './packages.ts';
+import { packageAdvice, packageProblems, packagesCheck, problemsAgainst, secondCopies, UnreadableTree } from './packages.ts';
 
 interface Installed {
   version: string;
@@ -743,5 +743,328 @@ describe('a second copy of a framework package in one version', () => {
 
     expect(packageAdvice(mixed)).toHaveLength(1);
     expect(packageAdvice(mixed, 'copies')).toEqual([]);
+  });
+});
+
+describe('a folder in node_modules without a package.json that can be read', () => {
+  /** An app below a directory with a `node_modules` of its own, which a lookup reaches past the app's. */
+  function nested(packages: Record<string, Installed>, above: Record<string, Installed>): string {
+    const outer = realpathSync(tempDir('marmeon-packages-outer-'));
+    const root = join(outer, 'app');
+    const dependencies = Object.fromEntries(Object.entries(packages).map(([name, { version, spec }]) => [name, spec ?? version]));
+
+    write(join(root, 'package.json'), { name: 'shop', dependencies });
+    install(join(root, 'node_modules'), packages);
+    install(join(outer, 'node_modules'), above);
+
+    return root;
+  }
+
+  /** Puts an empty folder where the package was installed. */
+  function empty(folder: string): void {
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+  }
+
+  const unreadable = (name: string, install = 'pnpm install --force') =>
+    expect.objectContaining({
+      severity: 'error',
+      message: `Node takes node_modules/${name} for ${name}, which has no package.json that can be read`,
+      fix: `remove that folder, then run ${install}`,
+    });
+
+  /** The app as a deploy's `current` link names it. */
+  function linked(root: string): string {
+    const current = join(tempDir('marmeon-packages-current-'), 'current');
+
+    symlinkSync(root, current, 'dir');
+
+    return current;
+  }
+
+  it('is an error for a listed package, though a good copy lies further up', () => {
+    const packages = { '@marmeon/core': { version: RC }, '@marmeon/storage': { version: RC, spec: `^${RC}` } };
+    const root = nested(packages, { '@marmeon/storage': { version: RC } });
+
+    empty(join(root, 'node_modules/@marmeon/storage'));
+
+    expect(packageProblems(root)).toEqual([unreadable('@marmeon/storage')]);
+  });
+
+  it('fails the check for @marmeon/core itself instead of skipping it, with one finding', () => {
+    const packages = {
+      '@marmeon/core': { version: RC },
+      '@marmeon/storage': { version: RC },
+      // Its own copy of storage is a warning while the core can be read.
+      'some-plugin': {
+        version: '2.0.0',
+        dependencies: { '@marmeon/storage': 'workspace:*' },
+        nested: { '@marmeon/storage': { version: RC } },
+      },
+    };
+    const root = nested(packages, { '@marmeon/core': { version: RC } });
+
+    empty(join(root, 'node_modules/@marmeon/core'));
+
+    expect(packagesCheck(root).report.status).toBe('failed');
+    expect(packageProblems(root)).toEqual([unreadable('@marmeon/core')]);
+  });
+
+  it('is an error for a package.json that is not JSON, with the npm command in an npm app', () => {
+    const root = nested({ '@marmeon/core': { version: RC }, '@marmeon/storage': { version: RC } }, {});
+
+    writeFileSync(join(root, 'node_modules/@marmeon/storage/package.json'), '{ not json');
+    writeFileSync(join(root, 'package-lock.json'), '{}');
+
+    expect(packageProblems(root)).toEqual([unreadable('@marmeon/storage', 'npm install')]);
+  });
+
+  it.each([
+    ['the app as it is', (root: string) => root],
+    ['the app behind a symlink', linked],
+  ])('is one finding where other packages resolve the same folder: %s', (_label, at) => {
+    const root = nested(
+      {
+        '@marmeon/core': { version: RC },
+        '@marmeon/storage': { version: RC },
+        '@marmeon/mail': { version: RC, dependencies: { '@marmeon/storage': RC } },
+        'some-plugin': { version: '2.0.0', dependencies: { '@marmeon/storage': RC } },
+      },
+      {},
+    );
+
+    empty(join(root, 'node_modules/@marmeon/storage'));
+
+    expect(packageProblems(at(root))).toEqual([unreadable('@marmeon/storage')]);
+  });
+
+  it.each([
+    ['the app as it is', '{ not json', '../packages/storage', (root: string) => root],
+    ['the app behind a symlink', '{ not json', '../packages/storage', linked],
+    ['one without a package.json', undefined, 'node_modules/@marmeon/storage', (root: string) => root],
+  ])('never says to remove the source of a workspace package: %s', (_label, manifest, path, at) => {
+    const root = nested({ '@marmeon/core': { version: RC } }, {});
+    const source = join(root, '../packages/storage');
+
+    write(join(root, 'package.json'), {
+      name: 'shop',
+      dependencies: { '@marmeon/core': RC, '@marmeon/storage': 'workspace:*' },
+    });
+    mkdirSync(source, { recursive: true });
+    if (manifest !== undefined) writeFileSync(join(source, 'package.json'), manifest);
+    link(source, join(root, 'node_modules/@marmeon/storage'));
+
+    expect(packageProblems(at(root))).toEqual([
+      expect.objectContaining({
+        severity: 'error',
+        message: `Node takes ${path} for @marmeon/storage, which has no package.json that can be read`,
+        fix: 'give it a package.json that can be read',
+      }),
+    ]);
+  });
+
+  it('is one error for a listed package with an empty folder, beside a plugin that has a good copy of its own', () => {
+    const root = nested(
+      {
+        '@marmeon/core': { version: RC },
+        '@marmeon/storage': { version: RC },
+        'some-plugin': {
+          version: '2.0.0',
+          dependencies: { '@marmeon/storage': RC },
+          nested: { '@marmeon/storage': { version: RC } },
+        },
+      },
+      {},
+    );
+
+    empty(join(root, 'node_modules/@marmeon/storage'));
+
+    expect(packageProblems(root)).toEqual([unreadable('@marmeon/storage')]);
+  });
+
+  it('keeps its message about a version that cannot be read when strict', () => {
+    const root = nested({ '@marmeon/core': { version: RC }, '@marmeon/storage': { version: RC } }, {});
+
+    empty(join(root, 'node_modules/@marmeon/storage'));
+
+    expect(problemsAgainst(root, '@marmeon/core', { strict: true })).toEqual([
+      expect.objectContaining({
+        severity: 'error',
+        message: `@marmeon/storage is in a version that cannot be read, the app's framework is ${RC} — install it in that version`,
+        fix: `pnpm add -E @marmeon/storage@${RC}`,
+      }),
+    ]);
+  });
+
+  /** The finding about a folder that a package resolves, `path` from the app. */
+  const unreadableAt = (path: string, name: string) =>
+    expect.objectContaining({
+      severity: 'error',
+      message: `Node takes ${path} for ${name}, which has no package.json that can be read`,
+      fix: 'remove that folder, then run pnpm install --force',
+    });
+
+  it.each([
+    ['a dependency of a package of someone else', 'some-plugin', { dependencies: { '@marmeon/storage': RC } }],
+    ['a peer the app does not list', 'some-plugin', { peerDependencies: { '@marmeon/storage': RC } }],
+    ['a dependency of a framework package', '@marmeon/mail', { dependencies: { '@marmeon/storage': RC } }],
+  ])('is one error for a copy that a package resolves: %s', (_label, holder, declared) => {
+    const root = nested({ '@marmeon/core': { version: RC }, [holder]: { version: RC, ...declared } }, {});
+    const folder = `node_modules/${holder}/node_modules/@marmeon/storage`;
+
+    mkdirSync(join(root, folder), { recursive: true });
+
+    expect(packageProblems(root)).toEqual([unreadableAt(folder, '@marmeon/storage')]);
+  });
+
+  it('is a warning about the copy for a peer the app lists', () => {
+    const root = nested(
+      {
+        '@marmeon/core': { version: RC },
+        '@marmeon/storage': { version: RC },
+        'some-plugin': { version: '2.0.0', peerDependencies: { '@marmeon/storage': RC } },
+      },
+      {},
+    );
+
+    mkdirSync(join(root, 'node_modules/some-plugin/node_modules/@marmeon/storage'), { recursive: true });
+
+    expect(packageProblems(root)).toEqual([
+      expect.objectContaining({
+        severity: 'warning',
+        message: expect.stringContaining('resolves its own copy of @marmeon/storage in a version that cannot be read'),
+      }),
+    ]);
+  });
+
+  it('is one error for a folder that four packages resolve and the app does not list', () => {
+    const http = { dependencies: { '@marmeon/http': RC } };
+    const root = nested(
+      {
+        '@marmeon/core': { version: RC },
+        '@marmeon/mail': { version: RC, ...http },
+        '@marmeon/queue': { version: RC, ...http },
+        'some-plugin': { version: '2.0.0', ...http },
+        'other-plugin': { version: '2.0.0', peerDependencies: { '@marmeon/http': RC } },
+      },
+      {},
+    );
+
+    mkdirSync(join(root, 'node_modules/@marmeon/http'), { recursive: true });
+
+    expect(packageProblems(root)).toEqual([unreadableAt('node_modules/@marmeon/http', '@marmeon/http')]);
+  });
+
+  it('is one finding in a pnpm layout, where two links name one empty folder of the store', () => {
+    const root = nested({ '@marmeon/core': { version: RC } }, {});
+    const store = join(root, 'node_modules/.pnpm');
+    const storage = join(store, 'storage/node_modules/@marmeon/storage');
+    const mail = join(store, 'mail/node_modules/@marmeon/mail');
+
+    write(join(root, 'package.json'), {
+      name: 'shop',
+      dependencies: { '@marmeon/core': RC, '@marmeon/mail': RC, '@marmeon/storage': RC },
+    });
+    mkdirSync(storage, { recursive: true });
+    write(join(mail, 'package.json'), { name: '@marmeon/mail', version: RC, dependencies: { '@marmeon/storage': RC } });
+    link(mail, join(root, 'node_modules/@marmeon/mail'));
+    link(storage, join(root, 'node_modules/@marmeon/storage'));
+    link(storage, join(store, 'mail/node_modules/@marmeon/storage'));
+
+    expect(packageProblems(root)).toEqual([unreadable('@marmeon/storage')]);
+  });
+
+  it('warns about a package of someone else whose own folder is empty, and does not judge the copy further up', () => {
+    const root = nested(
+      { '@marmeon/core': { version: RC }, 'some-plugin': { version: '2.0.0' } },
+      {
+        'some-plugin': {
+          version: '2.0.0',
+          dependencies: { '@marmeon/core': '0.4.0' },
+          nested: { '@marmeon/core': { version: '0.4.0' } },
+        },
+      },
+    );
+
+    empty(join(root, 'node_modules/some-plugin'));
+
+    expect(packageProblems(root)).toEqual([
+      expect.objectContaining({
+        severity: 'warning',
+        message:
+          'Node takes node_modules/some-plugin for some-plugin, which has no package.json that can be read, so its copies of @marmeon packages are not judged',
+        fix: 'remove that folder, then run pnpm install --force',
+      }),
+    ]);
+    expect(packagesCheck(root).report.status).toBe('warning');
+  });
+
+  describe.skipIf(process.getuid?.() === 0)('without permission', () => {
+    function lock(folder: string): void {
+      chmodSync(folder, 0o000);
+      onTestFinished(() => chmodSync(folder, 0o755));
+    }
+
+    it('passes over a folder it cannot stat, as import does', () => {
+      const root = nested(
+        {
+          '@marmeon/core': { version: RC },
+          'some-plugin': { version: '2.0.0', peerDependencies: { '@marmeon/storage': RC } },
+        },
+        { other: { version: '1.0.0' } },
+      );
+
+      lock(join(root, '../node_modules'));
+
+      expect(packageProblems(root)).toEqual([]);
+    });
+
+    it('refuses a folder it cannot stat when strict, though a good copy lies further up', () => {
+      const outer = realpathSync(tempDir('marmeon-packages-outer-'));
+      const root = join(outer, 'mid/app');
+
+      write(join(root, 'package.json'), { name: 'shop', dependencies: { '@marmeon/core': RC, lib: '1.0.0' } });
+      install(join(root, 'node_modules'), { '@marmeon/core': { version: RC } });
+      install(join(outer, 'node_modules'), { lib: { version: '1.0.0' } });
+      mkdirSync(join(outer, 'mid/node_modules'));
+      lock(join(outer, 'mid/node_modules'));
+
+      expect(() => secondCopies(root, '@marmeon/core')).toThrow(
+        new UnreadableTree('../node_modules/lib has no package.json that can be read'),
+      );
+    });
+
+    it('is an error for a folder whose package.json it cannot look at', () => {
+      const root = nested({ '@marmeon/core': { version: RC }, '@marmeon/storage': { version: RC } }, {});
+
+      lock(join(root, 'node_modules/@marmeon/storage'));
+
+      expect(packageProblems(root)).toEqual([unreadable('@marmeon/storage')]);
+    });
+  });
+
+  it('does not look past a manifest without a version for one further up', () => {
+    const root = nested(
+      { '@marmeon/core': { version: RC }, '@marmeon/storage': { version: RC } },
+      { '@marmeon/storage': { version: '0.4.0' } },
+    );
+
+    write(join(root, 'node_modules/@marmeon/storage/package.json'), { name: '@marmeon/storage' });
+
+    expect(packageProblems(root)).toEqual([]);
+  });
+
+  it('passes over a plain file of the name and judges the copy further up', () => {
+    const root = nested(
+      { '@marmeon/core': { version: RC }, '@marmeon/storage': { version: RC } },
+      { '@marmeon/storage': { version: '0.4.0' } },
+    );
+
+    rmSync(join(root, 'node_modules/@marmeon/storage'), { recursive: true, force: true });
+    writeFileSync(join(root, 'node_modules/@marmeon/storage'), '');
+
+    expect(packageProblems(root)).toEqual([
+      expect.objectContaining({ message: expect.stringContaining('@marmeon/storage is 0.4.0') }),
+    ]);
   });
 });

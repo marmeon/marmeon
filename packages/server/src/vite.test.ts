@@ -832,4 +832,17 @@ describe('Vite setup helpers', () => {
   it("imports the app's own Vite", async () => {
     expect(typeof (await importVite(app())).createServer).toBe('function');
   });
+
+  it('passes over a folder without a package.json and imports the Vite further up', async () => {
+    const outer = tempDir('marmeon-vite-dev-outer-');
+    const root = join(outer, 'app');
+
+    mkdirSync(join(root, 'node_modules/vite'), { recursive: true });
+    mkdirSync(join(outer, 'node_modules/vite'), { recursive: true });
+    writeFileSync(join(outer, 'node_modules/vite/package.json'), JSON.stringify({ type: 'module', exports: './index.js' }));
+    writeFileSync(join(outer, 'node_modules/vite/index.js'), "export const marker = 'further up';\n");
+    writeFileSync(join(root, 'package.json'), '{}');
+
+    expect(await importVite(root)).toMatchObject({ marker: 'further up' });
+  });
 });

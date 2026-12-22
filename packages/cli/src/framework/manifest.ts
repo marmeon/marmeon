@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { nodeModulesSlot, packageJsonText } from '@marmeon/core/internal';
 
@@ -39,33 +39,18 @@ export function readManifest(file: string): Manifest | undefined {
   }
 }
 
-/** The places `node_modules/<name>` is looked for from `dir`. pnpm keeps the dependencies of a package beside it (`…/node_modules/@marmeon/core` next to `…/node_modules/@marmeon/storage`). */
-const candidatesAt = (dir: string, name: string): string[] => [
-  join(dir, 'node_modules', name),
-  ...(basename(dir) === 'node_modules' ? [join(dir, name)] : []),
-];
-
 /**
- * The installed package `name` as `from` (the app's root or a package's real directory) resolves it: `node_modules/<name>` there or in a parent.
- * A copy whose `package.json` has no readable version is passed over (what `check` has always done); {@link resolveFirst} is the strict form.
- * With `within`, the search ends at that directory (the app's own packages are never taken from above the app).
+ * The installed package `name` as `from` (the app's root or a package's real directory) resolves it for `check`: the folder
+ * {@link resolveFirst} takes, except that one that cannot be statted is passed over, as Node's `import` does. `manifest` is `undefined` when that folder has no `package.json` that can be read and parsed.
+ * A manifest without a `version` gives `undefined`: that package is not judged, and no copy further up is judged in its place.
  */
 export function resolveInstalled(
   from: string,
   name: string,
-  within?: string,
-): { readonly dir: string; readonly manifest: Manifest } | undefined {
-  for (let dir = from; ; dir = dirname(dir)) {
-    for (const candidate of candidatesAt(dir, name)) {
-      if (!existsSync(join(candidate, 'package.json'))) continue;
-      const real = realpathSync.native(candidate);
-      const manifest = readManifest(join(real, 'package.json'));
+): { readonly dir: string; readonly manifest: Manifest | undefined } | undefined {
+  const first = firstFolder(from, name, { asImport: true });
 
-      if (manifest?.version !== undefined) return { dir: real, manifest };
-    }
-
-    if (dir === within || dirname(dir) === dir) return undefined;
-  }
+  return first?.manifest && first.manifest.version === undefined ? undefined : first;
 }
 
 /**
@@ -83,13 +68,46 @@ export function resolveFirst(
   within?: string,
   cache?: Map<string, Manifest | undefined>,
 ): { readonly dir: string; readonly manifest: Manifest | undefined } | undefined {
+  return firstFolder(from, name, { within, cache });
+}
+
+/** Whether `stat` fails on `folder` (EACCES on a parent, ELOOP). */
+function cannotStat(folder: string): boolean {
+  try {
+    statSync(folder);
+
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** The walk of {@link resolveFirst}; with `asImport`, a folder that cannot be statted does not end it. */
+function firstFolder(
+  from: string,
+  name: string,
+  {
+    within,
+    cache,
+    asImport = false,
+  }: {
+    readonly within?: string | undefined;
+    readonly cache?: Map<string, Manifest | undefined> | undefined;
+    readonly asImport?: boolean;
+  },
+): { readonly dir: string; readonly manifest: Manifest | undefined } | undefined {
   for (let dir = from; ; dir = dirname(dir)) {
-    // The folders of `candidatesAt`, judged as `import` sees them.
+    // pnpm keeps the dependencies of a package beside it (`…/node_modules/@marmeon/core` next to `…/node_modules/@marmeon/storage`).
     for (const parent of [dir, ...(basename(dir) === 'node_modules' ? [dirname(dir)] : [])]) {
       const slot = nodeModulesSlot(parent, name);
 
       if (slot.kind === 'none') continue;
-      if (slot.kind === 'shadowed') return { dir: slot.at, manifest: undefined };
+      if (slot.kind === 'shadowed') {
+        if (asImport && slot.code !== undefined && cannotStat(slot.at)) continue;
+
+        return { dir: slot.at, manifest: undefined };
+      }
+
       const real = realpathSync.native(dirname(slot.file));
 
       if (cache?.has(real)) return { dir: real, manifest: cache.get(real) };

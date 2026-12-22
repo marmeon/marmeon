@@ -515,7 +515,7 @@ const PREBUNDLED = ['@marmeon/devtools/client'];
 
 /**
  * The modules among `specifiers` an installed package provides — in `node_modules` for real: a workspace link (the monorepo's
- * sources) is never pre-bundled.
+ * sources) is never pre-bundled. The package is looked up as Vite does (see `findPackage`).
  */
 function installedModules(root: string, specifiers: readonly string[]): string[] {
   return specifiers.filter((specifier) => {
@@ -535,7 +535,10 @@ function installedModules(root: string, specifiers: readonly string[]): string[]
 
 type Manifest = Record<string, unknown>;
 
-/** Node's lookup of a package directory (`node_modules/<name>` upwards) — `exports` need not list `package.json`. */
+/**
+ * Vite's lookup of a package (`node_modules/<name>/package.json` upwards, so a folder without one is passed over, unlike
+ * in Node's `import`) — `exports` need not list `package.json`.
+ */
 function findPackage(root: string, name: string): Manifest | undefined {
   for (let dir = root; ; dir = dirname(dir)) {
     const file = join(dir, 'node_modules', name, 'package.json');

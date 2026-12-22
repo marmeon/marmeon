@@ -77,7 +77,11 @@ export class SchemaProjectCommand {
   }
 }
 
-/** Whether `name` (default `@marmeon/database`) is installed for the app at `root`, in its `node_modules` or one above. */
+/**
+ * Whether `name` (default `@marmeon/database`) is installed for the app at `root`, in its `node_modules` or one above.
+ * A folder without a `package.json` is passed over. `require.resolve`, which finds the file that `import()` then loads,
+ * passes over an empty one too.
+ */
 export function hasPackage(root: string, name = '@marmeon/database'): boolean {
   for (let dir = resolve(root); ; dir = dirname(dir)) {
     if (existsSync(join(dir, 'node_modules', ...name.split('/'), 'package.json'))) return true;

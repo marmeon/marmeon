@@ -1,4 +1,4 @@
-import { withCode } from '@marmeon/core/internal';
+import { inNodeModules, withCode } from '@marmeon/core/internal';
 import { fileURLToPath } from 'node:url';
 import { sep } from 'node:path';
 import { isControllerClass } from './router.ts';
@@ -69,11 +69,29 @@ export function isEveryone(check: unknown): boolean {
  * directory. `file:` URLs (percent-encoded, as modules report them) become paths.
  */
 export function siteOf(stack: string | undefined): string | undefined {
+  return firstSite(stack);
+}
+
+/** A `file:` URL as a path. One that has none (a host, an encoded slash) stays as written: a frame never fails a registration. */
+function framePath(file: string): string {
+  if (!file.startsWith('file:')) return file;
+
+  try {
+    return fileURLToPath(file);
+  } catch {
+    return file;
+  }
+}
+
+/** {@link siteOf}, past the frames whose file `skip` names. */
+function firstSite(stack: string | undefined, skip?: (file: string) => boolean): string | undefined {
   for (const line of (stack ?? '').split('\n')) {
     const match = /^\s*at (?:.*? \()?(.+?):(\d+):\d+\)?$/.exec(line);
 
     if (!match) continue;
-    const file = match[1]!.startsWith('file:') ? fileURLToPath(match[1]!) : match[1]!;
+    const file = framePath(match[1]!);
+
+    if (skip?.(file)) continue;
     const cwd = `${process.cwd()}${sep}`;
 
     return `${file.startsWith(cwd) ? file.slice(cwd.length) : file}:${match[2]}`;
@@ -93,16 +111,12 @@ export function routeAccess(route: RouteDefinition): readonly AccessCheck[] {
 }
 
 /**
- * The first line of a stack outside `node_modules` and `node:` as `file:line`, so a route a package registers on behalf of
- * an app is placed in the app's file when the package is installed.
+ * The first frame of a stack whose file is outside `node_modules` and Node's own modules, as `file:line`, so a route a
+ * package registers on behalf of an app is placed in the app's file when the package is installed.
  */
 export function userSite(stack: string | undefined): string | undefined {
-  return siteOf(
-    (stack ?? '')
-      .split('\n')
-      .filter((line) => !line.includes('node_modules') && !line.includes('node:'))
-      .join('\n'),
-  );
+  // A frame of an async function without a name reads `at async node:…`, so its file starts with `async `.
+  return firstSite(stack, (file) => inNodeModules(file) || /^(?:async )?node:/.test(file));
 }
 
 /** Where the route being registered was written: the stack above `caller`, the registrar method the app called. */

@@ -378,6 +378,17 @@ describe('marmeon()', () => {
     expect(adapterPeers(tree({}))).toEqual([]);
   });
 
+  it('passes over a folder without a package.json and reads the peers of the package further up, as Vite resolves it', () => {
+    const outer = tree({
+      'app/package.json': { dependencies: { '@marmeon/react': '*' } },
+      'node_modules/@marmeon/react/package.json': { peerDependencies: { react: '^19' } },
+    });
+
+    mkdirSync(join(outer, 'app/node_modules/@marmeon/react'), { recursive: true });
+
+    expect(adapterPeers(join(outer, 'app'))).toEqual(['react']);
+  });
+
   it('reads the package.json of an app and of its packages that start with a byte order mark', () => {
     const root = tree({
       'package.json': `${String.fromCharCode(0xfeff)}${JSON.stringify({ dependencies: { '@marmeon/react': '*' } })}`,
