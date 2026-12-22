@@ -41,7 +41,8 @@ export interface PostgresOptions {
   onIdleError?: (error: Error) => void;
   /**
    * A connection failed while it was in use: the server ended it between two statements, or its socket closed or broke without
-   * a message from the server, which also rejects a running query. Called at most once per connection.
+   * a message from the server, which also rejects a running query. So does a message whose severity `lc_messages` translated.
+   * Called at most once per connection.
    */
   onLentError?: (error: Error) => void;
 }
@@ -156,16 +157,38 @@ export function createPostgresDialect(options: PostgresOptions): PostgresDialect
 const SESSION_ENDING_STATES = new Set(['57P01', '57P02', '57P03', '57P05', '25P03', '25P04']);
 
 /**
- * `ERROR` leaves the session alive, whatever the SQLSTATE: closing it would lose an open transaction. The SQLSTATE decides only
- * for a severity that `lc_messages` translated, where a false positive costs a connection and its open transaction.
+ * Whether the server ends the session with this error. `ERROR` leaves it alive, whatever the SQLSTATE. `undefined`: the
+ * severity is one `lc_messages` translated and the SQLSTATE is listed, so only the connection can tell.
  */
-function endsSession(error: unknown): boolean {
+function endsSession(error: unknown): boolean | undefined {
   const { severity, code } = (error ?? {}) as { severity?: unknown; code?: unknown };
 
   if (severity === 'ERROR') return false;
   if (severity === 'FATAL' || severity === 'PANIC') return true;
 
-  return typeof code === 'string' && SESSION_ENDING_STATES.has(code);
+  return typeof code === 'string' && SESSION_ENDING_STATES.has(code) ? undefined : false;
+}
+
+/**
+ * A session that lives answers an empty query, also in an aborted transaction, so asking costs one round trip and never the
+ * transaction. One that ended rejects it or says nothing: the client is closed then, because a message before the socket closes
+ * or a read timeout leaves it usable to pg. `end()` marks it at once, so the pool drops it at release. Its promise waits for the
+ * server to close the socket, which may never happen, so nothing waits for it.
+ */
+async function probeSession(client: { end(): Promise<void> }, ask: () => Promise<unknown>): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const settle = (answered: boolean) => {
+      clearTimeout(timer);
+      if (!answered) client.end().catch(() => {});
+      resolve();
+    };
+    const timer = setTimeout(settle, CONNECT_TIMEOUT_MS, false);
+
+    ask().then(
+      () => settle(true),
+      () => settle(false),
+    );
+  });
 }
 
 /**
@@ -190,8 +213,12 @@ function sessionAwareClient(pg: Awaited<ReturnType<typeof importPg>>): (typeof p
       if (!(result instanceof Promise)) return result;
 
       // Chained, not a detached `catch`: a rejection the caller leaves unhandled stays unhandled.
-      return result.then(undefined, (error: unknown) => {
-        if (endsSession(error)) this.end().catch(() => {});
+      return result.then(undefined, async (error: unknown) => {
+        const ends = endsSession(error);
+
+        if (ends) this.end().catch(() => {});
+        else if (ends === undefined)
+          await probeSession(this, async () => (super.query as (text: string) => Promise<unknown>).call(this, ''));
         throw error;
       });
     }

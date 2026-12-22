@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { freshDatabase, MYSQL_URL, PGSQL_URL, silent } from './__fixtures__/databases.ts';
 import type { ConnectionOptions } from './config.ts';
 import { Connections } from './connections.ts';
-import { createPostgresDialect } from './postgres.ts';
+import { CONNECT_TIMEOUT_MS, createPostgresDialect } from './postgres.ts';
 
 // The cases run in `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and MARMEON_TEST_MYSQL_URL; the others skip them.
 const LENT = 'A database connection failed while it was in use; the pool replaces it';
@@ -163,23 +163,34 @@ describe.each([
   });
 });
 
-/** A TCP proxy to the server of `url`, which cuts a connection instead of passing on a statement that contains `marker`. */
-async function cuttingProxy(url: string, marker: string): Promise<{ url: string; cuts: () => number }> {
+/**
+ * A TCP proxy to the server of `url`. It does not pass on a chunk that contains `marker`, nor anything the connection sends
+ * after it: `instead` says what the client gets. A socket stays half open until `instead` or the cleanup closes it.
+ */
+async function proxyTo(
+  url: string,
+  marker: string | Buffer,
+  instead: (client: Socket, upstream: Socket) => void,
+): Promise<{ url: string; hits: () => number }> {
   const target = new URL(url);
   const sockets: Socket[] = [];
-  let cuts = 0;
-  const server = createServer((client) => {
+  let hits = 0;
+  const server = createServer({ allowHalfOpen: true }, (client) => {
+    let hit = false;
     const upstream = tcpConnect(Number(target.port || 5432), target.hostname);
 
     sockets.push(client, upstream);
     for (const socket of [client, upstream]) socket.on('error', () => {});
     upstream.pipe(client);
-    client.on('end', () => upstream.end());
-    client.on('data', (chunk) => {
+    client.on('end', () => {
+      if (!hit) upstream.end();
+    });
+    client.on('data', (chunk: Buffer) => {
+      if (hit) return;
       if (!chunk.includes(marker)) return void upstream.write(chunk);
-      cuts++;
-      client.destroy();
-      upstream.destroy();
+      hit = true;
+      hits++;
+      instead(client, upstream);
     });
   });
 
@@ -193,7 +204,20 @@ async function cuttingProxy(url: string, marker: string): Promise<{ url: string;
   proxied.hostname = '127.0.0.1';
   proxied.port = String((server.address() as { port: number }).port);
 
-  return { url: proxied.href, cuts: () => cuts };
+  return { url: proxied.href, hits: () => hits };
+}
+
+/** The simple query message of `''`. */
+const EMPTY_QUERY = Buffer.from([0x51, 0, 0, 0, 5, 0]);
+
+/** The server's `ErrorResponse` of a session it ends, without the close that follows one. */
+function fatalMessage(): Buffer {
+  const fields = Buffer.from('SFATAL\0C57P01\0Mgone\0\0');
+  const head = Buffer.from([0x45, 0, 0, 0, 0]);
+
+  head.writeInt32BE(fields.length + 4, 1);
+
+  return Buffer.concat([head, fields]);
 }
 
 /** The next query of any client fails with this, as if the server had sent it. */
@@ -202,6 +226,25 @@ function failNextQuery(severity: string, code: string): void {
 
   spy.mockImplementationOnce((() => Promise.reject(Object.assign(new Error('sent'), { severity, code }))) as never);
   onTestFinished(() => spy.mockRestore());
+}
+
+/** A statement that contains `marker` rejects as the server worded it, but with `changes`: a severity of another language. */
+function rewriteErrors(marker: string, changes: { severity: string; code?: string }) {
+  const query = pg.Client.prototype.query as (this: pg.Client, ...args: any[]) => any;
+  const spy = vi.spyOn(pg.Client.prototype, 'query');
+
+  spy.mockImplementation(function (this: pg.Client, ...args: any[]) {
+    const result = query.apply(this, args);
+
+    if (!String(args[0]).includes(marker)) return result;
+
+    return result.catch((error: object) => {
+      throw Object.assign(error, changes);
+    });
+  } as never);
+  onTestFinished(() => spy.mockRestore());
+
+  return spy;
 }
 
 describe('a pooled pg client', () => {
@@ -300,20 +343,44 @@ describe.runIf(PGSQL_URL !== undefined)('a lent pgsql connection', () => {
     expect(await backendId('pgsql', db)).toBe(id);
   });
 
-  // `lc_messages` translates the severity, so these states count by their SQLSTATE.
+  // `lc_messages` translates the severity, so these states count by their SQLSTATE, and the connection is asked.
   it.each(['57P01', '57P02', '57P03', '57P05', '25P03', '25P04'])(
-    'leaves the pool after SQLSTATE %s with a translated severity',
+    'leaves the pool when the session ended with SQLSTATE %s and a translated severity',
     { timeout: 30_000 },
     async (code) => {
-      const { connections } = await connect('pgsql');
+      const { connections, admin, uncaught, seen } = await connect('pgsql');
       const db = connections.get<any>();
       const id = await backendId('pgsql', db);
 
-      failNextQuery('FATALE', code);
-      await expect(one(db)).rejects.toMatchObject({ code });
+      rewriteErrors('pg_sleep', { severity: 'FATALE', code });
+      const running = sql`select pg_sleep(20)`.execute(db).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+
+      await until(async () => (await backend('pgsql', admin, id))?.includes('pg_sleep') === true);
+      await sql`select pg_terminate_backend(${sql.lit(id)})`.execute(admin);
+      expect(await running).toMatchObject({ severity: 'FATALE', code });
       expect(await backendId('pgsql', db)).not.toBe(id);
+      // The socket closed while the client waited for the answer, so nothing had marked it closed before.
+      expect(seen).toEqual([LENT]);
+      expect(uncaught).toEqual([]);
     },
   );
+
+  it('leaves the pool when the question whether the session lives fails', { timeout: 30_000 }, async () => {
+    const { connections } = await connect('pgsql');
+    const db = connections.get<any>();
+    const id = await backendId('pgsql', db);
+    const spy = vi.spyOn(pg.Client.prototype, 'query');
+    const failed = () => Promise.reject(Object.assign(new Error('sent'), { severity: 'FATALE', code: '57P01' }));
+
+    spy.mockImplementationOnce(failed as never).mockImplementationOnce(failed as never);
+    onTestFinished(() => spy.mockRestore());
+    await expect(one(db)).rejects.toMatchObject({ code: '57P01' });
+    expect(spy.mock.calls[1]).toEqual(['']);
+    expect(await backendId('pgsql', db)).not.toBe(id);
+  });
 
   it.each(['FATAL', 'PANIC'])(
     'leaves the pool after severity %s, whatever the SQLSTATE',
@@ -329,27 +396,44 @@ describe.runIf(PGSQL_URL !== undefined)('a lent pgsql connection', () => {
     },
   );
 
-  it('keeps its transaction after an ERROR with the SQLSTATE of an ending session', { timeout: 30_000 }, async () => {
-    const { connections } = await connect('pgsql');
-    const db = connections.get<any>();
+  it.each(['ERROR', 'ERREUR'])(
+    'keeps its transaction after an %s with the SQLSTATE of an ending session',
+    { timeout: 30_000 },
+    async (severity) => {
+      const { connections } = await connect('pgsql');
+      const db = connections.get<any>();
 
-    await sql`create table words (word text primary key)`.execute(db);
-    const id = await backendId('pgsql', db);
+      await sql`create table words (word text primary key)`.execute(db);
+      const id = await backendId('pgsql', db);
 
-    await connections.transaction(async () => {
-      await sql`insert into words values ('a')`.execute(db);
-      // A nested transaction is a savepoint.
-      await expect(
-        connections.transaction(() => sql`do $$ begin raise exception using errcode = '57P01'; end $$`.execute(db)),
-      ).rejects.toMatchObject({ code: '57P01', severity: 'ERROR' });
-    });
-    expect(await backendId('pgsql', db)).toBe(id);
-    expect((await sql`select word from words`.execute(db)).rows).toEqual([{ word: 'a' }]);
-  });
+      let asked: unknown[] = [];
+
+      await connections.transaction(async () => {
+        await sql`insert into words values ('a')`.execute(db);
+        // A nested transaction is a savepoint.
+        await expect(
+          connections.transaction(() => {
+            const spy = rewriteErrors('raise exception', { severity });
+
+            asked = spy.mock.calls;
+
+            return sql`do $$ begin raise exception using errcode = '57P01'; end $$`.execute(db);
+          }),
+        ).rejects.toMatchObject({ code: '57P01', severity });
+      });
+      // `ERROR` says by itself that the session lives; another language's word does not.
+      expect(asked.filter((call) => (call as unknown[])[0] === '')).toHaveLength(severity === 'ERROR' ? 0 : 1);
+      expect(await backendId('pgsql', db)).toBe(id);
+      expect((await sql`select word from words`.execute(db)).rows).toEqual([{ word: 'a' }]);
+    },
+  );
 
   it('keeps the process when the connection that cancels an aborted query drops', { timeout: 30_000 }, async () => {
     const { admin, uncaught, url } = await connect('pgsql');
-    const proxy = await cuttingProxy(url, 'pg_cancel_backend');
+    const proxy = await proxyTo(url, 'pg_cancel_backend', (client, upstream) => {
+      client.destroy();
+      upstream.destroy();
+    });
     const connections = new Connections({
       connections: { default: { driver: 'pgsql', url: proxy.url, poolMax: 1, managed: false } },
       root: '/',
@@ -364,22 +448,77 @@ describe.runIf(PGSQL_URL !== undefined)('a lent pgsql connection', () => {
     onTestFinished(() => printed.mockRestore());
     const id = await backendId('pgsql', db);
     const abort = new AbortController();
-    const aborted = sql`select pg_sleep(2)`
+    const aborted = sql`select pg_sleep(20)`
       .execute(db, { signal: abort.signal, inflightQueryAbortStrategy: 'cancel query' })
       .then(
         () => undefined,
         (error: unknown) => error,
       );
 
-    await until(async () => (await backend('pgsql', admin, id))?.includes('pg_sleep(2)') === true);
+    await until(async () => (await backend('pgsql', admin, id))?.includes('pg_sleep(20)') === true);
     abort.abort();
     expect(await aborted).toBeInstanceOf(Error);
-    await until(() => proxy.cuts() > 0 && printed.mock.calls.length > 0);
+    await until(() => proxy.hits() > 0 && printed.mock.calls.length > 0);
+    // The cancel never arrived; the next query would wait for the sleep.
+    await sql`select pg_cancel_backend(${sql.lit(id)})`.execute(admin);
     expect((await one(db)).rows).toHaveLength(1);
-    expect(proxy.cuts()).toBe(1);
+    expect(proxy.hits()).toBe(1);
     expect(String(printed.mock.calls[0]![0])).toContain('inflightQueryAbortHandler');
     expect(uncaught).toEqual([]);
   });
+
+  it.each([
+    { peer: 'never answers', instead: () => {}, wait: CONNECT_TIMEOUT_MS },
+    {
+      peer: 'answers with a fatal error and keeps the socket open',
+      instead: (client: Socket) => void client.write(fatalMessage()),
+      wait: 0,
+    },
+  ])(
+    'gives the caller the original error and drops the client when the peer $peer the question',
+    { timeout: 10_000 },
+    async ({ instead, wait }) => {
+      const { url } = await connect('pgsql');
+      const proxy = await proxyTo(url, EMPTY_QUERY, instead);
+      const connections = new Connections({
+        connections: { default: { driver: 'pgsql', url: proxy.url, poolMax: 1, managed: false } },
+        root: '/',
+        logger: silent,
+      });
+
+      closers.push(() => connections.destroy());
+      const db = connections.get<any>();
+      const id = await backendId('pgsql', db);
+      let failed: unknown;
+
+      onTestFinished(() => void vi.useRealTimers());
+      await db.connection().execute(async (lease) => {
+        rewriteErrors('raise exception', { severity: 'ERREUR' });
+        // Only the timer of the question: the connection is open already.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        let settled = false;
+        const raised = sql`do $$ begin raise exception using errcode = '57P01'; end $$`.execute(lease).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+
+        void raised.then(() => (settled = true));
+        while (proxy.hits() === 0) await new Promise((resolve) => setImmediate(resolve));
+        if (wait > 0) {
+          await vi.advanceTimersByTimeAsync(wait - 1);
+          expect(settled).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+        }
+
+        failed = await raised;
+        expect(vi.getTimerCount()).toBe(0);
+        vi.useRealTimers();
+      });
+
+      expect(failed).toMatchObject({ code: '57P01', severity: 'ERREUR' });
+      expect(await backendId('pgsql', db)).not.toBe(id);
+    },
+  );
 
   it('passes on what `query` returns when it is no promise', { timeout: 30_000 }, async () => {
     const { connections } = await connect('pgsql');

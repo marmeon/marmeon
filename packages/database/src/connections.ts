@@ -547,7 +547,7 @@ export class Connections {
 
   /**
    * Logs a failure of a connection in use: one between two statements, or a socket that closed or broke without a message from
-   * the server, which also rejects a running query.
+   * the server (or with one whose severity is translated), which also rejects a running query.
    */
   #lentFailed(error: Error): void {
     this.#connectionFailed('A database connection failed while it was in use; the pool replaces it', error);
