@@ -4009,6 +4009,18 @@ describe('checkCiWorkflow — the pins of ci.yml', () => {
     expect(problemsOf(real.slice(0, real.indexOf('\n  zizmor:\n')))).toContain('no job named "zizmor"');
   });
 
+  it('refuses a test script replaced by true, which would pass the required check without running', () => {
+    expect(problemsOf(mutated('run: pnpm run ci --only build,test --shard "$SHARD/3"', 'run: true'))).toContain(
+      'step 7 of the job "test" runs other commands',
+    );
+  });
+
+  it('refuses a test of the aggregator that ends in || true', () => {
+    expect(problemsOf(mutated('test "$RESULT" = success\n\n  redis:', 'test "$RESULT" = success || true\n\n  redis:'))).toContain(
+      'step 1 of the job "pgsql" runs other commands',
+    );
+  });
+
   describe('the steps and keys read one by one', () => {
     const sha = (action: string) => pinOf(real, action).replace(/ # .*/, '');
     const tail = (workflow: string) => workflow.slice(workflow.indexOf('\n  zizmor:'));
@@ -4238,6 +4250,19 @@ describe('checkCiWorkflow — the pins of ci.yml', () => {
 
       return result;
     };
+    const tableHint = 'change CI_JOBS in scripts/check-release.ts with it';
+    const scriptWhy = `another command, \`true\` or \`|| true\` lets a required check pass without running; ${tableHint}`;
+    const envWhy = `a variable such as RESULT or SHARD set to a fixed value would defeat the script, and NODE_OPTIONS or BASH_ENV would change what it runs; ${tableHint}`;
+    const nameWhy = `the required checks of the branch protection go by job names, the Postgres shards and the MySQL servers count through their aggregators; ${tableHint}`;
+    const otherScript = (step: number, job: string, lines: string) =>
+      `ci.yml: step ${step} of the job "${job}" runs other commands — it runs exactly ${lines}: ${scriptWhy}`;
+    const aggregatorLines = (suite: string) => `\`echo "${suite}: $RESULT"\`, \`test "$RESULT" = success\``;
+    const installLines = '`pnpm install --frozen-lockfile`';
+    const storeLines = '`echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"`';
+    const testLines = '`pnpm run ci --only build,test --shard "$SHARD/3"`';
+    const checkLines = '`pnpm run ci --only build,typecheck,lint,format,size,types:check,api:check,website:check,check-release`';
+    const shardList = (job: string, given: string, wanted: string, total: number) =>
+      `ci.yml: the shard of the matrix of the job "${job}" is ${given}, not ${wanted} — the script runs "$SHARD/${total}": a shard left out or run twice leaves part of the suite unrun behind a green check`;
     const cases: [name: string, workflow: string, finding: string][] = [
       [
         'a key at the top',
@@ -4641,6 +4666,147 @@ describe('checkCiWorkflow — the pins of ci.yml', () => {
         'ci.yml: the job "check" is a scalar, not a map — the jobs are read one by one',
       ],
       [
+        'a test script replaced by true',
+        inJob('test', 'run: pnpm run ci --only build,test --shard "$SHARD/3"', 'run: true'),
+        otherScript(7, 'test', testLines),
+      ],
+      [
+        'the test of the Postgres aggregator ending in || true',
+        inJob('pgsql', 'test "$RESULT" = success', 'test "$RESULT" = success || true'),
+        otherScript(1, 'pgsql', aggregatorLines('test:pgsql shards')),
+      ],
+      [
+        'the test of the MySQL aggregator ending in || true',
+        inJob('mysql', 'test "$RESULT" = success', 'test "$RESULT" = success || true'),
+        otherScript(1, 'mysql', aggregatorLines('test:mysql servers')),
+      ],
+      [
+        'a part dropped from --only of the check job',
+        inJob('check', 'lint,format,size', 'format,size'),
+        otherScript(8, 'check', checkLines),
+      ],
+      [
+        'a run that is no script',
+        inJob('test', '      - run: pnpm install --frozen-lockfile\n', '      - run:\n          a: b\n'),
+        otherScript(6, 'test', installLines),
+      ],
+      [
+        'a changed store path line',
+        inJob('test', 'pnpm store path --silent', 'echo /tmp/store'),
+        otherScript(4, 'test', storeLines),
+      ],
+      [
+        'a changed install line',
+        inJob('image', 'pnpm install --frozen-lockfile', 'pnpm install'),
+        otherScript(6, 'image', installLines),
+      ],
+      [
+        'an extra run step',
+        inJob('s3', '      - run: pnpm run ci', '      - run: echo hi\n      - run: pnpm run ci'),
+        `ci.yml: the job "s3" has 4 steps with "run", not 3: in this order ${storeLines}, ${installLines}, \`pnpm run ci --only build,test:s3\` — ${scriptWhy}`,
+      ],
+      [
+        'a removed run step',
+        inJob('s3', '      - run: pnpm run ci --only build,test:s3\n', ''),
+        `ci.yml: the job "s3" has 2 steps with "run", not 3: in this order ${storeLines}, ${installLines}, \`pnpm run ci --only build,test:s3\` — ${scriptWhy}`,
+      ],
+      [
+        'a fixed RESULT of the aggregator',
+        inJob('pgsql', 'RESULT: ${{ needs.pgsql-shards.result }}', 'RESULT: success'),
+        `ci.yml: the env of step 1 of the job "pgsql" sets RESULT to "success", not "\${{ needs.pgsql-shards.result }}": ${envWhy}`,
+      ],
+      [
+        'a fixed SHARD',
+        inJob('test', 'SHARD: ${{ matrix.shard }}', 'SHARD: 1'),
+        `ci.yml: the env of step 7 of the job "test" sets SHARD to "1", not "\${{ matrix.shard }}": ${envWhy}`,
+      ],
+      [
+        'another variable next to SHARD',
+        inJob('test', '          SHARD: ${{ matrix.shard }}\n', '          SHARD: ${{ matrix.shard }}\n          BASH_ENV: x\n'),
+        `ci.yml: the env of step 7 of the job "test" has "BASH_ENV" — only SHARD: ${envWhy}`,
+      ],
+      [
+        'a run step without the env its script reads',
+        inJob('test', '      - env:\n          SHARD: ${{ matrix.shard }}\n        run:', '      - run:'),
+        `ci.yml: step 7 of the job "test" lacks "env" with SHARD — ${envWhy}`,
+      ],
+      [
+        'an env on a run step that has none',
+        inJob(
+          'pack',
+          '      - run: pnpm install --frozen-lockfile\n',
+          '      - run: pnpm install --frozen-lockfile\n        env:\n          NODE_OPTIONS: --require ./x.js\n',
+        ),
+        `ci.yml: step 6 of the job "pack" has an "env" — its script runs with none: ${envWhy}`,
+      ],
+      ['a shard left out', inJob('pgsql-shards', 'shard: [1, 2]', 'shard: [1]'), shardList('pgsql-shards', '[1]', '[1, 2]', 2)],
+      [
+        'a shard run twice',
+        inJob('pgsql-shards', 'shard: [1, 2]', 'shard: [1, 1]'),
+        shardList('pgsql-shards', '[1, 1]', '[1, 2]', 2),
+      ],
+      ['a third shard left out', inJob('test', 'shard: [1, 2, 3]', 'shard: [1, 2]'), shardList('test', '[1, 2]', '[1, 2, 3]', 3)],
+      [
+        'a MySQL server left out',
+        mutated(/ {10}- server: '9\.7'\n {12}image: .*\n/, ''),
+        `ci.yml: the matrix of the job "mysql-servers" has the servers '8.4', not '8.4', '9.7' once each — a server left out leaves test:mysql green without it`,
+      ],
+      [
+        'a MySQL server run twice',
+        mutated("- server: '9.7'", "- server: '8.4'"),
+        `ci.yml: the matrix of the job "mysql-servers" has the servers '8.4', '8.4', not '8.4', '9.7' once each — a server left out leaves test:mysql green without it`,
+      ],
+      [
+        'a matrix job without its strategy',
+        mutated(/ {4}strategy:\n {6}fail-fast: false\n {6}matrix:\n {8}shard: \[1, 2, 3\]\n/, ''),
+        'ci.yml: the job "test" lacks "strategy" — its matrix is what runs every shard or server of the suite',
+      ],
+      [
+        'a renamed job',
+        mutated('    name: test:s3\n', '    name: s3\n'),
+        `ci.yml: the job "s3" sets name to "s3", not "test:s3": ${nameWhy}`,
+      ],
+      [
+        'an unknown job',
+        `${real}\n  extra:\n    name: extra\n    runs-on: ubuntu-latest\n    timeout-minutes: 1\n    steps:\n      - run: true\n`,
+        'ci.yml: the job "extra" is not in CI_JOBS of scripts/check-release.ts — a new job gets its name and its run steps there first',
+      ],
+      [
+        'a job named like a property every object has',
+        `${real}\n  constructor:\n    name: x\n    runs-on: ubuntu-latest\n    timeout-minutes: 1\n    steps:\n      - run: true\n`,
+        'ci.yml: the job "constructor" is not in CI_JOBS of scripts/check-release.ts — a new job gets its name and its run steps there first',
+      ],
+      [
+        'a removed job',
+        real.slice(0, real.indexOf('\n  s3:\n')) + real.slice(real.indexOf('\n  zizmor:\n')),
+        'ci.yml: the job "s3" is missing — CI_JOBS of scripts/check-release.ts lists it, and without it its part of the run is not checked',
+      ],
+      [
+        'an exit 0 ahead of the test of an aggregator',
+        inJob('pgsql', '          test "$RESULT" = success', '          exit 0\n          test "$RESULT" = success'),
+        otherScript(1, 'pgsql', aggregatorLines('test:pgsql shards')),
+      ],
+      [
+        'an env of a run step that is no map',
+        inJob('pgsql', 'env:\n          RESULT: ${{ needs.pgsql-shards.result }}', 'env: x'),
+        `ci.yml: the env of step 1 of the job "pgsql" is a scalar, not a map — ${envWhy}`,
+      ],
+      [
+        'a run step of the zizmor job',
+        `${real}      - run: echo hi\n`,
+        `ci.yml: the job "zizmor" has 1 step with "run" and may have none — ${scriptWhy}`,
+      ],
+      [
+        'a matrix of a job named like a property every object has',
+        `${real}\n  constructor:\n    name: x\n    runs-on: ubuntu-latest\n    timeout-minutes: 1\n    strategy:\n      fail-fast: false\n    steps:\n      - run: true\n`,
+        'ci.yml: the job "constructor" has "strategy" — only test, pgsql-shards, mysql-servers have a matrix: a matrix can feed an expression anywhere in the job',
+      ],
+      [
+        'the image of another version than its server',
+        mutated(/image: mysql:9\.7@sha256:[0-9a-f]{64}/, /image: mysql:8\.4@sha256:[0-9a-f]{64}/.exec(real)![0]),
+        `ci.yml: the matrix of the job "mysql-servers" has the image "${/mysql:8\.4@sha256:[0-9a-f]{64}/.exec(real)![0]}" for the server '9.7' — only mysql:9.7@sha256:<digest>: the job tests the version its name says`,
+      ],
+      [
         'steps that are no list',
         'name: CI\non:\n  push:\njobs:\n  check:\n    name: x\n    runs-on: ubuntu-latest\n    timeout-minutes: 1\n    steps: x\n',
         'ci.yml: the job "check" has steps that are no list — the steps are read one by one',
@@ -4656,6 +4822,16 @@ describe('checkCiWorkflow — the pins of ci.yml', () => {
         expect(tree(workflow)).toContain(finding);
       });
     }
+
+    it('accepts the two MySQL servers in the other order', () => {
+      const swapped = mutated(/( {10}- server: '8\.4'\n {12}image: .*\n)( {10}- server: '9\.7'\n {12}image: .*\n)/, (both) => {
+        const at = both.indexOf("          - server: '9.7'");
+
+        return both.slice(at) + both.slice(0, at);
+      });
+
+      expectProblems(tree(swapped), []);
+    });
 
     const named = /^ci\.yml:\d+: ".*" is an expression ci\.yml does not use — /;
     const secrets: [name: string, workflow: string][] = [

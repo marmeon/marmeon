@@ -2194,7 +2194,7 @@ interface ActionRules {
   readonly setupNodeMessage: string;
   /** The message for a cache save that is not main-only (`ci.yml`); without it the cache actions are not allowed. */
   readonly cache?: { readonly saveMessage: string };
-  /** The env a step may have, as written; without it a step that runs a script has an env that is not held to a list, and a step that uses an action has none (`ci.yml`). */
+  /** The env a step may have, as written; without it (`ci.yml`) a step that uses an action has none, and the env of a step with a script is not held by these rules: {@link CI_JOBS} holds it. */
   readonly env?: Readonly<Record<string, string>>;
 }
 
@@ -2492,6 +2492,8 @@ const CI_SERVICE_JOBS = ['pack', 'pgsql-shards', 'redis', 'mysql-servers'];
 const CI_SERVICE_IMAGES = ['redis:8-alpine', 'postgres:18-alpine', '${{ matrix.image }}'];
 /** An image of the MySQL matrix: a version and the digest of the image, so that a moved tag changes nothing. */
 const MATRIX_IMAGE = /^mysql:\d+(?:\.\d+)*@sha256:[0-9a-f]{64}$/;
+/** A server of the MySQL matrix, as written: a quoted version. */
+const MATRIX_SERVER = /^'\d+(?:\.\d+)*'$/;
 /** A line of the `options` of a service: only the health check of the container. */
 const SERVICE_OPTION = /^--health-(?:cmd "[^"\\$`]*"|(?:interval|timeout) \d+s|retries \d+)$/;
 /** The `${{ … }}` expressions `ci.yml` may have, trimmed inside and in lower case; the matrix keys are the ones it has. */
@@ -2552,18 +2554,144 @@ function foreignExpressions(node: YamlNode): { expression: string | undefined; l
     .map((expression) => ({ expression, line: node.line }));
 }
 
-/** The jobs of `ci.yml` that have a matrix, and the one dimension of it. */
-const CI_MATRIX: Readonly<Record<string, string>> = { test: 'shard', 'pgsql-shards': 'shard', 'mysql-servers': 'include' };
+/** The shards of the test run and of the Postgres suite: the matrix, the job's name and the script's `--shard` count the same. */
+const TEST_SHARDS = 3;
+const PGSQL_SHARDS = 2;
+
+/** The jobs of `ci.yml` that have a matrix: its one dimension, and every value the suite needs, once each. */
+const CI_MATRIX: Readonly<Record<string, { readonly dimension: 'shard' | 'include'; readonly values: readonly string[] }>> = {
+  test: { dimension: 'shard', values: Array.from({ length: TEST_SHARDS }, (_, index) => `${index + 1}`) },
+  'pgsql-shards': { dimension: 'shard', values: Array.from({ length: PGSQL_SHARDS }, (_, index) => `${index + 1}`) },
+  // The values of an include are its servers, as written.
+  'mysql-servers': { dimension: 'include', values: ["'8.4'", "'9.7'"] },
+};
+
+/** A step of `ci.yml` with a `run`: its script line by line, and its whole env (none without it). */
+interface CiRun {
+  readonly script: readonly string[];
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+const CI_STORE_RUN: CiRun = { script: ['echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"'] };
+const CI_INSTALL_RUN: CiRun = { script: ['pnpm install --frozen-lockfile'] };
+
+/** The run steps of a job that checks out, restores the store, installs and then runs `steps`. */
+const ciRuns = (...steps: CiRun[]): readonly CiRun[] => [CI_STORE_RUN, CI_INSTALL_RUN, ...steps];
+
+/** The one run step of an aggregator: it fails unless every job of `needs` passed. */
+const ciAggregatorRuns = (needs: string, label: string): readonly CiRun[] => [
+  {
+    script: [`echo "${label}: $RESULT"`, 'test "$RESULT" = success'],
+    env: { RESULT: `\${{ needs.${needs}.result }}` },
+  },
+];
+
+const ciShard = { SHARD: '${{ matrix.shard }}' };
+
+/**
+ * The jobs of `ci.yml`, by id: the name and every step with a `run`, in order. The required checks of the branch protection go by
+ * job names; the Postgres shards and the MySQL servers count through their aggregators, `test:pgsql` and `test:mysql`. Change the
+ * entry with the job's name, its `run` steps or their env.
+ */
+const CI_JOBS: Readonly<Record<string, { readonly name: string; readonly runs: readonly CiRun[] }>> = {
+  check: {
+    name: 'build, typecheck, lint, size, types:check, api:check, website:check, check-release',
+    runs: ciRuns(
+      {
+        script: ['pnpm run ci --only build,typecheck,lint,format,size,types:check,api:check,website:check,check-release'],
+        env: { MARMEON_SIZE_BASE: '${{ github.event.pull_request.base.sha }}' },
+      },
+      { script: ['pnpm csp:probe --app apps/web-app --build --throwaway --chrome "$(command -v google-chrome)"'] },
+    ),
+  },
+  test: {
+    name: `test (\${{ matrix.shard }}/${TEST_SHARDS})`,
+    runs: ciRuns({ script: [`pnpm run ci --only build,test --shard "$SHARD/${TEST_SHARDS}"`], env: ciShard }),
+  },
+  pack: { name: 'pack:check, pack:smoke', runs: ciRuns({ script: ['pnpm run ci --only pack:check,pack:smoke --no-compose'] }) },
+  image: { name: 'image', runs: ciRuns({ script: ['pnpm run ci --only build,image'] }) },
+  'pgsql-shards': {
+    name: `test:pgsql (\${{ matrix.shard }}/${PGSQL_SHARDS})`,
+    runs: ciRuns({
+      script: [`pnpm run ci --only build,test:pgsql --no-compose --shard "$SHARD/${PGSQL_SHARDS}"`],
+      env: ciShard,
+    }),
+  },
+  pgsql: { name: 'test:pgsql', runs: ciAggregatorRuns('pgsql-shards', 'test:pgsql shards') },
+  redis: { name: 'test:redis', runs: ciRuns({ script: ['pnpm run ci --only build,test:redis --no-compose'] }) },
+  'mysql-servers': {
+    name: 'test:mysql (${{ matrix.server }})',
+    runs: ciRuns({ script: ['pnpm run ci --only build,test:mysql --no-compose'] }),
+  },
+  mysql: { name: 'test:mysql', runs: ciAggregatorRuns('mysql-servers', 'test:mysql servers') },
+  s3: { name: 'test:s3', runs: ciRuns({ script: ['pnpm run ci --only build,test:s3'] }) },
+  zizmor: { name: 'zizmor', runs: [] },
+};
+
+const CI_TABLE_HINT = 'change CI_JOBS in scripts/check-release.ts with it';
+const CI_SCRIPT_WHY = `another command, \`true\` or \`|| true\` lets a required check pass without running; ${CI_TABLE_HINT}`;
+const CI_RUN_ENV_WHY = `a variable such as RESULT or SHARD set to a fixed value would defeat the script, and NODE_OPTIONS or BASH_ENV would change what it runs; ${CI_TABLE_HINT}`;
+const CI_NAME_WHY = `the required checks of the branch protection go by job names, the Postgres shards and the MySQL servers count through their aggregators; ${CI_TABLE_HINT}`;
+
+/** The name of a job of `ci.yml` and its steps with a `run`, against {@link CI_JOBS}. */
+function ciRunProblems(r: TreeRules, where: string, name: string, job: YamlMap): void {
+  const what = `the job "${name}"`;
+  const wanted = Object.hasOwn(CI_JOBS, name) ? CI_JOBS[name] : undefined;
+
+  if (wanted === undefined) {
+    r.problems.push(
+      `${where}: ${what} is not in CI_JOBS of scripts/check-release.ts — a new job gets its name and its run steps there first`,
+    );
+
+    return;
+  }
+
+  r.values(what, job, { name: wanted.name }, CI_NAME_WHY);
+  const runs = [...stepsOfList(job).entries()].filter(([, step]) => step.entries.has('run'));
+
+  if (runs.length !== wanted.runs.length) {
+    const has = `${where}: ${what} has ${runs.length} ${runs.length === 1 ? 'step' : 'steps'} with "run"`;
+
+    r.problems.push(
+      wanted.runs.length === 0
+        ? `${has} and may have none — ${CI_SCRIPT_WHY}`
+        : `${has}, not ${wanted.runs.length}: in this order ${commands(wanted.runs.flatMap((run) => run.script))} — ${CI_SCRIPT_WHY}`,
+    );
+  }
+
+  for (const [position, [index, step]] of runs.entries()) {
+    const run = wanted.runs[position];
+
+    // A step beyond the list is reported by the count.
+    if (run === undefined) continue;
+    const at = `step ${index + 1} of ${what}`;
+
+    if (scriptOf(step)?.join('\n') !== run.script.join('\n'))
+      r.problems.push(`${where}: ${at} runs other commands — it runs exactly ${commands(run.script)}: ${CI_SCRIPT_WHY}`);
+    const env = step.entries.get('env');
+
+    if (run.env === undefined) {
+      if (env !== undefined) r.problems.push(`${where}: ${at} has an "env" — its script runs with none: ${CI_RUN_ENV_WHY}`);
+    } else if (env === undefined)
+      r.problems.push(`${where}: ${at} lacks "env" with ${Object.keys(run.env).join(', ')} — ${CI_RUN_ENV_WHY}`);
+    else r.exact(`the env of ${at}`, r.mapIn(`the env of ${at}`, env, CI_RUN_ENV_WHY), run.env, CI_RUN_ENV_WHY);
+  }
+}
 
 /** The `strategy` of a job of `ci.yml`: only where it is today, `fail-fast: false` and one matrix of the keys the file has. */
 function ciStrategyProblems(r: TreeRules, where: string, name: string, job: YamlMap): void {
   const strategy = job.entries.get('strategy');
-
-  if (strategy === undefined) return;
   const what = `the job "${name}"`;
-  const dimension = CI_MATRIX[name];
+  const wanted = Object.hasOwn(CI_MATRIX, name) ? CI_MATRIX[name] : undefined;
 
-  if (dimension === undefined) {
+  if (strategy === undefined) {
+    if (wanted !== undefined)
+      r.problems.push(`${where}: ${what} lacks "strategy" — its matrix is what runs every shard or server of the suite`);
+
+    return;
+  }
+
+  if (wanted === undefined) {
     r.problems.push(
       `${where}: ${what} has "strategy" — only ${Object.keys(CI_MATRIX).join(', ')} have a matrix: a matrix can feed an expression anywhere in the job`,
     );
@@ -2571,6 +2699,7 @@ function ciStrategyProblems(r: TreeRules, where: string, name: string, job: Yaml
     return;
   }
 
+  const { dimension, values } = wanted;
   const map = r.mapIn(`the strategy of ${what}`, strategy, 'the matrix is read key by key');
 
   r.keys(
@@ -2601,6 +2730,10 @@ function ciStrategyProblems(r: TreeRules, where: string, name: string, job: Yaml
       r.problems.push(
         `${where}: the shard of the matrix of ${what} is no list of numbers such as [1, 2, 3] — a shard is a number of the test run`,
       );
+    else if (shards.join() !== values.join())
+      r.problems.push(
+        `${where}: the shard of the matrix of ${what} is [${shards.join(', ')}], not [${values.join(', ')}] — the script runs "$SHARD/${values.length}": a shard left out or run twice leaves part of the suite unrun behind a green check`,
+      );
 
     return;
   }
@@ -2612,6 +2745,13 @@ function ciStrategyProblems(r: TreeRules, where: string, name: string, job: Yaml
 
     return;
   }
+
+  const servers = entries.map((entry) => valueOf(mapOf(entry)?.get('server')) ?? 'none');
+
+  if (servers.toSorted().join() !== values.join())
+    r.problems.push(
+      `${where}: the matrix of ${what} has the servers ${servers.join(', ')}, not ${values.join(', ')} once each — a server left out leaves test:mysql green without it`,
+    );
 
   for (const entry of entries) {
     const at = `an entry of the include of the matrix of ${what}`;
@@ -2630,11 +2770,22 @@ function ciStrategyProblems(r: TreeRules, where: string, name: string, job: Yaml
         `${where}: the matrix of ${what} has the image "${valueOf(image) ?? `a ${image.kind}`}" — only mysql:<version>@sha256:<64 hex digits>: it becomes the image of a service container`,
       );
     const server = map?.entries.get('server');
+    const version = valueOf(server);
+    const isServer = version !== undefined && MATRIX_SERVER.test(version);
 
-    if (server !== undefined && !(server.kind === 'scalar' && /^'\d+(?:\.\d+)*'$/.test(server.raw)))
-      r.problems.push(
-        `${where}: ${at} has the server "${valueOf(server) ?? `a ${server.kind}`}" — a quoted version such as '8.4'`,
-      );
+    if (server !== undefined && !isServer)
+      r.problems.push(`${where}: ${at} has the server "${version ?? `a ${server.kind}`}" — a quoted version such as '8.4'`);
+    const reference = valueOf(image);
+
+    // The tag alone is read: a digest of another version than its tag cannot be seen offline.
+    if (isServer && reference !== undefined && MATRIX_IMAGE.test(reference)) {
+      const tag = `mysql:${version.slice(1, -1)}`;
+
+      if (!reference.startsWith(`${tag}@`))
+        r.problems.push(
+          `${where}: the matrix of ${what} has the image "${reference}" for the server ${version} — only ${tag}@sha256:<digest>: the job tests the version its name says`,
+        );
+    }
   }
 }
 
@@ -2695,8 +2846,10 @@ function stepsOfList(job: YamlMap): YamlMap[] {
  * `pull_request_target`), the keys of every job (no `uses`, `secrets`, `container`, `environment`, `env` or `defaults`; `runs-on`
  * `ubuntu-latest`; `timeout-minutes` a number; `needs` and `if: always()` only together), the service containers (only in the jobs
  * that have them today, never in one that saves the cache, with their keys, images and health options), the strategy (only the
- * jobs that have a matrix, its keys and values exact, the images pinned by digest), the keys of every step (an `if` only on the cache save, as a skipped step lets a check pass unrun), the actions that may
- * run and the inputs of each, with the conditions of the cache save. Every `${{ … }}` of every scalar, a script's included, is one
+ * jobs that have a matrix, its keys and values exact with every shard and server once, the images pinned by digest and tagged with their server's version), the jobs of
+ * {@link CI_JOBS} and no other, each with its name, its `run` scripts line by line and their `env` (what `pnpm run ci` itself does,
+ * in package.json and scripts/ci.ts, is not held here), the keys of every step (an `if` only on the cache save, as a skipped step
+ * lets a check pass unrun), the actions that may run and the inputs of each, with the conditions of the cache save. Every `${{ … }}` of every scalar, a script's included, is one
  * of {@link CI_EXPRESSIONS}: a search for a secret would miss another spelling of it. The `zizmor` job is exactly one job of exactly two steps, the checkout with
  * `persist-credentials: false` and the action with its audits on. The checks on the text stay as a second layer (the pins, the
  * default permissions, the grants of the jobs, among other things).
@@ -2759,9 +2912,15 @@ export function ciTreeProblems(where: string, tree: YamlMap): string[] {
       r.problems.push(
         `${where}: ${what} has ${job.entries.has('needs') ? '"needs" without "if: always()"' : '"if: always()" without "needs"'} — only an aggregator job, which waits for others and fails unless they passed, has both`,
       );
+    ciRunProblems(r, where, name, job);
     ciServiceProblems(r, where, name, job);
     actionStepProblems(r, where, name, job, rules, !zizmors.some(([zizmor]) => zizmor === name));
   }
+
+  for (const name of Object.keys(CI_JOBS).filter((each) => !jobs?.entries.has(each)))
+    r.problems.push(
+      `${where}: the job "${name}" is missing — CI_JOBS of scripts/check-release.ts lists it, and without it its part of the run is not checked`,
+    );
 
   for (const { expression, line } of foreignExpressions(tree)) {
     if (expression === undefined) {
