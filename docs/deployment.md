@@ -276,7 +276,7 @@ The settings a server needs, beyond those of each feature:
 | `SERVER_TRUSTED_PROXIES` | none | The proxy's addresses or ranges. See [proxies](#proxies-and-http2). |
 | `SERVER_SHUTDOWN_DELAY_SECONDS` | `0` | Seconds of requests after `SIGTERM`, at most 300. About 5 behind a load balancer that learns from its probes. |
 | `SERVER_KEEP_ALIVE_TIMEOUT_SECONDS` | `65` | Seconds an idle connection stays open. Longer than the proxy keeps its own. |
-| `DB_DRIVER` | `sqlite` | `pgsql` for Postgres or `mysql` for MySQL (8.4 or newer; MariaDB is not supported, see [database](database.md#mysql)), with `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD`, or the whole address in `DB_URL` (`postgres://` or `mysql://`), which then wins. See [database](database.md#configuration). |
+| `DB_DRIVER` | `sqlite` | `pgsql` for Postgres or `mysql` for MySQL (8.4 or newer; MariaDB is not supported, see [database](database.md#mysql)), with `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD`, or the whole address in `DB_URL` (`postgres://` or `mysql://`), which then wins. MySQL over TCP to a host other than loopback (a Docker service name such as `mysql` included) needs `DB_URL` with `ssl-mode=REQUIRED` or stricter, see [MySQL](database.md#mysql). See [database](database.md#configuration). |
 | `MAIL_DRIVER` | `log` | `smtp` in production, with `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD` and `MAIL_FROM_ADDRESS`; `postmark`, with `MAIL_POSTMARK_TOKEN` and `MAIL_FROM_ADDRESS`; or `resend`, with `MAIL_RESEND_API_KEY` and `MAIL_FROM_ADDRESS`. |
 | `SERVER_ASSET_VERSION` | the build's | Tabs of an older version load the page fully on their next visit. Set it to the git commit, for example. |
 

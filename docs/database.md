@@ -155,7 +155,7 @@ MySQL needs the `mysql2` driver in your app, as a dependency like `pg`:
 pnpm add mysql2@^3
 ```
 
-Version 3.x from 3.24.6 on: the first query refuses any other and names the command.
+Version 3.x from 3.26.5 on: the first query refuses any other and names the command.
 
 Two things do not run on MySQL. `marmeon db:query` and the database query of the MCP server refuse a MySQL connection with
 [D29](errors.md#server-error-codes), because their read-only check is written for the SQL of the other drivers. The `database` driver of
@@ -183,6 +183,16 @@ server's name: an IP address fails the connection, since there is no name to che
 `ssl-mode` other than `DISABLED`: without one the connection fails with a message that names them. A file that cannot be read fails
 it with the error code, never the path.
 
+Over TCP without TLS, a password account of MySQL (`caching_sha2_password`) can need the server's public key to log in. The server
+asks for it until it remembers the password: at the first login after it starts, at the first login of a new account, after a password
+change and after `flush privileges`. Marmeon lets the driver fetch that key only when the host is `localhost`, an address in
+`127.0.0.0/8` written as four numbers, or the IPv6 loopback `::1`. Anyone on a network path could answer with a key of their own and
+read the password. A short form such as `127.1` or another name of the machine counts as a network host, and so does a Docker service
+name such as `mysql`. There the login fails with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`, even if the same login worked before. Set
+`ssl-mode=REQUIRED` or stricter in the URL. A connection given by `DB_HOST` or by the parts of a definition has no `ssl-mode`, so give
+it a `url` (`DB_URL`). `REQUIRED` does not verify the server: on a network you do not trust, use `VERIFY_IDENTITY` or `VERIFY_CA`.
+A socket needs neither.
+
 Every connection of the pool is set up before its first query, and read back:
 
 - The character set is `utf8mb4` and the collation `utf8mb4_0900_bin`, which is binary: `'A' = 'a'` is false, as on SQLite and
@@ -203,8 +213,8 @@ The session is set up when a connection is opened and read back. A connection th
 `lock tables` and `get_lock` locks, `sql_select_limit`, `foreign_key_checks` and prepared statements back at their defaults; then it is set up again, read in
 full, and only a connection that reads as Marmeon set it goes back. Any failure of these steps closes it. A reset does not change the
 database: one that a statement moved with `use` is closed instead of returned. The database a connection must return in is the one the
-server reported when it was opened, so a name written in another case in the URL is no problem. Each return costs three round trips: the
-reset, the set-up and the reading.
+server reported when it was opened, so a name written in another case in the URL is no problem. Each return costs five round trips: the
+reset, the set-up, the reading, and after each of the first two the driver asks for the client character set.
 
 A value never becomes part of a statement's text. A statement with parameters is prepared on the server (`COM_STMT_PREPARE`) and run
 with the values (`COM_STMT_EXECUTE`), so no `sql_mode`, client character set or version of the driver's formatter can make a value

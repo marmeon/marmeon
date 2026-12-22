@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mysqlConnection } from '../mysql.ts';
 import { dropRunMysqlDatabases, runTag } from './test-databases.ts';
 
 const MYSQL_URL = process.env.MARMEON_TEST_MYSQL_URL;
@@ -34,7 +35,10 @@ describe.runIf(MYSQL_URL)('dropping the test databases of a run on MySQL', () =>
   async function connect() {
     const { createConnection } = await import('mysql2/promise');
 
-    return createConnection(MYSQL_URL!);
+    // The server may need its public key to take the password: fetched by the rule of Marmeon's own connections.
+    const { allowPublicKeyRetrieval } = mysqlConnection(MYSQL_URL!);
+
+    return createConnection({ uri: MYSQL_URL!, allowPublicKeyRetrieval: allowPublicKeyRetrieval === true });
   }
 
   beforeAll(async () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { mysqlServerProblem } from './mysql-server.ts';
+import { mysqlConnection } from './mysql.ts';
 
 const MYSQL_URL = process.env.MARMEON_TEST_MYSQL_URL;
 const COMMUNITY = 'MySQL Community Server - GPL';
@@ -99,7 +100,9 @@ describe('mysqlServerProblem', () => {
 describe.runIf(MYSQL_URL)('the compose server', () => {
   it('is a MySQL the framework supports', async () => {
     const { createConnection } = await import('mysql2/promise');
-    const connection = await createConnection(MYSQL_URL!);
+    // The server may need its public key to take the password: fetched by the rule of Marmeon's own connections.
+    const { allowPublicKeyRetrieval } = mysqlConnection(MYSQL_URL!);
+    const connection = await createConnection({ uri: MYSQL_URL!, allowPublicKeyRetrieval: allowPublicKeyRetrieval === true });
 
     try {
       const [rows] = await connection.query('select @@version as version, @@version_comment as comment');

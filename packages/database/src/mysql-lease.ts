@@ -18,7 +18,10 @@ export const SQL_MODE =
 /** The collation of every session: binary, so `'A' = 'a'` is false as it is on SQLite and Postgres. */
 export const COLLATION = 'utf8mb4_0900_bin';
 
-/** Most statements a lease keeps prepared on its connection; it closes the least recently used one beyond it. */
+/**
+ * Most statements a lease keeps prepared on its connection; it closes the least recently used one beyond it. So a process has at most
+ * `poolMax` times as many, and none between leases: the reset of the way back closes them all.
+ */
 export const MAX_PREPARED_STATEMENTS = 16;
 
 /** `serverStatus` bit of an OK packet: the session has `NO_BACKSLASH_ESCAPES`. */
@@ -126,7 +129,7 @@ export class LeasedConnection {
   #refusal: DatabaseConnectionError | undefined;
   /**
    * The statements prepared in this lease, per text, the least recently used first. The lease keeps them itself: the `prepare` of `mysql2`
-   * from 3.25 on neither reuses nor closes one. The server parsed each one against the database of that time.
+   * neither reuses nor closes one. The server parsed each one against the database of that time.
    */
   readonly #kept = new Map<string, Statement>();
   /**
@@ -216,16 +219,8 @@ export class LeasedConnection {
   }
 
   /**
-   * Closes a statement, once: `mysql2` up to 3.24 closes the one its cache holds in `unprepare`. From 3.25 on `unprepare` finds nothing
-   * there, and the lease closes the statement itself.
-   */
-  #drop(sql: string, statement: Statement): void {
-    if ((this.#raw as unknown as { unprepare: (sql: string) => unknown }).unprepare(sql) === undefined) statement.close();
-  }
-
-  /**
    * Keeps a statement as the one used last and closes what that pushes out. Commands run in the order they were sent, and a statement is
-   * executed as soon as it is handed out, so a close here never overtakes its execute. The close after a `use` can, see `#prepareFor`.
+   * executed as soon as it is handed out, so a close here never overtakes its execute.
    */
   #keep(sql: string, statement: Statement): void {
     const held = this.#kept.get(sql);
@@ -234,14 +229,14 @@ export class LeasedConnection {
     this.#kept.set(sql, statement);
     try {
       // Another statement for a kept text: two prepares of it were in flight, or it was prepared again behind an unanswered text
-      // statement. `mysql2` up to 3.24 may answer with the same one.
+      // statement. A hit passes the kept one itself.
       if (held !== undefined && held !== statement) held.close();
 
       if (this.#kept.size > MAX_PREPARED_STATEMENTS) {
         const [oldest, dropped] = this.#kept.entries().next().value!;
 
         this.#kept.delete(oldest);
-        this.#drop(oldest, dropped);
+        dropped.close();
       }
     } catch {
       this.#changed ??= 'a prepared statement could not be dropped';
@@ -254,7 +249,7 @@ export class LeasedConnection {
       // A `use` moves the names in a statement to another database, but a statement prepared before keeps reading the old one: prepare it anew.
       if (typeof packet.stateChanges?.schema === 'string') {
         try {
-          for (const [sql, statement] of this.#kept) this.#drop(sql, statement);
+          for (const statement of this.#kept.values()) statement.close();
           this.#kept.clear();
         } catch {
           // The statement that moved the database was answered; the ones after it could read the old one, so they are refused.
@@ -332,9 +327,7 @@ export class LeasedConnection {
         else resolve(statement);
       };
       // While a statement over the text protocol is unanswered, it may be a `use`, which a kept statement would run after and still read
-      // the old database: the text is prepared again behind it. `mysql2` from 3.25 on makes a new statement. The cache of 3.24 may hand
-      // the old one back before the `use` is answered, which then closes it, and the server refuses the execute (it fails closed). No
-      // `unprepare` before this prepare: an earlier hit may still have its execute waiting.
+      // the old database: the text is prepared again behind it, which makes a new statement.
       const kept = this.#unanswered.count === 0 ? this.#kept.get(sql) : undefined;
 
       if (kept) {
@@ -402,6 +395,10 @@ export class LeasedConnection {
 
     this.#prepareFor(sql, values.length).then(
       (statement) => {
+        // Keeping it may have failed to drop another one.
+        const stop = this.#refused();
+
+        if (stop) return callback(stop, undefined);
         try {
           statement.execute(values, answer);
         } catch (error) {
@@ -426,10 +423,18 @@ export class LeasedConnection {
     let answered = false;
 
     try {
-      const running =
-        values.length === 0
-          ? (this.#query(sql, []) as StreamQuery)
-          : ((await this.#prepareFor(sql, values.length)).execute(values) as StreamQuery);
+      let running: StreamQuery;
+
+      if (values.length === 0) running = this.#query(sql, []) as StreamQuery;
+      else {
+        const statement = await this.#prepareFor(sql, values.length);
+        // Keeping it may have failed to drop another one.
+        const refusal = this.#refused();
+
+        if (refusal) throw refusal;
+        running = statement.execute(values) as StreamQuery;
+      }
+
       // A statement without rows streams its OK packet as a 'result' that follows a 'fields' event without fields; a row follows one with
       // fields. That is how the two are told apart: no column of a select can look like a packet.
       let fields: unknown = [];
@@ -530,7 +535,7 @@ export class LeasedConnection {
     this.#inUse = false;
     // The reset of the way back ends a transaction the lease left open, and the next lease starts without one.
     this.#transaction = new TransactionRecord(this.#version);
-    // The reset of the way back closes them on the server and in the cache of `mysql2`.
+    // The reset of the way back closes them on the server.
     this.#kept.clear();
     this.#unanswered = { count: 0 };
     // The way back has a limit, which also covers the last statement of the lease: `mysql2` queues the reset behind it, and a server that
