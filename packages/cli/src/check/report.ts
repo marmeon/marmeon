@@ -37,6 +37,9 @@ export interface CheckReport {
   readonly silenced?: readonly SilencedProblem[];
 }
 
+/** The part of a `Redactor` that describing a failure needs, so the redactors of two apps can mask together. */
+export type TextMask = Pick<Redactor, 'text'>;
+
 /**
  * What `runAppChecks` has caught and not yet described, and what masks it. A run that never finishes (the loop runs empty) never
  * reaches its closing loop: the command reads this instead, so the failure it waited on is not lost.
@@ -44,7 +47,7 @@ export interface CheckReport {
 export interface StrayHold {
   readonly strays: { readonly name: string | undefined; readonly error: unknown }[];
   /** The masking of the app that is active now, or of its definition; absent while nothing is known yet. */
-  mask?: () => Redactor | undefined;
+  mask?: () => TextMask | undefined;
 }
 
 /** Starts the warning for a failure that no check owns: an unhandled rejection or exception outside the check that was running. */

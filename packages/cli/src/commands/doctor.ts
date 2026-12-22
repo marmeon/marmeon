@@ -10,7 +10,7 @@ import { migrationsCheck, statusCommandOf, type MigrationsInput, type StatusComm
 import { packagesCheck } from '../check/packages.ts';
 import { printReports } from '../check/print.ts';
 import { strayWindow } from '../check/strays.ts';
-import { exitCodeOf, reportJson, unrunReport, type CheckReport } from '../check/report.ts';
+import { exitCodeOf, reportJson, unrunReport, type CheckReport, type TextMask } from '../check/report.ts';
 import type { CheckRun } from '../check/tools.ts';
 import { CheckRegistry, type AppCheckClass } from '../check/registry.ts';
 import { appRedactor, loadApplication, redactorAfter } from '../load.ts';
@@ -139,8 +139,18 @@ export class DoctorCommand {
     const strays = strayWindow(root);
     let build: Application | Error | undefined;
 
-    // What masked the failures of the checks: the app that booted, with what its providers added in `boot()`.
+    // What masked the failures of the app's checks: the redactor of the app booted for them, else of the build app, or of the definition when that did not load.
     let used: Redactor | undefined;
+    // Set once `migrations` booted an app of its own: masks with that app's redactor and with `used`. A failure can come from either app, and each may
+    // know patterns the other does not (a `boot()` can add one for a value it made itself).
+    let both: TextMask | undefined;
+    const onBooted = (redactor: Redactor) => {
+      const first = used;
+
+      both = first ? { text: (text) => redactor.text(first.text(text)) } : redactor;
+      // Masks an error of doctor itself too: `runAppChecks` left the mask of its own app here.
+      strays.hold.mask = () => both;
+    };
     const watched = await strays.watch(
       async () => {
         build = appNames.length > 0 || statusNames.length > 0 ? await loadApplication(root, 'build') : undefined;
@@ -226,10 +236,10 @@ export class DoctorCommand {
           const check = CHECKS[name];
 
           if (check.kind === 'status' && status !== undefined)
-            tools.set(name, await check.run(root, { status, boot: appReports.get('boot') }));
+            tools.set(name, await check.run(root, { status, boot: appReports.get('boot'), onBooted }));
         }
       },
-      async () => used ?? (await redactorAfter(build instanceof Application ? build : undefined, root)),
+      async () => both ?? used ?? (await redactorAfter(build instanceof Application ? build : undefined, root)),
     );
 
     // The error of the command is one more failure that belongs to no check, after the ones the window caught.
