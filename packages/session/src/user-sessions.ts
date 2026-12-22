@@ -3,15 +3,15 @@ import { accountScope, type SessionEndings } from './ended.ts';
 import type { SessionStore } from './store.ts';
 
 /**
- * The sessions of a user, as a whole — for an account that is deleted (`auth:prune-unverified`, a "delete my account"
- * page). A singleton: inject it anywhere, also in a command or a scheduled task.
+ * The stored sessions of a user, as a whole: the low-level part of `AccountSessions` of `@marmeon/auth`. A singleton: inject it
+ * anywhere, also in a command or a scheduled task.
  *
  * `end(id)` removes the user's sessions from a store that knows whose a session is (`database`: the `user_id` column). Every
  * other store keeps them until they expire — harmless for a deleted account: the guard of `@marmeon/auth` finds no user at their
  * next request and ends them then (and a new account that got the same id has another session key, or none yet, so the old session's fingerprint does not fit it).
  *
- * It does not touch remember-me cookies, which sign the user in again. To end every session of an account that still exists,
- * remember-me cookies included, use `AccountSessions` of `@marmeon/auth`.
+ * It does not touch remember-me cookies, which sign the user in again, nor reset links. Call `AccountSessions.end()` for an account
+ * that stays and `AccountSessions.forget()` for one you delete, see `docs/authentication.md#after-an-account-is-deleted`.
  */
 export class UserSessions {
   readonly #store: () => SessionStore;

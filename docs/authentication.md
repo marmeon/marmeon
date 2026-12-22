@@ -1148,7 +1148,7 @@ its `reasons` to the user and tell them nothing was deleted. See [verification](
 
 `UserSessions` of `@marmeon/session` is the low-level variant, which `end()` and `forget()` call for the stored sessions. It does not
 touch remember-me cookies, which sign the user in again, so use `AccountSessions`. `UserSessions.canEnd()` tells whether the store can find a user's sessions. `UserSessions.end(id)` returns how many sessions it ended. Only the `database` driver can find a user's sessions, by the `user_id` column of its
-table, and removes them. The other drivers cannot tell whose a session is, so `end()` returns `0` there: for a deleted account
+table, and removes them. The other drivers cannot tell whose a session is, so `UserSessions.end()` returns `0` there: for a deleted account
 that does no harm, since its sessions end at their next request. For a user who still exists, a new fingerprint ends the other
 sessions with every driver: a new password or `updateSessionKey()`. `UserSessions.end(id)` ends every session of a user at once, the current one included, and only with the `database` driver.
 

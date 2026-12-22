@@ -13,8 +13,8 @@ import { WARM_UP_TIMEOUT, warmUp } from './warm-up.ts';
 beforeAll(warmUp, WARM_UP_TIMEOUT);
 
 // The web app's AccountDeletion (the same test as make:auth's) asks about one account at a time, after the accounts before it in the same
-// call are gone. A listener that keeps the last administrator of a workspace therefore counts what is really left. Runs on SQLite
-// and Postgres.
+// call are gone. A listener that keeps the last administrator of a workspace therefore counts what is really left. It clears
+// what hangs on an account with AccountSessions.forget(). Runs on SQLite and Postgres.
 
 let app: TestApp;
 afterEach(() => void vi.restoreAllMocks());
@@ -90,7 +90,9 @@ describe('AccountDeletion asks about each account after the earlier ones of the 
     expect(await exists(first)).toBe(true);
     expect(await exists(second)).toBe(true);
   });
+});
 
+describe('AccountDeletion clears what hangs on the account', { timeout: 30_000 }, () => {
   it('deletes a reset link that is stored while the deletion runs, once it commits', async () => {
     const { first, other } = await accounts();
     const links = app.make(PasswordResetTokenStore);

@@ -69,7 +69,7 @@ export class AccountDeleted {
  * (`AccountSessions.forget()`: its password reset link among it) and what other modules keep ({@link AccountDeleted}) in one
  * transaction (a module can refuse first: {@link AccountDeleting}). Once it commits, `forget()` ends the stored sessions (the `database`
  * driver removes them; with the others they end at their next request, which finds no user) and the open live streams, and
- * deletes a reset link that a request stored meanwhile. Irreversible.
+ * deletes a reset link that a request stored before the commit. Irreversible.
  */
 export class AccountDeletion {
   readonly #connections: Connections;
