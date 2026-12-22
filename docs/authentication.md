@@ -1218,6 +1218,7 @@ reset links and pending change of address that a request stored since, which nar
 delete committed can still store a reset link after that. That link is bound to the deleted account's id and session key, so it opens no account made under the address after the link was made, even one with the same id ([the link](passwords.md#the-link)); the one window is a delete and a new account with the same id while the request that makes the link runs, and the mail goes to that address anyway. It holds the address's resend lock (`AUTH_RESET_THROTTLE_SECONDS`,
 60 seconds by default) and stays in the table until `marmeon auth:prune-tokens` deletes it once `AUTH_RESET_MINUTES` have passed, or a new link replaces it.
 Delete the links of an address in the transaction that invites the same address again, so a new invitation is not throttled by it.
+Inside a transaction of your own, make a new link for the same address only after the commit: `forget()` deletes the links of the address once more then.
 
 A guard of your own has no stored sessions to end, so its sessions end at their next request, when the lookup finds nobody. A session or remember-me token of a deleted account does not open an account created later under the same id either, because each account gets its own session key at its first sign-in.
 

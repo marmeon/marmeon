@@ -371,7 +371,7 @@ A request that started before a sign-out finishes after it, with the session as 
 `database`, `redis` and `memory` drivers, it cannot bring that session back. Its write finds the session destroyed, saves
 nothing and sends no cookie, so the browser keeps the cookie of the sign-out.
 
-`UserSessions` ends every stored session of one user at once. It is the low-level part of `AccountSessions` of `@marmeon/auth`, which
+`UserSessions` ends every stored session of one user at once, with the `database` driver. It is the low-level part of `AccountSessions` of `@marmeon/auth`, which
 also ends what else signs the user in: call [`end()`](authentication.md#ending-every-session-of-a-user) for an account that stays, and
 [`forget()`](authentication.md#after-an-account-is-deleted) for one you delete.
 
