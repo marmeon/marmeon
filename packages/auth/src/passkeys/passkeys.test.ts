@@ -1216,6 +1216,58 @@ describe('Passkeys: a check after the commit that throws', () => {
     expect(await b.pk('who')).toEqual({ id: null });
     expect(secondTimeLogged).toEqual([]);
   });
+
+  it.each([
+    ['the session was ended elsewhere, so the key write conflicts,', true],
+    ['its own key was written', false],
+  ])('takes the passkey out again when %s and reading the key back throws', async (_, conflicts) => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const b = booted.browser();
+
+    await b.login();
+    const check = failingCheck(users, booted.connections);
+
+    beforeSecondSignOut(users, () => {
+      if (conflicts) users.keys.set(1, 'ended-elsewhere');
+      check.arm();
+    });
+    try {
+      expect(await addPasskey(b, device())).toEqual({ thrown: check.error.message });
+      expect(check.threw).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await rows(booted, PASSKEYS_TABLE)).toHaveLength(0);
+    expect(await rows(booted, RECOVERY_CODES_TABLE)).toHaveLength(0);
+    expect(events.some((event) => event instanceof PasskeyRegistered || event instanceof TwoFactorEnabled)).toBe(false);
+    expect(await b.pk('who')).toEqual({ id: null });
+  });
+
+  it('keeps the passkey and logs once when the second key write throws and the session still stands', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const b = booted.browser();
+
+    await b.login();
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const failure = new Error('the database went away');
+
+    beforeSecondSignOut(users, () => {
+      throw failure;
+    });
+    try {
+      expect(await addPasskey(b, device())).toEqual({ thrown: failure.message });
+      expect(logged.mock.calls).toEqual([[expect.stringContaining('a second time failed'), { user: 1, error: failure }]]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await rows(booted, PASSKEYS_TABLE)).toHaveLength(1);
+    expect(await rows(booted, RECOVERY_CODES_TABLE)).toHaveLength(10);
+    expect(await b.pk('who')).toEqual({ id: 1 });
+  });
 });
 
 describe('Passkeys: signing in without a password', () => {

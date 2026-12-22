@@ -349,14 +349,14 @@ export class Passkeys {
 
     if (first) {
       // Once more, now that the factor is committed: a session or token made in the window since the first sign-out dies here.
-      // `false`, or a throw after which nobody is signed in: the session ended meanwhile, and the passkey does not stay.
+      // `false`, or a throw after which the session does not check out: it ended meanwhile (or nothing can tell), and the passkey does not stay.
       let stillSignedIn: boolean;
 
       try {
         stillSignedIn = await this.#auth.updateSessionKey();
         if (stillSignedIn) await this.#auth[DROP_REMEMBER_TOKEN]();
       } catch (error) {
-        if ((await this.#auth.user()) === undefined) {
+        if (!(await this.#auth[ACCOUNT_STILL_CLAIMED]().catch(() => false))) {
           await this.#takeOut(id, created.value.id).catch(() => {}); // logged there, as above
           throw error;
         }

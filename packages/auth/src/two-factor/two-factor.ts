@@ -387,14 +387,14 @@ export class TwoFactor {
     // Once more, now that the factor is committed: a session or remember-me token made in the window between the first sign-out and the
     // commit (its sign-in read "no factor") dies here. Later sign-ins see the factor and are held back. This device's token goes too,
     // as after a password change: the next sign-in makes a new one after the code.
-    // `false`, or a throw after which nobody is signed in: the session ended meanwhile, and the factor does not stay.
+    // `false`, or a throw after which the session does not check out: it ended meanwhile (or nothing can tell), and the factor does not stay.
     let stillSignedIn: boolean;
 
     try {
       stillSignedIn = await this.#auth.updateSessionKey();
       if (stillSignedIn) await this.#auth[DROP_REMEMBER_TOKEN]();
     } catch (error) {
-      if ((await this.#auth.user()) === undefined) {
+      if (!(await this.#auth[ACCOUNT_STILL_CLAIMED]().catch(() => false))) {
         await this.#takeOutConfirmed(id, hashes).catch(() => {}); // logged there, as above
         throw error;
       }

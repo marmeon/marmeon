@@ -2640,6 +2640,54 @@ describe('TwoFactor: a check after the commit that throws', () => {
       vi.restoreAllMocks();
     }
   });
+
+  it.each([
+    ['the session was ended elsewhere, so the key write conflicts,', true],
+    ['its own key was written', false],
+  ])('takes the factor out again when %s and reading the key back throws', async (_, conflicts) => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { b, confirm } = await begun(booted);
+    const check = failingCheck(users, booted.connections);
+
+    beforeSecondSignOut(users, () => {
+      if (conflicts) users.keys.set(1, 'ended-elsewhere');
+      check.arm();
+    });
+    try {
+      expect(await confirm()).toEqual({ thrown: check.error.message });
+      expect(check.threw).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.store.find(1)).toBeUndefined();
+    expect(await booted.store.remainingRecoveryCodes(1)).toBe(0);
+    expect(events.some((event) => event instanceof TwoFactorEnabled)).toBe(false);
+    expect(await b.tf('who')).toEqual({ id: null });
+  });
+
+  it('keeps the factor and logs once when the second key write throws and the session still stands', async () => {
+    const users = new MemoryUsers();
+    const booted = await boot({}, { users });
+    const { b, confirm } = await begun(booted);
+    const logged = vi.spyOn(booted.application.container.make(Logger), 'error');
+    const failure = new Error('the database went away');
+
+    beforeSecondSignOut(users, () => {
+      throw failure;
+    });
+    try {
+      expect(await confirm()).toEqual({ thrown: failure.message });
+      expect(logged.mock.calls).toEqual([[expect.stringContaining('a second time failed'), { user: 1, error: failure }]]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(await booted.store.factors(1)).toEqual(['totp']);
+    expect(await booted.store.remainingRecoveryCodes(1)).toBe(10);
+    expect(await b.tf('who')).toEqual({ id: 1 });
+  });
 });
 
 describe('TwoFactor: a failing log sink changes no outcome on a failure path', () => {
