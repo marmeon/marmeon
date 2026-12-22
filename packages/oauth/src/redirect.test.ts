@@ -7,6 +7,7 @@ import { flowKey, type OpenFlow } from './flow.ts';
 import { OAuth } from './oauth.ts';
 import { OAuthHttpError } from './http.ts';
 import { activeEnv, definition, oauthApp, providerBringing } from './test-helpers/app.ts';
+import { collectUnhandledRejections, failingLogger, settle, SINK_FAILURES } from './test-helpers/failing-logger.ts';
 import { fakeSession, oauthWith, recordingLogger, sessionsFrom } from './test-helpers/flow.ts';
 
 const flowOf = (session: { data: Map<string, unknown> }): OpenFlow => session.data.get(flowKey('idp')) as OpenFlow;
@@ -501,5 +502,48 @@ describe('OAuth.redirect()', () => {
     expect(first.make(OAuth).providers()).toEqual([{ name: 'idp', label: 'Example' }]);
     // The clock of the app is the clock the flow is stamped with.
     expect(flowOf(sessions[0]!).issuedAt).toBe(1_700_000_000);
+  });
+});
+
+describe.each(SINK_FAILURES)('OAuth.redirect() with a log sink that %s', (failure) => {
+  it('still answers the authorization URL', async () => {
+    const unhandled = collectUnhandledRejections();
+    const logger = failingLogger(failure);
+    const { oauth, session } = oauthWith({ logger });
+    const result = await oauth.redirect('idp');
+
+    await settle();
+    expect(result.ok && result.value.searchParams.get('state')).toBe(flowOf(session).state);
+    expect(logger.lines).toEqual(['debug Opened an OAuth flow.']);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('still answers unavailable for a provider that did not answer the discovery', async () => {
+    const unhandled = collectUnhandledRejections();
+    const logger = failingLogger(failure);
+    const { oauth } = oauthWith({
+      logger,
+      overrides: {
+        endpoints: async () => {
+          throw new OAuthHttpError(502);
+        },
+      },
+    });
+
+    expect(await oauth.redirect('idp')).toEqual({ ok: false, error: { kind: 'unavailable' } });
+    await settle();
+    expect(logger.lines).toEqual(['warn An OAuth provider could not be reached to find its endpoints.']);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('still answers unavailable for discovered endpoints that are not usable', async () => {
+    const unhandled = collectUnhandledRejections();
+    const logger = failingLogger(failure);
+    const { oauth } = oauthWith({ logger, overrides: { endpoints: async () => null as never } });
+
+    expect(await oauth.redirect('idp')).toEqual({ ok: false, error: { kind: 'unavailable' } });
+    await settle();
+    expect(logger.lines).toEqual(['warn An OAuth provider found endpoints that are not usable.']);
+    expect(unhandled).toEqual([]);
   });
 });

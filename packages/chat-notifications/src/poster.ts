@@ -47,6 +47,31 @@ export interface PosterOptions {
 }
 
 /**
+ * Waits for a log line that is the delivery, until `signal` aborts: a logger whose promise never settles must not outlive it.
+ * The race also handles a promise that rejects after the abort.
+ */
+async function lineWritten(
+  write: () => unknown,
+  signal: AbortSignal | undefined,
+  aborted: () => ChatDeliveryError,
+): Promise<void> {
+  if (signal === undefined) return void (await write());
+  if (signal.aborted) throw aborted();
+  const stop = Promise.withResolvers<never>();
+  const onAbort = () => stop.reject(aborted());
+
+  // nobody waits for it when the logger aborts the signal and then throws
+  stop.promise.catch(() => undefined);
+  signal.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    await Promise.race([write(), stop.promise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
  * Posts one chat message that its own `ChatTargets` prepared: nothing another configuration or a hand-built object carries. It
  * checks the address itself, every time, whoever calls it (the notifier, or the worker with a payload read from the queue), and
  * only the address the guard returned is requested. The only caller of `HttpClient.fetch` in this package.
@@ -62,8 +87,8 @@ export class ChatPoster {
   /**
    * Posts what `prepared` holds to its target, or under `CHAT_DRIVER=log` writes where it would go and sends nothing. Throws
    * `ChatDeliveryError` (`refused` before any request for an address the driver does not accept) or `ChatError` for a delivery
-   * these targets did not prepare, before any request or log. An aborted `signal` ends the request, and under `CHAT_DRIVER=log`
-   * writes nothing: `ChatDeliveryError` (`unavailable`). No message names a webhook address.
+   * these targets did not prepare, before any request or log. An aborted `signal` ends the request; under `CHAT_DRIVER=log` it
+   * writes nothing, or stops waiting for a line the logger has not finished: `ChatDeliveryError` (`unavailable`). A logger that fails on that line fails the call with its error. No message names a webhook address.
    */
   async deliver(prepared: PreparedChat, signal?: AbortSignal): Promise<void> {
     if (!this.#options.targets.owns(prepared))
@@ -81,17 +106,22 @@ export class ChatPoster {
   }
 
   /** The `log` sink: the address is checked (its driver's rule when it names one, the basic rule otherwise) and never requested. */
-  #log(target: Target, content: ChatContent, signal: AbortSignal | undefined): void {
+  async #log(target: Target, content: ChatContent, signal: AbortSignal | undefined): Promise<void> {
     const problem = addressProblem(target);
 
     if (problem !== undefined) throw this.#refused(target, problem);
-    // as a request would: an aborted send is not logged as sent
-    if (signal?.aborted) throw abortedDelivery(target.label);
-    this.#options.logger.info(`Chat message to ${target.label} (CHAT_DRIVER=log: not sent)`, {
-      destination: target.label,
-      title: content.title,
-      ...(this.#options.protected ? {} : { text: content.text, fields: content.fields }),
-    });
+    // The line is the delivery: a sink that fails, also by rejecting, fails deliver(). As a request would, an aborted send is not
+    // logged as sent.
+    await lineWritten(
+      () =>
+        this.#options.logger.info(`Chat message to ${target.label} (CHAT_DRIVER=log: not sent)`, {
+          destination: target.label,
+          title: content.title,
+          ...(this.#options.protected ? {} : { text: content.text, fields: content.fields }),
+        }),
+      signal,
+      () => abortedDelivery(target.label),
+    );
   }
 
   #refused(target: Target, problem: string): ChatDeliveryError {

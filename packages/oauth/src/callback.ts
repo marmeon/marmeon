@@ -1,4 +1,5 @@
 import { err, ok, type Logger, type Result } from '@marmeon/core';
+import { guardedLog } from '@marmeon/core/internal';
 import type { Session } from '@marmeon/session';
 import { EndpointError } from './endpoints.ts';
 import type { OAuthEndpoints, OAuthHttp, SocialUser } from './definition.ts';
@@ -88,7 +89,9 @@ export async function completeCallback(
   const name = provider.name;
   const refuse = <E extends OAuthCallbackError>(error: E, reason: string): Result<never, E> => {
     // What happens in a normal sign-in (a second tab, a slow person, a person who says no) is not a warning.
-    (QUIET.has(reason) ? logger.debug : logger.warn).call(logger, 'An OAuth callback was refused.', { provider: name, reason });
+    guardedLog(() =>
+      (QUIET.has(reason) ? logger.debug : logger.warn).call(logger, 'An OAuth callback was refused.', { provider: name, reason }),
+    );
 
     return err(error);
   };

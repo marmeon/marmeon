@@ -1,4 +1,5 @@
 import type { EventDispatcher, Logger, Redactor } from '@marmeon/core';
+import { guardedLog } from '@marmeon/core/internal';
 import type { MailMessage } from './message.ts';
 
 /**
@@ -86,13 +87,12 @@ export function mailSentReporter(
         }),
       );
     } catch (error) {
-      try {
+      // Nothing may throw after the delivery, not even the log.
+      guardedLog(() =>
         logger().warn(
           `A listener of MailSent failed: ${redactor().text(error instanceof Error ? error.message : String(error))}`,
-        );
-      } catch {
-        // Nothing may throw after the delivery, not even the log.
-      }
+        ),
+      );
     }
   };
 }

@@ -8,6 +8,7 @@ import { OAuthHttpError } from './http.ts';
 import { TOKEN_URL, started, tokenResponse } from './test-helpers/callback.ts';
 import { fakeSession, oauthWith, recordingLogger } from './test-helpers/flow.ts';
 import { verifiedInfo } from './verified.ts';
+import { collectUnhandledRejections, failingLogger, settle, SINK_FAILURES } from './test-helpers/failing-logger.ts';
 
 const present = (session: { data: Map<string, unknown> }): boolean => session.data.has(flowKey('idp'));
 const body = async (request: Request): Promise<URLSearchParams> => new URLSearchParams(await request.clone().text());
@@ -887,5 +888,40 @@ describe('OAuth.callback() with a provider that misbehaves', () => {
       logger.entries.filter((entry) => entry.startsWith('warn')).map((entry) => /"reason":"([^"]+)"/.exec(entry)![1]),
     ).toEqual(['state']);
     expect(levels).not.toContain('error');
+  });
+});
+
+describe.each(SINK_FAILURES)('OAuth.callback() with a log sink that %s', (failure) => {
+  it('still answers invalid for a session this request may not write', async () => {
+    const unhandled = collectUnhandledRejections();
+    const logger = failingLogger(failure);
+    const { oauth } = oauthWith({ logger, session: fakeSession({ readOnly: true }) });
+
+    expect(await oauth.callback('idp', new URLSearchParams())).toEqual({ ok: false, error: { kind: 'invalid' } });
+    await settle();
+    expect(logger.lines).toEqual(['warn An OAuth callback was refused.']);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('still answers no-flow where the refusal is a debug line', async () => {
+    const unhandled = collectUnhandledRejections();
+    const logger = failingLogger(failure);
+    const { oauth } = oauthWith({ logger });
+
+    expect(await oauth.callback('idp', new URLSearchParams())).toEqual({ ok: false, error: { kind: 'no-flow' } });
+    await settle();
+    expect(logger.lines).toEqual(['debug An OAuth callback was refused.']);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('still answers invalid for a forged state where the refusal is a warning', async () => {
+    const unhandled = collectUnhandledRejections();
+    const logger = failingLogger(failure);
+    const { oauth, query } = await started({ logger });
+
+    expect(await oauth.callback('idp', query({ state: 'forged' }))).toEqual({ ok: false, error: { kind: 'invalid' } });
+    await settle();
+    expect(logger.lines).toEqual(['debug Opened an OAuth flow.', 'warn An OAuth callback was refused.']);
+    expect(unhandled).toEqual([]);
   });
 });

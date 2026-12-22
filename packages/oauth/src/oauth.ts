@@ -1,6 +1,6 @@
 import type { Clock, Logger } from '@marmeon/core';
 import { err, ok, type Result } from '@marmeon/core';
-import { withCode } from '@marmeon/core/internal';
+import { guardedLog, withCode } from '@marmeon/core/internal';
 import type { HttpClient } from '@marmeon/fetch';
 import type { Session, SessionConfig } from '@marmeon/session';
 import { OAuthSetupError, type OAuthConfig } from './config.ts';
@@ -190,7 +190,7 @@ export class OAuth {
     }
 
     // Never the state, the verifier, the nonce or the address: they are the secrets of this flow.
-    this.#logger.debug('Opened an OAuth flow.', { provider: provider.name, intent });
+    guardedLog(() => this.#logger.debug('Opened an OAuth flow.', { provider: provider.name, intent }));
 
     return ok(url);
   }
@@ -226,7 +226,7 @@ export class OAuth {
 
     // A request that may not write the session cannot spend the flow, so it would serve twice: nothing is taken, nothing is exchanged.
     if (!session.started || session.readOnly) {
-      this.#logger.warn('An OAuth callback was refused.', { provider: provider.name, reason: 'session' });
+      guardedLog(() => this.#logger.warn('An OAuth callback was refused.', { provider: provider.name, reason: 'session' }));
 
       return err({ kind: 'invalid' });
     }
@@ -319,11 +319,13 @@ export class OAuth {
       // A document that was fetched but is not usable carries the fixed reason of the endpoint check; nothing of its text.
       const reason = error.cause instanceof EndpointError ? { reason: error.cause.reason } : {};
 
-      this.#logger.warn('An OAuth provider could not be reached to find its endpoints.', {
-        provider: provider.name,
-        status: error.status,
-        ...reason,
-      });
+      guardedLog(() =>
+        this.#logger.warn('An OAuth provider could not be reached to find its endpoints.', {
+          provider: provider.name,
+          status: error.status,
+          ...reason,
+        }),
+      );
 
       return undefined;
     }
@@ -335,10 +337,12 @@ export class OAuth {
     } catch (error) {
       if (!(error instanceof EndpointError)) throw error;
       // `reason` is a fixed text; the message is not logged, as a branch of it quotes a key from the document.
-      this.#logger.warn('An OAuth provider found endpoints that are not usable.', {
-        provider: provider.name,
-        reason: error.reason,
-      });
+      guardedLog(() =>
+        this.#logger.warn('An OAuth provider found endpoints that are not usable.', {
+          provider: provider.name,
+          reason: error.reason,
+        }),
+      );
 
       return undefined;
     }

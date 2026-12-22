@@ -1,4 +1,5 @@
 import type { Logger, Translator } from '@marmeon/core';
+import { guardedLog } from '@marmeon/core/internal';
 import { NotificationChannelError, NotificationError, type Delivery, type NotificationChannel } from '@marmeon/notifications';
 import { describeDestination } from './destination.ts';
 import { ChatAddressError, ChatDriverError, ChatError } from './errors.ts';
@@ -63,9 +64,13 @@ export class ChatChannel implements NotificationChannel {
       if (!(error instanceof ChatError)) throw error;
       // a recipient's own address: skipped, the delivery's other channels go on
       if (error instanceof ChatAddressError && typeof message.to === 'object') {
-        this.#logger.warn(
-          `${Class.name} (${delivery.type}): the chat message was not queued, ${describeDestination(message.to)} is refused.`,
-          { notification: delivery.type },
+        const { to } = message;
+
+        guardedLog(() =>
+          this.#logger.warn(
+            `${Class.name} (${delivery.type}): the chat message was not queued, ${describeDestination(to)} is refused.`,
+            { notification: delivery.type },
+          ),
         );
 
         return;

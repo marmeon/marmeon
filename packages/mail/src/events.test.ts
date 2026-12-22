@@ -13,6 +13,7 @@ import { TestClock } from '@marmeon/core/testing';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import { Queue, QueueServiceProvider, type JobContext } from '@marmeon/queue';
 import { QueueFake } from '@marmeon/queue/testing';
+import { getEventListeners } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import {
   fromHtml,
@@ -22,12 +23,15 @@ import {
   MailServiceProvider,
   MailTransport,
   type Mailable,
+  MailDeliveryError,
   type MailMessage,
   type MailReceipt,
 } from './index.ts';
 import { mailSentReporter } from './events.ts';
+import { collectUnhandledRejections, failingLogger, settle, SINK_FAILURES } from './test-helpers/failing-logger.ts';
 import { SendQueuedMail } from './queued.ts';
 import { TransportMailer } from './mailer.ts';
+import { LogTransport } from './transports.ts';
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 
@@ -420,5 +424,144 @@ describe('the MailSent reporter', () => {
     const mailer = new TransportMailer(new Recording(), 'from@app.test', undefined, undefined, report);
 
     expect((await mailer.send(new ResetMail())).messageId).toBe('provider-id-1');
+  });
+
+  it.each(SINK_FAILURES)('still resolves, and so does send(), when the logger %s on a listener failure', async (failure) => {
+    const unhandled = collectUnhandledRejections();
+    const sink = failingLogger(failure);
+    const failing = {
+      dispatch: async () => {
+        throw new Error('listener');
+      },
+    } as unknown as EventDispatcher;
+    const report = mailSentReporter(
+      'array',
+      () => failing,
+      () => sink,
+      () => new Redactor(),
+    );
+
+    await expect(report({ mailable: 'M', message, messageId: 'x', queued: false })).resolves.toBeUndefined();
+    const mailer = new TransportMailer(new Recording(), 'from@app.test', undefined, undefined, report);
+
+    expect((await mailer.send(new ResetMail())).messageId).toBe('provider-id-1');
+    await settle();
+    expect(sink.lines).toEqual(Array.from({ length: 2 }, () => 'warn A listener of MailSent failed: listener'));
+    expect(unhandled).toEqual([]);
+  });
+});
+
+describe('the log mailer is the delivery', () => {
+  for (const failure of SINK_FAILURES) {
+    it.each([true, false])(`fails send() and dispatches no MailSent when the logger ${failure} (text: %s)`, async (text) => {
+      Collect.seen.length = 0;
+      const unhandled = collectUnhandledRejections();
+      const sink = failingLogger(failure);
+      const application = await app(new LogTransport(sink, { text }), Collect, [], 'log');
+
+      await expect(application.container.make(Mailer).send(new ResetMail())).rejects.toThrow('log sink down');
+      await settle();
+      expect(sink.lines).toHaveLength(1);
+      expect(sink.lines[0]).toContain('info Mail to ada@example.com: Reset your password');
+      expect(Collect.seen).toHaveLength(0);
+      expect(unhandled).toEqual([]);
+      await application.shutdown();
+    });
+  }
+});
+
+describe.each([true, false])('the log mailer under an abort signal (text: %s)', (text) => {
+  const message: MailMessage = {
+    from: { address: 'a@b.test' },
+    to: [{ address: 'c@d.test' }],
+    cc: [],
+    bcc: [],
+    subject: 's',
+    html: '',
+    text: '',
+    attachments: [],
+    headers: {},
+  };
+
+  /** A log mailer whose logger returns a promise the test settles. */
+  function pending() {
+    const line = Promise.withResolvers<void>();
+    const lines: string[] = [];
+    const logger = {
+      debug() {},
+      info: (entry: string) => {
+        lines.push(entry);
+
+        return line.promise;
+      },
+      warn() {},
+      error() {},
+      child: () => logger,
+    } as Logger;
+
+    return { line, lines, transport: new LogTransport(logger, { text }) };
+  }
+
+  const outcomeOf = (sending: Promise<unknown>): Promise<unknown> =>
+    Promise.race([
+      sending.then(
+        () => 'resolved',
+        (error: unknown) => error,
+      ),
+      settle().then(() => 'pending'),
+    ]);
+
+  const aborted = new MailDeliveryError('unavailable', 'The mail was not delivered: the send was aborted.');
+
+  it('stops waiting for a line that never settles, and handles a rejection that comes later', async () => {
+    const unhandled = collectUnhandledRejections();
+    const { line, lines, transport } = pending();
+    const controller = new AbortController();
+    const sending = transport.send(message, { signal: controller.signal });
+
+    controller.abort();
+    const outcome = await outcomeOf(sending);
+
+    expect(outcome).toBeInstanceOf(MailDeliveryError);
+    expect(outcome).toEqual(aborted);
+    expect(lines).toHaveLength(1);
+    line.reject(new Error('log sink down'));
+    await settle();
+    expect(unhandled).toEqual([]);
+  });
+
+  it('writes nothing for a signal that is already aborted', async () => {
+    const { lines, transport } = pending();
+
+    expect(await outcomeOf(transport.send(message, { signal: AbortSignal.abort() }))).toEqual(aborted);
+    expect(lines).toEqual([]);
+  });
+
+  it('fails with the error of a logger that aborts the signal and then throws, and leaves no unhandled rejection', async () => {
+    const unhandled = collectUnhandledRejections();
+    const controller = new AbortController();
+    const sink = {
+      info() {
+        controller.abort();
+        throw new Error('log sink down');
+      },
+      child: () => sink,
+    } as unknown as Logger;
+
+    await expect(new LogTransport(sink, { text: false }).send(message, { signal: controller.signal })).rejects.toThrow(
+      'log sink down',
+    );
+    await settle();
+    expect(unhandled).toEqual([]);
+  });
+
+  it('leaves no listener on the signal once the line settled', async () => {
+    const { line, transport } = pending();
+    const { signal } = new AbortController();
+    const sending = transport.send(message, { signal });
+
+    line.resolve();
+    await expect(sending).resolves.toEqual({ messageId: undefined });
+    expect(getEventListeners(signal, 'abort')).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
 import { Logger, token, type Resolver } from '@marmeon/core';
+import { MailDeliveryError } from './mailer.ts';
 import type { MailMessage } from './message.ts';
 
 /** What a transport reports about a delivery. */
@@ -42,6 +43,31 @@ export type MailDriverFactory = (context: MailDriverContext) => MailTransport;
 const NO_RECEIPT: MailReceipt = Object.freeze({ messageId: undefined });
 
 /**
+ * Waits for a log line that is the delivery, until `signal` aborts: a logger whose promise never settles must not outlive it.
+ * The race also handles a promise that rejects after the abort.
+ */
+async function lineWritten(
+  write: () => unknown,
+  signal: AbortSignal | undefined,
+  aborted: () => MailDeliveryError,
+): Promise<void> {
+  if (signal === undefined) return void (await write());
+  if (signal.aborted) throw aborted();
+  const stop = Promise.withResolvers<never>();
+  const onAbort = () => stop.reject(aborted());
+
+  // nobody waits for it when the logger aborts the signal and then throws
+  stop.promise.catch(() => undefined);
+  signal.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    await Promise.race([write(), stop.promise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
  * Writes every message to the log instead of sending it (`MAIL_DRIVER=log`, the default). Without `text` only the recipients
  * and the subject are written. See `docs/mail.md#the-log-mailer`.
  */
@@ -55,26 +81,37 @@ export class LogTransport implements MailTransport {
     this.#text = options.text;
   }
 
-  async send(message: MailMessage): Promise<MailReceipt> {
+  async send(message: MailMessage, options?: MailSendOptions): Promise<MailReceipt> {
     const to = message.to.map((recipient) => recipient.address).join(', ');
+    // The line is the delivery: a sink that fails, also by rejecting, fails the send.
+    const write = (line: () => unknown) =>
+      lineWritten(
+        line,
+        options?.signal,
+        () => new MailDeliveryError('unavailable', 'The mail was not delivered: the send was aborted.'),
+      );
 
     if (!this.#text) {
       // Security invariant: whoever reads the log has fewer rights than the app and must not get the tokens in its mails
       // (reset, verification, signed links). The loggers redact the context, never the message, and a queued mail is
       // decrypted by the worker before it gets here, so the text stays out entirely.
-      this.#logger.info(
-        `Mail to ${to}: ${message.subject} — the text is left out outside development and tests (it can hold reset and sign-in links).`,
-        {
-          to,
-          subject: message.subject,
-        },
+      await write(() =>
+        this.#logger.info(
+          `Mail to ${to}: ${message.subject} — the text is left out outside development and tests (it can hold reset and sign-in links).`,
+          {
+            to,
+            subject: message.subject,
+          },
+        ),
       );
 
       return NO_RECEIPT;
     }
 
     // The text version in full: in development, links in mails (password reset, verification) are clicked from here.
-    this.#logger.info(`Mail to ${to}: ${message.subject}\n\n${message.text}\n`, { to, subject: message.subject });
+    await write(() =>
+      this.#logger.info(`Mail to ${to}: ${message.subject}\n\n${message.text}\n`, { to, subject: message.subject }),
+    );
 
     return NO_RECEIPT;
   }
