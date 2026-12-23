@@ -31,6 +31,8 @@ export const MANY = `${PREFIX}relation_many__`;
 export const ONE = `${PREFIX}relation_one__`;
 /** A selection `secret()` asked for: the check for secret columns lets it through (see `secret-guard.ts`), then it is the column itself. */
 export const SECRET = `${PREFIX}secret__`;
+/** The whole text of a statement of `query/statement.ts` until the app's connection writes it. */
+export const UNWRITTEN = `${PREFIX}unwritten_statement__`;
 
 /**
  * Whether a placeholder is anywhere below `node` — without serializing it (every query of the app passes here). `shallow`

@@ -46,6 +46,7 @@ import { unknownDriver } from './supported-driver.ts';
 import { MigrationStateError } from './migration-state.ts';
 import { migrationFiles } from './migrations/files.ts';
 import { createPostgresDialect } from './postgres.ts';
+import { withStatements } from './query/statement.ts';
 import { RelationsPlugin } from './relations.ts';
 import { fold } from './secret-guard.ts';
 import { SchemaResolver } from './schema-resolver.ts';
@@ -437,8 +438,7 @@ export class Connections {
         driver: options.driver,
         target: describeConnection(options),
         metadata,
-        deferred: resolver,
-        results: relations,
+        ...withStatements(resolver, relations),
       });
       // In this order: placeholders resolved, then the relations' JSON built and the query checked for secret columns.
       const plugins = [resolver, relations];

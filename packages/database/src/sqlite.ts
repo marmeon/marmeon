@@ -33,6 +33,12 @@ type Bindable = null | number | bigint | string | Uint8Array;
 type Row = Record<string, unknown>;
 
 /**
+ * By the parameter list of a statement that decodes rows itself: the output names it decodes. The adapter leaves those columns
+ * as SQLite returns them; every other column is converted as for every query.
+ */
+export const OWN_DECODED = new WeakMap<readonly unknown[], ReadonlySet<string>>();
+
+/**
  * Kysely's `SqliteDialect` on Node's built-in `node:sqlite` — no native addon.
  *
  * Opened lazily on the first query. File databases use WAL (the dev server and a CLI command
@@ -145,7 +151,8 @@ export class RowLockFreeCompiler extends SqliteQueryCompiler {
  * In: node:sqlite reads an object as *named* parameters, so a `Date` would silently store NULL — dates become ISO-8601 UTC,
  * booleans 0/1, and anything else SQLite cannot store throws. Out: columns *declared* `boolean`, `json`/`jsonb` or
  * `numeric(p, s)` come back as `true`/`false`, parsed JSON and `'12.50'`, like on Postgres; unnamed expressions that return
- * a JSON array or object (the subqueries of `jsonArrayFrom`) are parsed too, a declared text column never.
+ * a JSON array or object (the subqueries of `jsonArrayFrom`) are parsed too, a
+ * declared text column never. A column named in {@link OWN_DECODED} for the parameters is not converted at all.
  */
 export function adaptNodeSqlite(db: DatabaseSync): SqliteDatabase {
   return {
@@ -153,15 +160,34 @@ export function adaptNodeSqlite(db: DatabaseSync): SqliteDatabase {
     close: () => db.close(),
     prepare(sql: string): SqliteStatement {
       const statement = db.prepare(sql);
-      const convert = converters(statement);
-      const read = convert ? (row: unknown) => convert(row as Row) : (row: unknown) => row;
+      const read = (parameters: ReadonlyArray<unknown>) => {
+        const convert = converters(statement, OWN_DECODED.get(parameters));
+
+        // Once: the query log hands this very list to listeners, whose own statement with it is converted as any other.
+        OWN_DECODED.delete(parameters);
+
+        return convert ? (row: unknown) => convert(row as Row) : (row: unknown) => row;
+      };
 
       return {
         // better-sqlite3's meaning: the statement returns rows (SELECT, RETURNING, some PRAGMAs).
         reader: statement.columns().length > 0,
-        all: (parameters) => statement.all(...bind(parameters)).map(read),
-        run: (parameters) => statement.run(...bind(parameters)),
-        iterate: (parameters) => statement.iterate(...bind(parameters)).map(read),
+        // Read before the statement runs, so that one that fails leaves no mark behind.
+        all: (parameters) => {
+          const convert = read(parameters);
+
+          return statement.all(...bind(parameters)).map(convert);
+        },
+        run: (parameters) => {
+          OWN_DECODED.delete(parameters);
+
+          return statement.run(...bind(parameters));
+        },
+        iterate: (parameters) => {
+          const convert = read(parameters);
+
+          return statement.iterate(...bind(parameters)).map(convert);
+        },
       };
     },
   };
@@ -187,11 +213,12 @@ function bind(parameters: ReadonlyArray<unknown>): Bindable[] {
   });
 }
 
-/** Per statement, once: which result columns need converting — or undefined when none do. */
-function converters(statement: StatementSync): ((row: Row) => Row) | undefined {
+/** Per run, once: which result columns need converting — or undefined when none do. `decoded`: columns to leave alone. */
+function converters(statement: StatementSync, decoded: ReadonlySet<string> | undefined): ((row: Row) => Row) | undefined {
   const conversions: [string, (value: unknown) => unknown][] = [];
 
   for (const column of statement.columns()) {
+    if (decoded?.has(column.name)) continue;
     const declared = column.type?.toLowerCase();
     const decimal = declared && /^(?:numeric|decimal)\(\s*\d+\s*,\s*(\d+)\s*\)$/.exec(declared);
 
