@@ -71,6 +71,9 @@ const decoders = new WeakMap<CompiledQuery, Written['decode']>();
  * written at once, so statements that are not awaited keep their order; else it is written on the connection, after the
  * schema was loaded there.
  *
+ * On a connection that another tool manages (`managed: false`), a schema change that is not awaited may still be ahead of the
+ * statement in the queue, and the text then comes from the schema before it: await the change first.
+ *
  * @internal
  */
 export async function runStatement(
@@ -107,27 +110,26 @@ export function withStatements(
   resolver: DeferredQueries & { readonly metadata: SchemaMetadata },
   results: { convert(query: CompiledQuery, result: QueryResult<unknown>): void },
 ): { deferred: DeferredQueries; results: { convert(query: CompiledQuery, result: QueryResult<unknown>): void } } {
-  // Another view since the text was written: a migration published its schema, or the catalog was read again. A text is checked
-  // once: the check that passes it takes it out of `early`, so that the pass inside the query log runs what the log names.
-  const outdated = (query: CompiledQuery) => {
-    const statement = early.get(query);
-
-    if (statement?.view !== resolver.metadata.columns) return statement;
-    early.delete(query);
-
-    return undefined;
-  };
-
   return {
     deferred: {
-      // Written again without waiting while the schema is known, so statements that are not awaited keep their order.
+      // While the view tells whether a text holds, a text written early is checked here, once: it leaves `early`, so that the
+      // pass inside the query log runs what the log names. One written again is written without waiting, so statements that are
+      // not awaited keep their order. Another view since: a migration published its schema, or the catalog was read again.
+      // It tells while the schema is fresh, and on a managed connection that is ready: nothing invalidates its schema there,
+      // and every one that is published or loaded is a new view.
       anew: (query) => {
-        // Else `deferred` below finds it, and it is written after the schema was loaded.
-        const statement = resolver.metadata.fresh ? outdated(query) : undefined;
+        const { fresh, managed, ready } = resolver.metadata;
+        const statement = fresh || (managed && ready) ? early.get(query) : undefined;
 
-        return statement && written(query, statement.kind, statement.write(resolver.metadata));
+        if (!statement) return undefined;
+        early.delete(query);
+        if (statement.view === resolver.metadata.columns) return undefined;
+
+        return written(query, statement.kind, statement.write(resolver.metadata));
       },
-      deferred: (query) => unwritten.has(query) || outdated(query) !== undefined || resolver.deferred(query),
+      // Still in `early`: the view alone does not say the text holds. A change of the catalog, or a schema that was forgotten,
+      // leaves it in place until the next load, which `resolve` waits for.
+      deferred: (query) => unwritten.has(query) || early.has(query) || resolver.deferred(query),
       resolve: (query) => {
         const statement = unwritten.get(query) ?? early.get(query);
 

@@ -868,7 +868,7 @@ describe.each(drivers)('a text written before the schema was replaced, on %s', (
 
   it.each([
     ['while the schema is known', false],
-    ['on a connection that has to wait for the schema', true],
+    ['while a migration sees a schema of its own, from the published one', true],
   ])('is written again for a statement that waited, %s', async (_, stale) => {
     const release = await holdAll();
     const owner = {};
@@ -962,6 +962,39 @@ describe.each(drivers)('a text written before the schema was replaced, on %s', (
     }
   });
 
+  it('keeps the order of statements when a migration begins to see a schema of its own before they reach the connection', async () => {
+    await sql`insert into users (name, email) values ('start', 'a@example.com')`.execute(db);
+    const owner = {};
+
+    try {
+      await connections.transaction(async () => {
+        const first = runStatement(db, 'write', bySchema("update users set name = 'first'", 'not written'));
+        const second = sql`update users set name = 'second'`.execute(db);
+
+        connections.metadata().during(owner, migrated);
+        expect(connections.metadata().fresh).toBe(false);
+        await Promise.all([first, second]);
+      });
+    } finally {
+      connections.metadata().after(owner);
+    }
+
+    expect((await sql<{ name: string }>`select name from users`.execute(db)).rows).toEqual([{ name: 'second' }]);
+  });
+
+  it('waits for the schema when it was forgotten while the statement waited for its turn', async () => {
+    await connections.transaction(async (trx) => {
+      const first = sql`select 1`.execute(trx);
+      const result = runStatement(trx as Db, 'select', bySchema('select 1 as old_schema', 'select 2 as new_schema'));
+
+      // No app behind these connections: what is read again is a schema without `users`.
+      connections.metadata().reload();
+      await first;
+
+      expect(Object.keys((await result).rows[0]!)).toEqual(['new_schema']);
+    });
+  });
+
   it('keeps the order of statements that are not awaited', async () => {
     await sql`insert into users (name, email) values ('start', 'a@example.com')`.execute(db);
     // Through the connection: each statement takes its place on it only after the call returned.
@@ -979,5 +1012,152 @@ describe.each(drivers)('a text written before the schema was replaced, on %s', (
       "update users set name = 'first'",
       "update users set name = 'second'",
     ]);
+  });
+});
+
+describe.each(drivers)('a text written before a catalog change on its own connection, on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let db: Db;
+  let table: string;
+  let tables = 0;
+  let writes: number;
+  let log: string[] = [];
+  let stop: () => void;
+
+  /** Selects every column the schema knows, so the rows tell which schema the text was written from. */
+  const everything: Writer = (metadata) => {
+    writes++;
+
+    return {
+      sql: `select ${metadata.columns.get(table)!.join(', ')} from ${table}`,
+      parameters: [],
+      decode: same,
+      decoded: new Set<string>(),
+      tables: [table],
+      appText: false,
+    };
+  };
+  const change = (on: Db) => sql`alter table ${sql.table(table)} add column extra integer`.execute(on);
+  const read = async (stream: AsyncIterable<{ rows: Row[] }>) => {
+    const rows: Row[] = [];
+
+    for await (const chunk of stream) rows.push(...chunk.rows);
+
+    return rows;
+  };
+  const sends = {
+    'a statement': async (on: Db) => (await runStatement(on, 'select', everything)).rows,
+    'a stream': (on: Db) => read(streamStatement(on, everything, 1)),
+  };
+  // Postgres has no cursor, so it has no stream.
+  const kinds = (driver === 'pgsql' ? ['a statement'] : ['a statement', 'a stream']) as (keyof typeof sends)[];
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver, { managed: false }));
+    db = connections.get();
+    stop = connections.onQuery((event) => void log.push(event.sql));
+  });
+  afterAll(async () => {
+    stop();
+    await close();
+  });
+  beforeEach(async () => {
+    table = `changed_${tables++}`;
+    await sql`create table ${sql.table(table)} (id integer)`.execute(db);
+    await sql`insert into ${sql.table(table)} values (1)`.execute(db);
+    await sql`select 1`.execute(db);
+    expect(connections.metadata().fresh).toBe(true);
+    writes = 0;
+    log = [];
+  });
+
+  /** Sends the change and, without awaiting it, the statement, both on the connection `on` holds already. */
+  const behind = async (on: Db, send: (on: Db) => Promise<Row[]>) => {
+    // A statement under way, so the change waits for its turn and nothing is invalidated while the statement is written.
+    const first = sql`select 1`.execute(on);
+    const changed = change(on);
+
+    expect(connections.metadata().fresh).toBe(true);
+    const rows = send(on);
+
+    // Written at once, from the schema without the column.
+    expect(writes).toBe(1);
+    await first;
+    await changed;
+
+    return rows;
+  };
+  const written = () => {
+    const texts = log.filter((text) => text.startsWith('select id'));
+
+    expect(texts).toEqual([`select id, extra from ${table}`]);
+  };
+
+  describe.each(kinds)('for %s', (kind) => {
+    // MySQL refuses a schema change inside transaction(), so its case is the one of connection() below.
+    it.runIf(driver !== 'mysql')('is written again behind the change on a transaction handle', async () => {
+      let rows!: Row[];
+
+      await connections.transaction(async (trx) => {
+        rows = await behind(trx as Db, sends[kind]);
+      });
+
+      expect(rows).toEqual([{ id: 1, extra: null }]);
+      written();
+    });
+
+    it.runIf(driver !== 'mysql')('is written again behind the change on a nested transaction handle', async () => {
+      let rows!: Row[];
+
+      await connections.transaction(() =>
+        connections.transaction(async (inner) => {
+          rows = await behind(inner as Db, sends[kind]);
+        }),
+      );
+
+      expect(rows).toEqual([{ id: 1, extra: null }]);
+      written();
+    });
+
+    it('is written again behind the change on a connection() handle', async () => {
+      const rows = await db.connection().execute((on) => behind(on, sends[kind]));
+
+      expect(rows).toEqual([{ id: 1, extra: null }]);
+      written();
+    });
+
+    it('is written again when the change is made while it waits for a connection of the pool', async () => {
+      const gate = Promise.withResolvers<void>();
+      const altered = Promise.withResolvers<void>();
+      const held: Promise<unknown>[] = [];
+
+      for (let taken = 0; taken < (driver === 'sqlite' ? 1 : 3); taken++) {
+        const ready = Promise.withResolvers<void>();
+
+        held.push(
+          outsideTransaction(() =>
+            db.connection().execute(async (on) => {
+              ready.resolve();
+              await gate.promise;
+              if (taken > 0) return;
+              await change(on);
+              altered.resolve();
+            }),
+          ),
+        );
+        await ready.promise;
+      }
+
+      const rows = sends[kind](db);
+
+      expect(connections.metadata().fresh).toBe(true);
+      gate.resolve();
+      await altered.promise;
+      await Promise.all(held);
+
+      expect(await rows).toEqual([{ id: 1, extra: null }]);
+      written();
+    });
   });
 });
