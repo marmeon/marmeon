@@ -44,6 +44,11 @@ export interface Written {
 /**
  * Writes the text of a statement with what the connection knows about its schema. It runs again when the schema is replaced
  * before the statement got its connection, so it gives the same statement for the same schema and consumes nothing.
+ *
+ * The text it writes passes neither a Kysely compiler nor Marmeon's plugins, so the writer owns what they do for a query: the
+ * check for secret columns and a select-all without them, soft deletes and the `updated_at` stamp, what `compiler-text.ts` refuses
+ * and repairs (a line comment that a fragment leaves open, `--` out of two minus signs) and, on MySQL, the refusals of
+ * `mysql-compiler.ts` and the rewrite of `…Z` times.
  */
 export type Writer = (metadata: SchemaMetadata) => Written;
 
@@ -102,20 +107,25 @@ export function withStatements(
   resolver: DeferredQueries & { readonly metadata: SchemaMetadata },
   results: { convert(query: CompiledQuery, result: QueryResult<unknown>): void },
 ): { deferred: DeferredQueries; results: { convert(query: CompiledQuery, result: QueryResult<unknown>): void } } {
-  // Another view since the text was written: a migration published its schema, or the catalog was read again.
+  // Another view since the text was written: a migration published its schema, or the catalog was read again. A text is checked
+  // once: the check that passes it takes it out of `early`, so that the pass inside the query log runs what the log names.
   const outdated = (query: CompiledQuery) => {
     const statement = early.get(query);
 
-    return statement && statement.view !== resolver.metadata.columns ? statement : undefined;
+    if (statement?.view !== resolver.metadata.columns) return statement;
+    early.delete(query);
+
+    return undefined;
   };
 
   return {
     deferred: {
       // Written again without waiting while the schema is known, so statements that are not awaited keep their order.
       anew: (query) => {
+        // Else `deferred` below finds it, and it is written after the schema was loaded.
         const statement = resolver.metadata.fresh ? outdated(query) : undefined;
 
-        return statement && writtenNow(resolver.metadata, query, statement);
+        return statement && written(query, statement.kind, statement.write(resolver.metadata));
       },
       deferred: (query) => unwritten.has(query) || outdated(query) !== undefined || resolver.deferred(query),
       resolve: (query) => {
@@ -150,6 +160,7 @@ function prepare(db: Kysely<any>, kind: StatementKind, write: Writer, signal: Ab
       "This database handle has no Marmeon plugins (infrastructure(), withoutPlugins() or a Kysely of your own), which read the schema, so the statement was not sent. Use the app's connection (connections.get() or Database).",
     );
   // SECURITY: no plugin sees a text that is written here, so one that guards or scopes the handle would be skipped without a word.
+  // Marmeon's own two are let through only because the writer does their work: see `Writer`.
   if (!db.getExecutor().plugins.every((plugin) => plugin instanceof SchemaResolver || plugin instanceof RelationsPlugin))
     throw new Error(
       "This database handle carries a plugin that would not be applied to this statement (withSchema(), withPlugin(), the db of a schema.data() step), so the statement was not sent. Use the app's connection (connections.get(), its transaction handle or Database); in a schema.data() step, write the query with the step's db through Kysely instead.",
@@ -198,7 +209,8 @@ function written(query: CompiledQuery, kind: StatementKind, statement: Written):
 function standIn(kind: StatementKind, tables: readonly string[], appText: boolean): RootOperationNode {
   const nodes = tables.map((table) => TableNode.create(table));
 
-  if (kind === 'write') return RawNode.create(Array<string>(nodes.length + 1).fill(''), nodes);
+  // Anything but a select is taken as a write, whose text is searched.
+  if (kind !== 'select') return RawNode.create(Array<string>(nodes.length + 1).fill(''), nodes);
 
   return SelectQueryNode.createFrom(appText ? [...nodes, RawNode.createWithSql('')] : nodes);
 }

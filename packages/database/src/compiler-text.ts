@@ -15,8 +15,9 @@ export function endsMysqlDashes(next: number): boolean {
 /** What starts a comment to the end of the line on every driver. */
 export const LINE_COMMENT_STARTS: readonly string[] = ['--'];
 
-// The text Kysely writes into a statement as it is, checked where Marmeon's three query compilers write it: every statement of
-// every connection passes one of them (the app's, `infrastructure()`, `withoutPlugins()`), so a refusal here sends nothing.
+// The text Kysely writes into a statement as it is, checked where Marmeon's three query compilers write it: every statement that
+// Kysely compiles, on every connection, passes one of them (the app's, `infrastructure()`, `withoutPlugins()`), so a refusal here
+// sends nothing.
 
 /** A function name Kysely may write as it is: ASCII letters, digits and `_`, with dots between the parts of a qualified name (`pg_catalog.lower`). */
 export const FUNCTION_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;

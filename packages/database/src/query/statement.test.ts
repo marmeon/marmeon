@@ -233,6 +233,13 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
       prepared();
       await expect(run(db, 'write', write(insert, [1, 'once']))).rejects.toThrow('UNIQUE');
       expect(await again(sentWith(insert), bound)).toEqual([{ id: 1, name: 'x', price: '10.00' }]);
+
+      // And one that SQLite refuses before it has a statement to run.
+      const unknown = 'select nope from wide';
+
+      prepared();
+      await expect(run(db, 'select', write(unknown, []))).rejects.toThrow('no such column');
+      expect(await again(sentWith(unknown))).toEqual(converted);
     });
 
     // Only SQLite's adapter reads `decoded`.
@@ -709,6 +716,14 @@ describe.each(drivers)('the secret mark of a statement written on its connection
     ['text of the app that names one', 'select', ['plain'], true, "select 1 as x, 'accounts' as y", true],
     ['a write with a harmless text', 'write', ['plain'], false, 'update users set name = name', false],
     ['a write whose text names a secret table', 'write', ['plain'], false, "update users set name = 'accounts'", true],
+    [
+      'a statement of an unknown kind by its text',
+      'merge' as string as StatementKind,
+      ['plain'],
+      false,
+      "update users set name = 'accounts'",
+      true,
+    ],
   ] as const)('marks %s', async (_, kind, tables, appText, text, secret) => {
     // A new process: its first statement waits for the schema, the second is written at once.
     const connections = open();
@@ -916,6 +931,35 @@ describe.each(drivers)('a text written before the schema was replaced, on %s', (
 
     await expect(rows).rejects.toThrow('refused under this schema');
     expect(log.filter((text) => text.includes('_schema'))).toEqual([]);
+  });
+
+  // Postgres has no cursor, so it has no stream.
+  it.runIf(driver !== 'pgsql')('logs the text a stream ran with, when the schema is replaced as it starts', async () => {
+    const metadata = connections.metadata();
+    const columns = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(metadata) as object, 'columns')!.get!;
+    const rows = drained(streamStatement(db, bySchema('select 1 as old_schema', 'select 2 as new_schema'), 1));
+    let replaced = false;
+    // The first reading after the call is the check the statement passes on its connection, before the query log takes it.
+    const spy = vi.spyOn(metadata, 'columns', 'get').mockImplementation(() => {
+      const view = columns.call(metadata) as typeof metadata.columns;
+
+      if (!replaced) {
+        replaced = true;
+        queueMicrotask(() => connections.publish(emptyProjection));
+      }
+
+      return view;
+    });
+
+    try {
+      const ran = Object.keys((await rows)[0]!);
+
+      expect(replaced).toBe(true);
+      expect(metadata.columns.has('users')).toBe(false);
+      expect(log.filter((text) => text.includes('_schema'))).toEqual([expect.stringContaining(` as ${ran[0]!}`)]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('keeps the order of statements that are not awaited', async () => {
