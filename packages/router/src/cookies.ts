@@ -293,6 +293,18 @@ export class CookieJar {
     return this.#private;
   }
 
+  #neverStored = false;
+
+  /** @internal The framework sends this answer as `no-store`: the kernel puts that back and removes the CDN headers it knows, whatever a middleware set later. */
+  markNeverStored(): void {
+    this.#neverStored = true;
+  }
+
+  /** @internal */
+  get markedNeverStored(): boolean {
+    return this.#neverStored;
+  }
+
   /** @internal The response writes these. `Set-Cookie` values queued so far, one per cookie name (the last `set` wins). Deletions are not encoded. */
   async queued(): Promise<string[]> {
     const headers: string[] = [];

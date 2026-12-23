@@ -1,6 +1,6 @@
 {
   "name": "@marmeon/mail",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Mails as classes for Marmeon apps: envelopes, MJML or HTML content, transports behind a neutral message, queued sending.",
   "keywords": [
     "marmeon",

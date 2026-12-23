@@ -266,8 +266,8 @@ const jsonAnswering = new WeakSet<object>();
 
 /**
  * Marks a middleware: a route that has it in its stack answers JSON only and never opens an event stream, whatever its `Accept` header
- * lists. The server then does not treat a request to it as an event stream (read-only). A client of Streamable HTTP lists
- * `text/event-stream` on every POST and still gets one JSON answer.
+ * lists. The server then does not treat a GET or HEAD to it as an event stream (read-only). A client of Streamable HTTP asks for
+ * `text/event-stream` with a GET and still gets no stream.
  * @internal
  */
 export function markJsonAnswering(middleware: AnyMiddleware): void {

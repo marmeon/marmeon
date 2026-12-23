@@ -1,5 +1,5 @@
 import { ok } from '@marmeon/core';
-import { AfterResponse } from '@marmeon/http';
+import { AfterResponse, type HttpContext, type Next } from '@marmeon/http';
 import { createHttpKernel } from '@marmeon/server';
 import { describe, expect, it, vi } from 'vitest';
 import { bootMcpApp, modernRequest, OfficeServer } from './test-helpers/app.ts';
@@ -17,6 +17,25 @@ const defers = OfficeServer.tool({
 
     return ok({ queued: true });
   },
+});
+
+class SetsCookie {
+  handle(ctx: HttpContext, next: Next<{}>) {
+    ctx.cookies.set('tracked', 'yes');
+
+    return next();
+  }
+}
+
+describe('a client that asks for text/event-stream with a GET', () => {
+  it('gets the 405 of an ordinary request, not of a read-only one: a middleware may set a cookie', async () => {
+    const booted = await bootMcpApp({ officeRoutes: { path: '/office/mcp', middleware: [SetsCookie] } });
+    const kernel = createHttpKernel(booted.application, { strictReadOnly: true });
+    const response = await kernel.request('/api/office/mcp', { headers: { accept: 'text/event-stream' } });
+
+    expect(response.status).toBe(405);
+    expect(response.headers.getSetCookie()).toEqual([expect.stringMatching(/^tracked=/)]);
+  });
 });
 
 describe('a client that lists text/event-stream in Accept on every POST', () => {

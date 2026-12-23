@@ -1,4 +1,5 @@
 import { Clock, type Container } from '@marmeon/core';
+import type { HttpContext, Next } from '@marmeon/http';
 import type { StorageOptions } from './config.ts';
 import { FRAMEWORK_ROUTES } from '@marmeon/router/internal';
 import { MAX_TEMPORARY_URL_SECONDS } from './contents.ts';
@@ -8,6 +9,15 @@ import { Storage, StorageManager, visibilityOf } from './storage.ts';
 import { TEMPORARY_PREFIX } from './temporary.ts';
 
 type Http = typeof import('@marmeon/http');
+
+/** In front of `signed()`: a CDN that keeps its refusal would answer a link that another server considers valid. */
+class NeverStored {
+  handle(ctx: HttpContext, next: Next<{}>) {
+    ctx.cookies.markNeverStored();
+
+    return next();
+  }
+}
 
 /** `/storage` → the public disks the app serves under a path: local or memory, public, with a `url` that is a path. */
 export function servedPublicDisks(options: StorageOptions): { name: string; path: string }[] {
@@ -54,36 +64,38 @@ export function registerStorageRoutes(http: Http, container: Container, options:
     }
   });
   const temporary = http.defineRoutes((Route) => {
-    Route.middleware(http.signed()).get(`${TEMPORARY_PREFIX}/:disk/:path{.+}`, async (ctx) => {
-      const url = new URL(ctx.request.url);
-      // A link signed with the same key by other means (or before the cap) is refused too: no link outlives seven days
-      // (60 seconds of tolerance for clock skew between servers).
-      const lasts = Number(url.searchParams.get('expires')) - Math.floor(container.make(Clock).now() / 1000);
+    Route.middleware(NeverStored)
+      .middleware(http.signed())
+      .get(`${TEMPORARY_PREFIX}/:disk/:path{.+}`, async (ctx) => {
+        const url = new URL(ctx.request.url);
+        // A link signed with the same key by other means (or before the cap) is refused too: no link outlives seven days
+        // (60 seconds of tolerance for clock skew between servers).
+        const lasts = Number(url.searchParams.get('expires')) - Math.floor(container.make(Clock).now() / 1000);
 
-      if (!(lasts <= MAX_TEMPORARY_URL_SECONDS + 60))
-        throw new http.HttpError(403, 'Invalid signature.', {}, { key: 'marmeon.errors.signature' });
-      const rest = url.pathname.slice(TEMPORARY_PREFIX.length + 1);
-      const slash = rest.indexOf('/');
-      let disk: string;
+        if (!(lasts <= MAX_TEMPORARY_URL_SECONDS + 60))
+          throw new http.HttpError(403, 'Invalid signature.', {}, { key: 'marmeon.errors.signature' });
+        const rest = url.pathname.slice(TEMPORARY_PREFIX.length + 1);
+        const slash = rest.indexOf('/');
+        let disk: string;
 
-      try {
-        disk = decodeURIComponent(rest.slice(0, slash));
-      } catch {
-        return notFound();
-      }
+        try {
+          disk = decodeURIComponent(rest.slice(0, slash));
+        } catch {
+          return notFound();
+        }
 
-      // Only disks the app serves itself: other drivers (S3, a provider's) answer for their own URLs.
-      if (!Object.hasOwn(options.disks, disk) || !['local', 'memory'].includes(options.disks[disk]!.driver)) return notFound();
-      const key = keyFromPath(url.pathname, `${TEMPORARY_PREFIX}/${rest.slice(0, slash)}`);
+        // Only disks the app serves itself: other drivers (S3, a provider's) answer for their own URLs.
+        if (!Object.hasOwn(options.disks, disk) || !['local', 'memory'].includes(options.disks[disk]!.driver)) return notFound();
+        const key = keyFromPath(url.pathname, `${TEMPORARY_PREFIX}/${rest.slice(0, slash)}`);
 
-      if (key === undefined) return notFound();
+        if (key === undefined) return notFound();
 
-      return serveFile(storage().named(disk), key, ctx.request, {
-        cacheControl: 'private, no-store',
-        ranges: true,
-        filename: url.searchParams.get('filename') ?? undefined,
+        return serveFile(storage().named(disk), key, ctx.request, {
+          cacheControl: 'private, no-store',
+          ranges: true,
+          filename: url.searchParams.get('filename') ?? undefined,
+        });
       });
-    });
   });
   const router = container.make(http.Router);
 

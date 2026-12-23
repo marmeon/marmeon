@@ -461,6 +461,8 @@ export class DataTables {
    * @internal
    */
   async export(definition: TableDefinition, name: string, ctx: HttpContext): Promise<Response> {
+    // Before every refusal of its own: a CDN that keeps one user's 403 would answer another user's export with it.
+    ctx.cookies.markNeverStored();
     await this.#authorizeTable(definition, ctx);
     await this.#verify(definition, ctx);
     const entry = Object.hasOwn(definition.exports, name) ? definition.exports[name]! : undefined;
@@ -1256,6 +1258,8 @@ function answer(ctx: HttpContext, result: unknown, counts: Omit<TableActionResul
   const payload: TableActionResult = result === undefined ? counts : { ...counts, data: result };
 
   // About this user's rows: never cached, also when it is no action request (an API client, a test).
+  ctx.cookies.markNeverStored();
+
   return json(payload, { headers: { 'cache-control': 'no-store', ...vary } }) satisfies JsonResult<TableActionResult>;
 }
 

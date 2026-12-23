@@ -83,9 +83,27 @@ import {
   type FlashEntry,
   type PropOrigins,
 } from '@marmeon/http/internal';
-import { UPLOAD_HEADER } from '@marmeon/http/protocol';
-import { addVary, EXPECTS_JSON_VARY, ownResponse, RequestNonce, type ResponseContext } from '@marmeon/router';
-import { CDN_HEADERS, localLocation, routeLabel, sizedJson, sizedResponse, type LabeledRoute } from '@marmeon/router/internal';
+import { LAYER_CLOSE_HEADER, UPLOAD_HEADER } from '@marmeon/http/protocol';
+import {
+  addVary,
+  CookieJar,
+  editableResponse,
+  EXPECTS_JSON_VARY,
+  ownResponse,
+  RequestNonce,
+  type ResponseContext,
+} from '@marmeon/router';
+import {
+  isCdnHeader,
+  keepFromSharedCaches,
+  localLocation,
+  neverStore,
+  neverStoredControl,
+  routeLabel,
+  sizedJson,
+  sizedResponse,
+  type LabeledRoute,
+} from '@marmeon/router/internal';
 import { urlFor } from '@marmeon/router/url';
 import {
   defaultToResponse,
@@ -344,25 +362,17 @@ function ownVary(headers: Readonly<Record<string, string>> | undefined): string[
 /** The route's headers without any casing of the ones that decide how long a cache may keep the page: `Cache-Control` and the CDN's own. */
 function withoutCaching(headers: Readonly<Record<string, string>> | undefined): Record<string, string> {
   return Object.fromEntries(
-    Object.entries(headers ?? {}).filter(
-      ([name]) => name.toLowerCase() !== 'cache-control' && !CDN_HEADERS.includes(name.toLowerCase()),
-    ),
+    Object.entries(headers ?? {}).filter(([name]) => name.toLowerCase() !== 'cache-control' && !isCdnHeader(name)),
   );
 }
 
-// `must-understand` lets a cache that knows the status ignore `no-store`, and the directives that grant storage (`public`,
-// `max-age`, `s-maxage`, `immutable`, `stale-*`) contradict it: only these restricting ones of the route survive.
-const KEPT_CACHE_DIRECTIVES = new Set(['private', 'no-cache', 'no-transform', 'must-revalidate']);
-
-/** The route's own restricting `Cache-Control` directives, in its order, plus `no-store`, last unless the route listed it. */
+/** The route's own restricting `Cache-Control` directives plus `no-store`: {@link neverStoredControl}. */
 function neverStored(headers: Readonly<Record<string, string>> | undefined): string {
   const own = Object.entries(headers ?? {})
     .filter(([name]) => name.toLowerCase() === 'cache-control')
-    .flatMap(([, value]) => (typeof value === 'string' ? value.split(',') : []))
-    .map((part) => part.split('=')[0]!.trim().toLowerCase());
-  const kept = [...new Set(own.filter((name) => name === 'no-store' || KEPT_CACHE_DIRECTIVES.has(name)))];
+    .flatMap(([, value]) => (typeof value === 'string' ? [value] : []));
 
-  return (kept.includes('no-store') ? kept : [...kept, 'no-store']).join(', ');
+  return neverStoredControl(own.join(', '));
 }
 
 function withoutVary(headers: Readonly<Record<string, string>> | undefined): Record<string, string> {
@@ -838,6 +848,9 @@ export function createResponseFactory(
         intendedKey: scope?.has(IntendedKey) ? () => scope.make(IntendedKey).key : undefined,
       });
 
+      // `closeLayer()` answered a layer's client with the close instead of a redirect: that JSON is never stored.
+      if (response.headers.has(LAYER_CLOSE_HEADER)) markNeverStored(scope, ctx);
+
       // An action's redirect is not followed: its answer is what the user is shown, so it takes the flash messages.
       return isActionRequest(ctx.request) ? withFlash(response, deliver(ctx.request, scope)) : response;
     }
@@ -893,6 +906,8 @@ export function createResponseFactory(
       }
 
       // No flash messages: a failure leaves them for the page. Never a location: the 409 must not read as a document change.
+      markNeverStored(scope, ctx);
+
       return ownResponse(
         sizedJson(
           { message, current: result.current },
@@ -1038,6 +1053,8 @@ export function createResponseFactory(
     // A conflict in the props is shown once, like a message: never from a cache. Nor is the input of a form sent back (`_old`):
     // what the user typed stays out of the browser's cache, whatever the name filter let through.
     const unstored = flash.length > 0 || resolved.props._conflict != null || resolved.props._old != null;
+
+    if (unstored) markNeverStored(scope, ctx);
     const headersOf = (never: boolean) => ({
       ...withoutVary(never ? withoutCaching(result.headers) : result.headers),
       vary: varied(pageVary(result.headers)),
@@ -1099,6 +1116,14 @@ export function createResponseFactory(
   };
 }
 
+/** The kernel sends the answer of this request as `no-store` without the CDN headers it knows, whatever a middleware sets on it later. */
+function markNeverStored(scope: Container | undefined, ctx: ResponseContext): void {
+  // The error page rendered without the scope brings the request's jar in its context.
+  const jar = scope?.has(CookieJar) ? scope.make(CookieJar) : (ctx as { cookies?: CookieJar }).cookies;
+
+  jar?.markNeverStored();
+}
+
 /** A document as a response: one rendered whole is a string and has a known length, a streamed one has none (only a read would tell it). */
 function documentResponse(body: string | ReadableStream<Uint8Array>, init: ResponseInit): Response {
   return typeof body === 'string' ? sizedResponse(body, init) : new Response(body, init);
@@ -1131,8 +1156,7 @@ function withFlash(response: Response, flash: readonly FlashMessage[]): Response
   const headers = new Headers(response.headers);
 
   headers.set(FLASH_HEADER, encodeURIComponent(JSON.stringify(flash)));
-  headers.set('cache-control', 'no-store');
-  for (const name of CDN_HEADERS) headers.delete(name);
+  neverStore(headers);
 
   return ownResponse(new Response(response.body, { status: response.status, statusText: response.statusText, headers }));
 }
@@ -1220,12 +1244,14 @@ export async function toRegionResponse(response: Response): Promise<Response> {
   if ((response.ok || response.status === 304) && response.headers.get(REGION_HEADER) === 'island') return response;
   if (response.status === 409 && response.headers.has(LOCATION_HEADER)) return response;
   const outcome = regionOutcome(response.status);
-  const headers = new Headers(response.headers);
+  let headers = new Headers(response.headers);
 
   for (const name of ['location', 'set-cookie', 'content-length', PAGE_HEADER, REGION_HEADER]) headers.delete(name);
   headers.set(REGION_STATUS_HEADER, outcome);
-  // An outcome is about who asked, and the island URL answers otherwise without the header: never kept, kept apart.
-  if (!headers.has('cache-control')) headers.set('cache-control', 'no-store');
+  // An outcome is about who asked, and the island URL answers otherwise without the header: kept by the visitor's browser at
+  // most, when the route's own Cache-Control says so (a shared cache would hand one visitor's refusal to the next), and kept apart.
+  if (headers.has('cache-control')) headers = keepFromSharedCaches(new Response(null, { headers })).response.headers;
+  else neverStore(headers);
   const vary = headers.get('vary');
 
   if (!(vary && listedNames(vary.toLowerCase()).includes(REGION_HEADER)))
@@ -1269,7 +1295,7 @@ export async function toRegionResponse(response: Response): Promise<Response> {
 export async function toActionResponse(response: Response, request: Request): Promise<Response> {
   const headers = new Headers(response.headers);
 
-  headers.set('cache-control', 'no-store');
+  neverStore(headers);
   const vary = headers.get('vary');
 
   if (!(vary && listedNames(vary.toLowerCase()).includes(ACTION_HEADER)))
@@ -1370,7 +1396,7 @@ export async function leaveForeignRedirect(response: Response, request: Request)
   // Leaving the app, not signing in or out: a visit that kept the page asks its navigation guard before it goes.
   headers.set(RELOAD_HEADER, 'foreign');
   // The answer depends on the request kind: a shared cache must not hand this 409 to a plain load.
-  headers.set('cache-control', 'no-store');
+  neverStore(headers);
   const vary = new Set(
     (headers.get('vary') ?? '')
       .split(',')
@@ -1386,6 +1412,19 @@ export async function leaveForeignRedirect(response: Response, request: Request)
 }
 
 /**
+ * A `409` with `x-marmeon-location` (a new build, a page of another package entry) is never cached: it lies under the URL the
+ * client loads fully next, and a CDN that kept it would answer that load too. Any other response passes as it is.
+ */
+export function neverStoreFullLoad(response: Response): Response {
+  if (response.status !== 409 || !response.headers.has(LOCATION_HEADER)) return response;
+  const editable = editableResponse(response);
+
+  neverStore(editable.headers);
+
+  return editable;
+}
+
+/**
  * The answer of a live validation: never cached (`no-store`, `Vary`), and a redirect of its route — middleware that sends
  * a guest away, say — becomes `204` with `x-marmeon-redirect`, like an action's: reported, not followed. Only its own `204` and
  * `422` carry `x-marmeon-validated` (the router's and the kernel's) — what the client takes for a result.
@@ -1393,7 +1432,7 @@ export async function leaveForeignRedirect(response: Response, request: Request)
 export async function toLiveValidationResponse(response: Response): Promise<Response> {
   const headers = new Headers(response.headers);
 
-  headers.set('cache-control', 'no-store');
+  neverStore(headers);
   const vary = headers.get('vary');
 
   if (!(vary && listedNames(vary.toLowerCase()).includes(VALIDATE_HEADER)))

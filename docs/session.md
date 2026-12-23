@@ -48,7 +48,7 @@ the `api` group have no session.
 | --- | --- |
 | `get(key)` | The value, or `undefined`. |
 | `put(key, value)` | Stores a value. |
-| `pull(key)` | Returns the value and removes it. |
+| `pull(key)` | Returns the value and removes it, except in a [request that only reads](#requests-that-only-read). |
 | `has(key)` | Whether the key holds a value. |
 | `forget(...keys)` | Removes keys. |
 | `all()` | Everything, without the framework's own keys, which start with `_`. |
@@ -445,6 +445,16 @@ page does after that, such as a stream that goes on after the headers, finds it 
 ```ts
 if (!session.readOnly) session.put('last_workspace', workspace.id);
 ```
+
+A `GET` or `HEAD` request counts as an event stream when its `Accept` header lists `text/event-stream`, on any route without
+`.block()`. The client writes that header, so on such a route the client decides whether the request may write: outside development
+and tests, `pull()` then returns the value and leaves it, so it can return the same value again, and `put()`, cookies and work
+deferred with `AfterResponse` are dropped.
+
+Take a value that must work only once, or count the attempts at it, in a `POST` route with [`.block()`](#requests-that-must-not-overlap).
+It is never an event stream, and the blocked requests of one session run one at a time. Give every route that takes the value
+`.block()`. A `GET` route with `.block()` is no event stream either, but a layer that names the route as its `base` still renders it as
+a request that only reads.
 
 ## A store of your own
 

@@ -6,6 +6,7 @@ import {
   defineModule,
   Logger,
   Redactor,
+  type Application,
   type Container,
   type LogContext,
 } from '@marmeon/core';
@@ -14,6 +15,7 @@ import {
   AfterResponse,
   Controller,
   HttpServiceProvider,
+  Router,
   SharedData,
   view,
   type HttpContext,
@@ -426,7 +428,7 @@ describe('createHttpKernel — requests & responses', async () => {
       handle(ctx: HttpContext) {
         const params = new URL(ctx.request.url).searchParams;
 
-        if (!ctx.request.headers.has(UPLOAD_HEADER)) ctx.cookies.set('seen', '1'); // an upload request is read-only
+        ctx.cookies.set('seen', '1');
         const target = this.redirect(params.get('to') ?? '/');
 
         return params.has('status') ? target.status(Number(params.get('status')) as 307) : target;
@@ -436,12 +438,23 @@ describe('createHttpKernel — requests & responses', async () => {
       Route.post('/leave', LeaveController);
       Route.get('/leave', LeaveController);
     });
+
+    /** Answers an upload's target with a redirect: its request never reaches the controller. */
+    class UploadsLeave {
+      boot(app: Application) {
+        app.container.make(Router).intercept({
+          claims: (request) => request.headers.has(UPLOAD_HEADER),
+          answer: (ctx) =>
+            new Response(null, { status: 303, headers: { location: new URL(ctx.request.url).searchParams.get('to')! } }),
+        });
+      }
+    }
     const leavingKernel = (async () => {
       const application = await createApplication(
         {
           root: import.meta.dirname,
           discover: false,
-          providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider],
+          providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, UploadsLeave],
           modules: [defineModule({ name: 'leaving', routes: leaving })],
         },
         { env: { APP_KEY: generateKey() } },

@@ -1,5 +1,62 @@
 # @marmeon/fetch
 
+## 1.5.1
+
+### Security hardening
+
+- Build an ascending index column named like a direction on that column by @maxeckel in https://github.com/marmeon/marmeon/pull/1278
+- Ignore a second release of a MySQL lease and refuse statements after it by @maxeckel in https://github.com/marmeon/marmeon/pull/1280
+- Wait at least a chat job's own backoff when a webhook asks to retry sooner by @maxeckel in https://github.com/marmeon/marmeon/pull/1283
+- Refuse a nested transaction() or db.transaction() begun beside a running db.transaction() by @maxeckel in https://github.com/marmeon/marmeon/pull/1286
+- Keep a route's restricting Cache-Control directives on a page that must not be stored by @maxeckel in https://github.com/marmeon/marmeon/pull/1288
+- Refuse a statement queued beside a running nested transaction() or savepoint write by @maxeckel in https://github.com/marmeon/marmeon/pull/1294
+- Take no HEIF image for an MP4 and no bare ID3 tag for an MP3 in uploads by @maxeckel in https://github.com/marmeon/marmeon/pull/1290
+- Require mysql2 3.26.5, and ask a MySQL server for its key only on loopback by @maxeckel in https://github.com/marmeon/marmeon/pull/1319
+
+### Fixes
+
+- Refuse a factory's create() on MySQL beside another savepoint of the same transaction by @maxeckel in https://github.com/marmeon/marmeon/pull/1277
+- Return from cancelling a response body at once, and keep the deadline for the transport's cancel by @maxeckel in https://github.com/marmeon/marmeon/pull/1279
+- Drop a nested transaction's after-commit work when the db.transaction() around it rolls back by @maxeckel in https://github.com/marmeon/marmeon/pull/1281
+- Count a retried failure of a cancelled batch as failed and keep its entry by @maxeckel in https://github.com/marmeon/marmeon/pull/1282
+- Take back a dispatch that a plugin starts without await inside a refused batch, with its JobQueued by @maxeckel in https://github.com/marmeon/marmeon/pull/1287
+- Let after-commit work of a transaction that ends late follow the transactions around it by @maxeckel in https://github.com/marmeon/marmeon/pull/1301
+- Announce no provider sign-in whose link is gone, and keep the count of password sign-ins by @maxeckel in https://github.com/marmeon/marmeon/pull/1302
+- Report a linked provider account that could not be taken out again when the session check fails by @maxeckel in https://github.com/marmeon/marmeon/pull/1306
+- Refuse links in make:auth, publish and make:*-table before the first write by @maxeckel in https://github.com/marmeon/marmeon/pull/1296
+- Keep the package lookup of publish within the install root when a folder vanishes by @maxeckel in https://github.com/marmeon/marmeon/pull/1303
+- Refuse a dependency folder without a package.json in tinker --sandbox, add and upgrade by @maxeckel in https://github.com/marmeon/marmeon/pull/1300
+- Delete a starter kit account through AccountSessions.forget() by @maxeckel in https://github.com/marmeon/marmeon/pull/1298
+- Show the path of a package linked from outside the workspace in the build's missing-entry message only when it is path-shaped by @maxeckel in https://github.com/marmeon/marmeon/pull/1314
+- Run the first-use table check of a call inside a transaction on its own connection by @maxeckel in https://github.com/marmeon/marmeon/pull/1292
+- Keep the row of an S3 upload until its POST policy can no longer create the file by @maxeckel in https://github.com/marmeon/marmeon/pull/1293
+- Keep a failing logger from breaking OAuth, search, mail and chat notifications by @maxeckel in https://github.com/marmeon/marmeon/pull/1295
+- Take a new passkey or authenticator out again when a check after its commit fails by @maxeckel in https://github.com/marmeon/marmeon/pull/1297
+- Mask the error of a command registry that throws, instead of Node's raw dump by @maxeckel in https://github.com/marmeon/marmeon/pull/1299
+- Keep only one set of recovery codes when two requests replace them at once by @maxeckel in https://github.com/marmeon/marmeon/pull/1309
+- Mask secrets in a scheduled task's name in the log by @maxeckel in https://github.com/marmeon/marmeon/pull/1304
+- Mask failures of the app that marmeon doctor boots for migrations with the patterns from boot() by @maxeckel in https://github.com/marmeon/marmeon/pull/1307
+- Fire the flash messages of a failed instant visit on the page that stays, not over its placeholder by @maxeckel in https://github.com/marmeon/marmeon/pull/1310
+- Put the last dist/client and dist/server back when a Vite build of marmeon build fails by @maxeckel in https://github.com/marmeon/marmeon/pull/1313
+- Keep a streamed island on screen while its view loads after a reload by @maxeckel in https://github.com/marmeon/marmeon/pull/1315
+- Load a package linked from below an install root that carries the sticky bit, such as /tmp by @maxeckel in https://github.com/marmeon/marmeon/pull/1316
+- Lock an account's sign-ins and passkeys in id order before deleting it by @maxeckel in https://github.com/marmeon/marmeon/pull/1308
+- Name the folder Node takes in the packages check, and keep a route's site below a folder named like node_modules by @maxeckel in https://github.com/marmeon/marmeon/pull/1312
+- Run each catalog read of the driver as one turn of its connection by @maxeckel in https://github.com/marmeon/marmeon/pull/1305
+- Keep the prepared statements of a MySQL connection in the lease, not in mysql2 by @maxeckel in https://github.com/marmeon/marmeon/pull/1318
+- Keep the process alive when Postgres ends a connection in use by @maxeckel in https://github.com/marmeon/marmeon/pull/1320
+- Load the schema on the waiting connection when another connection's load hangs by @maxeckel in https://github.com/marmeon/marmeon/pull/1321
+- Remove CDN cache headers from action, validation, reload and island answers by @maxeckel in https://github.com/marmeon/marmeon/pull/1324
+- Keep the lock and the session writes of a route whatever Accept or the upload header says by @maxeckel in https://github.com/marmeon/marmeon/pull/1323
+- Keep CDN cache headers off credential pages, signed files and other no-store answers by @maxeckel in https://github.com/marmeon/marmeon/pull/1325
+
+### Documentation
+
+- Name the reserved _back, _form and _old in the 1.5.0 upgrade guide by @maxeckel in https://github.com/marmeon/marmeon/pull/1284
+- Document how a page shows the result of an action after its redirect by @maxeckel in https://github.com/marmeon/marmeon/pull/1289
+
+**Full Changelog**: https://github.com/marmeon/marmeon/compare/v1.5.0...v1.5.1
+
 ## 1.5.0
 
 ### Security hardening

@@ -96,6 +96,7 @@ import {
   markResponse,
   sizedJson,
   sizedResponse,
+  keepFromAllCaches,
   keepFromSharedCaches,
   isIslandAction,
   keptFromSharedCaches,
@@ -113,6 +114,7 @@ import {
 } from '@marmeon/router/internal';
 import { overrideMethod } from './method-override.ts';
 import { islandOpenedByItself, islandRefusalMessage, refuseIslandRequest } from './island-gate.ts';
+import { keepUploadAnswer, unansweredUpload } from './upload-gate.ts';
 import { printable, printableMessage } from './printable.ts';
 import { protocolGate } from './protocol-gate.ts';
 import { createProductionRenderer } from './production.ts';
@@ -120,6 +122,7 @@ import { showedPackageDocument, unmarkPackageDocument } from './documents.ts';
 import {
   createResponseFactory,
   leaveForeignRedirect,
+  neverStoreFullLoad,
   toActionResponse,
   toLiveValidationResponse,
   toRegionResponse,
@@ -678,6 +681,9 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
           privateByBase.add(parent.request);
         }
 
+        // The document contains the base's page, so it is never stored either.
+        if (states.get(request)?.cookies.markedNeverStored) parent.scope.make(CookieJar).markNeverStored();
+
         return { status: 'page', page: page as PageObject };
       }
 
@@ -926,7 +932,10 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       try {
         const { result, asked } = ask(undefined, undefined);
 
-        return await toResponse(result, { request: asked });
+        // The request's own jar all the same: a page with a flash message is marked as never stored there.
+        const cookies = states.get(failed)?.cookies;
+
+        return await toResponse(result, { request: asked, ...(cookies ? { cookies } : {}) });
       } catch {
         return sizedResponse('Server Error', { status: 500 });
       }
@@ -1295,18 +1304,29 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     const upload = request.headers.has(UPLOAD_HEADER);
     // Decided by the route that matched, not by the raw path: the table matches the decoded path, so `/%5Fmarmeon/live` reaches
     // the same route and must get the same treatment. (No route matched for a not-found request.)
-    const routePath = matched.get(request)?.path;
+    const address = matched.get(request);
+    const routePath = address?.path;
+    // The page behind an address without a prefix: only the page carries `block()`.
+    const page = address && stands(address);
     // An event stream (the live stream: `EventSource` asks for `text/event-stream`) stays open beside the page for as long
     // as the tab does: it reads the session to check who listens, never writes it — no cookie, no flash data taken. The live
     // stream's path is read-only by itself: a request without the header (a script, a proxy that drops it) must not
     // start, extend or save a session there either.
-    // A route that declared it answers JSON only (the MCP endpoint) is no stream whatever the header lists.
+    // Security invariant: the client writes the header, so it must not switch off the lock of a route that blocks, nor the writes
+    // of any request that is no GET or HEAD (`EventSource` sends only GET). On another GET it does: see
+    // docs/session.md#requests-that-only-read. A route that declared it answers JSON only (the MCP endpoint) is no stream whatever the header lists.
     const stream =
       routePath === LIVE_PATH ||
-      (request.headers.get('accept')?.includes('text/event-stream') === true && !answersJsonOnly(matched.get(request)));
+      ((request.method === 'GET' || request.method === 'HEAD') &&
+        request.headers.get('accept')?.includes('text/event-stream') === true &&
+        page?.blocking === undefined &&
+        !answersJsonOnly(page));
     // The tabs' question for the session's epoch: it reads the session, never writes it — it starts none, extends none
     // (a tab becoming visible is no activity), takes no flash data, sets no cookie.
     const epoch = routePath === SESSION_PATH;
+
+    // Marked here, not in their controllers, so that every refusal in front of them is covered too.
+    if (epoch || routePath === LIVE_PATH) state.cookies.markNeverStored();
     const readOnly = scope.has(ReadOnly) ? scope.make(ReadOnly) : undefined;
     // Only what the code declares: the matched route, never the request's path (a value in it can be a secret no mask knows).
     const subject = () => {
@@ -1370,6 +1390,10 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     else if (isActionRequest(request)) response = await toActionResponse(response, request);
     // A page visit's and an upload target's `fetch` follow redirects and would carry its CSRF header to another origin: that one becomes a full load.
     else if (isVisit(request.headers) || upload) response = await leaveForeignRedirect(response, request);
+    // After every middleware, which may have set a CDN's header on it.
+    response = neverStoreFullLoad(response);
+    // The answer lies under the URL of a page: a shared cache must never hand it (a 404, say) to that page's visitors.
+    if (upload) response = keepUploadAnswer(response);
     // A package's document without a policy of its own — after every middleware, so a route group's or the app's policy came first and stays.
     let defaulted = false;
 
@@ -1402,6 +1426,9 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
         if (!taken) sharedCacheWarnings.forget(label);
       }
     }
+
+    // After every middleware, and after the block above, so its warning about a route that asks for sharing stays.
+    if (state.cookies.markedNeverStored) final = keepFromAllCaches(final);
 
     // Against the answer as it leaves: one made private above is no risk for a nonce.
     if (defaulted) {
@@ -1511,10 +1538,12 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       const refused = await refuseIslandRequest(request, page, showsDebug(request), refuseWith(request));
 
       if (refused) return refused;
-      // An island's route opened by itself: the global middleware, then a 404 like an unknown path — see islandOpenedByItself.
-      const byItself = islandOpenedByItself(request, page, showsDebug(request));
+      // An island's route opened by itself, or an upload's request nothing answers: the global middleware, then a 404 like an
+      // unknown path — see islandOpenedByItself and unansweredUpload.
+      const notHere =
+        islandOpenedByItself(request, page, showsDebug(request)) ?? unansweredUpload(request, route, router, showsDebug(request));
 
-      if (byItself) {
+      if (notHere) {
         return handle(
           request,
           peer.remoteAddress,
@@ -1522,7 +1551,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
             router.dispatchGlobal(
               request,
               () =>
-                Promise.reject(new HttpError(404, byItself.message === undefined ? undefined : redactor.text(byItself.message))),
+                Promise.reject(new HttpError(404, notHere.message === undefined ? undefined : redactor.text(notHere.message))),
               {
                 resolve: (Class) => scope.make(Class),
                 state,

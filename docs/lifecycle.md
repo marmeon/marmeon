@@ -138,7 +138,7 @@ layer is a page that opens above another one, such as a dialog. Each of them is 
 ## Requests that only read
 
 Some requests may read the session but never change it: an island's request, a live check of a form field, a request for an
-upload's target or bytes, the live stream of a page, the tabs' question for the session's state, a layer's base page loaded for
+upload's target or bytes, an [event stream](session.md#requests-that-only-read) such as the live stream of a page, the tabs' question for the session's state, a layer's base page loaded for
 a deep link, and the work that still runs after a streamed page's headers went out. They write no session, set no cookie and
 defer no work. A write there throws in development and in tests, so the mistake shows where it is made. Everywhere else it is
 dropped and logged.

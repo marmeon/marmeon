@@ -80,6 +80,7 @@ async function boot(strictReadOnly: boolean, debug: boolean) {
             Route.post('/invitations/:invitation', Plain);
             Route.post('/hooks/acme_9f2k4x7q', Plain);
             Route.post('/answers', Plain);
+            Route.get('/answers', Plain);
             Route.get('/shares/:share', (ctx: HttpContext) =>
               view('pages/Show', {
                 report: defer(() => {
@@ -104,19 +105,29 @@ const post = (kernel: Awaited<ReturnType<typeof boot>>, path: string) =>
   kernel.request(path, { method: 'POST', headers: live, body: '{}' });
 
 describe('a request whose Accept lists text/event-stream', () => {
-  it('stays read-only on an ordinary route, even when it lists application/json too', async () => {
+  const accept = 'application/json, text/event-stream';
+
+  it('is read-only as a GET of an ordinary route, even when it lists application/json too', async () => {
     const kernel = await boot(true, true);
-    const response = await kernel.request('/answers', {
-      method: 'POST',
-      headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
-      body: '{}',
-    });
+    const response = await kernel.request('/answers', { headers: { accept } });
     const { message } = (await response.json()) as { message: string };
 
     expect(response.status).toBe(500);
     expect(message).toContain(
-      "cookies.set('tracked') in an event stream on the route POST /answers: an event stream is read-only",
+      "cookies.set('tracked') in an event stream on the route GET /answers: an event stream is read-only",
     );
+  });
+
+  it('is an ordinary request as a POST: it may set a cookie', async () => {
+    const kernel = await boot(true, true);
+    const response = await kernel.request('/answers', {
+      method: 'POST',
+      headers: { accept, 'content-type': 'application/json' },
+      body: '{}',
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie()).toEqual([expect.stringMatching(/^tracked=/)]);
   });
 });
 
