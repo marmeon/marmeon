@@ -3,6 +3,58 @@
 This page lists every change between one version and the next that an app has to act on: how likely it is to affect your app, what to do, and the way back where there is one. The
 [release policy](docs/releases.md#what-a-version-promises) says what a version promises.
 
+## Upgrading to 1.5.1 from 1.5.0
+
+### Security hardening
+
+#### Medium: MySQL needs mysql2 3.26.5, and a password login to another host needs TLS
+
+*Likelihood of impact: high for apps on MySQL that have an older `mysql2` installed or reach the server over TCP on another host without `ssl-mode` or with `ssl-mode=DISABLED`, a Docker service name such as `mysql` included; none for apps on SQLite or Postgres.*
+
+Older releases of `mysql2` accept a forged login before the TLS handshake completes (before 3.26.0), can read a value past the end of its packet (before 3.26.3) and take a packet of any size from a server (before 3.26.5). The first query now refuses every version but a 3.x from 3.26.5 on. Update the driver with `pnpm add mysql2@^3`. Without TLS, a password account can need the server's public key to log in, and anyone on the network path could answer with a key of their own and read the password. Marmeon lets the driver fetch that key only for `localhost`, `127.0.0.0/8` and `::1`. On any other host such a login fails with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`, and it may do so only later: the server asks for the key after a restart, for a new account and after a password change. Set `DB_URL` (or the `url` of the definition) with `ssl-mode=VERIFY_CA` and `ssl-ca`, or with `ssl-mode=VERIFY_IDENTITY`, before you deploy; `DB_HOST` and the other parts cannot carry it. `ssl-mode=REQUIRED` lets the login pass as well, but does not verify who gets the password. A loopback host and a socket need no change. There is no way back. See [MySQL](docs/database.md#mysql).
+
+#### Low: A nested transaction started beside a running db.transaction() is refused
+
+*Likelihood of impact: low — apps that start a nested `transaction()`, a second `db.transaction()`, a savepoint write of a bound repository or a batch or flow of `queue.using(trx)` without awaiting the `db.transaction()` that runs beside it, or while a `db.startTransaction()` is open.*
+
+Inside `connections.transaction()`, such work was written inside the savepoint of the running `db.transaction()`. It reported its commit and ran its after-commit work, and a later rollback of the `db.transaction()` took its rows back. It now throws a `TransactionError` before anything is sent. The same holds while a `db.startTransaction()` is open, for everything of this kind that does not go through its own `trx`. Await the running `db.transaction()` (or end the `db.startTransaction()`) first, or start the work inside its callback. Code that awaits each `db.transaction()` and opens no `db.startTransaction()` is not affected. There is no way back. See [savepoints beside each other](docs/transactions.md#savepoints-beside-each-other).
+
+#### Low: A statement sent beside a running nested transaction() or savepoint write is refused
+
+*Likelihood of impact: low — apps that leave a nested `transaction()`, a batch or flow of `queue.using(trx)`, or a `transaction()` or `tryInsert()` of a bound repository without `await` and send another statement on the same transaction meanwhile.*
+
+A statement that queued after the nested level had sent its savepoint ran inside that savepoint. When the nested level rolled back, the statement's rows were gone although it had resolved, for example an audit row written in a `Promise.all` beside a nested `transaction()`. Such a statement, a read included, now throws a `TransactionError` and is not sent; a `queue.dispatch()` there throws and writes no job. Await each nested `transaction()`, batch, flow and savepoint write before you send the next statement on the same transaction. Statements inside the nested level's own callback are not affected. There is no way back. See [nested transactions](docs/transactions.md#nested-transactions) and [savepoints beside each other](docs/transactions.md#savepoints-beside-each-other).
+
+#### Low: An index on a column whose name ends in a direction is built on that column
+
+*Likelihood of impact: low — apps with an `index()` or `unique()` on a column whose name ends in a space and `asc` or `desc`, or that wrote a direction into the column name.*
+
+`table.index(['rank asc'])` and `table.unique(['rank desc'])` read the end of the name as a direction, so the index, and for `unique()` the uniqueness, landed on the column `rank`. Every name is now taken as the column's whole name. A database that ran such a migration keeps the index it has, while a new database gets it on the named column: recreate the index in a new migration, and check the rows first when it is unique. A migration that wrote a direction into the name on purpose, in a `down()` for example, now fails with an unknown column: name the column alone and use the `descending` option. Indexes on other names are built as before. See [descending columns](docs/migrations.md#descending-columns).
+
+#### Low: An upload is no MP4 when it names a HEIF brand, and no MP3 by an ID3 tag alone
+
+*Likelihood of impact: low — apps whose `upload()` rule names `video/mp4` or `audio/mpeg`, or that go by the type or the file name of a stored upload.*
+
+A HEIF image such as HEIC, or an AVIF that did not name an AVIF brand, passed as `video/mp4` when it also named an MP4 brand, and any file behind an ID3 tag passed as `audio/mpeg`, so an image could reach a decoder that expected a video or a sound file. A file that names a common HEIF brand is now `image/avif` or `application/octet-stream`, and a file with an ID3 tag is `audio/mpeg` only when the header of an MPEG audio frame follows the tag. A rule with these types refuses the others, and a rule without `mime` stores them as `.bin`. An MP3 with 1 024 or more zero bytes, or with other bytes, between the tag and the first frame is refused as well: save it again with an audio tool. An image can still name MP4 brands alone, so a job that runs a decoder over uploads sets its own pixel limit. There is no way back. See [uploads](docs/storage.md#uploads).
+
+#### Low: A page that must not be stored drops the CDN headers of its route
+
+*Likelihood of impact: low — apps with a route or middleware that sets `CDN-Cache-Control` or `Surrogate-Control` on a page with a flash message, a `_conflict` prop or the input of a form, or on another of the `no-store` answers below, and apps with a middleware that sets `Cache-Control` on one of them.*
+
+Such a page went out with `no-store`, but kept the route's `CDN-Cache-Control` and `Surrogate-Control`, so without a session a CDN could keep one visitor's message or input for the next. Both headers are now removed from it. Of the `Cache-Control` you give the view, the page keeps `private`, `no-cache`, `no-transform` and `must-revalidate` beside `no-store`; every other directive is dropped. Some other `no-store` answers are treated the same way, among them a `credentialPage()`, a temporary file link, a table's CSV export and an MCP endpoint, even when a middleware sets the headers later: a `max-age` that a middleware gives a temporary file link no longer applies. The answers to an action and a live validation, the `409` that asks for a full page load, and an island's refusal lose the two CDN headers too, and a `Cache-Control` of yours on an island's refusal is made `private`. You have nothing to change unless you rely on such a header. A header that only one CDN reads, such as `X-Accel-Expires`, is not removed, so do not set one on these routes. There is no way back. See [headers](docs/responses.md#headers).
+
+#### Low: A chat message waits at least its own backoff when the webhook asks for less
+
+*Likelihood of impact: low — apps that send chat notifications to a webhook that answers `429` or `503` with a short `Retry-After`.*
+
+A webhook that answered with `Retry-After: 1` used up the five tries of a message in about four seconds, and the message landed in `failed_jobs`. The job now waits for the `Retry-After` or for its backoff for that try (10, 60, 300 and 300 seconds), whichever is longer, and never longer than an hour. A message to a webhook that throttles can arrive later than before. You have nothing to change. There is no way back. See [delivery and retries](docs/chat-notifications.md#delivery-and-retries).
+
+#### Low: A MySQL connection takes no statement after its release
+
+*Likelihood of impact: low — no app is known to be affected; the driver already refused such a statement in its own layer.*
+
+A second release of the same MySQL connection could put it back into the pool while another request used it, and a statement sent after the release could run on a connection that was already reset. Until the pool hands the connection out again, it now ignores a second release and refuses a statement with a `TransactionError`. Marmeon itself does neither, so this is a second line of defence and you have nothing to change. There is no way back. See [MySQL](docs/database.md#mysql).
+
 ## Upgrading to 1.5.0 from 1.4.1
 
 ### Security hardening

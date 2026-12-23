@@ -1,6 +1,6 @@
 {
   "name": "@marmeon/search",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Full-text search for Marmeon apps: indexes as classes, kept current from your data, searched in the database or through Meilisearch.",
   "keywords": [
     "marmeon",

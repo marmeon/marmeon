@@ -75,6 +75,16 @@ const VERIFY_HINT = 'pnpm release:verify';
  * entries are listed here.
  */
 export const UPGRADING_ANCHORS: Readonly<Record<string, readonly string[]>> = {
+  '1.5.1': [
+    'medium-mysql-needs-mysql2-3265-and-a-password-login-to-another-host-needs-tls',
+    'low-a-nested-transaction-started-beside-a-running-dbtransaction-is-refused',
+    'low-a-statement-sent-beside-a-running-nested-transaction-or-savepoint-write-is-refused',
+    'low-an-index-on-a-column-whose-name-ends-in-a-direction-is-built-on-that-column',
+    'low-an-upload-is-no-mp4-when-it-names-a-heif-brand-and-no-mp3-by-an-id3-tag-alone',
+    'low-a-page-that-must-not-be-stored-drops-the-cdn-headers-of-its-route',
+    'low-a-chat-message-waits-at-least-its-own-backoff-when-the-webhook-asks-for-less',
+    'low-a-mysql-connection-takes-no-statement-after-its-release',
+  ],
   '1.5.0': [
     'medium-a-response-that-reaches-a-second-request-is-refused-head-included-and-a-middleware-may-return-only-a-platform-response',
     'medium-accounts-without-a-session-key-are-signed-out-once-and-a-deleted-account-no-longer-opens-a-new-account-with-its-id',
