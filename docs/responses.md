@@ -428,7 +428,7 @@ The framework also sends these answers as `no-store` without `CDN-Cache-Control`
 - the redirect of a localized route to the visitor's locale
 - the session's epoch and the live stream
 - an MCP endpoint
-- a table's CSV export and the [answer of a table action](tables.md#the-answer)
+- a table's CSV export and the [answer of a table action](tables.md#the-answer); a refusal by the page's middleware or `authorize` keeps its headers
 - the document of a layer whose base is one of these
 
 Their `Cache-Control` keeps `private`, `no-cache`, `no-transform` and `must-revalidate` beside `no-store`. A
