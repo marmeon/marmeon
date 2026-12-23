@@ -461,6 +461,8 @@ export class DataTables {
    * @internal
    */
   async export(definition: TableDefinition, name: string, ctx: HttpContext): Promise<Response> {
+    // Before every refusal: a CDN that keeps one user's 403 would answer another user's export with it.
+    ctx.cookies.markNeverStored();
     await this.#authorizeTable(definition, ctx);
     await this.#verify(definition, ctx);
     const entry = Object.hasOwn(definition.exports, name) ? definition.exports[name]! : undefined;
@@ -567,8 +569,6 @@ export class DataTables {
         if (next === null) controller.close();
       },
     });
-
-    ctx.cookies.markNeverStored();
 
     return new Response(body, {
       headers: {

@@ -421,7 +421,7 @@ The framework also sends these answers as `no-store` without `CDN-Cache-Control`
 `Cache-Control` or one of the other two on them later:
 
 - an answer of [`credentialPage()`](security.md#a-link-that-is-a-credential), with `query` only for a URL that carries one of the parameters
-- every answer of a [temporary file link](storage.md#public-and-private-files), a refused signature included
+- every answer of a [temporary file link](storage.md#public-and-private-files)'s route, a refused signature included
 - a page that carries a flash message, `_old` or `_conflict`
 - the `409` of `conflict()` to an API client
 - the answer of `closeLayer()` to an open layer
@@ -433,7 +433,8 @@ The framework also sends these answers as `no-store` without `CDN-Cache-Control`
 
 Their `Cache-Control` keeps `private`, `no-cache`, `no-transform` and `must-revalidate` beside `no-store`. A
 `no-store` that you set yourself does not make an answer one of these. A CDN header that you set beside it stays, as long as the
-answer belongs to no session and sets no cookie. An answer that your middleware puts in place of one of these is treated the same. A header that only one CDN or proxy reads, such as `X-Accel-Expires`, is not removed: do not
+answer belongs to no session and sets no cookie. An answer that your middleware puts in place of one of these is treated the same.
+An answer that a global middleware gives before the route runs is your own and keeps its headers, except on the paths of the session's epoch and the live stream. A header that only one CDN or proxy reads, such as `X-Accel-Expires`, is not removed: do not
 set one on these routes. A page that renders an island of a `credentialPage()` route needs the middleware on its own route too.
 
 Never use `public` for anything that depends on the user: a shared cache would hand it to the next visitor. A page whose URL is a

@@ -204,7 +204,7 @@ Every file the app serves goes out with:
   downloaded, never shown on your app's origin.
 
 A public file is sent with `Cache-Control: public, max-age=0, must-revalidate` and its `Last-Modified`, a temporary link with
-`private, no-store`. No answer of a temporary link carries `CDN-Cache-Control` or `Surrogate-Control`, also
+`private, no-store`. No answer of a temporary link's route, a refused signature included, carries `CDN-Cache-Control` or `Surrogate-Control`, also
 when a middleware sets them. A missing file and a refused key are the same 404, so nobody learns which files exist. To send a file from a
 controller of your own, behind its own policy, use `serveFile()`, which the [responses](responses.md#downloads) page shows.
 `serveFile()` announces the disk's size as `Content-Length`, and `startServer()` sends no byte past it. An empty file announces `Content-Length: 0`. A disk of your own reports the file's true size: a size that is too small cuts the file.
