@@ -83,13 +83,22 @@ import {
   type FlashEntry,
   type PropOrigins,
 } from '@marmeon/http/internal';
-import { UPLOAD_HEADER } from '@marmeon/http/protocol';
-import { addVary, editableResponse, EXPECTS_JSON_VARY, ownResponse, RequestNonce, type ResponseContext } from '@marmeon/router';
+import { LAYER_CLOSE_HEADER, UPLOAD_HEADER } from '@marmeon/http/protocol';
+import {
+  addVary,
+  CookieJar,
+  editableResponse,
+  EXPECTS_JSON_VARY,
+  ownResponse,
+  RequestNonce,
+  type ResponseContext,
+} from '@marmeon/router';
 import {
   isCdnHeader,
   keepFromSharedCaches,
   localLocation,
   neverStore,
+  neverStoredControl,
   routeLabel,
   sizedJson,
   sizedResponse,
@@ -357,19 +366,13 @@ function withoutCaching(headers: Readonly<Record<string, string>> | undefined): 
   );
 }
 
-// `must-understand` lets a cache that knows the status ignore `no-store`, and the directives that grant storage (`public`,
-// `max-age`, `s-maxage`, `immutable`, `stale-*`) contradict it: only these restricting ones of the route survive.
-const KEPT_CACHE_DIRECTIVES = new Set(['private', 'no-cache', 'no-transform', 'must-revalidate']);
-
-/** The route's own restricting `Cache-Control` directives, in its order, plus `no-store`, last unless the route listed it. */
+/** The route's own restricting `Cache-Control` directives plus `no-store`: {@link neverStoredControl}. */
 function neverStored(headers: Readonly<Record<string, string>> | undefined): string {
   const own = Object.entries(headers ?? {})
     .filter(([name]) => name.toLowerCase() === 'cache-control')
-    .flatMap(([, value]) => (typeof value === 'string' ? value.split(',') : []))
-    .map((part) => part.split('=')[0]!.trim().toLowerCase());
-  const kept = [...new Set(own.filter((name) => name === 'no-store' || KEPT_CACHE_DIRECTIVES.has(name)))];
+    .flatMap(([, value]) => (typeof value === 'string' ? [value] : []));
 
-  return (kept.includes('no-store') ? kept : [...kept, 'no-store']).join(', ');
+  return neverStoredControl(own.join(', '));
 }
 
 function withoutVary(headers: Readonly<Record<string, string>> | undefined): Record<string, string> {
@@ -845,6 +848,9 @@ export function createResponseFactory(
         intendedKey: scope?.has(IntendedKey) ? () => scope.make(IntendedKey).key : undefined,
       });
 
+      // `closeLayer()` answered a layer's client with the close instead of a redirect: that JSON is never stored.
+      if (response.headers.has(LAYER_CLOSE_HEADER)) markNeverStored(scope, ctx);
+
       // An action's redirect is not followed: its answer is what the user is shown, so it takes the flash messages.
       return isActionRequest(ctx.request) ? withFlash(response, deliver(ctx.request, scope)) : response;
     }
@@ -900,6 +906,8 @@ export function createResponseFactory(
       }
 
       // No flash messages: a failure leaves them for the page. Never a location: the 409 must not read as a document change.
+      markNeverStored(scope, ctx);
+
       return ownResponse(
         sizedJson(
           { message, current: result.current },
@@ -1045,6 +1053,8 @@ export function createResponseFactory(
     // A conflict in the props is shown once, like a message: never from a cache. Nor is the input of a form sent back (`_old`):
     // what the user typed stays out of the browser's cache, whatever the name filter let through.
     const unstored = flash.length > 0 || resolved.props._conflict != null || resolved.props._old != null;
+
+    if (unstored) markNeverStored(scope, ctx);
     const headersOf = (never: boolean) => ({
       ...withoutVary(never ? withoutCaching(result.headers) : result.headers),
       vary: varied(pageVary(result.headers)),
@@ -1104,6 +1114,14 @@ export function createResponseFactory(
       }),
     );
   };
+}
+
+/** The kernel sends the answer of this request as `no-store` without the CDN headers it knows, whatever a middleware sets on it later. */
+function markNeverStored(scope: Container | undefined, ctx: ResponseContext): void {
+  // The error page rendered without the scope brings the request's jar in its context.
+  const jar = scope?.has(CookieJar) ? scope.make(CookieJar) : (ctx as { cookies?: CookieJar }).cookies;
+
+  jar?.markNeverStored();
 }
 
 /** A document as a response: one rendered whole is a string and has a known length, a streamed one has none (only a read would tell it). */

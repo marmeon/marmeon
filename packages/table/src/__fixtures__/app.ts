@@ -4,7 +4,7 @@ import { Clock, createApplication, defineModule, Logger, Translator, Application
 import { Connections, DatabaseServiceProvider, Repository, sql, type QueryEvent } from '@marmeon/database';
 import { runMigration } from '@marmeon/database/internal';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
-import { conflict, Controller, defineRequest, HttpServiceProvider, type ContextOf } from '@marmeon/http';
+import { conflict, Controller, defineRequest, HttpServiceProvider, type ContextOf, type MiddlewareClass } from '@marmeon/http';
 import { IncomingRequest, PROTOCOL_VERSION } from '@marmeon/http/internal';
 import { defineMiddleware, type HttpContext } from '@marmeon/router';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
@@ -1286,7 +1286,7 @@ export const MEMBERS = [
 /** `translator: false` leaves the app without a `Translator`, as one without @marmeon/i18n. */
 export async function tableApp(
   driver: TestDriver,
-  options: { readonly translator?: boolean; readonly root?: string } = {},
+  options: { readonly translator?: boolean; readonly root?: string; readonly middleware?: MiddlewareClass<{}, {}>[] } = {},
 ): Promise<TableTestApp> {
   const database = await freshDatabase(driver);
   const recorder = new Recorder();
@@ -1303,6 +1303,7 @@ export async function tableApp(
         TableServiceProvider,
       ],
       modules: [defineModule({ name: 'table-test', routes })],
+      ...(options.middleware ? { middleware: { global: options.middleware } } : {}),
     },
     {
       env: { ...database.env, APP_KEY: KEY, NODE_ENV: 'test', LOG_LEVEL: 'silent' },

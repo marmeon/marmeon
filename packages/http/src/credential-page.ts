@@ -43,6 +43,8 @@ export function credentialPage(options: CredentialPageOptions = {}): MiddlewareC
     async handle(ctx: HttpContext, next: Next<{}>): Promise<Response> {
       // Parameter names are case-sensitive, as the route's own reads of the query are.
       if (query && !query.some((name) => new URL(ctx.request.url).searchParams.has(name))) return next();
+      // Before the route runs: what an outer middleware sets on the answer later does not undo it.
+      ctx.cookies.markNeverStored();
       const page = editableResponse(await next());
 
       // Always, whatever the route said: a `public` or `max-age` from a controller would let a cache keep the token.

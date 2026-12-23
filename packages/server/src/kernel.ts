@@ -96,6 +96,7 @@ import {
   markResponse,
   sizedJson,
   sizedResponse,
+  keepFromAllCaches,
   keepFromSharedCaches,
   isIslandAction,
   keptFromSharedCaches,
@@ -680,6 +681,9 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
           privateByBase.add(parent.request);
         }
 
+        // The document contains the base's page, so it is never stored either.
+        if (states.get(request)?.cookies.markedNeverStored) parent.scope.make(CookieJar).markNeverStored();
+
         return { status: 'page', page: page as PageObject };
       }
 
@@ -928,7 +932,10 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       try {
         const { result, asked } = ask(undefined, undefined);
 
-        return await toResponse(result, { request: asked });
+        // The request's own jar all the same: a page with a flash message is marked as never stored there.
+        const cookies = states.get(failed)?.cookies;
+
+        return await toResponse(result, { request: asked, ...(cookies ? { cookies } : {}) });
       } catch {
         return sizedResponse('Server Error', { status: 500 });
       }
@@ -1317,6 +1324,9 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     // The tabs' question for the session's epoch: it reads the session, never writes it — it starts none, extends none
     // (a tab becoming visible is no activity), takes no flash data, sets no cookie.
     const epoch = routePath === SESSION_PATH;
+
+    // Marked here, not in their controllers, so that every refusal in front of them is covered too.
+    if (epoch || routePath === LIVE_PATH) state.cookies.markNeverStored();
     const readOnly = scope.has(ReadOnly) ? scope.make(ReadOnly) : undefined;
     // Only what the code declares: the matched route, never the request's path (a value in it can be a secret no mask knows).
     const subject = () => {
@@ -1416,6 +1426,9 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
         if (!taken) sharedCacheWarnings.forget(label);
       }
     }
+
+    // After every middleware, and after the block above, so its warning about a route that asks for sharing stays.
+    if (state.cookies.markedNeverStored) final = keepFromAllCaches(final);
 
     // Against the answer as it leaves: one made private above is no risk for a nonce.
     if (defaulted) {

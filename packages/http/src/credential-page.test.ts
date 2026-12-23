@@ -1,9 +1,11 @@
-import type { HttpContext } from '@marmeon/router';
+import { CookieJar, type HttpContext } from '@marmeon/router';
 import { describe, expect, it } from 'vitest';
 import { credentialPage } from './credential-page.ts';
 
-const ctx = {} as HttpContext;
-const at = (search: string) => ({ request: new Request(`http://app.test/events/launch${search}`) }) as HttpContext;
+const context = (search = '') =>
+  ({ request: new Request(`http://app.test/events/launch${search}`), cookies: new CookieJar(null) }) as unknown as HttpContext;
+const ctx = context();
+const at = context;
 const run = async (response: Response) => new (credentialPage())().handle(ctx, async () => response);
 
 describe('credentialPage()', () => {
@@ -18,6 +20,25 @@ describe('credentialPage()', () => {
     expect(response.headers.get('cache-control')).toBe('no-store, private');
     expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow');
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+  });
+
+  it('marks the request as never stored before the route runs, and only when it applies', async () => {
+    const applies = async (options: Parameters<typeof credentialPage>[0], search: string) => {
+      const request = context(search);
+      let inside: boolean | undefined;
+
+      await new (credentialPage(options))().handle(request, async () => {
+        inside = request.cookies.markedNeverStored;
+
+        return new Response('x');
+      });
+
+      return inside;
+    };
+
+    expect(await applies({}, '')).toBe(true);
+    expect(await applies({ query: ['token'] }, '?token=a')).toBe(true);
+    expect(await applies({ query: ['token'] }, '?page=2')).toBe(false);
   });
 
   it('keeps the status and the location of what it wraps', async () => {

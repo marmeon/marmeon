@@ -12,7 +12,7 @@ import {
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider, Migrator, sql } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
-import { HttpServiceProvider } from '@marmeon/http';
+import { HttpServiceProvider, type MiddlewareClass } from '@marmeon/http';
 import { defineRoutes, everyone } from '@marmeon/router';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionServiceProvider } from '@marmeon/session';
@@ -110,6 +110,8 @@ export interface BootOptions {
   readonly office?: McpRegistration<OfficeUser>;
   /** Runs in the provider's `register()`, to bind what a registered function reads. */
   readonly register?: (container: Container) => void;
+  /** Global middleware of the app. */
+  readonly middleware?: MiddlewareClass<{}, {}>[];
 }
 
 /** An app with two token guards, the two servers on the `api` group, and a hand-wired route that reaches the office endpoint behind the desk's token. */
@@ -133,6 +135,7 @@ export async function bootMcpApp(options: BootOptions = {}) {
     {
       root: workspaceTempDir('marmeon-mcp-'),
       discover: false,
+      ...(options.middleware ? { middleware: { global: options.middleware } } : {}),
       providers: [
         EncryptionServiceProvider,
         HttpServiceProvider,

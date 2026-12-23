@@ -30,6 +30,40 @@ export function neverStore(headers: Headers): void {
   dropCdnHeaders(headers);
 }
 
+// `must-understand` lets a cache that knows the status ignore `no-store`, and the directives that grant storage (`public`,
+// `max-age`, `s-maxage`, `immutable`, `stale-*`) contradict it: only these restricting ones survive.
+const KEPT_CACHE_DIRECTIVES = new Set(['private', 'no-cache', 'no-transform', 'must-revalidate']);
+
+/**
+ * The `Cache-Control` of an answer no cache is to keep: the restricting directives of `value`, in their order, plus `no-store`,
+ * last unless `value` listed it.
+ * @internal
+ */
+export function neverStoredControl(value: string): string {
+  const own = splitDirectives(value).map((part) => part.split('=')[0]!.trim().toLowerCase());
+  const kept = [...new Set(own.filter((name) => name === 'no-store' || KEPT_CACHE_DIRECTIVES.has(name)))];
+
+  return (kept.includes('no-store') ? kept : [...kept, 'no-store']).join(', ');
+}
+
+/**
+ * Makes `response` a `no-store` answer: {@link neverStoredControl} of its own `Cache-Control`, and none of the headers
+ * {@link isCdnHeader} names. Returns the response itself when there is nothing to change, else one that may be edited.
+ * @internal
+ */
+export function keepFromAllCaches(response: Response): Response {
+  const own = response.headers.get('cache-control');
+  const control = neverStoredControl(own ?? '');
+
+  if (control === own && ![...response.headers.keys()].some(isCdnHeader)) return response;
+  const editable = editableResponse(response);
+
+  editable.headers.set('cache-control', control);
+  dropCdnHeaders(editable.headers);
+
+  return editable;
+}
+
 /** The most keys {@link SharedCacheWarnings} remembers: a key is a route, but a table that grows needs an end. */
 const MAX_WARNED = 500;
 
@@ -37,8 +71,9 @@ export type SharedCacheOutcome = 'kept' | 'changed' | 'downgraded';
 
 /**
  * Makes `response` something no shared cache may store: `public`, `s-maxage` and `proxy-revalidate` are dropped, `private`
- * leads, and `CDN-Cache-Control` and `Surrogate-Control` are removed. An answer that is `no-store` or `private` already stays
- * as it is. `downgraded` means the response asked for sharing (a warning is due), `changed` that `private` was only added.
+ * leads, and `CDN-Cache-Control` and `Surrogate-Control` are removed. Beside `no-store`, `must-understand` goes too: a cache that
+ * knows the status may ignore `no-store` then. An answer that is `no-store` or `private` already, without it, stays
+ * as it is. `downgraded` means the response asked for sharing (a warning is due), `changed` that only `private` was added or `must-understand` dropped.
  * Returns the response to hand on — a copy when the original may not be changed in place.
  * @internal
  */
@@ -54,12 +89,17 @@ export function keepFromSharedCaches(response: Response): { response: Response; 
   const shared = directives.some((d) => SHARED.has(d.name));
   const cdn = [...response.headers.keys()].some(isCdnHeader);
 
-  if ((noStore || bare) && !qualified && !shared && !cdn) return { response, outcome: 'kept' };
+  const understood = noStore ? directives.filter((d) => d.name !== 'must-understand') : directives;
+  const fine = (noStore || bare) && !qualified && !shared && !cdn;
+
+  if (fine && understood.length === directives.length) return { response, outcome: 'kept' };
 
   const editable = editableResponse(response);
-  const rest = directives.filter((d) => !SHARED.has(d.name) && d.name !== 'private').map((d) => d.text);
+  const rest = understood.filter((d) => !SHARED.has(d.name) && d.name !== 'private').map((d) => d.text);
+  // Where only `must-understand` goes, `private` keeps its place.
+  const control = fine ? understood.map((d) => d.text) : noStore ? rest : ['private', ...rest];
 
-  editable.headers.set('cache-control', (noStore ? rest : ['private', ...rest]).join(', '));
+  editable.headers.set('cache-control', control.join(', '));
   dropCdnHeaders(editable.headers);
 
   return { response: editable, outcome: shared || cdn ? 'downgraded' : 'changed' };
