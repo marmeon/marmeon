@@ -29,7 +29,7 @@ import { EXCLUSIVE, exclusively, type Exclusive } from './exclusive-turns.ts';
 import { changesSchema, isRawSchemaChange, type SchemaMetadata } from './metadata.ts';
 import { noteMysqlDuplicate } from './mysql-duplicates.ts';
 import { transactionControls } from './mysql-transaction-control.ts';
-import { PREFIX, SECRET } from './placeholders.ts';
+import { PREFIX, SECRET, UNWRITTEN } from './placeholders.ts';
 import { sqliteTransactionOpen } from './sqlite.ts';
 import {
   claimCallbackMark,
@@ -96,6 +96,8 @@ export interface DriverContext {
 
 /** What the connection's plugins left unresolved while compiling (see `SchemaResolver`). */
 export interface DeferredQueries {
+  /** The query written again, at once, when the schema its text was written from has been replaced; asked before {@link deferred}. */
+  anew?(query: CompiledQuery): CompiledQuery | undefined;
   deferred(query: CompiledQuery): boolean;
   resolve(query: CompiledQuery): CompiledQuery;
 }
@@ -2046,6 +2048,7 @@ export class MarmeonDriver implements Driver {
 
       if (results) hooks.result = (query, result) => seen(() => results.convert(query, result));
       if (deferred) {
+        hooks.anew = (query) => deferred.anew?.(query);
         hooks.deferred = (query) => deferred.deferred(query);
         hooks.resolve = async (query, own) => {
           // The statement's own transaction decides what the load may send: nothing once that transaction (or one around it) ended.
@@ -2684,6 +2687,8 @@ interface Lease {
 
 /** What a connection does around its queries, beside taking turns ({@link serialQueries}). */
 export interface SerialHooks {
+  /** A query to run in place of this one, made at once (called for every query, before {@link deferred}). */
+  anew?(query: CompiledQuery): CompiledQuery | undefined;
   /** Whether a query must be resolved before it runs (cheap: called for every query). */
   deferred?(query: CompiledQuery): boolean;
   /** Resolves it — `own` is the connection without Kysely's query log, for the metadata's own queries. */
@@ -2959,13 +2964,20 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
   } as unknown as DatabaseConnection;
   // Resolved before it takes its turn: loading the metadata takes turns on this connection too. A query with nothing to
   // resolve is queued at once, so queries keep the order they were sent in.
-  const resolving = (query: CompiledQuery) => {
-    if (hooks.deferred?.(query)) return hooks.resolve!(query, unloggedView);
-    // Built on a Kysely without Marmeon's plugins (or compiled by one): nothing resolved its placeholders.
-    if (query.sql.includes(PREFIX))
-      return Promise.reject(new Error(unresolved(hooks.name ?? 'default', query.sql.includes(SECRET))));
+  const resolving = (query: CompiledQuery): CompiledQuery | Promise<CompiledQuery> => {
+    let current: CompiledQuery;
 
-    return undefined;
+    try {
+      current = hooks.anew?.(query) ?? query;
+    } catch (error) {
+      return Promise.reject(error);
+    }
+
+    if (hooks.deferred?.(current)) return hooks.resolve!(current, unloggedView);
+    // Built on a Kysely without Marmeon's plugins (or compiled by one): nothing resolved its placeholders.
+    if (current.sql.includes(PREFIX)) return Promise.reject(new Error(unresolved(hooks.name ?? 'default', current.sql)));
+
+    return current;
   };
   // Kysely's query log wraps the connection's executeQuery and streamQuery after this proxy exists, and the wrapper is resolved again
   // (see `set` below), so one result passes the hook twice. A conversion that is not idempotent (JSON text → value) must run once.
@@ -2986,9 +2998,9 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
       const refusal = admit?.(query);
 
       if (refusal) return Promise.reject(refusal);
-      const pending = resolving(query);
+      const sent = resolving(query);
 
-      return pending ? pending.then((resolved) => inner(resolved, ...rest)) : inner(query, ...rest);
+      return sent instanceof Promise ? sent.then((resolved) => inner(resolved, ...rest)) : inner(sent, ...rest);
     };
   };
   const resolvedStream = (inner: Stream): Stream =>
@@ -2996,7 +3008,7 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
       const refusal = admit?.(query);
 
       if (refusal) throw refusal;
-      const resolved = (await resolving(query)) ?? query;
+      const resolved = await resolving(query);
 
       for await (const chunk of inner(resolved, ...rest)) {
         after?.(resolved, chunk);
@@ -3173,8 +3185,15 @@ export function leaseReleased(name: string): string {
   );
 }
 
-function unresolved(name: string, secret: boolean): string {
-  if (secret) {
+function unresolved(name: string, text: string): string {
+  if (text.includes(UNWRITTEN)) {
+    return (
+      `This statement has no text yet: the app's connection writes it for the statement it was given, so this one was not sent on the ` +
+      `database connection "${name}". Send that statement itself, not a copy of it, through connections.get() or Database.`
+    );
+  }
+
+  if (text.includes(SECRET)) {
     return (
       `This query reads a column with secret(), which only the app's connection checks — it was not sent: it runs on the database ` +
       `connection "${name}" without Marmeon's plugins (infrastructure(), withoutPlugins()), which check no column. Name the column ` +

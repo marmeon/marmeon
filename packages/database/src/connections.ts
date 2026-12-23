@@ -46,12 +46,13 @@ import { unknownDriver } from './supported-driver.ts';
 import { MigrationStateError } from './migration-state.ts';
 import { migrationFiles } from './migrations/files.ts';
 import { createPostgresDialect } from './postgres.ts';
+import { withStatements } from './query/statement.ts';
 import { RelationsPlugin } from './relations.ts';
 import { fold } from './secret-guard.ts';
 import { SchemaResolver } from './schema-resolver.ts';
 import { loadProjection } from './schema/projection-file.ts';
 import { emptyProjection, type SchemaProjection } from './schema/projection.ts';
-import { createSqliteDialect } from './sqlite.ts';
+import { createSqliteDialect, OWN_DECODED } from './sqlite.ts';
 
 /**
  * The default connection, typed by the app's tables: `constructor(db: Database)`.
@@ -437,8 +438,7 @@ export class Connections {
         driver: options.driver,
         target: describeConnection(options),
         metadata,
-        deferred: resolver,
-        results: relations,
+        ...withStatements(resolver, relations),
       });
       // In this order: placeholders resolved, then the relations' JSON built and the query checked for secret columns.
       const plugins = [resolver, relations];
@@ -603,6 +603,8 @@ export class Connections {
   }
 
   #log(connection: string, event: LogEvent): void {
+    // SQLite refuses some statements before the adapter sees their parameters: the mark is taken back before a listener gets them.
+    OWN_DECODED.delete(event.query.parameters);
     const query: QueryEvent = {
       connection,
       sql: event.query.sql,
