@@ -84,6 +84,9 @@ const routes = openRoutes((Route) => {
   });
   Route.get('/unbound', SendWelcomeController);
   Route.get('/forbidden', () => abort(403, 'Only admins.'));
+  Route.get('/down', () =>
+    abort(503, 'Down.', { 'Cache-Control': 'public, max-age=60', 'CDN-Cache-Control': 'max-age=600', 'X-Reason': 'deploy' }),
+  );
   Route.get('/home', () => view('Home', {}));
   Route.get(
     '/islands/explodes',
@@ -218,6 +221,20 @@ describe('the development error page', () => {
       expect(log).not.toContain('tok-123');
       expect(markdownOf(html)).not.toMatch(/argon2id|tok-123/);
       expect(markdownOf(html)).toContain('## Queries (2)');
+    } finally {
+      await application.shutdown();
+    }
+  });
+
+  it("is no-store whatever caching headers the error carries, in any casing, and keeps the error's other headers", async () => {
+    const { application, kernel } = await boot();
+
+    try {
+      const response = await kernel.request('/down', page);
+
+      expect([response.status, response.headers.get('x-reason')]).toEqual([503, 'deploy']);
+      expect(await response.text()).toContain('id="marmeon-markdown"');
+      expect([response.headers.get('cache-control'), response.headers.get('cdn-cache-control')]).toEqual(['no-store', null]);
     } finally {
       await application.shutdown();
     }

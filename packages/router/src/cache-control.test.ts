@@ -1,7 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { keepFromSharedCaches, keptFromSharedCaches, SharedCacheWarnings } from './cache-control.ts';
+import { isCdnHeader, keepFromSharedCaches, keptFromSharedCaches, neverStore, SharedCacheWarnings } from './cache-control.ts';
 
 const answer = (headers: Record<string, string> = {}) => new Response('x', { headers });
+
+describe('the headers a CDN obeys instead of Cache-Control', () => {
+  it('are recognised in any casing, and Cache-Control is none of them', () => {
+    expect(['CDN-Cache-Control', 'surrogate-control', 'Surrogate-Control'].map(isCdnHeader)).toEqual([true, true, true]);
+    expect(['cache-control', 'vary'].map(isCdnHeader)).toEqual([false, false]);
+  });
+
+  it('go with neverStore, which replaces the Cache-Control that was set and leaves the other headers', () => {
+    const headers = new Headers({
+      'cache-control': 'public, max-age=60',
+      'CDN-Cache-Control': 'max-age=600',
+      'Surrogate-Control': 'max-age=600',
+      vary: 'accept',
+    });
+
+    neverStore(headers);
+
+    expect([...headers]).toEqual([
+      ['cache-control', 'no-store'],
+      ['vary', 'accept'],
+    ]);
+  });
+});
 
 describe('keepFromSharedCaches', () => {
   it.each([

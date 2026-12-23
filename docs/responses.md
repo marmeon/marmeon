@@ -413,6 +413,10 @@ A page that carries a flash message, a `_conflict` prop or the input of a form (
 only `private`, `no-cache`, `no-transform` and `must-revalidate` (a qualified `private="x"` becomes `private`); every other directive is dropped, and so
 are `CDN-Cache-Control` and `Surrogate-Control`.
 
+The answer to an action or a live validation, and the `409` that makes the client load a page fully, are always `no-store`, also without a
+session. That replaces a `Cache-Control` of your route or middleware and removes `CDN-Cache-Control` and `Surrogate-Control`. When an
+island's route refuses or fails, the answer is `no-store` unless you set a `Cache-Control` of your own; that one is made `private`, and the two CDN headers are removed.
+
 Never use `public` for anything that depends on the user: a shared cache would hand it to the next visitor. A page whose URL is a
 credential takes the `credentialPage()` middleware instead; it also sets `Referrer-Policy: no-referrer`, so the token does not leave in a `Referer`.
 That leaves `back()` without a `Referer` on such a page: a form on it returns by an explicit redirect. See

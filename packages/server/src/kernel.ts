@@ -120,6 +120,7 @@ import { showedPackageDocument, unmarkPackageDocument } from './documents.ts';
 import {
   createResponseFactory,
   leaveForeignRedirect,
+  neverStoreFullLoad,
   toActionResponse,
   toLiveValidationResponse,
   toRegionResponse,
@@ -1370,6 +1371,8 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     else if (isActionRequest(request)) response = await toActionResponse(response, request);
     // A page visit's and an upload target's `fetch` follow redirects and would carry its CSRF header to another origin: that one becomes a full load.
     else if (isVisit(request.headers) || upload) response = await leaveForeignRedirect(response, request);
+    // After every middleware, which may have set a CDN's header on it.
+    response = neverStoreFullLoad(response);
     // A package's document without a policy of its own — after every middleware, so a route group's or the app's policy came first and stays.
     let defaulted = false;
 
