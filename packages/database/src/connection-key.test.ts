@@ -54,7 +54,7 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
       await connections
         .get()
         .transaction()
-        .execute(async (trx) => {
+        .execute(async (trx: Transaction<any>) => {
           const keys = await Promise.all((await derivations(trx)).map((handle) => keyOf(handle)));
 
           expect(new Set(keys).size).toBe(1);
@@ -64,7 +64,7 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
 
   it('is one for a transaction started by hand and its derived handles', async () => {
     await withConnections(async (connections) => {
-      const trx = await connections.get().startTransaction().execute();
+      const trx = await connections.get<any>().startTransaction().execute();
 
       try {
         const keys = await Promise.all((await derivations(trx)).map((handle) => keyOf(handle)));
@@ -78,15 +78,15 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
 
   it('is the one of the outer transaction for a nested connections.transaction() and for a transaction of Kysely inside it', async () => {
     await withConnections(async (connections) => {
-      await connections.transaction(async (outer) => {
+      await connections.transaction(async (outer: Transaction<any>) => {
         const outerKey = await keyOf(outer);
 
-        await connections.transaction(async (inner) => {
+        await connections.transaction(async (inner: Transaction<any>) => {
           expect(await keyOf(inner)).toBe(outerKey);
           await connections
             .get()
             .transaction()
-            .execute(async (own) => {
+            .execute(async (own: Transaction<any>) => {
               expect(await keyOf(own)).toBe(outerKey);
             });
         });
@@ -96,8 +96,8 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
 
   it.runIf(driver !== 'sqlite')('differs for two transactions open at the same time on two connections of the pool', async () => {
     await withConnections(async (connections) => {
-      const first = await connections.get().startTransaction().execute();
-      const second = await connections.get().startTransaction().execute();
+      const first = await connections.get<any>().startTransaction().execute();
+      const second = await connections.get<any>().startTransaction().execute();
 
       try {
         await sql`select 1`.execute(first);
@@ -115,7 +115,7 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
       await connections
         .get()
         .transaction()
-        .execute(async (trx) => {
+        .execute(async (trx: Transaction<any>) => {
           const first = keyOf(trx);
 
           expect(keyOf(trx)).toBe(first);
@@ -169,7 +169,7 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
       await connections
         .get()
         .transaction()
-        .execute(async (trx) => {
+        .execute(async (trx: Transaction<any>) => {
           saved = trx;
         });
       let first: Promise<object> | undefined;
@@ -191,7 +191,7 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
       await connections
         .get()
         .transaction()
-        .execute(async (trx) => {
+        .execute(async (trx: Transaction<any>) => {
           saved = trx;
           before = keyOf(trx);
           await before;
@@ -220,15 +220,15 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
         await connections
           .get()
           .transaction()
-          .execute(async (trx) => {
+          .execute(async (trx: Transaction<any>) => {
             keys.push(await keyOf(trx));
           });
       expect(new Set(keys).size).toBe(3);
       // Inside one transaction, and a savepoint of it, the key is one.
-      await connections.transaction(async (outer) => {
+      await connections.transaction(async (outer: Transaction<any>) => {
         const key = await keyOf(outer);
 
-        await connections.transaction(async (inner) => {
+        await connections.transaction(async (inner: Transaction<any>) => {
           expect(await keyOf(inner)).toBe(key);
         });
         expect(await keyOf(outer)).toBe(key);
@@ -242,7 +242,7 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
   describe('ambientConnectionKey: the key of the transaction of the call chain', () => {
     it('is the key of the transaction, of a handle derived from it, and of nothing else', async () => {
       await withConnections(async (connections) => {
-        await connections.transaction(async (trx) => {
+        await connections.transaction(async (trx: Transaction<any>) => {
           const ambient = ambientConnectionKey(connections, 'default');
 
           expect(ambient).toBeDefined();
@@ -254,10 +254,10 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
 
     it('is the one of the outer transaction inside a nested connections.transaction(), and the key of the inner trx', async () => {
       await withConnections(async (connections) => {
-        await connections.transaction(async (outer) => {
+        await connections.transaction(async (outer: Transaction<any>) => {
           const outerKey = ambientConnectionKey(connections, 'default');
 
-          await connections.transaction(async (inner) => {
+          await connections.transaction(async (inner: Transaction<any>) => {
             expect(ambientConnectionKey(connections, 'default')).toBe(outerKey);
             expect(await keyOf(inner)).toBe(outerKey);
           });
@@ -360,13 +360,13 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
 
       try {
         await connections.transaction(
-          async (trx) => {
+          async (trx: Transaction<any>) => {
             expect(ambientConnectionKey(connections, 'default')).toBeUndefined();
             expect(ambientConnectionKey(connections, 'other')).toBe(await keyOf(trx));
           },
           { connection: 'other' },
         );
-        await connections.transaction(async (trx) => {
+        await connections.transaction(async (trx: Transaction<any>) => {
           expect(ambientConnectionKey(connections, 'other')).toBeUndefined();
           expect(ambientConnectionKey(connections, 'default')).toBe(await keyOf(trx));
         });

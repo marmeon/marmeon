@@ -203,7 +203,7 @@ export class TransactionFinishedError extends TransactionError {
   readonly connection: string;
 
   /** @internal */
-  constructor(frame: TransactionFrame, state?: 'committed' | 'rolled back') {
+  constructor(frame: TransactionFrame, state?: 'committed' | 'rolled back' | 'finished') {
     super(
       `This work was started inside transaction() on "${frame.label}" but ran after that transaction was ${state ?? frame.state} — ` +
         'await it inside the callback, or wrap it in outsideTransaction() if it should run on its own.',

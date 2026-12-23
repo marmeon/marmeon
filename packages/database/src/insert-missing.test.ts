@@ -5,6 +5,7 @@ import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { compareKeys } from './repository.ts';
 import { isUniqueViolation, Migrator, Repository, sql, type Connections } from './index.ts';
+import type { Transaction } from './builder.ts';
 
 class UserRepository extends Repository<'users', FixtureTables> {
   static table = 'users' as const;
@@ -161,7 +162,7 @@ describe.each(drivers)('Repository.insertMissing() on %s', (driver) => {
     const holding = withResolvers();
     const waiting = withResolvers();
     let own: UserRepository | undefined;
-    const other = connections.transaction(async (trx) => {
+    const other = connections.transaction(async (trx: Transaction<any>) => {
       own = users.using(trx);
       await own.insertMany(people(30, `filler-${scenarios}`));
       await own.insert(b);
@@ -251,7 +252,7 @@ describe.each(drivers)('Repository.insertMissing() on %s', (driver) => {
         connections
           .get()
           .transaction()
-          .execute((trx) => users.using(trx).insertMissing(rows, { on: ['email'] })),
+          .execute((trx: Transaction<any>) => users.using(trx).insertMissing(rows, { on: ['email'] })),
     ],
     [
       'a using() of the connection inside connections.transaction()',

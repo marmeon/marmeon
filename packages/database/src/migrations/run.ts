@@ -1,4 +1,4 @@
-import type { Kysely } from 'kysely';
+import type { Connection, Transaction } from '../builder.ts';
 import type { Connections } from '../connections.ts';
 import { executePlan, planOf } from '../schema/plan.ts';
 import { applyPlan, listCheckOf, tablesAtOf } from '../schema/projection.ts';
@@ -20,7 +20,7 @@ export async function runMigration(
   const plan = planOf(migration, options.direction ?? 'up');
   const before = connections.projection();
   const file = { name: 'test', module: 'test' };
-  const run = (db: Kysely<any>) =>
+  const run = (db: Connection<any> | Transaction<any>) =>
     executePlan(
       db,
       connections.options(name).driver,

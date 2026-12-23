@@ -12,7 +12,7 @@ import {
   OPEN_NESTED,
   OPEN_UNIT,
 } from './driver.ts';
-import { runAsCallback as inCallback } from './transaction-callback.ts';
+import { currentCallbackMark, runAsCallback as inCallback } from './transaction-callback.ts';
 
 interface Hold {
   release(): void;
@@ -21,6 +21,8 @@ interface Hold {
 interface Stub {
   readonly marmeon: MarmeonDriver;
   readonly sent: string[];
+  /** How many connections went back to the inner driver. */
+  released(): number;
   /** The statement of this text waits, once it was sent, until the hold is released. */
   hold(sql: string): Hold;
   /** The statement of this text fails with this error, after its hold if it has one. */
@@ -32,6 +34,7 @@ interface Stub {
 /** An inner driver that sends nothing anywhere: begin, commit and rollback go through `executeQuery`, so they queue behind a held statement. */
 function stub(driver: 'pgsql' | 'sqlite'): Stub {
   const sent: string[] = [];
+  let released = 0;
   const holds = new Map<string, Promise<void>>();
   const failures = new Map<string, { error: Error; times: number }>();
   const waiting: Array<{ sql: string; resolve: () => void }> = [];
@@ -57,7 +60,7 @@ function stub(driver: 'pgsql' | 'sqlite'): Stub {
     savepoint: async (_each, name) => void sent.push(`savepoint ${name}`),
     rollbackToSavepoint: async (_each, name) => void sent.push(`rollback to savepoint ${name}`),
     releaseSavepoint: async (_each, name) => void sent.push(`release savepoint ${name}`),
-    releaseConnection: async () => {},
+    releaseConnection: async () => void released++,
     destroy: async () => {},
   };
   const marmeon = new MarmeonDriver(inner, { name: 'default', driver, target: 'stub' }, { single: driver === 'sqlite' });
@@ -65,6 +68,7 @@ function stub(driver: 'pgsql' | 'sqlite'): Stub {
   return {
     marmeon,
     sent,
+    released: () => released,
     hold(sql) {
       let release!: () => void;
 
@@ -1172,5 +1176,77 @@ describe.each([{ driver: 'pgsql' as const }, { driver: 'sqlite' as const }])(
       expect((beside as Error).message).toContain(BESIDE_STATEMENT);
       expect(inner.sent).not.toContain('insert A');
     });
+  },
+);
+
+describe.each([{ driver: 'pgsql' as const }, { driver: 'sqlite' as const }])(
+  'the end of a transaction beside what is still under way, on $driver',
+  ({ driver }) => {
+    const BEGIN = driver === 'sqlite' ? 'begin immediate' : 'begin';
+
+    it.each(['commit', 'rollback', 'begin'] as const)(
+      'releases the connection only after a %s under way has settled',
+      async (kind) => {
+        const inner = stub(driver);
+        const connection = await inner.marmeon.acquireConnection();
+
+        if (kind !== 'begin') await inner.marmeon.beginTransaction(connection, {});
+        const held = inner.hold(kind === 'begin' ? BEGIN : kind);
+        const work =
+          kind === 'begin'
+            ? inner.marmeon.beginTransaction(connection, {})
+            : kind === 'commit'
+              ? inner.marmeon.commitTransaction(connection)
+              : inner.marmeon.rollbackTransaction(connection);
+
+        await inner.whenSent(kind === 'begin' ? BEGIN : kind);
+        const release = settle(inner.marmeon.releaseConnection(connection));
+
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(inner.released()).toBe(0);
+        held.release();
+        await work;
+        const refused = await release;
+
+        expect(inner.released()).toBe(1);
+        // A begin nobody ended is undone by the release, and its caller is told.
+        if (kind === 'begin') expect((refused as Error).message).toContain('[marmeon:D24]');
+        else expect(refused).toBeUndefined();
+      },
+    );
+
+    it.each(['commits', 'fails'] as const)(
+      'commits after work that ran when the callback settled only when that work %s by its own end',
+      async (how) => {
+        const inner = stub(driver);
+        const working = gate();
+        const connection = await inner.marmeon.acquireConnection();
+        const outcome = await inCallback(async () => {
+          await inner.marmeon.beginTransaction(connection, {});
+          const mark = currentCallbackMark()!;
+          const level = await inner.marmeon.openLevel(connection);
+          const unit = settle(
+            level.run(async () => {
+              await working.promise;
+              if (how === 'fails') throw new Error('refused');
+            }),
+          );
+
+          mark.settled!();
+          working.open();
+          await unit;
+
+          return settle(inner.marmeon.commitTransaction(connection));
+        });
+
+        if (how === 'commits') {
+          expect(outcome).toBeUndefined();
+          expect(inner.sent.at(-1)).toBe('commit');
+        } else {
+          expect((outcome as Error).message).toContain(OPEN_UNIT);
+          expect(inner.sent).not.toContain('commit');
+        }
+      },
+    );
   },
 );

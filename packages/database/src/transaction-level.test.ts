@@ -1,4 +1,4 @@
-import { afterCommit, afterRollback, err, outsideTransaction, TransactionError } from '@marmeon/core';
+import { afterCommit, afterRollback, err, outsideTransaction, TransactionError, TransactionFinishedError } from '@marmeon/core';
 import { addAfterCommitOf } from '@marmeon/core/internal';
 import { sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -78,7 +78,7 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
    * outer one committing its own row). `body` is handed a handle that is the transaction itself.
    */
   async function attempt(connections: Connections, kind: Kind, body: (trx: Trx) => Promise<void>): Promise<unknown> {
-    const db = connections.get();
+    const db = connections.get<any>();
 
     switch (kind) {
       case 'connections.transaction()':
@@ -212,11 +212,14 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
         held.open();
         const ended = await unit;
 
-        // Kysely's own state refuses what the work sends after the rollback.
-        expect(ended).toBeInstanceOf(Error);
-        expect((ended as Error).message).toMatch(/already rolled back/);
-        expect(await later).toBeInstanceOf(Error);
-        expect(((await later) as Error).message).toMatch(/already rolled back/);
+        // The trx of a connections.transaction() says that its transaction is over; Kysely's own state refuses what goes through another handle.
+        for (const refused of [ended, await later]) {
+          if (kind.includes('connections.transaction()')) {
+            expect(refused).toBeInstanceOf(TransactionFinishedError);
+            expect((refused as Error).message).toContain('was rolled back');
+          } else expect((refused as Error).message).toMatch(/already rolled back/);
+        }
+
         expect(await rows(connections)).toEqual(base(kind));
         expect(leftOpen(emitted)).toEqual([]);
         await followedBy(connections);
@@ -413,7 +416,7 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
       const notes = new Notes(connections as never);
       const outcome = await settle(
         connections.transaction(async () => {
-          const started = await connections.get().startTransaction().execute();
+          const started = await connections.get<any>().startTransaction().execute();
 
           await withinTransactionLevel(
             started,
@@ -1357,6 +1360,7 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
         const otherGo = gate();
         const otherDone = gate();
         let late: Promise<unknown> | undefined;
+        let lateThroughConnection: Promise<unknown> | undefined;
         let unit!: Promise<unknown>;
 
         try {
@@ -1377,6 +1381,9 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
                       await otherDone.promise;
                       late = settle(insert(trx, 2));
                       await late;
+                      // Kysely refuses the handle by itself; a statement through the connection reaches the driver, which has to.
+                      lateThroughConnection = settle(insert(connections.get<any>() as Trx, 3));
+                      await lateThroughConnection;
                     },
                     async () => undefined,
                   ),
@@ -1407,7 +1414,9 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
 
           await unit;
           expect(outcome).toBeInstanceOf(TransactionError);
-          expect(((await late) as Error).message).toContain('D24');
+          expect(((await late) as Error).message).toBe('Transaction is already rolled back');
+          expect(await lateThroughConnection).toBeInstanceOf(TransactionError);
+          expect(((await lateThroughConnection) as Error).message).toContain('D24');
           expect(await rows(connections)).toEqual([]);
         } finally {
           otherDone.open();

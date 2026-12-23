@@ -57,6 +57,7 @@ import { PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
 import { guardContext } from './test-helpers/guard-context.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { newRequestGuard } from './request-guard.ts';
+import type { Transaction } from '@marmeon/database';
 
 interface TestUser {
   id: number;
@@ -316,7 +317,7 @@ class WhoInRolledBackLevelController extends Controller {
       throw new Error('the savepoint rolls back after auth.user()');
     };
 
-    await this.#connections.transaction(async (trx) => {
+    await this.#connections.transaction(async (trx: Transaction<any>) => {
       if (this.form === 'repository')
         await new SignInsRepository(this.#connections)
           .using(trx)

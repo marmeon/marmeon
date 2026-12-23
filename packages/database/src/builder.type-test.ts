@@ -55,6 +55,34 @@ export function builderTypes(
   return [added, withId, missing, wrong];
 }
 
+/** What a helper takes as its handle: before `Tables` has a table (a fresh app) only `Transaction<any>` does. */
+export async function handleTypes(empty: Transaction<{}>, trx: Transaction<Tables>, db: Connection<Tables>) {
+  const transaction: Transaction<any> = empty;
+  // @ts-expect-error — the trx of an empty tables type is no `Connection<any>`
+  const connection: Connection<any> = empty;
+  const typed: Connection<any> = trx;
+  const controlled: Connection<any> = await db.startTransaction().execute();
+
+  return [transaction, connection, typed, controlled];
+}
+
+export async function controlledHandleTypes(empty: Connection<{}>, any: Connection<any>) {
+  // @ts-expect-error — the controlled transaction of an empty tables type is no `Transaction<any>` either
+  const refused: Transaction<any> = await empty.startTransaction().execute();
+  const taken: Transaction<any> = await any.startTransaction().execute();
+
+  return [refused, taken];
+}
+
+/** A column selected before a `rightJoin()` can be `null`: the join keeps the rows of the other table. */
+export async function joinTypes(db: Connection<Tables & { pets: { id: number; owner_id: number } }>) {
+  const rows = await db.selectFrom('users').select('users.name').rightJoin('pets', 'pets.owner_id', 'users.id').execute();
+
+  assert<Equal<(typeof rows)[number], { name: string | null }>>();
+
+  return rows;
+}
+
 // The table-name forms take a name from the app's `Tables`; none is declared in this package, so no name fits.
 // @ts-expect-error — 'nope' is not a table
 export type NoRow = Row<'nope'>;

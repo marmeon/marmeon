@@ -341,7 +341,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       let outcomes: PromiseSettledResult<unknown>[] = [];
       let id: string | undefined;
 
-      await connections.transaction(async (trx) => {
+      await connections.transaction(async (trx: Transaction<any>) => {
         let release!: () => void;
         const open = new Promise<void>((resolve) => (release = resolve));
         const gate = gatedAtUnitStart(trx, () => open);
@@ -595,7 +595,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       await connections
         .get()
         .transaction()
-        .execute(async (trx) => {
+        .execute(async (trx: Transaction<any>) => {
           let started = false;
           const plugin: Plugin = {
             transformQuery: ({ node }) => node,

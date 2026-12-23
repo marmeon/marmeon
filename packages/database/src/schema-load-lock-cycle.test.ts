@@ -3,6 +3,7 @@ import { outsideTransaction } from '@marmeon/core';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { drivers, freshConnections } from './__fixtures__/databases.ts';
+import type { Connection, Transaction } from './builder.ts';
 import type { Connections } from './connections.ts';
 
 // The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL. SQLite has one connection: no two transactions at once.
@@ -11,7 +12,7 @@ const servers = drivers.filter((driver) => driver !== 'sqlite');
 /** How long a statement may take before the test takes it for stuck: far above the second a caller waits for another connection's load. */
 const STUCK_MS = 10_000;
 
-type Trx = ReturnType<Connections['get']>;
+type Trx = Connection<any> | Transaction<any>;
 type Server = (typeof servers)[number];
 
 /** Statements of the database of `connections` that wait for a lock, asked outside every transaction. */
@@ -58,78 +59,93 @@ describe.runIf(servers.length > 0)('a schema load on the connection of a transac
 
       // Both statements go through `connections.get()`: the driver then loads before it takes the connection's turn, so a statement that hangs does
       // not keep the rollback behind it, and a failing run can end its transactions.
-      it('does not keep the transaction that holds the lock waiting for it', async () => {
-        const locked = Promise.withResolvers<void>();
-        const sent = Promise.withResolvers<void>();
-        let otherFinished = false;
+      it.each([
+        ['a statement it awaits', true],
+        ['a statement on its trx that it does not await', false],
+      ])(
+        'does not keep the transaction that holds the lock waiting for it: %s',
+        async (_, awaited) => {
+          await sql`delete from late_rows`.execute(connections.get());
+          const locked = Promise.withResolvers<void>();
+          const sent = Promise.withResolvers<void>();
+          let otherFinished = false;
 
-        const holder = connections.transaction(async (trx) => {
-          await sql`update locked_rows set note = 'holder' where id = 1`.execute(trx);
-          locked.resolve();
-          await sent.promise;
-          const statement = needsSchema(connections.get(), 2);
-          const stuck = new AbortController();
+          const holder = connections.transaction(async (trx) => {
+            await sql`update locked_rows set note = 'holder' where id = 1`.execute(trx);
+            locked.resolve();
+            await sent.promise;
+            if (!awaited) {
+              // The end of the transaction waits for this one.
+              void needsSchema(trx, 2).catch(() => undefined);
 
-          statement.catch(() => undefined);
-          try {
-            await Promise.race([
-              statement,
-              delay(STUCK_MS, undefined, { signal: stuck.signal }).then(() => {
-                throw new Error('the statement of the transaction that holds the lock waits for the load of the other one');
-              }),
-            ]);
-          } finally {
-            stuck.abort();
-          }
-
-          // The other one still waits for the lock: the statement did not wait for its connection.
-          expect(otherFinished).toBe(false);
-        });
-        const other = locked.promise.then(() =>
-          connections.transaction(async (trx) => {
-            const update = sql`update locked_rows set note = 'other' where id = 1`.execute(trx);
-
-            void update.then(
-              () => (otherFinished = true),
-              () => undefined,
-            );
-            let statement: Promise<unknown>;
-
-            try {
-              await vi.waitFor(async () => expect(await lockWaits()).toBeGreaterThan(0), { timeout: STUCK_MS });
-              const metadata = connections.metadata();
-
-              metadata.reload();
-              const refresh = vi.spyOn(metadata, 'refresh');
-
-              statement = needsSchema(connections.get(), 3);
-              statement.catch(() => undefined);
-              // Its load has started, on this connection, behind the update.
-              await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
-              refresh.mockRestore();
-              sent.resolve();
-            } catch (error) {
-              // Here, not once this transaction has ended: its rollback waits for the update, and the update for the holder.
-              sent.reject(error);
-              throw error;
+              return;
             }
 
-            await update;
-            await statement;
-          }),
-        );
+            const statement = needsSchema(connections.get(), 2);
+            const stuck = new AbortController();
 
-        holder.catch((error: unknown) => locked.reject(error));
-        const [held, waited] = await Promise.allSettled([holder, other]);
+            statement.catch(() => undefined);
+            try {
+              await Promise.race([
+                statement,
+                delay(STUCK_MS, undefined, { signal: stuck.signal }).then(() => {
+                  throw new Error('the statement of the transaction that holds the lock waits for the load of the other one');
+                }),
+              ]);
+            } finally {
+              stuck.abort();
+            }
 
-        expect(held).toEqual({ status: 'fulfilled', value: undefined });
-        expect(waited).toEqual({ status: 'fulfilled', value: undefined });
-        const note = await sql<{ note: string }>`select note from locked_rows where id = 1`.execute(connections.get());
-        const late = await sql<{ id: number }>`select id from late_rows order by id`.execute(connections.get());
+            // The other one still waits for the lock: the statement did not wait for its connection.
+            expect(otherFinished).toBe(false);
+          });
+          const other = locked.promise.then(() =>
+            connections.transaction(async (trx) => {
+              const update = sql`update locked_rows set note = 'other' where id = 1`.execute(trx);
 
-        expect(note.rows).toEqual([{ note: 'other' }]);
-        expect(late.rows.map((row) => Number(row.id))).toEqual([2, 3]);
-      }, 60_000);
+              void update.then(
+                () => (otherFinished = true),
+                () => undefined,
+              );
+              let statement: Promise<unknown>;
+
+              try {
+                await vi.waitFor(async () => expect(await lockWaits()).toBeGreaterThan(0), { timeout: STUCK_MS });
+                const metadata = connections.metadata();
+
+                metadata.reload();
+                const refresh = vi.spyOn(metadata, 'refresh');
+
+                statement = needsSchema(connections.get(), 3);
+                statement.catch(() => undefined);
+                // Its load has started, on this connection, behind the update.
+                await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
+                refresh.mockRestore();
+                sent.resolve();
+              } catch (error) {
+                // Here, not once this transaction has ended: its rollback waits for the update, and the update for the holder.
+                sent.reject(error);
+                throw error;
+              }
+
+              await update;
+              await statement;
+            }),
+          );
+
+          holder.catch((error: unknown) => locked.reject(error));
+          const [held, waited] = await Promise.allSettled([holder, other]);
+
+          expect(held).toEqual({ status: 'fulfilled', value: undefined });
+          expect(waited).toEqual({ status: 'fulfilled', value: undefined });
+          const note = await sql<{ note: string }>`select note from locked_rows where id = 1`.execute(connections.get());
+          const late = await sql<{ id: number }>`select id from late_rows order by id`.execute(connections.get());
+
+          expect(note.rows).toEqual([{ note: 'other' }]);
+          expect(late.rows.map((row) => Number(row.id))).toEqual([2, 3]);
+        },
+        60_000,
+      );
     },
   );
 });

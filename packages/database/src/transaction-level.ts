@@ -1,7 +1,8 @@
 import { runInSavepoint } from '@marmeon/core/internal';
 import type { Transaction } from 'kysely';
 import { executorOf, REFUSED } from './connection-key.ts';
-import { openTransactionLevel } from './driver.ts';
+import { openTransactionLevel, type TransactionLevel } from './driver.ts';
+import { provideUnlessFinished } from './handle-guard.ts';
 
 const NONE = Symbol('no level');
 
@@ -15,7 +16,8 @@ const NONE = Symbol('no level');
  * beside a nested `transaction()` it was not started in, or beside a running `db.transaction()` or `db.startTransaction()` it is not part of. What the work itself starts belongs to it.
  *
  * The statements of `work` go through the caller's own handle. A handle that no Marmeon driver owns runs `otherwise` instead: Marmeon cannot see
- * or refuse its commit. A transaction that has ended is refused with the error of Kysely before anything is sent, and one that ended on the
+ * or refuse its commit. A transaction that has ended is refused before anything is sent (the `trx` of `connections.transaction()` with
+ * `TransactionFinishedError`, a handle of your own with the error of Kysely), and one that ended on the
  * driver's side before the savepoint was set with `TransactionError`; in both, neither `work` nor `otherwise` runs. A value that is no
  * transaction is refused with a `TypeError` before anything is asked of it. `work` must not wait for the transaction around it to end.
  *
@@ -30,14 +32,16 @@ export function withinTransactionLevel<R>(
   work: () => Promise<R>,
   otherwise: () => Promise<R>,
 ): Promise<R> {
-  return Promise.resolve()
-    .then(() =>
-      executorOf(handle).provideConnection(async (held) => {
+  // The connection is asked for in the tick of the call, so the level waits in the queue of the handle ahead of a commit() called right after.
+  // The executor of the promise turns a synchronous throw into a rejection.
+  return new Promise<TransactionLevel | typeof NONE>((resolve) =>
+    resolve(
+      provideUnlessFinished(executorOf(handle), async (held) => {
         if (typeof held !== 'object' || held === null) throw new TypeError(REFUSED);
 
         // Synchronously, right after the state check of Kysely: the transaction cannot end and hand its connection on before the level is asked for.
         return openTransactionLevel(held) ?? NONE;
       }),
-    )
-    .then((level) => (level === NONE ? otherwise() : runInSavepoint(level.host, () => level.run(work), level.holds)));
+    ),
+  ).then((level) => (level === NONE ? otherwise() : runInSavepoint(level.host, () => level.run(work), level.holds)));
 }

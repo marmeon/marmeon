@@ -22,6 +22,7 @@ import { runMigration } from '../migrations/run.ts';
 import type { Blueprint } from './blueprint.ts';
 import { assertNamesFitPgsql, executePlan, pgsqlCompared, pgsqlCuts, pgsqlNames, planOf, type PlanStep } from './plan.ts';
 import { Schema, SchemaError } from './schema.ts';
+import type { Transaction } from '../builder.ts';
 
 describe.each(otherDrivers)('the plan of a migration on %s', (driver: TestDriver) => {
   let connections: Connections;
@@ -1610,7 +1611,7 @@ describe.runIf(PGSQL_URL !== undefined)(
           },
           'up',
         );
-        const cuts = await connections.transaction(async (trx) => {
+        const cuts = await connections.transaction(async (trx: Transaction<any>) => {
           await sql`select set_config('search_path', ${`${shadow}, pg_catalog, public`}, true)`.execute(trx);
           // The shadow answers: an unqualified call would cut `café` as LATIN1 (`636166e9`).
           expect((await sql<{ v: string }>`select current_setting('server_encoding') as v`.execute(trx)).rows[0]!.v).toBe(

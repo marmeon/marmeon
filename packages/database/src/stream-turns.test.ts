@@ -1,8 +1,9 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { sql, type Kysely } from 'kysely';
+import { sql, type Kysely, type KyselyPlugin } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import type { Connections } from './index.ts';
+import type { Transaction } from './builder.ts';
 
 // A stream that is read no further must not keep its connection from the queries that need it. Each case has a short timeout: a
 // regression fails instead of hanging.
@@ -17,16 +18,23 @@ function within<T>(promise: Promise<T>, ms = 3000): Promise<T> {
 }
 
 const ENDED = /\[marmeon:D33\]/;
+const noPlugin: KyselyPlugin = {
+  transformQuery: ({ node }) => node,
+  transformResult: async ({ result }) => result,
+};
 const SHORT = 5000;
 
 describe.each(streaming)('a stream that is not read to its end, on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let db: Kysely<any>;
+  /** The schema the table is in, for `withSchema()`. */
+  let schema: string;
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver));
     db = connections.get();
+    schema = driver === 'sqlite' ? 'main' : (await sql<{ name: string }>`select database() as name`.execute(db)).rows[0]!.name;
     await sql`create table streamed (id integer primary key, title varchar(40) not null)`.execute(db);
   });
   afterAll(() => close());
@@ -79,7 +87,7 @@ describe.each(streaming)('a stream that is not read to its end, on %s', (driver)
     async () => {
       let iterator!: AsyncIterator<unknown>;
 
-      await connections.transaction(async (trx: Kysely<any>) => {
+      await connections.transaction(async (trx: Transaction<any>) => {
         await trx.insertInto('streamed').values({ id: 100, title: 'inside' }).execute();
         iterator = await abandoned(trx);
       });
@@ -117,7 +125,7 @@ describe.each(streaming)('a stream that is not read to its end, on %s', (driver)
     async (streamOn, queryOn) => {
       let iterator!: AsyncIterator<unknown>;
 
-      await connections.transaction(async (trx: Kysely<any>) => {
+      await connections.transaction(async (trx: Transaction<any>) => {
         iterator = await abandoned(streamOn === 'the handle' ? trx : db);
         expect(await titles(queryOn === 'the handle' ? trx : db)).toHaveLength(5);
         // Kysely holds the handle for the stream until it is left; only then does the handle take the insert.
@@ -149,7 +157,7 @@ describe.each(streaming)('a stream that is not read to its end, on %s', (driver)
       }
 
       expect(await titles(db)).toHaveLength(5);
-      await connections.transaction(async (trx: Kysely<any>) => {
+      await connections.transaction(async (trx: Transaction<any>) => {
         for await (const _row of trx.selectFrom('streamed').select('title').stream(1)) {
           void _row;
           break;
@@ -192,7 +200,7 @@ describe.each(streaming)('a stream that is not read to its end, on %s', (driver)
 
         await iterator.next();
         // On SQLite the transaction waits for this connection, and ends the stream; on a pool it takes another connection.
-        taken = connections.transaction(async (trx: Kysely<any>) => {
+        taken = connections.transaction(async (trx: Transaction<any>) => {
           await trx.insertInto('streamed').values({ id: 300, title: 'other' }).execute();
         });
         if (driver === 'sqlite') expect(String(await untilEnded(iterator))).toMatch(ENDED);
@@ -275,6 +283,170 @@ describe.each(streaming)('a stream that is not read to its end, on %s', (driver)
     SHORT,
   );
 
+  describe('the end of a callback that left a stream of its handle unread', () => {
+    const boom = new Error('the callback failed');
+    const insert = (on: Kysely<any>, id: number, title: string) => on.insertInto('streamed').values({ id, title }).execute();
+
+    it(
+      'rolls back, and the caller gets its own error',
+      async () => {
+        let iterator!: AsyncIterator<unknown>;
+
+        await expect(
+          within(
+            connections.transaction(async (trx: Transaction<any>) => {
+              await insert(trx, 100, 'inside');
+              iterator = await abandoned(trx);
+              throw boom;
+            }),
+          ),
+        ).rejects.toBe(boom);
+        await expect(iterator.next()).rejects.toThrow(ENDED);
+        expect(await titles(db)).not.toContain('inside');
+      },
+      SHORT,
+    );
+
+    it(
+      'ends a nested transaction(), and the one around it goes on and commits',
+      async () => {
+        let iterator!: AsyncIterator<unknown>;
+
+        await within(
+          connections.transaction(async () => {
+            await connections.transaction(async (inner: Transaction<any>) => {
+              await insert(inner, 100, 'nested');
+              iterator = await abandoned(inner);
+            });
+            await insert(db, 101, 'after the nested one');
+          }),
+        );
+        await expect(iterator.next()).rejects.toThrow(ENDED);
+        expect(await titles(db)).toEqual(expect.arrayContaining(['nested', 'after the nested one']));
+      },
+      SHORT,
+    );
+
+    it.each([
+      ['withoutPlugins()', (trx: Kysely<any>) => trx.withoutPlugins()],
+      ['withPlugin()', (trx: Kysely<any>) => trx.withPlugin(noPlugin)],
+      ['withPlugin().withoutPlugins()', (trx: Kysely<any>) => trx.withPlugin(noPlugin).withoutPlugins()],
+      ['withSchema()', (trx: Kysely<any>) => trx.withSchema(schema)],
+    ])(
+      'commits when the stream is one of a handle derived from the trx by %s',
+      async (_how, derive) => {
+        let iterator!: AsyncIterator<unknown>;
+
+        await within(
+          connections.transaction(async (trx: Transaction<any>) => {
+            await insert(trx, 100, 'inside');
+            iterator = await abandoned(derive(trx));
+          }),
+        );
+        await expect(iterator.next()).rejects.toThrow(ENDED);
+        expect(await titles(db)).toContain('inside');
+      },
+      SHORT,
+    );
+
+    it(
+      'commits when the stream is one of an executor derived from the trx by withPlugins()',
+      async () => {
+        let iterator!: AsyncIterator<unknown>;
+
+        await within(
+          connections.transaction(async (trx: Transaction<any>) => {
+            await insert(trx, 100, 'inside');
+            const executor = trx.getExecutor().withPlugins([noPlugin]);
+
+            iterator = executor
+              .stream(trx.selectFrom('streamed').select('title').orderBy('id').compile(), 1)
+              [Symbol.asyncIterator]();
+            await iterator.next();
+          }),
+        );
+        await expect(iterator.next()).rejects.toThrow(ENDED);
+        expect(await titles(db)).toContain('inside');
+      },
+      SHORT,
+    );
+
+    it(
+      'runs the statement queued behind the stream before the commit',
+      async () => {
+        let queued!: Promise<unknown>;
+
+        await within(
+          connections.transaction(async (trx: Transaction<any>) => {
+            await abandoned(trx);
+            queued = insert(trx, 100, 'queued');
+            queued.catch(() => undefined);
+          }),
+        );
+        await queued;
+        expect(await titles(db)).toContain('queued');
+      },
+      SHORT,
+    );
+
+    it(
+      'refuses the statement queued behind the stream before a rollback, and nothing of it is written',
+      async () => {
+        let queued!: Promise<unknown>;
+
+        await expect(
+          within(
+            connections.transaction(async (trx: Transaction<any>) => {
+              await abandoned(trx);
+              queued = insert(trx, 100, 'queued');
+              queued.catch(() => undefined);
+              throw boom;
+            }),
+          ),
+        ).rejects.toBe(boom);
+        await expect(queued).rejects.toThrow('ran after that transaction was rolled back');
+        expect(await titles(db)).not.toContain('queued');
+      },
+      SHORT,
+    );
+
+    it.each(['returns', 'throws'] as const)(
+      'gives the connection of db.connection() back when the callback %s, and the next query runs',
+      async (how) => {
+        const run = within(
+          db.connection().execute(async (connection) => {
+            await abandoned(connection);
+            if (how === 'throws') throw boom;
+          }),
+        );
+
+        if (how === 'throws') await expect(run).rejects.toBe(boom);
+        else await run;
+        expect(await titles(db)).toHaveLength(5);
+      },
+      SHORT,
+    );
+
+    it(
+      'keeps a stream of the same handle that is read after a transaction of the handle ended: it reads to its end',
+      async () => {
+        const rows: string[] = [];
+
+        await within(
+          db.connection().execute(async (connection) => {
+            await connection.transaction().execute(async (trx) => {
+              await abandoned(trx);
+            });
+            for await (const row of connection.selectFrom('streamed').select('title').orderBy('id').stream(1))
+              rows.push(row.title);
+          }),
+        );
+        expect(rows).toHaveLength(5);
+      },
+      SHORT,
+    );
+  });
+
   describe.runIf(driver === 'sqlite')('a query from outside that waits for a transaction', () => {
     it.each(['connections.transaction()', 'db.transaction()'] as const)(
       'does not end the stream of the transaction (%s): it waits for the end of the transaction',
@@ -284,7 +456,7 @@ describe.each(streaming)('a stream that is not read to its end, on %s', (driver)
         const inside = new Promise<void>((resolve) => (entered = resolve));
         let proceed!: () => void;
         const go = new Promise<void>((resolve) => (proceed = resolve));
-        const body = async (trx: Kysely<any>) => {
+        const body = async (trx: Transaction<any>) => {
           const iterator = await abandoned(trx);
 
           entered();
@@ -313,7 +485,7 @@ describe.each(streaming)('a stream that is not read to its end, on %s', (driver)
       async (kind) => {
         const events: string[] = [];
         const rows: string[] = [];
-        const body = async (trx: Kysely<any>) => {
+        const body = async (trx: Transaction<any>) => {
           for await (const row of trx.selectFrom('streamed').select('title').orderBy('id').stream(1)) rows.push(row.title);
           events.push('transaction ends');
         };
@@ -457,7 +629,7 @@ describe.each(streaming)('a stream that is not read to its end, on %s', (driver)
           proceed();
           await callback;
           expect(await reading).toEqual([{ title: 'row 1' }]);
-          await connections.transaction((trx: Kysely<any>) =>
+          await connections.transaction((trx: Transaction<any>) =>
             trx.insertInto('streamed').values({ id: 800, title: 'later' }).execute(),
           );
           expect(await titles(db)).toContain('later');
@@ -566,7 +738,7 @@ describe.each(streaming)('a stream that is not read to its end, on %s', (driver)
       async () => {
         let end!: () => void;
         const hold = new Promise<void>((resolve) => (end = resolve));
-        const transaction = connections.transaction(async (trx: Kysely<any>) => {
+        const transaction = connections.transaction(async (trx: Transaction<any>) => {
           await trx.insertInto('streamed').values({ id: 600, title: 'held' }).execute();
           await hold;
         });

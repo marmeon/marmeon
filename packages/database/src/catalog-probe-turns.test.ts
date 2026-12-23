@@ -4,6 +4,7 @@ import { Client } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freshConnections, PGSQL_URL } from './__fixtures__/databases.ts';
 import type { Connections } from './connections.ts';
+import type { Transaction } from './builder.ts';
 
 // The Postgres cases run in `pnpm test:pgsql`, which sets MARMEON_TEST_PGSQL_URL.
 
@@ -74,7 +75,7 @@ describe.runIf(PGSQL_URL !== undefined)('a catalog read of the driver inside an 
   it('keeps a raw statement of the same transaction that is sent during a read that fails', async () => {
     let load: unknown;
 
-    await connections.transaction(async (trx) => {
+    await connections.transaction(async (trx: Transaction<any>) => {
       // One handle sends its statements one after another, and a statement that joins the transaction waits for the load: this handle joined before it.
       await connections
         .get<any>()
@@ -105,12 +106,11 @@ describe.runIf(PGSQL_URL !== undefined)('a catalog read of the driver inside an 
       let before!: string;
       let after!: string;
 
-      await connections.transaction(async (outer) => {
+      await connections.transaction(async (outer: Transaction<any>) => {
         before = await path(outer);
         await connections
-          .transaction(async (inner) => {
+          .transaction(async (inner: Transaction<any>) => {
             await add(inner, 'inner');
-            connections.metadata('default').invalidate();
             const reading = new Promise<void>((resolve) => {
               onRead = (text) => {
                 resolve();
@@ -119,7 +119,21 @@ describe.runIf(PGSQL_URL !== undefined)('a catalog read of the driver inside an 
               };
             });
 
-            late = outcome(needsSchema(inner, 'late'));
+            const sent = Promise.withResolvers<void>();
+
+            // Through a handle of the connection: the trx refuses a late statement in Kysely already, and the driver's refusal is the one
+            // under test. The handle has its connection before the schema goes stale, so the statement starts the read on it.
+            void outcome(
+              connections
+                .get<any>()
+                .connection()
+                .execute(async (held) => {
+                  connections.metadata('default').invalidate();
+                  late = outcome(needsSchema(held, 'late'));
+                  sent.resolve();
+                }),
+            );
+            await sent.promise;
             await reading;
             // Another connection's statement waits for the load under way.
             waiter = outcome(outsideTransaction(() => connections.get<any>().selectFrom('probe_rows').selectAll().execute()));
@@ -142,6 +156,40 @@ describe.runIf(PGSQL_URL !== undefined)('a catalog read of the driver inside an 
       expect(released).toBeGreaterThan(probe);
       expect(ended).toBeGreaterThan(released);
       expect(await names()).toEqual(end === 'release' ? ['inner', 'outer'] : ['outer']);
+    },
+  );
+
+  it.each([
+    ['release', ['inner', 'late', 'outer']],
+    ['rollback', ['outer']],
+  ] as const)(
+    'runs a statement of the trx that is in its read when the savepoint ends by %s inside it, so that its row follows the savepoint',
+    async (end, expected) => {
+      let late!: Promise<unknown>;
+
+      await connections.transaction(async (outer: Transaction<any>) => {
+        await connections
+          .transaction(async (inner: Transaction<any>) => {
+            await add(inner, 'inner');
+            connections.metadata('default').invalidate();
+            const reading = new Promise<void>((resolve) => {
+              onRead = (text) => {
+                resolve();
+
+                return text;
+              };
+            });
+
+            late = outcome(needsSchema(inner, 'late'));
+            await reading;
+            if (end === 'rollback') throw new Error('rolled back');
+          })
+          .catch(() => undefined);
+        await add(outer, 'outer');
+      });
+
+      expect(await late).toBeUndefined();
+      expect(await names()).toEqual(expected);
     },
   );
 });

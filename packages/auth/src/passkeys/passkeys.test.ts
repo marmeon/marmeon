@@ -45,6 +45,7 @@ import { PASSKEYS_TABLE, PasskeyStore } from './store.ts';
 import { openRoutes } from '../test-helpers/open-routes.ts';
 import { collectUnhandledRejections, failingLogger, SINK_FAILURES, settle } from '../test-helpers/failing-logger.ts';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
+import type { Transaction } from '@marmeon/database';
 
 interface TestUser {
   id: number;
@@ -186,7 +187,7 @@ class PasskeyController extends Controller {
         // The same call in a savepoint that rolls back after it (a nested transaction, or the transaction of a repository bound to the
         // outer one) inside a transaction that commits.
         case 'sign-in-in-rolled-back-level':
-          return await connectionsOfTest.transaction(async (trx) => {
+          return await connectionsOfTest.transaction(async (trx: Transaction<any>) => {
             let done: Record<string, unknown> = {};
             const level = async () => {
               done = result(await this.#passkeys.signIn(body.response, { remember: false }));
