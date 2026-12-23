@@ -40,8 +40,8 @@ class NoStore {
   }
 }
 
-// A client of Streamable HTTP lists `text/event-stream` in `Accept` on every POST, yet gets one JSON answer: the server must not
-// run such a request read-only like an event stream.
+// A client of Streamable HTTP asks for `text/event-stream` with a GET, yet gets no stream: the server must not run such a
+// request read-only like an event stream.
 markJsonAnswering(NoStore);
 
 /** GET: a server that sends no events answers none, and says which method it takes. DELETE has no route: it is the router's 404, as a server without sessions has nothing to end. */

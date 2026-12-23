@@ -875,6 +875,11 @@ export class Router {
     return this;
   }
 
+  /** Whether an interceptor answers this request in its route's place. @internal */
+  isIntercepted(request: Request): boolean {
+    return this.#interceptors.some((interceptor) => interceptor.claims(request));
+  }
+
   /** Answers requests an interceptor claims in the route's place (see {@link RouteInterceptor}). For packages, while booting. */
   intercept(interceptor: RouteInterceptor): this {
     this.#interceptors.push(interceptor);
