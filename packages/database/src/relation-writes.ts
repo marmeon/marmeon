@@ -2,7 +2,7 @@ import type { Connection, NewRowOf, RowOf, RowUpdateOf } from './builder.ts';
 import type { Relation } from './introspection.ts';
 import type { SchemaMetadata } from './metadata.ts';
 import { insertAndRead, keyedRow, readBackKey, skipsDuplicate, uniqueIndexNames } from './mysql-returning.ts';
-import type { Exact } from './repository.ts';
+import type { Exact } from './repository-base.ts';
 import { canonicalDecimal, decimalBound } from './mysql-decimal.ts';
 import { fold } from './secret-guard.ts';
 import { softDeleteFilter } from './schema-resolver.ts';

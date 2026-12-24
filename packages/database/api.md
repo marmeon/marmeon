@@ -512,54 +512,12 @@ export type RelationWriter<DB, T, N> = RelationOf<T, N> extends infer R ? R exte
 export interface Relations {
 }
 // Repository
-export declare abstract class Repository<T extends keyof DB & string, DB = Tables> implements RouteBinder<RowOf<DB[T]>> {
+export declare abstract class Repository<T extends keyof DB & string, DB = Tables> extends RepositoryBase<T, DB> {
     #private;
-    static readonly routeBindingScoped = true;
-    readonly routeBindingWith?: RepositoryBindingWith<DB, T>;
-    constructor(connections: Connections);
-    get table(): T;
     protected get db(): Connection<DB>;
-    using(trx: Transaction<DB> | Connection<DB>): this;
-    transaction<R>(callback: (repository: this) => Promise<R>): Promise<R>;
     query(): SelectQuery<DB, T, {}>;
     paginate<TB extends keyof DB, O, const Q = PageRequest>(query: SelectQuery<DB, TB, O>, request?: CheckPageRequest<Q>): Promise<Paginated<O>>;
-    find(id: PrimaryKeyOf<T, DB>): Promise<RowOf<DB[T]> | undefined>;
-    findOrFail<const W extends readonly RelationName<DB, T>[] = []>(id: PrimaryKeyOf<T, DB>, options?: {
-        readonly with?: W;
-    }): Promise<WithRelations<DB, T, W[number]>>;
-    findBy<C extends keyof RowOf<DB[T]> & string>(column: C, value: RowOf<DB[T]>[C]): Promise<RowOf<DB[T]> | undefined>;
-    firstWhere<V extends Partial<RowOf<DB[T]>>>(values: Exact<V, RowOf<DB[T]>>): Promise<RowOf<DB[T]> | undefined>;
-    pluck<C extends keyof RowOf<DB[T]> & string>(column: C): Promise<RowOf<DB[T]>[C][]>;
     chunk<O = RowOf<DB[T]>>(size: number, query?: (query: SelectQuery<DB, T, RowOf<DB[T]>>) => SelectQuery<DB, T, O>): AsyncGenerator<O[], void, undefined>;
-    exists(id: PrimaryKeyOf<T, DB>): Promise<boolean>;
-    count(): Promise<number>;
-    insert<V extends NewRowOf<DB[T]>>(values: Exact<V, NewRowOf<DB[T]>>): Promise<RowOf<DB[T]>>;
-    tryInsert<V extends NewRowOf<DB[T]>>(values: Exact<V, NewRowOf<DB[T]>>): Promise<Result<RowOf<DB[T]>, DuplicateError>>;
-    insertMany<V extends NewRowOf<DB[T]>>(rows: readonly Exact<V, NewRowOf<DB[T]>>[]): Promise<number>;
-    insertMany<V extends NewRowOf<DB[T]>, const C extends readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]]>(rows: readonly Exact<V, NewRowOf<DB[T]>>[], options: {
-        readonly returning: C;
-    }): Promise<Pick<RowOf<DB[T]>, C[number]>[]>;
-    tryInsertMany<V extends NewRowOf<DB[T]>>(rows: readonly Exact<V, NewRowOf<DB[T]>>[]): Promise<Result<number, DuplicateError>>;
-    tryInsertMany<V extends NewRowOf<DB[T]>, const C extends readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]]>(rows: readonly Exact<V, NewRowOf<DB[T]>>[], options: {
-        readonly returning: C;
-    }): Promise<Result<Pick<RowOf<DB[T]>, C[number]>[], DuplicateError>>;
-    insertMissing<V extends NewRowOf<DB[T]>>(rows: readonly Exact<V, NewRowOf<DB[T]>>[], options: {
-        readonly on: readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]];
-    }): Promise<number>;
-    insertMissing<V extends NewRowOf<DB[T]>, const C extends readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]]>(rows: readonly Exact<V, NewRowOf<DB[T]>>[], options: {
-        readonly on: readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]];
-        readonly returning: C;
-    }): Promise<Pick<RowOf<DB[T]>, C[number]>[]>;
-    tryUpdate<V extends RowUpdateOf<DB[T]>>(id: PrimaryKeyOf<T, DB>, values: Exact<V, RowUpdateOf<DB[T]>>): Promise<Result<RowOf<DB[T]>, DuplicateError | {
-        kind: 'missing';
-    }>>;
-    relation<N extends WritableRelationName<DB, T>>(id: PrimaryKeyOf<T, DB>, name: N): RelationWriter<DB, T, N>;
-    update<V extends RowUpdateOf<DB[T]>>(id: PrimaryKeyOf<T, DB>, values: Exact<V, RowUpdateOf<DB[T]>>): Promise<RowOf<DB[T]> | undefined>;
-    delete(id: PrimaryKeyOf<T, DB>): Promise<boolean>;
-    forceDelete(id: PrimaryKeyOf<T, DB>): Promise<boolean>;
-    restore(id: PrimaryKeyOf<T, DB>): Promise<boolean>;
-    resolveRouteBinding(value: string, binding: RouteBindingContext): Promise<RowOf<DB[T]> | undefined>;
-    findByRouteKey(value: string): Promise<RowOf<DB[T]> | undefined>;
 }
 // RepositoryBindingWith
 export interface RepositoryBindingWith<DB, T extends keyof DB> extends RouteBindingWith {
@@ -812,6 +770,52 @@ type RelationOf<TB, N> = {
 type RelationOf<T, N> = T extends keyof Relations ? (N extends keyof Relations[T] ? Relations[T][N] : never) : never;
 // RelationQuery
 type RelationQuery<DB, T extends keyof DB> = SelectQuery<DB, T, {}>;
+// RepositoryBase
+export declare abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> implements RouteBinder<RowOf<DB[T]>> {
+    #private;
+    static readonly routeBindingScoped = true;
+    readonly routeBindingWith?: RepositoryBindingWith<DB, T>;
+    constructor(connections: Connections);
+    get table(): T;
+    using(trx: Transaction<DB> | Connection<DB>): this;
+    transaction<R>(callback: (repository: this) => Promise<R>): Promise<R>;
+    find(id: PrimaryKeyOf<T, DB>): Promise<RowOf<DB[T]> | undefined>;
+    findOrFail<const W extends readonly RelationName<DB, T>[] = []>(id: PrimaryKeyOf<T, DB>, options?: {
+        readonly with?: W;
+    }): Promise<WithRelations<DB, T, W[number]>>;
+    findBy<C extends keyof RowOf<DB[T]> & string>(column: C, value: RowOf<DB[T]>[C]): Promise<RowOf<DB[T]> | undefined>;
+    firstWhere<V extends Partial<RowOf<DB[T]>>>(values: Exact<V, RowOf<DB[T]>>): Promise<RowOf<DB[T]> | undefined>;
+    pluck<C extends keyof RowOf<DB[T]> & string>(column: C): Promise<RowOf<DB[T]>[C][]>;
+    exists(id: PrimaryKeyOf<T, DB>): Promise<boolean>;
+    count(): Promise<number>;
+    insert<V extends NewRowOf<DB[T]>>(values: Exact<V, NewRowOf<DB[T]>>): Promise<RowOf<DB[T]>>;
+    tryInsert<V extends NewRowOf<DB[T]>>(values: Exact<V, NewRowOf<DB[T]>>): Promise<Result<RowOf<DB[T]>, DuplicateError>>;
+    insertMany<V extends NewRowOf<DB[T]>>(rows: readonly Exact<V, NewRowOf<DB[T]>>[]): Promise<number>;
+    insertMany<V extends NewRowOf<DB[T]>, const C extends readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]]>(rows: readonly Exact<V, NewRowOf<DB[T]>>[], options: {
+        readonly returning: C;
+    }): Promise<Pick<RowOf<DB[T]>, C[number]>[]>;
+    tryInsertMany<V extends NewRowOf<DB[T]>>(rows: readonly Exact<V, NewRowOf<DB[T]>>[]): Promise<Result<number, DuplicateError>>;
+    tryInsertMany<V extends NewRowOf<DB[T]>, const C extends readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]]>(rows: readonly Exact<V, NewRowOf<DB[T]>>[], options: {
+        readonly returning: C;
+    }): Promise<Result<Pick<RowOf<DB[T]>, C[number]>[], DuplicateError>>;
+    insertMissing<V extends NewRowOf<DB[T]>>(rows: readonly Exact<V, NewRowOf<DB[T]>>[], options: {
+        readonly on: readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]];
+    }): Promise<number>;
+    insertMissing<V extends NewRowOf<DB[T]>, const C extends readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]]>(rows: readonly Exact<V, NewRowOf<DB[T]>>[], options: {
+        readonly on: readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]];
+        readonly returning: C;
+    }): Promise<Pick<RowOf<DB[T]>, C[number]>[]>;
+    tryUpdate<V extends RowUpdateOf<DB[T]>>(id: PrimaryKeyOf<T, DB>, values: Exact<V, RowUpdateOf<DB[T]>>): Promise<Result<RowOf<DB[T]>, DuplicateError | {
+        kind: 'missing';
+    }>>;
+    relation<N extends WritableRelationName<DB, T>>(id: PrimaryKeyOf<T, DB>, name: N): RelationWriter<DB, T, N>;
+    update<V extends RowUpdateOf<DB[T]>>(id: PrimaryKeyOf<T, DB>, values: Exact<V, RowUpdateOf<DB[T]>>): Promise<RowOf<DB[T]> | undefined>;
+    delete(id: PrimaryKeyOf<T, DB>): Promise<boolean>;
+    forceDelete(id: PrimaryKeyOf<T, DB>): Promise<boolean>;
+    restore(id: PrimaryKeyOf<T, DB>): Promise<boolean>;
+    resolveRouteBinding(value: string, binding: RouteBindingContext): Promise<RowOf<DB[T]> | undefined>;
+    findByRouteKey(value: string): Promise<RowOf<DB[T]> | undefined>;
+}
 // ReturnableColumn
 type ReturnableColumn<Table> = keyof RowOf<Table> & string;
 // SecretName

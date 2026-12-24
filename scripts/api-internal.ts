@@ -6,4 +6,7 @@
  */
 
 /** Names that stand on purpose. Each says why; nothing else belongs here. */
-export const INTERNAL_EXCEPTIONS: Readonly<Record<string, string>> = {};
+export const INTERNAL_EXCEPTIONS: Readonly<Record<string, string>> = {
+  '@marmeon/database RepositoryBase':
+    'what the repository classes share; an app extends Repository, which has all of its members',
+};

@@ -135,7 +135,7 @@ export function repositoryStatics(files: Iterable<SourceFile>): string[] {
   const names: string[] = [];
 
   for (const file of files)
-    if (file.path === 'packages/database/src/repository.ts') names.push(...members(file, 'RepositoryStatics', file.path));
+    if (file.path === 'packages/database/src/repository-base.ts') names.push(...members(file, 'RepositoryStatics', file.path));
 
   return names.sort();
 }
