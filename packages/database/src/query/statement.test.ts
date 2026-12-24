@@ -1129,7 +1129,7 @@ describe.each(drivers)('a text written before a catalog change on its own connec
 
     it('is written again when the change is made while it waits for a connection of the pool', async () => {
       const gate = Promise.withResolvers<void>();
-      const altered = Promise.withResolvers<void>();
+      const altered = Promise.withResolvers<unknown>();
       const held: Promise<unknown>[] = [];
 
       for (let taken = 0; taken < (driver === 'sqlite' ? 1 : 3); taken++) {
@@ -1140,9 +1140,9 @@ describe.each(drivers)('a text written before a catalog change on its own connec
             db.connection().execute(async (on) => {
               ready.resolve();
               await gate.promise;
-              if (taken > 0) return;
-              await change(on);
-              altered.resolve();
+              // Every connection is held until the change is through: on one freed earlier, the statement could run before it.
+              if (taken === 0) altered.resolve(change(on));
+              await altered.promise;
             }),
           ),
         );
@@ -1153,7 +1153,6 @@ describe.each(drivers)('a text written before a catalog change on its own connec
 
       expect(connections.metadata().fresh).toBe(true);
       gate.resolve();
-      await altered.promise;
       await Promise.all(held);
 
       expect(await rows).toEqual([{ id: 1, extra: null }]);
