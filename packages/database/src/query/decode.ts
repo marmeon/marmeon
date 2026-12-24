@@ -2,6 +2,7 @@
 import { isoTimestamp } from '../iso-timestamp.ts';
 import { parseJson, toBoolean, toDecimal } from '../sqlite.ts';
 import type { Dialect } from './dialects.ts';
+import { quotedName } from './names.ts';
 import type { ColumnType } from './operands.ts';
 import type { Written } from './statement.ts';
 
@@ -23,7 +24,18 @@ function toTime(value: unknown): unknown {
   return Number.isNaN(at.getTime()) ? value : at.toISOString();
 }
 
-function converterOf(type: ColumnType, dialect: Dialect): Convert | undefined {
+// Not the error of `JSON.parse`, not even as the cause: its message quotes the stored text, which may be a secret.
+function toJson(name: string): Convert {
+  return (value) => {
+    try {
+      return parseJson(value);
+    } catch {
+      throw new TypeError(`${quotedName(name)} holds JSON text that does not parse, so the row cannot be read.`);
+    }
+  };
+}
+
+function converterOf(name: string, type: ColumnType, dialect: Dialect): Convert | undefined {
   if (type.class === 'boolean') return toBoolean;
   if (type.class === 'decimal') return toDecimal(type.scale!);
   // Only where a comparison goes by the instant: elsewhere the server compares the day it stores, one that does not exist included.
@@ -31,7 +43,7 @@ function converterOf(type: ColumnType, dialect: Dialect): Convert | undefined {
     return dialect.instant ? toTime : (value) => (typeof value === 'string' ? isoTimestamp(value) : value);
 
   // Parsed once: the other drivers hand over the value, and a JSON string `"[1]"` must stay text.
-  return type.class === 'json' && dialect.parsesJson ? parseJson : undefined;
+  return type.class === 'json' && dialect.parsesJson ? toJson(name) : undefined;
 }
 
 export function decoding(
@@ -39,7 +51,7 @@ export function decoding(
   dialect: Dialect,
 ): Pick<Written, 'decode' | 'decoded'> {
   const conversions = outputs.flatMap(({ name, type }) => {
-    const convert = converterOf(type, dialect);
+    const convert = converterOf(name, type, dialect);
 
     return convert ? [[name, convert] as const] : [];
   });

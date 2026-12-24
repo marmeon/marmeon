@@ -11,6 +11,7 @@ import {
   column,
   compare,
   contains,
+  equalsHash,
   inList,
   join,
   logic,
@@ -18,6 +19,7 @@ import {
   order,
   output,
   param,
+  revealed,
   select,
   source,
   type Bound,
@@ -171,6 +173,65 @@ describe('the text of a read', () => {
     expect(tables).toEqual(['twin_users']);
   });
 
+  it.each([
+    ['sqlite', '"u"."token"', '?'],
+    ['pgsql', '"u"."token"', '$1'],
+    ['mysql', '`u`.`token`', '?'],
+  ] as const)('writes a revealed column as it is and compares a hash with `=` on %s', (driver, token, mark) => {
+    const u = users();
+    const hash = 'ab'.repeat(16);
+    const { sql, parameters } = render(
+      select({
+        from: u,
+        columns: [output('t', revealed(column(u, 'token')))],
+        where: equalsHash(column(u, 'token'), param(hash)),
+      }),
+      metadataOn(driver),
+    );
+
+    expect(sql).toContain(`select ${token} as `);
+    // The column is nullable, so NULL is turned into false.
+    expect(sql.endsWith(`where (${token} is not null and ${token} = ${mark})`)).toBe(true);
+    expect(parameters).toEqual([hash]);
+  });
+
+  /** What `run` gives while `Object.prototype` holds these, as after a pollution by data from outside. */
+  const polluted = <T>(values: Record<string, unknown>, run: () => T): T => {
+    for (const [name, value] of Object.entries(values))
+      Object.defineProperty(Object.prototype, name, { value, configurable: true });
+    try {
+      return run();
+    } finally {
+      for (const name of Object.keys(values)) delete (Object.prototype as unknown as Record<string, unknown>)[name];
+    }
+  };
+
+  it.each(drivers)('keeps every condition whatever `Object.prototype` holds, on %s', (driver) => {
+    const u = users();
+    const query = select({
+      from: u,
+      columns: one(u),
+      where: logic('and', [equalsHash(column(u, 'token'), param('ab'.repeat(16))), compare('eq', column(u, 'id'), param(1))]),
+    });
+    const metadata = metadataOn(driver);
+    const clean = render(query, metadata);
+    const under = polluted({ always: true }, () => render(query, metadata));
+
+    expect(clean.parameters).toHaveLength(2);
+    expect(under.sql).toBe(clean.sql);
+    expect(under.parameters).toEqual(clean.parameters);
+  });
+
+  it('takes no part of a select from `Object.prototype`', () => {
+    const u = users();
+    const values = { columns: [], joins: [1], where: column(u, 'id'), order: [1], limit: 1, offset: 1 };
+    const made = polluted(values, () => select({ from: u }));
+
+    expect(made).toEqual({ kind: 'select', columns: 'all', from: u, joins: [], order: [] });
+    // Read while polluted: a key that is not there would be found on the prototype.
+    expect(polluted(values, () => [made.where, made.limit, made.offset])).toEqual([undefined, undefined, undefined]);
+  });
+
   it.each(drivers)('quotes a name with quote marks on %s', (driver) => {
     const t = source('odd"`table', 'odd"`table', false);
     const { sql } = render(select({ from: t, columns: one(t) }), metadataOn(driver));
@@ -279,6 +340,8 @@ describe('the text of a read', () => {
         ]),
       }),
     );
+    walk(revealed(column(u, 'token')));
+    walk(equalsHash(column(u, 'token'), param('ab'.repeat(16))));
     expect(seen.size).toBeGreaterThan(20);
   });
 });
@@ -495,20 +558,32 @@ describe('names', () => {
     expect(() => render(select({ from: source('nope', 'nope', false) }), metadata())).toThrow('There is no table "nope"');
   });
 
-  it.each(['1a', 'a-b', 'a"b', 'a\0b', '__proto__', '__marmeon_x', 'a'.repeat(64), ''])('refuses the alias %j', (alias) => {
-    expect(() => checkAlias(alias)).toThrow('cannot be an alias');
-  });
+  it.each(['1a', 'a-b', 'a"b', 'a\0b', '__proto__', '__marmeon_x', '__Marmeon_x', '__MARMEON_x', 'a'.repeat(64), ''])(
+    'refuses the alias %j',
+    (alias) => {
+      expect(() => checkAlias(alias)).toThrow('cannot be an alias');
+    },
+  );
 
   it('takes an alias of 63 characters', () => {
     expect(() => checkAlias(`_${'a'.repeat(62)}`)).not.toThrow();
   });
 
-  it.each(['', 'ä'.repeat(32), '__proto__', '__defineGetter__', '__marmeon_x', ' a', 'a ', 'a\0', '\ud800'])(
-    'refuses the output name %j',
-    (name) => {
-      expect(() => checkOutputName(name)).toThrow('cannot be the name of a selected value');
-    },
-  );
+  it.each([
+    '',
+    'ä'.repeat(32),
+    '__proto__',
+    '__defineGetter__',
+    '__marmeon_x',
+    '__Marmeon_x',
+    '__MARMEON_x',
+    ' a',
+    'a ',
+    'a\0',
+    '\ud800',
+  ])('refuses the output name %j', (name) => {
+    expect(() => checkOutputName(name)).toThrow('cannot be the name of a selected value');
+  });
 
   it.each([0x01, 0x08, 0x09, 0x0a, 0x1f, 0x7f, 0x10000, 0x1f600])('refuses an output name with code point %i', (point) => {
     const special = String.fromCodePoint(point);
@@ -582,7 +657,7 @@ describe('names', () => {
     const other = source('twin_posts', 'u', true);
 
     expect(() => render(select({ from: u, columns: one(other) }), metadata())).toThrow(
-      'The column twin_posts.id belongs to a source that is not part of this query',
+      'The column "twin_posts.id" belongs to a source that is not part of this query',
     );
   });
 

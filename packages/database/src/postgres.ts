@@ -14,6 +14,7 @@ import {
   type RootOperationNode,
   type UnaryOperationNode,
 } from 'kysely';
+import { unsafeBigint } from './bigint.ts';
 import {
   COMMENT_STARTS,
   LINE_COMMENT_STARTS,
@@ -318,8 +319,7 @@ export async function importPg(
 function parseInt8(value: string): number {
   const number = Number(value);
 
-  if (!Number.isSafeInteger(number))
-    throw new RangeError(`bigint value ${value} does not fit a JavaScript number; cast it to text in the query.`);
+  if (!Number.isSafeInteger(number)) throw unsafeBigint();
 
   return number;
 }

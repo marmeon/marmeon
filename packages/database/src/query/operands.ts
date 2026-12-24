@@ -168,6 +168,30 @@ export function checkText(value: string): void {
     throw new TypeError('A text with NUL or half a surrogate pair cannot be compared with.');
 }
 
+/** 128 bits, the least that cannot be guessed: 32 hexadecimal digits or 16 bytes. */
+const HASH_TEXT = /^[\x21-\x7e]{32,}$/;
+const LEAST_HASH_BYTES = 16;
+
+/**
+ * What `equalsHash` compares with: visible ASCII, which every encoding of a hash uses, or bytes. That keeps out spaces, control
+ * and non-ASCII characters; on the collations of the migrations no other stored text equals a hash but itself.
+ */
+export function checkHash(value: unknown): asserts value is string | Uint8Array {
+  if (typeof value === 'string' ? HASH_TEXT.test(value) : value instanceof Uint8Array && value.byteLength >= LEAST_HASH_BYTES)
+    return;
+
+  // Never the value itself in a message: it can be the secret.
+  throw new TypeError(
+    'equalsHash() takes the hash of a random token or a keyed MAC: at least 32 printable ASCII characters without a space, or at least 16 bytes. A shorter secret can be guessed: check it in your code.',
+  );
+}
+
+export function hashParam(value: unknown): ParamNode {
+  checkHash(value);
+
+  return param(value);
+}
+
 /** Refuses a class the builder does not compare, search or sort. */
 export function assertComparable(type: ColumnType, label: string): void {
   if (type.class === 'json')

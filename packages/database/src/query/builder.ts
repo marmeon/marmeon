@@ -3,19 +3,22 @@
  * is sent before `rows()`, `first()` or `firstOrThrow()`.
  */
 import type { Kysely } from 'kysely';
-import { checkAlias, checkOutputName } from './names.ts';
+import { checkAlias, checkOutputName, quotedName } from './names.ts';
 import {
   column,
   compare,
   contains,
+  equalsHash,
   inList,
   join,
   logic,
   nullCheck,
   order,
   output,
+  revealed,
   select,
   source,
+  type ColumnNode,
   type Comparison,
   type ExpressionNode,
   type JoinType,
@@ -23,15 +26,27 @@ import {
   type SelectNode,
   type Source,
 } from './nodes.ts';
-import { asJson, checkText, mixedIn, mixedOut, paramOf } from './operands.ts';
+import { asJson, checkText, hashParam, mixedIn, mixedOut, paramOf } from './operands.ts';
 import { render } from './render.ts';
 import { runStatement } from './statement.ts';
-import type { Expr, From as FromType, Query as QueryType, Reads, TableQuery as TableQueryType } from './types.ts';
+import type { Expr, From as FromType, Query as QueryType, Reads, SecretColumn, TableQuery as TableQueryType } from './types.ts';
 
 type Columns = object;
 type Condition = (columns: Columns) => unknown;
 /** The method names of an interface of `types.ts`: the casts to it would hide a method that is missing or renamed. */
 type Members<T> = { readonly [K in keyof T & string]: unknown };
+
+/**
+ * SECURITY: every object of the builder reaches its class through `constructor`. Without this key, and with the classes frozen
+ * and their trees in `#` fields, no tree of another maker gets to the renderer: a mistake, a cast or data from outside cannot
+ * name a secret without `reveal()` or `equalsHash()`. The promise ends there: code in the same process that patches built-ins,
+ * publishes another schema or uses the connection directly is not stopped.
+ */
+const OWN = Symbol('own');
+
+function checkOwn(own: unknown): void {
+  if (own !== OWN) throw new TypeError('The objects of a query are made by its methods.');
+}
 
 /** By the proxy a callback got, so that a source used where a column was meant is told apart. */
 const sources = new WeakMap<object, Source>();
@@ -60,7 +75,12 @@ abstract class BuilderObject {
   }
 }
 
-const sourceMessage = (value: object) => `"${sources.get(value)!.alias}" is a source: name one of its columns.`;
+// The trees are read by functions of this module: a method or a static that gives or takes one could be called by anyone.
+let nodeOf: (value: unknown) => ExpressionNode | undefined;
+let nodeIn: (query: Unawaited) => SelectNode;
+let connectionOf: (query: Unawaited) => Connection;
+
+const sourceMessage = (value: object) => `${quotedName(sources.get(value)!.alias)} is a source: name one of its columns.`;
 
 const hasNode = (value: unknown): boolean =>
   (typeof value === 'object' || typeof value === 'function') &&
@@ -71,27 +91,28 @@ const hasNode = (value: unknown): boolean =>
 function refuseForeign(value: unknown): void {
   if (typeof value === 'object' && value !== null && sources.has(value)) throw new TypeError(sourceMessage(value));
   if (BuilderObject.is(value)) {
-    if (!Expression.nodeOf(value)) throw new TypeError('A query cannot be used as a value of another query.');
+    if (!nodeOf(value)) throw new TypeError('A query cannot be used as a value of another query.');
   } else if (hasNode(value)) mixedIn();
 }
 
-class Expression extends BuilderObject implements Members<Expr<unknown>> {
+class Expression extends BuilderObject implements Members<Expr<unknown>>, Members<SecretColumn<unknown, unknown>> {
   readonly #node: ExpressionNode;
 
-  constructor(node: ExpressionNode) {
+  constructor(own: typeof OWN, node: ExpressionNode) {
+    checkOwn(own);
     super();
     this.#node = node;
     Object.freeze(this);
   }
 
-  static nodeOf(value: unknown): ExpressionNode | undefined {
-    return typeof value === 'object' && value !== null && #node in value ? value.#node : undefined;
+  static {
+    nodeOf = (value) => (typeof value === 'object' && value !== null && #node in value ? value.#node : undefined);
   }
 
   #compare(operator: Comparison, other: unknown): Expression {
     refuseForeign(other);
 
-    return new Expression(compare(operator, this.#node, Expression.nodeOf(other) ?? paramOf(other)));
+    return new Expression(OWN, compare(operator, this.#node, nodeOf(other) ?? paramOf(other)));
   }
 
   eq(other: unknown): Expression {
@@ -133,12 +154,12 @@ class Expression extends BuilderObject implements Members<Expr<unknown>> {
     const list = Array.from(values, (value): ParamNode => {
       refuseForeign(value);
       if (value === null) throw new TypeError('A list for in() or notIn() cannot hold null: use isNull() or isNotNull().');
-      if (Expression.nodeOf(value)) throw new TypeError('A list for in() or notIn() holds values, not expressions.');
+      if (nodeOf(value)) throw new TypeError('A list for in() or notIn() holds values, not expressions.');
 
       return paramOf(value);
     });
 
-    return new Expression(inList(not, this.#node, list));
+    return new Expression(OWN, inList(not, this.#node, list));
   }
 
   contains(text: unknown): Expression {
@@ -146,15 +167,33 @@ class Expression extends BuilderObject implements Members<Expr<unknown>> {
     if (typeof text !== 'string') throw new TypeError('contains() takes text.');
     checkText(text);
 
-    return new Expression(contains(this.#node, text));
+    return new Expression(OWN, contains(this.#node, text));
+  }
+
+  /** Only a column itself is asked for. A column inside a computed value is checked when the query is written. */
+  #column(method: string): ColumnNode {
+    if (this.#node.kind !== 'column')
+      throw new TypeError(`${method}() is called on a column itself, before anything is computed from it.`);
+
+    return this.#node;
+  }
+
+  reveal(): Expression {
+    return new Expression(OWN, revealed(this.#column('reveal')));
+  }
+
+  equalsHash(hash: unknown): Expression {
+    refuseForeign(hash);
+
+    return new Expression(OWN, equalsHash(this.#column('equalsHash'), hashParam(hash)));
   }
 
   isNull(): Expression {
-    return new Expression(nullCheck(false, this.#node));
+    return new Expression(OWN, nullCheck(false, this.#node));
   }
 
   isNotNull(): Expression {
-    return new Expression(nullCheck(true, this.#node));
+    return new Expression(OWN, nullCheck(true, this.#node));
   }
 }
 
@@ -169,7 +208,7 @@ function columnsOf(of: Source): Columns {
       if (key === 'toOperationNode') return mixedOut;
       if (key === 'toJSON') return asJson;
 
-      return new Expression(column(of, key));
+      return new Expression(OWN, column(of, key));
     },
     has: (_, key) => key === 'expressionType',
     ownKeys: refuse,
@@ -186,7 +225,7 @@ function columnsOf(of: Source): Columns {
 const returned = (value: unknown) => (value === null ? 'null' : Array.isArray(value) ? 'a list' : typeof value);
 
 function expressionOf(value: unknown, method: string, takes: string, place = ''): ExpressionNode {
-  const node = Expression.nodeOf(value);
+  const node = nodeOf(value);
 
   if (node) return node;
   refuseForeign(value);
@@ -222,11 +261,11 @@ function selected(node: SelectNode, columns: Columns, choose: Condition): Select
     .filter(([, value]) => value !== undefined)
     .map(([name, value]) => {
       checkOutputName(name);
-      const of = Expression.nodeOf(value);
+      const of = nodeOf(value);
 
       if (of) return output(name, of);
       refuseForeign(value);
-      throw new TypeError(`"${name}" is no expression of this query.`);
+      throw new TypeError(`${quotedName(name)} is no expression of this query.`);
     });
 
   if (!outputs.length) throw new TypeError('select() takes at least one column.');
@@ -269,11 +308,17 @@ abstract class Unawaited extends BuilderObject {
   readonly #connection: Connection;
   readonly #node: SelectNode;
 
-  constructor(connection: Connection, node: SelectNode) {
+  constructor(own: typeof OWN, connection: Connection, node: SelectNode) {
+    checkOwn(own);
     super();
     this.#connection = connection;
     this.#node = node;
     Object.freeze(this);
+  }
+
+  static {
+    nodeIn = (query) => query.#node;
+    connectionOf = (query) => query.#connection;
   }
 
   // A thenable would run when an async function returns it, so this one only refuses.
@@ -287,36 +332,30 @@ abstract class Unawaited extends BuilderObject {
   protected get runsBy(): string {
     return 'rows(), first() or firstOrThrow()';
   }
+}
 
-  protected get node(): SelectNode {
-    return this.#node;
-  }
+/** The same kind of query over another tree. */
+function next<Q extends Unawaited>(query: Q, node: SelectNode): Q {
+  const Kind = query instanceof TableQuery ? TableQuery : query instanceof FromQuery ? FromQuery : SelectQuery;
 
-  protected get connection(): Connection {
-    return this.#connection;
-  }
-
-  /** The same kind of query over another tree. */
-  protected next(node: SelectNode): this {
-    return new (this.constructor as new (connection: Connection, node: SelectNode) => this)(this.#connection, node);
-  }
+  return new Kind(OWN, connectionOf(query), node) as Unawaited as Q;
 }
 
 class SelectQuery extends Unawaited implements Members<QueryType<unknown>> {
   limit(count: number): this {
-    return this.next(select({ ...this.node, limit: countOf('limit', count) }));
+    return next<this>(this, select({ ...nodeIn(this), limit: countOf('limit', count) }));
   }
 
   offset(count: number): this {
-    return this.next(select({ ...this.node, offset: countOf('offset', count) }));
+    return next<this>(this, select({ ...nodeIn(this), offset: countOf('offset', count) }));
   }
 
   rows(): Promise<Record<string, unknown>[]> {
-    return this.#run(this.node);
+    return this.#run(nodeIn(this));
   }
 
   async first(): Promise<Record<string, unknown> | undefined> {
-    const rows = await this.#run(select({ ...this.node, limit: Math.min(this.node.limit ?? 1, 1) }));
+    const rows = await this.#run(select({ ...nodeIn(this), limit: Math.min(nodeIn(this).limit ?? 1, 1) }));
 
     return rows[0];
   }
@@ -331,7 +370,7 @@ class SelectQuery extends Unawaited implements Members<QueryType<unknown>> {
 
   // Async, so a refusal is a rejection; the statement is started before the first `await`.
   async #run(node: SelectNode): Promise<Record<string, unknown>[]> {
-    const result = await runStatement(this.connection(), 'select', (metadata) => render(node, metadata));
+    const result = await runStatement(connectionOf(this)(), 'select', (metadata) => render(node, metadata));
 
     return result.rows;
   }
@@ -339,11 +378,11 @@ class SelectQuery extends Unawaited implements Members<QueryType<unknown>> {
 
 class TableQuery extends SelectQuery implements Members<TableQueryType<unknown, unknown>> {
   #columns(): Columns {
-    return columnsOf(this.node.from);
+    return columnsOf(nodeIn(this).from);
   }
 
   where(condition: Condition): this {
-    return this.next(filtered(this.node, this.#columns(), condition));
+    return next<this>(this, filtered(nodeIn(this), this.#columns(), condition));
   }
 
   whereIf(value: unknown, condition: (columns: Columns, value: unknown) => unknown): this {
@@ -351,11 +390,11 @@ class TableQuery extends SelectQuery implements Members<TableQueryType<unknown, 
   }
 
   orderBy(by: Condition, direction?: unknown): this {
-    return this.next(ordered(this.node, this.#columns(), by, direction));
+    return next<this>(this, ordered(nodeIn(this), this.#columns(), by, direction));
   }
 
   select(columns: Condition): TableQuery {
-    return this.next(selected(this.node, this.#columns(), columns));
+    return next<TableQuery>(this, selected(nodeIn(this), this.#columns(), columns));
   }
 }
 
@@ -367,8 +406,9 @@ class FromQuery extends Unawaited implements Members<FromType<unknown, {}>> {
   #views(...more: Source[]): Columns {
     const views: Record<string, Columns> = Object.create(null);
 
-    for (const of of [this.node.from, ...this.node.joins.map((joined) => joined.source), ...more])
-      views[of.alias] = columnsOf(of);
+    const { from, joins } = nodeIn(this);
+
+    for (const of of [from, ...joins.map((joined) => joined.source), ...more]) views[of.alias] = columnsOf(of);
 
     return Object.freeze(views);
   }
@@ -377,7 +417,9 @@ class FromQuery extends Unawaited implements Members<FromType<unknown, {}>> {
     const added = namedSource(given, method);
     const condition = expressionOf(on(this.#views(added)), method, 'a condition', ' for on');
 
-    return this.next(select({ ...this.node, joins: [...this.node.joins, join(type, added, condition)] }));
+    const node = nodeIn(this);
+
+    return next<this>(this, select({ ...node, joins: [...node.joins, join(type, added, condition)] }));
   }
 
   innerJoin(given: unknown, on: Condition): this {
@@ -397,7 +439,7 @@ class FromQuery extends Unawaited implements Members<FromType<unknown, {}>> {
   }
 
   where(condition: Condition): this {
-    return this.next(filtered(this.node, this.#views(), condition));
+    return next<this>(this, filtered(nodeIn(this), this.#views(), condition));
   }
 
   whereIf(value: unknown, condition: (columns: Columns, value: unknown) => unknown): this {
@@ -405,20 +447,26 @@ class FromQuery extends Unawaited implements Members<FromType<unknown, {}>> {
   }
 
   orderBy(by: Condition, direction?: unknown): this {
-    return this.next(ordered(this.node, this.#views(), by, direction));
+    return next<this>(this, ordered(nodeIn(this), this.#views(), by, direction));
   }
 
   select(columns: Condition): SelectQuery {
-    return new SelectQuery(this.connection, selected(this.node, this.#views(), columns));
+    return new SelectQuery(OWN, connectionOf(this), selected(nodeIn(this), this.#views(), columns));
   }
+}
+
+// SECURITY: nobody puts a method or a `constructor` of their own in front of one of the builder's.
+for (const made of [BuilderObject, Expression, Unawaited, SelectQuery, TableQuery, FromQuery]) {
+  Object.freeze(made);
+  Object.freeze(made.prototype);
 }
 
 /** `connection` is asked for every run, so an open transaction is joined. */
 export function readsOn<DB>(connection: Connection): Reads<DB> {
   const from = (given: unknown) => {
-    if (typeof given === 'string') return new TableQuery(connection, select({ from: source(given, given, false) }));
+    if (typeof given === 'string') return new TableQuery(OWN, connection, select({ from: source(given, given, false) }));
 
-    return new FromQuery(connection, select({ from: namedSource(given, 'from') }));
+    return new FromQuery(OWN, connection, select({ from: namedSource(given, 'from') }));
   };
 
   return Object.freeze({ from }) as unknown as Reads<DB>;

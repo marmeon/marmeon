@@ -372,7 +372,7 @@ describe('typeCast', () => {
 
     expect(failure).toBeInstanceOf(CastFailure);
     expect((failure as CastFailure).error).toEqual(
-      new RangeError('bigint value 9007199254740993 does not fit a JavaScript number; cast it to text in the query.'),
+      new RangeError('A bigint value does not fit a JavaScript number; cast it to text in the query.'),
     );
     expect(typeCast(binary('LONGLONG', '18446744073709551615'), () => '18446744073709551615')).toBeInstanceOf(CastFailure);
   });
@@ -534,9 +534,7 @@ describe.runIf(MYSQL_URL !== undefined)('values on MySQL', () => {
             (caught: unknown) => caught,
           );
 
-          expect(error).toEqual(
-            new RangeError('bigint value 9007199254740993 does not fit a JavaScript number; cast it to text in the query.'),
-          );
+          expect(error).toEqual(new RangeError('A bigint value does not fit a JavaScript number; cast it to text in the query.'));
           // the same connection, in step with the server
           expect((await sql<{ id: number }>`select connection_id() as id`.execute(lease)).rows).toEqual(rows);
           expect((await sql<{ one: number }>`select ${1} as one`.execute(lease)).rows).toEqual([{ one: 1 }]);

@@ -46,7 +46,7 @@ import { unknownDriver } from './supported-driver.ts';
 import { MigrationStateError } from './migration-state.ts';
 import { migrationFiles } from './migrations/files.ts';
 import { createPostgresDialect } from './postgres.ts';
-import { withStatements } from './query/statement.ts';
+import { asksForSecrets, withStatements } from './query/statement.ts';
 import { RelationsPlugin } from './relations.ts';
 import { fold } from './secret-guard.ts';
 import { SchemaResolver } from './schema-resolver.ts';
@@ -655,10 +655,11 @@ interface Instance {
 /**
  * The `secret` mark of a statement outside a migration run (see `Connections.whileMigrating()`). A managed connection marks every
  * statement while what it knows of its secret tables may be incomplete: before its schema is loaded (a statement on the infrastructure
- * pool can run before any query of the app has loaded it) and while it reloads.
+ * pool can run before any query of the app has loaded it) and while it reloads. A statement of the read builder that asks for a
+ * value by name is marked by itself: a connection another tool manages knows no secret column.
  */
 function marksSecret(query: CompiledQuery, metadata: SchemaMetadata | undefined): boolean {
-  if (!metadata || (metadata.managed && !metadata.fresh)) return true;
+  if (!metadata || (metadata.managed && !metadata.fresh) || asksForSecrets(query)) return true;
 
   return touchesSecrets(query, metadata.secrets);
 }
