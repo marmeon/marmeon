@@ -3,7 +3,7 @@
  * `api.md`: a **removed** entry needs `breaking` (`hardening` for a security hardening); a **changed** entry needs `breaking` or `hardening`, or `api-compatible` when the change
  * breaks no app (a loosened parameter, a constructor that was only ever a type); a **new** entry needs a release label other
  * than `docs` and `internal`. `Experimental` items are not compared. A removal is never compatible, whatever the label says —
- * but a removed `Referenced, not exported` item counts as a change: an app cannot import it by name.
+ * but a removed `Referenced, not exported` item counts as a change, and so does a new one under `docs` and `internal`: an app cannot import it by name.
  *
  * The same check holds the fixtures of stored and wire formats (the `formats` directories under a package's `src/__fixtures__`): a pull request that
  * changes, renames or deletes one that a release ships needs `breaking`, or `hardening` for a security hardening — `api-compatible` does not lift it; a new fixture is free, and so is one
@@ -48,12 +48,17 @@ export function labelProblems(changes: ApiChanges, labels: readonly string[], wh
   const problems: string[] = [];
   const prefix = where === '' ? '' : `${where}: `;
   const breaks = labels.includes('breaking') || labels.includes('hardening');
+  const unannounced = labels.includes('docs') || labels.includes('internal');
   // A helper type that a public signature names is part of that signature's shape, not of the names an app can import: when
   // one goes (renamed, or a same-named `X (2)` slides down), the signature changes — it is not a removal.
   const removed = changes.removed.filter((item) => item.section !== 'referenced');
+  // Nor is a new one a new entry. Under "docs" and "internal" it still counts as a change: a signature can keep its text and name another
+  // type (an import replaced by a local helper).
+  const added = changes.added.filter((item) => item.section !== 'referenced');
   const changed = [
     ...changes.changed.map((change) => change.after),
     ...changes.removed.filter((item) => item.section === 'referenced'),
+    ...(unannounced ? changes.added.filter((item) => item.section === 'referenced') : []),
   ];
 
   if (removed.length > 0 && !breaks) {
@@ -68,9 +73,9 @@ export function labelProblems(changes: ApiChanges, labels: readonly string[], wh
     );
   }
 
-  if (changes.added.length > 0 && (labels.includes('docs') || labels.includes('internal'))) {
+  if (added.length > 0 && unannounced) {
     problems.push(
-      `${prefix}adds ${names(changes.added)} to the public API — a new entry needs a release label other than "docs" and "internal"`,
+      `${prefix}adds ${names(added)} to the public API — a new entry needs a release label other than "docs" and "internal"`,
     );
   }
 

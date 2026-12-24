@@ -586,7 +586,8 @@ and hidden-command items left out — so what merged into the base meanwhile is 
 hardening; a removed `Referenced, not exported` item counts as a change, since an app cannot import it by name. A **changed** entry needs
 `breaking` or `hardening`, or `api-compatible` when no app breaks — a loosened parameter, or a constructor that is only exported as a type
 (core's `EnvString` and its kin), which no app can call anyway; `api-compatible` never covers a removal. A **new** entry needs
-a release label other than `docs` and `internal`. Environment variables and commands are entries like any other; hiding a command
+a release label other than `docs` and `internal`; a new `Referenced, not exported` item is none, and under these two labels it counts
+as a change. Environment variables and commands are entries like any other; hiding a command
 moves it out of Commands, so it counts as a removal and needs `breaking` (or `hardening`). The check
 reminds and does not protect — a pull request runs its own copy of the workflow, the review is the protection — and it runs on
 untrusted code, so it holds no token and installs nothing: `pnpm check-release` keeps that shape, down to the files the script
