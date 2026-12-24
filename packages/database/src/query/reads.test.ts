@@ -1195,6 +1195,51 @@ describe.each(drivers)('the read builder on %s', (driver) => {
       }
     });
 
+    it.runIf(driver === 'sqlite')(
+      'reads a day that does not exist as the one it compares by, with a zone or without',
+      async () => {
+        const stored = [
+          ['2026-02-31 12:00:00', '2026-03-03T12:00:00.000Z'],
+          ['2026-02-31T12:00:00.1239', '2026-03-03T12:00:00.123Z'],
+          ['2026-02-31 12:00', '2026-03-03T12:00:00.000Z'],
+          ['2026-02-31', '2026-03-03T00:00:00.000Z'],
+          ['2026-11-05 ', '2026-11-05T00:00:00.000Z'],
+          ['2026-11-05  12:00:00  ', '2026-11-05T12:00:00.000Z'],
+          ['2026-02-31T12:00:00+02:00', '2026-03-03T10:00:00.000Z'],
+          ['2026-06-31T12:00:00Z', '2026-07-01T12:00:00.000Z'],
+        ] as const;
+
+        try {
+          for (const [seen_at, read] of stored) {
+            await db
+              .insertInto('twin_users')
+              .values({ id: 720, name: 'no day', seen_at } as never)
+              .execute();
+            const row = () =>
+              reads
+                .from('twin_users')
+                .where((u) => u.id.eq(720))
+                .select((u) => ({ seen_at: u.seen_at }));
+
+            expect(await row().rows()).toEqual([{ seen_at: read }]);
+            expect(
+              await row()
+                .where((u) => u.seen_at.eq(read))
+                .rows(),
+            ).toHaveLength(1);
+            expect(
+              await row()
+                .where((u) => u.seen_at.gt(read))
+                .rows(),
+            ).toEqual([]);
+            await db.deleteFrom('twin_users').where('id', '=', 720).execute();
+          }
+        } finally {
+          await db.deleteFrom('twin_users').where('id', '=', 720).execute();
+        }
+      },
+    );
+
     it.runIf(driver === 'sqlite')('leaves a text that is no time as it is stored', async () => {
       const stored = ['soon', '12', '2026-13-01T00:00:00+02', '2026-01-01T12:00:00+99'];
 

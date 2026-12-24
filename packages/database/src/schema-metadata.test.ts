@@ -258,15 +258,17 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
     await sql`create table text_key (id text primary key)`.execute(db);
     await sql`create table two_keys (a integer, b integer, primary key (a, b))`.execute(db);
     await sql`create table row_key (id integer primary key)`.execute(db);
+    await sql`create table falling_key (id integer primary key desc)`.execute(db);
     await sql`create table said (id text not null primary key)`.execute(db);
     const fresh = cold();
 
     await fresh.get<any>().selectFrom('users').select('id').execute();
     const nullable = fresh.metadata().nullable;
 
-    expect(['text_key', 'two_keys', 'row_key', 'said'].map((table) => [...nullable.get(table)!])).toEqual([
+    expect(['text_key', 'two_keys', 'falling_key', 'row_key', 'said'].map((table) => [...nullable.get(table)!])).toEqual([
       ['id'],
       ['a', 'b'],
+      ['id'],
       [],
       [],
     ]);

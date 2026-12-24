@@ -7,16 +7,16 @@ import type { Written } from './statement.ts';
 
 type Convert = (value: unknown) => unknown;
 
-/** A stored time that names its zone, also in the forms `isoTimestamp` leaves as they are. */
-const ZONED = /^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d)(?::(\d\d)(?:\.(\d+))?)? ?(?:Z|([+-])(0\d|1[0-4])(?::?([0-5]\d))?)$/;
+/** A stored time; one that names no zone is UTC. Also the forms `isoTimestamp` leaves as they are, and a day that does not exist. */
+const STORED = /^(\d{4}-\d\d-\d\d)(?:[ T] *(\d\d:\d\d)(?::(\d\d)(?:\.(\d+))?)? *(?:Z|([+-])(0\d|1[0-4])(?::?([0-5]\d))?)?)?$/;
 
 // What is read must be a value to compare with: UTC, and cut to milliseconds as a comparison cuts the stored text.
 function toTime(value: unknown): unknown {
   if (typeof value !== 'string') return value;
-  const match = ZONED.exec(value);
+  const match = STORED.exec(value.trimEnd());
 
   if (!match) return isoTimestamp(value);
-  const [, date, time, seconds = '00', fraction = '', sign, hours, minutes = '00'] = match;
+  const [, date, time = '00:00', seconds = '00', fraction = '', sign, hours, minutes = '00'] = match;
   const zone = sign ? `${sign}${hours}:${minutes}` : 'Z';
   const at = new Date(`${date}T${time}:${seconds}.${fraction.padEnd(3, '0').slice(0, 3)}${zone}`);
 
@@ -26,7 +26,9 @@ function toTime(value: unknown): unknown {
 function converterOf(type: ColumnType, dialect: Dialect): Convert | undefined {
   if (type.class === 'boolean') return toBoolean;
   if (type.class === 'decimal') return toDecimal(type.scale!);
-  if (type.class === 'time') return toTime;
+  // Only where a comparison goes by the instant: elsewhere the server compares the day it stores, one that does not exist included.
+  if (type.class === 'time')
+    return dialect.instant ? toTime : (value) => (typeof value === 'string' ? isoTimestamp(value) : value);
 
   // Parsed once: the other drivers hand over the value, and a JSON string `"[1]"` must stay text.
   return type.class === 'json' && dialect.parsesJson ? parseJson : undefined;

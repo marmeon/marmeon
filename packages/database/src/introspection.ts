@@ -136,9 +136,12 @@ export async function tableColumns(
   let columnRows: ColumnRow[];
 
   if (driver === 'sqlite') {
+    // Without NOT NULL, only a key that is the rowid itself is taken as never NULL. It is the one key without an index of its own:
+    // `integer primary key desc` has one, and holds NULL.
     columnRows =
       await run<ColumnRow>(`select m.name as table_name, p.name as column_name, lower(p.type) as type, (p."notnull" = 0 and p.pk = 0) as nullable,
-          (p."notnull" = 0 and not (p.pk > 0 and lower(p.type) = 'integer' and (select count(*) from pragma_table_info(m.name) k where k.pk > 0) = 1)) as holds_null
+          (p."notnull" = 0 and not (p.pk > 0 and lower(p.type) = 'integer' and (select count(*) from pragma_table_info(m.name) k where k.pk > 0) = 1
+            and not exists (select 1 from pragma_index_list(m.name) i where i.origin = 'pk'))) as holds_null
           from sqlite_master m join pragma_table_info(m.name) p where m.type = 'table' order by m.name, p.cid`);
   } else if (driver === 'pgsql') {
     // The relations an unqualified name finds (`$1`, asked under the app's search path), whichever schema of the path holds them: with `"$user", public` and an empty schema named like the role,
