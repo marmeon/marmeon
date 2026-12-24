@@ -1,0 +1,170 @@
+/**
+ * What the types of `@marmeon/database/query` cost the compiler: a schema and queries over it are generated, `tsc` checks them, and its
+ * count of type instantiations is compared with a ceiling (`query-types-cost.test.ts`). A count and not a time: it is the same on
+ * every machine for one version of TypeScript.
+ */
+import { execFile } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { promisify } from 'node:util';
+
+const repo = join(import.meta.dirname, '..');
+
+/**
+ * Where the queries start: a `Database` over the app's tables as they are, `databaseOf(connections)`, which reads them through
+ * `ReadsOf`, or the databases of the modules.
+ */
+export type Root = 'app' | 'connections' | 'modules';
+
+const MODULES = 10;
+/** Each module owns a tenth of the tables and exposes one of them, so it reads its own and one of each other module. */
+const owned = (tables: number) => tables / MODULES;
+const exposed = (tables: number, module: number) => module * owned(tables) + 1;
+const visibleTo = (tables: number, module: number): number[] =>
+  Array.from({ length: tables }, (_, i) => i).filter((i) => Math.floor(i / owned(tables)) === module || i % owned(tables) === 1);
+
+/** A schema of `tables` tables as apps have them: a generated id, foreign keys, nullable text, times; every tenth has a secret. */
+function schema(tables: number, source: string): string {
+  const names = Array.from({ length: tables }, (_, i) => i);
+  const table = (i: number) =>
+    `export interface T${i} { id: Generated<number>; parent_id: number; owner_id: number | null; name: string; title: string | null; ` +
+    `body_${i}: string | null; status: 'draft' | 'live'; views: Generated<number>; price: number; ` +
+    `${i % 10 === 0 ? 'token: Secret<string>' : 'note: string | null'}; created_at: Generated<Timestamp>; updated_at: Timestamp | null }`;
+
+  return [
+    `import type { Generated, Secret, Timestamp } from '${source}/index.ts';`,
+    ...names.map(table),
+    `export interface App { ${names.map((i) => `t${i}: T${i}`).join('; ')} }`,
+    `export interface Owners { ${names.map((i) => `t${i}: 'm${Math.floor(i / owned(tables))}'`).join('; ')} }`,
+    `export interface Exposed { ${Array.from({ length: MODULES }, (_, m) => `t${exposed(tables, m)}: true`).join('; ')} }`,
+    '',
+  ].join('\n');
+}
+
+/** The kinds of query in turn, each with the row it has to give, so the compiler works out every row. */
+const KINDS: readonly ((x: number, y: number, z: number) => readonly [row: string, query: string])[] = [
+  (x) => [
+    `{ id: number; name: string; title: string | null }`,
+    `db.from('t${x}').where((t) => t.id.eq(1)).select((t) => ({ id: t.id, name: t.name, title: t.title }))`,
+  ],
+  (x, y) => [
+    `{ id: number; author: string; title: string | null; views: number }`,
+    `db.from({ a: 't${x}' }).innerJoin({ b: 't${y}' }, ({ a, b }) => b.parent_id.eq(a.id)).where(({ b }) => b.status.eq('live'))` +
+      `.orderBy(({ b }) => b.views, 'desc').select(({ a, b }) => ({ id: a.id, author: a.name, title: b.title, views: b.views })).limit(10)`,
+  ],
+  (x, y, z) => [
+    `{ id: number; child: string | null; price: number | null; text: string | null }`,
+    `db.from({ a: 't${x}' }).leftJoin({ b: 't${y}' }, ({ a, b }) => b.parent_id.eq(a.id)).leftJoin({ c: 't${z}' }, ({ b, c }) => c.parent_id.eq(b.id))` +
+      `.where(({ a }) => a.price.gt(5)).select(({ a, b, c }) => ({ id: a.id, child: b.name, price: c.price, text: c.body_${z} }))`,
+  ],
+  (x) => [
+    `{ id: number; name: string; status: 'draft' | 'live'; created_at: string; updated_at: string | null }`,
+    `db.from('t${x}').whereIf(text, (t, name) => t.name.contains(name)).where((t) => t.status.in(['draft', 'live'])).orderBy((t) => t.updated_at, 'desc', { nulls: 'last' })`,
+  ],
+];
+
+/** The lines that declare `db` in a file of queries, and what the schema adds for them. */
+function declared(root: Root, source: string, module: number): string[] {
+  if (root === 'app')
+    return [
+      `import type { QueryRoot } from '${source}/query/database.ts';`,
+      `import type { App } from './schema.ts';`,
+      'declare const db: QueryRoot<App, App>;',
+    ];
+  if (root === 'connections')
+    return [
+      `import type { Connections } from '${source}/connections.ts';`,
+      `import { databaseOf } from '${source}/query/database.ts';`,
+      `import type { App } from './schema.ts';`,
+      'declare const connections: Connections;',
+      // Named as for any connection; `Tables` of this program stays empty, so `ReadsOf` has each column to work out.
+      'const db = databaseOf<App>(connections);',
+    ];
+
+  return [
+    `import { databaseOf } from '${source}/query/database.ts';`,
+    `import type { ModuleDatabase } from '${source}/types.ts';`,
+    `import type { App, Exposed, Owners } from './schema.ts';`,
+    `declare const handle: ModuleDatabase<App, Owners, Exposed, 'm${module}'>;`,
+    'const db = databaseOf(handle);',
+  ];
+}
+
+/** The instantiations `tsc` counts for `queries` queries over `tables` tables, written to `directory` (inside the checkout). */
+async function instantiations(directory: string, tables: number, queries: number, root: Root): Promise<number> {
+  const source = relative(directory, join(repo, 'packages/database/src')).replaceAll('\\', '/');
+  // One file for each module, so that each has its own `db`; otherwise files of 25 queries.
+  const files = root === 'modules' ? MODULES : 20;
+  const perFile = root === 'modules' ? 50 : 25;
+
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, 'schema.ts'), schema(tables, source));
+  writeFileSync(
+    join(directory, 'tsconfig.json'),
+    JSON.stringify({
+      extends: `${relative(directory, repo).replaceAll('\\', '/')}/tsconfig.base.json`,
+      include: ['*.ts'],
+      exclude: [],
+      compilerOptions: { noEmit: true },
+    }),
+  );
+  for (let file = 0; file < files; file++) {
+    const lines = [...declared(root, source, file), 'declare const text: string | undefined;', 'void [db, text];'];
+    const read = root === 'modules' ? visibleTo(tables, file) : Array.from({ length: tables }, (_, i) => i);
+
+    for (let i = file * perFile; i < Math.min((file + 1) * perFile, queries); i++) {
+      // Steps that share no factor with the number of tables a root reads, so the queries spread over all of them.
+      const [x, y, z] = [i * 7, i * 11 + 1, i * 13 + 2].map((step) => read[step % read.length]!);
+      const [row, query] = KINDS[i % KINDS.length]!(x!, y!, z!);
+
+      lines.push(`export const q${i}: Promise<${row}[]> = ${query}.rows();`);
+    }
+
+    writeFileSync(join(directory, `q${file}.ts`), `${lines.join('\n')}\n`);
+  }
+
+  const { stdout } = await promisify(execFile)(
+    join(repo, 'node_modules/.bin/tsc'),
+    ['-p', directory, '--singleThreaded', '--extendedDiagnostics'],
+    { encoding: 'utf8' },
+  ).catch((error: { stdout?: string; stderr?: string }) => {
+    throw new Error(`tsc did not check the generated queries:\n${error.stdout}${error.stderr}`);
+  });
+  const counted = /^Instantiations:\s+(\d+)$/m.exec(stdout);
+
+  if (!counted) throw new Error(`tsc did not count the instantiations:\n${stdout}`);
+
+  return Number(counted[1]);
+}
+
+/** At most three compilers at once, and none is left running when one of them fails. */
+async function atMostThree(jobs: readonly (() => Promise<void>)[]): Promise<void> {
+  const rest = [...jobs];
+  const workers = Array.from({ length: 3 }, async () => {
+    for (let job = rest.shift(); job; job = rest.shift()) await job();
+  });
+  const failed = (await Promise.allSettled(workers)).find((worker) => worker.status === 'rejected');
+
+  if (failed) throw failed.reason;
+}
+
+/** What the queries add, for each root, to a program that has only the schema and the imports. */
+export async function queryTypesCost(directory: string, tables: number, queries: number): Promise<Record<Root, number>> {
+  const cost: Record<Root, number> = { app: 0, connections: 0, modules: 0 };
+
+  // Added after the wait: `+= await` would read the sum before it, and the other count of this root would be lost.
+  const count = async (root: Root, part: 'queries' | 'empty', asked: number, sign: 1 | -1) => {
+    const counted = await instantiations(join(directory, root, part), tables, asked, root);
+
+    cost[root] += sign * counted;
+  };
+
+  await atMostThree(
+    (Object.keys(cost) as Root[]).flatMap((root) => [
+      () => count(root, 'queries', queries, 1),
+      () => count(root, 'empty', 0, -1),
+    ]),
+  );
+
+  return cost;
+}

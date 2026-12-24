@@ -1286,7 +1286,7 @@ Help, not a guarantee (error D9):
 - A relation refuses a secret column by name and with `secret()`.
 - A retired secret column stays secret.
 
-Not covered, like raw SQL:
+Not covered by Kysely's builder, like raw SQL:
 
 - a condition, a join, a grouping or an order on a secret column, and the answer it gives;
 - a column of a derived table or a common table expression, also one its select read with `secret()`;
@@ -1298,6 +1298,12 @@ Not covered, like raw SQL:
 - a query on a connection without Marmeon's plugins.
 
 A query that uses a secret column in one of these ways is yours to review, as raw SQL is.
+
+The experimental builder of `@marmeon/database/query` is stricter. It refuses a secret column that a query names without
+`reveal()` or `equalsHash()`, also in a condition, a join or an order. No order takes either of the two, see
+[secret columns](query-builder.md#secret-columns). With both builders, rows without an order, and rows that tie in one, may come
+back in the order of a secret column that has an index. Only an order that leaves no two rows equal hides it: end it in the
+primary key, and with joins in the primary key of every table in the query.
 
 The starter kit's `UserRepository` is that place. It checks a password at sign-in, and the hash travels next to the user, never
 inside it:

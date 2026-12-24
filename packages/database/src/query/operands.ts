@@ -123,20 +123,31 @@ export const holds = (type: ColumnType): string => WORDS[type.class][1];
 
 export const mixedIn = (): never => {
   throw new TypeError(
-    'This expression comes from `@marmeon/database`, the query from `@marmeon/database/query`. Import `sql` and `Repository` from the same entry point.',
+    'This expression comes from `@marmeon/database`, the query from `@marmeon/database/query`. The two builders do not mix: write the whole query with one of them.',
   );
 };
+
+/** Kysely binds a value it does not know as JSON, so a mix of the two builders ends here too. */
+const IN_KYSELY =
+  'As a value or in a list of a Kysely query, it comes from the other entry point than the query. The two builders do not mix: write the whole query with one of them.';
 
 /** Behind `toJSON`: a query or an expression becomes JSON by a mistake. */
 export const asJson = (): never => {
   throw new TypeError(
-    'A query or an expression of `@marmeon/database/query` cannot be turned into JSON: call rows() to get its rows (on named sources, select() first). As a value or in a list of a Kysely query, it comes from the other entry point than the query: import `sql` and `Repository` from the same one.',
+    `A query or an expression of \`@marmeon/database/query\` cannot be turned into JSON: call rows() to get its rows (on named sources, select() first). ${IN_KYSELY}`,
+  );
+};
+
+/** {@link asJson} for a `Database`, which has no rows to call for. */
+export const rootAsJson = (): never => {
+  throw new TypeError(
+    `A \`Database\` of \`@marmeon/database/query\` cannot be turned into JSON: a query starts with its from(). ${IN_KYSELY}`,
   );
 };
 
 export const mixedOut = (): never => {
   throw new TypeError(
-    'This expression comes from `@marmeon/database/query`, the query from `@marmeon/database`. Import `sql` and `Repository` from the same entry point.',
+    'This expression comes from `@marmeon/database/query`, the query from `@marmeon/database`. The two builders do not mix: write the whole query with one of them.',
   );
 };
 
@@ -149,7 +160,9 @@ export function paramOf(value: unknown): ParamNode {
   )
     return mixedIn();
   if (value === undefined)
-    throw new TypeError('The value to compare with is undefined: use whereIf() for a condition that may be left out.');
+    throw new TypeError(
+      'The value to compare with is undefined. Only where a condition may be left out, use whereIf(): it drops the condition, and the query then returns every row.',
+    );
   if (value === null) throw new TypeError('Comparing with null matches no row: use isNull() or isNotNull().');
   if (typeof value === 'number' && !Number.isFinite(value))
     throw new TypeError('NaN and the infinities cannot be compared with.');

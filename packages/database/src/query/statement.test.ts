@@ -653,9 +653,11 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
       for (const on of [db, trx as Db]) {
         const handle = scoped(on);
 
-        await expect(run(handle, 'write', insert(1, 'unguarded'))).rejects.toThrow('so the statement was not sent');
+        await expect(run(handle, 'write', insert(1, 'unguarded'))).rejects.toThrow(
+          'so `@marmeon/database/query` sends nothing on it',
+        );
         await expect(streamStatement(handle, statement('select name from things'), 1).next()).rejects.toThrow(
-          'so the statement was not sent',
+          'so `@marmeon/database/query` sends nothing on it',
         );
       }
     });

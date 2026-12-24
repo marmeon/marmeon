@@ -34,6 +34,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./query": {
+      "@marmeon/source": "./src/query/index.ts",
+      "types": "./dist/query/index.d.ts",
+      "default": "./dist/query/index.js"
+    },
     "./internal": {
       "@marmeon/source": "./src/internal.ts",
       "types": "./dist/internal.d.ts",
@@ -47,6 +52,10 @@
       ".": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
+      },
+      "./query": {
+        "types": "./dist/query/index.d.ts",
+        "default": "./dist/query/index.js"
       },
       "./internal": {
         "types": "./dist/internal.d.ts",
@@ -72,6 +81,9 @@
   "marmeon": {
     "providers": [
       "DatabaseServiceProvider"
+    ],
+    "experimental": [
+      "./query"
     ]
   },
   "dependencies": {

@@ -1,4 +1,6 @@
 /** The types of the read builder. A query says what a row of it holds; `builder.ts` is what runs. */
+import type { Tables } from '../types.ts';
+
 declare const TYPE: unique symbol;
 declare const ALSO: unique symbol;
 declare const SECRET: unique symbol;
@@ -42,18 +44,7 @@ export interface JsonExpr<out T> extends Value<T> {
 
 /**
  * Anything a query computes. A comparison reads its type off `this`, so that a column whose type is a union can still be compared.
- *
- * A UUID that SQLite or MySQL keep as text is found by `eq` and `in` in capitals and in lower case; one stored in mixed case
- * only in that very form. On SQLite a comparison of times goes by the instant, while order takes the stored text, so a
- * column whose rows are stored in several forms sorts by its text there. Only a stored text that starts with a date
- * (`YYYY-MM-DD`) is a time there, anything else matches nothing, and fractions finer than milliseconds are cut: rows of
- * one millisecond are equal to a comparison and still sort by the rest, so a page by time and key needs times stored in
- * milliseconds. On a `managed: false` Postgres or MySQL connection a column that keeps microseconds is read in
- * milliseconds, so a value just read may not equal its row. On a `managed: false` MySQL connection all comparisons of
- * text follow the collation of the column.
- *
- * The types know text, numbers and times apart, not every column type: what does not fit the column (a text column against a
- * time, a fraction for an integer column, `contains()` on a decimal) is refused when the query runs, before it is sent.
+ * The databases do not compare everything alike: `docs/query-builder.md#database-differences`.
  */
 export interface Expr<out T, out A = unknown> extends Compared<T, A> {
   eq<S, A>(this: Compared<S, A>, other: Operand<NoInfer<S>> | Dates<NoInfer<A>>): Condition;
@@ -66,22 +57,21 @@ export interface Expr<out T, out A = unknown> extends Compared<T, A> {
   in<S, A>(this: Compared<S, A>, values: readonly (Present<NoInfer<S>> | Big<NoInfer<S>> | Dates<NoInfer<A>>)[]): Condition;
   notIn<S, A>(this: Compared<S, A>, values: readonly (Present<NoInfer<S>> | Big<NoInfer<S>> | Dates<NoInfer<A>>)[]): Condition;
   /**
-   * The text anywhere in the value, in any letter case for letters with one lower case; accents count. An empty text adds no
-   * condition. MySQL also finds `İ` and the Kelvin sign for `i` and `k`, and MySQL 8.4 cuts a text off at U+023A or U+023E
-   * before it searches, so what follows is not found there. At most 64 different letters outside ASCII
-   * that have a capital.
+   * The text anywhere in the value, in any letter case for letters with one lower case; accents count. See
+   * `docs/query-builder.md#database-differences`.
    */
   contains<A>(this: Compared<string | null, A>, text: [Dates<A>] extends [never] ? string : never): Condition;
   isNull(): Condition;
   isNotNull(): Condition;
 }
-/** What `where()` and `on` take. */
+/** What `where()` and `on` take. See `docs/query-builder.md#conditions`. */
 export interface Condition extends Expr<boolean | null> {}
 
 /** Marks what `reveal()` gave, so `orderBy()` does not take it. */
 interface Marked {
   readonly [REVEALED]: true;
 }
+/** What `reveal()` gives: the value of a secret column, which `orderBy()` does not take. */
 export interface Revealed<out T, out A = unknown> extends Expr<T, A>, Marked {}
 /** What `equalsHash()` gives: true or false, never `null`. Not in an order. */
 export interface HashCondition extends Condition {
@@ -93,6 +83,7 @@ export interface HashCondition extends Condition {
  * comparison of a revealed value is a plain condition to the types and is refused when the query runs.
  */
 export type Sortable = Expr<unknown> & { readonly [REVEALED]?: never; readonly [HASHED]?: never };
+/** What `reveal()` gives for a secret column that holds JSON. */
 export interface RevealedJson<out T> extends JsonExpr<T>, Marked {}
 
 /** A secret column. It is no expression, so it is neither selected nor compared by mistake. */
@@ -158,21 +149,32 @@ type Column<C, N, Whole = C> = C extends { readonly __select__: never; readonly 
       ? NullOf<Whole, N>
       : Expr<SelectOf<Whole> | N>;
 /** The columns of a source; `N` is `null` where a join can leave the source out. */
-export type Columns<T, N = never> = { readonly [C in keyof T]-?: Column<T[C], N> } & { readonly [SOURCE]?: Source<T, N> };
+export type Columns<T, N = never, DB = unknown, Name = never> = { readonly [C in keyof T]-?: Column<T[C], N> } & {
+  readonly [SOURCE]?: QuerySource<T, N, DB, Name>;
+};
 
-/** One table a query reads: its row type, and `null` when a join can leave it out. */
-export interface Source<T, N> {
+/**
+ * One table a query reads: its row type, `null` when a join can leave it out, the schema it is part of and its name there.
+ * You do not write it: it is what the compiler names in the declaration of a method that returns a query.
+ */
+export interface QuerySource<T, N, DB = unknown, Name = never> {
   readonly table: T;
   readonly nullable: N;
+  readonly db: DB;
+  readonly name: Name;
 }
 /** The sources a query can name, by alias. */
-export type Scope = Record<string, Source<any, any>>;
+export type Scope = Record<string, QuerySource<any, any, any, any>>;
 /** What a callback gets: the columns of every source. */
-export type View<S> = { readonly [A in keyof S]: S[A] extends Source<infer T, infer N> ? Columns<T, N> : never };
-type Nullable<S> = { [A in keyof S]: S[A] extends Source<infer T, any> ? Source<T, null> : never };
+export type View<S> = {
+  readonly [A in keyof S]: S[A] extends QuerySource<infer T, infer N, infer DB, infer Name> ? Columns<T, N, DB, Name> : never;
+};
+type Nullable<S> = {
+  [A in keyof S]: S[A] extends QuerySource<infer T, any, infer DB, infer Name> ? QuerySource<T, null, DB, Name> : never;
+};
 /** `{ alias: 'table' }`, as `from` and the joins take it. */
 export type SourceArg<DB> = Readonly<Record<string, keyof DB & string>>;
-type Added<DB, J, N> = { [A in keyof J]: Source<J[A] extends keyof DB ? DB[J[A]] : never, N> };
+type Added<DB, J, N> = { [A in keyof J]: QuerySource<J[A] extends keyof DB ? DB[J[A]] : never, N, DB, J[A]> };
 /** An alias that is taken cannot be joined again. */
 type Free<S> = { readonly [A in keyof S]?: never };
 type IsUnion<T, U = T> = [T] extends [never] ? false : T extends unknown ? ([U] extends [T] ? false : true) : never;
@@ -192,39 +194,60 @@ export type RowOf<Sel> = Flat<
   }
 >;
 /** Every readable column of a table: what a query without a `select()` selects. */
-export type AllOf<T> = { [C in ReadableKeys<T>]: Extract<Column<T[C], never>, Value<unknown>> };
+type AllOf<T> = { [C in ReadableKeys<T>]: Extract<Column<T[C], never>, Value<unknown>> };
 
-/** NULL counts as the largest value in both. */
+/** NULL counts as the largest value in both, unless {@link OrderOptions} places it. */
 export type Direction = 'asc' | 'desc';
+/** Where the rows go in which the value is NULL, whatever the direction: the same on every database. */
+export interface OrderOptions {
+  readonly nulls?: 'first' | 'last' | undefined;
+}
+/**
+ * What `whereIf()` asks of its condition: nothing, unless the value can be `false` and the condition does not take it. `false` is a
+ * value and adds the condition, so a condition that ignores a switch would hold with the switch off too.
+ */
+export type Switch<V, F> = 0 extends 1 & V
+  ? unknown
+  : false extends V
+    ? F extends (...given: infer P) => unknown
+      ? P['length'] extends 0 | 1
+        ? readonly ['false adds the condition too: pass undefined to leave it out, or take the value as the second parameter']
+        : unknown
+      : unknown
+    : unknown;
 /** A query over named sources before its `select()`. */
-export interface From<DB, S extends Scope> {
+export interface QueryFrom<DB, S extends Scope> {
   /** A query is never awaited itself: with this signature `await query` does not compile, and at run time it throws. */
   then(notAwaited: never): void;
   innerJoin<const J extends SourceArg<DB>>(
     source: J & Free<S> & One<J>,
     on: (sources: View<S & Added<DB, J, never>>) => Condition,
-  ): From<DB, S & Added<DB, J, never>>;
+  ): QueryFrom<DB, S & Added<DB, J, never>>;
   leftJoin<const J extends SourceArg<DB>>(
     source: J & Free<S> & One<J>,
     on: (sources: View<S & Added<DB, J, never>>) => Condition,
-  ): From<DB, S & Added<DB, J, null>>;
+  ): QueryFrom<DB, S & Added<DB, J, null>>;
   rightJoin<const J extends SourceArg<DB>>(
     source: J & Free<S> & One<J>,
     on: (sources: View<S & Added<DB, J, never>>) => Condition,
-  ): From<DB, Nullable<S> & Added<DB, J, never>>;
+  ): QueryFrom<DB, Nullable<S> & Added<DB, J, never>>;
   fullJoin<const J extends SourceArg<DB>>(
     source: J & Free<S> & One<J>,
     on: (sources: View<S & Added<DB, J, never>>) => Condition,
-  ): From<DB, Nullable<S> & Added<DB, J, null>>;
+  ): QueryFrom<DB, Nullable<S> & Added<DB, J, null>>;
   /** Conditions of several calls all hold. Chain them: `a && b` in one callback is `b` alone. */
   where(condition: (sources: View<S>) => Condition): this;
-  whereIf<V>(value: V, condition: (sources: View<S>, value: NonNullable<V>) => Condition): this;
-  orderBy(by: (sources: View<S>) => Sortable, direction?: Direction): this;
-  select<Sel extends Selection>(columns: (sources: View<S>) => Sel): Query<RowOf<Sel>, Sel>;
+  /** Adds the condition unless `value` is `undefined` or `null`, and hands it on. `false`, `0` and `''` add it. */
+  whereIf<V, F extends (sources: View<S>, value: NonNullable<V>) => Condition>(value: V, condition: F & Switch<V, F>): this;
+  orderBy(by: (sources: View<S>) => Sortable, direction?: Direction, options?: OrderOptions): this;
+  select<Sel extends Selection>(columns: (sources: View<S>) => Sel): SelectQuery<RowOf<Sel>, Sel>;
 }
 
-/** `Sel` keeps the expressions of the selection a query was built with. */
-export interface Query<Row, Sel = unknown> {
+/**
+ * A query that can run: `rows()`, `first()`. Take it in a helper as `SelectQuery<{ id: number }>`. `Sel` keeps the expressions of
+ * the selection it was built with.
+ */
+export interface SelectQuery<Row, Sel = unknown> {
   readonly [COLUMNS]?: Sel;
   /** A query is never awaited itself: with this signature `await query` does not compile, and at run time it throws. */
   then(notAwaited: never): void;
@@ -232,19 +255,53 @@ export interface Query<Row, Sel = unknown> {
   offset(count: number): this;
   /** Runs the query. A builder is never awaited itself. */
   rows(): Promise<Row[]>;
+  /** The first row, or `undefined`. */
   first(): Promise<Row | undefined>;
+  /** The first row of a query that always finds one. Without a row it throws a plain `Error`: a defect of the app, not an answer. */
   firstOrThrow(): Promise<Row>;
 }
 /** A query over one table: it can run at once, with every readable column. */
-export interface TableQuery<T, Row, Sel = unknown> extends Query<Row, Sel> {
+export interface TableSelectQuery<DB, Name extends keyof DB, Row, Sel = unknown> extends SelectQuery<Row, Sel> {
   /** Conditions of several calls all hold. Chain them: `a && b` in one callback is `b` alone. */
-  where(condition: (table: Columns<T>) => Condition): this;
-  whereIf<V>(value: V, condition: (table: Columns<T>, value: NonNullable<V>) => Condition): this;
-  orderBy(by: (table: Columns<T>) => Sortable, direction?: Direction): this;
-  select<Sel extends Selection>(columns: (table: Columns<T>) => Sel): TableQuery<T, RowOf<Sel>, Sel>;
+  where(condition: (table: Columns<DB[Name], never, DB, Name>) => Condition): this;
+  /** Adds the condition unless `value` is `undefined` or `null`, and hands it on. `false`, `0` and `''` add it. */
+  whereIf<V, F extends (table: Columns<DB[Name], never, DB, Name>, value: NonNullable<V>) => Condition>(
+    value: V,
+    condition: F & Switch<V, F>,
+  ): this;
+  orderBy(by: (table: Columns<DB[Name], never, DB, Name>) => Sortable, direction?: Direction, options?: OrderOptions): this;
+  select<Sel extends Selection>(
+    columns: (table: Columns<DB[Name], never, DB, Name>) => Sel,
+  ): TableSelectQuery<DB, Name, RowOf<Sel>, Sel>;
 }
+/** A column that is neither inserted nor updated, as the tables a module only reads have them. */
+type OnlyRead<S> = {
+  readonly __select__: S;
+  readonly __insert__: never;
+  readonly __update__: never;
+};
+/** Secret columns stay out of a table that is only read. */
+type WithoutSecret<C> = C extends { readonly __select__: infer S } ? ([S] extends [never] ? OnlyRead<never> : C) : C;
+/**
+ * `ModuleTables` keeps only what a column of another module's table reads as, and with that loses that it holds a time or JSON. So
+ * such a column is taken from the app's `Tables` again when it reads the same there.
+ */
+type Restored<C, O> = [C] extends [OnlyRead<infer S>]
+  ? [SelectOf<O>] extends [S]
+    ? [S] extends [SelectOf<O>]
+      ? WithoutSecret<O>
+      : C
+    : C
+  : C;
+type OriginalOf<All, T, C> = T extends keyof All ? (C extends keyof All[T] ? All[T][C] : unknown) : unknown;
+/**
+ * The tables of `DB` as a query reads them; `All` are the tables of the app. You do not write it: it is what the compiler names in
+ * the declaration of a method that returns a query.
+ */
+export type ReadsOf<DB, All = Tables> = { [T in keyof DB]: { [C in keyof DB[T]]: Restored<DB[T][C], OriginalOf<All, T, C>> } };
+
 /** The entry of the read builder for the tables of `DB`. */
 export interface Reads<DB> {
-  from<const T extends keyof DB & string>(table: T & OneName<T>): TableQuery<DB[T], RowOf<AllOf<DB[T]>>, AllOf<DB[T]>>;
-  from<const J extends SourceArg<DB>>(source: J & One<J>): From<DB, Added<DB, J, never>>;
+  from<const T extends keyof DB & string>(table: T & OneName<T>): TableSelectQuery<DB, T, RowOf<AllOf<DB[T]>>, AllOf<DB[T]>>;
+  from<const J extends SourceArg<DB>>(source: J & One<J>): QueryFrom<DB, Added<DB, J, never>>;
 }

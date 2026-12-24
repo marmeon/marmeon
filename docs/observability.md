@@ -95,7 +95,8 @@ them, `Redactor.query()` masks each of them, and the error page hides them. Open
 all. Two kinds of statement are marked as well, because the process may not know all the tables with secret columns then: one
 before the connection's first query of the app or its readiness check has loaded them, such as a session written on the
 [infrastructure connection](database.md#infrastructure-connections) in a process's first request, and every statement of the
-process while a migration run of it holds the migration lock.
+process while a migration run of it holds the migration lock. In a query of `@marmeon/database/query`, `reveal()` and
+`equalsHash()` set the mark, whatever the process knows of the table.
 
 The flag goes by the table's name: a table the query builder names, or, in raw SQL, the table's name as a word of the text. A
 statement that reads a value through a view, or reads or writes a copy in another table, is not marked, and a value written into the

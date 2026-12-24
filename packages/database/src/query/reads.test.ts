@@ -759,6 +759,73 @@ describe.each(drivers)('the read builder on %s', (driver) => {
       differs: { sqlite: ids(5, 1, 2, 3, 4), mysql: ids(5, 1, 2, 3, 4) },
     });
 
+    const placed = (direction: 'asc' | 'desc', nulls: 'first' | 'last') => ({
+      kysely: () =>
+        db
+          .selectFrom('twin_users')
+          .select('id')
+          .orderBy(sql`(age is null)`, nulls === 'first' ? 'desc' : 'asc')
+          .orderBy('age', direction)
+          .orderBy('id')
+          .execute(),
+      builder: () =>
+        reads
+          .from('twin_users')
+          .select((u) => ({ id: u.id }))
+          .orderBy((u) => u.age, direction, { nulls })
+          .orderBy((u) => u.id)
+          .rows(),
+    });
+
+    twin('NULL comes first going up when it is placed there', { ...placed('asc', 'first'), rows: ids(3, 4, 2, 1, 5) });
+    twin('NULL comes last going up when it is placed there', { ...placed('asc', 'last'), rows: ids(2, 1, 5, 3, 4) });
+    twin('NULL comes first going down when it is placed there', { ...placed('desc', 'first'), rows: ids(3, 4, 5, 1, 2) });
+    twin('NULL comes last going down when it is placed there', { ...placed('desc', 'last'), rows: ids(5, 1, 2, 3, 4) });
+
+    it('places NULL of a named source too, and refuses another place before anything is sent', async () => {
+      const joined = (options?: unknown) =>
+        reads
+          .from({ u: 'twin_users' })
+          .leftJoin({ p: 'twin_posts' }, ({ u, p }) => p.user_id.eq(u.id))
+          .orderBy(({ p }) => p.views, undefined, options as { nulls: 'first' })
+          .orderBy(({ u }) => u.id)
+          .select(({ p }) => ({ views: p.views }))
+          .rows();
+      const values = async (options?: unknown) => (await joined(options)).map((row) => row.views);
+
+      expect(await values({ nulls: 'first' })).toEqual([null, null, null, 0, 3, 10]);
+      expect(await values({})).toEqual([0, 3, 10, null, null, null]);
+      expect(await values(Object.assign(Object.create(null) as object, { nulls: 'first' }))).toEqual([
+        null,
+        null,
+        null,
+        0,
+        3,
+        10,
+      ]);
+      log.length = 0;
+      for (const options of [
+        null,
+        'last',
+        { nulls: null },
+        { nulls: 'last, (select 1)' },
+        { null: 'last' },
+        { nulls: undefined, null: 'last' },
+        ['last'],
+        new Date(),
+        new Map(),
+        Promise.resolve(),
+        new Number(1),
+        reads.from('twin_users'),
+        reads,
+        Object.create({ null: 'last' }) as object,
+      ])
+        await expect((async () => values(options))()).rejects.toThrow(
+          new TypeError("orderBy() takes where NULL goes as { nulls: 'first' } or { nulls: 'last' }."),
+        );
+      expect(log).toEqual([]);
+    });
+
     const views = (pairs: [number, number | null][]) => pairs.map(([id, value]) => ({ id, views: value }));
     const last = views([
       [2, 0],
@@ -823,7 +890,9 @@ describe.each(drivers)('the read builder on %s', (driver) => {
         post()
           .where((p) => p.id.eq(99))
           .firstOrThrow(),
-      ).rejects.toThrow('the query found no row');
+      ).rejects.toThrow(
+        'firstOrThrow() found no row. It is for a query that always finds one: use first() where a row can be missing.',
+      );
     });
   });
 
@@ -1683,6 +1752,7 @@ describe.each(drivers)('the read builder on %s', (driver) => {
         return captured;
       },
       query: () => reads.from('twin_users'),
+      root: () => reads,
       source: () => {
         let captured: unknown;
 
@@ -1709,6 +1779,57 @@ describe.each(drivers)('the read builder on %s', (driver) => {
       set: (x) => db.updateTable('twin_posts').set({ title: x }).where('id', '=', 0).execute(),
       'JSON.stringify': (x) => JSON.stringify({ deep: [x] }),
     };
+
+    it('refuses the `Database` itself as a value of its own builder, saying so', async () => {
+      const root = reads as never;
+      const message =
+        'The `Database` of `@marmeon/database/query` cannot be used as a value of a query: a query starts with its from().';
+      const from = () => reads.from('twin_users') as any;
+      const attempts: (() => any)[] = [
+        () => from().where((u: any) => u.name.eq(root)),
+        () => from().where((u: any) => u.name.in([root])),
+        () => from().where(() => root),
+        () => from().select(() => root),
+        () => from().select(() => ({ x: root })),
+        () => from().orderBy(() => root),
+        () => (reads as any).from(root),
+      ];
+
+      log.length = 0;
+      for (const attempt of attempts) await expect((async () => attempt().rows())()).rejects.toThrow(new TypeError(message));
+      expect(log).toEqual([]);
+      expect(Object.keys(reads)).toEqual([]);
+      expect(Object.isFrozen(reads)).toBe(true);
+    });
+
+    it('says that the two builders do not mix, and names no import that does not exist', async () => {
+      const along = 'The two builders do not mix: write the whole query with one of them.';
+
+      await expect((async () => sql`select ${reads as never}`.execute(db))()).rejects.toThrow(
+        new TypeError(`This expression comes from \`@marmeon/database/query\`, the query from \`@marmeon/database\`. ${along}`),
+      );
+      expect(() => JSON.stringify(reads)).toThrow(
+        new TypeError(
+          `A \`Database\` of \`@marmeon/database/query\` cannot be turned into JSON: a query starts with its from(). As a value or in a list of a Kysely query, it comes from the other entry point than the query. ${along}`,
+        ),
+      );
+    });
+
+    it('does not lead a missing value into the open form of a condition', async () => {
+      const missing = undefined as never;
+
+      await expect(
+        (async () =>
+          reads
+            .from('twin_users')
+            .where((u) => u.id.eq(missing))
+            .rows())(),
+      ).rejects.toThrow(
+        new TypeError(
+          'The value to compare with is undefined. Only where a condition may be left out, use whereIf(): it drops the condition, and the query then returns every row.',
+        ),
+      );
+    });
 
     it.each(Object.keys(made).flatMap((what) => Object.keys(uses).map((use) => [what as keyof typeof made, use] as const)))(
       'refuses a %s of the builder in %s of Kysely',

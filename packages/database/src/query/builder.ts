@@ -26,10 +26,17 @@ import {
   type SelectNode,
   type Source,
 } from './nodes.ts';
-import { asJson, checkText, hashParam, mixedIn, mixedOut, paramOf } from './operands.ts';
+import { asJson, checkText, hashParam, mixedIn, mixedOut, paramOf, rootAsJson } from './operands.ts';
 import { render } from './render.ts';
 import { runStatement } from './statement.ts';
-import type { Expr, From as FromType, Query as QueryType, Reads, SecretColumn, TableQuery as TableQueryType } from './types.ts';
+import type {
+  Expr,
+  QueryFrom as FromType,
+  Reads,
+  SecretColumn,
+  SelectQuery as QueryType,
+  TableSelectQuery as TableQueryType,
+} from './types.ts';
 
 type Columns = object;
 type Condition = (columns: Columns) => unknown;
@@ -90,6 +97,10 @@ const hasNode = (value: unknown): boolean =>
 /** The builder's own objects first: they answer `toOperationNode` too. */
 function refuseForeign(value: unknown): void {
   if (typeof value === 'object' && value !== null && sources.has(value)) throw new TypeError(sourceMessage(value));
+  if (value instanceof Root)
+    throw new TypeError(
+      'The `Database` of `@marmeon/database/query` cannot be used as a value of a query: a query starts with its from().',
+    );
   if (BuilderObject.is(value)) {
     if (!nodeOf(value)) throw new TypeError('A query cannot be used as a value of another query.');
   } else if (hasNode(value)) mixedIn();
@@ -240,12 +251,32 @@ function filtered(node: SelectNode, columns: Columns, condition: Condition): Sel
   return select({ ...node, where: logic('and', [...parts, part]) });
 }
 
-function ordered(node: SelectNode, columns: Columns, by: Condition, direction: unknown = 'asc'): SelectNode {
+function placedNulls(options: unknown): 'first' | 'last' | undefined {
+  if (options === undefined) return undefined;
+
+  const prototype: unknown = typeof options === 'object' && options !== null ? Object.getPrototypeOf(options) : undefined;
+
+  // Only a plain object with no other key: `{ null: 'last' }` would otherwise place NULL where nobody asked.
+  if (
+    (prototype === Object.prototype || prototype === null) &&
+    Reflect.ownKeys(options as object).every((key) => key === 'nulls')
+  ) {
+    const { nulls } = options as { nulls?: unknown };
+
+    // It becomes text of the statement.
+    if (nulls === undefined || nulls === 'first' || nulls === 'last') return nulls;
+  }
+
+  throw new TypeError("orderBy() takes where NULL goes as { nulls: 'first' } or { nulls: 'last' }.");
+}
+
+function ordered(node: SelectNode, columns: Columns, by: Condition, direction: unknown = 'asc', options?: unknown): SelectNode {
   // The direction becomes text of the statement.
   if (direction !== 'asc' && direction !== 'desc') throw new TypeError("orderBy() takes the direction 'asc' or 'desc'.");
+  const nulls = placedNulls(options);
   const expression = expressionOf(by(columns), 'orderBy', 'a column or a condition');
 
-  return select({ ...node, order: [...node.order, order(expression, direction)] });
+  return select({ ...node, order: [...node.order, order(expression, direction, nulls)] });
 }
 
 function selected(node: SelectNode, columns: Columns, choose: Condition): SelectNode {
@@ -363,7 +394,10 @@ class SelectQuery extends Unawaited implements Members<QueryType<unknown>> {
   async firstOrThrow(): Promise<Record<string, unknown>> {
     const row = await this.first();
 
-    if (!row) throw new Error('firstOrThrow(): the query found no row.');
+    if (!row)
+      throw new Error(
+        'firstOrThrow() found no row. It is for a query that always finds one: use first() where a row can be missing.',
+      );
 
     return row;
   }
@@ -376,7 +410,7 @@ class SelectQuery extends Unawaited implements Members<QueryType<unknown>> {
   }
 }
 
-class TableQuery extends SelectQuery implements Members<TableQueryType<unknown, unknown>> {
+class TableQuery extends SelectQuery implements Members<TableQueryType<Record<string, unknown>, string, unknown>> {
   #columns(): Columns {
     return columnsOf(nodeIn(this).from);
   }
@@ -389,8 +423,8 @@ class TableQuery extends SelectQuery implements Members<TableQueryType<unknown, 
     return value === undefined || value === null ? this : this.where((columns) => condition(columns, value));
   }
 
-  orderBy(by: Condition, direction?: unknown): this {
-    return next<this>(this, ordered(nodeIn(this), this.#columns(), by, direction));
+  orderBy(by: Condition, direction?: unknown, options?: unknown): this {
+    return next<this>(this, ordered(nodeIn(this), this.#columns(), by, direction, options));
   }
 
   select(columns: Condition): TableQuery {
@@ -446,8 +480,8 @@ class FromQuery extends Unawaited implements Members<FromType<unknown, {}>> {
     return value === undefined || value === null ? this : this.where((columns) => condition(columns, value));
   }
 
-  orderBy(by: Condition, direction?: unknown): this {
-    return next<this>(this, ordered(nodeIn(this), this.#views(), by, direction));
+  orderBy(by: Condition, direction?: unknown, options?: unknown): this {
+    return next<this>(this, ordered(nodeIn(this), this.#views(), by, direction, options));
   }
 
   select(columns: Condition): SelectQuery {
@@ -455,19 +489,38 @@ class FromQuery extends Unawaited implements Members<FromType<unknown, {}>> {
   }
 }
 
+/** Where a query starts. A `Database` is one of these, so it is refused where a value is meant, as every object of the builder is. */
+class Root extends BuilderObject {
+  readonly #connection: Connection;
+
+  constructor(own: typeof OWN, connection: Connection) {
+    checkOwn(own);
+    super();
+    this.#connection = connection;
+    Object.freeze(this);
+  }
+
+  override toJSON(): never {
+    return rootAsJson();
+  }
+
+  from(given: unknown): TableQuery | FromQuery {
+    if (typeof given === 'string') return new TableQuery(OWN, this.#connection, select({ from: source(given, given, false) }));
+
+    return new FromQuery(OWN, this.#connection, select({ from: namedSource(given, 'from') }));
+  }
+}
+
 // SECURITY: nobody puts a method or a `constructor` of their own in front of one of the builder's.
-for (const made of [BuilderObject, Expression, Unawaited, SelectQuery, TableQuery, FromQuery]) {
+for (const made of [BuilderObject, Expression, Unawaited, SelectQuery, TableQuery, FromQuery, Root]) {
   Object.freeze(made);
   Object.freeze(made.prototype);
 }
 
-/** `connection` is asked for every run, so an open transaction is joined. */
+/**
+ * `connection` is asked for every run: after `connections.destroy()` a query then says that the app shut down. Joining a
+ * transaction does not depend on it.
+ */
 export function readsOn<DB>(connection: Connection): Reads<DB> {
-  const from = (given: unknown) => {
-    if (typeof given === 'string') return new TableQuery(OWN, connection, select({ from: source(given, given, false) }));
-
-    return new FromQuery(OWN, connection, select({ from: namedSource(given, 'from') }));
-  };
-
-  return Object.freeze({ from }) as unknown as Reads<DB>;
+  return new Root(OWN, connection) as unknown as Reads<DB>;
 }

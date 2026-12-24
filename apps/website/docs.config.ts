@@ -153,6 +153,7 @@ export default defineDocs({
       pages: [
         { slug: 'database', label: 'Getting Started' },
         { slug: 'queries', label: 'Repositories & Queries' },
+        { slug: 'query-builder', label: 'Query Builder' },
         { slug: 'pagination', label: 'Pagination' },
         { slug: 'migrations', label: 'Migrations' },
         { slug: 'seeding', label: 'Seeding & Factories' },

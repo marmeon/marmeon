@@ -10,6 +10,7 @@ import {
   memberStatus,
   memberUsage,
   nameProblems,
+  type NameLists,
   runApi as runApiWithLists,
   runtimeItems,
   snapshotPackage,
@@ -19,7 +20,7 @@ import {
 } from './api.ts';
 import { IMPLEMENTATION_IMPORTERS, IMPLEMENTATION_ONLY, implementationProblems } from './api-implementation.ts';
 import { INTERNAL_EXCEPTIONS } from './api-internal.ts';
-import { SAME_VALUE } from './api-names.ts';
+import { PARALLEL_ENTRIES, SAME_VALUE } from './api-names.ts';
 import { SPAN_EXCEPTIONS } from './api-spans.ts';
 import { compareSnapshots, parseSnapshot, type ApiItem } from './api-snapshot.ts';
 import { INTERNAL } from './check-source.ts';
@@ -29,7 +30,7 @@ import { tempDir } from './test/temp-dir.js';
 const repository = fileURLToPath(new URL('..', import.meta.url));
 
 /** The fixtures are no framework: the real exceptions would be stale in them. */
-const NO_NAMES = { sameValue: {} };
+const NO_NAMES = { sameValue: {}, parallel: [] };
 /** The import specifier of the fixture's `./internal` entry, written so that check:source does not read it as an import of ours. */
 const DEMO_INTERNAL = `@marmeon/demo${INTERNAL}`;
 /** Another package takes `c` from `./internal`, the one name the fixtures export there. */
@@ -1600,8 +1601,83 @@ describe('one exported name, one declaration', () => {
     expect(names(packages, { sameValue: { Foo: 'the same value' } })).toHaveLength(1);
   });
 
-  it('keeps the list of the repository to the agreed exceptions', () => {
+  describe('of two parallel entry points', () => {
+    const LIST = [{ package: '@x/a', entries: ['.', './query'] as const, names: { Foo: 'moves by its import' } }];
+    /** The declarations of package `a` by subpath, and other packages by their `index.d.ts`; `parallel` is the list. */
+    const parallelNames = (
+      entries: Record<string, string>,
+      others: Record<string, string> = {},
+      parallel: NameLists['parallel'] = LIST,
+    ) => {
+      const root = tempDir('marmeon-api-');
+      const write = (directory: string, files: Record<string, string>) => {
+        const dir = join(root, 'packages', directory);
+        const exports: Record<string, { types: string }> = {};
+
+        mkdirSync(join(dir, 'dist'), { recursive: true });
+        for (const [subpath, text] of Object.entries(files)) {
+          const file = subpath === '.' ? 'index.d.ts' : `${subpath.slice(2)}.d.ts`;
+
+          writeFileSync(join(dir, 'dist', file), text);
+          if (subpath !== './shared') exports[subpath] = { types: `./dist/${file}` };
+        }
+
+        writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@x/${directory}`, version: '0.0.0', exports }));
+      };
+
+      write('a', entries);
+      for (const [directory, text] of Object.entries(others)) write(directory, { '.': text });
+
+      return nameProblems(frameworkPackages(root), { ...NO_NAMES, parallel });
+    };
+    const foo = (field: string) => `export interface Foo { ${field}: 1 }\n`;
+
+    it('lets a listed name be one declaration in each', () => {
+      expect(parallelNames({ '.': foo('a'), './query': foo('b') })).toEqual([]);
+    });
+
+    it('refuses a name that is not listed', () => {
+      const bar = (field: string) => `${foo(field)}export interface Bar { ${field}: 1 }\n`;
+
+      expect(parallelNames({ '.': bar('a'), './query': bar('b') })).toEqual([
+        '`Bar` is exported as two declarations: @x/a (src/index.ts) and @x/a (src/query.ts) — rename one (CONTRIBUTING › The API snapshot)',
+      ]);
+    });
+
+    it('refuses a third declaration, also one with the text of another', () => {
+      const pair = { '.': foo('a'), './query': foo('b') };
+
+      expect(parallelNames({ ...pair, './more': foo('c') })).toEqual([expect.stringContaining('exported as 3 declarations')]);
+      expect(parallelNames(pair, { b: foo('c') })).toEqual([expect.stringContaining('exported as 3 declarations')]);
+      expect(parallelNames(pair, { b: foo('a') })).toEqual([expect.stringContaining('`Foo` is exported as two declarations')]);
+    });
+
+    it('refuses the name in another pair of entry points, and in another package', () => {
+      expect(parallelNames({ '.': foo('a'), './other': foo('b') })).toHaveLength(1);
+      expect(parallelNames({ './other': foo('a'), './query': foo('b') })).toHaveLength(1);
+      expect(parallelNames({ '.': foo('a') }, { b: foo('b') })).toHaveLength(1);
+      expect(parallelNames({ '.': 'export {};\n' }, { b: foo('a'), c: foo('b') })).toHaveLength(1);
+    });
+
+    it('refuses a declaration that more than its own entry point exports', () => {
+      const shared = { './shared': foo('a'), './query': foo('b'), '.': "export type { Foo } from './shared.ts';\n" };
+
+      expect(parallelNames(shared)).toEqual([]);
+      expect(parallelNames({ ...shared, './more': "export type { Foo } from './shared.ts';\n" })).toHaveLength(1);
+    });
+
+    it('names an entry that no longer collides', () => {
+      expect(parallelNames({ '.': foo('a'), './query': 'export {};\n' })).toEqual([
+        '`Foo` is listed in PARALLEL_ENTRIES but no longer collides — delete the line',
+      ]);
+    });
+  });
+
+  it('keeps the lists of the repository to the agreed exceptions', () => {
     expect(Object.keys(SAME_VALUE).sort()).toEqual(['RevalidateOnBack', 'Translator']);
+    expect(
+      PARALLEL_ENTRIES.map(({ package: name, entries, names: listed }) => [name, entries, Object.keys(listed).sort()]),
+    ).toEqual([['@marmeon/database', ['.', './query'], ['Database', 'SelectQuery']]]);
   });
 });
 
