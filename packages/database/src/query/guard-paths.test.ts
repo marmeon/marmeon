@@ -6,13 +6,19 @@ import { Migrator } from '../migrations/migrator.ts';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 import { checkColumn, below, mayStand, type ExpressionKind, type Naming, type Position } from './guard.ts';
 import {
+  aggregate,
+  coalesce,
   column,
   compare,
   contains,
+  derived,
   equalsHash,
+  exists,
   inList,
+  inQuery,
   join,
   logic,
+  not,
   nullCheck,
   order,
   output,
@@ -20,6 +26,7 @@ import {
   revealed,
   select,
   source,
+  sqlPiece,
   type ExpressionNode,
   type SelectNode,
   type Source,
@@ -44,15 +51,27 @@ function nested(over: (from: Source) => Partial<SelectNode>): SelectNode {
   return select({ from, columns: [output('id', column(from, 'id'))], ...over(from) });
 }
 
+type Compares = 'order' | 'group' | 'distinct' | 'aggregate';
 /** What a wrapper takes and gives: the types have to fit, so that no tree is refused for its types. */
 type Type = 'text' | 'boolean' | 'number';
 interface Wrapper {
   takes: Type | 'any';
   /** `same`: what it is given. */
-  gives: Type | 'same';
-  /** The part stands in an order. */
-  sorts?: true;
+  /** `any`: SQL of the app, which fits everywhere. */
+  gives: Type | 'same' | 'any';
+  /** The part stands where a comparison of the rows would tell a secret. */
+  compares?: Compares;
   make(part: ExpressionNode, boolean: boolean): ExpressionNode;
+}
+
+const of = (from: Source) => nullCheck(true, column(from, 'id'));
+const counted = compare('gt', aggregate('count'), param(0));
+
+/** One column of a query that is read like a table. */
+function overDerived(query: SelectNode, name: string): SelectNode {
+  const from = derived(query, `d${aliases++}`);
+
+  return select({ from, columns: [output(name, column(from, name))] });
 }
 
 const value = (boolean: boolean) => param(boolean ? true : 'a');
@@ -80,7 +99,98 @@ const BY_KIND = {
     "contains 'É'": { takes: 'text', gives: 'boolean', make: (x) => contains(x, 'É') },
     "contains ''": { takes: 'text', gives: 'boolean', make: (x) => contains(x, '') },
   },
+  not: {
+    not: { takes: 'boolean', gives: 'boolean', make: (x) => not(x) },
+  },
+  coalesce: {
+    'coalesce of': { takes: 'any', gives: 'same', make: (x, b) => coalesce(x, value(b)) },
+    'coalesce fallback': { takes: 'any', gives: 'same', make: (x, b) => coalesce(column(u, b ? 'active' : 'name'), x) },
+  },
+  sql: {
+    sql: { takes: 'any', gives: 'any', make: (x) => sqlPiece(['', ' is null'], [nullCheck(true, x)]) },
+    // The query stands where the piece does: what compares rows outside holds inside it.
+    'sql around a query': {
+      takes: 'any',
+      gives: 'any',
+      make: (x) => sqlPiece(['exists ', ''], [nested(() => ({ columns: [output('x', x)] }))]),
+    },
+  },
+  exists: {
+    'exists output': { takes: 'any', gives: 'boolean', make: (x) => exists(nested(() => ({ columns: [output('x', x)] }))) },
+    'exists where': { takes: 'boolean', gives: 'boolean', make: (x) => exists(nested(() => ({ where: x }))) },
+  },
+  'in-query': {
+    'in-query left': {
+      takes: 'text',
+      gives: 'boolean',
+      make: (x) =>
+        inQuery(
+          x,
+          nested((from) => ({ columns: [output('x', column(from, 'title'))] })),
+        ),
+    },
+    'in-query output': {
+      takes: 'text',
+      gives: 'boolean',
+      make: (x) =>
+        inQuery(
+          column(u, 'name'),
+          nested(() => ({ columns: [output('x', x)] })),
+        ),
+    },
+  },
+  aggregate: {
+    // In a select of its own, beside a column of it: an aggregate of outer columns alone is refused.
+    'aggregate count': {
+      takes: 'any',
+      gives: 'number',
+      compares: 'aggregate',
+      make: (x) =>
+        nested((from) => ({ columns: [output('n', aggregate('count', logic('and', [nullCheck(true, x), of(from)])))] })),
+    },
+    'aggregate max': {
+      takes: 'text',
+      gives: 'text',
+      compares: 'aggregate',
+      make: (x) => nested((from) => ({ columns: [output('n', aggregate('max', coalesce(column(from, 'title'), x)))] })),
+    },
+  },
   select: {
+    'select group': {
+      takes: 'any',
+      gives: 'number',
+      compares: 'group',
+      make: (x) => nested(() => ({ columns: [output('n', aggregate('count'))], group: [nullCheck(true, x)] })),
+    },
+    'select having': {
+      takes: 'boolean',
+      gives: 'number',
+      make: (x) => nested(() => ({ columns: [output('n', aggregate('count'))], having: logic('or', [counted, x]) })),
+    },
+    'select distinct': {
+      takes: 'any',
+      gives: 'same',
+      compares: 'distinct',
+      make: (x) => nested(() => ({ distinct: true, columns: [output('x', x)] })),
+    },
+    'derived where': {
+      takes: 'boolean',
+      gives: 'number',
+      make: (x) =>
+        overDerived(
+          nested(() => ({ where: x })),
+          'id',
+        ),
+    },
+    'derived output': {
+      takes: 'any',
+      gives: 'number',
+      make: (x) =>
+        overDerived(
+          nested((from) => ({ columns: [output('id', column(from, 'id')), output('x', x)] })),
+          'id',
+        ),
+    },
     'select output': { takes: 'any', gives: 'same', make: (x) => nested(() => ({ columns: [output('x', x)] })) },
     'select where': { takes: 'boolean', gives: 'number', make: (x) => nested(() => ({ where: x })) },
     'select on': {
@@ -88,13 +198,33 @@ const BY_KIND = {
       gives: 'number',
       make: (x) => nested(() => ({ joins: [join('inner', source('twin_posts', `j${aliases++}`, true), x)] })),
     },
-    'select order': { takes: 'any', gives: 'number', sorts: true, make: (x) => nested(() => ({ order: [order(x, 'asc')] })) },
+    'select order': {
+      takes: 'any',
+      gives: 'number',
+      compares: 'order',
+      make: (x) => nested(() => ({ order: [order(x, 'asc')] })),
+    },
   },
 } satisfies Record<ExpressionKind, Record<string, Wrapper>>;
 const WRAPPERS: [string, Wrapper][] = Object.values(BY_KIND).flatMap((of) => Object.entries(of) as [string, Wrapper][]);
 
+const COMPARES = new Map(WRAPPERS.flatMap(([name, { compares }]) => (compares ? [[name, compares] as const] : [])));
+
 /** What goes around a number without a parameter of another type. */
-const OVER_A_NUMBER = ['null-check', 'in []', 'select output', 'select order'];
+const OVER_A_NUMBER = [
+  'null-check',
+  'in []',
+  'sql',
+  'exists output',
+  'aggregate count',
+  'select output',
+  'select order',
+  'select group',
+  'select distinct',
+  'derived output',
+];
+/** What holds no value: the groups are of columns alone, so the control has nothing else to render there. */
+const GROUPS_ONLY = ['null-check', 'coalesce fallback', 'sql'];
 const fits = (name: string, wrapper: Wrapper, part: Type) =>
   part === 'number' ? OVER_A_NUMBER.includes(name) : wrapper.takes === 'any' || wrapper.takes === part;
 
@@ -123,19 +253,27 @@ const LEAVES: Record<Leaf, { type: Type; make(): ExpressionNode }> = {
 const NOT_SENT = 'The query was not sent.';
 const SELECTED = `this query selects it without asking. Read it with reveal() where its value is needed, or compare a hash with equalsHash(). ${NOT_SENT}`;
 const CONDITION = `this query has a condition on it without asking. Compare a hash with equalsHash(), or ask for the column with reveal(). ${NOT_SENT}`;
+const GROUPED = `this query groups by it or by what is computed from it. The groups tell which rows hold the same secret, so reveal() and equalsHash() are refused here too: select the column with reveal() and group in your code. ${NOT_SENT}`;
+const DISTINCT = `distinct() compares what this query selects. The rows that are left tell which ones hold the same secret, so reveal() and equalsHash() are refused here too: select the column with reveal() and without distinct(), and compare in your code. ${NOT_SENT}`;
+const AGGREGATED = `an aggregate of this query reads it. What it gives tells how the secrets of many rows compare, so reveal() and equalsHash() are refused here too: select the column with reveal() and compute in your code. ${NOT_SENT}`;
 const SORTED = `this query sorts by it or by what is computed from it. The order of the rows tells what a secret holds, so reveal() and equalsHash() are refused here too: select the column with reveal() and sort in your code. ${NOT_SENT}`;
 const NAKED = '[marmeon:D9] twin_users.token is a secret column, and ';
 
 /** Where the column of a refused tree stands. */
-type Stands = 'output' | 'condition' | 'order';
+type Stands = 'output' | 'condition' | Compares;
+/** What a place that compares the rows says to each way to name the column. */
+const compared = (why: string) => ({
+  naked: NAKED + why,
+  revealed: `[marmeon:D9] twin_users.token is asked for with reveal(), and ${why}`,
+  'equals-hash': `[marmeon:D9] twin_users.token is asked for with equalsHash(), and ${why}`,
+});
 const REFUSALS: Record<Stands, Partial<Record<Leaf, string>>> = {
   output: { naked: NAKED + SELECTED },
   condition: { naked: NAKED + CONDITION },
-  order: {
-    naked: NAKED + SORTED,
-    revealed: `[marmeon:D9] twin_users.token is asked for with reveal(), and ${SORTED}`,
-    'equals-hash': `[marmeon:D9] twin_users.token is asked for with equalsHash(), and ${SORTED}`,
-  },
+  order: compared(SORTED),
+  group: compared(GROUPED),
+  distinct: compared(DISTINCT),
+  aggregate: compared(AGGREGATED),
 };
 
 interface Tree {
@@ -147,13 +285,16 @@ interface Tree {
   query(): SelectNode;
 }
 
-/** An order anywhere holds for what is below it; else the innermost condition of a nested select decides. */
+const COMPARING: readonly Stands[] = ['order', 'group', 'distinct', 'aggregate'];
+const CONDITIONS = ['select where', 'select on', 'select having', 'exists where', 'derived where'];
+
+/** The outermost place that compares the rows holds for what is below it; else the innermost condition of a nested select decides. */
 function standsAt(place: Place, wrappers: readonly string[]): Stands {
   let stands: Stands = place === 'output' ? 'output' : place === 'order' ? 'order' : 'condition';
 
   for (const name of wrappers) {
-    if (name === 'select order') stands = 'order';
-    else if (stands !== 'order' && (name === 'select where' || name === 'select on')) stands = 'condition';
+    if (COMPARING.includes(stands)) continue;
+    stands = COMPARES.get(name) ?? (CONDITIONS.includes(name) ? 'condition' : stands);
   }
 
   return stands;
@@ -175,9 +316,11 @@ function treesOf(place: Place, leaf: Leaf, outer: [string, Wrapper]): Tree[] {
   if (fits(outerName, over, type)) add([outerName], () => over.make(make(), type === 'boolean'));
   for (const [innerName, under] of WRAPPERS) {
     if (!fits(innerName, under, type)) continue;
+    if (leaf === 'plain' && outerName === 'select group' && !GROUPS_ONLY.includes(innerName)) continue;
+    // SQL is taken for what stands beside it, so it goes everywhere.
     const between = under.gives === 'same' ? type : under.gives;
 
-    if (!fits(outerName, over, between)) continue;
+    if (between !== 'any' && !fits(outerName, over, between)) continue;
     add([outerName, innerName], () => over.make(under.make(make(), type === 'boolean'), between === 'boolean'));
   }
 
@@ -204,8 +347,8 @@ const groups = places.flatMap((place) =>
 );
 
 it('generates every tree of one and of two levels', () => {
-  expect(WRAPPERS).toHaveLength(12);
-  expect(bare.length + groups.reduce((sum, group) => sum + group.trees.length, 0)).toBe(1488);
+  expect(WRAPPERS).toHaveLength(28);
+  expect(bare.length + groups.reduce((sum, group) => sum + group.trees.length, 0)).toBe(7200);
 });
 
 describe.each(drivers)('a secret column in every part of a tree, on %s', (driver) => {
@@ -232,11 +375,11 @@ describe.each(drivers)('a secret column in every part of a tree, on %s', (driver
   const run = (query: SelectNode) => runStatement(db, 'select', (metadata) => render(query, metadata));
 
   async function judge({ path, place, leaf, wrappers, query }: Tree): Promise<void> {
-    const sorted = place === 'order' || wrappers.includes('select order');
+    const stands = standsAt(place, wrappers);
 
-    if (leaf === 'naked' || (leaf !== 'plain' && sorted)) {
+    if (leaf === 'naked' || (leaf !== 'plain' && COMPARING.includes(stands))) {
       log.length = 0;
-      await expect(run(query()), path).rejects.toThrow(new TypeError(REFUSALS[standsAt(place, wrappers)][leaf]!));
+      await expect(run(query()), path).rejects.toThrow(new TypeError(REFUSALS[stands][leaf]!));
       expect(log, path).toEqual([]);
 
       return;
@@ -285,7 +428,21 @@ describe.each(drivers)('a secret column in every part of a tree, on %s', (driver
 });
 
 describe('the table of what may stand where', () => {
-  const PLAIN: ExpressionKind[] = ['column', 'compare', 'logic', 'null-check', 'in', 'contains', 'select'];
+  const PLAIN: ExpressionKind[] = [
+    'column',
+    'compare',
+    'logic',
+    'not',
+    'null-check',
+    'in',
+    'in-query',
+    'exists',
+    'contains',
+    'coalesce',
+    'aggregate',
+    'sql',
+    'select',
+  ];
   const ALL: ExpressionKind[] = [...PLAIN, 'revealed', 'equals-hash'];
   const TABLE = {
     output: ALL,
@@ -293,6 +450,7 @@ describe('the table of what may stand where', () => {
     order: PLAIN,
     group: PLAIN,
     distinct: PLAIN,
+    aggregate: PLAIN,
     relation: [],
     'assign-secret': [],
     'assign-plain': [],
@@ -331,24 +489,17 @@ describe.each(drivers)('a position nothing in a tree sets yet, on %s', (driver) 
   };
   const refusal = (of: string) => new TypeError(`[marmeon:D9] ${of}, and it cannot stand here. ${NOT_SENT}`);
 
-  it('`group`, `distinct`, `relation` and the assignments refuse', () => {
+  it('`relation` and the assignments refuse everything, and what compares rows holds for all below it', () => {
     const check = (name: string, naming: Naming, position: Position) => () =>
       checkColumn(connections.metadata(), 'twin_users', name, naming, position);
 
-    for (const position of ['group', 'distinct', 'relation', 'assign-secret', 'assign-plain'] as const) {
+    for (const position of ['relation', 'assign-secret', 'assign-plain'] as const)
       for (const naming of namings)
         expect(check('token', naming, position), `${position} ${naming}`).toThrow(refusal(`twin_users.token${ASKED[naming]}`));
-      expect(below(position, 'condition'), position).toBe(position);
-      expect(below(position, 'order'), position).toBe(position);
-    }
 
-    for (const position of ['group', 'distinct'] as const) {
-      expect(check('name', 'column', position), position).not.toThrow();
-      for (const naming of ['revealed', 'equals-hash'] as const)
-        expect(check('name', naming, position), `${position} ${naming}`).toThrow(
-          refusal(`twin_users.name${ASKED[naming].replace(' is a secret column', '')}`),
-        );
-    }
+    for (const position of ['order', 'group', 'distinct', 'aggregate', 'relation', 'assign-secret', 'assign-plain'] as const)
+      for (const part of ['condition', 'order', 'group', 'distinct', 'aggregate'] as const)
+        expect(below(position, part), `${part} below ${position}`).toBe(position);
 
     for (const position of ['relation', 'assign-secret', 'assign-plain'] as const)
       expect(check('name', 'column', position), position).toThrow(refusal('twin_users.name'));

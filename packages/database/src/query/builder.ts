@@ -5,19 +5,28 @@
 import type { Kysely } from 'kysely';
 import { checkAlias, checkOutputName, quotedName } from './names.ts';
 import {
+  aggregate,
+  coalesce as coalesced,
   column,
   compare,
   contains,
+  derived,
   equalsHash,
+  exists as existing,
+  holdsAggregate,
   inList,
+  inQuery,
   join,
   logic,
+  not as negated,
   nullCheck,
   order,
   output,
   revealed,
   select,
   source,
+  sqlPiece,
+  type AggregateName,
   type ColumnNode,
   type Comparison,
   type ExpressionNode,
@@ -25,21 +34,30 @@ import {
   type ParamNode,
   type SelectNode,
   type Source,
+  type SqlNode,
 } from './nodes.ts';
-import { asJson, checkText, hashParam, mixedIn, mixedOut, paramOf, rootAsJson } from './operands.ts';
-import { render } from './render.ts';
-import { runStatement } from './statement.ts';
+import { asJson, checkText, hashParam, mixedIn, mixedOut, paramOf, partOf, rootAsJson } from './operands.ts';
+import { render, renderSql } from './render.ts';
+import { templateTexts } from './sql.ts';
+import { runStatement, usableMetadata } from './statement.ts';
 import type {
+  Condition as ConditionType,
   Expr,
+  Fallback,
+  Present,
   QueryFrom as FromType,
   Reads,
   SecretColumn,
+  Revealed,
   SelectQuery as QueryType,
+  SqlExpr,
+  SqlPart,
   TableSelectQuery as TableQueryType,
 } from './types.ts';
 
 type Columns = object;
 type Condition = (columns: Columns) => unknown;
+type Computed = (columns: Columns, fn: typeof aggregates) => unknown;
 /** The method names of an interface of `types.ts`: the casts to it would hide a method that is missing or renamed. */
 type Members<T> = { readonly [K in keyof T & string]: unknown };
 
@@ -102,7 +120,10 @@ function refuseForeign(value: unknown): void {
       'The `Database` of `@marmeon/database/query` cannot be used as a value of a query: a query starts with its from().',
     );
   if (BuilderObject.is(value)) {
-    if (!nodeOf(value)) throw new TypeError('A query cannot be used as a value of another query.');
+    if (!nodeOf(value))
+      throw new TypeError(
+        'A query cannot be used as a value of another query: call asValue() on it, pass it to in() or exists(), or read it with from().',
+      );
   } else if (hasNode(value)) mixedIn();
 }
 
@@ -159,8 +180,17 @@ class Expression extends BuilderObject implements Members<Expr<unknown>>, Member
   }
 
   #in(not: boolean, values: unknown): Expression {
+    if (isQuery(values)) {
+      if (not)
+        throw new TypeError(
+          'notIn() takes a list: beside a query that finds one NULL it would match no row at all. Use not(exists(…)) with a condition that compares the two.',
+        );
+
+      return new Expression(OWN, inQuery(this.#node, selecting(values, 'in()')));
+    }
+
     refuseForeign(values);
-    if (!Array.isArray(values)) throw new TypeError('in() and notIn() take a list.');
+    if (!Array.isArray(values)) throw new TypeError('in() and notIn() take a list, and in() a query of one column.');
     // `Array.from` visits a hole, which `map` would skip.
     const list = Array.from(values, (value): ParamNode => {
       refuseForeign(value);
@@ -208,6 +238,28 @@ class Expression extends BuilderObject implements Members<Expr<unknown>>, Member
   }
 }
 
+const isQuery = (value: unknown): value is Unawaited => value instanceof Unawaited;
+
+/** The tree of a query that has its columns: on named sources a query is none before its `select()`. */
+function selecting(query: Unawaited, taker: string): SelectNode {
+  if (query instanceof FromQuery) throw new TypeError(`${taker} takes a query that knows what it selects: call select() first.`);
+
+  return nodeIn(query);
+}
+
+/** What `select()`, `having()` and `orderBy()` compute from many rows. */
+const aggregates = (() => {
+  const of = (name: AggregateName) => (value: unknown) =>
+    new Expression(OWN, aggregate(name, expressionIn(value, `${name}() takes a column or an expression`)));
+
+  return Object.freeze({
+    count: (...values: unknown[]) => (values.length ? of('count')(values[0]) : new Expression(OWN, aggregate('count'))),
+    min: of('min'),
+    max: of('max'),
+    sum: of('sum'),
+  });
+})();
+
 /** The columns of a source, by any name: the schema is asked when the query is written. */
 function columnsOf(of: Source): Columns {
   const refuse = (): never => {
@@ -235,6 +287,14 @@ function columnsOf(of: Source): Columns {
 
 const returned = (value: unknown) => (value === null ? 'null' : Array.isArray(value) ? 'a list' : typeof value);
 
+function expressionIn(value: unknown, takes: string): ExpressionNode {
+  const node = nodeOf(value);
+
+  if (node) return node;
+  refuseForeign(value);
+  throw new TypeError(`${takes}, not ${returned(value)}.`);
+}
+
 function expressionOf(value: unknown, method: string, takes: string, place = ''): ExpressionNode {
   const node = nodeOf(value);
 
@@ -243,13 +303,12 @@ function expressionOf(value: unknown, method: string, takes: string, place = '')
   throw new TypeError(`${method}() takes ${takes}${place}: the callback returned ${returned(value)}.`);
 }
 
-function filtered(node: SelectNode, columns: Columns, condition: Condition): SelectNode {
-  const part = expressionOf(condition(columns), 'where', 'a condition');
-  const { where } = node;
-  const parts = where?.kind === 'logic' && where.operator === 'and' ? where.parts : where ? [where] : [];
+/** Both conditions. The parts of an `and` the app wrote itself stay one part. */
+const both = (before: ExpressionNode | undefined, part: ExpressionNode): ExpressionNode =>
+  logic('and', [...(before?.kind === 'logic' && before.operator === 'and' ? before.parts : before ? [before] : []), part]);
 
-  return select({ ...node, where: logic('and', [...parts, part]) });
-}
+const filtered = (node: SelectNode, columns: Columns, condition: Condition): SelectNode =>
+  select({ ...node, where: both(node.where, expressionOf(condition(columns), 'where', 'a condition')) });
 
 function placedNulls(options: unknown): 'first' | 'last' | undefined {
   if (options === undefined) return undefined;
@@ -270,17 +329,17 @@ function placedNulls(options: unknown): 'first' | 'last' | undefined {
   throw new TypeError("orderBy() takes where NULL goes as { nulls: 'first' } or { nulls: 'last' }.");
 }
 
-function ordered(node: SelectNode, columns: Columns, by: Condition, direction: unknown = 'asc', options?: unknown): SelectNode {
+function ordered(node: SelectNode, columns: Columns, by: Computed, direction: unknown = 'asc', options?: unknown): SelectNode {
   // The direction becomes text of the statement.
   if (direction !== 'asc' && direction !== 'desc') throw new TypeError("orderBy() takes the direction 'asc' or 'desc'.");
   const nulls = placedNulls(options);
-  const expression = expressionOf(by(columns), 'orderBy', 'a column or a condition');
+  const expression = expressionOf(by(columns, aggregates), 'orderBy', 'a column or a condition');
 
   return select({ ...node, order: [...node.order, order(expression, direction, nulls)] });
 }
 
-function selected(node: SelectNode, columns: Columns, choose: Condition): SelectNode {
-  const chosen = choose(columns);
+function selected(node: SelectNode, columns: Columns, choose: Computed): SelectNode {
+  const chosen = choose(columns, aggregates);
 
   if (typeof chosen !== 'object' || chosen === null || Array.isArray(chosen) || BuilderObject.is(chosen) || sources.has(chosen)) {
     refuseForeign(chosen);
@@ -318,15 +377,22 @@ function countOf(method: 'limit' | 'offset', count: unknown): number {
   throw new TypeError(`${method}() takes a whole number from 0, not ${given}.`);
 }
 
-/** The one table of `from()` or a join, named by the app. */
+/** The one table or query of `from()` or a join, named by the app. */
 function namedSource(given: unknown, method: string): Source {
   refuseForeign(given);
   const keys = typeof given === 'object' && given !== null && !Array.isArray(given) ? Reflect.ownKeys(given) : [];
   const alias = keys.length === 1 ? keys[0] : undefined;
   const table = typeof alias === 'string' ? (given as Record<string, unknown>)[alias] : undefined;
 
+  if (typeof alias === 'string' && isQuery(table)) {
+    checkAlias(alias);
+
+    return derived(selecting(table, `${method}()`), alias);
+  }
+
+  if (hasNode(table)) refuseForeign(table);
   if (typeof alias !== 'string' || typeof table !== 'string')
-    throw new TypeError(`${method}() takes one alias for one table: { u: 'users' }.`);
+    throw new TypeError(`${method}() takes one alias for one table: { u: 'users' }, or for one query.`);
   checkAlias(alias);
 
   return source(table, alias, true);
@@ -372,7 +438,30 @@ function next<Q extends Unawaited>(query: Q, node: SelectNode): Q {
   return new Kind(OWN, connectionOf(query), node) as Unawaited as Q;
 }
 
+/** Whether a query gives one row at most, whatever the tables hold. */
+const givesOneRow = ({ limit, group, columns }: SelectNode): boolean =>
+  (limit !== undefined && limit <= 1) || (!group.length && columns !== 'all' && columns.some(({ of }) => holdsAggregate(of)));
+
 class SelectQuery extends Unawaited implements Members<QueryType<unknown>> {
+  distinct(): this {
+    return next<this>(this, select({ ...nodeIn(this), distinct: true }));
+  }
+
+  asValue(): Expression {
+    const node = nodeIn(this);
+
+    // Without a select() the renderer counts: it knows the table.
+    if (node.columns !== 'all' && node.columns.length !== 1)
+      throw new TypeError('A query used as a value selects exactly one column.');
+    // SQLite takes the first of several rows where the others refuse the query.
+    if (!givesOneRow(node))
+      throw new TypeError(
+        'A query used as a value gives one row at most: select an aggregate without groupBy(), or call limit(1), in an order that says which row is meant.',
+      );
+
+    return new Expression(OWN, node);
+  }
+
   limit(count: number): this {
     return next<this>(this, select({ ...nodeIn(this), limit: countOf('limit', count) }));
   }
@@ -427,7 +516,7 @@ class TableQuery extends SelectQuery implements Members<TableQueryType<Record<st
     return next<this>(this, ordered(nodeIn(this), this.#columns(), by, direction, options));
   }
 
-  select(columns: Condition): TableQuery {
+  select(columns: Computed): TableQuery {
     return next<TableQuery>(this, selected(nodeIn(this), this.#columns(), columns));
   }
 }
@@ -480,11 +569,30 @@ class FromQuery extends Unawaited implements Members<FromType<unknown, {}>> {
     return value === undefined || value === null ? this : this.where((columns) => condition(columns, value));
   }
 
-  orderBy(by: Condition, direction?: unknown, options?: unknown): this {
+  groupBy(by: Condition): this {
+    const given = by(this.#views());
+    const added = (Array.isArray(given) ? Array.from(given as unknown[]) : [given]).map((value) =>
+      expressionOf(value, 'groupBy', 'a column or a list of them'),
+    );
+
+    if (!added.length) throw new TypeError('groupBy() takes at least one column: the callback returned an empty list.');
+    const node = nodeIn(this);
+
+    return next<this>(this, select({ ...node, group: [...node.group, ...added] }));
+  }
+
+  having(condition: Computed): this {
+    const node = nodeIn(this);
+    const part = expressionOf(condition(this.#views(), aggregates), 'having', 'a condition');
+
+    return next<this>(this, select({ ...node, having: both(node.having, part) }));
+  }
+
+  orderBy(by: Computed, direction?: unknown, options?: unknown): this {
     return next<this>(this, ordered(nodeIn(this), this.#views(), by, direction, options));
   }
 
-  select(columns: Condition): SelectQuery {
+  select(columns: Computed): SelectQuery {
     return new SelectQuery(OWN, connectionOf(this), selected(nodeIn(this), this.#views(), columns));
   }
 }
@@ -505,9 +613,49 @@ class Root extends BuilderObject {
   }
 
   from(given: unknown): TableQuery | FromQuery {
-    if (typeof given === 'string') return new TableQuery(OWN, this.#connection, select({ from: source(given, given, false) }));
+    // Asked when the text is written, as the connection of the query is.
+    const origin = () => usableMetadata(this.#connection());
 
-    return new FromQuery(OWN, this.#connection, select({ from: namedSource(given, 'from') }));
+    if (typeof given === 'string')
+      return new TableQuery(OWN, this.#connection, select({ origin, from: source(given, given, false) }));
+
+    return new FromQuery(OWN, this.#connection, select({ origin, from: namedSource(given, 'from') }));
+  }
+
+  async rows(statement: unknown): Promise<Record<string, unknown>[]> {
+    return (await this.#run('rows', statement)).rows;
+  }
+
+  async first(statement: unknown): Promise<Record<string, unknown> | undefined> {
+    return (await this.#run('first', statement)).rows[0];
+  }
+
+  async run(statement: unknown): Promise<number> {
+    const { count } = await this.#run('run', statement);
+
+    return count;
+  }
+
+  /** Sent as a write, whatever it is: a select in it is not known, a schema change has to be seen, and the log reads its text. */
+  async #run(method: string, statement: unknown): Promise<{ rows: Record<string, unknown>[]; count: number }> {
+    const node = nodeOf(statement);
+
+    if (node?.kind !== 'sql') {
+      refuseForeign(statement);
+      throw new TypeError(`${method}() takes a whole statement in sql\`…\` of \`@marmeon/database/query\`.`);
+    }
+
+    let writes = true;
+    const { rows, numAffectedRows } = await runStatement(this.#connection(), 'write', (metadata) => {
+      const written = renderSql(node, metadata);
+
+      writes = written.writes;
+
+      return written;
+    });
+
+    // SQLite counts no rows of a statement that returns them.
+    return { rows, count: writes ? Number(numAffectedRows ?? rows.length) : 0 };
   }
 }
 
@@ -523,4 +671,74 @@ for (const made of [BuilderObject, Expression, Unawaited, SelectQuery, TableQuer
  */
 export function readsOn<DB>(connection: Connection): Reads<DB> {
   return new Root(OWN, connection) as unknown as Reads<DB>;
+}
+
+function joinedBy(operator: 'and' | 'or', conditions: readonly unknown[]): ConditionType {
+  if (!conditions.length) throw new TypeError(`${operator}() takes at least one condition.`);
+  const parts = conditions.map((part) => expressionIn(part, `${operator}() takes conditions`));
+
+  return new Expression(OWN, logic(operator, parts)) as unknown as ConditionType;
+}
+
+/** All of the conditions hold. See `docs/query-builder.md#conditions`. */
+export const and = (...conditions: readonly [ConditionType, ...ConditionType[]]): ConditionType => joinedBy('and', conditions);
+
+/** At least one of the conditions holds. See `docs/query-builder.md#conditions`. */
+export const or = (...conditions: readonly [ConditionType, ...ConditionType[]]): ConditionType => joinedBy('or', conditions);
+
+/** The condition does not hold. Where it is NULL, this is NULL too. See `docs/query-builder.md#conditions`. */
+export const not = (condition: ConditionType): ConditionType =>
+  new Expression(OWN, negated(expressionIn(condition, 'not() takes a condition'))) as unknown as ConditionType;
+
+/** Whether the query finds a row. It can name the columns around it: `docs/query-builder.md#subqueries`. */
+export function exists(query: QueryType<any, any>): ConditionType {
+  if (!isQuery(query)) {
+    refuseForeign(query);
+    throw new TypeError(`exists() takes a query, not ${returned(query)}.`);
+  }
+
+  return new Expression(OWN, existing(selecting(query, 'exists()'))) as unknown as ConditionType;
+}
+
+/** The value, or `fallback` where it is NULL: `coalesce(p.views, 0)`. See `docs/query-builder.md#groups-and-counts`. */
+export function coalesce<T, A, const F extends Fallback<T, A>>(
+  value: Revealed<T, A>,
+  fallback: F,
+): Revealed<Present<T> | NullIn<F>, A>;
+export function coalesce<T, A, const F extends Fallback<T, A>>(
+  value: Expr<T, A>,
+  // Also where only one of several fallbacks is revealed. Not an `any`, which would mark every result.
+  fallback: 0 extends 1 & F ? never : [Extract<F, Revealed<unknown>>] extends [never] ? never : F,
+): Revealed<Present<T> | NullIn<F>, A>;
+export function coalesce<T, A, const F extends Fallback<T, A>>(value: Expr<T, A>, fallback: F): Expr<Present<T> | NullIn<F>, A>;
+export function coalesce(value: unknown, fallback: unknown): unknown {
+  const of = expressionIn(value, 'coalesce() takes a column or an expression');
+
+  if (fallback === null || fallback === undefined)
+    throw new TypeError(`coalesce() takes a value or an expression to put in the place of NULL, not ${returned(fallback)}.`);
+  refuseForeign(fallback);
+
+  return new Expression(OWN, coalesced(of, nodeOf(fallback) ?? paramOf(fallback)));
+}
+
+type NullIn<F> = F extends Expr<infer S> ? Extract<S, null> : never;
+
+/**
+ * A piece of your own SQL as an expression, or a whole statement for `db.rows()`, `db.first()` and `db.run()`. Each `${part}` is an
+ * expression, a query, or a value, which is always sent as a parameter. `T` is what you say it gives: nobody checks it. Called as
+ * a function it throws a `TypeError`. See `docs/query-builder.md#your-own-sql`.
+ */
+export function sql<T = unknown>(strings: TemplateStringsArray, ...parts: readonly SqlPart[]): SqlExpr<T> {
+  const texts = templateTexts(strings, parts.length);
+  const nodes = parts.map((part: unknown): SqlNode['parts'][number] => {
+    const node = nodeOf(part);
+
+    if (node) return node;
+    if (isQuery(part)) return selecting(part, 'sql`…`');
+    refuseForeign(part);
+
+    return partOf(part);
+  });
+
+  return new Expression(OWN, sqlPiece(texts, nodes)) as unknown as SqlExpr<T>;
 }

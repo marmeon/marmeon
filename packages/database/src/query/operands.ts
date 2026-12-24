@@ -20,6 +20,8 @@ export type ColumnClass =
   | 'bytes'
   | 'uuid'
   | 'json'
+  /** What the app's own SQL gives: nobody knows, so it is taken for whatever it stands beside. */
+  | 'sql'
   | 'other';
 
 export interface ColumnType {
@@ -29,6 +31,8 @@ export interface ColumnType {
   readonly max?: bigint;
   /** Decimals only. */
   readonly scale?: number;
+  /** A sum: the driver may give more digits than a JavaScript number, or a column, holds. */
+  readonly summed?: true;
   /** The type as the schema names it, for `other`. */
   readonly declared?: string;
 }
@@ -116,20 +120,21 @@ const WORDS: Readonly<Record<ColumnClass, readonly [string, string]>> = {
   bytes: ['bytes', 'bytes'],
   uuid: ['UUID', 'UUIDs'],
   json: ['JSON', 'JSON'],
+  sql: ['SQL of your own', 'what your SQL gives'],
   other: ['another type', 'values of another type'],
 };
 
 export const holds = (type: ColumnType): string => WORDS[type.class][1];
 
+const NO_MIX =
+  'The two builders do not mix: import `sql` from the entry point your `Database` comes from, and write the whole query with one of them.';
+
 export const mixedIn = (): never => {
-  throw new TypeError(
-    'This expression comes from `@marmeon/database`, the query from `@marmeon/database/query`. The two builders do not mix: write the whole query with one of them.',
-  );
+  throw new TypeError(`This expression comes from \`@marmeon/database\`, the query from \`@marmeon/database/query\`. ${NO_MIX}`);
 };
 
 /** Kysely binds a value it does not know as JSON, so a mix of the two builders ends here too. */
-const IN_KYSELY =
-  'As a value or in a list of a Kysely query, it comes from the other entry point than the query. The two builders do not mix: write the whole query with one of them.';
+const IN_KYSELY = `As a value or in a list of a Kysely query, it comes from the other entry point than the query. ${NO_MIX}`;
 
 /** Behind `toJSON`: a query or an expression becomes JSON by a mistake. */
 export const asJson = (): never => {
@@ -146,9 +151,7 @@ export const rootAsJson = (): never => {
 };
 
 export const mixedOut = (): never => {
-  throw new TypeError(
-    'This expression comes from `@marmeon/database/query`, the query from `@marmeon/database`. The two builders do not mix: write the whole query with one of them.',
-  );
+  throw new TypeError(`This expression comes from \`@marmeon/database/query\`, the query from \`@marmeon/database\`. ${NO_MIX}`);
 };
 
 /** A value of the app as a parameter. The builder's own objects have to be told apart before: they answer `toOperationNode` too. */
@@ -179,6 +182,60 @@ export function paramOf(value: unknown): ParamNode {
 export function checkText(value: string): void {
   if (value.includes('\0') || !value.isWellFormed())
     throw new TypeError('A text with NUL or half a surrogate pair cannot be compared with.');
+}
+
+/** A value between the texts of `sql`. `null` is NULL there: a statement of the app may write it. */
+export function partOf(value: unknown): ParamNode | null {
+  if (value === null) return null;
+  if (value === undefined)
+    throw new TypeError('A part of sql`…` is undefined. Pass null for NULL, or leave the part out of the text.');
+  if (Array.isArray(value))
+    throw new TypeError(
+      'A part of sql`…` is one value, and this one is a list: use in() of a column, or write one part for each value.',
+    );
+  if (typeof value === 'number' ? !Number.isFinite(value) : value instanceof Date && Number.isNaN(value.getTime()))
+    throw new TypeError('A part of sql`…` is NaN, infinite or an invalid Date, which no database takes.');
+  if (typeof value === 'string' && (value.includes('\0') || !value.isWellFormed()))
+    throw new TypeError('A part of sql`…` is a text with NUL or half a surrogate pair, which the databases cannot store.');
+  if (
+    !['string', 'number', 'bigint', 'boolean'].includes(typeof value) &&
+    !(value instanceof Date || value instanceof Uint8Array)
+  )
+    throw new TypeError(
+      'A part of sql`…` is an expression, a query, text, a number, a bigint, true, false, a Date, bytes or null: this one is something else. Pass JSON as its text.',
+    );
+
+  return param(value as Bound);
+}
+
+/** What is bound for a value that nothing tells the class of: it goes as it is, and a time as the driver takes one. */
+export function unchecked(value: Bound, dialect: Dialect): unknown {
+  if (value instanceof Date) return dialect.time(new Date(value.getTime()));
+
+  return value instanceof Uint8Array ? new Uint8Array(value) : value;
+}
+
+/** The two sides of a comparison: SQL of the app is taken for what the other side is. */
+export const alike = (left: ColumnType, right: ColumnType): [ColumnType, ColumnType] =>
+  left.class === 'sql' ? [right, right] : right.class === 'sql' ? [left, left] : [left, right];
+
+/**
+ * The one type of a value that is either of two, `coalesce`. Decimals keep their digits after the point only where both have as
+ * many: SQLite would show the one kind in the form of the other.
+ */
+export function merged(left: ColumnType, right: ColumnType, labels: readonly [string, string]): ColumnType {
+  const [a, b] = alike(left, right);
+
+  comparable(a, b, labels);
+  if (a.class === 'decimal' && a.scale !== b.scale)
+    throw new TypeError(
+      `${labels[0]} has ${a.scale} digits after the point and ${labels[1]} has ${b.scale}, so the databases would write them differently and the query was not sent.`,
+    );
+  const summed = a.summed || b.summed ? { summed: true as const } : {};
+
+  return a.class === 'integer'
+    ? { class: 'integer', min: a.min! < b.min! ? a.min! : b.min!, max: a.max! > b.max! ? a.max! : b.max!, ...summed }
+    : { ...a, ...summed };
 }
 
 /** 128 bits, the least that cannot be guessed: 32 hexadecimal digits or 16 bytes. */
@@ -225,6 +282,18 @@ export function comparable(left: ColumnType, right: ColumnType, labels: readonly
     );
 }
 
+/** A decimal with as many digits after the point as its column shows. */
+export function decimalText(text: string, scale: number, label: string): string {
+  const [whole, fraction = ''] = text.split('.') as [string, string?];
+
+  if (fraction.length > scale)
+    throw new TypeError(
+      `${label} has ${scale} digits after the point, and the value beside it has more, so the query was not sent.`,
+    );
+
+  return scale ? `${whole}.${fraction.padEnd(scale, '0')}` : whole;
+}
+
 /** Checks a value against the class of what it is compared with, and returns what is bound for it. */
 export function bound(value: Bound, type: ColumnType, label: string, dialect: Dialect): unknown {
   assertComparable(type, label);
@@ -264,6 +333,8 @@ export function bound(value: Bound, type: ColumnType, label: string, dialect: Di
       if (typeof value !== 'string') return refuse(kindOf(value));
 
       return UUID.test(value) ? value.toLowerCase() : refuse('text that is no UUID');
+    case 'sql':
+      return unchecked(value, dialect);
     case 'json':
     case 'other':
       // Refused above.

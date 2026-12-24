@@ -224,12 +224,25 @@ describe('the text of a read', () => {
 
   it('takes no part of a select from `Object.prototype`', () => {
     const u = users();
-    const values = { columns: [], joins: [1], where: column(u, 'id'), order: [1], limit: 1, offset: 1 };
+    const values = {
+      columns: [],
+      joins: [1],
+      where: column(u, 'id'),
+      order: [1],
+      limit: 1,
+      offset: 1,
+      distinct: true,
+      group: [1],
+      having: column(u, 'id'),
+      origin: () => ({}),
+    };
     const made = polluted(values, () => select({ from: u }));
 
-    expect(made).toEqual({ kind: 'select', columns: 'all', from: u, joins: [], order: [] });
+    expect(made).toEqual({ kind: 'select', distinct: false, columns: 'all', from: u, joins: [], group: [], order: [] });
     // Read while polluted: a key that is not there would be found on the prototype.
-    expect(polluted(values, () => [made.where, made.limit, made.offset])).toEqual([undefined, undefined, undefined]);
+    expect(polluted(values, () => [made.where, made.limit, made.offset, made.having, made.origin])).toEqual(
+      Array(5).fill(undefined),
+    );
   });
 
   it.each(drivers)('quotes a name with quote marks on %s', (driver) => {
@@ -501,11 +514,11 @@ describe('what the renderer refuses or leaves alone', () => {
     );
   });
 
-  it('refuses every column as a value, also of a table that has one', () => {
+  it('takes every column as a value of a table that has one, and writes it by name', () => {
     const only = source('single', 'single', false);
 
-    expect(() => where('sqlite', (u) => compare('eq', column(u, 'id'), select({ from: only })))).toThrow(
-      'selects exactly one column',
+    expect(where('sqlite', (u) => compare('eq', column(u, 'id'), select({ from: only }))).sql).toContain(
+      '(select "single"."id" as "id" from "single")',
     );
   });
 

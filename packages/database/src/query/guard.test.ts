@@ -10,7 +10,8 @@ import { Migrator } from '../migrations/migrator.ts';
 import type { ProjectedColumn, SchemaProjection } from '../schema/projection.ts';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 import type { TwinTables } from './__fixtures__/twins.ts';
-import { readsOn } from './builder.ts';
+import { readsOn, sql as ourSql } from './builder.ts';
+import { databaseOf } from './database.ts';
 import {
   column,
   compare,
@@ -452,10 +453,13 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
     });
 
     it('refuses a query and what Kysely made as a hash', async () => {
-      await refused(() => ids((u) => u.token.equalsHash(users())), 'A query cannot be used as a value of another query.');
+      await refused(
+        () => ids((u) => u.token.equalsHash(users())),
+        'A query cannot be used as a value of another query: call asValue() on it, pass it to in() or exists(), or read it with from().',
+      );
       await refused(
         () => ids((u) => u.token.equalsHash(sql`x`)),
-        'This expression comes from `@marmeon/database`, the query from `@marmeon/database/query`. The two builders do not mix: write the whole query with one of them.',
+        'This expression comes from `@marmeon/database`, the query from `@marmeon/database/query`. The two builders do not mix: import `sql` from the entry point your `Database` comes from, and write the whole query with one of them.',
       );
     });
 
@@ -635,13 +639,26 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
         OF_A_CLASS,
         ['constructor', ...COMPARISONS, 'contains', 'equalsHash', 'in', 'isNotNull', 'isNull', 'notIn', 'reveal'],
       ],
-      Root: [OF_A_CLASS, ['constructor', 'from', 'toJSON']],
+      Root: [OF_A_CLASS, ['constructor', 'first', 'from', 'rows', 'run', 'toJSON']],
       Unawaited: [OF_A_CLASS, ['constructor', 'runsBy', 'then']],
-      SelectQuery: [OF_A_CLASS, ['constructor', 'first', 'firstOrThrow', 'limit', 'offset', 'rows']],
+      SelectQuery: [OF_A_CLASS, ['constructor', 'asValue', 'distinct', 'first', 'firstOrThrow', 'limit', 'offset', 'rows']],
       TableQuery: [OF_A_CLASS, ['constructor', 'orderBy', 'select', 'where', 'whereIf']],
       FromQuery: [
         OF_A_CLASS,
-        ['constructor', 'fullJoin', 'innerJoin', 'leftJoin', 'orderBy', 'rightJoin', 'runsBy', 'select', 'where', 'whereIf'],
+        [
+          'constructor',
+          'fullJoin',
+          'groupBy',
+          'having',
+          'innerJoin',
+          'leftJoin',
+          'orderBy',
+          'rightJoin',
+          'runsBy',
+          'select',
+          'where',
+          'whereIf',
+        ],
       ],
     };
 
@@ -1133,11 +1150,22 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       await ids((u) => u.token.equalsHash(HASH));
       await ids((u) => u.id.eq(1));
       await reads.from('twin_posts').rows();
+      // A table inside another query, and one that only the text of the app's SQL names.
+      await reads
+        .from('twin_posts')
+        .where((p) => p.user_id.in(reads.from('twin_users').select((u) => ({ id: u.id }))))
+        .rows();
+      await reads
+        .from('twin_posts')
+        .where(() => ourSql<boolean>`exists (select 1 from twin_users)`)
+        .rows();
+      await databaseOf(connections).rows(ourSql`select id from twin_users`);
+      await databaseOf(connections).rows(ourSql`select id from twin_posts`);
     } finally {
       off();
     }
 
-    expect(seen.map((message) => message.secret)).toEqual([true, true, true, false]);
+    expect(seen.map((message) => message.secret)).toEqual([true, true, true, false, true, true, true, false]);
   });
 });
 

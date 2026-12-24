@@ -15,6 +15,15 @@ export interface Dialect {
   time(at: Date): unknown;
   /** How many significant digits a decimal keeps; `undefined`: all of them. */
   readonly decimalDigits: number | undefined;
+  /** A decimal given as text, as the number the columns of a decimal hold. */
+  decimal(placeholder: string, scale: number): string;
+  /**
+   * A decimal as what it is compared with. SQLite compares a value bound as text with a computed number by their kinds,
+   * where a column of a decimal would turn it into a number.
+   */
+  decimalOperand(placeholder: string): string;
+  /** `in (select …)` may have a limit of its own. */
+  readonly limitInList: boolean;
   /** The driver hands over the stored text of a JSON column, not its value. */
   readonly parsesJson: boolean;
   /**
@@ -31,7 +40,7 @@ export interface Dialect {
   /** Whether a column of a result is named `name` as written, on a database of this encoding. */
   keepsName(name: string, encoding: string | undefined): boolean;
   /** `nulls` is `undefined` where the value cannot be NULL. */
-  order(write: () => string, direction: OrderDirection, nulls: 'first' | 'last' | undefined): string;
+  order(write: () => string, direction: OrderDirection, nulls: 'first' | 'last' | undefined, grouped: boolean): string;
   page(limit: string | undefined, offset: string | undefined): string;
   readonly fullJoin: boolean;
 }
@@ -79,6 +88,9 @@ export const DIALECTS: Record<Driver, Dialect> = {
     placeholder: () => '?',
     time: (at) => at.toISOString(),
     decimalDigits: 15,
+    decimal: (placeholder) => `cast(${placeholder} as numeric)`,
+    decimalOperand: (placeholder) => `cast(${placeholder} as numeric)`,
+    limitInList: true,
     parsesJson: true,
     instant: sqliteInstant,
     uuidAsText: true,
@@ -100,6 +112,9 @@ export const DIALECTS: Record<Driver, Dialect> = {
     // Text, not a `Date`: `pg` writes one in the local zone of the process.
     time: (at) => at.toISOString(),
     decimalDigits: undefined,
+    decimal: (placeholder) => placeholder,
+    decimalOperand: (placeholder) => placeholder,
+    limitInList: true,
     parsesJson: false,
     instant: undefined,
     uuidAsText: false,
@@ -119,6 +134,9 @@ export const DIALECTS: Record<Driver, Dialect> = {
     placeholder: () => '?',
     time: (at) => new Date(at.getTime()),
     decimalDigits: undefined,
+    decimal: (placeholder, scale) => `cast(${placeholder} as decimal(65, ${scale}))`,
+    decimalOperand: (placeholder) => placeholder,
+    limitInList: false,
     parsesJson: false,
     instant: undefined,
     uuidAsText: true,
@@ -126,9 +144,10 @@ export const DIALECTS: Record<Driver, Dialect> = {
     holds: (write, needle) => `locate(${needle()}, convert(${write()} using utf8mb4) collate utf8mb4_0900_bin) > 0`,
     contains: (column, pairs, pattern) =>
       `lower(${replaced(`convert(${column} using utf8mb4)`, pairs)}) collate utf8mb4_0900_bin like ${pattern} escape '!'`,
-    order: (write, direction, nulls) => {
+    order: (write, direction, nulls, grouped) => {
       if (!nulls) return `${write()} ${direction}`;
-      const test = `(${write()} is null)${nulls === 'first' ? ' desc' : ''}`;
+      // Where rows are grouped, `only_full_group_by` takes a test of a grouped expression for one of its columns.
+      const test = `${grouped ? 'any_value' : ''}(${write()} is null)${nulls === 'first' ? ' desc' : ''}`;
 
       return `${test}, ${write()} ${direction}`;
     },

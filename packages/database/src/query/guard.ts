@@ -12,9 +12,32 @@ export const NOT_SENT = 'The query was not sent.';
 export type ExpressionKind = ExpressionNode['kind'];
 /** How a query names a column: as it is, or asked for by name. */
 export type Naming = Extract<ExpressionKind, 'column' | 'revealed' | 'equals-hash'>;
-export type Position = 'output' | 'condition' | 'order' | 'group' | 'distinct' | 'relation' | 'assign-secret' | 'assign-plain';
+export type Position =
+  | 'output'
+  | 'condition'
+  | 'order'
+  | 'group'
+  | 'distinct'
+  | 'aggregate'
+  | 'relation'
+  | 'assign-secret'
+  | 'assign-plain';
 
-const PLAIN: readonly ExpressionKind[] = ['column', 'compare', 'logic', 'null-check', 'in', 'contains', 'select'];
+const PLAIN: readonly ExpressionKind[] = [
+  'column',
+  'compare',
+  'logic',
+  'not',
+  'null-check',
+  'in',
+  'in-query',
+  'exists',
+  'contains',
+  'coalesce',
+  'aggregate',
+  'sql',
+  'select',
+];
 const ASKED: readonly ExpressionKind[] = ['revealed', 'equals-hash'];
 
 /** SECURITY: a pair that is not listed is refused, a position without a list refuses everything. */
@@ -24,24 +47,39 @@ const PLACES: ReadonlyMap<Position, ReadonlySet<ExpressionKind>> = new Map<Posit
   ['order', new Set(PLAIN)],
   ['group', new Set(PLAIN)],
   ['distinct', new Set(PLAIN)],
+  ['aggregate', new Set(PLAIN)],
 ]);
 
 export const mayStand = (position: Position, kind: ExpressionKind): boolean => PLACES.get(position)?.has(kind) ?? false;
 
 /**
- * The position of a condition or an order of a select that stands at `outer`. One that refuses more than a condition does
- * holds for everything below it: what a nested select finds decides what its value is.
+ * The position of a part of what stands at `outer`. One that refuses more than a condition does holds for everything below it:
+ * what a nested select finds decides what its value is.
  */
-export const below = (outer: Position, part: 'condition' | 'order'): Position =>
+export const below = (outer: Position, part: 'condition' | 'order' | 'group' | 'distinct' | 'aggregate'): Position =>
   outer === 'output' || outer === 'condition' ? part : outer;
 
 /** Throws unless a query may name the column so, there. A connection another tool manages knows no secret column. */
 export function checkColumn(metadata: SchemaMetadata, table: string, column: string, naming: Naming, position: Position): void {
-  const secret = metadata.secrets.get(table)?.has(column) ?? false;
-
-  if (mayStand(position, naming) && (naming !== 'column' || !secret)) return;
-  throw new TypeError(withCode('D9', `${described(`${table}.${column}`, naming, secret)}, and ${reason(position)} ${NOT_SENT}`));
+  checkNamed(metadata.secrets.get(table)?.has(column) ?? false, `${table}.${column}`, naming, position);
 }
+
+/** {@link checkColumn} for a column of a query that is read like a table: `secret` where that query asked for one. */
+export function checkNamed(secret: boolean, label: string, naming: Naming, position: Position, read?: 'from a query'): void {
+  if (mayStand(position, naming) && (naming !== 'column' || !secret)) return;
+  const computed = read !== undefined && naming === 'column' && (position === 'output' || position === 'condition');
+  const why = computed ? FROM_A_QUERY[position] : reason(position);
+
+  throw new TypeError(withCode('D9', `${described(label, naming, secret)}, and ${why} ${NOT_SENT}`));
+}
+
+// Such a column may be computed from a revealed one, and the types give that no reveal(): the advice has to hold for both.
+const ADVICE =
+  'It comes from a query that is read like a table: select the column itself with reveal() there and ask with reveal() again here, then compare or compute here. A reveal() in the on of an outer join there marks every column: keep it out of that on.';
+const FROM_A_QUERY: Readonly<Record<'output' | 'condition', string>> = {
+  output: `this query selects it without asking. ${ADVICE}`,
+  condition: `this query has a condition on it without asking. ${ADVICE}`,
+};
 
 function described(column: string, naming: Naming, secret: boolean): string {
   if (naming === 'column') return secret ? `${column} is a secret column` : column;
@@ -59,6 +97,12 @@ function reason(position: Position): string {
       return 'this query has a condition on it without asking. Compare a hash with equalsHash(), or ask for the column with reveal().';
     case 'order':
       return `this query sorts by it or by what is computed from it. The order of the rows tells what a secret holds, so ${IN_CODE} sort in your code.`;
+    case 'group':
+      return `this query groups by it or by what is computed from it. The groups tell which rows hold the same secret, so ${IN_CODE} group in your code.`;
+    case 'distinct':
+      return `distinct() compares what this query selects. The rows that are left tell which ones hold the same secret, so ${IN_CODE} without distinct(), and compare in your code.`;
+    case 'aggregate':
+      return `an aggregate of this query reads it. What it gives tells how the secrets of many rows compare, so ${IN_CODE} compute in your code.`;
     default:
       return 'it cannot stand here.';
   }

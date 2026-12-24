@@ -9,10 +9,12 @@ declare const SOURCE: unique symbol;
 declare const JSON_VALUE: unique symbol;
 declare const REVEALED: unique symbol;
 declare const HASHED: unique symbol;
+declare const SQL: unique symbol;
+declare const GROUPED: unique symbol;
 
 /** Flattens an intersection, so an editor shows the columns and not how they were computed. */
 type Flat<T> = { [K in keyof T]: T[K] } & {};
-type Present<T> = Exclude<T, null | undefined>;
+export type Present<T> = Exclude<T, null | undefined>;
 type SelectOf<C> = C extends { readonly __select__: infer S } ? S : C;
 type HiddenKeys<T> = T extends unknown ? { [K in keyof T]-?: [SelectOf<T[K]>] extends [never] ? K : never }[keyof T] : never;
 /** Of a union of tables, the columns that every one of them lets be read. */
@@ -55,6 +57,8 @@ export interface Expr<out T, out A = unknown> extends Compared<T, A> {
   gte<S, A>(this: Compared<S, A>, other: Operand<NoInfer<S>> | Dates<NoInfer<A>>): Condition;
   /** On SQLite and MySQL a UUID with letters binds two or three values, so a very long list reaches the parameter limit sooner. */
   in<S, A>(this: Compared<S, A>, values: readonly (Present<NoInfer<S>> | Big<NoInfer<S>> | Dates<NoInfer<A>>)[]): Condition;
+  /** The query selects one column. `docs/query-builder.md#subqueries` */
+  in<S, A, R>(this: Compared<S, A>, query: SelectQuery<R> & OneColumnOf<R, Present<NoInfer<S>> | null>): Condition;
   notIn<S, A>(this: Compared<S, A>, values: readonly (Present<NoInfer<S>> | Big<NoInfer<S>> | Dates<NoInfer<A>>)[]): Condition;
   /**
    * The text anywhere in the value, in any letter case for letters with one lower case; accents count. See
@@ -64,6 +68,13 @@ export interface Expr<out T, out A = unknown> extends Compared<T, A> {
   isNull(): Condition;
   isNotNull(): Condition;
 }
+/** A query of one column that holds `T`, or the message the compiler shows. */
+type OneColumnOf<R, T> =
+  IsUnion<keyof R> extends false
+    ? [R[keyof R]] extends [T]
+      ? unknown
+      : { readonly 'the query selects another type than this column': never }
+    : { readonly 'the query selects exactly one column': never };
 /** What `where()` and `on` take. See `docs/query-builder.md#conditions`. */
 export interface Condition extends Expr<boolean | null> {}
 
@@ -83,6 +94,41 @@ export interface HashCondition extends Condition {
  * comparison of a revealed value is a plain condition to the types and is refused when the query runs.
  */
 export type Sortable = Expr<unknown> & { readonly [REVEALED]?: never; readonly [HASHED]?: never };
+/** What an aggregate, `distinct()` and `groupBy()` take: they compare rows as an order does. JSON can only be counted. */
+type Counted = Value<unknown> & { readonly [REVEALED]?: never; readonly [HASHED]?: never };
+type Aggregated<T, A> = Expr<T, A> & { readonly [REVEALED]?: never; readonly [HASHED]?: never };
+/** What stands in for NULL in `coalesce()`: a value of the same type, or an expression of it. */
+export type Fallback<T, A> = Present<T> | Big<T> | Dates<A> | Expr<Present<T> | null>;
+/** A time reads as text, so only its mark tells it from a decimal. */
+type NoTime<A> = [Dates<A>] extends [never] ? unknown : { readonly 'sum() adds numbers, not times': never };
+type Summed<T> = T extends number ? number : T extends string ? string : T;
+/**
+ * Computed from many rows. Of a query without `groupBy()` it can be `null`, when there is no row; a group has at least one.
+ * `docs/query-builder.md#groups-and-counts`.
+ */
+export interface Aggregates<Grouped extends boolean = false> {
+  /** How many rows there are, or how many of them have a value. */
+  count(): Expr<number>;
+  count(of: Counted): Expr<number>;
+  /** The least number, text, time or date. */
+  min<T extends string | number | null, A>(of: Aggregated<T, A>): Expr<Grouped extends true ? T : T | null, A>;
+  /** The largest number, text, time or date. */
+  max<T extends string | number | null, A>(of: Aggregated<T, A>): Expr<Grouped extends true ? T : T | null, A>;
+  /** Whole numbers give a number, or a `RangeError` where none can hold it; decimals give text. */
+  sum<T extends string | number | null, A>(
+    of: Aggregated<T, A> & NoTime<A>,
+  ): Expr<Grouped extends true ? Summed<T> : Summed<T> | null>;
+}
+/**
+ * What `sql` gives: an expression of the type you said, or a whole statement whose rows are of it. See
+ * `docs/query-builder.md#your-own-sql`.
+ */
+export interface SqlExpr<out T> extends Expr<T> {
+  readonly [SQL]: true;
+}
+/** What stands between the texts of `sql`: an expression, a query, or a value, which is sent as a parameter. */
+export type SqlPart = Value<unknown> | SelectQuery<any, any> | string | number | bigint | boolean | Date | Uint8Array | null;
+
 /** What `reveal()` gives for a secret column that holds JSON. */
 export interface RevealedJson<out T> extends JsonExpr<T>, Marked {}
 
@@ -172,9 +218,33 @@ export type View<S> = {
 type Nullable<S> = {
   [A in keyof S]: S[A] extends QuerySource<infer T, any, infer DB, infer Name> ? QuerySource<T, null, DB, Name> : never;
 };
-/** `{ alias: 'table' }`, as `from` and the joins take it. */
-export type SourceArg<DB> = Readonly<Record<string, keyof DB & string>>;
-type Added<DB, J, N> = { [A in keyof J]: QuerySource<J[A] extends keyof DB ? DB[J[A]] : never, N, DB, J[A]> };
+/** `{ alias: 'table' }` or `{ alias: query }`, as `from` and the joins take it. */
+export type SourceArg<DB> = Readonly<Record<string, (keyof DB & string) | SelectQuery<any, any>>>;
+type Added<DB, J, N> = {
+  [A in keyof J]: J[A] extends SelectQuery<infer R, infer Sel>
+    ? QuerySource<DerivedTable<R, Sel>, N, DB>
+    : QuerySource<J[A] extends keyof DB ? DB[J[A]] : never, N, DB, J[A]>;
+};
+/**
+ * The columns of a query that another one reads like a table. A time still compares with a `Date`, and what `reveal()` gave is
+ * secret again. A comparison of a revealed value, and `sql` around a revealed column, are plain values to the types, but a query
+ * that reads them from this one is refused when it runs: select the column itself with `reveal()` inside, ask with `reveal()` again
+ * outside, and compare or compute there. You do not write it: it is what the compiler names in the declaration of a method that
+ * returns a query.
+ */
+export type DerivedTable<R, Sel = unknown> = {
+  [K in keyof R & string as {} extends Pick<R, K> ? never : K]: unknown extends Sel
+    ? R[K]
+    : DerivedColumn<R[K], Sel[K & keyof Sel]>;
+};
+type DerivedColumn<T, E> = [Extract<E, Marked>] extends [never] ? DerivedPlain<T, E> : Held<never, DerivedPlain<T, E>>;
+type DerivedPlain<T, E> = [Extract<E, JsonExpr<any>>] extends [never]
+  ? [E extends Compared<any, infer A> ? Dates<A> : never] extends [never]
+    ? T
+    : Held<T, T | Date>
+  : Held<T, string>;
+/** A column that reads as `S`; `U`, what a table would take for it, tells a time, JSON and a secret apart. */
+type Held<S, U> = { readonly __select__: S; readonly __insert__: never; readonly __update__: U };
 /** An alias that is taken cannot be joined again. */
 type Free<S> = { readonly [A in keyof S]?: never };
 type IsUnion<T, U = T> = [T] extends [never] ? false : T extends unknown ? ([U] extends [T] ? false : true) : never;
@@ -215,32 +285,40 @@ export type Switch<V, F> = 0 extends 1 & V
         : unknown
       : unknown
     : unknown;
-/** A query over named sources before its `select()`. */
-export interface QueryFrom<DB, S extends Scope> {
+/** What `groupBy()` returns: one column, or a list of at least one. */
+type Groups = Sortable | readonly [Sortable, ...Sortable[]];
+/** A query over named sources before its `select()`. `Grouped` says that `groupBy()` was called. */
+export interface QueryFrom<DB, S extends Scope, Grouped extends boolean = false> {
+  /** Only a type: a grouped query stands where an ungrouped one does, not the other way round. */
+  readonly [GROUPED]?: Grouped extends true ? true : boolean;
   /** A query is never awaited itself: with this signature `await query` does not compile, and at run time it throws. */
   then(notAwaited: never): void;
   innerJoin<const J extends SourceArg<DB>>(
     source: J & Free<S> & One<J>,
     on: (sources: View<S & Added<DB, J, never>>) => Condition,
-  ): QueryFrom<DB, S & Added<DB, J, never>>;
+  ): QueryFrom<DB, S & Added<DB, J, never>, Grouped>;
   leftJoin<const J extends SourceArg<DB>>(
     source: J & Free<S> & One<J>,
     on: (sources: View<S & Added<DB, J, never>>) => Condition,
-  ): QueryFrom<DB, S & Added<DB, J, null>>;
+  ): QueryFrom<DB, S & Added<DB, J, null>, Grouped>;
   rightJoin<const J extends SourceArg<DB>>(
     source: J & Free<S> & One<J>,
     on: (sources: View<S & Added<DB, J, never>>) => Condition,
-  ): QueryFrom<DB, Nullable<S> & Added<DB, J, never>>;
+  ): QueryFrom<DB, Nullable<S> & Added<DB, J, never>, Grouped>;
   fullJoin<const J extends SourceArg<DB>>(
     source: J & Free<S> & One<J>,
     on: (sources: View<S & Added<DB, J, never>>) => Condition,
-  ): QueryFrom<DB, Nullable<S> & Added<DB, J, null>>;
-  /** Conditions of several calls all hold. Chain them: `a && b` in one callback is `b` alone. */
+  ): QueryFrom<DB, Nullable<S> & Added<DB, J, null>, Grouped>;
+  /** Conditions of several calls all hold. Chain them, or join them with `and()` and `or()`: `a && b` in one callback is `b` alone. */
   where(condition: (sources: View<S>) => Condition): this;
   /** Adds the condition unless `value` is `undefined` or `null`, and hands it on. `false`, `0` and `''` add it. */
   whereIf<V, F extends (sources: View<S>, value: NonNullable<V>) => Condition>(value: V, condition: F & Switch<V, F>): this;
-  orderBy(by: (sources: View<S>) => Sortable, direction?: Direction, options?: OrderOptions): this;
-  select<Sel extends Selection>(columns: (sources: View<S>) => Sel): SelectQuery<RowOf<Sel>, Sel>;
+  /** One row for each group. What is selected beside an aggregate has to be named here. `docs/query-builder.md#groups-and-counts` */
+  groupBy(by: (sources: View<S>) => Groups): QueryFrom<DB, S, true>;
+  /** Chooses among the groups, as `where()` does among the rows. */
+  having(condition: (sources: View<S>, fn: Aggregates<Grouped>) => Condition): this;
+  orderBy(by: (sources: View<S>, fn: Aggregates<Grouped>) => Sortable, direction?: Direction, options?: OrderOptions): this;
+  select<Sel extends Selection>(columns: (sources: View<S>, fn: Aggregates<Grouped>) => Sel): SelectQuery<RowOf<Sel>, Sel>;
 }
 
 /**
@@ -249,6 +327,13 @@ export interface QueryFrom<DB, S extends Scope> {
  */
 export interface SelectQuery<Row, Sel = unknown> {
   readonly [COLUMNS]?: Sel;
+  /** Each row once. It is sorted only by what it selects. */
+  distinct(): this;
+  /**
+   * The query as a value of another one: one column of at most one row, so an aggregate or `limit(1)`. `null` when it finds no
+   * row. `docs/query-builder.md#subqueries`
+   */
+  asValue<R, S>(this: SelectQuery<R, S> & OneColumn<R>): ValueOfQuery<R, S>;
   /** A query is never awaited itself: with this signature `await query` does not compile, and at run time it throws. */
   then(notAwaited: never): void;
   limit(count: number): this;
@@ -260,9 +345,29 @@ export interface SelectQuery<Row, Sel = unknown> {
   /** The first row of a query that always finds one. Without a row it throws a plain `Error`: a defect of the app, not an answer. */
   firstOrThrow(): Promise<Row>;
 }
+/** A row type that says nothing about its columns is let through. */
+type OneColumn<R> = string extends keyof R
+  ? unknown
+  : IsUnion<keyof R> extends true
+    ? { readonly 'a query used as a value selects exactly one column': never }
+    : {} extends R
+      ? unknown extends R[keyof R]
+        ? { readonly 'the one column of a query used as a value is `any`: give it a type': never }
+        : { readonly 'the one column of a query used as a value may not be absent': never }
+      : unknown;
+/** What the one column was: a time stays one, and a secret that was asked for stays marked. */
+type ValueOfQuery<R, S> = unknown extends S ? Expr<R[keyof R] | null> : MaybeOf<S[keyof S], R[keyof R] | null>;
+type MaybeOf<E, T> = [Extract<E, JsonExpr<any>>] extends [never]
+  ? [Extract<E, Marked>] extends [never]
+    ? Expr<T, AlsoOf<E>>
+    : Revealed<T, AlsoOf<E>>
+  : [Extract<E, Marked>] extends [never]
+    ? JsonExpr<T>
+    : RevealedJson<T>;
+type AlsoOf<E> = [E extends Compared<any, infer A> ? Dates<A> : never] extends [never] ? unknown : Date;
 /** A query over one table: it can run at once, with every readable column. */
 export interface TableSelectQuery<DB, Name extends keyof DB, Row, Sel = unknown> extends SelectQuery<Row, Sel> {
-  /** Conditions of several calls all hold. Chain them: `a && b` in one callback is `b` alone. */
+  /** Conditions of several calls all hold. Chain them, or join them with `and()` and `or()`: `a && b` in one callback is `b` alone. */
   where(condition: (table: Columns<DB[Name], never, DB, Name>) => Condition): this;
   /** Adds the condition unless `value` is `undefined` or `null`, and hands it on. `false`, `0` and `''` add it. */
   whereIf<V, F extends (table: Columns<DB[Name], never, DB, Name>, value: NonNullable<V>) => Condition>(
@@ -271,7 +376,7 @@ export interface TableSelectQuery<DB, Name extends keyof DB, Row, Sel = unknown>
   ): this;
   orderBy(by: (table: Columns<DB[Name], never, DB, Name>) => Sortable, direction?: Direction, options?: OrderOptions): this;
   select<Sel extends Selection>(
-    columns: (table: Columns<DB[Name], never, DB, Name>) => Sel,
+    columns: (table: Columns<DB[Name], never, DB, Name>, fn: Aggregates) => Sel,
   ): TableSelectQuery<DB, Name, RowOf<Sel>, Sel>;
 }
 /** A column that is neither inserted nor updated, as the tables a module only reads have them. */
