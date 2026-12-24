@@ -14,7 +14,9 @@ export function tableOf(metadata: SchemaMetadata, table: string): ReadonlyMap<st
 
   if (columns) return columns;
 
-  throw new TypeError(`There is no table "${table}" in the schema, so the query was not sent.${hint(metadata.types, table)}`);
+  throw new TypeError(
+    `There is no table ${quotedName(table)} in the schema, so the query was not sent.${hint(metadata.types, table)}`,
+  );
 }
 
 export function columnTypeName(metadata: SchemaMetadata, table: string, column: string): string {
@@ -23,17 +25,19 @@ export function columnTypeName(metadata: SchemaMetadata, table: string, column: 
 
   if (type !== undefined) return type;
 
-  throw new TypeError(`The table "${table}" has no column "${column}", so the query was not sent.${hint(columns, column)}`);
+  throw new TypeError(
+    `The table ${quotedName(table)} has no column ${quotedName(column)}, so the query was not sent.${hint(columns, column)}`,
+  );
 }
 
 /** Folded further than any database folds, so it only ever refuses more. */
 export const foldAlias: (alias: string) => string = refusalFold;
 
 export function checkAlias(alias: string): void {
-  if (ALIAS.test(alias) && !alias.startsWith(RESERVED) && alias !== '__proto__') return;
+  if (ALIAS.test(alias) && !isReserved(alias) && alias !== '__proto__') return;
 
   throw new TypeError(
-    `"${alias}" cannot be an alias: use ASCII letters, digits and _, at most 63 characters, starting with a letter or _. "__proto__" and names that start with "__marmeon_" are reserved.`,
+    `${quotedName(alias)} cannot be an alias: use ASCII letters, digits and _, at most 63 characters, starting with a letter or _. "__proto__" and names that start with "__marmeon_" are reserved.`,
   );
 }
 
@@ -51,12 +55,15 @@ export function checkOutputName(name: string): void {
             : // MySQL drops leading white space from an alias, so the key of the row would differ.
               name !== name.trim()
               ? 'it begins or ends with white space'
-              : name.startsWith(RESERVED) || UNUSABLE.has(name)
+              : isReserved(name) || UNUSABLE.has(name)
                 ? 'the name is reserved'
                 : undefined;
 
   if (reason) throw new TypeError(`${quotedName(name)} cannot be the name of a selected value: ${reason}.`);
 }
+
+/** In any letter case: a database may read both as one name. */
+const isReserved = (name: string) => name.toLowerCase().startsWith(RESERVED);
 
 const isRewritten = (character: string) => {
   const point = character.codePointAt(0)!;
@@ -72,5 +79,5 @@ function hint(known: ReadonlyMap<string, unknown>, name: string): string {
   const folded = refusalFold(name);
   const other = [...known.keys()].find((candidate) => refusalFold(candidate) === folded);
 
-  return other === undefined ? '' : ` Did you mean "${other}"? Names are matched exactly, also in their case.`;
+  return other === undefined ? '' : ` Did you mean ${quotedName(other)}? Names are matched exactly, also in their case.`;
 }

@@ -148,7 +148,24 @@ export const order = (by: ExpressionNode, direction: OrderDirection): OrderNode 
   Object.freeze({ kind: 'order', by, direction, nulls: direction === 'asc' ? 'last' : 'first' });
 
 export function select(parts: Partial<Omit<SelectNode, 'kind' | 'from'>> & { readonly from: Source }): SelectNode {
-  const { columns = 'all', from, joins = [], where, order: by = [], limit, offset } = parts;
+  // Defaults of its own: a part that is not given must not be found on the prototype of the object.
+  const {
+    columns,
+    from,
+    joins,
+    where,
+    order: by,
+    limit,
+    offset,
+  } = {
+    columns: 'all' as const,
+    joins: [],
+    where: undefined,
+    order: [],
+    limit: undefined,
+    offset: undefined,
+    ...parts,
+  };
 
   return Object.freeze({
     kind: 'select',

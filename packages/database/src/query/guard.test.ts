@@ -4,6 +4,7 @@ import { channels, type DbQueryMessage } from '@marmeon/core/diagnostics';
 import { sql, type Kysely } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { appOf, drivers, freshConnections, freshDatabase, silent, unfresh } from '../__fixtures__/databases.ts';
+import type { ConnectionOptions } from '../config.ts';
 import { Connections, type QueryEvent } from '../connections.ts';
 import { Migrator } from '../migrations/migrator.ts';
 import type { ProjectedColumn, SchemaProjection } from '../schema/projection.ts';
@@ -58,6 +59,8 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
   let connections: Connections;
   let app: ReturnType<typeof appOf>;
   let drop: () => Promise<void>;
+  let options: ConnectionOptions;
+  let root: string;
   let db: Kysely<any>;
   let log: QueryEvent[];
   let stop: () => void;
@@ -66,13 +69,14 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
   const loose = reads as unknown as Reads<any> & { from(given: unknown): any };
 
   beforeAll(async () => {
-    const root = workspaceTempDir('marmeon-query-guard-');
+    root = workspaceTempDir('marmeon-query-guard-');
     const fresh =
       driver === 'sqlite'
         ? { options: { driver: 'sqlite' as const, database: joinPath(root, 'app.sqlite') }, drop: async () => {} }
         : await freshDatabase(driver);
 
     drop = fresh.drop;
+    options = fresh.options;
     app = appOf([{ name: 'twins', migrations }], root);
     connections = new Connections({ connections: { default: fresh.options }, root, logger: silent, app });
     await new Migrator(app, connections).migrate();
@@ -785,6 +789,72 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
     }
   });
 
+  describe('names from outside', () => {
+    // A line break, an escape and a C1 control: each would start or repaint a line of a log.
+    const forged = `a${String.fromCharCode(10)}b${String.fromCharCode(27)}c${String.fromCharCode(0x9b)}d`;
+    const quoted = String.raw`"a\nb\u001bc\u009bd"`;
+    const unknownColumn = `The table "twin_users" has no column ${quoted}, so the query was not sent.`;
+
+    it('are quoted in the message that refuses them, without a control character', async () => {
+      await refused(
+        () =>
+          users()
+            .select((u: any) => ({ x: u[forged] }))
+            .rows(),
+        unknownColumn,
+      );
+      await refused(() => loose.from(forged).rows(), `There is no table ${quoted} in the schema, so the query was not sent.`);
+      await refused(
+        () => loose.from({ [forged]: 'twin_users' }),
+        `${quoted} cannot be an alias: use ASCII letters, digits and _, at most 63 characters, starting with a letter or _. "__proto__" and names that start with "__marmeon_" are reserved.`,
+      );
+      await refused(() => loose.from(forged).where((u: any) => u), `${quoted} is a source: name one of its columns.`);
+    });
+
+    it('are quoted where an alias is used twice', () => {
+      const first = source('twin_users', forged, true);
+      const second = source('twin_posts', forged, true);
+      const query = select({
+        from: first,
+        columns: [output('x', column(first, 'id'))],
+        joins: [join('inner', second, compare('eq', column(second, 'id'), column(first, 'id')))],
+      });
+
+      expect(() => render(query, connections.metadata())).toThrow(
+        new TypeError(
+          `The alias ${quoted} is used twice in what this query can see (${quoted}), in any letter case: give one of them another name.`,
+        ),
+      );
+    });
+
+    it('are quoted where the schema holds the name in another case', () => {
+      const { driver: kind, managed } = connections.metadata();
+      // A schema whose table has such a name, as another tool could have made it.
+      const metadata = { driver: kind, managed, types: new Map([[forged.toUpperCase(), new Map()]]) };
+      const t = source(forged, 't', true);
+
+      expect(() => render(select({ from: t, columns: [output('x', column(t, 'id'))] }), metadata as never)).toThrow(
+        new TypeError(
+          `There is no table ${quoted} in the schema, so the query was not sent. Did you mean ${String.raw`"A\nB\u001bC\u009bD"`}? Names are matched exactly, also in their case.`,
+        ),
+      );
+    });
+
+    it('are quoted where an output or a column of another source is named', async () => {
+      const name = `a${String.fromCharCode(0x9b)}`;
+
+      await refused(() => users().select(() => ({ [name]: 1 }) as any), String.raw`"a\u009b" is no expression of this query.`);
+      const u = source('twin_users', 'u', true);
+      const other = source(forged, 'o', true);
+
+      expect(() => render(select({ from: u, columns: [output('x', column(other, forged))] }), connections.metadata())).toThrow(
+        new TypeError(
+          `The column ${String.raw`"a\nb\u001bc\u009bd.a\nb\u001bc\u009bd"`} belongs to a source that is not part of this query, or is joined later: use the sources its own callback gets.`,
+        ),
+      );
+    });
+  });
+
   describe('names', () => {
     it('matches them in their letter case', async () => {
       const hinted = (run: () => unknown) => async () => {
@@ -994,6 +1064,60 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
         connections.publish(before);
       }
     });
+  });
+
+  /** A database of its own that another tool manages, with a table by the name of `twin_posts`. */
+  const theirs = async (): Promise<{ options: ConnectionOptions; drop: () => Promise<void> }> => {
+    const fresh =
+      driver === 'sqlite'
+        ? {
+            options: { driver: 'sqlite' as const, database: joinPath(root, 'theirs.sqlite'), managed: false },
+            drop: async () => {},
+          }
+        : await freshDatabase(driver, { managed: false });
+    const on = new Connections({ connections: { default: fresh.options }, root, logger: silent });
+
+    await sql`create table twin_posts (id integer, title varchar(100))`.execute(on.get());
+    await on.destroy();
+
+    return fresh;
+  };
+
+  // `twin_posts` has no secret column, and a connection another tool manages knows none at all.
+  it.each([
+    ['a table without a marked column', async () => ({ options, drop: async () => {} })],
+    ['a connection another tool manages', theirs],
+  ])('marks a value asked for by name as secret in the log, on %s', async (_, database) => {
+    const used = await database();
+    const statements: [string, boolean, (posts: any) => any][] = [
+      ['reveal()', true, (posts) => posts.select((p: any) => ({ x: p.title.reveal() }))],
+      ['equalsHash()', true, (posts) => posts.where((p: any) => p.title.equalsHash(HASH))],
+      ['neither', false, (posts) => posts.select((p: any) => ({ x: p.title }))],
+    ];
+
+    for (const [what, secret, query] of statements) {
+      // A new process: its first statement is written on the connection, the second at once.
+      const other = new Connections({ connections: { default: used.options }, root, logger: silent, app });
+      const seen: DbQueryMessage[] = [];
+      const off = channels.subscribe(app, 'db.query', { end: (message) => void seen.push(message) });
+      const posts = () => query(readsOn<any>(() => other.get()).from('twin_posts'));
+
+      try {
+        expect(other.metadata().fresh, what).toBe(false);
+        await posts().rows();
+        expect(other.metadata().fresh, what).toBe(true);
+        await posts().rows();
+      } finally {
+        off();
+        await other.destroy();
+      }
+
+      const marks = seen.filter((message) => message.sql.includes('twin_posts')).map((message) => message.secret);
+
+      expect(marks, what).toEqual([secret, secret]);
+    }
+
+    await used.drop();
   });
 
   it('marks every query of a table with secret columns as secret in the log, by the table', async () => {

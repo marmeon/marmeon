@@ -68,8 +68,8 @@ interface Piece {
   readonly label: string;
   /** A secret column the query asked for is part of it. */
   readonly secret: boolean;
-  /** A condition that leaves out nothing. */
-  readonly always?: boolean;
+  /** A condition that leaves out nothing. Required, so that it is never read from the prototype, as no part of a piece is. */
+  readonly always: boolean;
 }
 
 /**
@@ -116,6 +116,8 @@ class Rendering {
   readonly #scopes: Scope[] = [];
   /** How often a column asked for with `reveal()` was written. */
   #reveals = 0;
+  /** A value was asked for by name: with `reveal()`, or compared with `equalsHash()`. */
+  #asked = false;
 
   constructor(metadata: SchemaMetadata) {
     this.#metadata = metadata;
@@ -134,6 +136,7 @@ class Rendering {
       ),
       tables: [...this.#tables],
       appText: false,
+      askedSecret: this.#asked,
       secrets: new Set(outputs.filter(({ piece }) => piece.secret).map(({ name }) => name)),
     };
   }
@@ -226,7 +229,7 @@ class Rendering {
       // SQLite reads an outer `"u"` inside a select on `"U"` as the inner table.
       if (other !== undefined)
         throw new TypeError(
-          `The alias "${alias}" is used twice in what this query can see ("${other}"), in any letter case: give one of them another name.`,
+          `The alias ${quotedName(alias)} is used twice in what this query can see (${quotedName(other)}), in any letter case: give one of them another name.`,
         );
       taken.set(folded, alias);
     }
@@ -309,7 +312,14 @@ class Rendering {
         const { piece } = outputs[0]!;
 
         // Its conditions decide the value too, so a secret in any part of it counts.
-        return { text: `(${text})`, type: piece.type, nullable: true, label: piece.label, secret: this.#reveals > reveals };
+        return {
+          text: `(${text})`,
+          type: piece.type,
+          nullable: true,
+          label: piece.label,
+          secret: this.#reveals > reveals,
+          always: false,
+        };
       }
 
       default:
@@ -323,6 +333,7 @@ class Rendering {
     const piece = this.#column(columnNode(of), 'revealed', position);
 
     this.#reveals++;
+    this.#asked = true;
 
     return { ...piece, secret: true };
   }
@@ -336,6 +347,7 @@ class Rendering {
         `equalsHash() compares a hash kept as text or bytes, and ${column.label} holds ${holds(column.type)}, so the query was not sent.`,
       );
     checkHash(value);
+    this.#asked = true;
 
     const same = `${column.text} = ${this.#bind(bound(value, column.type, column.label, this.#dialect))}`;
 
@@ -458,7 +470,7 @@ class Rendering {
 
     if (!found)
       throw new TypeError(
-        `The column ${source.table}.${name} belongs to a source that is not part of this query, or is joined later: use the sources its own callback gets.`,
+        `The column ${quotedName(`${source.table}.${name}`)} belongs to a source that is not part of this query, or is joined later: use the sources its own callback gets.`,
       );
     const metadata = this.#metadata;
     const { table, alias, nullable } = found;
@@ -473,6 +485,7 @@ class Rendering {
       nullable: nullable || (metadata.nullable.get(table)?.has(name) ?? true),
       label: `${table}.${name}`,
       secret: false,
+      always: false,
     };
   }
 
@@ -635,5 +648,5 @@ function dayFrom(iso: string, days: number): string | undefined {
 
 /** `from`: every piece it was computed from. An answer about a secret is one itself: enough of them spell it out. */
 function condition(text: string, nullable: boolean, from: readonly Piece[]): Piece {
-  return { text, type: BOOLEAN, nullable, label: 'this condition', secret: from.some((piece) => piece.secret) };
+  return { text, type: BOOLEAN, nullable, label: 'this condition', secret: from.some((piece) => piece.secret), always: false };
 }

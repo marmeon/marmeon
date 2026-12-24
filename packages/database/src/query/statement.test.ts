@@ -37,7 +37,7 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
     return () => {
       writes++;
 
-      return { sql: text, parameters, decode, decoded: new Set(decoded), tables: ['things'], appText: false };
+      return { sql: text, parameters, decode, decoded: new Set(decoded), tables: ['things'], appText: false, askedSecret: false };
     };
   };
   const insert = (id: number, name: string) => statement(`insert into things (id, name) values (${p(1)}, ${p(2)})`, [id, name]);
@@ -252,6 +252,7 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
         decoded,
         tables: ['wide'],
         appText: false,
+        askedSecret: false,
       });
 
       prepared();
@@ -328,6 +329,7 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
             decoded: new Set(),
             tables: ['things'],
             appText: false,
+            askedSecret: false,
           };
         });
         const atCall = seen.length;
@@ -729,7 +731,15 @@ describe.each(drivers)('the secret mark of a statement written on its connection
     const connections = open();
     const seen: DbQueryMessage[] = [];
     const off = channels.subscribe(app, 'db.query', { end: (message) => void seen.push(message) });
-    const write: Writer = () => ({ sql: text, parameters: [], decode: same, decoded: new Set(), tables, appText });
+    const write: Writer = () => ({
+      sql: text,
+      parameters: [],
+      decode: same,
+      decoded: new Set(),
+      tables,
+      appText,
+      askedSecret: false,
+    });
 
     try {
       expect(connections.metadata().fresh).toBe(false);
@@ -759,6 +769,7 @@ describe.each(drivers)('a statement of a data step, on %s', (driver) => {
       decoded: new Set<string>(),
       tables: ['probe_things'],
       appText: false,
+      askedSecret: false,
     });
     const hooks = globalThis as { marmeonStatementProbe?: (db: Db) => Promise<void> };
 
@@ -816,6 +827,7 @@ describe.each(drivers)('a text written before the schema was replaced, on %s', (
         decoded: new Set(),
         tables: ['users'],
         appText: false,
+        askedSecret: false,
       };
     };
   };
@@ -1036,6 +1048,7 @@ describe.each(drivers)('a text written before a catalog change on its own connec
       decoded: new Set<string>(),
       tables: [table],
       appText: false,
+      askedSecret: false,
     };
   };
   const change = (on: Db) => sql`alter table ${sql.table(table)} add column extra integer`.execute(on);

@@ -39,6 +39,11 @@ export interface Written {
   tables: readonly string[];
   /** A select holds a fragment the app wrote, so the secret mark searches its text too; the text of a write is always searched. */
   appText: boolean;
+  /**
+   * A value was asked for by name, with `reveal()` or `equalsHash()`: the query log marks the statement secret, whatever the
+   * schema knows of its tables.
+   */
+  askedSecret: boolean;
 }
 
 /**
@@ -59,6 +64,12 @@ interface Statement {
   write: Writer;
   signal: AbortSignal | undefined;
 }
+
+/** The statements written with a value that was asked for by name: by the object that is run and logged, never by its text. */
+const askingForSecrets = new WeakSet<CompiledQuery>();
+
+/** @internal — whether the statement was written with a value that was asked for by name. */
+export const asksForSecrets = (query: CompiledQuery): boolean => askingForSecrets.has(query);
 
 /** By the query object, never by its text: only what {@link prepare} made is written on the connection. */
 const unwritten = new WeakMap<CompiledQuery, Statement>();
@@ -197,6 +208,7 @@ function written(query: CompiledQuery, kind: StatementKind, statement: Written):
     parameters,
   }) as CompiledQuery<Row>;
 
+  if (statement.askedSecret) askingForSecrets.add(compiled);
   OWN_DECODED.set(parameters, new Set(statement.decoded));
   decoders.set(compiled, (row) => statement.decode(row));
 

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { isIP, isIPv4 } from 'node:net';
 import { MysqlDialect, type MysqlPool, type QueryCompiler } from 'kysely';
+import { unsafeBigint } from './bigint.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 import { MarmeonMysqlCompiler } from './mysql-compiler.ts';
 import { CastFailure } from './mysql-lease.ts';
@@ -467,10 +468,7 @@ function sixDigits(value: number): number {
 function parseInt8(value: string): number | CastFailure {
   const number = Number(value);
 
-  if (!Number.isSafeInteger(number))
-    return new CastFailure(
-      new RangeError(`bigint value ${value} does not fit a JavaScript number; cast it to text in the query.`),
-    );
+  if (!Number.isSafeInteger(number)) return new CastFailure(unsafeBigint());
 
   return number;
 }

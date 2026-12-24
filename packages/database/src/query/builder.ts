@@ -3,7 +3,7 @@
  * is sent before `rows()`, `first()` or `firstOrThrow()`.
  */
 import type { Kysely } from 'kysely';
-import { checkAlias, checkOutputName } from './names.ts';
+import { checkAlias, checkOutputName, quotedName } from './names.ts';
 import {
   column,
   compare,
@@ -80,7 +80,7 @@ let nodeOf: (value: unknown) => ExpressionNode | undefined;
 let nodeIn: (query: Unawaited) => SelectNode;
 let connectionOf: (query: Unawaited) => Connection;
 
-const sourceMessage = (value: object) => `"${sources.get(value)!.alias}" is a source: name one of its columns.`;
+const sourceMessage = (value: object) => `${quotedName(sources.get(value)!.alias)} is a source: name one of its columns.`;
 
 const hasNode = (value: unknown): boolean =>
   (typeof value === 'object' || typeof value === 'function') &&
@@ -265,7 +265,7 @@ function selected(node: SelectNode, columns: Columns, choose: Condition): Select
 
       if (of) return output(name, of);
       refuseForeign(value);
-      throw new TypeError(`"${name}" is no expression of this query.`);
+      throw new TypeError(`${quotedName(name)} is no expression of this query.`);
     });
 
   if (!outputs.length) throw new TypeError('select() takes at least one column.');

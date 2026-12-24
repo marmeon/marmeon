@@ -18,6 +18,7 @@ import {
   type SqliteStatement,
   type UnaryOperationNode,
 } from 'kysely';
+import { unsafeBigint } from './bigint.ts';
 import {
   COMMENT_STARTS,
   LINE_COMMENT_STARTS,
@@ -176,7 +177,16 @@ export function adaptNodeSqlite(db: DatabaseSync): SqliteDatabase {
         all: (parameters) => {
           const convert = read(parameters);
 
-          return statement.all(...bind(parameters)).map(convert);
+          const bound = bind(parameters);
+          let rows: unknown[];
+
+          try {
+            rows = statement.all(...bound);
+          } catch (error) {
+            throw withoutValue(error);
+          }
+
+          return rows.map(convert);
         },
         run: (parameters) => {
           OWN_DECODED.delete(parameters);
@@ -186,11 +196,34 @@ export function adaptNodeSqlite(db: DatabaseSync): SqliteDatabase {
         iterate: (parameters) => {
           const convert = read(parameters);
 
-          return statement.iterate(...bind(parameters)).map(convert);
+          return readEach(statement.iterate(...bind(parameters))).map(convert);
         },
       };
     },
   };
+}
+
+/** Node's error for an integer beyond 2^53 quotes the value, so it is not kept, not even as the cause: only its code is. */
+function withoutValue(error: unknown): unknown {
+  return (error as { code?: unknown } | null)?.code === 'ERR_OUT_OF_RANGE'
+    ? Object.assign(unsafeBigint(), { code: 'ERR_OUT_OF_RANGE' })
+    : error;
+}
+
+/** The rows as they are read. An error of what takes them does not pass through here. */
+function* readEach<T>(rows: IterableIterator<T>) {
+  try {
+    yield* rows;
+  } catch (error) {
+    // A statement left open holds its tables locked.
+    try {
+      rows.return?.();
+    } catch {
+      // The error of the read is the one to report.
+    }
+
+    throw withoutValue(error);
+  }
 }
 
 function bind(parameters: ReadonlyArray<unknown>): Bindable[] {
