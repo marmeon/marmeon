@@ -1,4 +1,5 @@
 /** What differs between the databases in a read: its text, how a time is bound and how a row is read. */
+import { pgMayCut } from '../pg-names.ts';
 import type { Driver } from '../schema/blueprint.ts';
 import { unknownDriver } from '../supported-driver.ts';
 import type { OrderDirection } from './nodes.ts';
@@ -27,6 +28,8 @@ export interface Dialect {
   holds(write: () => string, needle: () => string): string;
   /** `pairs` replace capitals in the column before `lower()`, which not every database does beyond ASCII. */
   contains(column: string, pairs: readonly (readonly [string, string])[], pattern: string): string;
+  /** Whether a column of a result is named `name` as written, on a database of this encoding. */
+  keepsName(name: string, encoding: string | undefined): boolean;
   /** `nulls` is `undefined` where the value cannot be NULL. */
   order(write: () => string, direction: OrderDirection, nulls: 'first' | 'last' | undefined): string;
   page(limit: string | undefined, offset: string | undefined): string;
@@ -47,16 +50,24 @@ const replaced = (column: string, pairs: readonly (readonly [string, string])[])
 /**
  * Only a text that starts with a date (`YYYY-MM-DD`) is a time: `strftime` alone would read `now`, `12:00` or a number too.
  * It reads `+02:00`, but not `+0200` or `+02`, which other writers use: they are completed. What is finer than milliseconds
- * is rounded.
+ * is cut before `strftime` sees it, which would round it: a row read, which is cut too, must compare equal to itself.
  */
 function sqliteInstant(write: () => string): string {
   const format = "'%Y-%m-%dT%H:%M:%fZ'";
-  // Written in the order of the text: each writing binds its own parameters.
+  // Each writing binds its own parameters, so every piece is written where its text stands.
   const dated = `${write()} glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'`;
-  const plain = `strftime(${format}, ${write()})`;
-  const hours = `strftime(${format}, ${write()} || ':00')`;
+  const plain = `strftime(${format}, ${milliseconds(write)})`;
+  const hours = `strftime(${format}, ${milliseconds(write)} || ':00')`;
+  const colon = `substr(${milliseconds(write)}, 1, length(${milliseconds(write)}) - 2) || ':' || substr(${milliseconds(write)}, -2)`;
 
-  return `case when ${dated} then coalesce(${plain}, ${hours}, strftime(${format}, substr(${write()}, 1, length(${write()}) - 2) || ':' || substr(${write()}, -2))) end`;
+  return `case when ${dated} then coalesce(${plain}, ${hours}, strftime(${format}, ${colon})) end`;
+}
+
+/** The text of a time without its digits after the third of the second; the zone behind them stays. */
+function milliseconds(write: () => string): string {
+  const finer = `${write()} glob '????-??-??[ T]??:??:??.[0-9][0-9][0-9][0-9]*'`;
+
+  return `(case when ${finer} then substr(${write()}, 1, 23) || ltrim(substr(${write()}, 24), '0123456789') else ${write()} end)`;
 }
 
 const clauses = (...parts: (string | false)[]) => parts.filter(Boolean).join(' ');
@@ -64,6 +75,7 @@ const clauses = (...parts: (string | false)[]) => parts.filter(Boolean).join(' '
 export const DIALECTS: Record<Driver, Dialect> = {
   sqlite: {
     quote: quoted('"'),
+    keepsName: () => true,
     placeholder: () => '?',
     time: (at) => at.toISOString(),
     decimalDigits: 15,
@@ -83,6 +95,7 @@ export const DIALECTS: Record<Driver, Dialect> = {
   },
   pgsql: {
     quote: quoted('"'),
+    keepsName: (name, encoding) => !pgMayCut(name, encoding),
     placeholder: (position) => `$${position}`,
     // Text, not a `Date`: `pg` writes one in the local zone of the process.
     time: (at) => at.toISOString(),
@@ -102,6 +115,7 @@ export const DIALECTS: Record<Driver, Dialect> = {
   mysql: {
     // Backticks quote in every `sql_mode`.
     quote: quoted('`'),
+    keepsName: () => true,
     placeholder: () => '?',
     time: (at) => new Date(at.getTime()),
     decimalDigits: undefined,

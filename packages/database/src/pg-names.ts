@@ -90,6 +90,18 @@ export function samePgName(a: string, b: string, encoding: string | undefined, c
   return x.length >= least && y.length >= least && same(x.slice(0, least), y.slice(0, least));
 }
 
+/**
+ * Whether Postgres may cut `name`, so that the column of a result is not named as written. Where the encoding is not known, a
+ * letter outside ASCII counts with the most bytes any encoding gives it.
+ */
+export function pgMayCut(name: string, encoding: string | undefined): boolean {
+  const cut = cutOf(encoding);
+
+  if ('longest' in cut) return mostBytes([...name], cut.longest) > LIMIT;
+
+  return encoding === 'SQL_ASCII' ? Buffer.byteLength(name) > LIMIT : cut.exact(name) !== name;
+}
+
 /** What every cut of a name starts with, folded: a word of raw SQL that holds it may be the name. */
 export function pgNamePrefix(name: string, encoding: string | undefined): string {
   const cut = cutOf(encoding);

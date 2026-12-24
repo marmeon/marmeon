@@ -1,8 +1,8 @@
 import { outsideTransaction } from '@marmeon/core';
 import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { appOf, drivers, freshConnections, unfresh } from '../__fixtures__/databases.ts';
-import type { Connections, QueryEvent } from '../connections.ts';
+import { appOf, drivers, freshConnections, freshDatabase, silent, unfresh } from '../__fixtures__/databases.ts';
+import { Connections, type QueryEvent } from '../connections.ts';
 import { Migrator } from '../migrations/migrator.ts';
 import type { ProjectedColumn, SchemaProjection } from '../schema/projection.ts';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
@@ -408,6 +408,95 @@ describe.each(drivers)('the read builder on %s', (driver) => {
       if (driver === 'sqlite') return void (await expect(found(WIDE_1)).rejects.toThrow('significant digits'));
       expect(await found(WIDE_1)).toEqual(ids(1));
       expect(await found(WIDE_2)).toEqual(ids(2));
+    });
+  });
+
+  describe('names of a row', () => {
+    // A process that loads the schema itself, which is what learns the encoding of a Postgres database.
+    let cold: Connections;
+    let drop: () => Promise<void>;
+    let own: Reads<TwinTables>;
+
+    beforeAll(async () => {
+      const fresh = await freshDatabase(driver);
+      const app = appOf([{ name: 'twins', migrations }], workspaceTempDir('marmeon-query-names-'));
+      const open = () => new Connections({ connections: { default: fresh.options }, root: app.root, logger: silent, app });
+      const first = open();
+
+      await new Migrator(app, first).migrate();
+      // A database in memory is gone with its connection, and SQLite has no encoding to learn.
+      if (driver !== 'sqlite') await first.destroy();
+      cold = driver === 'sqlite' ? first : open();
+      drop = async () => {
+        await cold.destroy();
+        await fresh.drop();
+      };
+
+      own = readsOn<TwinTables>(() => cold.get());
+      await cold
+        .get<any>()
+        .insertInto('twin_users')
+        .values({
+          id: 1,
+          name: 'ada',
+          email: 'ada@x.io',
+          age: 36,
+          active: true,
+          price: '12.50',
+          born_on: '1815-12-10',
+          ref: '019a0000-0000-7000-8000-00000000000a',
+          ratio: 1.5,
+        })
+        .execute();
+    });
+    afterAll(() => drop());
+
+    it('come back exactly as they were given, each with its own value', async () => {
+      // Built from code points: a-umlaut, two CJK letters.
+      const umlaut = String.fromCodePoint(0xe4);
+      const names = [
+        `M${String.fromCodePoint(0xfc)}ller`,
+        String.fromCodePoint(0x6f22, 0x5b57),
+        '?',
+        '$1',
+        '"quoted"',
+        'back`tick',
+        'constructor',
+        `${umlaut.repeat(31)}a`,
+        'on',
+      ];
+      const rows = await own
+        .from('twin_users')
+        .where((u) => u.id.eq(1))
+        .select((u) => {
+          const values = [u.id, u.name, u.email, u.age, u.price, u.born_on, u.ref, u.ratio, u.active];
+
+          return Object.fromEntries(names.map((name, index) => [name, values[index]!]));
+        })
+        .rows();
+      const expected = [1, 'ada', 'ada@x.io', 36, '12.50', '1815-12-10', '019a0000-0000-7000-8000-00000000000a', 1.5, true];
+
+      expect(Object.entries(rows[0]!)).toEqual(names.map((name, index) => [name, expected[index]]));
+    });
+
+    it('refuses a name the server would rewrite into another, before anything is sent', async () => {
+      const sent: string[] = [];
+      const off = cold.onQuery((event) => void sent.push(event.sql));
+
+      await own.from('twin_users').rows();
+      expect(sent).toHaveLength(1);
+      sent.length = 0;
+      const hidden = `${String.fromCodePoint(1)}id`;
+
+      await expect(
+        (async () =>
+          own
+            .from('twin_users')
+            .select((u) => ({ id: u.id, [hidden]: u.name }))
+            .rows())(),
+      ).rejects.toThrow('cannot be the name of a selected value');
+      expect(sent).toEqual([]);
+      off();
     });
   });
 
@@ -1035,6 +1124,97 @@ describe.each(drivers)('the read builder on %s', (driver) => {
         ).toEqual([{ seen_at }]);
       } finally {
         await db.deleteFrom('twin_users').where('id', '=', 410).execute();
+      }
+    });
+
+    it.runIf(driver === 'sqlite')('reads any stored form as a value that finds its own row, and pages by it', async () => {
+      const fractions = ['', '.1239', '.9999', '.123456789'];
+      // Each zone with the hour that 12:00 in it is in UTC.
+      const zones: [zone: string, hour: string][] = [
+        ['Z', '12'],
+        ['+02:00', '10'],
+        ['+0200', '10'],
+        ['+02', '10'],
+        [' +02:00', '10'],
+        [' +02', '10'],
+        [' +00', '12'],
+      ];
+      const rows = fractions.flatMap((fraction) => zones.map(([zone, hour]) => ({ fraction, zone, hour })));
+      const stored = rows.map(({ fraction, zone, hour }, index) => {
+        const day = `2026-08-${String(index + 1).padStart(2, '0')}`;
+        const cut = fraction.slice(0, 4).padEnd(4, '.000').slice(1).padEnd(3, '0');
+
+        return {
+          id: 600 + index,
+          seen_at: `${day}T12:00:00${fraction}${zone}`,
+          read: `${day}T${hour}:00:00.${fraction ? cut : '000'}Z`,
+        };
+      });
+
+      await db
+        .insertInto('twin_users')
+        .values(stored.map(({ id, seen_at }) => ({ id, name: 'cut', seen_at })) as never[])
+        .execute();
+      const all = () =>
+        reads
+          .from('twin_users')
+          .where((u) => u.name.eq('cut'))
+          .select((u) => ({ id: u.id, seen_at: u.seen_at }));
+
+      try {
+        for (const { id, read } of stored) {
+          const found = async (condition: (u: any) => any) => (await all().where(condition).rows()).map((row) => row.id);
+
+          expect(
+            await all()
+              .where((u) => u.id.eq(id))
+              .firstOrThrow(),
+          ).toEqual({ id, seen_at: read });
+          expect(await found((u) => u.seen_at.eq(read))).toEqual([id]);
+          expect(await found((u) => u.seen_at.gt(read))).not.toContain(id);
+          expect(await found((u) => u.seen_at.lt(read))).not.toContain(id);
+        }
+
+        const visited: unknown[] = [];
+        const page = () => all().orderBy((u) => u.seen_at);
+        let last = await page().first();
+
+        // Bounded: a value that finds its own row again would never end.
+        while (last && visited.length <= stored.length) {
+          visited.push(last.id);
+          const after = last.seen_at!;
+
+          last = await page()
+            .where((u) => u.seen_at.gt(after))
+            .first();
+        }
+
+        expect(visited).toEqual(stored.map((row) => row.id));
+      } finally {
+        await db.deleteFrom('twin_users').where('name', '=', 'cut').execute();
+      }
+    });
+
+    it.runIf(driver === 'sqlite')('leaves a text that is no time as it is stored', async () => {
+      const stored = ['soon', '12', '2026-13-01T00:00:00+02', '2026-01-01T12:00:00+99'];
+
+      await db
+        .insertInto('twin_users')
+        .values(
+          stored.map((seen_at, index) => ({ id: 700 + index, name: 'as is', seen_at: sql`cast(${seen_at} as text)` })) as never[],
+        )
+        .execute();
+      try {
+        const rows = await reads
+          .from('twin_users')
+          .where((u) => u.name.eq('as is'))
+          .orderBy((u) => u.id)
+          .rows();
+
+        // `12` is stored as a number by the column's affinity.
+        expect(rows.map((row) => row.seen_at)).toEqual(['soon', 12, '2026-13-01T00:00:00+02', '2026-01-01T12:00:00+99']);
+      } finally {
+        await db.deleteFrom('twin_users').where('name', '=', 'as is').execute();
       }
     });
 

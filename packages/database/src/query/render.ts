@@ -6,7 +6,7 @@
 import type { SchemaMetadata } from '../metadata.ts';
 import { decoding } from './decode.ts';
 import { dialectOf, type Dialect } from './dialects.ts';
-import { checkOutputName, columnTypeName, foldAlias, tableOf } from './names.ts';
+import { checkOutputName, columnTypeName, foldAlias, quotedName, tableOf } from './names.ts';
 import type {
   ColumnNode,
   CompareNode,
@@ -16,6 +16,7 @@ import type {
   InNode,
   JoinType,
   LogicNode,
+  OrderDirection,
   OrderNode,
   ParamNode,
   SelectNode,
@@ -24,20 +25,36 @@ import type {
 import { assertComparable, bound, columnTypeOf, comparable, foldSearch, holds, type ColumnType } from './operands.ts';
 import type { Written } from './statement.ts';
 
-const OPERATORS: Readonly<Record<Comparison, string>> = {
+// Every word of the tree that becomes text is looked up here: a node made by hand, or by a JavaScript caller, holds any.
+const OPERATORS: Readonly<Record<Comparison, string>> = Object.freeze({
   eq: '=',
   ne: '<>',
   lt: '<',
   lte: '<=',
   gt: '>',
   gte: '>=',
-};
-const JOINS: Readonly<Record<JoinType, string>> = {
+});
+const JOINS: Readonly<Record<JoinType, string>> = Object.freeze({
   inner: 'inner join',
   left: 'left join',
   right: 'right join',
   full: 'full join',
-};
+});
+const LOGIC: Readonly<Record<LogicNode['operator'], LogicNode['operator']>> = Object.freeze({ and: 'and', or: 'or' });
+const DIRECTIONS: Readonly<Record<OrderDirection, OrderDirection>> = Object.freeze({ asc: 'asc', desc: 'desc' });
+const NULLS: Readonly<Record<OrderNode['nulls'], OrderNode['nulls']>> = Object.freeze({ first: 'first', last: 'last' });
+const UNKNOWN = 'The query holds a part this renderer does not know, so it was not sent.';
+
+function word<Table extends Readonly<Record<string, string>>, Key extends keyof Table & string>(
+  table: Table,
+  key: Key,
+): Table[Key] {
+  // A string only: anything else is turned into one for the lookup and again for the text.
+  if (typeof key !== 'string' || !Object.hasOwn(table, key)) throw new TypeError(UNKNOWN);
+
+  return table[key];
+}
+
 const BOOLEAN: ColumnType = { class: 'boolean' };
 const MAX_LETTERS = 64;
 
@@ -114,6 +131,8 @@ class Rendering {
       const parts = [`select ${list} from ${this.#table(node.from)}`];
 
       for (const join of node.joins) {
+        const keyword = word(JOINS, join.type);
+
         if (join.type === 'full' && !this.#dialect.fullJoin)
           throw new TypeError('MySQL has no full join, so the query was not sent: use a left join, or two queries.');
         const table = this.#table(join.source);
@@ -121,7 +140,7 @@ class Rendering {
         scope.visible++;
         const on = this.#condition(join.on, `${join.type}Join() takes a condition for on`);
 
-        parts.push(`${JOINS[join.type]} ${table} on ${on.text}`);
+        parts.push(`${keyword} ${table} on ${on.text}`);
       }
 
       const where = this.#where(node.where);
@@ -176,8 +195,21 @@ class Rendering {
     return source.named ? `${table} as ${this.#dialect.quote(source.alias)}` : table;
   }
 
+  #checkKept(name: string): void {
+    if (this.#dialect.keepsName(name, this.#metadata.serverEncoding)) return;
+
+    throw new TypeError(
+      `${quotedName(name)} cannot be the name of a selected value: Postgres may cut it at 63 bytes of the encoding of this database, so the query was not sent. Use a shorter name, or one of ASCII.`,
+    );
+  }
+
   #outputs(node: SelectNode, top: boolean): readonly Selected[] {
-    if (node.columns !== 'all') return node.columns.map((out) => ({ name: out.name, piece: this.#expression(out.of) }));
+    if (node.columns !== 'all')
+      return node.columns.map((out) => {
+        this.#checkKept(out.name);
+
+        return { name: out.name, piece: this.#expression(out.of) };
+      });
     if (!top) throw new TypeError('A query used as a value selects exactly one column.');
     const { table } = node.from;
 
@@ -189,6 +221,7 @@ class Rendering {
 
     return names.map((name) => {
       checkOutputName(name);
+      this.#checkKept(name);
 
       return { name, piece: this.#column({ kind: 'column', source: node.from, name }) };
     });
@@ -223,7 +256,7 @@ class Rendering {
 
       default:
         node satisfies never;
-        throw new TypeError('The query holds a part this renderer does not know, so it was not sent.');
+        throw new TypeError(UNKNOWN);
     }
   }
 
@@ -234,6 +267,7 @@ class Rendering {
   }
 
   #compare({ operator, left: of, right }: CompareNode): Piece {
+    const sign = word(OPERATORS, operator);
     const mark = this.#parameters.length;
     const left = this.#operand(of);
     const { instant, uuidAsText } = this.#dialect;
@@ -257,7 +291,7 @@ class Rendering {
           `${left.label} holds UUIDs kept as text and cannot be ordered against a UUID with capitals: write it in lower case. The query was not sent.`,
         );
 
-      return condition(`${left.text} ${OPERATORS[operator]} ${this.#bind(value)}`, left.nullable);
+      return condition(`${left.text} ${sign} ${this.#bind(value)}`, left.nullable);
     }
 
     const other = this.#operand(right);
@@ -267,7 +301,7 @@ class Rendering {
 
     return uuids && operator === 'ne'
       ? condition(`lower(${left.text}) <> lower(${other.text})`, nullable)
-      : condition(`${left.text} ${OPERATORS[operator]} ${other.text}`, nullable);
+      : condition(`${left.text} ${sign} ${other.text}`, nullable);
   }
 
   /** A UUID may be stored in either letter case: the given form, lower case and upper case are each looked for. */
@@ -291,7 +325,7 @@ class Rendering {
       this.#parameters.length = mark;
       const second = this.#instant(() => this.#operand(right).text);
 
-      return condition(`${first} ${OPERATORS[operator]} ${second}`, true);
+      return condition(`${first} ${word(OPERATORS, operator)} ${second}`, true);
     }
 
     const value = bound(right.value, left.type, left.label, this.#dialect) as string;
@@ -299,7 +333,7 @@ class Rendering {
       from: operator === 'eq' || operator === 'gt' || operator === 'gte',
       until: operator === 'eq' || operator === 'lt' || operator === 'lte',
     });
-    const test = `${this.#instant(write)} ${OPERATORS[operator]} ${this.#bind(value)}`;
+    const test = `${this.#instant(write)} ${word(OPERATORS, operator)} ${this.#bind(value)}`;
 
     return condition(`(${[...bounds, test].join(' and ')})`, true);
   }
@@ -373,7 +407,9 @@ class Rendering {
     return texts.length > 1 ? `(${texts.join(' and ')})` : texts[0];
   }
 
-  #logic({ operator, parts }: LogicNode): Piece {
+  #logic({ operator: given, parts }: LogicNode): Piece {
+    const operator = word(LOGIC, given);
+
     if (!parts.length) throw new TypeError(`An "${operator}" without a part is no condition, so the query was not sent.`);
     const pieces = parts.map((part) => this.#condition(part, `${operator}() takes a condition`));
     const text = pieces.map((piece) => piece.text).join(` ${operator} `);
@@ -475,6 +511,8 @@ class Rendering {
     const { type, label, nullable } = first;
 
     assertComparable(type, label);
+    const sorted = word(DIRECTIONS, direction);
+    const placed = word(NULLS, nulls);
     const write = () => {
       // Written again where the dialect needs the expression twice, so that its values are bound twice.
       const text = (first ?? this.#operand(by)).text;
@@ -484,7 +522,7 @@ class Rendering {
       return text;
     };
 
-    return this.#dialect.order(write, direction, nullable ? nulls : undefined);
+    return this.#dialect.order(write, sorted, nullable ? placed : undefined);
   }
 }
 

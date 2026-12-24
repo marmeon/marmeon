@@ -5,7 +5,7 @@ import type { Driver } from '../schema/blueprint.ts';
 import { projectMigrations, type ProjectedColumn, type SchemaProjection } from '../schema/projection.ts';
 import { readsOn } from './builder.ts';
 import { DIALECTS } from './dialects.ts';
-import { checkAlias, checkOutputName } from './names.ts';
+import { checkAlias, checkOutputName, quotedName } from './names.ts';
 import {
   column,
   compare,
@@ -282,6 +282,82 @@ describe('the text of a read', () => {
   });
 });
 
+describe('words that become text', () => {
+  const UNKNOWN = 'holds a part this renderer does not know';
+  const u = users();
+  const p = posts();
+  const one1 = compare('eq', column(u, 'id'), param(1));
+  const on = compare('eq', column(p, 'user_id'), column(u, 'id'));
+  const ordered = (part: object) =>
+    select({ from: u, columns: one(u), order: [{ ...order(column(u, 'email'), 'asc'), ...part }] });
+  const queries: [string, () => SelectNode][] = [
+    ['a direction', () => ordered({ direction: 'asc, (select 1) --' })],
+    [
+      'a direction of a column that cannot be NULL',
+      () => select({ from: u, columns: one(u), order: [order(column(u, 'id'), 'asc, (select 1) --' as never)] }),
+    ],
+    ['a NULL placement', () => ordered({ nulls: 'last, (select 1) --' })],
+    ['a logic operator', () => select({ from: u, columns: one(u), where: logic('or 1=1 or' as never, [one1, one1]) })],
+    ['a logic operator without a part', () => select({ from: u, columns: one(u), where: logic('toString' as never, []) })],
+    [
+      'a comparison',
+      () => select({ from: u, columns: one(u), where: compare('constructor' as never, column(u, 'id'), param(1)) }),
+    ],
+    ['a join type', () => select({ from: u, columns: one(u), joins: [join('constructor' as never, p, on)] })],
+  ];
+
+  describe.each(drivers)('on %s', (driver) => {
+    it.each(queries)('refuses %s that is none of its own', (_, query) => {
+      expect(() => render(query(), metadataOn(driver))).toThrow(UNKNOWN);
+    });
+  });
+});
+
+describe('a word that is no string', () => {
+  it('is refused: it would be read once to look it up and again to write it', () => {
+    let read = 0;
+    const operator = { toString: () => (read++ ? 'nothing' : 'eq') };
+
+    expect(() => where('sqlite', (u) => compare(operator as never, column(u, 'id'), param(1)))).toThrow(
+      'holds a part this renderer does not know',
+    );
+  });
+});
+
+describe('names Postgres may cut', () => {
+  const on = (encoding: string | undefined) => {
+    const metadata = metadataOn('pgsql');
+
+    Object.defineProperty(metadata, 'serverEncoding', { get: () => encoding });
+
+    return metadata;
+  };
+  const named = (name: string, encoding: string | undefined) => () => {
+    const u = users();
+
+    render(select({ from: u, columns: [output(name, column(u, 'id'))] }), on(encoding));
+  };
+  const long = 'ä'.repeat(22);
+  const REFUSED = 'Postgres may cut';
+
+  it('takes what UTF8 and an encoding of one byte per letter keep', () => {
+    for (const encoding of ['UTF8', 'LATIN1', 'SQL_ASCII']) expect(named(long, encoding)).not.toThrow();
+  });
+
+  it('refuses a name that another encoding may make longer than 63 bytes', () => {
+    expect(named(long, 'EUC_JP')).toThrow(REFUSED);
+    expect(named('ä'.repeat(21), 'EUC_JP')).not.toThrow();
+    expect(named('ä'.repeat(16), 'SOMETHING_ELSE')).toThrow(REFUSED);
+    expect(named('a'.repeat(63), 'EUC_JP')).not.toThrow();
+  });
+
+  it('counts the longest letters any encoding has while the encoding is not known', () => {
+    expect(named('ä'.repeat(15), undefined)).not.toThrow();
+    expect(named('ä'.repeat(16), undefined)).toThrow(REFUSED);
+    expect(named('a'.repeat(63), undefined)).not.toThrow();
+  });
+});
+
 describe('NULL placement', () => {
   const written = (by: (u: Source) => ExpressionNode) => {
     const u = users();
@@ -421,6 +497,33 @@ describe('names', () => {
       expect(() => checkOutputName(name)).toThrow('cannot be the name of a selected value');
     },
   );
+
+  it.each([0x01, 0x08, 0x09, 0x0a, 0x1f, 0x7f, 0x10000, 0x1f600])('refuses an output name with code point %i', (point) => {
+    const special = String.fromCodePoint(point);
+
+    for (const name of [`${special}id`, `i${special}d`, `id${special}`]) {
+      let message = '';
+
+      try {
+        checkOutputName(name);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+
+      expect(message).toContain('cannot be the name of a selected value');
+      if (point < 0x10000) expect(message).not.toContain(special);
+    }
+  });
+
+  it('writes no control character into a message, the ones from U+007F on included', () => {
+    const controls = [0x7f, 0x80, 0x85, 0x9f].map((point) => String.fromCodePoint(point)).join('');
+
+    expect(quotedName(`a${controls}b`)).toBe('"a\\u007f\\u0080\\u0085\\u009fb"');
+  });
+
+  it('takes the last code point below U+10000', () => {
+    expect(() => checkOutputName(String.fromCodePoint(0xfffd))).not.toThrow();
+  });
 
   it('takes an output name of 63 bytes', () => {
     expect(() => checkOutputName(`${'ä'.repeat(31)}a`)).not.toThrow();
@@ -752,8 +855,11 @@ describe('classes and values', () => {
 
 describe('times on SQLite', () => {
   const F = "'%Y-%m-%dT%H:%M:%fZ'";
+  /** The stored text without the digits finer than milliseconds, which `strftime` would round. */
+  const C = (x: string) =>
+    `(case when ${x} glob '????-??-??[ T]??:??:??.[0-9][0-9][0-9][0-9]*' then substr(${x}, 1, 23) || ltrim(substr(${x}, 24), '0123456789') else ${x} end)`;
   const I = (x: string) =>
-    `case when ${x} glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*' then coalesce(strftime(${F}, ${x}), strftime(${F}, ${x} || ':00'), strftime(${F}, substr(${x}, 1, length(${x}) - 2) || ':' || substr(${x}, -2))) end`;
+    `case when ${x} glob '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*' then coalesce(strftime(${F}, ${C(x)}), strftime(${F}, ${C(x)} || ':00'), strftime(${F}, substr(${C(x)}, 1, length(${C(x)}) - 2) || ':' || substr(${C(x)}, -2))) end`;
   const seen = '"u"."seen_at"';
   const AT = '2026-10-01T12:00:00.000Z';
   const text = (condition: (u: Source) => ExpressionNode) => {

@@ -43,17 +43,30 @@ export function checkOutputName(name: string): void {
       ? 'it is empty'
       : Buffer.byteLength(name) > 63
         ? 'it is longer than 63 bytes'
-        : !name.isWellFormed() || name.includes('\0')
+        : !name.isWellFormed()
           ? 'it holds a character the databases cannot store'
-          : // MySQL drops leading white space from an alias, so the key of the row would differ.
-            name !== name.trim()
-            ? 'it begins or ends with white space'
-            : name.startsWith(RESERVED) || UNUSABLE.has(name)
-              ? 'the name is reserved'
-              : undefined;
+          : // MySQL strips some control characters from an alias and returns `?` above U+FFFF: two names would be one key.
+            [...name].some(isRewritten)
+            ? 'it holds a control character or a character above U+FFFF'
+            : // MySQL drops leading white space from an alias, so the key of the row would differ.
+              name !== name.trim()
+              ? 'it begins or ends with white space'
+              : name.startsWith(RESERVED) || UNUSABLE.has(name)
+                ? 'the name is reserved'
+                : undefined;
 
-  if (reason) throw new TypeError(`"${name}" cannot be the name of a selected value: ${reason}.`);
+  if (reason) throw new TypeError(`${quotedName(name)} cannot be the name of a selected value: ${reason}.`);
 }
+
+const isRewritten = (character: string) => {
+  const point = character.codePointAt(0)!;
+
+  return point < 0x20 || point === 0x7f || point > 0xffff;
+};
+
+/** A name for a message, without a control character in it: `JSON.stringify` leaves U+007F to U+009F as they are. */
+export const quotedName = (name: string): string =>
+  JSON.stringify(name).replace(/\p{Cc}/gu, (control) => `\\u${control.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
 function hint(known: ReadonlyMap<string, unknown>, name: string): string {
   const folded = refusalFold(name);

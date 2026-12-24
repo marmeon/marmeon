@@ -7,8 +7,21 @@ import type { Written } from './statement.ts';
 
 type Convert = (value: unknown) => unknown;
 
-// `isoTimestamp` leaves a `Z` text as it is, and one finer than milliseconds could not be compared with again.
-const toTime: Convert = (value) => (typeof value === 'string' ? isoTimestamp(value.replace(/(\.\d{3})\d+(?=Z$)/, '$1')) : value);
+/** A stored time that names its zone, also in the forms `isoTimestamp` leaves as they are. */
+const ZONED = /^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d)(?::(\d\d)(?:\.(\d+))?)? ?(?:Z|([+-])(0\d|1[0-4])(?::?([0-5]\d))?)$/;
+
+// What is read must be a value to compare with: UTC, and cut to milliseconds as a comparison cuts the stored text.
+function toTime(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const match = ZONED.exec(value);
+
+  if (!match) return isoTimestamp(value);
+  const [, date, time, seconds = '00', fraction = '', sign, hours, minutes = '00'] = match;
+  const zone = sign ? `${sign}${hours}:${minutes}` : 'Z';
+  const at = new Date(`${date}T${time}:${seconds}.${fraction.padEnd(3, '0').slice(0, 3)}${zone}`);
+
+  return Number.isNaN(at.getTime()) ? value : at.toISOString();
+}
 
 function converterOf(type: ColumnType, dialect: Dialect): Convert | undefined {
   if (type.class === 'boolean') return toBoolean;
