@@ -1,0 +1,41 @@
+/** What a row of a read becomes. It holds only what the writer saw: the schema may be another when the rows arrive. */
+import { isoTimestamp } from '../iso-timestamp.ts';
+import { parseJson, toBoolean, toDecimal } from '../sqlite.ts';
+import type { Dialect } from './dialects.ts';
+import type { ColumnType } from './operands.ts';
+import type { Written } from './statement.ts';
+
+type Convert = (value: unknown) => unknown;
+
+// `isoTimestamp` leaves a `Z` text as it is, and one finer than milliseconds could not be compared with again.
+const toTime: Convert = (value) => (typeof value === 'string' ? isoTimestamp(value.replace(/(\.\d{3})\d+(?=Z$)/, '$1')) : value);
+
+function converterOf(type: ColumnType, dialect: Dialect): Convert | undefined {
+  if (type.class === 'boolean') return toBoolean;
+  if (type.class === 'decimal') return toDecimal(type.scale!);
+  if (type.class === 'time') return toTime;
+
+  // Parsed once: the other drivers hand over the value, and a JSON string `"[1]"` must stay text.
+  return type.class === 'json' && dialect.parsesJson ? parseJson : undefined;
+}
+
+export function decoding(
+  outputs: readonly { readonly name: string; readonly type: ColumnType }[],
+  dialect: Dialect,
+): Pick<Written, 'decode' | 'decoded'> {
+  const conversions = outputs.flatMap(({ name, type }) => {
+    const convert = converterOf(type, dialect);
+
+    return convert ? [[name, convert] as const] : [];
+  });
+
+  return {
+    // `other` is left to the adapter, which converts it as for every query.
+    decoded: new Set(outputs.filter((out) => out.type.class !== 'other').map((out) => out.name)),
+    decode: (row) => {
+      for (const [name, convert] of conversions) row[name] = convert(row[name]);
+
+      return row;
+    },
+  };
+}

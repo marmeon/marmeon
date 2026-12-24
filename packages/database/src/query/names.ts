@@ -1,0 +1,63 @@
+/** The only names a query may carry into its text: tables and columns of the schema, and aliases and output names that are checked. */
+import type { SchemaMetadata } from '../metadata.ts';
+import { refusalFold } from '../mysql-names.ts';
+
+const ALIAS = /^[a-z_][a-z0-9_]{0,62}$/i;
+const RESERVED = '__marmeon_';
+/** Row keys that would change the row object, or that mysql2 refuses. */
+const UNUSABLE = new Set(['__proto__', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__']);
+
+/** The columns of a table with their types, the secret ones among them. */
+export function tableOf(metadata: SchemaMetadata, table: string): ReadonlyMap<string, string> {
+  // `types`, not `columns`: that one leaves out the secret columns, which must be found to be told apart from unknown ones.
+  const columns = metadata.types.get(table);
+
+  if (columns) return columns;
+
+  throw new TypeError(`There is no table "${table}" in the schema, so the query was not sent.${hint(metadata.types, table)}`);
+}
+
+export function columnTypeName(metadata: SchemaMetadata, table: string, column: string): string {
+  const columns = tableOf(metadata, table);
+  const type = columns.get(column);
+
+  if (type !== undefined) return type;
+
+  throw new TypeError(`The table "${table}" has no column "${column}", so the query was not sent.${hint(columns, column)}`);
+}
+
+/** Folded further than any database folds, so it only ever refuses more. */
+export const foldAlias: (alias: string) => string = refusalFold;
+
+export function checkAlias(alias: string): void {
+  if (ALIAS.test(alias) && !alias.startsWith(RESERVED) && alias !== '__proto__') return;
+
+  throw new TypeError(
+    `"${alias}" cannot be an alias: use ASCII letters, digits and _, at most 63 characters, starting with a letter or _. "__proto__" and names that start with "__marmeon_" are reserved.`,
+  );
+}
+
+export function checkOutputName(name: string): void {
+  const reason =
+    name === ''
+      ? 'it is empty'
+      : Buffer.byteLength(name) > 63
+        ? 'it is longer than 63 bytes'
+        : !name.isWellFormed() || name.includes('\0')
+          ? 'it holds a character the databases cannot store'
+          : // MySQL drops leading white space from an alias, so the key of the row would differ.
+            name !== name.trim()
+            ? 'it begins or ends with white space'
+            : name.startsWith(RESERVED) || UNUSABLE.has(name)
+              ? 'the name is reserved'
+              : undefined;
+
+  if (reason) throw new TypeError(`"${name}" cannot be the name of a selected value: ${reason}.`);
+}
+
+function hint(known: ReadonlyMap<string, unknown>, name: string): string {
+  const folded = refusalFold(name);
+  const other = [...known.keys()].find((candidate) => refusalFold(candidate) === folded);
+
+  return other === undefined ? '' : ` Did you mean "${other}"? Names are matched exactly, also in their case.`;
+}
