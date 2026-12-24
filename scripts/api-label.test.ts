@@ -105,9 +105,40 @@ describe('labelProblems', () => {
     expect(problems([a], [a, b], 'internal')).toHaveLength(1);
     expect(problems([a], [a, b], 'docs')).toHaveLength(1);
     expect(problems([a], [a, b], 'docs', 'api-compatible')).toHaveLength(1);
+    for (const added of [
+      item('@marmeon/core.X', 'x', 'augments'),
+      item('PORT', 'x', 'environment', ''),
+      item('demo:run', 'x', 'commands', ''),
+    ]) {
+      expect(problems([a], [a, added], 'internal', 'api-compatible'), added.section).toHaveLength(1);
+      expect(problems([a], [a, added], 'internal', 'api-compatible')[0], added.section).toContain('adds ');
+    }
+
     expect(problems([a], [a, b], 'fix')).toEqual([]);
     expect(problems([a], [a, b], 'feature')).toEqual([]);
     expect(problems([a], [a, b], 'breaking')).toEqual([]);
+  });
+
+  it('counts a new helper type as a change under "docs" and "internal", and asks nothing for it under another label', () => {
+    const base = item('Base', 'declare class Base { find(): void }', 'referenced');
+    const before = [item('Repo', 'export declare class Repo { find(): void }')];
+    const after = [item('Repo', 'export declare class Repo extends Base {}'), base];
+
+    for (const label of ['docs', 'internal']) {
+      expect(problems(before, after, label), label).toHaveLength(1);
+      expect(problems(before, after, label)[0], label).toContain('changes @marmeon/demo Repo, @marmeon/demo Base');
+      expect(problems(before, after, label, 'api-compatible'), label).toEqual([]);
+      // Alone, and next to a new entry an app can import.
+      expect(problems(before, [...before, base], label), label).toEqual([
+        'changes @marmeon/demo Base in the public API — this needs the label "breaking" or "hardening", or "api-compatible" when no app breaks',
+      ]);
+      expect(problems(before, [...before, base], label, 'api-compatible'), label).toEqual([]);
+      expect(problems(before, [...after, b], label, 'api-compatible'), label).toEqual([
+        'adds @marmeon/demo b to the public API — a new entry needs a release label other than "docs" and "internal"',
+      ]);
+    }
+
+    expect(problems(before, [...before, base], 'feature')).toEqual([]);
   });
 
   it('reports every broken rule at once', () => {
