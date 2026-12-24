@@ -17,7 +17,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { SAME_VALUE } from './api-names.ts';
+import { PARALLEL_ENTRIES, SAME_VALUE, type ParallelEntries } from './api-names.ts';
 import { INTERNAL_EXCEPTIONS } from './api-internal.ts';
 import { exportProblems, type ExportLists } from './api-exports.ts';
 import { implementationProblems, type ImplementationLists } from './api-implementation.ts';
@@ -1283,9 +1283,11 @@ export function stabilityProblems(packages: readonly PackageToSnapshot[], root: 
 export interface NameLists {
   /** Names exported as two declarations on purpose, each with its reason. */
   readonly sameValue: Readonly<Record<string, string>>;
+  /** Pairs of entry points that export some names apart on purpose. */
+  readonly parallel: readonly ParallelEntries[];
 }
 
-const NAME_LISTS: NameLists = { sameValue: SAME_VALUE };
+const NAME_LISTS: NameLists = { sameValue: SAME_VALUE, parallel: PARALLEL_ENTRIES };
 
 /**
  * One exported name stands for one declaration: two entry points of the framework (stable or experimental, not `./internal`,
@@ -1297,13 +1299,15 @@ export function nameProblems(packages: readonly PackageToSnapshot[], lists: Name
     readonly pkg: string;
     readonly where: string;
     readonly text: string;
+    /** The entry points that export it, as an app imports them. */
+    readonly entries: Set<string>;
   }
   const declared = new Map<string, Map<string, Site>>();
 
   for (const pkg of packages) {
     const declarations = new Declarations();
 
-    for (const { path } of entryPoints(pkg)) {
+    for (const { entry, path } of entryPoints(pkg)) {
       for (const [name, target] of declarations.exportsOf(path)) {
         if (target.kind !== 'declaration' || name === 'default') continue;
         const statements = exportedStatements(declarations, target);
@@ -1312,7 +1316,10 @@ export function nameProblems(packages: readonly PackageToSnapshot[], lists: Name
         const sites = declared.get(name) ?? new Map<string, Site>();
         const key = `${target.file}\0${target.local}`;
 
-        if (!sites.has(key)) {
+        const known = sites.get(key);
+
+        if (known) known.entries.add(entry);
+        else {
           const where = relative(pkg.dir, target.file)
             .split('\\')
             .join('/')
@@ -1323,6 +1330,7 @@ export function nameProblems(packages: readonly PackageToSnapshot[], lists: Name
             pkg: pkg.name,
             where,
             text: statements.shown.map((statement) => declarationText(statements.file, statement, true)).join('\n'),
+            entries: new Set([entry]),
           });
         }
 
@@ -1333,6 +1341,16 @@ export function nameProblems(packages: readonly PackageToSnapshot[], lists: Name
 
   const colliding = new Set<string>();
   const problems: string[] = [];
+  /** One declaration in each entry point of a listed pair, exported by that one alone, and no other declaration anywhere. */
+  const isParallel = (name: string, sites: ReadonlyMap<string, Site>): boolean =>
+    sites.size === 2 &&
+    lists.parallel.some(
+      ({ package: pkg, entries, names }) =>
+        Object.hasOwn(names, name) &&
+        entries.every((subpath) =>
+          [...sites.values()].some((site) => site.entries.size === 1 && site.entries.has(`${pkg}${subpath.slice(1)}`)),
+        ),
+    );
 
   for (const [name, sites] of [...declared].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     // The same text in two places is one declaration, like a helper type every package spells out.
@@ -1341,7 +1359,7 @@ export function nameProblems(packages: readonly PackageToSnapshot[], lists: Name
     for (const site of sites.values()) if (!distinct.has(site.text)) distinct.set(site.text, site);
     if (distinct.size < 2) continue;
     colliding.add(name);
-    if (Object.hasOwn(lists.sameValue, name)) continue;
+    if (Object.hasOwn(lists.sameValue, name) || isParallel(name, sites)) continue;
     const places = [...distinct.values()].map((site) => `${site.pkg} (${site.where})`);
     const list = places.length === 2 ? places.join(' and ') : `${places.slice(0, -1).join(', ')} and ${places.at(-1)}`;
 
@@ -1352,6 +1370,8 @@ export function nameProblems(packages: readonly PackageToSnapshot[], lists: Name
 
   for (const name of Object.keys(lists.sameValue))
     if (!colliding.has(name)) problems.push(`\`${name}\` is listed in SAME_VALUE but no longer collides — delete the line`);
+  for (const name of new Set(lists.parallel.flatMap(({ names }) => Object.keys(names))))
+    if (!colliding.has(name)) problems.push(`\`${name}\` is listed in PARALLEL_ENTRIES but no longer collides — delete the line`);
 
   return problems;
 }

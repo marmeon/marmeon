@@ -1,7 +1,7 @@
 // The types of a read: what a row holds, and what does not compile.
 import { sql, type ColumnType, type Kysely } from 'kysely';
 import type { Decimal, Generated, Json, JsonColumn, Secret, Timestamp } from '../index.ts';
-import type { Condition, Expr, JsonExpr, Query, Reads, Revealed, RevealedJson, WithheldColumn } from './types.ts';
+import type { Condition, Expr, JsonExpr, Reads, SelectQuery, Revealed, RevealedJson, WithheldColumn } from './types.ts';
 interface Users {
   id: Generated<number>;
   name: string;
@@ -40,7 +40,7 @@ const q = db
   .select(({ u, p }) => ({ name: u.name, title: p.title, old: u.id.gt(3), at: u.at }));
 
 assert<Equal<RowsOf<typeof q>, { name: string; title: string | null; old: boolean | null; at: string }>>();
-type SelOf<Q> = Q extends Query<any, infer Sel> ? Sel : never;
+type SelOf<Q> = Q extends SelectQuery<any, infer Sel> ? Sel : never;
 assert<Equal<keyof SelOf<typeof q>, 'name' | 'title' | 'old' | 'at'>>();
 const r = db
   .from({ u: 'users' })
@@ -156,7 +156,7 @@ function byId<T extends 'users' | 'things'>(table: T) {
 const either = byId<'users' | 'things'>('users');
 
 assert<Equal<RowsOf<typeof either>, { id: number; data: Json }>>();
-function page<Row, Sel>(query: Query<Row, Sel>): Query<Row, Sel> {
+function page<Row, Sel>(query: SelectQuery<Row, Sel>): SelectQuery<Row, Sel> {
   return query.limit(10);
 }
 

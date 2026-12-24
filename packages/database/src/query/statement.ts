@@ -164,20 +164,31 @@ export function withStatements(
   };
 }
 
-/** A new query for every run, so each has its own query id: the driver tells the statements of a transaction apart by it. */
-function prepare(db: Kysely<any>, kind: StatementKind, write: Writer, signal: AbortSignal | undefined): CompiledQuery<Row> {
+/**
+ * What the handle knows about its schema. Throws for a handle no statement of our own runs on.
+ *
+ * @internal
+ */
+export function usableMetadata(db: Pick<Kysely<any>, 'getExecutor'>): SchemaMetadata {
   const metadata = metadataOf(db);
 
   if (!metadata)
-    throw new Error(
-      "This database handle has no Marmeon plugins (infrastructure(), withoutPlugins() or a Kysely of your own), which read the schema, so the statement was not sent. Use the app's connection (connections.get() or Database).",
+    throw new TypeError(
+      "This database handle has no Marmeon plugins (infrastructure(), withoutPlugins() or a Kysely of your own), which read the schema, so `@marmeon/database/query` sends nothing on it. Use the app's connection (connections.get() or Database).",
     );
   // SECURITY: no plugin sees a text that is written here, so one that guards or scopes the handle would be skipped without a word.
   // Marmeon's own two are let through only because the writer does their work: see `Writer`.
   if (!db.getExecutor().plugins.every((plugin) => plugin instanceof SchemaResolver || plugin instanceof RelationsPlugin))
-    throw new Error(
-      "This database handle carries a plugin that would not be applied to this statement (withSchema(), withPlugin(), the db of a schema.data() step), so the statement was not sent. Use the app's connection (connections.get(), its transaction handle or Database); in a schema.data() step, write the query with the step's db through Kysely instead.",
+    throw new TypeError(
+      "This database handle carries a plugin that would not be applied (withSchema(), withPlugin(), the db of a schema.data() step), so `@marmeon/database/query` sends nothing on it. Use the app's connection (connections.get(), its transaction handle or Database); in a schema.data() step, write the query with the step's db through Kysely instead.",
     );
+
+  return metadata;
+}
+
+/** A new query for every run, so each has its own query id: the driver tells the statements of a transaction apart by it. */
+function prepare(db: Kysely<any>, kind: StatementKind, write: Writer, signal: AbortSignal | undefined): CompiledQuery<Row> {
+  const metadata = usableMetadata(db);
   const blank = CompiledQuery.raw(UNWRITTEN);
   const statement = { kind, write, signal };
 

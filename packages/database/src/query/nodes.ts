@@ -143,9 +143,12 @@ export const output = (name: string, of: ExpressionNode): OutputNode => Object.f
 export const join = (type: JoinType, of: Source, on: ExpressionNode): JoinNode =>
   Object.freeze({ kind: 'join', type, source: of, on });
 
-/** NULL counts as the largest value, so it comes last going up and first going down. */
-export const order = (by: ExpressionNode, direction: OrderDirection): OrderNode =>
-  Object.freeze({ kind: 'order', by, direction, nulls: direction === 'asc' ? 'last' : 'first' });
+/** Unless it is placed, NULL counts as the largest value, so it comes last going up and first going down. */
+export const order = (
+  by: ExpressionNode,
+  direction: OrderDirection,
+  nulls: OrderNode['nulls'] = direction === 'asc' ? 'last' : 'first',
+): OrderNode => Object.freeze({ kind: 'order', by, direction, nulls });
 
 export function select(parts: Partial<Omit<SelectNode, 'kind' | 'from'>> & { readonly from: Source }): SelectNode {
   // Defaults of its own: a part that is not given must not be found on the prototype of the object.

@@ -455,7 +455,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       await refused(() => ids((u) => u.token.equalsHash(users())), 'A query cannot be used as a value of another query.');
       await refused(
         () => ids((u) => u.token.equalsHash(sql`x`)),
-        'This expression comes from `@marmeon/database`, the query from `@marmeon/database/query`. Import `sql` and `Repository` from the same entry point.',
+        'This expression comes from `@marmeon/database`, the query from `@marmeon/database/query`. The two builders do not mix: write the whole query with one of them.',
       );
     });
 
@@ -621,7 +621,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       return found;
     };
     const everyPrototype = () =>
-      new Set([anExpression(), ...queries().map(([, made]) => made)].flatMap((made) => prototypes(made)));
+      new Set([loose, anExpression(), ...queries().map(([, made]) => made)].flatMap((made) => prototypes(made)));
 
     const OF_A_CLASS = ['length', 'name', 'prototype'];
     const COMPARISONS = ['eq', 'gt', 'gte', 'lt', 'lte', 'ne'];
@@ -635,6 +635,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
         OF_A_CLASS,
         ['constructor', ...COMPARISONS, 'contains', 'equalsHash', 'in', 'isNotNull', 'isNull', 'notIn', 'reveal'],
       ],
+      Root: [OF_A_CLASS, ['constructor', 'from', 'toJSON']],
       Unawaited: [OF_A_CLASS, ['constructor', 'runsBy', 'then']],
       SelectQuery: [OF_A_CLASS, ['constructor', 'first', 'firstOrThrow', 'limit', 'offset', 'rows']],
       TableQuery: [OF_A_CLASS, ['constructor', 'orderBy', 'select', 'where', 'whereIf']],
@@ -653,7 +654,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
     it('cannot put a `constructor`, a method or a static in front of one of the builder', () => {
       const all = [...everyPrototype()];
 
-      expect(all).toHaveLength(6);
+      expect(all).toHaveLength(7);
       // Every member by name: a new one that gives or takes a tree has to be added here.
       expect(
         Object.fromEntries(

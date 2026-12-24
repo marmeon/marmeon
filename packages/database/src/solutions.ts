@@ -4,6 +4,7 @@ import { missingTable } from './errors.ts';
 import { MigrationStateError } from './migration-state.ts';
 import { MigrationLockTimeoutError } from './migrations/lock.ts';
 import { Migrator } from './migrations/migrator.ts';
+import { NOT_SENT } from './query/guard.ts';
 
 /**
  * Solutions for database errors: a missing table — with the migrations that have not run yet (`migrate:status`) — and migrations
@@ -14,6 +15,17 @@ export const databaseSolutions = defineSolutions([
   {
     for: Error,
     code: 'D9',
+    when: (e) => e.message.endsWith(NOT_SENT),
+    solve: () => ({
+      title: 'Ask for the secret column with reveal() or equalsHash()',
+      text: 'Compare a hash with equalsHash(), and read the value with reveal() only where it is needed. No order takes a secret column: select it with reveal() and sort in your code.',
+      docs: 'docs/query-builder.md#secret-columns',
+    }),
+  },
+  {
+    for: Error,
+    code: 'D9',
+    when: (e) => !e.message.endsWith(NOT_SENT),
     solve: () => ({
       title: 'Name the columns and read a secret one with secret()',
       text: 'Select the columns the query needs, and read a secret one with secret(eb, …) where it is needed. A relation never loads one.',

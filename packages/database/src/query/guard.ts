@@ -6,6 +6,9 @@ import { withCode } from '@marmeon/core/internal';
 import type { SchemaMetadata } from '../metadata.ts';
 import type { ExpressionNode } from './nodes.ts';
 
+/** How every refusal of this file ends; `solutions.ts` tells them from those of the connection's own check by it. */
+export const NOT_SENT = 'The query was not sent.';
+
 export type ExpressionKind = ExpressionNode['kind'];
 /** How a query names a column: as it is, or asked for by name. */
 export type Naming = Extract<ExpressionKind, 'column' | 'revealed' | 'equals-hash'>;
@@ -37,9 +40,7 @@ export function checkColumn(metadata: SchemaMetadata, table: string, column: str
   const secret = metadata.secrets.get(table)?.has(column) ?? false;
 
   if (mayStand(position, naming) && (naming !== 'column' || !secret)) return;
-  throw new TypeError(
-    withCode('D9', `${described(`${table}.${column}`, naming, secret)}, and ${reason(position)} The query was not sent.`),
-  );
+  throw new TypeError(withCode('D9', `${described(`${table}.${column}`, naming, secret)}, and ${reason(position)} ${NOT_SENT}`));
 }
 
 function described(column: string, naming: Naming, secret: boolean): string {

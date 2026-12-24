@@ -507,7 +507,8 @@ What the marker does:
   `schema.create()` and mark the column `.secret()`.
 
 Help, not a check: a select list or a `returning` that names a secret column of a table in its own `FROM`, joins or target is refused with error D9,
-and the message points to `secret()`. A relation refuses one by name and with `secret()`.
+and the message points to `secret()`. A relation refuses one by name and with `secret()`. The
+[experimental query builder](query-builder.md#secret-columns) refuses a secret column wherever a query names it without asking.
 
 Your responsibility:
 

@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { DatabaseConnectionError } from './driver.ts';
 import { MigrationLockTimeoutError } from './migrations/lock.ts';
 import { interruptedError, MigrationStateError } from './migration-state.ts';
+import type { SchemaMetadata } from './metadata.ts';
+import { checkColumn } from './query/guard.ts';
 import { databaseSolutions } from './solutions.ts';
 
 describe('the database solutions tied to an error code', () => {
@@ -12,7 +14,30 @@ describe('the database solutions tied to an error code', () => {
     const found = await registry.find(new Error('[marmeon:D9] This query selects password, a secret column, without secret()'));
 
     expect(found.map((solution) => solution.code)).toEqual(['D9']);
+    expect(found[0]!.docs).toBe('docs/migrations.md#secret-columns');
     expect(await registry.find(new Error('[marmeon:D10] cannot check'))).toEqual([]);
+  });
+
+  it('answer a secret column the query of `@marmeon/database/query` does not ask for, with its own methods', async () => {
+    const metadata = { secrets: new Map([['users', new Set(['token'])]]) } as unknown as SchemaMetadata;
+
+    for (const position of ['output', 'condition', 'order', 'relation'] as const) {
+      let refusal: unknown;
+
+      try {
+        checkColumn(metadata, 'users', 'token', 'column', position);
+      } catch (error) {
+        refusal = error;
+      }
+
+      const found = await registry.find(refusal);
+
+      expect(
+        found.map((solution) => solution.docs),
+        position,
+      ).toEqual(['docs/query-builder.md#secret-columns']);
+      expect(found[0]!.title, position).toBe('Ask for the secret column with reveal() or equalsHash()');
+    }
   });
 
   it('answer a connection that cannot be made', async () => {

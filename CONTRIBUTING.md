@@ -537,8 +537,10 @@ made it unnecessary.
 One exported name stands for one declaration: when two entry points of the framework (stable or experimental, not `./internal`
 or `@internal`) export the same name, they must export the same declaration — a re-export, or a helper type with the same text such
 as `Simplify` — or `pnpm api:check` names both files and asks for a rename. The only exceptions are a typed view of the
-same value, each with its reason in `SAME_VALUE` of `scripts/api-names.ts`; an entry whose name no longer collides fails the check
-until its line is deleted.
+same value, each with its reason in `SAME_VALUE` of `scripts/api-names.ts`, and the names of parallel entry points. Two entry
+points of one package that offer the same names on purpose, each entry's own version of one thing, are listed in `PARALLEL_ENTRIES`
+of that file with each name and its reason: such a name has exactly two declarations, one in each. A listed name that no longer
+collides fails the check until its line is deleted.
 
 A span of time is a `Duration`, or a number with its unit in its name ([docs/time.md](docs/time.md#spans-of-time)): a member, a
 parameter or a return value of a stable entry whose name ends in a span word (`timeout`, `ttl`, `delay`, `maxAge`, … — the list is

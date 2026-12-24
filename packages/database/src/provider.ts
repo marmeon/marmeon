@@ -49,6 +49,7 @@ declare module '@marmeon/core' {
 import { DatabaseConfig, isConnectionDefinition, type ConnectionDefinition, type ConnectionOptions } from './config.ts';
 import { withCode } from '@marmeon/core/internal';
 import { Connections, Database } from './connections.ts';
+import { Database as QueryDatabase, databaseOf } from './query/database.ts';
 
 /**
  * Registers `Connections` and the default `Database`, adds `db:*` commands to the CLI (when it is
@@ -112,6 +113,7 @@ export class DatabaseServiceProvider implements ServiceProvider {
       return new Connections({ connections, root: app.root, logger: c.make(Logger), app, now: () => c.make(Clock).now() });
     });
     container.singleton(Database, (c) => c.make(Connections).get());
+    container.singleton(QueryDatabase, (c) => databaseOf(c.make(Connections)));
     container.singleton(Migrator);
     container.singleton(TypeGenerator);
     container.singleton(Factories);
