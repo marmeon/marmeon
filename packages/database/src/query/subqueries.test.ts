@@ -96,6 +96,76 @@ describe.each(drivers)('a query inside another one, on %s', (driver) => {
       expect(await idsOf(user().where((u) => u.seen_at.in(own(u))))).toEqual([1, 2, 4]);
     });
 
+    it('finds a UUID in capitals and in lower case, as a list of the value does', async () => {
+      const LOWER = '019a0000-0000-7000-8000-0000000000cd';
+      const UPPER = LOWER.toUpperCase();
+      const MIXED = `${LOWER.slice(0, -1)}D`;
+      const other = LOWER.replace(/cd$/, 'ce');
+      const kysely = connections.get() as any;
+      const store = async (refs: readonly (string | null)[]) => {
+        for (const [index, ref] of refs.entries())
+          await kysely
+            .updateTable('twin_users')
+            .set({ ref })
+            .where('id', '=', index + 1)
+            .execute();
+      };
+      const of = (id: number) =>
+        db
+          .from({ o: 'twin_users' })
+          .where(({ o }) => o.id.eq(id))
+          .select(({ o }) => ({ ref: o.ref }));
+      const found = (query: any) =>
+        idsOf(
+          user()
+            .where((u) => u.id.gt(0))
+            .where((u) => u.ref.in(query))
+            .where((u) => u.id.lt(9)),
+        );
+
+      // Postgres has a type for it, which reads every form as the one value.
+      const forms = (ids: readonly number[]) => (driver === 'pgsql' && ids.includes(1) ? [1, 2, 3] : ids);
+
+      await store([UPPER, LOWER, MIXED, other]);
+      try {
+        for (const [id, value, ids] of [
+          [1, UPPER, [1, 2]],
+          [2, LOWER, [1, 2]],
+          [3, MIXED, [1, 2, 3]],
+          [4, other, [4]],
+        ] as const) {
+          expect(await idsOf(user().where((u) => u.ref.in([value])))).toEqual(forms(ids));
+          expect(await found(of(id))).toEqual(forms(ids));
+          expect(await found(of(id).limit(1))).toEqual(forms(ids));
+          expect(await found(db.from({ d: of(id) }).select(({ d }) => ({ ref: d.ref })))).toEqual(forms(ids));
+          expect(
+            await idsOf(
+              user().where((u) =>
+                u.ref.in(
+                  db
+                    .from({ o: 'twin_users' })
+                    .where(({ o }) => and(o.id.eq(id), u.id.gt(0)))
+                    .select(({ o }) => ({ ref: o.ref })),
+                ),
+              ),
+            ),
+          ).toEqual(forms(ids));
+        }
+
+        // A value inside the query, and NULL from it: the values stay in the order of the text.
+        await store([UPPER, LOWER, MIXED, null]);
+        const fallback = db
+          .from({ o: 'twin_users' })
+          .where(({ o }) => o.id.eq(4))
+          .select(({ o }) => ({ ref: coalesce(o.ref, UPPER) }));
+
+        expect(await found(fallback)).toEqual(forms([1, 2]));
+        expect(await idsOf(user().where((u) => not(u.ref.in(of(4)))))).toEqual([]);
+      } finally {
+        await store([null, null, null, null]);
+      }
+    });
+
     it('refuses notIn(), two columns, every column and another type', async () => {
       const two = db.from('twin_posts').select((p) => ({ a: p.id, b: p.user_id }));
 

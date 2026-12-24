@@ -94,6 +94,7 @@ const PLACE = '\0';
 /** The names a statement gives what it wraps. An app cannot give one that starts so. */
 const WRAPPED = '__marmeon_q';
 const OPERAND = '__marmeon_o';
+const FORMS = '__marmeon_f';
 const MAX_LETTERS = 64;
 
 /** What stands beside an operator as it is: a name, a call, or a text with brackets of its own. */
@@ -769,7 +770,7 @@ class Rendering {
     const mark = this.#parameters.length;
     let left = this.#operand(of, position);
     let inner = this.#oneColumn(query, position);
-    const { quote, instant, limitInList } = this.#dialect;
+    const { quote, instant, limitInList, uuidAsText } = this.#dialect;
     const [type, other] = alike(left.type, inner.piece.type);
 
     comparable(type, other, [left.label, inner.piece.label]);
@@ -783,6 +784,15 @@ class Rendering {
       inner = this.#oneColumn(query, position);
 
       return condition(`${left.text} in (${wrapped(instant(() => column))})`, true, from);
+    }
+
+    // The forms a list looks for, made of what the query gives: it is written once, and the left side stays bare for its index.
+    if (uuidAsText && type.class === 'uuid') {
+      const form = `${quote(FORMS)}.${quote('n')}`;
+      const forms = `case ${form} when 0 then ${column} when 1 then lower(${column}) else upper(${column}) end`;
+      const numbers = `(select 0 as ${quote('n')} union all select 1 union all select 2) as ${quote(FORMS)}`;
+
+      return condition(`${left.text} in (${wrapped(forms)} cross join ${numbers})`, true, from);
     }
 
     const limited = !limitInList && (query.limit !== undefined || query.offset !== undefined);

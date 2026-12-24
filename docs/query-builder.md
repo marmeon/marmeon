@@ -495,8 +495,9 @@ The databases do not compare everything alike:
 - On Postgres, `<` and the order of text follow the collation of the database.
 - On a MySQL connection with `managed: false`, `eq`, `ne`, `<`, `<=`, `>`, `>=`, `in`, `notIn`, `groupBy()` and `distinct()` follow
   the collation of the column. `contains` does not.
-- On SQLite and MySQL a UUID is kept as text. `eq` and `in` find it in capitals and in lower case. A UUID stored in mixed case is
-  found only in that form.
+- On SQLite and MySQL a UUID is kept as text. `eq` and `in` find a value you give in capitals and in lower case, and
+  `in(query)` finds what the query gives in the same way. A UUID stored in mixed case is found only in that form. Two columns that
+  you compare have to be stored in the same form: that holds in a join and with `eq(query.asValue())` too.
 - On SQLite, a comparison of times goes by the instant, while the order, `groupBy()`, `distinct()`, `min` and `max` take the stored
   text. In a column that holds times in several forms, one instant can be two groups.
 - On SQLite, a stored text that does not start with a date (`YYYY-MM-DD`) is no time and matches nothing.
