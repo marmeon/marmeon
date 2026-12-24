@@ -878,20 +878,20 @@ describe('times on SQLite', () => {
       ['gt', '>'],
       ['gte', '>='],
     ] as const)
-      expect(text(against(operator, AT))).toEqual([`(${from} and ${I(seen)} ${sign} ?)`, ['2026-09-30', AT]]);
+      expect(text(against(operator, AT))).toEqual([`(${from} and ${I(seen)} ${sign} ?)`, ['2026-09-27', AT]]);
     for (const [operator, sign] of [
       ['lt', '<'],
       ['lte', '<='],
     ] as const)
       expect(text(against(operator, AT))).toEqual([`(${until} and ${I(seen)} ${sign} ?)`, ['2026-10-03', AT]]);
-    expect(text(against('eq', AT))).toEqual([`(${from} and ${until} and ${I(seen)} = ?)`, ['2026-09-30', '2026-10-03', AT]]);
+    expect(text(against('eq', AT))).toEqual([`(${from} and ${until} and ${I(seen)} = ?)`, ['2026-09-27', '2026-10-03', AT]]);
     expect(text(against('ne', AT))).toEqual([`(${I(seen)} <> ?)`, [AT]]);
     const later = '2027-01-01T00:00:00.000Z';
     const list = (not: boolean) => (u: Source) => inList(not, column(u, 'seen_at'), [param(later), param(AT)]);
 
     expect(text(list(false))).toEqual([
       `(${from} and ${until} and ${I(seen)} in (?, ?))`,
-      ['2026-09-30', '2027-01-03', later, AT],
+      ['2026-09-27', '2027-01-03', later, AT],
     ]);
     expect(text(list(true))).toEqual([`(${I(seen)} not in (?, ?))`, [later, AT]]);
   });
@@ -922,7 +922,7 @@ describe('times on SQLite', () => {
     expect(sql).toBe(
       `select (${seen} >= ? and ${I(seen)} > ?) as "flag", ${seen} as "at", "u"."born_on" > ? as "born" from "twin_users" as "u" inner join "twin_posts" as "p" on ${I(seen)} < ${I('"u"."deleted_at"')} where ${seen} is null order by ${seen} asc nulls last`,
     );
-    expect(parameters).toEqual(['2026-09-30', AT, '2026-10-01']);
+    expect(parameters).toEqual(['2026-09-27', AT, '2026-10-01']);
   });
 
   it.each(['pgsql', 'mysql'] as const)('compares the bare column on %s', (driver) => {

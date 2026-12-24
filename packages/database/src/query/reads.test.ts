@@ -1222,7 +1222,10 @@ describe.each(drivers)('the read builder on %s', (driver) => {
       const offsets = Array.from({ length: 29 }, (_, index) => index - 14);
       const stored: string[] = [];
 
-      for (const day of ['2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13'])
+      // February 31 is March 3 to SQLite, and `r.isoTimestamp()` lets it in.
+      const impossible = ['2026-02-29', '2026-02-30', '2026-02-31'];
+
+      for (const day of ['2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13', ...impossible])
         for (const time of ['00:00:00', '00:00:00.001', '12:00:00', '23:59:59.999'])
           for (const offset of offsets)
             for (const between of ['T', ' '])
@@ -1233,7 +1236,14 @@ describe.each(drivers)('the read builder on %s', (driver) => {
         .execute();
       const F = sql.lit('%Y-%m-%dT%H:%M:%fZ');
 
-      for (const at of ['2026-12-11T00:00:00.000Z', '2026-12-11T23:59:59.999Z', '2026-12-11T12:00:00.000Z']) {
+      for (const at of [
+        '2026-12-11T00:00:00.000Z',
+        '2026-12-11T23:59:59.999Z',
+        '2026-12-11T12:00:00.000Z',
+        '2026-03-01T00:00:00.000Z',
+        '2026-03-03T12:00:00.000Z',
+        '2026-03-04T02:00:00.000Z',
+      ]) {
         for (const [operator, sign] of [
           ['eq', '='],
           ['gt', '>'],

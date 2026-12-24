@@ -44,10 +44,11 @@ export interface JsonExpr<out T> extends Value<T> {
  * A UUID that SQLite or MySQL keep as text is found by `eq` and `in` in capitals and in lower case; one stored in mixed case
  * only in that very form. On SQLite a comparison of times goes by the instant, while order takes the stored text, so a
  * column whose rows are stored in several forms sorts by its text there. Only a stored text that starts with a date
- * (`YYYY-MM-DD`) is a time there, anything else matches nothing, and fractions finer than milliseconds are cut. On a
- * `managed: false` Postgres or MySQL connection a column that keeps microseconds is read in milliseconds, so a value just
- * read may not equal its row. On a `managed: false` MySQL connection all comparisons of text follow the collation of the
- * column.
+ * (`YYYY-MM-DD`) is a time there, anything else matches nothing, and fractions finer than milliseconds are cut: rows of
+ * one millisecond are equal to a comparison and still sort by the rest, so a page by time and key needs times stored in
+ * milliseconds. On a `managed: false` Postgres or MySQL connection a column that keeps microseconds is read in
+ * milliseconds, so a value just read may not equal its row. On a `managed: false` MySQL connection all comparisons of
+ * text follow the collation of the column.
  *
  * The types know text, numbers and times apart, not every column type: what does not fit the column (a text column against a
  * time, a fraction for an integer column, `contains()` on a decimal) is refused when the query runs, before it is sent.

@@ -344,13 +344,13 @@ class Rendering {
 
   /**
    * Coarse bounds on the bare column, so that an index still serves. A stored offset is below a day, so the day of the stored
-   * text is at most one off the day of its instant: from the day before the earliest value to before the second day after the
-   * latest.
+   * text is at most one off the day of its instant, and a day that does not exist is read as up to three later (February 31 is
+   * March 3): from four days before the earliest value to before the second day after the latest.
    */
   #bounds(write: () => string, values: readonly string[], sides: { from: boolean; until: boolean }): string[] {
     if (!values.length) return [];
     const sorted = values.toSorted();
-    const low = sides.from ? dayFrom(sorted[0]!, -1) : undefined;
+    const low = sides.from ? dayFrom(sorted[0]!, -4) : undefined;
     const high = sides.until ? dayFrom(sorted.at(-1)!, 2) : undefined;
     const bounds: string[] = [];
 
