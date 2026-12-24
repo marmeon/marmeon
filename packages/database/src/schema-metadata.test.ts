@@ -115,6 +115,13 @@ describe.each(drivers)('schema metadata on %s', (driver) => {
     expect(metadata.problems).toEqual([]);
   });
 
+  it('knows which columns can hold NULL, from the migrations', async () => {
+    await connections.get<FixtureTables>().selectFrom('users').select('id').execute();
+
+    expect([...connections.metadata().nullable.get('comments')!]).toEqual(['deleted_at']);
+    expect([...connections.metadata().nullable.get('posts')!].sort()).toEqual(['editor_id', 'published_at']);
+  });
+
   it('resolves a soft-delete filter on the first query of a process — before anything was loaded', async () => {
     await seed(connections.get<FixtureTables>());
     const fresh = cold();
@@ -235,6 +242,36 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
     expect(metadata.secrets.size).toBe(0);
     expect(metadata.softDeletes.size).toBe(0);
     expect(metadata.timestamps.size).toBe(0);
+  });
+
+  it('knows which columns can hold NULL, from the catalog', async () => {
+    const fresh = cold();
+
+    await fresh.get<any>().selectFrom('users').select('id').execute();
+
+    expect([...fresh.metadata().nullable.get('users')!]).toEqual(['name']);
+  });
+
+  it.runIf(driver === 'sqlite')('counts a key of SQLite as NOT NULL only where SQLite does', async () => {
+    const db = connections.get();
+
+    await sql`create table text_key (id text primary key)`.execute(db);
+    await sql`create table two_keys (a integer, b integer, primary key (a, b))`.execute(db);
+    await sql`create table row_key (id integer primary key)`.execute(db);
+    await sql`create table falling_key (id integer primary key desc)`.execute(db);
+    await sql`create table said (id text not null primary key)`.execute(db);
+    const fresh = cold();
+
+    await fresh.get<any>().selectFrom('users').select('id').execute();
+    const nullable = fresh.metadata().nullable;
+
+    expect(['text_key', 'two_keys', 'falling_key', 'row_key', 'said'].map((table) => [...nullable.get(table)!])).toEqual([
+      ['id'],
+      ['a', 'b'],
+      ['id'],
+      [],
+      [],
+    ]);
   });
 
   it('is not fresh while it loads, and never while a transaction that changed the schema is open', async () => {

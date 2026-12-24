@@ -77,6 +77,8 @@ export interface Introspected extends SchemaFacts {
   readonly types: ReadonlyMap<string, ReadonlyMap<string, string>>;
   /** A projection only: the pgsql type of each column, the one every driver's kind is read from. A catalog reading has none. */
   readonly neutralTypes?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  /** Table → its columns that can hold NULL. */
+  readonly nullable: ReadonlyMap<string, ReadonlySet<string>>;
   /** The columns the migrations marked `.secret()`: the projection knows them, a catalog does not. */
   readonly secretColumns: readonly { readonly table: string; readonly column: string }[];
 }
@@ -91,7 +93,7 @@ export const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b
  * in `pg_index` only (not in `pg_constraint`) — so both are read where they are, and everything is sorted.
  */
 export async function introspect(run: CatalogQuery, driver: Driver): Promise<Introspected> {
-  const { types, nullable } = await tableColumns(run, driver);
+  const { types, nullable, holdsNull } = await tableColumns(run, driver);
   const columns = new Map([...types].map(([table, map]) => [table, [...map.keys()]]));
   const uniques = await uniqueSets(run, driver);
   const foreignKeys = (await foreignKeyRows(run, driver))
@@ -104,7 +106,12 @@ export async function introspect(run: CatalogQuery, driver: Driver): Promise<Int
     }))
     .sort((a, b) => byCodePoint(a.table, b.table) || byCodePoint(a.column, b.column));
 
+  const nullableColumns = new Map(
+    [...columns].map(([table, names]) => [table, new Set(names.filter((column) => holdsNull.has(`${table}\0${column}`)))]),
+  );
+
   return {
+    nullable: nullableColumns,
     foreignKeys,
     uniques,
     columns,
@@ -119,12 +126,22 @@ export async function introspect(run: CatalogQuery, driver: Driver): Promise<Int
 export async function tableColumns(
   run: CatalogQuery,
   driver: Driver,
-): Promise<{ types: Map<string, Map<string, string>>; nullable: Set<string>; extension: Set<string> }> {
+): Promise<{
+  types: Map<string, Map<string, string>>;
+  nullable: Set<string>;
+  /** As `nullable`, but with the key columns in which SQLite does accept NULL. */
+  holdsNull: Set<string>;
+  extension: Set<string>;
+}> {
   let columnRows: ColumnRow[];
 
   if (driver === 'sqlite') {
+    // Without NOT NULL, only a key that is the rowid itself is taken as never NULL. It is the one key without an index of its own:
+    // `integer primary key desc` has one, and holds NULL.
     columnRows =
-      await run<ColumnRow>(`select m.name as table_name, p.name as column_name, lower(p.type) as type, (p."notnull" = 0 and p.pk = 0) as nullable
+      await run<ColumnRow>(`select m.name as table_name, p.name as column_name, lower(p.type) as type, (p."notnull" = 0 and p.pk = 0) as nullable,
+          (p."notnull" = 0 and not (p.pk > 0 and lower(p.type) = 'integer' and (select count(*) from pragma_table_info(m.name) k where k.pk > 0) = 1
+            and not exists (select 1 from pragma_index_list(m.name) i where i.origin = 'pk'))) as holds_null
           from sqlite_master m join pragma_table_info(m.name) p where m.type = 'table' order by m.name, p.cid`);
   } else if (driver === 'pgsql') {
     // The relations an unqualified name finds (`$1`, asked under the app's search path), whichever schema of the path holds them: with `"$user", public` and an empty schema named like the role,
@@ -159,6 +176,7 @@ export async function tableColumns(
 
   const types = new Map<string, Map<string, string>>();
   const nullable = new Set<string>();
+  const holdsNull = new Set<string>();
   const extension = new Set<string>();
 
   for (const row of columnRows) {
@@ -169,10 +187,11 @@ export async function tableColumns(
     if (!table) types.set(row.table_name, (table = new Map()));
     table.set(row.column_name, row.type);
     if (Number(row.nullable) === 1) nullable.add(`${row.table_name}\0${row.column_name}`);
+    if (Number(row.holds_null ?? row.nullable) === 1) holdsNull.add(`${row.table_name}\0${row.column_name}`);
   }
 
   // `extension`: tables an extension created (PostGIS's `spatial_ref_sys`) belong to no app — not an unknown table of it.
-  return { types, nullable, extension };
+  return { types, nullable, holdsNull, extension };
 }
 
 interface ColumnRow {
@@ -180,6 +199,8 @@ interface ColumnRow {
   column_name: string;
   type: string;
   nullable: number;
+  /** SQLite only. */
+  holds_null?: number;
   /** Postgres: the relation belongs to an extension. */
   extension?: number;
 }

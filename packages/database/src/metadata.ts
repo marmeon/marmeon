@@ -14,6 +14,7 @@ interface Facts {
   readonly kinds: ReadonlyMap<string, ReadonlyMap<string, ColumnKind>>;
   readonly types: ReadonlyMap<string, ReadonlyMap<string, string>>;
   readonly secrets: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly nullable: ReadonlyMap<string, ReadonlySet<string>>;
   readonly columns: ReadonlyMap<string, readonly string[]>;
   readonly primaryKeys: ReadonlyMap<string, readonly string[]>;
   readonly relations: ReadonlyMap<string, ReadonlyMap<string, Relation>>;
@@ -26,6 +27,7 @@ const NO_FACTS: Facts = {
   kinds: new Map(),
   types: new Map(),
   secrets: new Map(),
+  nullable: new Map(),
   columns: new Map(),
   primaryKeys: new Map(),
   relations: new Map(),
@@ -59,6 +61,7 @@ function factsFrom(found: Introspected, driver: Driver): Facts {
     kinds,
     types: found.neutralTypes ?? found.types,
     secrets,
+    nullable: found.nullable,
     columns: new Map(
       [...found.columns].map(([table, columns]) => [table, columns.filter((column) => !secrets.get(table)?.has(column))]),
     ),
@@ -211,6 +214,11 @@ export class SchemaMetadata {
   /** Table → its secret columns. */
   get secrets(): ReadonlyMap<string, ReadonlySet<string>> {
     return this.#current.secrets;
+  }
+
+  /** Table → its columns that can hold NULL. */
+  get nullable(): ReadonlyMap<string, ReadonlySet<string>> {
+    return this.#current.nullable;
   }
 
   /** Table → its columns without the secret ones, in their order: what a relation loads unless told otherwise. */

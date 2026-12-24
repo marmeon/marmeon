@@ -238,15 +238,15 @@ function converters(statement: StatementSync, decoded: ReadonlySet<string> | und
 }
 
 /** SQLite stores `numeric(p, s)` as a number (so it sorts numerically); read it back like Postgres does: `'12.50'`. */
-const toDecimal = (scale: number) => (value: unknown) =>
+export const toDecimal = (scale: number) => (value: unknown) =>
   typeof value === 'number'
     ? value.toFixed(scale)
     : typeof value === 'bigint'
       ? `${value}${scale ? `.${'0'.repeat(scale)}` : ''}`
       : value;
-const toBoolean = (value: unknown) =>
+export const toBoolean = (value: unknown) =>
   typeof value === 'number' || typeof value === 'bigint' ? value !== 0 && value !== 0n : value;
-const parseJson = (value: unknown) => (typeof value === 'string' ? JSON.parse(value) : value);
+export const parseJson = (value: unknown) => (typeof value === 'string' ? JSON.parse(value) : value);
 
 function parseJsonExpression(value: unknown): unknown {
   if (typeof value !== 'string' || (value[0] !== '[' && value[0] !== '{')) return value;
