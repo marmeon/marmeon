@@ -8,7 +8,7 @@ import { authors } from './__fixtures__/authors.ts';
 import type { TwinTables } from './__fixtures__/twins.ts';
 import { sql } from './builder.ts';
 import { databaseOf } from './database.ts';
-import { checkSql, writesRows } from './sql.ts';
+import { checkSql, isPosition, joined, writesRows } from './sql.ts';
 
 // The cases on Postgres and MySQL run in `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and
 // MARMEON_TEST_MYSQL_URL.
@@ -83,8 +83,35 @@ describe('the text of sql`…`', () => {
     for (const driver of on) expect(checkSql(texts, driver), driver).toBe(code);
   });
 
+  // The databases read the white space of ASCII only: these are letters of a name to them.
+  const OTHER_SPACES = [0xa0, 0xfeff, 0x2028].map((code) => String.fromCharCode(code));
+
+  it('puts a space beside what JavaScript alone takes for white space', () => {
+    for (const space of OTHER_SPACES) {
+      expect(joined(`a${space}`, '?', `${space}b`)).toBe(' ? ');
+      expect(isPosition(`1${space}`)).toBe(false);
+    }
+  });
+
+  it('takes no name for a verb, whatever its letters', () => {
+    for (const letter of [...OTHER_SPACES, String.fromCharCode(0xe9)]) {
+      const name = `x${letter}delete`;
+
+      expect(writesRows(`with ${name} as () select * from ${name}`), name).toBe(false);
+      expect(writesRows(`with a as () select 1 as b${letter}delete`), name).toBe(false);
+      expect(writesRows(`with ${name} as () delete from a`), name).toBe(true);
+    }
+  });
+
   it('tells a statement that writes rows from another', () => {
     const writes = (text: string) => writesRows(checkSql([text], 'sqlite'));
+    const mark = String.fromCharCode(0xfeff);
+
+    // SQLite reads a byte order mark in front of a word as a space.
+    expect(writes(`${mark}insert into a values (1)`)).toBe(true);
+    expect(writes(`${mark}${mark}with x as (select 1)${mark}delete from a`)).toBe(true);
+    expect(writes(`with x${mark} as (select 1) select 1 as b${mark}delete`)).toBe(false);
+    expect(isPosition(checkSql([`${mark}1`], 'sqlite'))).toBe(true);
 
     for (const text of [
       'insert into a values (1)',
@@ -262,6 +289,15 @@ describe.each(drivers)('SQL of the app, on %s', (driver) => {
       await db.rows(sql`select ${at} as a, ${true} as b, ${5n} as c, ${bytes} as d`);
       expect(last().parameters).toEqual([driver === 'mysql' ? at : '2026-01-02T03:04:05.000Z', true, 5n, bytes]);
       expect(last().parameters[3]).not.toBe(bytes);
+    });
+
+    it('gets the value beside what only JavaScript takes for white space', async () => {
+      for (const code of [0xa0, 0xfeff, 0x2028]) {
+        const after = `${String.fromCharCode(code)}x`;
+        const [row] = await db.rows((sql as any)(tag('select ', after), 5));
+
+        expect(Object.values(row as object).map(String), String(code)).toEqual(['5']);
+      }
     });
 
     it('takes an expression, a query and another piece as parts', async () => {

@@ -465,7 +465,13 @@ const token = await db
 A query that names a secret column without `reveal()` or `equalsHash()` is refused with error D9 before it is sent. That holds in
 every position, also when a cast or data from outside names the column. `orderBy()`, `groupBy()`, `distinct()` and the functions
 `count`, `sum`, `min` and `max` take neither `reveal()` nor `equalsHash()`, because an order, a group or a comparison of the rows tells
-what a secret holds.
+what a secret holds. A query that another one reads like a table can select what `equalsHash()` gave, and outside it is a
+plain condition: whoever asks holds the hash.
+
+A count or a sum over rows that `reveal()` chose tells about the secret too. That holds for a `reveal()` in `where()`, in an `on`,
+or in a query read like a table. You can select such an aggregate, but `orderBy()` and `distinct()` refuse it, and a query that
+reads it like a table cannot name it. Select the counts and sort them in your code. An aggregate that you write in the text of
+`sql` is not seen. Nor is a plain column of a row that `reveal()` chose marked, not even where the join makes it equal to the secret.
 
 A query that another one reads like a table keeps its secrets: what `reveal()` gave inside is a secret column outside, and needs
 `reveal()` again. The types cannot carry that through a comparison, such as `token.reveal().eq(…)`, or through `sql` around a

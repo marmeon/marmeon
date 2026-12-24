@@ -255,7 +255,7 @@ const SELECTED = `this query selects it without asking. Read it with reveal() wh
 const CONDITION = `this query has a condition on it without asking. Compare a hash with equalsHash(), or ask for the column with reveal(). ${NOT_SENT}`;
 const GROUPED = `this query groups by it or by what is computed from it. The groups tell which rows hold the same secret, so reveal() and equalsHash() are refused here too: select the column with reveal() and group in your code. ${NOT_SENT}`;
 const DISTINCT = `distinct() compares what this query selects. The rows that are left tell which ones hold the same secret, so reveal() and equalsHash() are refused here too: select the column with reveal() and without distinct(), and compare in your code. ${NOT_SENT}`;
-const AGGREGATED = `an aggregate of this query reads it. What it gives tells how the secrets of many rows compare, so reveal() and equalsHash() are refused here too: select the column with reveal() and compute in your code. ${NOT_SENT}`;
+const AGGREGATED = `an aggregate of this query reads it. What it gives can tell what the secrets of many rows hold, so reveal() and equalsHash() are refused here too: select the column with reveal() and compute in your code. ${NOT_SENT}`;
 const SORTED = `this query sorts by it or by what is computed from it. The order of the rows tells what a secret holds, so reveal() and equalsHash() are refused here too: select the column with reveal() and sort in your code. ${NOT_SENT}`;
 const NAKED = '[marmeon:D9] twin_users.token is a secret column, and ';
 
@@ -398,6 +398,27 @@ describe.each(drivers)('a secret column in every part of a tree, on %s', (driver
   });
 
   it.each(bare)('$path', judge);
+
+  it('refuses an aggregate of rows that reveal() chose, sorted by and read like a table', async () => {
+    const chosen = (parts: Partial<SelectNode> = {}) => {
+      const own = source('twin_users', `c${aliases++}`, true);
+
+      return select({
+        from: own,
+        where: compare('eq', revealed(column(own, 'token')), param('kept')),
+        columns: [output('n', aggregate('count'))],
+        ...parts,
+      });
+    };
+    const sorted = chosen({ order: [order(aggregate('count'), 'asc')] });
+    const table = derived(chosen(), `d${aliases++}`);
+    const read = select({ from: table, columns: [output('x', column(table, 'n'))] });
+
+    log.length = 0;
+    await expect(run(sorted)).rejects.toThrow('[marmeon:D9] orderBy() takes an aggregate of rows that a reveal() chose or gave.');
+    await expect(run(read)).rejects.toThrow('[marmeon:D9]');
+    expect(log).toEqual([]);
+  });
 
   // Without a null check around it: only what is a condition can stand so.
   const alone: [string, (x: ExpressionNode) => SelectNode][] = [

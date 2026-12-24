@@ -3,7 +3,7 @@
  * every other piece of text is one of this file or of `dialects.ts`. Every column is checked by `guard.ts` where it is written.
  */
 import type { SchemaMetadata } from '../metadata.ts';
-import { below, checkColumn, checkNamed, mayStand, type Naming, type Position } from './guard.ts';
+import { below, checkColumn, checkNamed, mayStand, type Naming, type Position, refuseChosen } from './guard.ts';
 import { decoding } from './decode.ts';
 import { dialectOf, type Dialect } from './dialects.ts';
 import { checkOutputName, columnTypeName, foldAlias, hint, quotedName, tableOf } from './names.ts';
@@ -316,7 +316,10 @@ class Rendering {
         parts.push(`${keyword} ${table} on ${on.text}`);
       }
 
+      const reveals = this.#reveals;
       const where = this.#where(node.where, conditions, 'where');
+      // Which rows there are was chosen by a secret. A `having` chooses groups only and leaves what is in each.
+      const chosen = asked || this.#reveals > reveals;
 
       if (where) parts.push(`where ${where}`);
       if (node.group.length)
@@ -326,6 +329,11 @@ class Rendering {
 
       if (having) parts.push(`having ${having}`);
       this.#checkGroups(node, scope);
+      // An aggregate over rows chosen so tells the secret: nothing sorts or compares by it here, and it stays one outside.
+      const told = chosen && node.columns !== 'all' ? node.columns.map(({ of }) => holdsAggregate(of)) : [];
+
+      if (chosen && node.order.some(({ by }) => holdsAggregate(by))) refuseChosen('order');
+      if (node.distinct && told.includes(true)) refuseChosen('distinct');
       if (node.order.length && node.distinct) this.#wrapDistinct(node, parts, outputs, sorting);
       else if (node.order.length) parts.push(`order by ${node.order.map((by) => this.#order(by, sorting)).join(', ')}`);
       const limit = node.limit === undefined ? undefined : this.#bind(node.limit);
@@ -336,7 +344,9 @@ class Rendering {
 
       return {
         text: parts.join(' '),
-        outputs: outer && asked ? outputs.map(({ name, piece }) => ({ name, piece: { ...piece, secret: true } })) : outputs,
+        outputs: outputs.map((out, index) =>
+          (outer && asked) || told[index] ? { name: out.name, piece: { ...out.piece, secret: true } } : out,
+        ),
       };
     } finally {
       this.#scopes.pop();

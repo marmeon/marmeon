@@ -37,6 +37,12 @@ export function templateTexts(strings: unknown, parts: number): readonly string[
 
 const isFrozen = (...lists: readonly object[]) => lists.every((list) => Object.isFrozen(list));
 
+/** The white space the databases read. What else JavaScript takes for it, such as U+00A0, is a letter of a name to them. */
+const SPACE = String.raw`[ \t\n\r\f\v]`;
+/** What a name goes on with, so that no word starts or ends beside it. */
+const LETTER = String.raw`[\w$\u0080-\uffff]`;
+const LETTER_BEFORE = new RegExp(LETTER);
+
 type Open = 'quote' | 'comment';
 /** Ends in a name, which `$` goes on with. Not in a number: `1$$` opens a dollar quote. */
 const NAME_BEFORE = /(?<![\w$\u0080-\uffff])[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*$/;
@@ -150,7 +156,8 @@ export function checkSql(texts: readonly string[], driver: Driver, written?: 'wr
         );
       if (char === '(') brackets++;
       else if (char === ')' && --brackets < 0) refuse('The text of sql`…` closes a bracket it did not open');
-      code += char;
+      // SQLite takes it for a space where a word would begin, and for a letter inside one.
+      code += driver === 'sqlite' && char === '\ufeff' && !LETTER_BEFORE.test(code.slice(-1)) ? ' ' : char;
       at++;
     }
 
@@ -159,7 +166,7 @@ export function checkSql(texts: readonly string[], driver: Driver, written?: 'wr
   }
 
   if (brackets) refuse('The text of sql`…` leaves a bracket open');
-  if (!code.trim() && texts.length === 1) refuse('The text of sql`…` is empty');
+  if (texts.length === 1 && new RegExp(`^${SPACE}*$`).test(code)) refuse('The text of sql`…` is empty');
 
   return code;
 }
@@ -178,32 +185,38 @@ function isLineComment(text: string, at: number, driver: Driver): boolean {
 export const isPosition = (code: string): boolean =>
   /^(\d[\d_]*|0x[\da-f_]+|0o[0-7_]+|0b[01_]+)$/i.test(
     code
-      .replace(/\bcollate\b\s*[\w.']+/gi, '')
-      .replace(/[\s()]/g, '')
+      .replace(/\bcollate\b[ \t\n\r\f\v]*[\w.']+/gi, '')
+      .replace(/[ \t\n\r\f\v()]/g, '')
       .replace(/^\++/, ''),
   );
 
-const WRITING = /^(insert|update|delete|replace|merge)\b/i;
+const WRITING = new RegExp(String.raw`^(insert|update|delete|replace|merge)(?!${LETTER})`, 'i');
 // A whole word: what follows is separated from it, so no text can be split in two ways.
-const NAME = String.raw`[^\s(),]+(?![^\s(),])`;
-const NAMES = String.raw`${NAME}(\s*,\s*${NAME})*`;
+const NAME = String.raw`[^ \t\n\r\f\v(),]+(?![^ \t\n\r\f\v(),])`;
+const NAMES = String.raw`${NAME}(${SPACE}*,${SPACE}*${NAME})*`;
 // The clauses of Postgres behind a recursive one, which name columns: `values` or `delete` among them is no verb.
-const SEARCH = String.raw`(search\s+(depth|breadth)\s+first\s+by\s+${NAMES}\s+set\s+${NAME}\s*)?`;
+const SEARCH = String.raw`(search${SPACE}+(depth|breadth)${SPACE}+first${SPACE}+by${SPACE}+${NAMES}${SPACE}+set${SPACE}+${NAME}${SPACE}*)?`;
 // A constant can name its type: `date '…'`, `interval '…' day`.
-const CONSTANT = String.raw`\S+(\s+'(\s+[a-z]+)?)?`;
-const CYCLE = String.raw`(cycle\s+${NAMES}\s+set\s+${NAME}(\s+to\s+${CONSTANT}\s+default\s+${CONSTANT})?\s+using\s+${NAME}\s*)?`;
-const COMMON_TABLE = String.raw`${NAME}\s*(\(\)\s*)?as\s*(not\s+)?(materialized\s*)?\(\)\s*${SEARCH}${CYCLE}`;
-const COMMON_TABLES = new RegExp(String.raw`^with\s+(recursive\s+)?${COMMON_TABLE}(,\s*${COMMON_TABLE})*`, 'i');
-const MAIN_VERB = /\b(select|values|table|insert|update|delete|replace|merge)\b/i;
+const CONSTANT = String.raw`[^ \t\n\r\f\v]+(${SPACE}+'(${SPACE}+[a-z]+)?)?`;
+const CYCLE = String.raw`(cycle${SPACE}+${NAMES}${SPACE}+set${SPACE}+${NAME}(${SPACE}+to${SPACE}+${CONSTANT}${SPACE}+default${SPACE}+${CONSTANT})?${SPACE}+using${SPACE}+${NAME}${SPACE}*)?`;
+const COMMON_TABLE = String.raw`${NAME}${SPACE}*(\(\)${SPACE}*)?as${SPACE}*(not${SPACE}+)?(materialized${SPACE}*)?\(\)${SPACE}*${SEARCH}${CYCLE}`;
+const COMMON_TABLES = new RegExp(String.raw`^with${SPACE}+(recursive${SPACE}+)?${COMMON_TABLE}(,${SPACE}*${COMMON_TABLE})*`, 'i');
+const MAIN_VERB = new RegExp(
+  String.raw`(?<!${LETTER})(select|values|table|insert|update|delete|replace|merge)(?!${LETTER})`,
+  'i',
+);
+
+const LEADING = new RegExp(`^${SPACE}+`);
+const WITH = new RegExp(String.raw`^with(?!${LETTER})`, 'i');
 
 /**
  * Whether the statement writes rows, by its main verb: behind `with`, the one behind the common table expressions. SQLite
  * answers for any other statement with the count of the write before it.
  */
 export function writesRows(code: string): boolean {
-  let statement = code.trimStart();
+  let statement = code.replace(LEADING, '');
 
-  if (/^with\b/i.test(statement)) {
+  if (WITH.test(statement)) {
     // What stands in brackets is no part of the main statement.
     let outside = '';
     let depth = 0;
@@ -221,6 +234,9 @@ export function writesRows(code: string): boolean {
   return WRITING.test(statement);
 }
 
+const OPENS = /[ \t\n\r\f\v(,]$/;
+const CLOSES = /^[ \t\n\r\f\v),]/;
+
 /** The text between two pieces: a part never grows together with the letter or digit beside it (`$1` and `0`). */
 export const joined = (before: string, part: string, after: string): string =>
-  `${before === '' || /[\s(,]$/.test(before) ? '' : ' '}${part}${after === '' || /^[\s),]/.test(after) ? '' : ' '}`;
+  `${before === '' || OPENS.test(before) ? '' : ' '}${part}${after === '' || CLOSES.test(after) ? '' : ' '}`;

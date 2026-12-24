@@ -5,7 +5,7 @@ import { Migrator } from '../migrations/migrator.ts';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 import { authors } from './__fixtures__/authors.ts';
 import type { TwinTables } from './__fixtures__/twins.ts';
-import { coalesce, exists, not, readsOn, sql } from './builder.ts';
+import { and, coalesce, exists, not, readsOn, sql } from './builder.ts';
 
 // The cases on Postgres and MySQL run in `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and
 // MARMEON_TEST_MYSQL_URL.
@@ -477,6 +477,175 @@ describe.each(drivers)('a query inside another one, on %s', (driver) => {
         untyped.from({ b: twice }).select(({ b }: any) => ({ y: b.y })),
         '[marmeon:D9] b.y is a secret column',
       );
+    });
+
+    const ORDERED = '[marmeon:D9] orderBy() takes an aggregate of rows that a reveal() chose or gave.';
+    const COMPARED = '[marmeon:D9] distinct() compares an aggregate of rows that a reveal() chose or gave.';
+    const readable = (name: string) => `[marmeon:D9] ${name} is a secret column`;
+    const revealing = ({ u }: any) => u.token.reveal().eq('kept');
+    /** The rows of each author, joined or chosen by a condition on the secret. */
+    const joined = () =>
+      untyped
+        .from({ p: 'twin_posts' })
+        .innerJoin({ u: 'twin_users' }, ({ p, u }: any) => and(u.id.eq(p.user_id), revealing({ u })))
+        .groupBy(({ u }: any) => u.id);
+    const filtered = () =>
+      untyped
+        .from({ u: 'twin_users' })
+        .where(revealing)
+        .groupBy(({ u }: any) => u.id);
+    const counted = ({ u }: any, fn: any) => ({ id: u.id, n: fn.count() });
+
+    it('refuses to sort or compare an aggregate of rows that reveal() chose', async () => {
+      for (const base of [joined, filtered]) {
+        await refuses(
+          base()
+            .orderBy((_: any, fn: any) => fn.count())
+            .select(counted),
+          ORDERED,
+        );
+        await refuses(
+          base()
+            .orderBy((_: any, fn: any) => sql`${fn.count()} + 0`)
+            .select(counted),
+          ORDERED,
+        );
+        await refuses(base().select(counted).distinct(), COMPARED);
+      }
+
+      // A source whose rows were chosen so, without an outer join.
+      await refuses(
+        untyped
+          .from({
+            s: untyped
+              .from({ u: 'twin_users' })
+              .where(revealing)
+              .select(({ u }: any) => ({ id: u.id })),
+          })
+          .groupBy(({ s }: any) => s.id)
+          .orderBy((_: any, fn: any) => fn.count())
+          .select(({ s }: any) => ({ id: s.id })),
+        ORDERED,
+      );
+    });
+
+    it('keeps what was aggregated over such rows secret in a query that reads it', async () => {
+      const of = (query: unknown) => untyped.from({ q: query });
+      const chosenRows = () =>
+        untyped
+          .from({ u: 'twin_users' })
+          .where(revealing)
+          .select(({ u }: any) => ({ id: u.id }));
+      const counts = (source: unknown) =>
+        untyped
+          .from({ s: source })
+          .groupBy(({ s }: any) => s.id)
+          .select(({ s }: any, fn: any) => ({ id: s.id, n: fn.count() }));
+      const overSource = () => counts(chosenRows());
+      const twice = () => counts(untyped.from({ r: chosenRows() }).select(({ r }: any) => ({ id: r.id })));
+
+      for (const query of [joined().select(counted), filtered().select(counted), overSource(), twice()]) {
+        await refuses(
+          of(query).select(({ q }: any) => ({ x: q.n })),
+          readable('q.n'),
+        );
+        await refuses(
+          of(query)
+            .orderBy(({ q }: any) => q.n)
+            .select(({ q }: any) => ({ x: q.id })),
+          readable('q.n'),
+        );
+        await refuses(
+          of(query)
+            .groupBy(({ q }: any) => q.n)
+            .select((_: any, fn: any) => ({ x: fn.count() })),
+          readable('q.n'),
+        );
+        await refuses(
+          of(query).select(({ q }: any, fn: any) => ({ x: fn.max(q.n) })),
+          readable('q.n'),
+        );
+        await refuses(
+          of(query)
+            .where(({ q }: any) => q.n.gt(1))
+            .select(({ q }: any) => ({ x: q.id })),
+          readable('q.n'),
+        );
+      }
+    });
+
+    it('lets the aggregate be selected, and the other columns be read', async () => {
+      for (const base of [joined, filtered]) {
+        expect(await base().select(counted).rows()).toEqual([{ id: 1, n: base === joined ? 2 : 1 }]);
+        expect(
+          await untyped
+            .from({ q: base().select(counted) })
+            .select(({ q }: any) => ({ id: q.id }))
+            .rows(),
+        ).toEqual([{ id: 1 }]);
+      }
+    });
+
+    it('leaves a having() that chooses the groups unmarked: each group is counted as it was', async () => {
+      const chosen = () =>
+        untyped
+          .from({ p: 'twin_posts' })
+          .groupBy(({ p }: any) => p.user_id)
+          .having(() =>
+            exists(
+              untyped
+                .from({ u: 'twin_users' })
+                .where(revealing)
+                .select(({ u }: any) => ({ id: u.id })),
+            ),
+          )
+          .orderBy((_: any, fn: any) => fn.count(), 'desc')
+          .orderBy(({ p }: any) => p.user_id)
+          .select(({ p }: any, fn: any) => ({ id: p.user_id, n: fn.count() }))
+          .limit(1);
+
+      expect(await chosen().rows()).toEqual([{ id: 1, n: 2 }]);
+      expect(
+        await untyped
+          .from({ q: chosen() })
+          .select(({ q }: any) => ({ n: q.n }))
+          .rows(),
+      ).toEqual([{ n: 2 }]);
+      // But how many groups there are was chosen: a query that counts them says something about the secret.
+      await refuses(
+        untyped
+          .from({ t: untyped.from({ q: chosen() }).select((_: any, fn: any) => ({ n: fn.count() })) })
+          .select(({ t }: any) => ({ n: t.n })),
+        readable('t.n'),
+      );
+    });
+
+    it('takes equalsHash() for no reveal(): whoever asks holds the hash', async () => {
+      const hash = 'x'.repeat(32);
+      const query = () =>
+        db
+          .from({ u: 'twin_users' })
+          .where(({ u }) => not(u.token.equalsHash(hash)))
+          .groupBy(({ u }) => u.name)
+          .orderBy((_, fn) => fn.count(), 'desc')
+          .orderBy(({ u }) => u.name)
+          .select(({ u }, fn) => ({ name: u.name, n: fn.count() }));
+      const rows = [
+        { name: 'ada', n: 2 },
+        { name: 'bob', n: 1 },
+        { name: 'cid', n: 1 },
+      ];
+
+      expect(await query().distinct().rows()).toHaveLength(3);
+      expect(await query().rows()).toEqual(rows);
+      expect(
+        await db
+          .from({ q: query() })
+          .orderBy(({ q }) => q.n, 'desc')
+          .orderBy(({ q }) => q.name)
+          .select(({ q }) => ({ name: q.name, n: q.n }))
+          .rows(),
+      ).toEqual(rows);
     });
 
     it('marks what a query in a value, in exists() or in an outer join tells about one', async () => {

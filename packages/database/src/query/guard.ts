@@ -73,9 +73,21 @@ export function checkNamed(secret: boolean, label: string, naming: Naming, posit
   throw new TypeError(withCode('D9', `${described(label, naming, secret)}, and ${why} ${NOT_SENT}`));
 }
 
+const CHOSEN = {
+  order:
+    'orderBy() takes an aggregate of rows that a reveal() chose or gave. The order of the rows then tells what a secret holds: select it, and sort in your code.',
+  distinct:
+    'distinct() compares an aggregate of rows that a reveal() chose or gave. The rows that are left then tell what a secret holds: select it without distinct(), and compare in your code.',
+} as const;
+
+/** Refuses what would sort or compare by an aggregate over rows that a `reveal()` chose. */
+export function refuseChosen(position: keyof typeof CHOSEN): never {
+  throw new TypeError(withCode('D9', `${CHOSEN[position]} ${NOT_SENT}`));
+}
+
 // Such a column may be computed from a revealed one, and the types give that no reveal(): the advice has to hold for both.
 const ADVICE =
-  'It comes from a query that is read like a table: select the column itself with reveal() there and ask with reveal() again here, then compare or compute here. A reveal() in the on of an outer join there marks every column: keep it out of that on.';
+  'It comes from a query that is read like a table: select the column itself with reveal() there and ask with reveal() again here, then compare or compute here. A reveal() in the on of an outer join there marks every column: keep it out of that on. An aggregate of rows that a reveal() chose is read from the query that computes it, not through another.';
 const FROM_A_QUERY: Readonly<Record<'output' | 'condition', string>> = {
   output: `this query selects it without asking. ${ADVICE}`,
   condition: `this query has a condition on it without asking. ${ADVICE}`,
@@ -102,7 +114,7 @@ function reason(position: Position): string {
     case 'distinct':
       return `distinct() compares what this query selects. The rows that are left tell which ones hold the same secret, so ${IN_CODE} without distinct(), and compare in your code.`;
     case 'aggregate':
-      return `an aggregate of this query reads it. What it gives tells how the secrets of many rows compare, so ${IN_CODE} compute in your code.`;
+      return `an aggregate of this query reads it. What it gives can tell what the secrets of many rows hold, so ${IN_CODE} compute in your code.`;
     default:
       return 'it cannot stand here.';
   }
