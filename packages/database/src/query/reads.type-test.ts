@@ -1,7 +1,7 @@
 // The types of a read: what a row holds, and what does not compile.
 import { sql, type ColumnType, type Kysely } from 'kysely';
 import type { Decimal, Generated, Json, JsonColumn, Secret, Timestamp } from '../index.ts';
-import type { Condition, Expr, Query, Reads } from './types.ts';
+import type { Condition, Expr, JsonExpr, Query, Reads, Revealed, RevealedJson, WithheldColumn } from './types.ts';
 interface Users {
   id: Generated<number>;
   name: string;
@@ -226,3 +226,133 @@ export async function single(): Promise<void> {
   assert<Equal<typeof first, { name: string; title: string } | undefined>>();
   assert<Equal<typeof found, { name: string; title: string }>>();
 }
+
+interface Keys {
+  id: Generated<number>;
+  token: Secret<string>;
+  maybe: Secret<string | null>;
+  raw: Secret<Uint8Array>;
+  pin: Secret<number>;
+  until: Secret<Timestamp | null>;
+  blob: Secret<JsonColumn>;
+  amount: Secret<Decimal>;
+  auto: Generated<Secret<string>>;
+  written: ColumnType<never, string, never>;
+}
+declare const v: Reads<{ keys: Keys; users: Users }>;
+const asked = v
+  .from('keys')
+  .where((t) => t.token.equalsHash('x'))
+  .where((t) => t.raw.equalsHash(new Uint8Array(32)))
+  .where((t) => t.until.reveal().gt(new Date()))
+  .where((t) => t.token.reveal().eq('x'))
+  .where((t) => t.blob.reveal().isNull())
+  .where((t) => t.auto.equalsHash('x'))
+  .where((t) => t.maybe.equalsHash('x'))
+  .select((t) => ({
+    token: t.token.reveal(),
+    maybe: t.maybe.reveal(),
+    raw: t.raw.reveal(),
+    pin: t.pin.reveal(),
+    until: t.until.reveal(),
+    blob: t.blob.reveal(),
+    amount: t.amount.reveal(),
+    ok: t.token.equalsHash('x'),
+  }));
+
+assert<
+  Equal<
+    RowsOf<typeof asked>,
+    {
+      token: string;
+      maybe: string | null;
+      raw: Uint8Array;
+      pin: number;
+      until: string | null;
+      blob: Json;
+      amount: string;
+      ok: boolean;
+    }
+  >
+>();
+assert<Equal<SelOf<typeof asked>['blob'], RevealedJson<Json>>>();
+assert<Equal<Equal<SelOf<typeof asked>['blob'], JsonExpr<Json>>, false>>();
+assert<Equal<SelOf<typeof asked>['token'], Revealed<string>>>();
+assert<Equal<SelOf<typeof asked>['until'], Revealed<string | null, Date>>>();
+const left = v
+  .from({ u: 'users' })
+  .leftJoin({ t: 'keys' }, ({ u, t }) => t.id.eq(u.id))
+  .select(({ t }) => ({ x: t.token.reveal() }));
+
+assert<Equal<RowsOf<typeof left>, { x: string | null }>>();
+assert<Equal<keyof RowsOf<ReturnType<typeof bare>>, 'id'>>();
+function bare() {
+  return v.from('keys');
+}
+
+v.from('keys').where((t) => {
+  t.written satisfies WithheldColumn;
+  // @ts-expect-error only written: no reveal
+  t.written.reveal;
+  // @ts-expect-error only written: no hash
+  t.written.equalsHash;
+  // @ts-expect-error only written: nothing to compare
+  t.written.eq;
+  // @ts-expect-error a number is no hash
+  t.pin.equalsHash(1);
+  // @ts-expect-error nor is a text of a number column
+  t.pin.equalsHash('x');
+  // @ts-expect-error a time is no hash
+  t.until.equalsHash('x');
+  // @ts-expect-error a decimal is no hash
+  t.amount.equalsHash('x');
+  // @ts-expect-error JSON is no hash
+  t.blob.equalsHash('x');
+  // @ts-expect-error bytes for text
+  t.token.equalsHash(new Uint8Array(32));
+  // @ts-expect-error text for bytes
+  t.raw.equalsHash('x');
+  // @ts-expect-error null
+  t.maybe.equalsHash(null);
+  // @ts-expect-error an expression
+  t.token.equalsHash(t.token.reveal());
+  // @ts-expect-error JSON is not compared
+  t.blob.reveal().eq;
+  // @ts-expect-error a plain column is not revealed
+  t.id.reveal;
+  // @ts-expect-error twice
+  t.token.reveal().reveal;
+  // @ts-expect-error isNull without asking
+  t.token.isNull;
+
+  return t.id.eq(1);
+});
+// @ts-expect-error order by a secret
+v.from('keys').orderBy((t) => t.token);
+// @ts-expect-error a secret as an operand
+v.from({ t: 'keys' }).where(({ t }) => t.token.reveal().eq(t.maybe));
+type RO = { [C in keyof Keys]: ColumnType<never, never, never> };
+declare const ro: Reads<{ keys: RO }>;
+// @ts-expect-error a table that is only read keeps its secrets
+ro.from('keys').where((t) => t.token.equalsHash('x'));
+ro.from('keys').select((t) => {
+  t.token satisfies WithheldColumn;
+
+  return {};
+});
+// @ts-expect-error order by the answer about a hash
+v.from('keys').orderBy((t) => t.token.equalsHash('x'));
+
+// @ts-expect-error order by a secret that was asked for
+v.from('keys').orderBy((t) => t.token.reveal());
+// @ts-expect-error the same on named sources
+v.from({ t: 'keys' }).orderBy(({ t }) => t.until.reveal());
+v.from('keys')
+  .orderBy((t) => t.id)
+  .orderBy((t) => t.id.gt(1), 'desc');
+v.from({ t: 'keys' })
+  .innerJoin({ u: 'users' }, ({ u, t }) => u.id.eq(t.id))
+  .orderBy(({ u }) => u.seen)
+  .orderBy(({ u }) => u.active);
+// The types do not follow a secret through a comparison: refused when the query runs.
+v.from('keys').orderBy((t) => t.token.reveal().lt('T'));

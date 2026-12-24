@@ -11,6 +11,7 @@ import {
   column,
   compare,
   contains,
+  equalsHash,
   inList,
   join,
   logic,
@@ -18,6 +19,7 @@ import {
   order,
   output,
   param,
+  revealed,
   select,
   source,
   type Bound,
@@ -171,6 +173,28 @@ describe('the text of a read', () => {
     expect(tables).toEqual(['twin_users']);
   });
 
+  it.each([
+    ['sqlite', '"u"."token"', '?'],
+    ['pgsql', '"u"."token"', '$1'],
+    ['mysql', '`u`.`token`', '?'],
+  ] as const)('writes a revealed column as it is and compares a hash with `=` on %s', (driver, token, mark) => {
+    const u = users();
+    const hash = 'ab'.repeat(16);
+    const { sql, parameters } = render(
+      select({
+        from: u,
+        columns: [output('t', revealed(column(u, 'token')))],
+        where: equalsHash(column(u, 'token'), param(hash)),
+      }),
+      metadataOn(driver),
+    );
+
+    expect(sql).toContain(`select ${token} as `);
+    // The column is nullable, so NULL is turned into false.
+    expect(sql.endsWith(`where (${token} is not null and ${token} = ${mark})`)).toBe(true);
+    expect(parameters).toEqual([hash]);
+  });
+
   it.each(drivers)('quotes a name with quote marks on %s', (driver) => {
     const t = source('odd"`table', 'odd"`table', false);
     const { sql } = render(select({ from: t, columns: one(t) }), metadataOn(driver));
@@ -279,6 +303,8 @@ describe('the text of a read', () => {
         ]),
       }),
     );
+    walk(revealed(column(u, 'token')));
+    walk(equalsHash(column(u, 'token'), param('ab'.repeat(16))));
     expect(seen.size).toBeGreaterThan(20);
   });
 });

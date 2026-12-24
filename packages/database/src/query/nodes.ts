@@ -54,6 +54,20 @@ export interface ContainsNode {
   readonly of: ExpressionNode;
   readonly text: string;
 }
+/** A column whose value the query asks for by name, although it is secret. */
+export interface RevealedNode {
+  readonly kind: 'revealed';
+  readonly of: ColumnNode;
+}
+/**
+ * A column compared with a hash. Whoever asks holds the hash already, and the answer is true or false, also where the column
+ * holds NULL, so it does not tell whether a secret is set.
+ */
+export interface EqualsHashNode {
+  readonly kind: 'equals-hash';
+  readonly of: ColumnNode;
+  readonly hash: ParamNode;
+}
 export interface OutputNode {
   readonly kind: 'output';
   readonly name: string;
@@ -83,7 +97,16 @@ export interface SelectNode {
 }
 
 /** A select among them is a query used as a value. */
-export type ExpressionNode = ColumnNode | CompareNode | LogicNode | NullCheckNode | InNode | ContainsNode | SelectNode;
+export type ExpressionNode =
+  | ColumnNode
+  | CompareNode
+  | LogicNode
+  | NullCheckNode
+  | InNode
+  | ContainsNode
+  | RevealedNode
+  | EqualsHashNode
+  | SelectNode;
 export type Node = ExpressionNode | ParamNode | OutputNode | JoinNode | OrderNode | Source;
 
 export const source = (table: string, alias: string, named: boolean): Source =>
@@ -110,6 +133,10 @@ export const inList = (not: boolean, left: ExpressionNode, values: readonly Para
   Object.freeze({ kind: 'in', not, left, values: Object.freeze([...values]) });
 
 export const contains = (of: ExpressionNode, text: string): ContainsNode => Object.freeze({ kind: 'contains', of, text });
+
+export const revealed = (of: ColumnNode): RevealedNode => Object.freeze({ kind: 'revealed', of });
+
+export const equalsHash = (of: ColumnNode, hash: ParamNode): EqualsHashNode => Object.freeze({ kind: 'equals-hash', of, hash });
 
 export const output = (name: string, of: ExpressionNode): OutputNode => Object.freeze({ kind: 'output', name, of });
 

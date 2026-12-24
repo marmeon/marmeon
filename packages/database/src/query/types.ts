@@ -5,6 +5,8 @@ declare const SECRET: unique symbol;
 declare const COLUMNS: unique symbol;
 declare const SOURCE: unique symbol;
 declare const JSON_VALUE: unique symbol;
+declare const REVEALED: unique symbol;
+declare const HASHED: unique symbol;
 
 /** Flattens an intersection, so an editor shows the columns and not how they were computed. */
 type Flat<T> = { [K in keyof T]: T[K] } & {};
@@ -76,7 +78,54 @@ export interface Expr<out T, out A = unknown> extends Compared<T, A> {
 /** What `where()` and `on` take. */
 export interface Condition extends Expr<boolean | null> {}
 
-/** A column the types offer no way to read or compare: a secret one, and one that is only written. */
+/** Marks what `reveal()` gave, so `orderBy()` does not take it. */
+interface Marked {
+  readonly [REVEALED]: true;
+}
+export interface Revealed<out T, out A = unknown> extends Expr<T, A>, Marked {}
+/** What `equalsHash()` gives: true or false, never `null`. Not in an order. */
+export interface HashCondition extends Condition {
+  readonly [TYPE]: boolean;
+  readonly [HASHED]: true;
+}
+/**
+ * What `orderBy()` takes: an order would tell what a secret holds, so neither what `reveal()` nor what `equalsHash()` gave. A
+ * comparison of a revealed value is a plain condition to the types and is refused when the query runs.
+ */
+export type Sortable = Expr<unknown> & { readonly [REVEALED]?: never; readonly [HASHED]?: never };
+export interface RevealedJson<out T> extends JsonExpr<T>, Marked {}
+
+/** A secret column. It is no expression, so it is neither selected nor compared by mistake. */
+export interface SecretColumn<out R, in H> {
+  readonly [SECRET]: 'ask for this column with reveal() or equalsHash()';
+  /** Its value, for the one place that needs it, such as checking a password. Not in an order. */
+  reveal(): R;
+  /**
+   * Whether it holds this hash of a random token, or this keyed MAC: at least 32 printable ASCII characters without a space, or
+   * 16 bytes. Compared as the column compares, which on the tables of the migrations is letter for letter.
+   */
+  equalsHash(hash: H): HashCondition;
+}
+type UpdateOf<C> = C extends { readonly __update__: infer U } ? U : never;
+/**
+ * What `equalsHash()` takes for the type inside `Secret<…>`: nothing for JSON, times, decimals and numbers. A UUID secret is a
+ * string to the types and is refused when the query runs.
+ */
+type HashOf<U> = true extends (U extends { readonly __select__: infer S; readonly __update__: infer W } ? IsJson<S, W> : never)
+  ? never
+  : [Extract<UpdateOf<U>, Date | number>] extends [never]
+    ? ([Extract<SelectOf<U>, string>] extends [never] ? never : string) | Extract<SelectOf<U>, Uint8Array>
+    : never;
+/** What `reveal()` gives for the type inside `Secret<…>`: what a column of that type is, marked. */
+type RevealedOf<U, N> = true extends (
+  U extends { readonly __select__: infer S; readonly __update__: infer W } ? IsJson<S, W> : never
+)
+  ? RevealedJson<SelectOf<U> | N>
+  : [Extract<UpdateOf<U>, Date>] extends [never]
+    ? Revealed<SelectOf<U> | N>
+    : Revealed<SelectOf<U> | N, Date>;
+
+/** A column that can be neither read nor compared: one that is only written, and a secret one of a table that is only read. */
 export interface WithheldColumn {
   readonly [SECRET]: 'this column cannot be read';
 }
@@ -92,8 +141,10 @@ type NullOf<Whole, N> = true extends (
   : Expr<SelectOf<Whole> | N, never>;
 
 // It distributes over `C` on purpose: only then does TypeScript see through it in a function that is generic over the table.
-type Column<C, N, Whole = C> = C extends { readonly __select__: never }
-  ? WithheldColumn
+type Column<C, N, Whole = C> = C extends { readonly __select__: never; readonly __update__: infer U }
+  ? [U] extends [never]
+    ? WithheldColumn
+    : SecretColumn<RevealedOf<U, N>, HashOf<U>>
   : C extends { readonly __select__: infer S; readonly __update__: infer U }
     ? [Extract<U, Date>] extends [never]
       ? [S] extends [null]
@@ -168,7 +219,7 @@ export interface From<DB, S extends Scope> {
   /** Conditions of several calls all hold. Chain them: `a && b` in one callback is `b` alone. */
   where(condition: (sources: View<S>) => Condition): this;
   whereIf<V>(value: V, condition: (sources: View<S>, value: NonNullable<V>) => Condition): this;
-  orderBy(by: (sources: View<S>) => Expr<unknown>, direction?: Direction): this;
+  orderBy(by: (sources: View<S>) => Sortable, direction?: Direction): this;
   select<Sel extends Selection>(columns: (sources: View<S>) => Sel): Query<RowOf<Sel>, Sel>;
 }
 
@@ -189,7 +240,7 @@ export interface TableQuery<T, Row, Sel = unknown> extends Query<Row, Sel> {
   /** Conditions of several calls all hold. Chain them: `a && b` in one callback is `b` alone. */
   where(condition: (table: Columns<T>) => Condition): this;
   whereIf<V>(value: V, condition: (table: Columns<T>, value: NonNullable<V>) => Condition): this;
-  orderBy(by: (table: Columns<T>) => Expr<unknown>, direction?: Direction): this;
+  orderBy(by: (table: Columns<T>) => Sortable, direction?: Direction): this;
   select<Sel extends Selection>(columns: (table: Columns<T>) => Sel): TableQuery<T, RowOf<Sel>, Sel>;
 }
 /** The entry of the read builder for the tables of `DB`. */
