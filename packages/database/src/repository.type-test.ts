@@ -11,6 +11,9 @@ import {
   type PrimaryKeyOf,
   type RelatedWriter,
   type RelationWriter,
+  type RowOf,
+  type SelectQuery,
+  type Transaction,
   type WithRelations,
   type WritableRelationName,
 } from './index.ts';
@@ -225,4 +228,65 @@ export async function primaryKeyTypes() {
   void roleUser.find(1);
   // @ts-expect-error — nor does it update, delete or bind by one
   void roleUser.delete(1);
+}
+
+type Post = RowOf<FixtureTables['posts']>;
+
+/** The public members of a repository, by name: a public one that is only the package's shows up here, and in the `keyof` of an app. */
+export function memberTypes(trx: Transaction<FixtureTables>) {
+  expectTypeOf<keyof Posts>().toEqualTypeOf<
+    | 'chunk'
+    | 'count'
+    | 'delete'
+    | 'exactComparison'
+    | 'exists'
+    | 'find'
+    | 'findBy'
+    | 'findByRouteKey'
+    | 'findOrFail'
+    | 'firstWhere'
+    | 'forceDelete'
+    | 'insert'
+    | 'insertMany'
+    | 'insertMissing'
+    | 'paginate'
+    | 'pluck'
+    | 'query'
+    | 'relation'
+    | 'resolveRouteBinding'
+    | 'restore'
+    | 'routeBindingWith'
+    | 'table'
+    | 'transaction'
+    | 'tryInsert'
+    | 'tryInsertMany'
+    | 'tryUpdate'
+    | 'update'
+    | 'using'
+  >();
+  expectTypeOf<Posts['table']>().toEqualTypeOf<'posts'>();
+  expectTypeOf<Posts['query']>().toEqualTypeOf<() => SelectQuery<FixtureTables, 'posts', {}>>();
+  expectTypeOf<Posts['find']>().toEqualTypeOf<(id: number) => Promise<Post | undefined>>();
+  expectTypeOf<Posts['exists']>().toEqualTypeOf<(id: number) => Promise<boolean>>();
+  expectTypeOf<Posts['count']>().toEqualTypeOf<() => Promise<number>>();
+  expectTypeOf<Posts['delete']>().toEqualTypeOf<(id: number) => Promise<boolean>>();
+  expectTypeOf<Posts['forceDelete']>().toEqualTypeOf<(id: number) => Promise<boolean>>();
+  expectTypeOf<Posts['restore']>().toEqualTypeOf<(id: number) => Promise<boolean>>();
+  expectTypeOf<Posts['findByRouteKey']>().toEqualTypeOf<(value: string) => Promise<Post | undefined>>();
+  // The class of the app, not the one that declares the method.
+  expectTypeOf(posts.using(trx)).toEqualTypeOf<Posts>();
+  void posts.transaction(async (repository) => expectTypeOf(repository).toEqualTypeOf<Posts>());
+  // @ts-expect-error — the connection is for the class itself
+  void posts.db;
+}
+
+/** Names the package keeps to itself are free for an app. */
+export class PostsWithMembers extends Repository<'posts', FixtureTables> {
+  static table = 'posts' as const;
+  static connection = 'default';
+  readonly connection = 'mine';
+  readonly rows = 0;
+  read(id: number): Promise<boolean> {
+    return this.exists(id);
+  }
 }

@@ -73,7 +73,7 @@ describe('marmeon tinker (in the web app, SQLite)', { timeout: 60_000 }, () => {
 
     expect(failed.code).toBe(1);
     expect(failed.stderr).toMatch(
-      /^✗ RecordNotFoundError: Not Found\n {4}at UserRepository\.findOrFail \(.*repository\.ts:\d+:\d+\)\n {4}at async REPL:1:\d+\n$/,
+      /^✗ RecordNotFoundError: Not Found\n {4}at UserRepository\.findOrFail \(.*repository-base\.ts:\d+:\d+\)\n {4}at async REPL:1:\d+\n$/,
     );
     const typescript = marmeon(['tinker', '-e', 'enum Role { Admin }'], env);
 

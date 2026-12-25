@@ -1677,6 +1677,7 @@ const GROUPS: Record<string, string[]> = {
   'known-columns-old': ['known-columns-old'],
   nullability: ['nullability'],
   'renamed-key': ['renamed-key'],
+  'repository-reads': ['repository-reads'],
   'state-data': ['state-data'],
   'state-pause': ['state-pause'],
 };
@@ -1684,6 +1685,7 @@ const GROUPS: Record<string, string[]> = {
 const PGSQL_ONLY: Record<string, string[]> = {
   markers: ['markers-pgsql'],
   nullability: ['nullability-pgsql'],
+  'repository-reads': ['repository-reads-decimal'],
   ddl: ['ddl/alter-pgsql', 'ddl/checks-pgsql'],
 };
 /** Directories no parity is asked of: they fail on purpose, write what the projection does not know, run on MySQL only (or name the table the migrator keeps there), or are for the order a test runs them in. */
