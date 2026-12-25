@@ -699,7 +699,8 @@ These are refused with a `TypeError` before anything is sent:
 With `doUpdate()`, these are refused too:
 
 - two rows with the same key in one insert, because the second would change what the first wrote. Whether two texts are the same is up to
-  the collation of the column, so there the database can be the one that refuses. Then nothing is written either;
+  the collation of the column, so there the database can be the one that refuses. Then nothing is written either. A MySQL server that
+  limits `max_sort_length`, as the option `--maximum-max-sort-length` does, can miss two such rows among long text keys, and only warns;
 - several rows with a key that `sql` or a query computes, or whose column holds a float, JSON or a type the builder does not know.
   Insert such rows one at a time.
 
@@ -707,8 +708,8 @@ With `doUpdate()`, these are refused too:
 
 `doUpdate()` changes only a row whose key equals the one you give, as the column of the key compares. A database can take another index
 for the conflict than the one you mean: MySQL any unique index, Postgres and SQLite every unique index on the columns of the key. The
-builder therefore has the database compare the key of the row it found. That needs nothing from your schema, so it also holds for an
-index that the builder does not know.
+builder therefore has the database compare the key of the row it found, and the whole insert fails if it is not yours. That needs
+nothing from your schema, so it also holds for an index that the builder does not know.
 
 With `doUpdate()`, `run()` throws and no row is changed in these cases:
 
@@ -717,6 +718,7 @@ With `doUpdate()`, `run()` throws and no row is changed in these cases:
 - `doUpdate()` writes a value that another row holds.
 
 Where your key finds its row and another index finds a second one, Postgres and SQLite change the row of your key, and MySQL can refuse.
+A MySQL table whose engine has no transactions, such as MyISAM, keeps the rows that were written before the one that fails.
 
 `isUniqueViolation()` of `@marmeon/database` [tells the error](queries.md#errors) on every database, with one exception. On Postgres,
 two rows of one insert that only a second index takes for one give the `TypeError` about two rows, and `isUniqueViolation()` is `false`
@@ -736,7 +738,8 @@ for it. Where the comparison of the key fails the insert, the error names no col
 
 `doNothing()` inserts only the new rows. `run()` counts those, and `returning()` gives only those, so `first()` can be `undefined`.
 A row that another unique index on the columns of the key takes for equal is left out too. SQLite can report a unique violation
-instead, depending on the order of the indexes.
+instead, depending on the order of the indexes. A value that a unique index on other columns holds is still an error, where your key
+finds no row.
 
 Of two new rows with the same key, the first is kept. Where only the column takes two values for one, the one that comes first in the
 order of the keys is kept: text in another letter case with a case-insensitive collation, or on Postgres two times that a coarser
@@ -753,8 +756,8 @@ repository, which runs on every database.
 - With `doNothing()`, where `sql` or a query computes the key of one row, all of them are written in your order, so two such inserts
   can end in a deadlock.
 - New ids follow the order in which the rows are written, and `returning()` does not promise the order of your list.
-- With `doUpdate()`, several rows with a text key are sent twice on MySQL, so you reach its limit of 65,535 [values](#values) sooner. `insertMany()` of a
-  repository writes in parts, but cannot update the row that is there.
+- With `doUpdate()` and several rows, MySQL gets each text key twice, so you reach its limit of 65,535 [values](#values) sooner.
+  `insertMany()` of a repository writes in parts, but cannot update the row that is there.
 - The row is found also when it is soft-deleted, and it stays deleted. `updated_at` stays as it is unless you name it.
 - A key that is a [secret column](#secret-columns) needs no `reveal()`, because it is only compared.
 

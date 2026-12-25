@@ -139,6 +139,8 @@ export interface UpsertDialect {
   readonly miscounts: boolean;
   /** As `same`, for two rows of one key. `undefined` where the database refuses them by itself. */
   readonly twice: ((condition: string, mark: string) => string) | undefined;
+  /** What makes the query that looks for them group as the columns compare: a word of its `select`, and a hint of the insert. */
+  readonly grouped: { readonly select: string; hint(longest: number, columns: number): string };
   /** The keys of all rows as a query whose columns compare as those of the table. */
   keys(columns: readonly string[], names: readonly string[], table: string, keys: Keys, bind: (value: unknown) => string): string;
 }
@@ -146,18 +148,21 @@ export interface UpsertDialect {
 /** The text columns of each row, and one number for its other columns: the same one where they are equal. */
 type Keys = readonly { readonly texts: readonly string[]; readonly rest: number }[];
 
-// What an error of the statement holds instead of a value. The end is made anew in every process, so that a value in SQL of the app
-// cannot make an error that is taken for one of these.
+// What an error of the statement holds instead of a value. The end is random per process, so that a value written without knowing it
+// cannot make an error that is taken for one of these. It is no secret: it stands in the SQL, so in the query log and in an error's
+// cause. Whoever knows it can only mislabel the failure of an insert of their own.
 const NONCE = randomBytes(8).toString('hex');
 const ANOTHER = `marmeon:another-index:${NONCE}`;
 const TWICE = `marmeon:one-key-twice:${NONCE}`;
 const COPY = '__marmeon_w';
 const KEYS = '__marmeon_k';
+const ROWS = '__marmeon_v';
 
 const LIST = {
   doNothing: true,
   clause: (columns: string, sets: string | undefined, check: string | undefined) =>
     ` on conflict (${columns}) do ${sets === undefined ? 'nothing' : `update set ${sets} where ${check}`}`,
+  grouped: { select: '', hint: () => '' },
   checksInSet: false,
   miscounts: false,
 };
@@ -168,6 +173,32 @@ const sqliteSame = (condition: string, mark: string) =>
 // nor a faulty pattern would do: both give NULL here.
 const mysqlSame = (condition: string, mark: string) =>
   `uuid_to_bin(case when ${condition} then '00000000-0000-0000-0000-000000000000' else '${mark}' end) is not null`;
+
+// MySQL 8.4 converts a parameter to a column's character set only where the column stands right next to it, not through a union.
+// So every one is read as `coalesce(?, column)`, which takes type and collation from the column, and `elt` gives each row its own.
+// The column comes from a query with no rows: MySQL refuses to read the written table otherwise.
+const mysqlKeys: UpsertDialect['keys'] = (columns, names, table, keys, bind) => {
+  // The values are bound column by column, the order in which they stand in the text.
+  const texts = columns.map(
+    (column, at) => `elt(${ROWS}.i, ${keys.map((row) => `coalesce(${bind(row.texts[at])}, ${COPY}.${column})`).join(', ')})`,
+  );
+  const numbered = keys.map((row, at) => `row(${at + 1}, ${row.rest})`).join(', ');
+
+  return `select ${[...texts, `${ROWS}.r`].map((value, at) => `${value} as ${names[at]}`).join(', ')} from (values ${numbered}) as ${ROWS} (i, r) left join (select ${columns.join(', ')} from ${table} limit 0) as ${COPY} on true`;
+};
+
+/**
+ * The settings of a sort that groups keys as their columns compare them. It goes by the first `max_sort_length` bytes of a key. The
+ * character that weighs most takes 36 of them, so so many for each character of the longest key are enough. Not the most there is: a
+ * PAD SPACE collation fills every key up to that length, and short keys would take the memory and the time of long ones.
+ */
+function sortSettings(longest: number, columns: number): string {
+  const bytes = Math.min(65_536, Math.max(1024, 2 ** Math.ceil(Math.log2(36 * longest))));
+  // MySQL wants room for 15 keys of every column, and short keys are sorted in fewer passes with 4 MiB.
+  const room = Math.max(4_194_304, 16 * columns * bytes);
+
+  return `/*+ set_var(max_sort_length = ${bytes}) set_var(sort_buffer_size = ${room}) */ `;
+}
 
 const DIALECTS: Readonly<Record<Driver, UpsertDialect>> = {
   // It changes one row twice without a word.
@@ -195,9 +226,9 @@ const DIALECTS: Readonly<Record<Driver, UpsertDialect>> = {
     miscounts: true,
     same: mysqlSame,
     twice: mysqlSame,
-    // A parameter takes the collation of the column. The table is read inside a query of its own, or MySQL refuses the statement.
-    keys: (columns, names, table, keys, bind) =>
-      `select ${[...columns, '0'].map((column, at) => `${column} as ${names[at]}`).join(', ')} from (select ${columns.join(', ')} from ${table} limit 0) as ${COPY} union all values ${keys.map(({ texts, rest }) => `row(${[...texts.map(bind), rest].join(', ')})`).join(', ')}`,
+    // Grouped by a hash, keys that a PAD SPACE collation takes for equal can stay apart, such as one that ends in a no-break space.
+    grouped: { select: 'sql_big_result ', hint: sortSettings },
+    keys: mysqlKeys,
   },
 };
 
@@ -229,9 +260,9 @@ export function judge(
   conflict: ConflictNode,
   rows: InsertNode['rows'],
   { metadata, dialect, table, text, targets, bind }: Around,
-): { readonly column: string; readonly test: () => string } | undefined {
+): { readonly column: string; readonly hint: string; readonly test: () => string } | undefined {
   const { columns, set, keys } = conflict;
-  const { doNothing, twice: must, keys: listed } = upsertDialectOf(metadata.driver);
+  const { doNothing, twice: must, keys: listed, grouped } = upsertDialectOf(metadata.driver);
 
   if (!set && !doNothing)
     throw new TypeError(
@@ -269,11 +300,14 @@ export function judge(
   const texts = targets.filter((_, at) => isText[at]).map((target) => target.text);
   const names = [...texts, ''].map((_, at) => `x${at}`);
 
+  const longest = given.reduce((most, row) => row.texts.reduce((length, text) => Math.max(length, text.length), most), 0);
+
   return {
     column,
+    hint: grouped.hint(longest, texts.length),
     test: () =>
       must(
-        `not exists (select 1 from (${listed(texts, names, text, given, bind)}) as ${KEYS} group by ${names.join(', ')} having count(*) > 1)`,
+        `not exists (select ${grouped.select}1 from (${listed(texts, names, text, given, bind)}) as ${KEYS} group by ${names.join(', ')} having count(*) > 1)`,
         TWICE,
       ),
   };

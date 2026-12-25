@@ -1332,6 +1332,9 @@ describe.each(drivers)('insert or update on %s, into a table that is not of a mi
       await run(
         "create table legacy (id bigint primary key auto_increment, k varchar(50) unique, d datetime null, e enum('a', 'b'))",
       );
+      await run('create table legacy_folded (k varchar(768) collate utf8mb4_unicode_ci primary key, n int)');
+      await run('create table legacy_heavy (k varchar(768) collate utf8mb4_unicode_520_ci primary key, n int)');
+      await run('create table latin_long (k varchar(2000) character set latin1 primary key, n int)');
       await run('create table by_uuid (k char(36) primary key, n int)');
       await run('create table by_text (k varchar(50) primary key, n int)');
       await run('create table by_bytes (k binary(16) primary key, n int)');
@@ -1344,6 +1347,13 @@ describe.each(drivers)('insert or update on %s, into a table that is not of a mi
         'create table unseen (id bigint primary key auto_increment, k varchar(50) unique, other int, unique index (other) invisible, n int)',
       );
       await run("create trigger fired_first before insert on fired for each row set new.other = 'taken'");
+      for (const [name, set] of Object.entries({ latin: 'latin1', latin_bytewise: 'latin1 collate latin1_bin', plain: 'ascii' }))
+        await run(
+          `create table ${name} (id bigint primary key auto_increment, k varchar(50) character set ${set} unique, n int)`,
+        );
+      await run(
+        'create table latin_pair (a varchar(50) character set latin1, b varchar(50) character set ascii, n int, primary key (a, b))',
+      );
     }
 
     if (driver === 'sqlite') await run('create table cells (id integer primary key, k varchar(50) unique, n integer)');
@@ -1793,6 +1803,148 @@ describe.each(drivers)('insert or update on %s, into a table that is not of a mi
   it('refuses a table that has the name of the new row', async () => {
     await expect(upsert('excluded', { k: 'a', n: 1 })).rejects.toThrow('which is the name of this table too');
     expect(log.filter(({ sql: text }) => /insert/i.test(text))).toEqual([]);
+  });
+
+  describe.runIf(mysql)('a text key in another character set than the connection', () => {
+    const keyed = (keys: string[], n = 1) => keys.map((k, at) => ({ k, n: n + at }));
+
+    it.each(['latin', 'latin_bytewise', 'plain'])('takes several keys of %s', async (table) => {
+      await upsert(table, keyed(['a', 'b']));
+      await upsert(table, keyed(['b', 'a'], 3));
+      expect(await rowsOf(table, 'k, n')).toEqual([
+        ['b', 3],
+        ['a', 4],
+      ]);
+    });
+
+    it.each([
+      ['latin', 'case', 'c', 'C'],
+      ['latin', 'accents', 'e', '\u00e9'],
+      ['latin', 'trailing spaces', 'c', 'c '],
+      ['latin_bytewise', 'trailing spaces', 'c', 'c '],
+      ['plain', 'case', 'c', 'C'],
+    ])('refuses two keys that are one by the column: %s, %s', async (table, _, first, again) => {
+      await run(`delete from ${table}`);
+      await expect(upsert(table, keyed([first, again]))).rejects.toThrow('Two rows of this insert have the same value for ("k")');
+      expect(await rowsOf(table)).toEqual([]);
+    });
+
+    it('tells apart what a binary collation tells apart', async () => {
+      await run('delete from latin_bytewise');
+      await upsert('latin_bytewise', keyed(['c', 'C', 'e', '\u00e9']));
+      expect(await rowsOf('latin_bytewise')).toHaveLength(4);
+    });
+
+    it('finds the two rows of one key far apart in a long list', async () => {
+      await run('delete from latin');
+
+      const keys = Array.from({ length: 1201 }, (_, at) => `k${String(at).padStart(4, '0')}`);
+
+      await expect(upsert('latin', keyed([...keys, 'K0000']))).rejects.toThrow('Two rows of this insert');
+      expect(await rowsOf('latin')).toEqual([]);
+      await upsert('latin', keyed(keys));
+      expect(await rowsOf('latin')).toHaveLength(1201);
+    });
+
+    it('compares each column of a key of two as that column does', async () => {
+      const pairs = (...keys: [string, string][]) =>
+        db
+          .insertInto('latin_pair')
+          .values(keys.map(([a, b]) => ({ a, b, n: 1 })))
+          .onConflict((t: any) => [t.a, t.b])
+          .doUpdate((_: any, x: any) => ({ n: x.n }))
+          .run() as Promise<number>;
+
+      await pairs(['\u00e9', 'x'], ['e', 'y'], ['f', 'x']);
+      await expect(pairs(['g', 'x'], ['G', 'X'])).rejects.toThrow('Two rows of this insert');
+      expect(await rowsOf('latin_pair', 'a, b')).toHaveLength(3);
+    });
+
+    it.each(['latin', 'plain'])('writes no row where %s cannot hold one of the keys', async (table) => {
+      await run(`delete from ${table}`);
+      await expect(upsert(table, keyed(['a', '\u4e2d', '?']))).rejects.toThrow(/[Cc]onver/);
+      expect(await rowsOf(table)).toEqual([]);
+    });
+  });
+
+  describe.runIf(mysql)('a text key in a legacy collation that pads with spaces', () => {
+    const apart = async (keys: string[], table = 'legacy_folded') => {
+      await run(`delete from ${table}`);
+      await expect(
+        upsert(
+          table,
+          keys.map((k, n) => ({ k, n })),
+        ),
+      ).rejects.toThrow('Two rows of this insert have the same value for ("k")');
+      expect(await rowsOf(table)).toEqual([]);
+    };
+
+    it.each([
+      ['a no-break space', 0xa0],
+      ['an ideographic space', 0x3000],
+    ])('refuses two keys that differ by %s at the end', async (_, code) => {
+      await apart(['bob', `bob${String.fromCodePoint(code)}`]);
+    });
+
+    it('refuses two long keys that differ by a no-break space at the end', async () => {
+      const long = 'a'.repeat(700);
+
+      await apart([long, `${long}${String.fromCodePoint(0xa0)}`]);
+    });
+
+    // Every character of the head weighs much, and the pair differs from the others only behind it.
+    it.each(['legacy_folded', 'legacy_heavy'])(
+      'refuses two keys of one long beginning in %s, with others between',
+      async (table) => {
+        const head = String.fromCodePoint(0xfdfa).repeat(760);
+        const others = Array.from({ length: 20 }, (_, at) => `${head}b${at}`);
+
+        await apart([`${head}q`, ...others, `${head}Q`], table);
+      },
+    );
+
+    it('takes the settings of the sort from the longest key, and only for an insert it has to check', async () => {
+      await run('delete from legacy_folded');
+
+      const settings = async (keys: string[], table = 'legacy_folded') => {
+        log = [];
+        await upsert(
+          table,
+          keys.map((k) => ({ k, n: 1 })),
+        );
+
+        return log.flatMap(({ sql: text }) =>
+          [...text.matchAll(/set_var\((\w+) = (\d+)\)/g)].map(([, , value]) => Number(value)),
+        );
+      };
+
+      expect(await settings(['a'])).toEqual([]);
+      expect(await settings(['a', 'b'])).toEqual([1024, 4_194_304]);
+      expect(await settings(['a', 'b'.repeat(100)])).toEqual([4096, 4_194_304]);
+      expect(await settings(['a', 'b'.repeat(760)])).toEqual([32_768, 4_194_304]);
+      // The most MySQL is asked for, however long the key.
+      expect(await settings(['a', 'b'.repeat(2000)], 'latin_long')).toEqual([65_536, 4_194_304]);
+    });
+
+    it('writes keys that differ only at the end of a long beginning, and leaves the session as it was', async () => {
+      await run('delete from legacy_folded');
+
+      const head = 'a'.repeat(760);
+      const written = await connections.transaction(async () => {
+        const settings = async () => (await run('select @@max_sort_length as bytes, @@sort_buffer_size as room')).rows;
+        const before = await settings();
+
+        await upsert('legacy_folded', [
+          { k: `${head}x`, n: 1 },
+          { k: `${head}y`, n: 2 },
+        ]);
+        expect(await settings()).toEqual(before);
+
+        return rowsOf('legacy_folded');
+      });
+
+      expect(written).toEqual([[1], [2]]);
+    });
   });
 
   it('takes one row by a key of floats, and refuses several, which nobody can tell apart', async () => {

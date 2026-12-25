@@ -427,7 +427,7 @@ class Rendering {
     this.#copy = undefined;
     const action = conflict ? this.#onConflict(conflict, rows, part, scope) : '';
 
-    return `insert into ${table} (${targets.map(({ text }) => text).join(', ')}) values ${lines.join(', ')}${action}`;
+    return `insert ${checked?.hint ?? ''}into ${table} (${targets.map(({ text }) => text).join(', ')}) values ${lines.join(', ')}${action}`;
   }
 
   /** What stands behind the values of an insert. */
