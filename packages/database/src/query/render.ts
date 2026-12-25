@@ -440,8 +440,8 @@ class Rendering {
     const before = used ? copy(quote(COPY), table) : '';
 
     // SECURITY: read while the rows go one by one, what a foreign key changes would choose rows that nobody did. The metadata does not
-    // know every foreign key (`schema.raw()`, another database), so the condition alone decides. The primary key is the one of the
-    // migrations: docs/query-builder.md#which-rows warns of one that `schema.raw()` changed.
+    // know every foreign key (`schema.raw()`, another database), so the condition alone decides. On a managed connection the primary
+    // key is the one of the migrations: docs/query-builder.md#which-rows warns of one that `schema.raw()` changed.
     if (node.kind === 'delete' && chosenFirst && beyond.found) {
       // A query in it on the written table still reads the copy: beside a part that never holds, such as `1 = 0`, MySQL refuses the
       // table itself in here too.

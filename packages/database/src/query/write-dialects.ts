@@ -23,7 +23,7 @@ export interface WriteDialect {
   /**
    * A delete that finds all of its rows before it deletes the first: `keys` are the columns of the primary key. Only for a database
    * that carries out `cascade` and `set null` for one row before it judges the next, by data that is changed then. An update has none:
-   * the blueprint writes no `on update`, and for a key from `schema.raw()` with one, docs/query-builder.md#which-rows names the limit.
+   * the blueprint writes no `on update`, and for a key with one (`schema.raw()`, `managed: false`), docs/query-builder.md#which-rows names the limit.
    */
   readonly chosenFirst: ((keys: readonly string[], name: string, table: string, where: string) => string) | undefined;
   /** The copy, in front of the statement. It is filled when the statement first reads it: see `Rendering.#change`. */

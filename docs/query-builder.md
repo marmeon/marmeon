@@ -627,18 +627,19 @@ MySQL can refuse the statement, and SQLite can read rows that it has changed alr
 While MySQL still looks for the rows of a delete, its foreign keys already delete and change the rows that hang on those it found. So
 where the condition reads more than the primary key of the row, the builder has MySQL choose all rows by their primary key first. `sql`
 in the condition counts as more. For a table without a primary key, such a delete is refused before it is sent if a
-[relation](#relations) shows a foreign key to the table. If none does, it is sent as it is. Some foreign keys give no relation: one of
-several columns, two from the same table, or one from `schema.raw()`. With such a key, the delete can take rows that your condition did
-not choose: give the table a primary key.
+[relation](#relations) shows a foreign key to the table. If none does, it is sent as it is. Some foreign keys give no relation, such
+as one of several columns, two from the same table without `.inverse()`, or one from `schema.raw()`. With such a key, the delete can take
+rows that your condition did not choose: give the table a primary key.
 
 > [!WARNING]
 > The builder takes the primary key from your migrations and does not read the SQL of `schema.raw()`. If `schema.raw()` changes the
 > primary key of a table on MySQL, for example from `id` to `tenant_id, id`, a delete there still goes by `id`. It then also takes the
-> rows of other tenants that have the same `id`. Delete from such a table with your own SQL.
+> rows of other tenants that have the same `id`. Delete from such a table with
+> [your own SQL](#whole-statements).
 
-An update on MySQL has a limit too. If a foreign key from `schema.raw()` has `on update cascade` or `on update set null`, do not change the
-column it refers to in an update whose condition reads the table with that key. The update can then change other rows than your
-condition chose.
+An update on MySQL has a limit too. A foreign key from `schema.raw()`, or on a connection with `managed: false`, can have
+`on update cascade` or `on update set null`. Do not change the column it refers to in an update that reads the table with that key, or
+one that hangs on that table, in its condition or in `set()`. The update can then change other rows or write other values.
 
 ### Rows back
 
