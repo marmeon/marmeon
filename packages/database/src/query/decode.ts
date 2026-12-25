@@ -1,4 +1,5 @@
 /** What a row of a read becomes. It holds only what the writer saw: the schema may be another when the rows arrive. */
+import { unsafeBigint } from '../bigint.ts';
 import { isoTimestamp } from '../iso-timestamp.ts';
 import { parseJson, toBoolean, toDecimal } from '../sqlite.ts';
 import type { Dialect } from './dialects.ts';
@@ -35,9 +36,35 @@ function toJson(name: string): Convert {
   };
 }
 
+/** A sum of whole numbers, which two of the drivers give as text. */
+function toWhole(value: unknown): unknown {
+  if (typeof value !== 'string' && typeof value !== 'bigint') return value;
+  const number = Number(value);
+
+  if (!Number.isSafeInteger(number)) throw unsafeBigint();
+
+  return number;
+}
+
+/** A sum of decimals where the database adds doubles: past the digits one keeps, the sum is another number. */
+function toSummedDecimal(scale: number, digits: number): Convert {
+  const convert = toDecimal(scale);
+
+  return (value) => {
+    if (typeof value === 'number' && Math.abs(value) * 10 ** scale >= 10 ** digits)
+      throw new RangeError(
+        `A sum of decimals has more than the ${digits} digits that SQLite adds exactly, so the row cannot be read.`,
+      );
+
+    return convert(value);
+  };
+}
+
 function converterOf(name: string, type: ColumnType, dialect: Dialect): Convert | undefined {
   if (type.class === 'boolean') return toBoolean;
-  if (type.class === 'decimal') return toDecimal(type.scale!);
+  if (type.class === 'integer') return type.summed ? toWhole : undefined;
+  if (type.class === 'decimal')
+    return type.summed && dialect.decimalDigits ? toSummedDecimal(type.scale!, dialect.decimalDigits) : toDecimal(type.scale!);
   // Only where a comparison goes by the instant: elsewhere the server compares the day it stores, one that does not exist included.
   if (type.class === 'time')
     return dialect.instant ? toTime : (value) => (typeof value === 'string' ? isoTimestamp(value) : value);

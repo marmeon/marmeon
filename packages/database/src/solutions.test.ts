@@ -21,7 +21,7 @@ describe('the database solutions tied to an error code', () => {
   it('answer a secret column the query of `@marmeon/database/query` does not ask for, with its own methods', async () => {
     const metadata = { secrets: new Map([['users', new Set(['token'])]]) } as unknown as SchemaMetadata;
 
-    for (const position of ['output', 'condition', 'order', 'relation'] as const) {
+    for (const position of ['output', 'condition', 'order', 'group', 'distinct', 'aggregate', 'relation'] as const) {
       let refusal: unknown;
 
       try {

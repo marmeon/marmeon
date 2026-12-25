@@ -4,15 +4,33 @@ import { Connections } from '../connections.ts';
 import type { ExposedTables, ModuleDatabase, Modules, ModuleTables, OwnedTables, TableOwners, Tables } from '../types.ts';
 import { readsOn } from './builder.ts';
 import { usableMetadata } from './statement.ts';
-import type { ReadsOf, Reads } from './types.ts';
+import type { ReadsOf, Reads, SqlExpr } from './types.ts';
 
 declare const WRITES: unique symbol;
+
+/** What `db.rows()` and `db.first()` give: a row, so a type that is known and no object is a mistake. */
+type OneRow<T> = unknown extends T
+  ? unknown
+  : [T] extends [object]
+    ? unknown
+    : { readonly 'sql<…> names what one row holds, such as sql<{ id: number }>': never };
 
 /**
  * Where a query starts. `Read` are the tables it reads, `Write` those a write may touch; the builder only reads today.
  */
 export interface QueryRoot<Read, Write> extends Reads<Read> {
   readonly [WRITES]?: Write;
+  /**
+   * The rows of a whole statement in `sql`, as they come from a raw query. Nobody reads its text: not for secret columns, and not for
+   * the tables a module may touch. See `docs/query-builder.md#your-own-sql`.
+   */
+  rows<T extends object>(statement: SqlExpr<T>): Promise<T[]>;
+  rows<T>(statement: SqlExpr<T> & OneRow<T>): Promise<T[]>;
+  /** The first row of a whole statement, or `undefined`. It reads all of them: write `limit 1` into the statement. */
+  first<T extends object>(statement: SqlExpr<T>): Promise<T | undefined>;
+  first<T>(statement: SqlExpr<T> & OneRow<T>): Promise<T | undefined>;
+  /** Runs a whole statement and says how many rows it wrote, as the database counts them. */
+  run(statement: SqlExpr<unknown>): Promise<number>;
 }
 
 /**

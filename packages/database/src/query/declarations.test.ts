@@ -12,7 +12,7 @@ const database = join(import.meta.dirname, '../..');
 
 /** Every kind of thing a class can return: a database, and a query at each of its steps. */
 const CASES = `import { Connections as AppConnections, Database as Old, type Connection, type Generated, type JsonColumn, type ModuleDatabase, type Secret, type Timestamp, type Transaction } from '@marmeon/database';
-import { Connections, Database, databaseOf } from '@marmeon/database/query';
+import { and, coalesce, Connections, Database, databaseOf, exists, not, or, sql } from '@marmeon/database/query';
 
 declare module '@marmeon/database' {
   interface Tables { users: Users; posts: Posts; audits: { id: number } }
@@ -40,6 +40,23 @@ export class Whole {
   full() { return this.#db.from({ u: 'users' }).fullJoin({ p: 'posts' }, ({ u, p }) => p.user_id.eq(u.id)); }
   leftPicked() { return this.left().select(({ u, p }) => ({ name: u.name, title: p.title, t: p.token.reveal() })); }
   rows() { return this.#db.from('users').rows(); }
+  grouped() { return this.#db.from({ p: 'posts' }).groupBy(({ p }) => p.user_id); }
+  counted() { return this.grouped().having((_, fn) => fn.count().gt(1)).select(({ p }, fn) => ({ user: p.user_id, posts: fn.count(), last: fn.max(p.title) })); }
+  total() { return this.#db.from('users').select((u, fn) => ({ n: fn.count(), at: fn.max(u.at) })); }
+  names() { return this.#db.from('users').select((u) => ({ name: u.name })).distinct(); }
+  derived() { return this.#db.from({ u: 'users' }).leftJoin({ c: this.counted() }, ({ u, c }) => c.user.eq(u.id)); }
+  derivedPicked() { return this.derived().select(({ u, c }) => ({ name: u.name, posts: coalesce(c.posts, 0) })); }
+  ofRevealed() { return this.#db.from({ s: this.revealed() }); }
+  ofTable() { return this.#db.from({ s: this.table() }).select(({ s }) => ({ data: s.data, at: s.at })); }
+  value() { return this.#db.from('users').select((u, fn) => ({ at: fn.max(u.at) })).asValue(); }
+  secretValue() { return this.#db.from('users').select((u) => ({ p: u.password.reveal() })).limit(1).asValue(); }
+  secretJson() { return this.#db.from('users').select((u) => ({ b: u.blob.reveal() })).limit(1).asValue(); }
+  jsonValue() { return this.#db.from('users').select((u) => ({ d: u.data })).limit(1).asValue(); }
+  piece() { return sql<string>\`upper(\${'x'})\`; }
+  withPiece() { return this.#db.from('users').select((u) => ({ n: sql<string>\`upper(\${u.name})\`, ok: or(u.active, not(and(u.active, exists(this.table())))) })); }
+  statement() { return this.#db.rows(sql<{ id: number }>\`select 1 as id\`); }
+  one() { return this.#db.first(sql<{ id: number }>\`select 1 as id\`); }
+  written() { return this.#db.run(sql\`delete from posts\`); }
   db() { return this.#db; }
 }
 export class Mine {
@@ -77,15 +94,19 @@ export const other = (c: Connections) => databaseOf(c, 'reporting');
 `;
 
 /** Helpers that take a query. */
-const HELPER = `import { Database, type SelectQuery, type TableSelectQuery } from '@marmeon/database/query';
+const HELPER = `import { coalesce, Database, sql, type Condition, type Expr, type SelectQuery, type SqlExpr, type TableSelectQuery } from '@marmeon/database/query';
 import type { Tables } from '@marmeon/database';
 export const firstTwo = <Row>(query: SelectQuery<Row>) => query.limit(2).rows();
 export const ids = (query: SelectQuery<{ id: number }>) => query;
 export const recent = <Row, Sel>(query: TableSelectQuery<Tables, 'users', Row, Sel>) => query.orderBy((u) => u.at, 'desc');
+export const upper = (of: Expr<string | null>): SqlExpr<string> => sql<string>\`upper(\${of})\`;
+export const orZero = (of: Expr<number | null>) => coalesce(of, 0);
+export const isIn = (of: Expr<number>, query: SelectQuery<{ id: number }>): Condition => of.in(query);
 export async function used(db: Database) {
   const a: { id: number }[] = await firstTwo(db.from('users').select((u) => ({ id: u.id })));
   const b: { id: number; name: string }[] = await firstTwo(db.from('users'));
   const c: { t: string | null }[] = await firstTwo(db.from({ u: 'users' }).leftJoin({ p: 'posts' }, ({ u, p }) => p.user_id.eq(u.id)).select(({ p }) => ({ t: p.title })));
+  const e: { n: number }[] = await firstTwo(db.from({ p: 'posts' }).groupBy(({ p }) => p.user_id).select((_, fn) => ({ n: fn.count() })));
   const d: { id: number }[] = await recent(db.from('users').select((u) => ({ id: u.id }))).rows();
   ids(db.from('users').select((u) => ({ id: u.id })));
   ids(db.from('users'));
@@ -95,7 +116,7 @@ export async function used(db: Database) {
   firstTwo(db.from({ u: 'users' }));
   // @ts-expect-error another table
   recent(db.from('posts'));
-  return [a, b, c, d];
+  return [a, b, c, d, e];
 }
 `;
 

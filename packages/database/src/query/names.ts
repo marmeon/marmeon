@@ -75,7 +75,8 @@ const isRewritten = (character: string) => {
 export const quotedName = (name: string): string =>
   JSON.stringify(name).replace(/\p{Cc}/gu, (control) => `\\u${control.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
-function hint(known: ReadonlyMap<string, unknown>, name: string): string {
+/** What a message adds where the name exists in another letter case. */
+export function hint(known: ReadonlyMap<string, unknown>, name: string): string {
   const folded = refusalFold(name);
   const other = [...known.keys()].find((candidate) => refusalFold(candidate) === folded);
 

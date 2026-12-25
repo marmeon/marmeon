@@ -4,18 +4,26 @@
  */
 
 /** One table as a query reads it. Identity is the object: a column belongs to the source it holds, never to an alias. */
-export interface Source {
+export interface TableSource {
   readonly kind: 'source';
   readonly table: string;
   readonly alias: string;
   /** `from({ u: 'users' })` or a join, not `from('users')`. */
   readonly named: boolean;
 }
+/** A query that another one reads like a table. */
+export interface DerivedSource {
+  readonly kind: 'derived';
+  readonly query: SelectNode;
+  readonly alias: string;
+}
+export type Source = TableSource | DerivedSource;
 
 export type Bound = string | number | bigint | boolean | Date | Uint8Array;
 export type Comparison = 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
 export type JoinType = 'inner' | 'left' | 'right' | 'full';
 export type OrderDirection = 'asc' | 'desc';
+export type AggregateName = 'count' | 'min' | 'max' | 'sum';
 
 export interface ColumnNode {
   readonly kind: 'column';
@@ -48,6 +56,36 @@ export interface InNode {
   readonly not: boolean;
   readonly left: ExpressionNode;
   readonly values: readonly ParamNode[];
+}
+export interface InQueryNode {
+  readonly kind: 'in-query';
+  readonly left: ExpressionNode;
+  readonly query: SelectNode;
+}
+export interface NotNode {
+  readonly kind: 'not';
+  readonly of: ExpressionNode;
+}
+export interface ExistsNode {
+  readonly kind: 'exists';
+  readonly query: SelectNode;
+}
+export interface AggregateNode {
+  readonly kind: 'aggregate';
+  readonly name: AggregateName;
+  /** `undefined` counts the rows. */
+  readonly of: ExpressionNode | undefined;
+}
+export interface CoalesceNode {
+  readonly kind: 'coalesce';
+  readonly of: ExpressionNode;
+  readonly fallback: ExpressionNode | ParamNode;
+}
+/** A piece of the app's own SQL: `texts` around `parts`, one more than them. `null` is NULL, sent as a value. */
+export interface SqlNode {
+  readonly kind: 'sql';
+  readonly texts: readonly string[];
+  readonly parts: readonly (ExpressionNode | ParamNode | null)[];
 }
 export interface ContainsNode {
   readonly kind: 'contains';
@@ -85,12 +123,18 @@ export interface OrderNode {
   readonly direction: OrderDirection;
   readonly nulls: 'first' | 'last';
 }
+/** What a query was built on: asked when the text is written, and compared by identity with what the text is written from. */
+export type Origin = () => object;
 export interface SelectNode {
   readonly kind: 'select';
+  readonly origin: Origin | undefined;
+  readonly distinct: boolean;
   readonly columns: 'all' | readonly OutputNode[];
   readonly from: Source;
   readonly joins: readonly JoinNode[];
   readonly where: ExpressionNode | undefined;
+  readonly group: readonly ExpressionNode[];
+  readonly having: ExpressionNode | undefined;
   readonly order: readonly OrderNode[];
   readonly limit: number | undefined;
   readonly offset: number | undefined;
@@ -103,14 +147,22 @@ export type ExpressionNode =
   | LogicNode
   | NullCheckNode
   | InNode
+  | InQueryNode
+  | NotNode
+  | ExistsNode
+  | AggregateNode
+  | CoalesceNode
+  | SqlNode
   | ContainsNode
   | RevealedNode
   | EqualsHashNode
   | SelectNode;
 export type Node = ExpressionNode | ParamNode | OutputNode | JoinNode | OrderNode | Source;
 
-export const source = (table: string, alias: string, named: boolean): Source =>
+export const source = (table: string, alias: string, named: boolean): TableSource =>
   Object.freeze({ kind: 'source', table, alias, named });
+
+export const derived = (query: SelectNode, alias: string): DerivedSource => Object.freeze({ kind: 'derived', query, alias });
 
 export const column = (of: Source, name: string): ColumnNode => Object.freeze({ kind: 'column', source: of, name });
 
@@ -131,6 +183,21 @@ export const nullCheck = (not: boolean, of: ExpressionNode): NullCheckNode => Ob
 
 export const inList = (not: boolean, left: ExpressionNode, values: readonly ParamNode[]): InNode =>
   Object.freeze({ kind: 'in', not, left, values: Object.freeze([...values]) });
+
+export const inQuery = (left: ExpressionNode, query: SelectNode): InQueryNode => Object.freeze({ kind: 'in-query', left, query });
+
+export const not = (of: ExpressionNode): NotNode => Object.freeze({ kind: 'not', of });
+
+export const exists = (query: SelectNode): ExistsNode => Object.freeze({ kind: 'exists', query });
+
+export const aggregate = (name: AggregateName, of?: ExpressionNode): AggregateNode =>
+  Object.freeze({ kind: 'aggregate', name, of });
+
+export const coalesce = (of: ExpressionNode, fallback: ExpressionNode | ParamNode): CoalesceNode =>
+  Object.freeze({ kind: 'coalesce', of, fallback });
+
+export const sqlPiece = (texts: readonly string[], parts: SqlNode['parts']): SqlNode =>
+  Object.freeze({ kind: 'sql', texts: Object.freeze([...texts]), parts: Object.freeze([...parts]) });
 
 export const contains = (of: ExpressionNode, text: string): ContainsNode => Object.freeze({ kind: 'contains', of, text });
 
@@ -153,17 +220,25 @@ export const order = (
 export function select(parts: Partial<Omit<SelectNode, 'kind' | 'from'>> & { readonly from: Source }): SelectNode {
   // Defaults of its own: a part that is not given must not be found on the prototype of the object.
   const {
+    origin,
+    distinct,
     columns,
     from,
     joins,
     where,
+    group,
+    having,
     order: by,
     limit,
     offset,
   } = {
+    origin: undefined,
+    distinct: false,
     columns: 'all' as const,
     joins: [],
     where: undefined,
+    group: [],
+    having: undefined,
     order: [],
     limit: undefined,
     offset: undefined,
@@ -172,12 +247,91 @@ export function select(parts: Partial<Omit<SelectNode, 'kind' | 'from'>> & { rea
 
   return Object.freeze({
     kind: 'select',
+    origin,
+    distinct,
     columns: columns === 'all' ? columns : Object.freeze([...columns]),
     from,
     joins: Object.freeze([...joins]),
     where,
+    group: Object.freeze([...group]),
+    having,
     order: Object.freeze([...by]),
     limit,
     offset,
   });
 }
+
+type Below = ExpressionNode | ParamNode | null | undefined;
+
+/** The expressions right below one, those of a query inside it left out: its columns and aggregates are its own. */
+function below(node: ExpressionNode): readonly Below[] {
+  switch (node.kind) {
+    case 'compare':
+      return [node.left, node.right];
+    case 'logic':
+    case 'sql':
+      return node.parts;
+    case 'in':
+    case 'in-query':
+      return [node.left];
+    case 'coalesce':
+      return [node.of, node.fallback];
+    case 'not':
+    case 'null-check':
+    case 'contains':
+    case 'aggregate':
+      return [node.of];
+    case 'column':
+    case 'revealed':
+    case 'equals-hash':
+    case 'select':
+    case 'exists':
+      return [];
+    default:
+      node satisfies never;
+
+      // A node made by hand: the renderer refuses it.
+      return [];
+  }
+}
+
+/** Whether an aggregate stands in the expression, so that it is computed from many rows. The text of the app's SQL is not read. */
+export const holdsAggregate = (node: Below): boolean => holds(node, 'aggregate');
+
+/** Whether SQL of the app stands in the expression: what it computes, nobody knows. */
+export const holdsSql = (node: Below): boolean => holds(node, 'sql');
+
+const holds = (node: Below, kind: 'aggregate' | 'sql'): boolean =>
+  !!node && node.kind !== 'param' && (node.kind === kind || below(node).some((part) => holds(part, kind)));
+
+/**
+ * Whether two expressions are one and the same to every database. A value never is: each writing of it is a parameter of its
+ * own. Nor is a query, or what holds a value.
+ */
+export function same(a: Below, b: Below): boolean {
+  if (!a || !b) return false;
+  switch (a.kind) {
+    case 'column':
+      return b.kind === 'column' && a.source === b.source && a.name === b.name;
+    case 'compare':
+      return b.kind === 'compare' && a.operator === b.operator && same(a.left, b.left) && same(a.right, b.right);
+    case 'logic':
+      return b.kind === 'logic' && a.operator === b.operator && allSame(a.parts, b.parts);
+    case 'null-check':
+      return b.kind === 'null-check' && a.not === b.not && same(a.of, b.of);
+    case 'not':
+      return b.kind === 'not' && same(a.of, b.of);
+    case 'coalesce':
+      return b.kind === 'coalesce' && same(a.of, b.of) && same(a.fallback, b.fallback);
+    case 'aggregate':
+      // `count()` has no operand.
+      return b.kind === 'aggregate' && a.name === b.name && ((!a.of && !b.of) || same(a.of, b.of));
+    case 'sql':
+      return b.kind === 'sql' && a.texts.join('\0') === b.texts.join('\0') && allSame(a.parts, b.parts);
+    default:
+      return false;
+  }
+}
+
+const allSame = (a: readonly Below[], b: readonly Below[]): boolean =>
+  a.length === b.length && a.every((part, index) => same(part, b[index]));

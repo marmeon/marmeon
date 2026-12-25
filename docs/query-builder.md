@@ -9,11 +9,11 @@ This experimental query builder reads your app's tables, and names every column 
 > [what is public API](releases.md#what-is-public-api).
 
 A callback gets the columns of a table, and you call a method on the column you mean. The builder reads with `select()`,
-`where()`, joins, `orderBy()`, `limit()` and `offset()`.
+`where()`, joins, groups, subqueries, `orderBy()`, `limit()` and `offset()`. [`sql`](#your-own-sql) writes a part it has no method
+for, or a whole statement.
 
 Everything this page does not show is written with [queries](queries.md#writing-queries), which stays the standard way. That
-includes pagination helpers, `distinct`, groups and aggregates, subqueries and `exists`, `union`, common table expressions, row
-locks, streaming, `or`, `sql`, relations and writes.
+includes pagination helpers, streaming and relations, and typed methods for `union`, common table expressions, row locks and writes.
 
 ```ts title="modules/notes/NoteDirectory.ts"
 import { Database } from '@marmeon/database/query';
@@ -145,6 +145,18 @@ db.from('notes')
 > `where((n) => n.user_id.eq(userId) && n.pinned.eq(true))` keeps only the last condition. JavaScript's `&&` returns its right
 > side, so the check on `user_id` is gone and the query reads the notes of everyone.
 
+`and()`, `or()` and `not()` combine conditions inside one call. Each takes conditions, and `and()` and `or()` at least one:
+
+```ts
+import { and, or } from '@marmeon/database/query';
+
+db.from('notes')
+  .where((n) => n.user_id.eq(userId))
+  .where((n) => or(n.pinned.eq(true), and(n.title.contains(term), n.body.isNotNull())));
+```
+
+A comparison with NULL is NULL, not false. `not()` of it is NULL too, so a row with NULL in the column matches neither.
+
 `null` is not a value you compare with: use `isNull()`. A value that does not fit the column, such as text for a number, is
 refused before the query is sent. A column of a type the builder does not know, such as a Postgres enum, an interval or a
 SQLite `time`, can be selected, but not compared or sorted.
@@ -201,13 +213,153 @@ const rows = await db
   .rows();
 ```
 
-`innerJoin`, `leftJoin`, `rightJoin` and `fullJoin` take one alias for one table and a condition for `on`. An alias is used once,
+`innerJoin`, `leftJoin`, `rightJoin` and `fullJoin` take one alias for one table, or for [one query](#subqueries), and a condition for `on`. An alias is used once,
 in any letter case. The columns of a table that a join can leave out are nullable in the type. MySQL has no full join, so
 `fullJoin` is refused there when the query runs.
 
+## Groups and counts
+
+The callback of `select()` gets a second argument with `count`, `sum`, `min` and `max`. Without a group they compute one row
+from all rows the query finds:
+
+```ts
+const { total, last } = await db
+  .from('notes')
+  .where((n) => n.user_id.eq(userId))
+  .select((n, fn) => ({ total: fn.count(), last: fn.max(n.updated_at) }))
+  .firstOrThrow();
+```
+
+`groupBy()` gives one row for each group, and `having()` chooses among the groups. Both need tables with an alias. They and
+`orderBy()` take the same second argument there:
+
+```ts
+const busy = await db
+  .from({ n: 'notes' })
+  .innerJoin({ u: 'users' }, ({ n, u }) => u.id.eq(n.user_id))
+  .groupBy(({ u }) => [u.id, u.name])
+  .having((_, fn) => fn.count().gt(10))
+  .orderBy((_, fn) => fn.count(), 'desc')
+  .orderBy(({ u }) => u.id)
+  .select(({ u }, fn) => ({ name: u.name, notes: fn.count() }))
+  .rows();
+```
+
+- `fn.count()` counts rows. `fn.count(n.title)` counts the rows where the column is not NULL. After a `leftJoin`, count the id of
+  the joined table: `fn.count()` would count 1 for a row the join found nothing for.
+- `sum`, `min` and `max` skip NULL. Without a row to compute from they give `null`.
+- Without `groupBy()`, a `having()` or `orderBy()` with an aggregate needs an aggregate in `select()` too, or the query is
+  refused when it runs. `sql` in `select()` counts as an aggregate there, because nobody reads it, and then the database judges.
+- A sum of whole numbers is a number. One that is too large for a JavaScript number throws a `RangeError`. A sum of decimals is
+  text, as a decimal column is. SQLite adds decimals as floating point numbers, so a sum with more than 15 digits throws a
+  `RangeError` there.
+- `min` and `max` take numbers, text, times and dates, and `sum` takes numbers and decimals, not times. The types cannot tell a
+  UUID or a decimal from text, so a wrong one is refused when the query runs.
+
+In a query with a group or an aggregate, name every other column of `select()`, `having()` and `orderBy()` in `groupBy()`. A query
+that does not is refused when it runs, because a group has many values of that column.
+
+`groupBy()` takes a column, a list of columns, or something computed from columns alone. To group by something with a value in it,
+select it in a query of its own and [read that like a table](#subqueries).
+
+`distinct()` gives each row once. Such a query is sorted only by what it selects: `orderBy()` names a selected column, or a selected
+expression without a value or a query in it. A sorted one also refuses two names that a database takes for one, such as `id` and
+`ID`.
+
+```ts
+const titles = await db
+  .from('notes')
+  .select((n) => ({ title: n.title }))
+  .distinct()
+  .orderBy((n) => n.title)
+  .rows();
+```
+
+`coalesce(value, fallback)` gives the value, or the fallback where it is NULL. The fallback is a value or an expression of the same
+type:
+
+```ts
+import { coalesce } from '@marmeon/database/query';
+
+const rows = await db
+  .from('notes')
+  .select((n) => ({ id: n.id, body: coalesce(n.body, '') }))
+  .rows();
+```
+
+## Subqueries
+
+A query without `rows()` can be a part of another one. It names the columns around it through the callback it stands in:
+
+```ts
+import { exists, not } from '@marmeon/database/query';
+
+const withoutNotes = await db
+  .from({ u: 'users' })
+  .where(({ u }) =>
+    not(
+      exists(
+        db
+          .from({ n: 'notes' })
+          .where(({ n }) => n.user_id.eq(u.id))
+          .select(({ n }) => ({ id: n.id })),
+      ),
+    ),
+  )
+  .select(({ u }) => ({ name: u.name }))
+  .rows();
+```
+
+| Call | Takes | Gives |
+| --- | --- | --- |
+| `exists(query)` | a query with a `select()`, or over one table | whether it finds a row |
+| `n.user_id.in(query)` | a query of one column | whether the value is among them |
+| `query.asValue()` | a query of one column and at most one row | that value, or `null` |
+| `from({ s: query })`, `leftJoin({ s: query }, …)` | a query with a `select()`, or over one table | its columns, as `s.name` |
+
+`asValue()` takes a query that cannot find a second row: an aggregate without `groupBy()`, or `limit(1)`. Another one is refused.
+`in()` and `asValue()` also take a query over one table without `select()`, if the table has one column that can be read.
+
+```ts
+const rows = await db
+  .from({ u: 'users' })
+  .select(({ u }) => ({
+    name: u.name,
+    latest: db
+      .from({ n: 'notes' })
+      .where(({ n }) => n.user_id.eq(u.id))
+      .orderBy(({ n }) => n.id, 'desc')
+      .select(({ n }) => ({ title: n.title }))
+      .limit(1)
+      .asValue(),
+  }))
+  .rows();
+```
+
+A query in `from()` or a join is read like a table. It sees none of the tables beside it:
+
+```ts
+const perUser = db
+  .from({ n: 'notes' })
+  .groupBy(({ n }) => n.user_id)
+  .select(({ n }, fn) => ({ user_id: n.user_id, notes: fn.count() }));
+
+const rows = await db
+  .from({ u: 'users' })
+  .leftJoin({ s: perUser }, ({ u, s }) => s.user_id.eq(u.id))
+  .select(({ u, s }) => ({ name: u.name, notes: coalesce(s.notes, 0) }))
+  .rows();
+```
+
+- `notIn()` takes no query. Beside a query that finds one NULL it would match no row, so write `not(exists(…))`.
+- An alias inside a query differs from the aliases around it, in any letter case.
+- A column that may be absent, such as `withBody ? n.body : undefined`, is no column of the query that reads it, and
+  `asValue()` takes no query that selects only such a column.
+- The parts are built on the same connection as the whole. A query of another connection is refused.
+
 ## Order and pages
 
-`orderBy()` takes a column or a condition, and `'asc'` or `'desc'`. NULL counts as the largest value on every database: it comes last going up
+`orderBy()` takes a column, a condition or something computed, and `'asc'` or `'desc'`. NULL counts as the largest value on every database: it comes last going up
 and first going down. `{ nulls: 'first' }` or `{ nulls: 'last' }` places it:
 
 ```ts
@@ -221,6 +373,78 @@ db.from('notes')
 `limit()` and `offset()` take a whole number from 0. Only an order that leaves no two rows equal is stable, and without one
 pages can repeat or skip rows. End it in the primary key, and with joins in the primary key of every table in the query. For pages
 with totals or cursors, use [pagination](pagination.md) with the other builder.
+
+## Your own SQL
+
+`sql` of `@marmeon/database/query` writes what the builder has no method for. It stands where a value or a condition does:
+
+```ts
+import { sql } from '@marmeon/database/query';
+
+const long = await db
+  .from('notes')
+  .where((n) => sql<boolean>`length(${n.title}) > ${40}`)
+  .select((n) => ({ id: n.id, loud: sql<string>`upper(${n.title})` }))
+  .rows();
+```
+
+Each `${…}` is a column, an expression, a query with a `select()` or over one table, another `sql` piece, or a value. A value is always sent as a parameter, so text from
+a request cannot become SQL. The type in `sql<string>` is your word: nothing checks it. The row holds what the driver gives, so
+a condition in `sql` is `1` or `0` on SQLite and MySQL.
+
+The text itself goes into the query as you wrote it. The builder reads it for one thing only: a piece has to stay a piece. It refuses:
+
+- quotes, a comment or a bracket that is still open where a `${…}` or the end comes, so `'${name}'` is refused: leave out the quotes;
+- a bracket that closes one the piece did not open;
+- a semicolon, a backslash before a quote, and a `/*!` comment on MySQL;
+- the parameters of the database written by hand: `$1` and dollar quotes, `?` on SQLite and MySQL, and `:name`, `@name` and `#` on
+  SQLite.
+
+Pass such text as a value: `${'a;b'}`. JavaScript reads the escapes of a template first, so a pattern with a backslash is a value too.
+In a query with a group or an aggregate, nobody checks a column inside `sql`. SQLite then answers with the value of any row of the
+group.
+
+In `groupBy()` and `orderBy()`, SQL that is only a whole number is refused, because a database reads it as the position of a selected
+column. This catches a mistake and is no guarantee.
+
+A value inside your own `sql` is compared as the database reads it. On SQLite, text beside a computed number is never equal and
+always counts as larger, so cast it: ``sql`cast(${total} as numeric)` ``.
+
+A list is no value. Use `in()`, or write one `${…}` for each entry. On Postgres, a value that nothing gives a type needs a
+cast, such as `cast(${id} as integer)`.
+
+### Whole statements
+
+`db.rows()`, `db.first()` and `db.run()` send a statement you write yourself, such as a `union`, a common table expression or a
+write:
+
+```ts
+const found = await db.rows(sql<{ id: number; kind: string }>`
+  select id, 'note' as kind from notes where user_id = ${userId}
+  union all
+  select id, 'draft' as kind from drafts where user_id = ${userId}
+`);
+
+const pinned = await db.run(sql`update notes set pinned = ${true} where user_id = ${userId}`);
+```
+
+- `rows()` gives every row, and `first()` gives the first one or `undefined`. `first()` reads all of them, so write `limit 1`.
+- The type in `db.rows(sql<…>)` names one row, so it is an object.
+- `run()` gives the number of rows an insert, update or delete wrote, as the database counts them, and `0` for a statement that writes
+  no rows. MySQL counts a row that `on duplicate key update` changes twice. Behind `with`, the statement after the common table
+  expressions decides: a write inside one of them, under a `select`, gives `0`.
+- A query is a part of it in brackets: ``sql`with recent as ${query} select …` ``, or
+  ``sql`insert into archive (id, title) select * from ${query} as q` ``.
+- The statement joins an open transaction, as every query does.
+- The rows come as they do from a [raw query](queries.md#writing-queries). The builder adds nothing to the statement: no `updated_at`,
+  and no filter for deleted rows.
+
+> [!WARNING]
+> Nobody reads the text of `sql` for names. A secret column or a table of another module that you write into the text is neither
+> refused nor left out: ``sql`select * from users` `` returns the password hashes. Inside a query, name a secret column as
+> `${u.password}`, and the check holds. A whole statement has no columns to name, so what you write into its text is yours to
+> check. A statement whose text names a table with secret columns is still marked in the
+> [query log](observability.md#queries-and-secret-columns).
 
 ## Secret columns
 
@@ -239,15 +463,28 @@ const token = await db
 ```
 
 A query that names a secret column without `reveal()` or `equalsHash()` is refused with error D9 before it is sent. That holds in
-every position, also when a cast or data from outside names the column. `orderBy()` takes neither `reveal()` nor `equalsHash()`,
-because the order of the rows tells what a secret holds.
+every position, also when a cast or data from outside names the column. `orderBy()`, `groupBy()`, `distinct()` and the functions
+`count`, `sum`, `min` and `max` take neither `reveal()` nor `equalsHash()`, because an order, a group or a comparison of the rows tells
+what a secret holds. A query that another one reads like a table can select what `equalsHash()` gave, and outside it is a
+plain condition: whoever asks holds the hash.
+
+A count or a sum over rows that `reveal()` chose tells about the secret too. That holds for a `reveal()` in `where()`, in an `on`,
+or in a query read like a table. You can select such an aggregate, but `orderBy()` and `distinct()` refuse it, and a query that
+reads it like a table cannot name it. Select the counts and sort them in your code. An aggregate that you write in the text of
+`sql` is not seen. Nor is a plain column of a row that `reveal()` chose marked, not even where the join makes it equal to the secret.
+
+A query that another one reads like a table keeps its secrets: what `reveal()` gave inside is a secret column outside, and needs
+`reveal()` again. The types cannot carry that through a comparison, such as `token.reveal().eq(…)`, or through `sql` around a
+revealed column, so such a column cannot be read from another query: that is refused when the query runs. Select the column itself
+with `reveal()` inside, ask with `reveal()` again outside, and compare or compute there. In the same way, `reveal()` in the `on` of
+an outer join inside such a query marks all its columns, also plain ones, so keep it out of that `on`.
 
 > [!WARNING]
 > Rows without `orderBy()`, and rows that tie in one, may come back in the order of a secret column that has an index. Only an
 > order that leaves no two rows equal hides it: end it in the primary key, and with joins in the primary key of every table in
 > the query.
 
-The check covers what you name through columns. It does not stop code in the same process that patches built-ins, publishes
+The check covers what you name through columns, not the text of [your own SQL](#your-own-sql). It does not stop code in the same process that patches built-ins, publishes
 another schema or uses the connection directly. A connection with `managed: false` knows no secret column, so every column of it
 is readable.
 
@@ -256,12 +493,13 @@ is readable.
 The databases do not compare everything alike:
 
 - On Postgres, `<` and the order of text follow the collation of the database.
-- On a MySQL connection with `managed: false`, `eq`, `ne`, `<`, `<=`, `>`, `>=`, `in` and `notIn` follow the collation of the
-  column. `contains` does not.
-- On SQLite and MySQL a UUID is kept as text. `eq` and `in` find it in capitals and in lower case. A UUID stored in mixed case is
-  found only in that form.
-- On SQLite, a comparison of times goes by the instant, while the order takes the stored text. A column that holds times in
-  several forms sorts by its text.
+- On a MySQL connection with `managed: false`, `eq`, `ne`, `<`, `<=`, `>`, `>=`, `in`, `notIn`, `groupBy()` and `distinct()` follow
+  the collation of the column. `contains` does not.
+- On SQLite and MySQL a UUID is kept as text. `eq` and `in` find a value you give in capitals and in lower case, and
+  `in(query)` finds what the query gives in the same way. A UUID stored in mixed case is found only in that form. Two columns that
+  you compare have to be stored in the same form: that holds in a join and with `eq(query.asValue())` too.
+- On SQLite, a comparison of times goes by the instant, while the order, `groupBy()`, `distinct()`, `min` and `max` take the stored
+  text. In a column that holds times in several forms, one instant can be two groups.
 - On SQLite, a stored text that does not start with a date (`YYYY-MM-DD`) is no time and matches nothing.
 - On SQLite, fractions finer than milliseconds are cut. Rows of one millisecond compare as equal, but the order still
   tells them apart, so a page by time and key needs times stored in milliseconds.
@@ -280,6 +518,10 @@ You can move one query at a time. `databaseOf(this.db)` gives this builder insid
 | `executeTakeFirst()` | `first()` |
 | `where('user_id', '=', id)` | `where((n) => n.user_id.eq(id))` |
 | `$if(term !== undefined && term !== null, …)` | `whereIf(term, …)` |
+| `eb.or([…])`, `eb.not(…)` | `or(…)`, `not(…)` |
+| `eb.fn.countAll<number>()` | `fn.count()` |
+| `eb.exists(…)` | `exists(…)` |
+| `` sql`…`.execute(db) `` | `` db.rows(sql`…`) `` |
 | `secret(eb, 'token_hash')` | `t.token_hash.reveal()` |
 | `secretEquals(eb, 'token_hash', hash)` | `t.token_hash.equalsHash(hash)` |
 
@@ -289,4 +531,4 @@ instead, and returns every row. For such a condition, keep `where()` and handle 
 > [!WARNING]
 > A repository's `query()` leaves soft-deleted rows out, and `databaseOf(this.db)` does not. Never replace `this.query()` by it.
 
-The expressions of one builder are refused in the queries of the other.
+The expressions of one builder are refused in the queries of the other, and each entry point has its own `sql`.

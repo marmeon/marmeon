@@ -167,6 +167,62 @@ describe.each(drivers)('the read builder on %s', (driver) => {
       .select((p) => ({ id: p.id }))
       .orderBy((p) => p.id);
 
+  describe('groups and queries in a join', () => {
+    twin('a grouped query with having', {
+      kysely: () =>
+        db
+          .selectFrom('twin_posts')
+          .select(['user_id', (eb) => eb.fn.max('views').as('most')])
+          .where('user_id', 'is not', null)
+          .groupBy('user_id')
+          .having((eb) => eb.fn.countAll(), '>', 1)
+          .execute(),
+      builder: () =>
+        reads
+          .from({ p: 'twin_posts' })
+          .where(({ p }) => p.user_id.isNotNull())
+          .groupBy(({ p }) => p.user_id)
+          .having((_, fn) => fn.count().gt(1))
+          .select(({ p }, fn) => ({ user_id: p.user_id, most: fn.max(p.views) }))
+          .rows(),
+      rows: [{ user_id: 1, most: 10 }],
+    });
+    twin('a query in a join', {
+      kysely: () =>
+        db
+          .selectFrom('twin_users as u')
+          .innerJoin(
+            (eb) =>
+              eb
+                .selectFrom('twin_posts')
+                .select(['user_id', (inner) => inner.fn.max('views').as('most')])
+                .groupBy('user_id')
+                .as('s'),
+            (join) => join.onRef('s.user_id', '=', 'u.id'),
+          )
+          .select(['u.id as id', 's.most as most'])
+          .orderBy('u.id')
+          .execute(),
+      builder: () => {
+        const most = reads
+          .from({ p: 'twin_posts' })
+          .groupBy(({ p }) => p.user_id)
+          .select(({ p }, fn) => ({ user_id: p.user_id, most: fn.max(p.views) }));
+
+        return reads
+          .from({ u: 'twin_users' })
+          .innerJoin({ s: most }, ({ u, s }) => s.user_id.eq(u.id))
+          .orderBy(({ u }) => u.id)
+          .select(({ u, s }) => ({ id: u.id, most: s.most }))
+          .rows();
+      },
+      rows: [
+        { id: 1, most: 10 },
+        { id: 2, most: 0 },
+      ],
+    });
+  });
+
   describe('comparisons', () => {
     // NULL is in no result of a comparison, `ne` and `notIn` among them, except an empty `notIn`.
     twin('eq', {
@@ -1802,8 +1858,9 @@ describe.each(drivers)('the read builder on %s', (driver) => {
       expect(Object.isFrozen(reads)).toBe(true);
     });
 
-    it('says that the two builders do not mix, and names no import that does not exist', async () => {
-      const along = 'The two builders do not mix: write the whole query with one of them.';
+    it('says that the two builders do not mix, and which import to change', async () => {
+      const along =
+        'The two builders do not mix: import `sql` from the entry point your `Database` comes from, and write the whole query with one of them.';
 
       await expect((async () => sql`select ${reads as never}`.execute(db))()).rejects.toThrow(
         new TypeError(`This expression comes from \`@marmeon/database/query\`, the query from \`@marmeon/database\`. ${along}`),

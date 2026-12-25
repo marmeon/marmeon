@@ -61,6 +61,22 @@ const KINDS: readonly ((x: number, y: number, z: number) => readonly [row: strin
     `{ id: number; name: string; status: 'draft' | 'live'; created_at: string; updated_at: string | null }`,
     `db.from('t${x}').whereIf(text, (t, name) => t.name.contains(name)).where((t) => t.status.in(['draft', 'live'])).orderBy((t) => t.updated_at, 'desc', { nulls: 'last' })`,
   ],
+  (x, y) => [
+    `{ id: number; name: string; children: number; most: number; last: string | null }`,
+    `db.from({ a: 't${x}' }).innerJoin({ b: 't${y}' }, ({ a, b }) => b.parent_id.eq(a.id)).groupBy(({ a }) => [a.id, a.name])` +
+      `.having((_, fn) => fn.count().gt(1)).orderBy((_, fn) => fn.count(), 'desc')` +
+      `.select(({ a, b }, fn) => ({ id: a.id, name: a.name, children: fn.count(), most: fn.max(b.views), last: fn.max(b.updated_at) }))`,
+  ],
+  (x, y) => [
+    `{ name: string; children: number; views: number | null }`,
+    `db.from({ a: 't${x}' }).leftJoin({ s: db.from({ b: 't${y}' }).groupBy(({ b }) => b.parent_id).select(({ b }, fn) => ({ parent: b.parent_id, n: fn.count(), views: fn.sum(b.views) })) }, ` +
+      `({ a, s }) => s.parent.eq(a.id)).select(({ a, s }) => ({ name: a.name, children: coalesce(s.n, 0), views: s.views }))`,
+  ],
+  (x, y, z) => [
+    `{ id: number; latest: string | null; loud: string }`,
+    `db.from({ a: 't${x}' }).where(({ a }) => or(exists(db.from('t${y}').where((b) => b.parent_id.eq(a.id))), a.id.in(db.from('t${z}').select((c) => ({ id: c.parent_id })))))` +
+      `.select(({ a }) => ({ id: a.id, latest: db.from('t${y}').where((b) => b.parent_id.eq(a.id)).select((b) => ({ at: b.created_at })).limit(1).asValue(), loud: sql<string>\`upper(\${a.name})\` }))`,
+  ],
 ];
 
 /** The lines that declare `db` in a file of queries, and what the schema adds for them. */
@@ -109,7 +125,12 @@ async function instantiations(directory: string, tables: number, queries: number
     }),
   );
   for (let file = 0; file < files; file++) {
-    const lines = [...declared(root, source, file), 'declare const text: string | undefined;', 'void [db, text];'];
+    const lines = [
+      ...declared(root, source, file),
+      `import { coalesce, exists, or, sql } from '${source}/query/index.ts';`,
+      'declare const text: string | undefined;',
+      'void [db, text, coalesce, exists, or, sql];',
+    ];
     const read = root === 'modules' ? visibleTo(tables, file) : Array.from({ length: tables }, (_, i) => i);
 
     for (let i = file * perFile; i < Math.min((file + 1) * perFile, queries); i++) {
