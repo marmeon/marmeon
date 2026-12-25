@@ -992,7 +992,7 @@ export interface QueryFrom<DB, S extends Scope, Grouped extends boolean = false>
     groupBy(by: (sources: View<S>) => Groups): QueryFrom<DB, S, true>;
     having(condition: (sources: View<S>, fn: Aggregates<Grouped>) => Condition): this;
     orderBy(by: (sources: View<S>, fn: Aggregates<Grouped>) => Sortable, direction?: Direction, options?: OrderOptions): this;
-    select<Sel extends Selection>(columns: (sources: View<S>, fn: Aggregates<Grouped>) => Sel): SelectQuery<RowOf<Sel>, Sel>;
+    select<Sel extends Selection & Whole<Sel>>(columns: (sources: View<S>, fn: Aggregates<Grouped>) => Sel): SelectQuery<RowOf<Sel>, Sel>;
 }
 // QueryRoot
 export interface QueryRoot<Read, Write> extends Reads<Read> {
@@ -1016,6 +1016,10 @@ export type ReadsOf<DB, All = Tables> = {
         [C in keyof DB[T]]: Restored<DB[T][C], OriginalOf<All, T, C>>;
     };
 };
+// RelatedValue
+export interface RelatedValue<out T> extends Value<T> {
+    readonly [RELATED]: true;
+}
 // Revealed
 export interface Revealed<out T, out A = unknown> extends Expr<T, A>, Marked {
 }
@@ -1045,11 +1049,21 @@ export interface TableSelectQuery<DB, Name extends keyof DB, Row, Sel = unknown>
     where(condition: (table: Columns<DB[Name], never, DB, Name>) => Condition): this;
     whereIf<V, F extends (table: Columns<DB[Name], never, DB, Name>, value: NonNullable<V>) => Condition>(value: V, condition: F & Switch<V, F>): this;
     orderBy(by: (table: Columns<DB[Name], never, DB, Name>) => Sortable, direction?: Direction, options?: OrderOptions): this;
-    select<Sel extends Selection>(columns: (table: Columns<DB[Name], never, DB, Name>, fn: Aggregates) => Sel): TableSelectQuery<DB, Name, RowOf<Sel>, Sel>;
+    select<Sel extends Selection & Whole<Sel>>(columns: (table: Columns<DB[Name], never, DB, Name>, fn: Aggregates) => Sel): TableSelectQuery<DB, Name, RowOf<Sel>, Sel>;
 }
 // WritableTables
 export type WritableTables<All, Owners, M extends string> = {
     [T in keyof OwnedTables<All, Owners, M>]: OwnedTables<All, Owners, M>[T];
+};
+// all
+export declare function all<T, DB, Name extends keyof DB, N, const X extends keyof ReadableOf<T, N> = never>(source: SourceOf<DB, Name, N, T> & OfTable<Name>, options?: {
+    readonly except?: readonly X[];
+}): {
+    [C in keyof ReadableOf<T, N> as Exclude<C, X>]: ReadableOf<T, N>[C];
+} & {
+    readonly [Symbol.toStringTag]?: NamesOf<{
+        [C in keyof ReadableOf<T, N> as Exclude<C, X>]: ReadableOf<T, N>[C];
+    }>;
 };
 // and
 export declare const and: (...conditions: readonly [ConditionType, ...ConditionType[]]) => ConditionType;
@@ -1057,16 +1071,35 @@ export declare const and: (...conditions: readonly [ConditionType, ...ConditionT
 export declare function coalesce<T, A, const F extends Fallback<T, A>>(value: Revealed<T, A>, fallback: F): Revealed<Present<T> | NullIn<F>, A>;
 export declare function coalesce<T, A, const F extends Fallback<T, A>>(value: Expr<T, A>, fallback: 0 extends 1 & F ? never : [Extract<F, Revealed<unknown>>] extends [never] ? never : F): Revealed<Present<T> | NullIn<F>, A>;
 export declare function coalesce<T, A, const F extends Fallback<T, A>>(value: Expr<T, A>, fallback: F): Expr<Present<T> | NullIn<F>, A>;
+// countOf
+export declare function countOf<DB, Name extends keyof DB, N, const K extends {
+    [R in keyof RelationsOf<Name>]: RelationsOf<Name>[R] extends ListRelation ? Sees<DB, RelationsOf<Name>[R]> extends true ? R : never : never;
+}[keyof RelationsOf<Name>]>(source: SourceOf<DB, Name, N>, name: K, build?: (rows: FilterType<DB, Target<DB, Name, K>>) => FilterType<DB, Target<DB, Name, K>>): Expr<number>;
 // databaseOf
 export declare function databaseOf<DB = Tables>(connections: Connections, name?: string): QueryRoot<ReadsOf<DB>, DB>;
 export declare function databaseOf<All, Owners, Exposed, M extends string, Foreign>(database: ModuleDatabase<All, Owners, Exposed, M, Foreign>): QueryRoot<ReadsOf<ModuleTables<All, Owners, Exposed, M>, All>, WritableTables<All, Owners, M>>;
 export declare function databaseOf<DB>(connection: Connection<DB> | Transaction<DB>): QueryRoot<ReadsOf<DB>, DB>;
 // exists
 export declare function exists(query: QueryType<any, any>): ConditionType;
+// has
+export declare function has<DB, Name extends keyof DB, N, const K extends {
+    [R in keyof RelationsOf<Name>]: Sees<DB, RelationsOf<Name>[R]> extends true ? R : never;
+}[keyof RelationsOf<Name>]>(source: SourceOf<DB, Name, N>, name: K, build?: (rows: FilterType<DB, Target<DB, Name, K>>) => FilterType<DB, Target<DB, Name, K>>): ConditionType;
+// many
+export declare const many: <Row>(query: SelectQuery<Row, any>) => RelatedValue<Row[]>;
 // not
 export declare const not: (condition: ConditionType) => ConditionType;
+// one
+export declare const one: <Row>(query: SelectQuery<Row, any>) => RelatedValue<Row | null>;
 // or
 export declare const or: (...conditions: readonly [ConditionType, ...ConditionType[]]) => ConditionType;
+// related
+export declare function related<DB, Name extends keyof DB, N, const K extends {
+    [R in keyof RelationsOf<Name>]: Sees<DB, RelationsOf<Name>[R]> extends true ? R : never;
+}[keyof RelationsOf<Name>]>(source: SourceOf<DB, Name, N>, name: K): RelatedValue<Loaded<Name, K, N, RowIn<DB, Target<DB, Name, K>>, never>>;
+export declare function related<DB, Name extends keyof DB, N, const K extends {
+    [R in keyof RelationsOf<Name>]: Sees<DB, RelationsOf<Name>[R]> extends true ? R : never;
+}[keyof RelationsOf<Name>], Row, Maybe>(source: SourceOf<DB, Name, N>, name: K, build: (rows: QueryType<DB, Target<DB, Name, K>, RowIn<DB, Target<DB, Name, K>>, Unfiltered<Name, K>>) => QueryType<DB, Target<DB, Name, K>, Row, Maybe>): RelatedValue<Loaded<Name, K, N, Row, Maybe>>;
 // sql
 export declare function sql<T = unknown>(strings: TemplateStringsArray, ...parts: readonly SqlPart[]): SqlExpr<T>;
 ```
@@ -1094,8 +1127,8 @@ export interface Aggregates<Grouped extends boolean = false> {
     sum<T extends string | number | null, A>(of: Aggregated<T, A> & NoTime<A>): Expr<Grouped extends true ? Summed<T> : Summed<T> | null>;
 }
 // AllOf
-type AllOf<T> = {
-    [C in ReadableKeys<T>]: Extract<Column<T[C], never>, Value<unknown>>;
+type AllOf<T, N = never> = {
+    [C in ReadableKeys<T>]: Extract<Column<T[C], N>, Value<unknown>>;
 };
 // AlsoOf
 type AlsoOf<E> = [E extends Compared<any, infer A> ? Dates<A> : never] extends [never] ? unknown : Date;
@@ -1104,7 +1137,7 @@ type Big<T> = [Extract<T, number>] extends [never] ? never : bigint;
 // COLUMNS
 declare const COLUMNS: unique symbol;
 // Column
-type Column<C, N, Whole = C> = C extends {
+type Column<C, N, Whole = C> = C extends HeldRows<infer S> ? RelatedValue<S | N> : C extends {
     readonly __select__: never;
     readonly __update__: infer U;
 } ? [U] extends [never] ? WithheldColumn : SecretColumn<RevealedOf<U, N>, HashOf<U>> : C extends {
@@ -1144,7 +1177,7 @@ export type ConnectionOptions = {
     readonly managed?: boolean;
 };
 // Counted
-type Counted = Value<unknown> & {
+type Counted = Value<unknown> & NoRows & {
     readonly [REVEALED]?: never;
     readonly [HASHED]?: never;
 };
@@ -1153,9 +1186,11 @@ export type Dates<A> = unknown extends A ? never : Extract<A, Date>;
 // DeclaredTables
 type DeclaredTables<T> = 0 extends 1 & T ? [never] : [T] extends [never] ? [never] : [];
 // DerivedColumn
-type DerivedColumn<T, E> = [Extract<E, Marked>] extends [never] ? DerivedPlain<T, E> : Held<never, DerivedPlain<T, E>>;
+type DerivedColumn<T, E> = [Extract<E, RelatedValue<any>>] extends [never] ? DerivedValue<T, E> : HeldRows<T>;
 // DerivedPlain
 type DerivedPlain<T, E> = [Extract<E, JsonExpr<any>>] extends [never] ? [E extends Compared<any, infer A> ? Dates<A> : never] extends [never] ? T : Held<T, T | Date> : Held<T, string>;
+// DerivedValue
+type DerivedValue<T, E> = [Extract<E, Marked>] extends [never] ? DerivedPlain<T, E> : Held<never, DerivedPlain<T, E>>;
 // Direction
 export type Direction = 'asc' | 'desc';
 // ExposedTables
@@ -1196,6 +1231,11 @@ type Held<S, U> = {
     readonly __insert__: never;
     readonly __update__: U;
 };
+// HeldRows
+interface HeldRows<S> {
+    readonly __select__: S;
+    readonly [RELATED]: S;
+}
 // HiddenKeys
 type HiddenKeys<T> = T extends unknown ? {
     [K in keyof T]-?: [SelectOf<T[K]>] extends [never] ? K : never;
@@ -1213,12 +1253,24 @@ type IsUnion<T, U = T> = [T] extends [never] ? false : T extends unknown ? ([U] 
 export type IsolationLevel = 'read committed' | 'repeatable read' | 'serializable';
 // JSON_VALUE
 declare const JSON_VALUE: unique symbol;
+// LOADED
+declare const LOADED: unique symbol;
+// ListRelation
+export interface ListRelation {
+    readonly kind: 'hasMany' | 'belongsToMany';
+}
+// Loaded
+export type Loaded<Name, K, N, Row, Maybe> = K extends unknown ? RelationAt<Name, K> extends ListRelation ? Row[] : RelationAt<Name, K> extends {
+    readonly nullable: false;
+} ? Row | N | Maybe : Row | null : never;
 // Marked
 interface Marked {
     readonly [REVEALED]: true;
 }
 // MaybeOf
-type MaybeOf<E, T> = [Extract<E, JsonExpr<any>>] extends [never] ? [Extract<E, Marked>] extends [never] ? Expr<T, AlsoOf<E>> : Revealed<T, AlsoOf<E>> : [Extract<E, Marked>] extends [never] ? JsonExpr<T> : RevealedJson<T>;
+type MaybeOf<E, T> = [Extract<E, RelatedValue<any>>] extends [never] ? MaybeValue<E, T> : RelatedValue<T>;
+// MaybeValue
+type MaybeValue<E, T> = [Extract<E, JsonExpr<any>>] extends [never] ? [Extract<E, Marked>] extends [never] ? Expr<T, AlsoOf<E>> : Revealed<T, AlsoOf<E>> : [Extract<E, Marked>] extends [never] ? JsonExpr<T> : RevealedJson<T>;
 // ModuleDatabase
 export type ModuleDatabase<All, Owners, Exposed, M extends string, Foreign = {}> = Pick<Kysely<ModuleTables<All, Owners, Exposed, M, Foreign>>, ReadMethods> & {
     insertInto<T extends keyof OwnedTables<All, Owners, M> & string>(table: T): InsertQueryBuilder<ModuleTables<All, Owners, Exposed, M, Foreign>, T, InsertResult>;
@@ -1236,10 +1288,21 @@ export type ModuleTables<All, Owners, Exposed, M extends string, Foreign = {}> =
 // Modules
 export interface Modules {
 }
+// NamesOf
+export type NamesOf<T> = string extends keyof T ? never : keyof T;
+// NoRows
+interface NoRows {
+    readonly [RELATED]?: never;
+}
 // NoTime
 type NoTime<A> = [Dates<A>] extends [never] ? unknown : {
     readonly 'sum() adds numbers, not times': never;
 };
+// NotAsked
+export interface NotAsked {
+    readonly [REVEALED]?: never;
+    readonly [HASHED]?: never;
+}
 // NullIn
 type NullIn<F> = F extends Expr<infer S> ? Extract<S, null> : never;
 // NullOf
@@ -1251,6 +1314,10 @@ type NullOf<Whole, N> = true extends (Whole extends {
 type Nullable<S> = {
     [A in keyof S]: S[A] extends QuerySource<infer T, any, infer DB, infer Name> ? QuerySource<T, null, DB, Name> : never;
 };
+// OfTable
+type OfTable<Name> = [Name] extends [never] ? {
+    readonly 'all() takes the columns of a table': never;
+} : unknown;
 // One
 type One<J> = IsUnion<keyof J> extends true ? {
     readonly 'name one source': never;
@@ -1307,6 +1374,8 @@ export interface QueryEvent {
 }
 // READ_METHODS
 export declare const READ_METHODS: readonly ['selectFrom', 'selectNoFrom', 'fn', 'case', 'dynamic', 'isTransaction'];
+// RELATED
+declare const RELATED: unique symbol;
 // REVEALED
 declare const REVEALED: unique symbol;
 // ReadMethods
@@ -1317,11 +1386,40 @@ type ReadOnlyTable<T> = {
 };
 // ReadableKeys
 type ReadableKeys<T> = Exclude<keyof T, HiddenKeys<T>>;
+// ReadableOf
+export type ReadableOf<T, N> = AllOf<T, N>;
 // Reads
 export interface Reads<DB> {
     from<const T extends keyof DB & string>(table: T & OneName<T>): TableSelectQuery<DB, T, RowOf<AllOf<DB[T]>>, AllOf<DB[T]>>;
     from<const J extends SourceArg<DB>>(source: J & One<J>): QueryFrom<DB, Added<DB, J, never>>;
 }
+// RelatedFilter
+export interface RelatedFilter<DB, Name extends keyof DB> {
+    where(condition: (table: Columns<DB[Name], never, DB, Name>) => Condition): RelatedFilter<DB, Name>;
+    whereIf<V, F extends (table: Columns<DB[Name], never, DB, Name>, value: NonNullable<V>) => Condition>(value: V, condition: F & Switch<V, F>): RelatedFilter<DB, Name>;
+    withTrashed(): RelatedFilter<DB, Name>;
+}
+// RelatedQuery
+export interface RelatedQuery<DB, Name extends keyof DB, Row, Maybe> {
+    readonly [LOADED]?: {
+        readonly row: Row;
+        readonly maybe: Maybe;
+    };
+    where(condition: (table: Columns<DB[Name], never, DB, Name>) => Condition & NotAsked): RelatedQuery<DB, Name, Row, null>;
+    whereIf<V, F extends (table: Columns<DB[Name], never, DB, Name>, value: NonNullable<V>) => Condition & NotAsked>(value: V, condition: F & Switch<V, F>): RelatedQuery<DB, Name, Row, null>;
+    withTrashed(): RelatedQuery<DB, Name, Row, Maybe>;
+    orderBy(by: (table: Columns<DB[Name], never, DB, Name>) => Sortable, direction?: Direction, options?: OrderOptions): RelatedQuery<DB, Name, Row, Maybe>;
+    limit(count: number): RelatedQuery<DB, Name, Row, null>;
+    offset(count: number): RelatedQuery<DB, Name, Row, null>;
+    select<Sel extends Selection & Whole<Sel> & Readonly<Record<string, (Value<unknown> & NotAsked) | undefined>>>(columns: (table: Columns<DB[Name], never, DB, Name>) => Sel): RelatedQuery<DB, Name, RowOf<Sel>, Maybe>;
+}
+// RelationAt
+type RelationAt<Name, K> = Name extends keyof Relations ? (K extends keyof Relations[Name] ? Relations[Name][K] : never) : never;
+// Relations
+export interface Relations {
+}
+// RelationsOf
+export type RelationsOf<Name> = [Name] extends [never] ? {} : Name extends keyof Relations ? Relations[Name] : {};
 // Restored
 type Restored<C, O> = [C] extends [OnlyRead<infer S>] ? [SelectOf<O>] extends [S] ? [S] extends [SelectOf<O>] ? WithoutSecret<O> : C : C : C;
 // RevealedOf
@@ -1329,6 +1427,8 @@ type RevealedOf<U, N> = true extends (U extends {
     readonly __select__: infer S;
     readonly __update__: infer W;
 } ? IsJson<S, W> : never) ? RevealedJson<SelectOf<U> | N> : [Extract<UpdateOf<U>, Date>] extends [never] ? Revealed<SelectOf<U> | N> : Revealed<SelectOf<U> | N, Date>;
+// RowIn
+export type RowIn<DB, Name extends keyof DB> = RowOf<ReadableOf<DB[Name], never>>;
 // RowOf
 export type RowOf<T> = Selectable<T>;
 // RowOf (2)
@@ -1351,6 +1451,13 @@ export interface SecretColumn<out R, in H> {
     reveal(): R;
     equalsHash(hash: H): HashCondition;
 }
+// Sees
+export type Sees<DB, R> = R extends {
+    readonly table: infer T;
+    readonly pivot: infer P;
+} ? [T | P] extends [keyof DB] ? true : false : R extends {
+    readonly table: infer T;
+} ? [T] extends [keyof DB] ? true : false : false;
 // SelectOf
 type SelectOf<C> = C extends {
     readonly __select__: infer S;
@@ -1366,8 +1473,12 @@ export type Sortable = Expr<unknown> & {
 };
 // SourceArg
 export type SourceArg<DB> = Readonly<Record<string, (keyof DB & string) | SelectQuery<any, any>>>;
+// SourceOf
+export interface SourceOf<DB, Name, N, T = any> {
+    readonly [SOURCE]?: QuerySource<T, N, DB, Name>;
+}
 // SqlPart
-export type SqlPart = Value<unknown> | SelectQuery<any, any> | string | number | bigint | boolean | Date | Uint8Array | null;
+export type SqlPart = (Value<unknown> & NoRows) | SelectQuery<any, any> | string | number | bigint | boolean | Date | Uint8Array | null;
 // Summed
 type Summed<T> = T extends number ? number : T extends string ? string : T;
 // Switch
@@ -1380,6 +1491,10 @@ export interface TableOwners {
 // Tables
 export interface Tables {
 }
+// Target
+export type Target<DB, Name, K> = RelationAt<Name, K> extends {
+    readonly table: infer T extends keyof DB;
+} ? T : never;
 // Transaction
 export type Transaction<DB> = KyselyTransaction<DB>;
 // TransactionOptions
@@ -1387,6 +1502,10 @@ export interface TransactionOptions {
     readonly connection?: string;
     readonly isolationLevel?: IsolationLevel;
 }
+// Unfiltered
+export type Unfiltered<Name, K> = RelationAt<Name, K> extends {
+    readonly nullable: false;
+} ? never : null;
 // UnknownName
 type UnknownName<All, K> = K extends string ? {} extends Record<K, 1> ? never : K extends `${string}.${string}` | `${string} as ${string}` ? never : [Extract<Lowercase<keyof All & string>, Lowercase<K>>] extends [never] ? unknown : never : never;
 // UpdateOf
@@ -1407,6 +1526,10 @@ export type View<S> = {
 };
 // WRITES
 declare const WRITES: unique symbol;
+// Whole
+export interface Whole<Sel> {
+    readonly [Symbol.toStringTag]?: keyof Sel | (Sel extends unknown ? keyof Sel : never);
+}
 // WithheldColumn
 export interface WithheldColumn {
     readonly [SECRET]: 'this column cannot be read';

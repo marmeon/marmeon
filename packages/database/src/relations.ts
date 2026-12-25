@@ -66,7 +66,7 @@ import { pgNamePrefix, pgSelfAlias, samePgName } from './pg-names.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 import { rawText } from './migrator-connection.ts';
 import { withCode } from '@marmeon/core/internal';
-import { keyClassOf } from './mysql-key-class.ts';
+import { EXACT_KEY, joinKeys } from './relation-keys.ts';
 import { refusalFold } from './mysql-names.ts';
 import { foldIdentifier } from './mysql-table-shape.ts';
 import { UnsupportedDriverError, unknownDriver } from './supported-driver.ts';
@@ -433,7 +433,7 @@ export function textOf(node: unknown, driver: Driver, glued = false): string {
  */
 function equal(left: ReferenceNode, right: ReferenceNode, exact: boolean): OperationNode {
   if (!exact) return BinaryOperationNode.create(left, OperatorNode.create('='), right);
-  const exactly = (column: ReferenceNode) => RawNode.create(['convert(', ' using utf8mb4) collate utf8mb4_0900_bin'], [column]);
+  const exactly = (column: ReferenceNode) => RawNode.create(EXACT_KEY, [column]);
 
   return ParensNode.create(
     AndNode.create(
@@ -441,55 +441,6 @@ function equal(left: ReferenceNode, right: ReferenceNode, exact: boolean): Opera
       BinaryOperationNode.create(exactly(left), OperatorNode.create('='), right),
     ),
   );
-}
-
-/**
- * MySQL compares a number with text as numbers (`'5abc' = 5`), so a relation whose two key columns are of different classes would attach
- * rows of another owner. Both columns must have a known class and the same one (a boolean is a `tinyint`, so it joins an integer); what
- * Marmeon cannot classify is refused, not guessed. Returns, for each pair of columns, whether they are text (a collation compares them
- * loosely) and so have to be compared code point for code point too.
- * @internal
- */
-export function joinKeys(relation: Relation, outer: Source, metadata: SchemaMetadata, label: string): boolean[] {
-  const classOf = (table: string, column: string) => {
-    const found = keyClassOf(metadata.kinds.get(table)?.get(column), metadata.types.get(table)?.get(column) ?? '');
-
-    return found === 'unknown' ? undefined : found === 'boolean' ? 'integer' : found;
-  };
-  const pairs: [[string, string], [string, string]][] =
-    relation.kind === 'belongsToMany'
-      ? [
-          [
-            [relation.pivot!, relation.foreignKey],
-            [outer.table!, relation.localKey],
-          ],
-          [
-            [relation.pivot!, relation.relatedKey!],
-            [relation.table, relation.targetKey],
-          ],
-        ]
-      : [
-          [
-            [relation.table, relation.targetKey],
-            [outer.table!, relation.localKey],
-          ],
-        ];
-
-  return pairs.map(([left, right]) => {
-    const [a, b] = [classOf(...left), classOf(...right)];
-
-    if (a === undefined || a !== b) {
-      throw new UnsupportedDriverError(
-        withCode(
-          'D29',
-          `${label} joins ${left.join('.')} to ${right.join('.')} on MySQL, and Marmeon cannot tell that they hold the same kind of key (${a ?? 'unknown'} and ${b ?? 'unknown'}): ` +
-            'MySQL compares a number with text as numbers, so the join could attach the rows of another owner. Give both columns the same type.',
-        ),
-      );
-    }
-
-    return a === 'text' || a === 'uuid';
-  });
 }
 
 /**

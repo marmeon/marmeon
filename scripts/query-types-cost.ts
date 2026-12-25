@@ -23,13 +23,19 @@ const exposed = (tables: number, module: number) => module * owned(tables) + 1;
 const visibleTo = (tables: number, module: number): number[] =>
   Array.from({ length: tables }, (_, i) => i).filter((i) => Math.floor(i / owned(tables)) === module || i % owned(tables) === 1);
 
-/** A schema of `tables` tables as apps have them: a generated id, foreign keys, nullable text, times; every tenth has a secret. */
+/** A schema of `tables` tables as apps have them: a generated id, foreign keys and their relations, nullable text, times; every tenth has a secret. */
 function schema(tables: number, source: string): string {
   const names = Array.from({ length: tables }, (_, i) => i);
   const table = (i: number) =>
     `export interface T${i} { id: Generated<number>; parent_id: number; owner_id: number | null; name: string; title: string | null; ` +
     `body_${i}: string | null; status: 'draft' | 'live'; views: Generated<number>; price: number; ` +
     `${i % 10 === 0 ? 'token: Secret<string>' : 'note: string | null'}; created_at: Generated<Timestamp>; updated_at: Timestamp | null }`;
+  // To the table itself, which every root that sees it can load, and to the next one of the module.
+  const next = (i: number) => (i % owned(tables) === owned(tables) - 1 ? i - owned(tables) + 1 : i + 1);
+  const relations = (i: number) =>
+    `t${i}: { children: { kind: 'hasMany'; table: 't${i}'; foreignKey: 'parent_id'; localKey: 'id'; targetKey: 'parent_id' }; ` +
+    `parent: { kind: 'belongsTo'; table: 't${i}'; foreignKey: 'parent_id'; localKey: 'parent_id'; targetKey: 'id'; nullable: false }; ` +
+    `owner: { kind: 'belongsTo'; table: 't${next(i)}'; foreignKey: 'owner_id'; localKey: 'owner_id'; targetKey: 'id'; nullable: true } }`;
 
   return [
     `import type { Generated, Secret, Timestamp } from '${source}/index.ts';`,
@@ -37,6 +43,7 @@ function schema(tables: number, source: string): string {
     `export interface App { ${names.map((i) => `t${i}: T${i}`).join('; ')} }`,
     `export interface Owners { ${names.map((i) => `t${i}: 'm${Math.floor(i / owned(tables))}'`).join('; ')} }`,
     `export interface Exposed { ${Array.from({ length: MODULES }, (_, m) => `t${exposed(tables, m)}: true`).join('; ')} }`,
+    `declare module '${source}/types.ts' { interface Relations { ${names.map(relations).join('; ')} } }`,
     '',
   ].join('\n');
 }
@@ -76,6 +83,23 @@ const KINDS: readonly ((x: number, y: number, z: number) => readonly [row: strin
     `{ id: number; latest: string | null; loud: string }`,
     `db.from({ a: 't${x}' }).where(({ a }) => or(exists(db.from('t${y}').where((b) => b.parent_id.eq(a.id))), a.id.in(db.from('t${z}').select((c) => ({ id: c.parent_id })))))` +
       `.select(({ a }) => ({ id: a.id, latest: db.from('t${y}').where((b) => b.parent_id.eq(a.id)).select((b) => ({ at: b.created_at })).limit(1).asValue(), loud: sql<string>\`upper(\${a.name})\` }))`,
+  ],
+  (x) => [
+    `{ id: number; parent: { name: string }; children: { id: number; inner: { title: string | null; created_at: string }[] }[] }`,
+    `db.from('t${x}').select((t) => ({ id: t.id, parent: related(t, 'parent', (of) => of.select((p) => ({ name: p.name }))), ` +
+      `children: related(t, 'children', (list) => list.where((c) => c.views.gt(1)).orderBy((c) => c.created_at, 'desc').limit(5)` +
+      `.select((c) => ({ id: c.id, inner: related(c, 'children', (inner) => inner.select((i) => ({ title: i.title, created_at: i.created_at }))) }))) }))`,
+  ],
+  (x) => [
+    `{ id: number; parent_id: number; owner_id: number | null; name: string; title: string | null; body_${x}: string | null; ` +
+      `status: 'draft' | 'live'; views: number; price: number; ${x % 10 === 0 ? '' : 'note: string | null; '}updated_at: string | null; n: number }`,
+    `db.from('t${x}').where((t) => has(t, 'children', (list) => list.where((c) => c.status.eq('live')))).orderBy((t) => countOf(t, 'children'), 'desc')` +
+      `.select((t) => ({ ...all(t, { except: ['created_at'] }), n: countOf(t, 'children') }))`,
+  ],
+  (x, y, z) => [
+    `{ id: number; list: { id: number; title: string | null }[]; last: { at: string } | null }`,
+    `db.from({ a: 't${x}' }).select(({ a }) => ({ id: a.id, list: many(db.from({ b: 't${y}' }).where(({ b }) => b.parent_id.eq(a.id)).select(({ b }) => ({ id: b.id, title: b.title }))), ` +
+      `last: one(db.from('t${z}').where((c) => c.parent_id.eq(a.id)).orderBy((c) => c.id, 'desc').select((c) => ({ at: c.created_at }))) }))`,
   ],
 ];
 
@@ -127,9 +151,9 @@ async function instantiations(directory: string, tables: number, queries: number
   for (let file = 0; file < files; file++) {
     const lines = [
       ...declared(root, source, file),
-      `import { coalesce, exists, or, sql } from '${source}/query/index.ts';`,
+      `import { all, coalesce, countOf, exists, has, many, one, or, related, sql } from '${source}/query/index.ts';`,
       'declare const text: string | undefined;',
-      'void [db, text, coalesce, exists, or, sql];',
+      'void [db, text, all, coalesce, countOf, exists, has, many, one, or, related, sql];',
     ];
     const read = root === 'modules' ? visibleTo(tables, file) : Array.from({ length: tables }, (_, i) => i);
 

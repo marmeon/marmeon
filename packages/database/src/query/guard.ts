@@ -37,6 +37,11 @@ const PLAIN: readonly ExpressionKind[] = [
   'aggregate',
   'sql',
   'select',
+  'count-of',
+  'has',
+  'key',
+  'related',
+  'rows',
 ];
 const ASKED: readonly ExpressionKind[] = ['revealed', 'equals-hash'];
 
@@ -48,6 +53,8 @@ const PLACES: ReadonlyMap<Position, ReadonlySet<ExpressionKind>> = new Map<Posit
   ['group', new Set(PLAIN)],
   ['distinct', new Set(PLAIN)],
   ['aggregate', new Set(PLAIN)],
+  // Everything inside a relation, its conditions and its order among it: the rows are data the app hands on.
+  ['relation', new Set(PLAIN)],
 ]);
 
 export const mayStand = (position: Position, kind: ExpressionKind): boolean => PLACES.get(position)?.has(kind) ?? false;
@@ -56,7 +63,7 @@ export const mayStand = (position: Position, kind: ExpressionKind): boolean => P
  * The position of a part of what stands at `outer`. One that refuses more than a condition does holds for everything below it:
  * what a nested select finds decides what its value is.
  */
-export const below = (outer: Position, part: 'condition' | 'order' | 'group' | 'distinct' | 'aggregate'): Position =>
+export const below = (outer: Position, part: 'condition' | 'order' | 'group' | 'distinct' | 'aggregate' | 'relation'): Position =>
   outer === 'output' || outer === 'condition' ? part : outer;
 
 /** Throws unless a query may name the column so, there. A connection another tool manages knows no secret column. */
@@ -87,7 +94,7 @@ export function refuseChosen(position: keyof typeof CHOSEN): never {
 
 // Such a column may be computed from a revealed one, and the types give that no reveal(): the advice has to hold for both.
 const ADVICE =
-  'It comes from a query that is read like a table: select the column itself with reveal() there and ask with reveal() again here, then compare or compute here. A reveal() in the on of an outer join there marks every column: keep it out of that on. An aggregate of rows that a reveal() chose is read from the query that computes it, not through another.';
+  'It comes from a query that is read like a table: select the column itself with reveal() there and ask with reveal() again here, then compare or compute here. A reveal() in the on of an outer join there marks every column: keep it out of that on. An aggregate, a count or an answer over rows that a reveal() chose is read from the query that computes it, not through another.';
 const FROM_A_QUERY: Readonly<Record<'output' | 'condition', string>> = {
   output: `this query selects it without asking. ${ADVICE}`,
   condition: `this query has a condition on it without asking. ${ADVICE}`,
@@ -115,6 +122,8 @@ function reason(position: Position): string {
       return `distinct() compares what this query selects. The rows that are left tell which ones hold the same secret, so ${IN_CODE} without distinct(), and compare in your code.`;
     case 'aggregate':
       return `an aggregate of this query reads it. What it gives can tell what the secrets of many rows hold, so ${IN_CODE} compute in your code.`;
+    case 'relation':
+      return 'a relation, as related(), many() and one() give it, never holds a secret, nor rows that a secret chose or sorted. reveal() and equalsHash() are refused there too: read the column with a query of its own.';
     default:
       return 'it cannot stand here.';
   }

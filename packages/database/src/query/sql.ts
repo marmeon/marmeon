@@ -234,6 +234,24 @@ export function writesRows(code: string): boolean {
   return WRITING.test(statement);
 }
 
+/** A word that is no number and no function name before its `(`, or a string or quoted name, as {@link checkSql} leaves them. */
+const MAY_NAME = new RegExp(String.raw`'|(?<!${LETTER})(?!\d+(?!${LETTER}))${LETTER}+(?!${LETTER}|${SPACE}*\()`);
+const PLAIN_NAME = /^[A-Za-z_]\w*$/;
+
+/**
+ * Whether the code of a piece, as {@link checkSql} gives it, may name a column besides those it writes as `alias.column` with
+ * one of `own`. In doubt it may.
+ */
+export function mayNameColumn(code: string, own: readonly string[]): boolean {
+  let rest = code;
+
+  for (const alias of own)
+    if (PLAIN_NAME.test(alias))
+      rest = rest.replace(new RegExp(String.raw`(?<!${LETTER}|[.'])${alias}${SPACE}*\.${SPACE}*[A-Za-z_]\w*`, 'g'), ' ');
+
+  return MAY_NAME.test(rest);
+}
+
 const OPENS = /[ \t\n\r\f\v(,]$/;
 const CLOSES = /^[ \t\n\r\f\v),]/;
 

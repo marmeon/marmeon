@@ -4,6 +4,7 @@ import { appOf, drivers, freshConnections } from '../__fixtures__/databases.ts';
 import type { Connections, QueryEvent } from '../connections.ts';
 import { Migrator } from '../migrations/migrator.ts';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
+import { kinMigrations } from './__fixtures__/kin.ts';
 import { checkColumn, below, mayStand, type ExpressionKind, type Naming, type Position } from './guard.ts';
 import {
   aggregate,
@@ -23,11 +24,15 @@ import {
   order,
   output,
   param,
+  relatedSource,
+  relation,
   revealed,
+  rowsOf,
   select,
   source,
   sqlPiece,
   type ExpressionNode,
+  type RelationNode,
   type SelectNode,
   type Source,
 } from './nodes.ts';
@@ -37,7 +42,6 @@ import { runStatement } from './statement.ts';
 // Every way to put a secret column into a tree, one level and two levels down. The cases on Postgres and MySQL run in
 // `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and MARMEON_TEST_MYSQL_URL.
 
-const migrations = new URL('./__fixtures__/migrations/', import.meta.url);
 const HASH = 'ab'.repeat(32);
 
 // One source for every tree: the nodes of a column name it by identity.
@@ -51,15 +55,22 @@ function nested(over: (from: Source) => Partial<SelectNode>): SelectNode {
   return select({ from, columns: [output('id', column(from, 'id'))], ...over(from) });
 }
 
-type Compares = 'order' | 'group' | 'distinct' | 'aggregate';
+/** The notes of `u`, with a condition, an order or a selection of its own. */
+function notes(kind: RelationNode['kind'], over: Partial<SelectNode>): ExpressionNode {
+  const from = relatedSource('notes');
+
+  return relation(kind, u, 'notes', false, select({ from, ...over }));
+}
+
+type Compares = 'order' | 'group' | 'distinct' | 'aggregate' | 'relation';
 /** What a wrapper takes and gives: the types have to fit, so that no tree is refused for its types. */
-type Type = 'text' | 'boolean' | 'number';
+type Type = 'text' | 'boolean' | 'number' | 'rows';
 interface Wrapper {
   takes: Type | 'any';
   /** `same`: what it is given. */
   /** `any`: SQL of the app, which fits everywhere. */
   gives: Type | 'same' | 'any';
-  /** The part stands where a comparison of the rows would tell a secret. */
+  /** The part stands where a comparison of the rows would tell a secret, or in a relation. */
   compares?: Compares;
   make(part: ExpressionNode, boolean: boolean): ExpressionNode;
 }
@@ -76,11 +87,59 @@ function overDerived(query: SelectNode, name: string): SelectNode {
 
 const value = (boolean: boolean) => param(boolean ? true : 'a');
 
-/** Keyed by the kind, so that a new kind of expression is not left out. A column and the two that ask for one are leaves. */
+/**
+ * Keyed by the kind, so that a new kind of expression is not left out. A column and the two that ask for one are leaves. The two keys
+ * of a relation are columns that the schema names, and `all` stands for columns before the text is written.
+ */
 const BY_KIND = {
   column: {},
   revealed: {},
   'equals-hash': {},
+  key: {},
+  all: {},
+  related: {
+    'related output': {
+      takes: 'any',
+      gives: 'rows',
+      compares: 'relation',
+      make: (x) => notes('related', { columns: [output('x', x)] }),
+    },
+    'related where': { takes: 'boolean', gives: 'rows', compares: 'relation', make: (x) => notes('related', { where: x }) },
+    'related order': {
+      takes: 'any',
+      gives: 'rows',
+      compares: 'relation',
+      make: (x) => notes('related', { order: [order(x, 'desc')], limit: 1 }),
+    },
+  },
+  rows: {
+    'many output': {
+      takes: 'any',
+      gives: 'rows',
+      compares: 'relation',
+      make: (x) =>
+        rowsOf(
+          true,
+          nested(() => ({ columns: [output('x', x)] })),
+        ),
+    },
+    'one where': {
+      takes: 'boolean',
+      gives: 'rows',
+      compares: 'relation',
+      make: (x) =>
+        rowsOf(
+          false,
+          nested(() => ({ where: x })),
+        ),
+    },
+  },
+  'count-of': {
+    'countOf where': { takes: 'boolean', gives: 'number', make: (x) => notes('count-of', { where: x }) },
+  },
+  has: {
+    'has where': { takes: 'boolean', gives: 'boolean', make: (x) => notes('has', { where: x }) },
+  },
   compare: {
     'compare left': { takes: 'any', gives: 'boolean', make: (x, b) => compare('eq', x, value(b)) },
     'compare right': { takes: 'any', gives: 'boolean', make: (x, b) => compare('lt', column(u, b ? 'active' : 'name'), x) },
@@ -223,10 +282,16 @@ const OVER_A_NUMBER = [
   'select distinct',
   'derived output',
 ];
+/** Rows inside a row are selected, and nothing else. */
+const OVER_ROWS = ['select output', 'exists output', 'derived output', 'related output', 'many output'];
 /** What holds no value: the groups are of columns alone, so the control has nothing else to render there. */
 const GROUPS_ONLY = ['null-check', 'coalesce fallback', 'sql'];
 const fits = (name: string, wrapper: Wrapper, part: Type) =>
-  part === 'number' ? OVER_A_NUMBER.includes(name) : wrapper.takes === 'any' || wrapper.takes === part;
+  part === 'rows'
+    ? OVER_ROWS.includes(name)
+    : part === 'number'
+      ? OVER_A_NUMBER.includes(name)
+      : wrapper.takes === 'any' || wrapper.takes === part;
 
 type Place = 'output' | 'where' | 'on' | 'order';
 const PLACES: Record<Place, (x: ExpressionNode) => SelectNode> = {
@@ -261,6 +326,7 @@ const NAKED = '[marmeon:D9] twin_users.token is a secret column, and ';
 
 /** Where the column of a refused tree stands. */
 type Stands = 'output' | 'condition' | Compares;
+const RELATED = `a relation, as related(), many() and one() give it, never holds a secret, nor rows that a secret chose or sorted. reveal() and equalsHash() are refused there too: read the column with a query of its own. ${NOT_SENT}`;
 /** What a place that compares the rows says to each way to name the column. */
 const compared = (why: string) => ({
   naked: NAKED + why,
@@ -274,6 +340,7 @@ const REFUSALS: Record<Stands, Partial<Record<Leaf, string>>> = {
   group: compared(GROUPED),
   distinct: compared(DISTINCT),
   aggregate: compared(AGGREGATED),
+  relation: compared(RELATED),
 };
 
 interface Tree {
@@ -285,8 +352,8 @@ interface Tree {
   query(): SelectNode;
 }
 
-const COMPARING: readonly Stands[] = ['order', 'group', 'distinct', 'aggregate'];
-const CONDITIONS = ['select where', 'select on', 'select having', 'exists where', 'derived where'];
+const COMPARING: readonly Stands[] = ['order', 'group', 'distinct', 'aggregate', 'relation'];
+const CONDITIONS = ['select where', 'select on', 'select having', 'exists where', 'derived where', 'countOf where', 'has where'];
 
 /** The outermost place that compares the rows holds for what is below it; else the innermost condition of a nested select decides. */
 function standsAt(place: Place, wrappers: readonly string[]): Stands {
@@ -304,6 +371,9 @@ function treesOf(place: Place, leaf: Leaf, outer: [string, Wrapper]): Tree[] {
   const { type, make } = LEAVES[leaf];
   const [outerName, over] = outer;
   const found: Tree[] = [];
+  /** The places outside a selection take no rows. */
+  const placed = (part: Type) => place === 'output' || (over.gives === 'same' ? part : over.gives) !== 'rows';
+
   const add = (wrappers: string[], part: () => ExpressionNode) =>
     found.push({
       path: `${place}: ${[...wrappers, leaf].join(' > ')}`,
@@ -313,14 +383,15 @@ function treesOf(place: Place, leaf: Leaf, outer: [string, Wrapper]): Tree[] {
       query: () => PLACES[place](part()),
     });
 
-  if (fits(outerName, over, type)) add([outerName], () => over.make(make(), type === 'boolean'));
+  if (fits(outerName, over, type) && placed(type)) add([outerName], () => over.make(make(), type === 'boolean'));
   for (const [innerName, under] of WRAPPERS) {
     if (!fits(innerName, under, type)) continue;
     if (leaf === 'plain' && outerName === 'select group' && !GROUPS_ONLY.includes(innerName)) continue;
     // SQL is taken for what stands beside it, so it goes everywhere.
     const between = under.gives === 'same' ? type : under.gives;
 
-    if (between !== 'any' && !fits(outerName, over, between)) continue;
+    if (between !== 'any' && (!fits(outerName, over, between) || !placed(between))) continue;
+    if (between === 'any' && !placed('text')) continue;
     add([outerName, innerName], () => over.make(under.make(make(), type === 'boolean'), between === 'boolean'));
   }
 
@@ -347,8 +418,8 @@ const groups = places.flatMap((place) =>
 );
 
 it('generates every tree of one and of two levels', () => {
-  expect(WRAPPERS).toHaveLength(28);
-  expect(bare.length + groups.reduce((sum, group) => sum + group.trees.length, 0)).toBe(7200);
+  expect(WRAPPERS).toHaveLength(35);
+  expect(bare.length + groups.reduce((sum, group) => sum + group.trees.length, 0)).toBe(8229);
 });
 
 describe.each(drivers)('a secret column in every part of a tree, on %s', (driver) => {
@@ -360,7 +431,7 @@ describe.each(drivers)('a secret column in every part of a tree, on %s', (driver
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver));
-    const app = appOf([{ name: 'twins', migrations }], workspaceTempDir('marmeon-query-guard-paths-'));
+    const app = appOf(kinMigrations, workspaceTempDir('marmeon-query-guard-paths-'));
 
     await new Migrator(app, connections).migrate();
     db = connections.get();
@@ -463,8 +534,14 @@ describe('the table of what may stand where', () => {
     'aggregate',
     'sql',
     'select',
+    'count-of',
+    'has',
+    'key',
+    'related',
+    'rows',
   ];
   const ALL: ExpressionKind[] = [...PLAIN, 'revealed', 'equals-hash'];
+  // `all` nowhere: it stands for columns, and is replaced by them before anything is written.
   const TABLE = {
     output: ALL,
     condition: ALL,
@@ -472,7 +549,7 @@ describe('the table of what may stand where', () => {
     group: PLAIN,
     distinct: PLAIN,
     aggregate: PLAIN,
-    relation: [],
+    relation: PLAIN,
     'assign-secret': [],
     'assign-plain': [],
   } satisfies Record<Position, ExpressionKind[]>;
@@ -495,7 +572,7 @@ describe.each(drivers)('a position nothing in a tree sets yet, on %s', (driver) 
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver));
-    const app = appOf([{ name: 'twins', migrations }], workspaceTempDir('marmeon-query-guard-positions-'));
+    const app = appOf(kinMigrations, workspaceTempDir('marmeon-query-guard-positions-'));
 
     await new Migrator(app, connections).migrate();
     await connections.get<any>().selectFrom('twin_posts').select('id').execute();
@@ -510,19 +587,19 @@ describe.each(drivers)('a position nothing in a tree sets yet, on %s', (driver) 
   };
   const refusal = (of: string) => new TypeError(`[marmeon:D9] ${of}, and it cannot stand here. ${NOT_SENT}`);
 
-  it('`relation` and the assignments refuse everything, and what compares rows holds for all below it', () => {
+  it('the assignments refuse everything, and what compares rows holds for all below it', () => {
     const check = (name: string, naming: Naming, position: Position) => () =>
       checkColumn(connections.metadata(), 'twin_users', name, naming, position);
 
-    for (const position of ['relation', 'assign-secret', 'assign-plain'] as const)
+    for (const position of ['assign-secret', 'assign-plain'] as const)
       for (const naming of namings)
         expect(check('token', naming, position), `${position} ${naming}`).toThrow(refusal(`twin_users.token${ASKED[naming]}`));
 
     for (const position of ['order', 'group', 'distinct', 'aggregate', 'relation', 'assign-secret', 'assign-plain'] as const)
-      for (const part of ['condition', 'order', 'group', 'distinct', 'aggregate'] as const)
+      for (const part of ['condition', 'order', 'group', 'distinct', 'aggregate', 'relation'] as const)
         expect(below(position, part), `${part} below ${position}`).toBe(position);
 
-    for (const position of ['relation', 'assign-secret', 'assign-plain'] as const)
+    for (const position of ['assign-secret', 'assign-plain'] as const)
       expect(check('name', 'column', position), position).toThrow(refusal('twin_users.name'));
   });
 });

@@ -17,7 +17,15 @@ export interface DerivedSource {
   readonly query: SelectNode;
   readonly alias: string;
 }
-export type Source = TableSource | DerivedSource;
+/**
+ * The rows of a relation, as its callback names them. Which table holds them is looked up when the text is written; `alias` is the
+ * relation's name, for messages only.
+ */
+export interface RelatedSource {
+  readonly kind: 'related';
+  readonly alias: string;
+}
+export type Source = TableSource | DerivedSource | RelatedSource;
 
 export type Bound = string | number | bigint | boolean | Date | Uint8Array;
 export type Comparison = 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
@@ -106,6 +114,38 @@ export interface EqualsHashNode {
   readonly of: ColumnNode;
   readonly hash: ParamNode;
 }
+/** The rows a relation has for a row of `of`: loaded, counted, or asked for. */
+export interface RelationNode {
+  readonly kind: 'related' | 'count-of' | 'has';
+  readonly of: Source;
+  readonly name: string;
+  /** Soft-deleted rows too. */
+  readonly trashed: boolean;
+  /** Its `from` is a {@link RelatedSource}: the link to the row of `of` is not part of it. */
+  readonly query: SelectNode;
+}
+/** The rows of any query as one value: a list, or its first row. */
+export interface RowsNode {
+  readonly kind: 'rows';
+  readonly list: boolean;
+  readonly query: SelectNode;
+}
+/** Two key columns of a relation. `exact`: letter for letter, where the database compares text by a collation. */
+export interface KeyNode {
+  readonly kind: 'key';
+  readonly left: ColumnNode;
+  readonly right: ColumnNode;
+  readonly exact: boolean;
+}
+/** Every column of a table that can be read. It stands for its columns until the text is written, and nowhere but in a selection. */
+export interface AllNode {
+  readonly kind: 'all';
+  readonly of: Source;
+  readonly except: readonly string[];
+  /** The keys of the selection written before it, and those after it that hold `undefined`: what it gives is known only later. */
+  readonly before: readonly string[];
+  readonly without: readonly string[];
+}
 export interface OutputNode {
   readonly kind: 'output';
   readonly name: string;
@@ -156,6 +196,10 @@ export type ExpressionNode =
   | ContainsNode
   | RevealedNode
   | EqualsHashNode
+  | RelationNode
+  | RowsNode
+  | KeyNode
+  | AllNode
   | SelectNode;
 export type Node = ExpressionNode | ParamNode | OutputNode | JoinNode | OrderNode | Source;
 
@@ -163,6 +207,8 @@ export const source = (table: string, alias: string, named: boolean): TableSourc
   Object.freeze({ kind: 'source', table, alias, named });
 
 export const derived = (query: SelectNode, alias: string): DerivedSource => Object.freeze({ kind: 'derived', query, alias });
+
+export const relatedSource = (name: string): RelatedSource => Object.freeze({ kind: 'related', alias: name });
 
 export const column = (of: Source, name: string): ColumnNode => Object.freeze({ kind: 'column', source: of, name });
 
@@ -204,6 +250,33 @@ export const contains = (of: ExpressionNode, text: string): ContainsNode => Obje
 export const revealed = (of: ColumnNode): RevealedNode => Object.freeze({ kind: 'revealed', of });
 
 export const equalsHash = (of: ColumnNode, hash: ParamNode): EqualsHashNode => Object.freeze({ kind: 'equals-hash', of, hash });
+
+export const relation = (
+  kind: RelationNode['kind'],
+  of: Source,
+  name: string,
+  trashed: boolean,
+  query: SelectNode,
+): RelationNode => Object.freeze({ kind, of, name, trashed, query });
+
+export const rowsOf = (list: boolean, query: SelectNode): RowsNode => Object.freeze({ kind: 'rows', list, query });
+
+export const key = (left: ColumnNode, right: ColumnNode, exact: boolean): KeyNode =>
+  Object.freeze({ kind: 'key', left, right, exact });
+
+export const allOf = (
+  of: Source,
+  except: readonly string[],
+  before: readonly string[] = [],
+  without: readonly string[] = [],
+): AllNode =>
+  Object.freeze({
+    kind: 'all',
+    of,
+    except: Object.freeze([...except]),
+    before: Object.freeze([...before]),
+    without: Object.freeze([...without]),
+  });
 
 export const output = (name: string, of: ExpressionNode): OutputNode => Object.freeze({ kind: 'output', name, of });
 
@@ -267,6 +340,7 @@ type Below = ExpressionNode | ParamNode | null | undefined;
 function below(node: ExpressionNode): readonly Below[] {
   switch (node.kind) {
     case 'compare':
+    case 'key':
       return [node.left, node.right];
     case 'logic':
     case 'sql':
@@ -286,6 +360,11 @@ function below(node: ExpressionNode): readonly Below[] {
     case 'equals-hash':
     case 'select':
     case 'exists':
+    case 'related':
+    case 'count-of':
+    case 'has':
+    case 'rows':
+    case 'all':
       return [];
     default:
       node satisfies never;

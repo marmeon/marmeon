@@ -2,12 +2,27 @@
  * Writes the text of a read from its tree. Every name comes from the schema or was checked, every value is bound, and
  * every other piece of text is one of this file or of `dialects.ts`. Every column is checked by `guard.ts` where it is written.
  */
+import { withCode } from '@marmeon/core/internal';
 import type { SchemaMetadata } from '../metadata.ts';
 import { below, checkColumn, checkNamed, mayStand, type Naming, type Position, refuseChosen } from './guard.ts';
 import { decoding } from './decode.ts';
-import { dialectOf, type Dialect } from './dialects.ts';
+import { dialectOf, sqliteAffinity, type Dialect } from './dialects.ts';
 import { checkOutputName, columnTypeName, foldAlias, hint, quotedName, tableOf } from './names.ts';
-import { holdsAggregate, holdsSql, same } from './nodes.ts';
+import {
+  aggregate,
+  column,
+  holdsAggregate,
+  holdsSql,
+  join,
+  key,
+  logic,
+  nullCheck,
+  order,
+  output,
+  same,
+  select,
+  source as tableSource,
+} from './nodes.ts';
 import type {
   AggregateName,
   AggregateNode,
@@ -21,10 +36,13 @@ import type {
   InNode,
   InQueryNode,
   JoinType,
+  KeyNode,
   LogicNode,
   OrderDirection,
   OrderNode,
+  OutputNode,
   ParamNode,
+  RelationNode,
   RevealedNode,
   SelectNode,
   Source,
@@ -45,7 +63,11 @@ import {
   type ColumnClass,
   type ColumnType,
 } from './operands.ts';
-import { checkSql, isPosition, joined, writesRows } from './sql.ts';
+import type { Relation } from '../introspection.ts';
+import { EXACT_KEY, joinKeys } from '../relation-keys.ts';
+import { UnsupportedDriverError } from '../supported-driver.ts';
+import { relationIn, RELATION_CALLS } from './relation-names.ts';
+import { checkSql, isPosition, joined, mayNameColumn, writesRows } from './sql.ts';
 import type { Written } from './statement.ts';
 
 // Every word of the tree that becomes text is looked up here: a node made by hand, or by a JavaScript caller, holds any.
@@ -95,6 +117,10 @@ const PLACE = '\0';
 const WRAPPED = '__marmeon_q';
 const OPERAND = '__marmeon_o';
 const FORMS = '__marmeon_f';
+const ROWS = '__marmeon_r';
+const PLACED = '__marmeon_position';
+const RELATED = '__marmeon_t';
+const PIVOT = '__marmeon_p';
 const MAX_LETTERS = 64;
 
 /** What stands beside an operator as it is: a name, a call, or a text with brackets of its own. */
@@ -106,6 +132,8 @@ const BRACKETED: ReadonlySet<ExpressionNode['kind']> = new Set([
   'aggregate',
   'coalesce',
   'exists',
+  'count-of',
+  'has',
 ]);
 
 interface Piece {
@@ -189,6 +217,10 @@ class Rendering {
   #reveals = 0;
   /** A value was asked for by name: with `reveal()`, or compared with `equalsHash()`. */
   #asked = false;
+  /** What the source of a relation reads, for as long as the relation is written. */
+  readonly #related = new Map<Source, { readonly table: string; readonly alias: string }>();
+  /** How many relations were written: each names its tables apart from every other. */
+  #relations = 0;
   /** How many selects were written: one inside a part shows by it. */
   #selects = 0;
   #appText = false;
@@ -199,13 +231,13 @@ class Rendering {
   }
 
   statement(query: SelectNode): Rendered {
-    const { text, outputs } = this.#select(query, 'output');
+    const { text, outputs } = this.#select(query, 'output', false, true);
 
     return {
       sql: this.#placed(text),
       parameters: this.#parameters,
       ...decoding(
-        outputs.map(({ name, piece }) => ({ name, type: piece.type })),
+        outputs.map(({ name, piece }) => ({ name, type: piece.type, nullable: piece.nullable })),
         this.#dialect,
       ),
       tables: [...this.#tables],
@@ -248,7 +280,7 @@ class Rendering {
   }
 
   /** A query inside another one. */
-  #nested(query: SelectNode, position: Position): { text: string; outputs: readonly Selected[] } {
+  #nested(query: SelectNode, position: Position, placed = false): { text: string; outputs: readonly Selected[] } {
     const { origin } = query;
 
     if (origin && origin() !== this.#metadata)
@@ -256,7 +288,7 @@ class Rendering {
         'A query built on another connection cannot be a part of this one, which would read its tables here. Read its rows first and pass their values. The query was not sent.',
       );
 
-    return this.#select(query, position);
+    return this.#select(query, position, placed);
   }
 
   /** A query used as one value, and whether a secret decides any part of it: its conditions decide the value too. */
@@ -275,7 +307,8 @@ class Rendering {
   }
 
   /** Without a `select()` it stands for every column of its table. */
-  #select(node: SelectNode, position: Position): { text: string; outputs: readonly Selected[] } {
+  #select(given: SelectNode, position: Position, placed = false, top = false): { text: string; outputs: readonly Selected[] } {
+    const node = this.#spread(given);
     const scope = this.#scopeOf(node, position);
     const conditions = below(position, 'condition');
     const sorting = below(position, 'order');
@@ -287,12 +320,24 @@ class Rendering {
       scope.visible = scope.sources.length;
       scope.result = true;
       const outputs = this.#outputs(node, node.distinct ? below(position, 'distinct') : position);
-      const list = outputs.map(({ name, piece }) => `${piece.text} as ${this.#dialect.quote(name)}`).join(', ');
+      const { columns } = node;
+      const list = outputs.map(({ name, piece }, index) => {
+        const of = columns === 'all' ? undefined : columns[index]!.of;
+
+        const text = of ? this.#ownRow(of, piece.text) : piece.text;
+        // MySQL cuts JSON it cannot hold, which the driver would fail to parse with a part of it in its error: read as text,
+        // `decode.ts` parses it. Only what the statement gives, since rows inside rows stay JSON.
+        const asText = top && piece.type.class === 'rows' && this.#metadata.driver === 'mysql';
+
+        return `${asText ? `cast(${text} as char)` : text} as ${this.#dialect.quote(name)}`;
+      });
+      const sorted = (ofRow = false) => node.order.map((by) => this.#order(by, sorting, ofRow)).join(', ');
 
       if (node.distinct) for (const { piece } of outputs) assertComparable(piece.type, piece.label);
+      if (placed && !node.distinct) list.push(this.#place(sorted(true)));
       scope.result = false;
       scope.visible = 1;
-      const parts = [`select ${node.distinct ? 'distinct ' : ''}${list} from ${this.#table(scope.sources[0]!)}`];
+      const parts = [`select ${node.distinct ? 'distinct ' : ''}${list.join(', ')} from ${this.#table(scope.sources[0]!)}`];
       // With an outer join, a secret in any `on` can decide which columns are NULL: in that of an inner join too, whose rows a
       // later join keeps or fills up. Then every output tells something about it.
       let outer = false;
@@ -335,8 +380,10 @@ class Rendering {
 
       if (chosen && node.order.some(({ by }) => holdsAggregate(by))) refuseChosen('order');
       if (node.distinct && told.includes(true)) refuseChosen('distinct');
-      if (node.order.length && node.distinct) this.#wrapDistinct(node, parts, outputs, sorting);
-      else if (node.order.length) parts.push(`order by ${node.order.map((by) => this.#order(by, sorting)).join(', ')}`);
+      if (node.order.length && node.distinct) this.#wrapDistinct(node, parts, outputs, sorting, placed);
+      // Where each row says its place, the order is only for what a limit leaves.
+      else if (node.order.length && (!placed || node.limit !== undefined || node.offset !== undefined))
+        parts.push(`order by ${sorted()}`);
       const limit = node.limit === undefined ? undefined : this.#bind(node.limit);
       const offset = node.offset === undefined ? undefined : this.#bind(node.offset);
       const page = this.#dialect.page(limit, offset);
@@ -372,13 +419,13 @@ class Rendering {
    * A distinct query with an order is read by another select that sorts it by its output: Postgres and MySQL take no other order
    * there, and compare the text of the two, in which every value is a parameter of its own.
    */
-  #wrapDistinct(node: SelectNode, parts: string[], outputs: readonly Selected[], sorting: Position): void {
+  #wrapDistinct(node: SelectNode, parts: string[], outputs: readonly Selected[], sorting: Position, placed: boolean): void {
     const { quote } = this.#dialect;
     const read = (name: string) => `${quote(WRAPPED)}.${quote(name)}`;
 
     checkFolded(outputs);
     const inner = parts.splice(0).join(' ');
-    const order = node.order.map(({ by, direction, nulls }) => {
+    const by = node.order.map(({ by, direction, nulls }) => {
       const mark = this.#parameters.length;
 
       // Checked like every part, and dropped: what is sorted by is the output.
@@ -399,10 +446,103 @@ class Rendering {
       return this.#sorted(() => read(output.name), output.piece, direction, nulls, false);
     });
 
-    parts.push(
-      `select ${outputs.map(({ name }) => `${read(name)} as ${quote(name)}`).join(', ')} from (${inner}) as ${quote(WRAPPED)}`,
-      `order by ${order.join(', ')}`,
+    const order = by.join(', ');
+    const list = [...outputs.map(({ name }) => `${read(name)} as ${quote(name)}`), ...(placed ? [this.#place(order)] : [])];
+
+    parts.push(`select ${list.join(', ')} from (${inner}) as ${quote(WRAPPED)}`, `order by ${order}`);
+  }
+
+  /**
+   * On MySQL, a column of the row outside that a select inside another gives as it is, or sorts its window by, has to be an
+   * expression: `coalesce` of it alone is the same value. SQL of the app that may name one is taken for it. Not what names
+   * none, whose type and spelling stay (an `enum` sorts by its own order), nor what the select is grouped by, which would
+   * no longer be the expression of `group by`.
+   */
+  #ownRow(node: ExpressionNode, text: string): string {
+    const { groups } = this.#scopes.at(-1)!;
+
+    if (this.#metadata.driver !== 'mysql' || this.#scopes.length < 2) return text;
+    const column = node.kind === 'revealed' ? node.of : node;
+    const taken =
+      (column.kind === 'column' || (column.kind === 'sql' && !groups.some((by) => same(by, column)))) &&
+      this.#mayNameOutside(column);
+
+    return taken ? `coalesce(${text})` : text;
+  }
+
+  /** Whether a part may name a column of a row outside. In doubt it may. */
+  #mayNameOutside(node: ExpressionNode | ParamNode | null): boolean {
+    if (node === null || node.kind === 'param') return false;
+    const { sources } = this.#scopes.at(-1)!;
+
+    if (node.kind === 'column') return !sources.some(({ source }) => source === node.source);
+    if (node.kind === 'null-check') return this.#mayNameOutside(node.of);
+    if (node.kind !== 'sql') return true;
+    const own = sources.map(({ alias }) => alias);
+
+    return (
+      mayNameColumn(checkSql(node.texts, this.#metadata.driver), own) || node.parts.some((part) => this.#mayNameOutside(part))
     );
+  }
+
+  #place(order: string): string {
+    return `row_number() over (order by ${order}) as ${this.#dialect.quote(PLACED)}`;
+  }
+
+  /** `all()` as the columns it stands for. One of the same name that comes later takes the place, as in an object. */
+  #spread(node: SelectNode): SelectNode {
+    if (node.columns === 'all' || !node.columns.some(({ of }) => of.kind === 'all')) return node;
+    const columns = new Map<string, OutputNode>();
+
+    for (const out of node.columns) {
+      const { of } = out;
+
+      if (of.kind !== 'all') {
+        columns.set(out.name, out);
+        continue;
+      }
+
+      const table = this.#tableOf(of.of);
+
+      if (table === undefined)
+        throw new TypeError(
+          `all() takes the columns of a table, and ${quotedName(of.of.alias)} is a query: name the ones to read. The query was not sent.`,
+        );
+      for (const name of of.except) columnTypeName(this.#metadata, table, name);
+      const given = this.#readable(table).filter((name) => !of.except.includes(name));
+      const early = of.before.find((name) => given.includes(name));
+
+      // An object keeps a key's first place, so which of the two was meant to win cannot be told.
+      if (early !== undefined)
+        throw new TypeError(
+          `${quotedName(early)} is written before all(), which gives that column, and an object keeps the first place of a key: write it after all() only, or leave the column out with { except: [${quotedName(early)}] }. The query was not sent.`,
+        );
+      for (const name of given)
+        if (of.without.includes(name)) columns.delete(name);
+        else columns.set(name, output(name, column(of.of, name)));
+    }
+
+    if (!columns.size) throw new TypeError('all() leaves out every column, so the query was not sent.');
+
+    return select({ ...node, columns: [...columns.values()] });
+  }
+
+  /** The table a source reads, `undefined` for a query. Whether it is part of this one shows where a column of it is written. */
+  #tableOf(source: Source): string | undefined {
+    if (source.kind !== 'related') return source.kind === 'source' ? source.table : undefined;
+
+    return (this.#related.get(source) ?? leaked(quotedName(source.alias))).table;
+  }
+
+  /** The columns of a table that are not secret. */
+  #readable(table: string): readonly string[] {
+    tableOf(this.#metadata, table);
+    const names = this.#metadata.columns.get(table) ?? [];
+
+    if (!names.length) throw new TypeError(`The table "${table}" has no column that can be read, so the query was not sent.`);
+    for (const name of names) checkOutputName(name);
+
+    return names;
   }
 
   /** A query in `from`. It is written while the select that reads it is not open yet, so it sees none of the sources beside it. */
@@ -428,6 +568,15 @@ class Rendering {
     const entry = (source: Source, nullable: boolean): Entry => {
       if (source.kind === 'derived')
         return { source, alias: source.alias, reads: this.#derived(source.query, position), nullable };
+      if (source.kind === 'related') {
+        const found = this.#related.get(source);
+
+        // Only a relation gives it its table.
+        if (!found) throw new TypeError(UNKNOWN);
+
+        return { source, alias: found.alias, reads: { kind: 'table', table: found.table, named: true }, nullable };
+      }
+
       const { kind, table, alias, named } = source;
 
       // The second is written by its table and its columns by its alias: checked against one table, read from another.
@@ -514,16 +663,8 @@ class Rendering {
 
     // The columns of a query are not all of a table's: it is read by name.
     if (reads.kind === 'derived') throw new TypeError(UNKNOWN);
-    const { table } = reads;
 
-    tableOf(this.#metadata, table);
-    // `columns` holds no secret column.
-    const names = this.#metadata.columns.get(table) ?? [];
-
-    if (!names.length) throw new TypeError(`The table "${table}" has no column that can be read, so the query was not sent.`);
-
-    return names.map((name) => {
-      checkOutputName(name);
+    return this.#readable(reads.table).map((name) => {
       this.#checkKept(name);
 
       return { name, piece: this.#column({ kind: 'column', source, name }, 'column', position) };
@@ -562,6 +703,9 @@ class Rendering {
         return this.#logic(node, position);
       case 'null-check': {
         const of = this.#operand(node.of, position);
+
+        // Without a row it is an empty list, which is not NULL.
+        if (of.type.class === 'rows') assertComparable(of.type, of.label);
 
         return condition(`${of.text} is ${node.not ? 'not ' : ''}null`, false, [of]);
       }
@@ -610,10 +754,187 @@ class Rendering {
         return { ...piece, text: `(${text})` };
       }
 
+      case 'related':
+      case 'count-of':
+      case 'has':
+        return this.#relation(node, position);
+      case 'rows':
+        return this.#rows(node.list, node.query, node.list ? 'many()' : 'one()', position);
+
+      case 'key':
+        return this.#key(node, position);
+      case 'all':
+        throw new TypeError(UNKNOWN);
+
       default:
         node satisfies never;
         throw new TypeError(UNKNOWN);
     }
+  }
+
+  /**
+   * The rows a relation of the schema has for one row, linked by the keys the schema names. The tables get names no app can give, so
+   * nothing in it hides the row outside.
+   */
+  #relation({ kind, of, name, trashed, query }: RelationNode, position: Position): Piece {
+    const metadata = this.#metadata;
+    const call = `${RELATION_CALLS[kind]}(${quotedName(name)})`;
+    const outer = this.#tableOf(of);
+    const found = relationIn(metadata, of, outer, name, call, kind);
+    const target = query.from;
+
+    if (target.kind !== 'related') throw new TypeError(UNKNOWN);
+    const number = ++this.#relations;
+    const pivot = found.pivot === undefined ? undefined : tableSource(found.pivot, `${PIVOT}${number}`, true);
+
+    // SQLite compares by the collation of the left side, so the referenced key stands there, as in its own foreign keys. MySQL
+    // needs text keys compared by the letter said, and keys of one kind; Postgres takes no foreign key between others.
+    if (metadata.driver === 'sqlite') this.#checkKeys(found, outer!, call);
+    const [first = false, second = false] = metadata.driver === 'mysql' ? joinKeys(found, { table: outer! }, metadata, call) : [];
+    // A belongsTo refers from the row outside; every other relation to it.
+    const link = pivot
+      ? key(column(of, found.localKey), column(pivot, found.foreignKey), first)
+      : found.kind === 'belongsTo'
+        ? key(column(target, found.targetKey), column(of, found.localKey), first)
+        : key(column(of, found.localKey), column(target, found.targetKey), first);
+    const alive = [
+      [target, found.table],
+      [pivot, found.pivot],
+    ] as const;
+    const kept = trashed
+      ? []
+      : alive.flatMap(([source, table]) =>
+          source && table !== undefined && metadata.softDeletes.has(table)
+            ? [nullCheck(false, column(source, 'deleted_at'))]
+            : [],
+        );
+    const linked: SelectNode = select({
+      ...query,
+      joins: pivot
+        ? [join('inner', pivot, key(column(target, found.targetKey), column(pivot, found.relatedKey!), second)), ...query.joins]
+        : query.joins,
+      where: logic('and', [link, ...kept, ...(query.where ? [query.where] : [])]),
+    });
+
+    this.#related.set(target, { table: found.table, alias: `${RELATED}${number}` });
+    try {
+      if (kind === 'related') {
+        const list = found.kind === 'hasMany' || found.kind === 'belongsToMany';
+        const order = list ? [...linked.order, ...this.#byKey(target, found.table, linked.order)] : linked.order;
+
+        return this.#rows(list, select({ ...linked, order }), call, position);
+      }
+
+      const reveals = this.#reveals;
+      // Which rows are counted, and in which order they were, is no matter of a number.
+      const of = kind === 'count-of' ? aggregate('count') : column(target, found.targetKey);
+      const { text } = this.#select(select({ ...linked, columns: [output('n', of)], order: [] }), position);
+      // A number of rows, or whether there is one, tells about every secret that chose them.
+      const secret = this.#reveals > reveals;
+
+      return kind === 'count-of'
+        ? { text: `(${text})`, type: COUNT, nullable: false, label: call, secret, always: false }
+        : { ...condition(`exists (${text})`, false, []), secret };
+    } finally {
+      this.#related.delete(target);
+    }
+  }
+
+  /**
+   * The primary key after the order that was asked for: rows equal in that come the same way on every database, and under a limit.
+   * A part of it that nothing sorts by, a secret among them, is left out: the app asked for no order by it.
+   */
+  #byKey(target: Source, table: string, given: readonly OrderNode[]): OrderNode[] {
+    const { primaryKeys, secrets } = this.#metadata;
+
+    return (primaryKeys.get(table) ?? [])
+      .filter((name) => !secrets.get(table)?.has(name) && this.#sortable(table, name))
+      .map((name) => order(column(target, name), 'asc'))
+      .filter(({ by }) => !given.some((other) => same(other.by, by)));
+  }
+
+  #sortable(table: string, name: string): boolean {
+    const { managed, driver } = this.#metadata;
+    const { class: of } = columnTypeOf(columnTypeName(this.#metadata, table, name), managed ? 'pgsql' : driver);
+
+    return of !== 'json' && of !== 'other';
+  }
+
+  /** What a select finds, as one value. Every cell goes in by its place, so no name of the app becomes a key of the JSON. */
+  #rows(list: boolean, query: SelectNode, label: string, position: Position): Piece {
+    const { quote, json } = this.#dialect;
+    const placed = list && query.order.length > 0;
+    const { text, outputs } = this.#nested(
+      list ? query : select({ ...query, limit: Math.min(query.limit ?? 1, 1) }),
+      below(position, 'relation'),
+      placed,
+    );
+    const read = (name: string) => `${quote(ROWS)}.${quote(name)}`;
+
+    checkFolded(outputs);
+    const cells = outputs.map(({ name, piece }) => json.value(read(name), piece.type.class));
+    const row = json.list(placed ? [read(PLACED), ...cells] : cells);
+
+    return {
+      text: `(select ${json.rows(row)} from (${text}) as ${quote(ROWS)})`,
+      type: {
+        class: 'rows',
+        rows: { list, placed, outputs: outputs.map(({ name, piece }) => ({ name, type: piece.type, nullable: piece.nullable })) },
+      },
+      nullable: false,
+      label,
+      secret: false,
+      always: false,
+    };
+  }
+
+  /**
+   * Where the key that references is a number and the referenced one is not, SQLite reads the text of the second as a number,
+   * so '05' and '5.0' would both find the row of 5. The other way round its foreign keys read it so themselves.
+   */
+  #checkKeys(relation: Relation, outer: string, call: string): void {
+    const declared = ([table, column]: [string, string]) => columnTypeName(this.#metadata, table, column);
+    // A managed connection names the Postgres type, and SQLite declared the same word but for bytes.
+    const numeric = (type: string) => sqliteAffinity(this.#metadata.managed && type === 'bytea' ? 'blob' : type) === 'numeric';
+    const { kind, pivot, table, foreignKey, relatedKey, localKey, targetKey } = relation;
+    const inside: [string, string] = [table, targetKey];
+    const outside: [string, string] = [outer, localKey];
+    /** Each the key that references and the one it references. */
+    const pairs: [[string, string], [string, string]][] =
+      pivot !== undefined
+        ? [
+            [[pivot, foreignKey], outside],
+            [[pivot, relatedKey!], inside],
+          ]
+        : [kind === 'belongsTo' ? [outside, inside] : [inside, outside]];
+    const refuse = (message: string): never => {
+      throw new UnsupportedDriverError(withCode('D29', `${message} Give both columns the same type.`));
+    };
+
+    for (const [child, referenced] of pairs) {
+      const [a, b] = [declared(child), declared(referenced)];
+      const joins = `${call} joins ${child.join('.')} to ${referenced.join('.')} on SQLite,`;
+
+      // A STRICT table keeps the text of such a column, any other takes it for a number: the type alone does not say which.
+      if ([a, b].some((type) => type.toLowerCase() === 'any'))
+        refuse(`${joins} and a key declared any is refused: the type alone does not say whether SQLite keeps its text.`);
+      if (numeric(a) && !numeric(b))
+        refuse(
+          `${joins} where ${child.join('.')} is a number by its declared type and ${referenced.join('.')} is not: '05' and '5.0' there would both find 5, so the join could attach the rows of another owner.`,
+        );
+    }
+  }
+
+  /** Two key columns of a relation. What a foreign key joins is of one kind where the database compares it so; `#relation` sees to the rest. */
+  #key({ left: a, right: b, exact }: KeyNode, position: Position): Piece {
+    const [left, right] = [this.#column(columnNode(a), 'column', position), this.#column(columnNode(b), 'column', position)];
+    const letters = ({ text }: Piece) => `${EXACT_KEY[0]}${text}${EXACT_KEY[1]}`;
+    // Each column stands bare on one side, so an index on either serves.
+    const text = exact
+      ? `(${left.text} = ${letters(right)} and ${letters(left)} = ${right.text})`
+      : `${left.text} = ${right.text}`;
+
+    return condition(text, left.nullable || right.nullable, [left, right]);
   }
 
   /** The one part a query reads a secret with. */
@@ -670,9 +991,20 @@ class Rendering {
     if (part === null) return this.#bind(null);
     if (part.kind === 'param') return this.#bind(unchecked(part.value, this.#dialect));
     // The app's text can read a query like a table or as a list, so any number of columns is right.
-    if (part.kind === 'select' && mayStand(position, 'select')) return `(${this.#nested(part, position).text})`;
+    if (part.kind === 'select' && mayStand(position, 'select')) {
+      const { text, outputs } = this.#nested(part, position);
 
-    return this.#operand(part, position).text;
+      for (const { piece } of outputs) if (piece.type.class === 'rows') assertComparable(piece.type, piece.label);
+
+      return `(${text})`;
+    }
+
+    const piece = this.#operand(part, position);
+
+    // The form they travel in is ours, and may be another tomorrow.
+    if (piece.type.class === 'rows') assertComparable(piece.type, piece.label);
+
+    return piece.text;
   }
 
   #aggregate({ name: given, of }: AggregateNode, position: Position): Piece {
@@ -707,6 +1039,8 @@ class Rendering {
       throw new TypeError(
         `${name}() names only columns of the query around its own, whose rows it would not read. The query was not sent.`,
       );
+    // Counted, the rows of a relation are one value that is always there.
+    if (piece.type.class === 'rows') assertComparable(piece.type, piece.label);
     const label = `${name}() of ${piece.label}`;
     const made = { text: `${name}(${piece.text})`, label, secret: piece.secret, always: false };
 
@@ -924,10 +1258,7 @@ class Rendering {
       found = sources.slice(0, visible).find((entry) => entry.source === source);
     }
 
-    if (!found)
-      throw new TypeError(
-        `The column ${quotedName(`${source.kind === 'derived' ? source.alias : source.table}.${name}`)} belongs to a source that is not part of this query, or is joined later: use the sources its own callback gets.`,
-      );
+    if (!found) leaked(quotedName(`${source.kind === 'source' ? source.table : source.alias}.${name}`));
     const { alias, reads, nullable } = found;
     const text = `${this.#dialect.quote(alias)}.${this.#dialect.quote(name)}`;
 
@@ -1134,7 +1465,7 @@ class Rendering {
       );
   }
 
-  #order({ by, direction, nulls }: OrderNode, position: Position): string {
+  #order({ by, direction, nulls }: OrderNode, position: Position, ofRow = false): string {
     const mark = this.#parameters.length;
     let first: Piece | undefined = this.#operand(by, position);
     const piece = first;
@@ -1147,7 +1478,7 @@ class Rendering {
 
       first = undefined;
 
-      return text;
+      return ofRow ? this.#ownRow(by, text) : text;
     };
 
     return this.#sorted(write, piece, direction, nulls, this.#scopes.at(-1)!.grouped);
@@ -1167,6 +1498,12 @@ class Rendering {
   }
 }
 
+function leaked(column: string): never {
+  throw new TypeError(
+    `The column ${column} belongs to a source that is not part of this query, or is joined later: use the sources its own callback gets.`,
+  );
+}
+
 /** SQLite and MySQL read two names that fold to one as one column, and one of them can be a secret. */
 function checkFolded(outputs: readonly Selected[]): void {
   const folded = new Map<string, string>();
@@ -1176,7 +1513,7 @@ function checkFolded(outputs: readonly Selected[]): void {
 
     if (other !== undefined)
       throw new TypeError(
-        `A query that another one reads like a table, or that distinct() sorts, selects ${quotedName(other)} and ${quotedName(name)}, which a database takes for one name: give one of them another name. The query was not sent.`,
+        `A query that another one reads like a table, that distinct() sorts, or whose rows go into one value, selects ${quotedName(other)} and ${quotedName(name)}, which a database takes for one name: give one of them another name. The query was not sent.`,
       );
     folded.set(foldAlias(name), name);
   }

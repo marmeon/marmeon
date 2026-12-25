@@ -404,7 +404,7 @@ describe('a word that is no string', () => {
 describe('a time as it is read', () => {
   it('moves a day that does not exist only where a comparison does', () => {
     const read = (driver: Driver) =>
-      decoding([{ name: 'at', type: { class: 'time' } }], DIALECTS[driver]).decode({ at: '2026-02-31 12:00:00' });
+      decoding([{ name: 'at', type: { class: 'time' }, nullable: true }], DIALECTS[driver]).decode({ at: '2026-02-31 12:00:00' });
 
     expect(read('sqlite')).toEqual({ at: '2026-03-03T12:00:00.000Z' });
     // A MySQL server that allows invalid dates compares the day it stores.
