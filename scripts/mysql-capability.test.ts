@@ -746,12 +746,14 @@ describe('the capability matrix: the places that refuse a driver', () => {
       'packages/cli/src/tinker/session.ts': { unsupported: 0, d29: 1, q9: 0 }, // a driver tinker does not know
       'packages/search/src/drivers/database/index.ts': { unsupported: 0, d29: 0, q9: 1 }, // SEARCH_DRIVER=database on MySQL
     };
-    // Limits of one statement or one run, which hold on a MySQL connection whatever the feature: a dialect gap, never a refusal of the driver.
+    // Limits of one statement or one run, which hold on a MySQL connection (one on SQLite) whatever the feature: a dialect gap, never a refusal of the driver.
     const statement = {
       'packages/database/src/migrations/migrator.ts': { unsupported: 1, d29: 1, q9: 0 }, // a migration on another connection than default while default is not MySQL
       'packages/database/src/mysql-compiler.ts': { unsupported: 14, d29: 14, q9: 0 },
       'packages/database/src/mysql-returning.ts': { unsupported: 1, d29: 1, q9: 0 },
-      'packages/database/src/relations.ts': { unsupported: 4, d29: 4, q9: 0 },
+      'packages/database/src/query/render.ts': { unsupported: 1, d29: 1, q9: 0 }, // two keys of a relation that SQLite would compare as numbers
+      'packages/database/src/relation-keys.ts': { unsupported: 1, d29: 1, q9: 0 }, // two keys of a relation, for both query builders
+      'packages/database/src/relations.ts': { unsupported: 3, d29: 3, q9: 0 },
     };
     // Setup errors of search that name no driver.
     const setup = Object.fromEntries(
