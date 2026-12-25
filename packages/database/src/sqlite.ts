@@ -190,6 +190,9 @@ export function adaptNodeSqlite(db: DatabaseSync): SqliteDatabase {
         },
         run: (parameters) => {
           OWN_DECODED.delete(parameters);
+          // Node reports the last row id of the connection with every write: as a number it would throw for one beyond 2^53, after the
+          // row is stored, and at every later write that inserts none.
+          statement.setReadBigInts(true);
 
           return statement.run(...bind(parameters));
         },

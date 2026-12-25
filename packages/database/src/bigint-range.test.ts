@@ -93,6 +93,44 @@ describe.each(drivers)('a bigint that no number holds, on %s', (driver) => {
     expect((events[0]!.error as Error).message).toBe(MESSAGE);
   });
 
+  // A key of its own, so that SQLite takes it for the row id, which it reports with every write.
+  it('is written as a key, and so is every row after it', async () => {
+    await sql`create table big_keys (id ${sql.raw(driver === 'sqlite' ? 'integer' : 'bigint')} primary key, n integer)`.execute(
+      db,
+    );
+    const keys = () => db.selectFrom('big_keys');
+    const insert = await db
+      .insertInto('big_keys')
+      .values({ id: BigInt(VALUE), n: 1 })
+      .executeTakeFirst();
+
+    expect(insert.numInsertedOrUpdatedRows).toBe(1n);
+    if (driver === 'sqlite') expect(insert.insertId).toBe(BigInt(VALUE));
+    // Neither inserts a row, so the row id SQLite reports is still the one above.
+    const update = await db.updateTable('big_keys').set({ n: 2 }).executeTakeFirst();
+
+    expect(update.numUpdatedRows).toBe(1n);
+    expect(
+      await keys()
+        .select(sql`cast(id as char(16))`.as('id'))
+        .select('n')
+        .execute(),
+    ).toEqual([{ id: VALUE, n: 2 }]);
+    // The commit is a write of its own: an error of it would report a transaction as failed that took effect.
+    await db.transaction().execute((trx) =>
+      trx
+        .insertInto('big_keys')
+        .values({ id: BigInt(VALUE) + 1n, n: 3 })
+        .execute(),
+    );
+    const removed = await db.deleteFrom('big_keys').where('id', '>=', BigInt(VALUE)).executeTakeFirst();
+
+    expect(removed.numDeletedRows).toBe(2n);
+    await db.insertInto('big_keys').values({ id: 1, n: 3 }).execute();
+    expect(await keys().selectAll().execute()).toEqual([{ id: 1, n: 3 }]);
+    expect(events.every((event) => event.error === undefined)).toBe(true);
+  });
+
   describe.runIf(driver === 'sqlite')('read in chunks, which SQLite does row by row', () => {
     const streamed = (column: string) => async () => {
       for await (const row of db.selectFrom('big_values').select(column).stream()) void row;
