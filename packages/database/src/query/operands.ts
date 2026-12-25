@@ -31,8 +31,11 @@ export interface ColumnType {
   /** Integers only. */
   readonly min?: bigint;
   readonly max?: bigint;
-  /** Decimals only. */
+  /** Decimals only: how many digits it keeps, and how many of them after the point. */
+  readonly digits?: number;
   readonly scale?: number;
+  /** Text only, where the column has one: how many characters it takes. */
+  readonly length?: number;
   /** A sum: the driver may give more digits than a JavaScript number, or a column, holds. */
   readonly summed?: true;
   /** The type as the schema names it, for `other`. */
@@ -62,7 +65,13 @@ type Rule = readonly [RegExp, ColumnType | ((match: RegExpExecArray) => ColumnTy
 
 const decimal = (match: RegExpExecArray): ColumnType | undefined =>
   // Precision 0 is what a `numeric` without one reports.
-  Number(match[1]) > 0 ? { class: 'decimal', scale: Number(match[2]) } : undefined;
+  Number(match[1]) > 0 ? { class: 'decimal', digits: Number(match[1]), scale: Number(match[2]) } : undefined;
+
+const text = ([type]: RegExpExecArray): ColumnType => {
+  const length = /\((\d+)\)/.exec(type)?.[1];
+
+  return length === undefined ? { class: 'text' } : { class: 'text', length: Number(length) };
+};
 
 /** A managed connection reports the Postgres word on every driver, so this list holds those of the blueprint too. */
 const PGSQL: readonly Rule[] = [
@@ -71,7 +80,7 @@ const PGSQL: readonly Rule[] = [
   [/^(bigint|int8)$/, signed(64)],
   [/^(double precision|float8)$/, of('float')],
   [/^numeric\((\d+), ?(\d+)\)$/, decimal],
-  [/^(text|bpchar|citext|varchar(\(\d+\))?)$/, of('text')],
+  [/^(text|bpchar|citext|varchar(\(\d+\))?)$/, text],
   [/^(boolean|bool)$/, of('boolean')],
   [/^(timestamptz\(3\)|timestamp|timestamptz)$/, of('time')],
   [/^date$/, of('date')],
@@ -84,7 +93,7 @@ const SQLITE: readonly Rule[] = [
   [/^(integer|int|bigint|smallint)$/, signed(64)],
   [/^(real|double|float|double precision)$/, of('float')],
   [/^(?:numeric|decimal)\((\d+), ?(\d+)\)$/, decimal],
-  [/^(text|clob|(varchar|char)(\(\d+\))?)$/, of('text')],
+  [/^(text|clob|(varchar|char)(\(\d+\))?)$/, text],
   [/^(boolean|bool)$/, of('boolean')],
   [/^(datetime|timestamp|timestamptz)(\(\d+\))?$/, of('time')],
   [/^date$/, of('date')],
@@ -100,7 +109,7 @@ const MYSQL: readonly Rule[] = [
   [/^(tinyint|smallint|mediumint|int|bigint)( unsigned)?$/, (match) => (match[2] ? unsigned : signed)(MYSQL_BITS[match[1]!]!)],
   [/^double( unsigned)?$/, of('float')],
   [/^decimal\((\d+),(\d+)\)( unsigned)?$/, decimal],
-  [/^(varchar\(\d+\)|char\(\d+\)|tinytext|text|mediumtext|longtext)$/, of('text')],
+  [/^(varchar\(\d+\)|char\(\d+\)|tinytext|text|mediumtext|longtext)$/, text],
   [/^(datetime|timestamp)(\(\d+\))?$/, of('time')],
   [/^date$/, of('date')],
   [/^(binary\(\d+\)|varbinary\(\d+\)|tinyblob|blob|mediumblob|longblob)$/, of('bytes')],
@@ -154,6 +163,13 @@ const IN_KYSELY = `As a value or in a list of a Kysely query, it comes from the 
 export const asJson = (): never => {
   throw new TypeError(
     `A query or an expression of \`@marmeon/database/query\` cannot be turned into JSON: call rows() to get its rows (on named sources, select() first). ${IN_KYSELY}`,
+  );
+};
+
+/** {@link asJson} for a write, which has not run yet. */
+export const writeAsJson = (): never => {
+  throw new TypeError(
+    `An insert, update or delete of \`@marmeon/database/query\` cannot be turned into JSON: run it, and pass what it gave. ${IN_KYSELY}`,
   );
 };
 
@@ -312,12 +328,18 @@ export function decimalText(text: string, scale: number, label: string): string 
   return scale ? `${whole}.${fraction.padEnd(scale, '0')}` : whole;
 }
 
-/** Checks a value against the class of what it is compared with, and returns what is bound for it. */
-export function bound(value: Bound, type: ColumnType, label: string, dialect: Dialect): unknown {
+/** Checks a value against the class of what it is compared with, or of the column that takes it, and returns what is bound for it. */
+export function bound(
+  value: Bound,
+  type: ColumnType,
+  label: string,
+  dialect: Dialect,
+  cannot: 'be compared with' | 'take' = 'be compared with',
+): unknown {
   assertComparable(type, label);
   // Never the value itself in a message: it can be a secret.
   const refuse = (what: string): never => {
-    throw new TypeError(`${label} holds ${holds(type)} and cannot be compared with ${what}, so the query was not sent.`);
+    throw new TypeError(`${label} holds ${holds(type)} and cannot ${cannot} ${what}, so the query was not sent.`);
   };
 
   switch (type.class) {

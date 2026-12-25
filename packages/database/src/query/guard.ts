@@ -20,8 +20,11 @@ export type Position =
   | 'distinct'
   | 'aggregate'
   | 'relation'
+  /** What is written into a secret column, and into any other one. */
   | 'assign-secret'
-  | 'assign-plain';
+  | 'assign-plain'
+  /** The column that is written, not read. */
+  | 'target';
 
 const PLAIN: readonly ExpressionKind[] = [
   'column',
@@ -55,6 +58,10 @@ const PLACES: ReadonlyMap<Position, ReadonlySet<ExpressionKind>> = new Map<Posit
   ['aggregate', new Set(PLAIN)],
   // Everything inside a relation, its conditions and its order among it: the rows are data the app hands on.
   ['relation', new Set(PLAIN)],
+  ['assign-secret', new Set([...PLAIN, ...ASKED])],
+  // The answer of equalsHash() tells nothing to whoever holds the hash.
+  ['assign-plain', new Set([...PLAIN, 'equals-hash'])],
+  ['target', new Set(['column'])],
 ]);
 
 export const mayStand = (position: Position, kind: ExpressionKind): boolean => PLACES.get(position)?.has(kind) ?? false;
@@ -64,7 +71,13 @@ export const mayStand = (position: Position, kind: ExpressionKind): boolean => P
  * what a nested select finds decides what its value is.
  */
 export const below = (outer: Position, part: 'condition' | 'order' | 'group' | 'distinct' | 'aggregate' | 'relation'): Position =>
-  outer === 'output' || outer === 'condition' ? part : outer;
+  outer === 'output' ||
+  outer === 'condition' ||
+  outer === 'assign-secret' ||
+  // What compares rows, and a relation, refuse all that this one does, and equalsHash() too.
+  (outer === 'assign-plain' && part !== 'condition')
+    ? part
+    : outer;
 
 /** Throws unless a query may name the column so, there. A connection another tool manages knows no secret column. */
 export function checkColumn(metadata: SchemaMetadata, table: string, column: string, naming: Naming, position: Position): void {
@@ -73,7 +86,7 @@ export function checkColumn(metadata: SchemaMetadata, table: string, column: str
 
 /** {@link checkColumn} for a column of a query that is read like a table: `secret` where that query asked for one. */
 export function checkNamed(secret: boolean, label: string, naming: Naming, position: Position, read?: 'from a query'): void {
-  if (mayStand(position, naming) && (naming !== 'column' || !secret)) return;
+  if (mayStand(position, naming) && (naming !== 'column' || !secret || position === 'target')) return;
   const computed = read !== undefined && naming === 'column' && (position === 'output' || position === 'condition');
   const why = computed ? FROM_A_QUERY[position] : reason(position);
 
@@ -124,6 +137,10 @@ function reason(position: Position): string {
       return `an aggregate of this query reads it. What it gives can tell what the secrets of many rows hold, so ${IN_CODE} compute in your code.`;
     case 'relation':
       return 'a relation, as related(), many() and one() give it, never holds a secret, nor rows that a secret chose or sorted. reveal() and equalsHash() are refused there too: read the column with a query of its own.';
+    case 'assign-secret':
+      return 'this query writes it into a secret column without asking. Ask for it with reveal().';
+    case 'assign-plain':
+      return 'this query writes it, or what it decides, into a column that is not secret, which everyone who reads that one could see. A secret goes only into a secret column.';
     default:
       return 'it cannot stand here.';
   }

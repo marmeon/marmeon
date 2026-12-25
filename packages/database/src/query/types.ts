@@ -16,7 +16,7 @@ declare const RELATED: unique symbol;
 /** Flattens an intersection, so an editor shows the columns and not how they were computed. */
 type Flat<T> = { [K in keyof T]: T[K] } & {};
 export type Present<T> = Exclude<T, null | undefined>;
-type SelectOf<C> = C extends { readonly __select__: infer S } ? S : C;
+export type SelectOf<C> = C extends { readonly __select__: infer S } ? S : C;
 type HiddenKeys<T> = T extends unknown ? { [K in keyof T]-?: [SelectOf<T[K]>] extends [never] ? K : never }[keyof T] : never;
 /** Of a union of tables, the columns that every one of them lets be read. */
 type ReadableKeys<T> = Exclude<keyof T, HiddenKeys<T>>;
@@ -24,7 +24,7 @@ type ReadableKeys<T> = Exclude<keyof T, HiddenKeys<T>>;
 /** What a value of type `T` is compared with. Never `null`: `= null` matches no row, `isNull()` says it. */
 export type Operand<T> = Present<T> | Big<T> | Expr<Present<T> | null>;
 /** A whole number beyond 2^53 is given as a `bigint`. */
-type Big<T> = [Extract<T, number>] extends [never] ? never : bigint;
+export type Big<T> = [Extract<T, number>] extends [never] ? never : bigint;
 
 /** Anything a selection takes. */
 export interface Value<out T> {
@@ -94,6 +94,10 @@ interface NoRows {
 /** Marks what `reveal()` gave, so `orderBy()` does not take it. */
 interface Marked {
   readonly [REVEALED]: true;
+}
+/** Not what `reveal()` gave. */
+export interface Unmarked {
+  readonly [REVEALED]?: never;
 }
 /** What `reveal()` gives: the value of a secret column, which `orderBy()` does not take. */
 export interface Revealed<out T, out A = unknown> extends Expr<T, A>, Marked {}
@@ -195,7 +199,13 @@ export interface WithheldColumn {
 }
 
 /** Of the column types only `JsonColumn` is written as text and read as something else. */
-type IsJson<S, U> = [U] extends [never] ? false : [U] extends [string] ? ([S] extends [string | null] ? false : true) : false;
+export type IsJson<S, U> = [U] extends [never]
+  ? false
+  : [U] extends [string]
+    ? [S] extends [string | null]
+      ? false
+      : true
+    : false;
 
 /** What the `null` of a nullable column becomes: the same kind of expression as the column beside it. */
 type NullOf<Whole, N> = true extends (
@@ -292,7 +302,7 @@ type IsUnion<T, U = T> = [T] extends [never] ? false : T extends unknown ? ([U] 
 type One<J> = IsUnion<keyof J> extends true ? { readonly 'name one source': never } : unknown;
 
 /** `from` takes one table name: the rows of a union would have the columns of either. A name that is generic is let through. */
-type OneName<T> = IsUnion<T> extends true ? { readonly 'name one table': never } : unknown;
+export type OneName<T> = IsUnion<T> extends true ? { readonly 'name one table': never } : unknown;
 
 /** What `select()` returns: the names of a row and what each holds. */
 export type Selection = Readonly<Record<string, Value<unknown> | undefined>> & { readonly [SOURCE]?: never };

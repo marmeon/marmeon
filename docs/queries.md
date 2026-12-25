@@ -4,8 +4,7 @@
 
 You read and write data with Kysely's query builder, typed by your app's tables. A **repository** is an optional class for one
 table that keeps its queries in one place: rows go in, rows come out, and nothing happens that you did not call. There is no
-lazy loading and no saving behind your back. An [experimental query builder](query-builder.md) names columns as values instead,
-for reads.
+lazy loading and no saving behind your back. An [experimental query builder](query-builder.md) names columns as values instead.
 
 ```ts title="modules/notes/NoteRepository.ts"
 import { Repository } from '@marmeon/database';

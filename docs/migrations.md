@@ -1299,12 +1299,13 @@ Not covered by Kysely's builder, like raw SQL:
 
 A query that uses a secret column in one of these ways is yours to review, as raw SQL is.
 
-The experimental builder of `@marmeon/database/query` is stricter. It refuses a secret column that a query names without
-`reveal()` or `equalsHash()`, also in a condition, a join or an order. No order, group, `distinct()`, aggregate,
-`related()`, `many()` or `one()` takes either of the two, see [secret columns](query-builder.md#secret-columns). It does
-not read the text of `sql` either. With both builders, rows without an order, and rows that tie in one, may come back in
-the order of a secret column that has an index. Only an order that leaves no two rows equal hides it: end it in the
-primary key, and with joins in the primary key of every table in the query.
+The experimental builder of `@marmeon/database/query` is stricter. It refuses to read, compare, sort or group by a secret column without
+`reveal()` or `equalsHash()`, also in a condition or a join. No order, group, `distinct()`, aggregate,
+`related()`, `many()` or `one()` takes either of the two, and a secret is written only into a secret column, see
+[secret columns](query-builder.md#secret-columns). The column that `values()` or `set()` writes to needs no `reveal()`:
+pass them only fields you have validated. The builder does not read the text of `sql`. With both builders, rows without
+an order, and rows that tie in one, may come back in the order of a secret column that has an index. Only an order that
+leaves no two rows equal hides it: end it in the primary key, and with joins in the primary key of every table in the query.
 
 The starter kit's `UserRepository` is that place. It checks a password at sign-in, and the hash travels next to the user, never
 inside it:

@@ -36,16 +36,17 @@ import {
   type SelectNode,
   type Source,
 } from './nodes.ts';
-import { render } from './render.ts';
+import { render, renderWrite } from './render.ts';
 import { runStatement } from './statement.ts';
+import { assign, insert, remove, update, type WriteNode } from './write-nodes.ts';
 
 // Every way to put a secret column into a tree, one level and two levels down. The cases on Postgres and MySQL run in
 // `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and MARMEON_TEST_MYSQL_URL.
 
 const HASH = 'ab'.repeat(32);
 
-// One source for every tree: the nodes of a column name it by identity.
-const u = source('twin_users', 'u', true);
+// One source for every tree: the nodes of a column name it by identity. Without a name of its own, as a write takes it.
+const u = source('twin_users', 'twin_users', false);
 let aliases = 0;
 
 /** A select of its own, used as a value. */
@@ -293,8 +294,20 @@ const fits = (name: string, wrapper: Wrapper, part: Type) =>
       ? OVER_A_NUMBER.includes(name)
       : wrapper.takes === 'any' || wrapper.takes === part;
 
-type Place = 'output' | 'where' | 'on' | 'order';
-const PLACES: Record<Place, (x: ExpressionNode) => SelectNode> = {
+type Place = 'output' | 'where' | 'on' | 'order' | 'into a secret column' | 'into a plain column' | 'where of a write';
+/** Text whatever stands in it: the column has to take it. */
+const written = (x: ExpressionNode) => sqlPiece(['case when ', " is null then 'a' else 'b' end"], [x]);
+const changed = (over: Partial<Parameters<typeof update>[0]>) =>
+  update({
+    table: u,
+    set: [assign('name', param('a'))],
+    where: undefined,
+    all: true,
+    omitted: [],
+    returning: undefined,
+    ...over,
+  });
+const PLACES: Record<Place, (x: ExpressionNode) => SelectNode | WriteNode> = {
   output: (x) => select({ from: u, columns: [output('x', x)] }),
   where: (x) => select({ from: u, columns: [output('x', column(u, 'id'))], where: nullCheck(true, x) }),
   on: (x) =>
@@ -304,6 +317,10 @@ const PLACES: Record<Place, (x: ExpressionNode) => SelectNode> = {
       joins: [join('left', source('twin_posts', 'p', true), nullCheck(true, x))],
     }),
   order: (x) => select({ from: u, columns: [output('x', column(u, 'id'))], order: [order(x, 'desc')] }),
+  'into a secret column': (x) => changed({ set: [assign('token', written(x))] }),
+  'into a plain column': (x) => changed({ set: [assign('name', written(x))] }),
+  'where of a write': (x) =>
+    changed({ where: logic('and', [compare('gt', column(u, 'id'), param(0)), nullCheck(true, x)]), all: false }),
 };
 
 type Leaf = 'naked' | 'revealed' | 'equals-hash' | 'plain';
@@ -322,10 +339,12 @@ const GROUPED = `this query groups by it or by what is computed from it. The gro
 const DISTINCT = `distinct() compares what this query selects. The rows that are left tell which ones hold the same secret, so reveal() and equalsHash() are refused here too: select the column with reveal() and without distinct(), and compare in your code. ${NOT_SENT}`;
 const AGGREGATED = `an aggregate of this query reads it. What it gives can tell what the secrets of many rows hold, so reveal() and equalsHash() are refused here too: select the column with reveal() and compute in your code. ${NOT_SENT}`;
 const SORTED = `this query sorts by it or by what is computed from it. The order of the rows tells what a secret holds, so reveal() and equalsHash() are refused here too: select the column with reveal() and sort in your code. ${NOT_SENT}`;
+const INTO_SECRET = `this query writes it into a secret column without asking. Ask for it with reveal(). ${NOT_SENT}`;
+const INTO_PLAIN = `this query writes it, or what it decides, into a column that is not secret, which everyone who reads that one could see. A secret goes only into a secret column. ${NOT_SENT}`;
 const NAKED = '[marmeon:D9] twin_users.token is a secret column, and ';
 
 /** Where the column of a refused tree stands. */
-type Stands = 'output' | 'condition' | Compares;
+type Stands = 'output' | 'condition' | 'assign-secret' | 'assign-plain' | Compares;
 const RELATED = `a relation, as related(), many() and one() give it, never holds a secret, nor rows that a secret chose or sorted. reveal() and equalsHash() are refused there too: read the column with a query of its own. ${NOT_SENT}`;
 /** What a place that compares the rows says to each way to name the column. */
 const compared = (why: string) => ({
@@ -336,6 +355,8 @@ const compared = (why: string) => ({
 const REFUSALS: Record<Stands, Partial<Record<Leaf, string>>> = {
   output: { naked: NAKED + SELECTED },
   condition: { naked: NAKED + CONDITION },
+  'assign-secret': { naked: NAKED + INTO_SECRET },
+  'assign-plain': { naked: NAKED + INTO_PLAIN, revealed: compared(INTO_PLAIN).revealed },
   order: compared(SORTED),
   group: compared(GROUPED),
   distinct: compared(DISTINCT),
@@ -349,19 +370,27 @@ interface Tree {
   leaf: Leaf;
   /** The names of the wrappers, outermost first. */
   wrappers: readonly string[];
-  query(): SelectNode;
+  query(): SelectNode | WriteNode;
 }
 
 const COMPARING: readonly Stands[] = ['order', 'group', 'distinct', 'aggregate', 'relation'];
 const CONDITIONS = ['select where', 'select on', 'select having', 'exists where', 'derived where', 'countOf where', 'has where'];
 
+const STARTS: Partial<Record<Place, Stands>> = {
+  output: 'output',
+  order: 'order',
+  'into a secret column': 'assign-secret',
+  'into a plain column': 'assign-plain',
+};
+
 /** The outermost place that compares the rows holds for what is below it; else the innermost condition of a nested select decides. */
 function standsAt(place: Place, wrappers: readonly string[]): Stands {
-  let stands: Stands = place === 'output' ? 'output' : place === 'order' ? 'order' : 'condition';
+  let stands: Stands = STARTS[place] ?? 'condition';
 
   for (const name of wrappers) {
     if (COMPARING.includes(stands)) continue;
-    stands = COMPARES.get(name) ?? (CONDITIONS.includes(name) ? 'condition' : stands);
+    // A condition decides what is written too.
+    stands = COMPARES.get(name) ?? (CONDITIONS.includes(name) && stands !== 'assign-plain' ? 'condition' : stands);
   }
 
   return stands;
@@ -419,7 +448,7 @@ const groups = places.flatMap((place) =>
 
 it('generates every tree of one and of two levels', () => {
   expect(WRAPPERS).toHaveLength(35);
-  expect(bare.length + groups.reduce((sum, group) => sum + group.trees.length, 0)).toBe(8229);
+  expect(bare.length + groups.reduce((sum, group) => sum + group.trees.length, 0)).toBe(14_130);
 });
 
 describe.each(drivers)('a secret column in every part of a tree, on %s', (driver) => {
@@ -443,12 +472,19 @@ describe.each(drivers)('a secret column in every part of a tree, on %s', (driver
     stop = connections.onQuery((event) => void log.push(event));
   });
 
-  const run = (query: SelectNode) => runStatement(db, 'select', (metadata) => render(query, metadata));
+  const run = (query: SelectNode | WriteNode) =>
+    query.kind === 'select'
+      ? runStatement(db, 'select', (metadata) => render(query, metadata))
+      : runStatement(db, 'write', (metadata) => renderWrite(query, metadata));
 
   async function judge({ path, place, leaf, wrappers, query }: Tree): Promise<void> {
     const stands = standsAt(place, wrappers);
 
-    if (leaf === 'naked' || (leaf !== 'plain' && COMPARING.includes(stands))) {
+    if (
+      leaf === 'naked' ||
+      (leaf === 'revealed' && stands === 'assign-plain') ||
+      (leaf !== 'plain' && COMPARING.includes(stands))
+    ) {
       log.length = 0;
       await expect(run(query()), path).rejects.toThrow(new TypeError(REFUSALS[stands][leaf]!));
       expect(log, path).toEqual([]);
@@ -456,8 +492,11 @@ describe.each(drivers)('a secret column in every part of a tree, on %s', (driver
       return;
     }
 
-    const { secrets } = render(query(), connections.metadata());
+    const tree = query();
+    const { secrets, askedSecret } =
+      tree.kind === 'select' ? render(tree, connections.metadata()) : renderWrite(tree, connections.metadata());
 
+    expect(askedSecret, path).toBe(leaf !== 'plain');
     // `on` is that of a left join here: a revealed column in it marks every output.
     expect([...secrets], path).toEqual(leaf === 'revealed' && (place === 'output' || place === 'on') ? ['x'] : []);
   }
@@ -469,6 +508,49 @@ describe.each(drivers)('a secret column in every part of a tree, on %s', (driver
   });
 
   it.each(bare)('$path', judge);
+
+  const UNKNOWN = 'The query holds a part this renderer does not know, so it was not sent.';
+  const name = assign('name', param('a'));
+  const inserted = (rows: (typeof name)[][]) => insert({ table: u, rows, part: false, omitted: [], returning: undefined });
+  const chosen = compare('eq', column(u, 'id'), param(1));
+  const MADE_ALWAYS: [string, () => WriteNode][] = [
+    ['a written table under another name', () => changed({ table: source('twin_users', 'other', false) })],
+    ['a written table that is named', () => changed({ table: source('twin_users', 'twin_users', true) })],
+    ['an insert of no row', () => inserted([])],
+    ['a row that names a column twice', () => inserted([[name, name]])],
+    ['all() beside a condition, of an update', () => changed({ where: chosen, all: true })],
+    ['all() beside a condition, of a delete', () => remove({ table: u, where: chosen, all: true, returning: undefined })],
+    ['an update of nothing', () => changed({ set: [] })],
+    ['an update of a column twice', () => changed({ set: [name, name] })],
+  ];
+  const MADE_BY_HAND: typeof MADE_ALWAYS = [
+    ...MADE_ALWAYS,
+    // MySQL refuses any returning() first.
+    ...(driver === 'mysql' ? [] : ([['returning() of nothing', () => changed({ returning: [] })]] as typeof MADE_ALWAYS)),
+  ];
+
+  it.each(MADE_BY_HAND)('a tree made by hand: %s', async (_, tree) => {
+    log.length = 0;
+    await expect(run(tree())).rejects.toThrow(new TypeError(UNKNOWN));
+    expect(log).toEqual([]);
+  });
+
+  // The builder never puts rows of different columns into one statement where a database has no word for a default.
+  it.runIf(driver === 'sqlite')('a tree made by hand: rows of different columns in one statement', async () => {
+    log.length = 0;
+    await expect(run(inserted([[name, assign('id', param(1))], [name]]))).rejects.toThrow(new TypeError(UNKNOWN));
+    expect(log).toEqual([]);
+  });
+
+  it.runIf(driver === 'pgsql')('a returned name Postgres would cut is refused by the renderer too', async () => {
+    const long = 'n'.repeat(64);
+
+    log.length = 0;
+    await expect(run(changed({ returning: [output(long, column(u, 'id'))] }))).rejects.toThrow(
+      `"${long}" cannot be the name of a selected value`,
+    );
+    expect(log).toEqual([]);
+  });
 
   it('refuses an aggregate of rows that reveal() chose, sorted by and read like a table', async () => {
     const chosen = (parts: Partial<SelectNode> = {}) => {
@@ -550,8 +632,9 @@ describe('the table of what may stand where', () => {
     distinct: PLAIN,
     aggregate: PLAIN,
     relation: PLAIN,
-    'assign-secret': [],
-    'assign-plain': [],
+    'assign-secret': ALL,
+    'assign-plain': [...PLAIN, 'equals-hash'],
+    target: ['column'],
   } satisfies Record<Position, ExpressionKind[]>;
 
   it('the table is this', () => {
@@ -566,7 +649,7 @@ describe('the table of what may stand where', () => {
   });
 });
 
-describe.each(drivers)('a position nothing in a tree sets yet, on %s', (driver) => {
+describe.each(drivers)('the position of a column that is written, on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
 
@@ -579,27 +662,27 @@ describe.each(drivers)('a position nothing in a tree sets yet, on %s', (driver) 
   });
   afterAll(() => close());
 
-  const namings: Naming[] = ['column', 'revealed', 'equals-hash'];
-  const ASKED: Record<Naming, string> = {
-    column: ' is a secret column',
+  const ASKED = {
     revealed: ' is asked for with reveal()',
     'equals-hash': ' is asked for with equalsHash()',
   };
-  const refusal = (of: string) => new TypeError(`[marmeon:D9] ${of}, and it cannot stand here. ${NOT_SENT}`);
 
-  it('the assignments refuse everything, and what compares rows holds for all below it', () => {
-    const check = (name: string, naming: Naming, position: Position) => () =>
-      checkColumn(connections.metadata(), 'twin_users', name, naming, position);
+  it('asks for no value, and what compares rows, and a relation, hold for all below them', () => {
+    const check = (naming: Naming) => () => checkColumn(connections.metadata(), 'twin_users', 'token', naming, 'target');
 
-    for (const position of ['assign-secret', 'assign-plain'] as const)
-      for (const naming of namings)
-        expect(check('token', naming, position), `${position} ${naming}`).toThrow(refusal(`twin_users.token${ASKED[naming]}`));
+    for (const naming of ['revealed', 'equals-hash'] as const)
+      expect(check(naming), naming).toThrow(
+        new TypeError(`[marmeon:D9] twin_users.token${ASKED[naming]}, and it cannot stand here. ${NOT_SENT}`),
+      );
+    expect(check('column')).not.toThrow();
 
-    for (const position of ['order', 'group', 'distinct', 'aggregate', 'relation', 'assign-secret', 'assign-plain'] as const)
-      for (const part of ['condition', 'order', 'group', 'distinct', 'aggregate', 'relation'] as const)
-        expect(below(position, part), `${part} below ${position}`).toBe(position);
+    const parts = ['condition', 'order', 'group', 'distinct', 'aggregate', 'relation'] as const;
 
-    for (const position of ['assign-secret', 'assign-plain'] as const)
-      expect(check('name', 'column', position), position).toThrow(refusal('twin_users.name'));
+    for (const position of ['order', 'group', 'distinct', 'aggregate', 'relation', 'target'] as const)
+      for (const part of parts) expect(below(position, part), `${part} below ${position}`).toBe(position);
+
+    // A relation in a written value is one like any other, and what only chooses rows there still decides what is written.
+    for (const part of parts) expect(below('assign-secret', part), part).toBe(part);
+    for (const part of parts) expect(below('assign-plain', part), part).toBe(part === 'condition' ? 'assign-plain' : part);
   });
 });

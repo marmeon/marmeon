@@ -48,8 +48,8 @@ function schema(tables: number, source: string): string {
   ].join('\n');
 }
 
-/** The kinds of query in turn, each with the row it has to give, so the compiler works out every row. */
-const KINDS: readonly ((x: number, y: number, z: number) => readonly [row: string, query: string])[] = [
+/** The kinds of query in turn, each with the row it has to give, so the compiler works out every row. `own` is a table the root may write. */
+const KINDS: readonly ((x: number, y: number, z: number, own: number) => readonly [row: string, query: string])[] = [
   (x) => [
     `{ id: number; name: string; title: string | null }`,
     `db.from('t${x}').where((t) => t.id.eq(1)).select((t) => ({ id: t.id, name: t.name, title: t.title }))`,
@@ -101,6 +101,20 @@ const KINDS: readonly ((x: number, y: number, z: number) => readonly [row: strin
     `db.from({ a: 't${x}' }).select(({ a }) => ({ id: a.id, list: many(db.from({ b: 't${y}' }).where(({ b }) => b.parent_id.eq(a.id)).select(({ b }) => ({ id: b.id, title: b.title }))), ` +
       `last: one(db.from('t${z}').where((c) => c.parent_id.eq(a.id)).orderBy((c) => c.id, 'desc').select((c) => ({ at: c.created_at }))) }))`,
   ],
+  (_x, _y, _z, own) => [
+    `{ id: number; name: string; created_at: string }`,
+    `db.insertInto('t${own}').values([{ parent_id: 1, name: 'a', status: 'draft', price: 5 }, { parent_id: 1, name: 'b', status: 'live', price: 5, title: null, updated_at: new Date() }])` +
+      `.returning((t) => ({ id: t.id, name: t.name, created_at: t.created_at }))`,
+  ],
+  (_x, y, _z, own) => [
+    `{ id: number; views: number }`,
+    `db.update('t${own}').set((t) => ({ views: sql<number>\`\${t.views} + 1\`, title: t.name, owner_id: db.from('t${y}').select((b, fn) => ({ n: fn.max(b.id) })).asValue() }))` +
+      `.where((t) => t.id.eq(1)).returning((t) => ({ id: t.id, views: t.views }))`,
+  ],
+  (_x, y, _z, own) => [
+    `{ id: number }`,
+    `db.deleteFrom('t${own}').where((t) => t.status.eq('draft')).where((t) => not(exists(db.from('t${y}').where((b) => b.parent_id.eq(t.id))))).returning((t) => ({ id: t.id }))`,
+  ],
 ];
 
 /** The lines that declare `db` in a file of queries, and what the schema adds for them. */
@@ -151,16 +165,19 @@ async function instantiations(directory: string, tables: number, queries: number
   for (let file = 0; file < files; file++) {
     const lines = [
       ...declared(root, source, file),
-      `import { all, coalesce, countOf, exists, has, many, one, or, related, sql } from '${source}/query/index.ts';`,
+      `import { all, coalesce, countOf, exists, has, many, not, one, or, related, sql } from '${source}/query/index.ts';`,
       'declare const text: string | undefined;',
-      'void [db, text, all, coalesce, countOf, exists, has, many, one, or, related, sql];',
+      'void [db, text, all, coalesce, countOf, exists, has, many, not, one, or, related, sql];',
     ];
-    const read = root === 'modules' ? visibleTo(tables, file) : Array.from({ length: tables }, (_, i) => i);
+    const every = Array.from({ length: tables }, (_, i) => i);
+    const read = root === 'modules' ? visibleTo(tables, file) : every;
+    // Without those that have a secret, which an insert would have to name.
+    const written = every.filter((i) => i % 10 !== 0 && (root !== 'modules' || Math.floor(i / owned(tables)) === file));
 
     for (let i = file * perFile; i < Math.min((file + 1) * perFile, queries); i++) {
       // Steps that share no factor with the number of tables a root reads, so the queries spread over all of them.
       const [x, y, z] = [i * 7, i * 11 + 1, i * 13 + 2].map((step) => read[step % read.length]!);
-      const [row, query] = KINDS[i % KINDS.length]!(x!, y!, z!);
+      const [row, query] = KINDS[i % KINDS.length]!(x!, y!, z!, written[(i * 7) % written.length]!);
 
       lines.push(`export const q${i}: Promise<${row}[]> = ${query}.rows();`);
     }

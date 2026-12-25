@@ -2,9 +2,10 @@ import { token } from '@marmeon/core';
 import type { Connection, Transaction } from '../builder.ts';
 import { Connections } from '../connections.ts';
 import type { ExposedTables, ModuleDatabase, Modules, ModuleTables, OwnedTables, TableOwners, Tables } from '../types.ts';
-import { readsOn } from './builder.ts';
 import { usableMetadata } from './statement.ts';
 import type { ReadsOf, Reads, SqlExpr } from './types.ts';
+import type { Writes, WritesOf } from './write-types.ts';
+import { databaseOn } from './writes.ts';
 
 declare const WRITES: unique symbol;
 
@@ -15,10 +16,8 @@ type OneRow<T> = unknown extends T
     ? unknown
     : { readonly 'sql<…> names what one row holds, such as sql<{ id: number }>': never };
 
-/**
- * Where a query starts. `Read` are the tables it reads, `Write` those a write may touch; the builder only reads today.
- */
-export interface QueryRoot<Read, Write> extends Reads<Read> {
+/** Where a query starts. `Read` are the tables it reads, `Write` those it inserts into, updates and deletes from. */
+export interface QueryRoot<Read, Write> extends Reads<Read>, Writes<Write> {
   readonly [WRITES]?: Write;
   /**
    * The rows of a whole statement in `sql`, as they come from a raw query. Nobody reads its text: not for secret columns, and not for
@@ -43,7 +42,7 @@ export type WritableTables<All, Owners, M extends string> = {
 
 /**
  * The default connection with the query builder of this entry point, typed by the app's tables: `constructor(db: Database)`. With
- * the name of a module it reads the module's own tables and those other modules expose; the boundary is a type. A statement joins
+ * the name of a module it reads the module's own tables and those other modules expose, and writes only its own; the boundary is a type. A statement joins
  * an open transaction. See `docs/query-builder.md#getting-the-database`.
  */
 export type Database<M extends keyof Modules & string = never> = [M] extends [never]
@@ -58,19 +57,19 @@ export const Database = token<QueryRoot<Tables, Tables>>('@marmeon/database/quer
  * a name beside a handle, a handle without Marmeon's plugins or with another one, and anything else. See
  * `docs/query-builder.md#getting-the-database`.
  */
-export function databaseOf<DB = Tables>(connections: Connections, name?: string): QueryRoot<ReadsOf<DB>, DB>;
+export function databaseOf<DB = Tables>(connections: Connections, name?: string): QueryRoot<ReadsOf<DB>, WritesOf<DB>>;
 export function databaseOf<All, Owners, Exposed, M extends string, Foreign>(
   database: ModuleDatabase<All, Owners, Exposed, M, Foreign>,
 ): QueryRoot<ReadsOf<ModuleTables<All, Owners, Exposed, M>, All>, WritableTables<All, Owners, M>>;
-export function databaseOf<DB>(connection: Connection<DB> | Transaction<DB>): QueryRoot<ReadsOf<DB>, DB>;
-export function databaseOf(given: unknown, name?: unknown): Reads<any> {
+export function databaseOf<DB>(connection: Connection<DB> | Transaction<DB>): QueryRoot<ReadsOf<DB>, WritesOf<DB>>;
+export function databaseOf(given: unknown, name?: unknown): Reads<any> & Writes<any> {
   if (given instanceof Connections) {
     if (name !== undefined && typeof name !== 'string')
       throw new TypeError("databaseOf() takes the name of a connection as text: databaseOf(connections, 'reporting').");
     // Here, not at the first query: a name that is not configured.
     given.options(name);
 
-    return readsOn(() => given.get(name));
+    return databaseOn(() => given.get(name));
   }
 
   if (!isHandle(given))
@@ -83,7 +82,7 @@ export function databaseOf(given: unknown, name?: unknown): Reads<any> {
     );
   usableMetadata(given);
 
-  return readsOn(() => given);
+  return databaseOn(() => given);
 }
 
 const isHandle = (given: unknown): given is Connection<any> =>

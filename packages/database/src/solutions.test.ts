@@ -36,7 +36,9 @@ describe('the database solutions tied to an error code', () => {
         found.map((solution) => solution.docs),
         position,
       ).toEqual(['docs/query-builder.md#secret-columns']);
-      expect(found[0]!.title, position).toBe('Ask for the secret column with reveal() or equalsHash()');
+      expect(found[0]!.title, position).toBe(
+        'Read a secret column with reveal() or equalsHash(), and write a secret only into a secret column',
+      );
     }
   });
 

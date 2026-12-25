@@ -32,6 +32,7 @@ import {
   type Comparison,
   type ExpressionNode,
   type JoinType,
+  type OutputNode,
   type ParamNode,
   type SelectNode,
   type Source,
@@ -65,7 +66,8 @@ type Members<T> = { readonly [K in keyof T & string]: unknown };
 /**
  * SECURITY: every object of the builder reaches its class through `constructor`. Without this key, and with the classes frozen
  * and their trees in `#` fields, no tree of another maker gets to the renderer: a mistake, a cast or data from outside cannot
- * name a secret without `reveal()` or `equalsHash()`. The promise ends there: code in the same process that patches built-ins,
+ * read, compare, sort or group by a secret without `reveal()` or `equalsHash()`. The column that `values()` or `set()` writes to
+ * needs neither, so those take validated fields only. The promise ends there: code in the same process that patches built-ins,
  * publishes another schema or uses the connection directly is not stopped.
  */
 const OWN = Symbol('own');
@@ -101,10 +103,11 @@ abstract class BuilderObject {
   }
 }
 
-// The trees are read by functions of this module: a method or a static that gives or takes one could be called by anyone.
+// The trees are read by functions of this package: a method or a static that gives or takes one could be called by anyone.
 let nodeOf: (value: unknown) => ExpressionNode | undefined;
 let nodeIn: (query: Unawaited) => SelectNode;
 let connectionOf: (query: Unawaited) => Connection;
+let rootConnection: (root: Root) => Connection;
 
 const sourceMessage = (value: object) => `${quotedName(sources.get(value)!.alias)} is a source: name one of its columns.`;
 
@@ -123,7 +126,9 @@ function refuseForeign(value: unknown): void {
   if (BuilderObject.is(value)) {
     if (!nodeOf(value))
       throw new TypeError(
-        'A query cannot be used as a value of another query: call asValue() on it, pass it to in() or exists(), or read it with from().',
+        isQuery(value)
+          ? 'A query cannot be used as a value of another query: call asValue() on it, pass it to in() or exists(), or read it with from().'
+          : 'An insert, update or delete cannot be a part of another query: run it, and pass what it gave.',
       );
   } else if (hasNode(value)) mixedIn();
 }
@@ -296,7 +301,7 @@ function expressionIn(value: unknown, takes: string): ExpressionNode {
   throw new TypeError(`${takes}, not ${returned(value)}.`);
 }
 
-function expressionOf(value: unknown, method: string, takes: string, place = ''): ExpressionNode {
+export function expressionOf(value: unknown, method: string, takes: string, place = ''): ExpressionNode {
   const node = nodeOf(value);
 
   if (node) return node;
@@ -305,7 +310,7 @@ function expressionOf(value: unknown, method: string, takes: string, place = '')
 }
 
 /** Both conditions. The parts of an `and` the app wrote itself stay one part. */
-const both = (before: ExpressionNode | undefined, part: ExpressionNode): ExpressionNode =>
+export const both = (before: ExpressionNode | undefined, part: ExpressionNode): ExpressionNode =>
   logic('and', [...(before?.kind === 'logic' && before.operator === 'and' ? before.parts : before ? [before] : []), part]);
 
 const filtered = (node: SelectNode, columns: Columns, condition: Condition): SelectNode =>
@@ -339,12 +344,14 @@ function ordered(node: SelectNode, columns: Columns, by: Computed, direction: un
   return select({ ...node, order: [...node.order, order(expression, direction, nulls)] });
 }
 
-function selected(node: SelectNode, columns: Columns, choose: Computed): SelectNode {
-  const chosen = choose(columns, aggregates);
+const selected = (node: SelectNode, columns: Columns, choose: Computed): SelectNode =>
+  select({ ...node, columns: chosenOutputs(choose(columns, aggregates), 'select') });
 
+/** What `select()` and `returning()` give, by name. */
+export function chosenOutputs(chosen: unknown, method: 'select' | 'returning'): OutputNode[] {
   if (typeof chosen !== 'object' || chosen === null || Array.isArray(chosen) || BuilderObject.is(chosen) || sources.has(chosen)) {
     refuseForeign(chosen);
-    throw new TypeError(`select() takes an object of the columns to read: the callback returned ${returned(chosen)}.`);
+    throw new TypeError(`${method}() takes an object of the columns to read: the callback returned ${returned(chosen)}.`);
   }
 
   if (hasNode(chosen)) mixedIn();
@@ -368,9 +375,9 @@ function selected(node: SelectNode, columns: Columns, choose: Computed): SelectN
     throw new TypeError(`${quotedName(name)} is no expression of this query.`);
   });
 
-  if (!outputs.length) throw new TypeError('select() takes at least one column.');
+  if (!outputs.length) throw new TypeError(`${method}() takes at least one column.`);
 
-  return select({ ...node, columns: outputs });
+  return outputs;
 }
 
 function wholeNumber(method: 'limit' | 'offset', count: unknown): number {
@@ -408,7 +415,7 @@ function namedSource(given: unknown, method: string): Source {
   return source(table, alias, true);
 }
 
-type Connection = () => Kysely<any>;
+export type Connection = () => Kysely<any>;
 
 /** A query as it stands: it is never awaited itself. */
 abstract class Unawaited extends BuilderObject {
@@ -608,7 +615,7 @@ class FromQuery extends Unawaited implements Members<FromType<unknown, {}>> {
 }
 
 /** Where a query starts. A `Database` is one of these, so it is refused where a value is meant, as every object of the builder is. */
-class Root extends BuilderObject {
+export class Root extends BuilderObject {
   readonly #connection: Connection;
 
   constructor(own: typeof OWN, connection: Connection) {
@@ -616,6 +623,10 @@ class Root extends BuilderObject {
     super();
     this.#connection = connection;
     Object.freeze(this);
+  }
+
+  static {
+    rootConnection = (root) => root.#connection;
   }
 
   override toJSON(): never {
@@ -676,7 +687,7 @@ for (const made of [BuilderObject, Expression, Unawaited, SelectQuery, TableQuer
 }
 
 /**
- * `connection` is asked for every run: after `connections.destroy()` a query then says that the app shut down. Joining a
+ * The reads without the writes; an app gets both, from `databaseOf()`. `connection` is asked for every run: after `connections.destroy()` a query then says that the app shut down. Joining a
  * transaction does not depend on it.
  */
 export function readsOn<DB>(connection: Connection): Reads<DB> {
@@ -753,7 +764,7 @@ export function sql<T = unknown>(strings: TemplateStringsArray, ...parts: readon
   return new Expression(OWN, sqlPiece(texts, nodes)) as unknown as SqlExpr<T>;
 }
 
-// For `relations.ts` alone. SECURITY: `index.ts` exports none of them, so an app reaches no tree and cannot make one.
+// For `relations.ts`, `writes.ts` and their tests alone. SECURITY: `index.ts` exports none of them, so an app reaches no tree and cannot make one.
 export {
   BuilderObject,
   checkOwn,
@@ -761,10 +772,12 @@ export {
   Expression,
   filtered,
   isQuery,
+  nodeOf,
   ordered,
   OWN,
   refuseForeign,
   returned,
+  rootConnection,
   selected,
   selecting,
   sources,
