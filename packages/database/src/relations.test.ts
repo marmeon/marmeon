@@ -3,7 +3,8 @@ import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest'
 import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Migrator, paginate, type Connections, type Json, type QueryEvent } from './index.ts';
-import { joinKeys, relationCondition, relationSelection, RelationsPlugin, textOf, unionsOf } from './relations.ts';
+import { joinKeys } from './relation-keys.ts';
+import { relationCondition, relationSelection, RelationsPlugin, textOf, unionsOf } from './relations.ts';
 import {
   expressionBuilder,
   CamelCasePlugin,

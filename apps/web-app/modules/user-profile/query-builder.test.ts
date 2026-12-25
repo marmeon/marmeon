@@ -1,9 +1,10 @@
 import { UserFactory } from '#modules/auth';
 import { Database } from '@marmeon/database';
-import { coalesce, Database as QueryDatabase, exists, not, sql } from '@marmeon/database/query';
+import { all, coalesce, countOf, Database as QueryDatabase, exists, has, not, one, related, sql } from '@marmeon/database/query';
 import { createTestApp } from '@marmeon/testing';
 import { beforeAll, expect, expectTypeOf, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
+import { ProfileLinkFactory } from './factories/ProfileLinkFactory.ts';
 import { WARM_UP_TIMEOUT, warmUpDatabase } from '../auth/warm-up.ts';
 
 beforeAll(warmUpDatabase, WARM_UP_TIMEOUT);
@@ -76,6 +77,45 @@ class SignIns {
   }
 }
 
+/** The profiles a page lists, each with what belongs to it. */
+class Profiles {
+  readonly #db: QueryDatabase<'user-profile'>;
+
+  constructor(db: QueryDatabase<'user-profile'>) {
+    this.#db = db;
+  }
+
+  linked(term?: string) {
+    return this.#db
+      .from('users')
+      .where((u) => has(u, 'profile_links', (links) => links.whereIf(term, (link, text) => link.label.contains(text))))
+      .orderBy((u) => countOf(u, 'profile_links'), 'desc')
+      .orderBy((u) => u.id)
+      .select((u) => ({
+        name: u.name,
+        total: countOf(u, 'profile_links'),
+        activity: related(u, 'login_activity', (activity) => activity.select((a) => ({ at: a.last_login_at }))),
+        links: related(u, 'profile_links', (links) =>
+          links
+            .orderBy((link) => link.label)
+            .limit(2)
+            .select((link) => ({
+              label: link.label,
+              owner: related(link, 'user', (user) => user.select((o) => ({ name: o.name }))),
+            })),
+        ),
+        last: one(
+          this.#db
+            .from('profile_links')
+            .where((link) => link.user_id.eq(u.id))
+            .orderBy((link) => link.label, 'desc')
+            .select((link) => all(link, { except: ['created_at', 'updated_at'] })),
+        ),
+      }))
+      .rows();
+  }
+}
+
 it('a module reads its own table and the users auth exposes, with the types of the generated schema', async () => {
   const app = await createTestApp(application, { database: 'refresh' });
   const user = await app.factory(UserFactory).create({ name: 'Ada' });
@@ -115,6 +155,44 @@ it('counts what a join finds, and finds what a query inside another one does not
     { name: 'Ada', signedIn: 2 },
     { name: 'Bob', signedIn: 0 },
   ]);
+});
+
+it('loads, counts and asks for what belongs to a row, in one query', async () => {
+  const app = await createTestApp(application, { database: 'refresh' });
+  const ada = await app.factory(UserFactory).create({ name: 'Ada' });
+  const bob = await app.factory(UserFactory).create({ name: 'Bob' });
+
+  await app.factory(UserFactory).create({ name: 'Eve' });
+  await app.make(SignIns).record(ada.id, new Date('2026-01-02T03:04:05Z'));
+  const links = app.factory(ProfileLinkFactory);
+
+  for (const [user_id, label] of [
+    [bob.id, 'Blog'],
+    [ada.id, 'Work'],
+    [ada.id, 'Blog'],
+    [ada.id, 'Talks'],
+  ] as const)
+    await links.create({ user_id, label, url: `https://example.com/${label}` });
+  const profiles = app.make(Profiles);
+  const [first, second, ...rest] = await profiles.linked();
+
+  expect(rest).toEqual([]);
+  expect(first).toEqual({
+    name: 'Ada',
+    total: 3,
+    activity: { at: '2026-01-02T03:04:05.000Z' },
+    links: [
+      { label: 'Blog', owner: { name: 'Ada' } },
+      { label: 'Talks', owner: { name: 'Ada' } },
+    ],
+    last: { id: expect.any(String), user_id: ada.id, label: 'Work', url: 'https://example.com/Work', featured: false },
+  });
+  expect(second).toMatchObject({ name: 'Bob', total: 1, activity: null, links: [{ label: 'Blog' }], last: { label: 'Blog' } });
+  expect((await profiles.linked('talk')).map(({ name }) => name)).toEqual(['Ada']);
+  expectTypeOf(first!.links).toEqualTypeOf<{ label: string; owner: { name: string } }[]>();
+  expectTypeOf(first!.activity).toEqualTypeOf<{ at: string } | null>();
+  // @ts-expect-error — a relation to a table of another module, which it does not expose
+  void ((db: QueryDatabase<'user-profile'>) => db.from('users').select((u) => ({ signIns: related(u, 'sign_ins') })));
 });
 
 it('the module boundary holds for the builder too', () => {

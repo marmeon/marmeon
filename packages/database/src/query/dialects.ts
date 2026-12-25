@@ -3,12 +3,14 @@ import { pgMayCut } from '../pg-names.ts';
 import type { Driver } from '../schema/blueprint.ts';
 import { unknownDriver } from '../supported-driver.ts';
 import type { OrderDirection } from './nodes.ts';
+import type { ColumnClass } from './operands.ts';
 
 /**
  * Apart from {@link Dialect.time} and the number `placeholder` takes, what these take and return is SQL text. A `write` writes its expression anew, with its
  * own parameters, so it is called where its text stands: most placeholders are matched by position.
  */
 export interface Dialect {
+  readonly driver: Driver;
   quote(name: string): string;
   placeholder(position: number): string;
   /** How a time is bound. */
@@ -43,6 +45,126 @@ export interface Dialect {
   order(write: () => string, direction: OrderDirection, nulls: 'first' | 'last' | undefined, grouped: boolean): string;
   page(limit: string | undefined, offset: string | undefined): string;
   readonly fullJoin: boolean;
+  readonly json: JsonDialect;
+}
+
+/**
+ * What SQLite takes a column of this declared type for, by its rules of affinity in their order: `none` compares as it was
+ * stored, and every name it does not know is a number. See https://www.sqlite.org/datatype3.html.
+ */
+export function sqliteAffinity(type: string): 'numeric' | 'text' | 'none' {
+  if (/int/i.test(type)) return 'numeric';
+  if (/char|clob|text/i.test(type)) return 'text';
+
+  return /blob|^$/i.test(type) ? 'none' : 'numeric';
+}
+
+/**
+ * How rows travel inside one value. JSON knows neither decimals nor bytes, and `JSON.parse` rounds a whole number beyond 2^53 without a
+ * word, so what it would change goes as text and `decode.ts` reads it back.
+ */
+export interface JsonDialect {
+  /** A list of the values, whatever number of them. */
+  list(values: readonly string[]): string;
+  /** `[how many, rows]` of the rows of a `from`. MySQL gives NULL or cut JSON for what it cannot hold. */
+  rows(row: string): string;
+  /** A value of the class, in the form `decode.ts` reads. `value` is a plain column, so it may be written several times. */
+  value(value: string, type: ColumnClass): string;
+}
+
+/** What one function takes on every database: Postgres no more than 100. */
+const MOST_VALUES = 100;
+
+/** `[[…], […]]` in pieces a function takes; {@link JsonDialect.list} of few values is one piece too. */
+const jsonList =
+  (call: string) =>
+  (values: readonly string[]): string => {
+    const pieces: string[] = [];
+
+    for (let from = 0; from < values.length; from += MOST_VALUES)
+      pieces.push(`${call}(${values.slice(from, from + MOST_VALUES).join(', ')})`);
+
+    return `${call}(${pieces.join(', ')})`;
+  };
+
+const quotedList = (words: readonly string[]) => words.map((word) => `'${word}'`).join(', ');
+
+function sqliteValue(value: string, type: ColumnClass): string {
+  // A column holds what it was given: a whole number in one of decimals too.
+  const whole = `when 'integer' then cast(${value} as text)`;
+
+  switch (type) {
+    case 'integer':
+    case 'decimal':
+      return `case typeof(${value}) ${whole} else ${value} end`;
+    case 'bytes':
+      return `case when ${value} is not null then hex(${value}) end`;
+    case 'rows':
+      return `json(${value})`;
+    case 'sql':
+    case 'other':
+      // `||` for text the app's SQL made with a JSON function, which would go in as JSON and not as the text it is.
+      return `json_array(typeof(${value}), case typeof(${value}) ${whole} when 'blob' then hex(${value}) when 'text' then ${value} || '' else ${value} end)`;
+    default:
+      return value;
+  }
+}
+
+/**
+ * The types of Postgres that JSON keeps exactly. A domain answers to its own name, so what is not listed travels as text: JSON
+ * would round a number of it, or lose its bytes.
+ */
+const PGSQL_AS_JSON = quotedList([
+  ...['smallint', 'integer', 'oid', 'boolean', 'text', 'character varying', 'character', 'uuid', 'json', 'jsonb'].flatMap(
+    (name) => [name, `${name}[]`],
+  ),
+  // Lists the driver gives as lists of text.
+  ...['inet', 'cidr', 'macaddr', 'money', 'time without time zone', 'time with time zone'].map((name) => `${name}[]`),
+]);
+
+function pgsqlValue(value: string, type: ColumnClass): string {
+  switch (type) {
+    case 'integer':
+    case 'decimal':
+    case 'time':
+    case 'date':
+      return `cast(${value} as text)`;
+    case 'bytes':
+      return `encode(${value}, 'hex')`;
+    case 'sql':
+    case 'other': {
+      const name = `cast(pg_typeof(${value}) as text)`;
+
+      return `case when ${name} in (${PGSQL_AS_JSON}) then json_build_array(${name}, ${value}) else json_build_array(${name}, cast(${value} as text)) end`;
+    }
+
+    default:
+      return value;
+  }
+}
+
+const MYSQL_AS_TEXT = quotedList(['INTEGER', 'UNSIGNED INTEGER', 'DECIMAL', 'DOUBLE', 'DATE', 'TIME', 'DATETIME', 'TIMESTAMP']);
+
+function mysqlValue(value: string, type: ColumnClass): string {
+  switch (type) {
+    case 'integer':
+    case 'decimal':
+    case 'time':
+    case 'date':
+      return `cast(${value} as char)`;
+    case 'bytes':
+      return `hex(${value})`;
+    case 'sql':
+    case 'other': {
+      const name = `json_type(json_extract(json_array(${value}), '$[0]'))`;
+
+      // The collation is said: that of the connection for a text in the statement can be another than that of the name.
+      return `if(${name} collate utf8mb4_0900_bin in (${MYSQL_AS_TEXT}), json_array(${name}, cast(${value} as char)), json_array(${name}, ${value}))`;
+    }
+
+    default:
+      return value;
+  }
 }
 
 const quoted =
@@ -83,6 +205,7 @@ const clauses = (...parts: (string | false)[]) => parts.filter(Boolean).join(' '
 
 export const DIALECTS: Record<Driver, Dialect> = {
   sqlite: {
+    driver: 'sqlite',
     quote: quoted('"'),
     keepsName: () => true,
     placeholder: () => '?',
@@ -104,8 +227,14 @@ export const DIALECTS: Record<Driver, Dialect> = {
         offset !== undefined && `offset ${offset}`,
       ),
     fullJoin: true,
+    json: {
+      list: jsonList('json_array'),
+      rows: (row) => `json_array(count(*), json_group_array(${row}))`,
+      value: sqliteValue,
+    },
   },
   pgsql: {
+    driver: 'pgsql',
     quote: quoted('"'),
     keepsName: (name, encoding) => !pgMayCut(name, encoding),
     placeholder: (position) => `$${position}`,
@@ -126,8 +255,14 @@ export const DIALECTS: Record<Driver, Dialect> = {
       `${write()} ${direction}${nulls && nulls !== (direction === 'asc' ? 'last' : 'first') ? ` nulls ${nulls}` : ''}`,
     page: (limit, offset) => clauses(limit !== undefined && `limit ${limit}`, offset !== undefined && `offset ${offset}`),
     fullJoin: true,
+    json: {
+      list: jsonList('json_build_array'),
+      rows: (row) => `json_build_array(count(*), json_agg(${row}))`,
+      value: pgsqlValue,
+    },
   },
   mysql: {
+    driver: 'mysql',
     // Backticks quote in every `sql_mode`.
     quote: quoted('`'),
     keepsName: () => true,
@@ -158,6 +293,11 @@ export const DIALECTS: Record<Driver, Dialect> = {
         offset !== undefined && `offset ${offset}`,
       ),
     fullJoin: false,
+    json: {
+      list: jsonList('json_array'),
+      rows: (row) => `json_array(count(*), json_arrayagg(${row}))`,
+      value: mysqlValue,
+    },
   },
 };
 

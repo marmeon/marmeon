@@ -434,7 +434,7 @@ export function typeCast(field: Mysql2Field, next: () => unknown): unknown {
 }
 
 /** `12:00:00.250` as `12:00:00.25`, and `12:00:00.000` as `12:00:00`: the fraction without its trailing zeros. */
-function trimFraction(text: string): string {
+export function trimFraction(text: string): string {
   const dot = text.indexOf('.');
 
   if (dot === -1) return text;

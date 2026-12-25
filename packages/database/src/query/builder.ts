@@ -6,6 +6,7 @@ import type { Kysely } from 'kysely';
 import { checkAlias, checkOutputName, quotedName } from './names.ts';
 import {
   aggregate,
+  allOf,
   coalesce as coalesced,
   column,
   compare,
@@ -347,23 +348,32 @@ function selected(node: SelectNode, columns: Columns, choose: Computed): SelectN
   }
 
   if (hasNode(chosen)) mixedIn();
-  const outputs = Object.entries(chosen)
-    .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => {
-      checkOutputName(name);
-      const of = nodeOf(value);
+  const entries = Object.entries(chosen);
+  const outputs = entries.flatMap(([name, value], index) => {
+    if (value === undefined) return [];
+    const of = nodeOf(value);
 
-      if (of) return output(name, of);
-      refuseForeign(value);
-      throw new TypeError(`${quotedName(name)} is no expression of this query.`);
-    });
+    // The key `all()` gave it, which no column has.
+    if (of?.kind === 'all') {
+      const before = entries.slice(0, index).filter(([, earlier]) => nodeOf(earlier)?.kind !== 'all');
+      const without = entries.slice(index + 1).filter(([, later]) => later === undefined);
+      const names = (keys: typeof entries) => keys.map(([key]) => key);
+
+      return [output(name, allOf(of.of, of.except, names(before), names(without)))];
+    }
+
+    checkOutputName(name);
+    if (of) return [output(name, of)];
+    refuseForeign(value);
+    throw new TypeError(`${quotedName(name)} is no expression of this query.`);
+  });
 
   if (!outputs.length) throw new TypeError('select() takes at least one column.');
 
   return select({ ...node, columns: outputs });
 }
 
-function countOf(method: 'limit' | 'offset', count: unknown): number {
+function wholeNumber(method: 'limit' | 'offset', count: unknown): number {
   if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) return count;
   const given =
     typeof count !== 'number'
@@ -463,11 +473,11 @@ class SelectQuery extends Unawaited implements Members<QueryType<unknown>> {
   }
 
   limit(count: number): this {
-    return next<this>(this, select({ ...nodeIn(this), limit: countOf('limit', count) }));
+    return next<this>(this, select({ ...nodeIn(this), limit: wholeNumber('limit', count) }));
   }
 
   offset(count: number): this {
-    return next<this>(this, select({ ...nodeIn(this), offset: countOf('offset', count) }));
+    return next<this>(this, select({ ...nodeIn(this), offset: wholeNumber('offset', count) }));
   }
 
   rows(): Promise<Record<string, unknown>[]> {
@@ -742,3 +752,22 @@ export function sql<T = unknown>(strings: TemplateStringsArray, ...parts: readon
 
   return new Expression(OWN, sqlPiece(texts, nodes)) as unknown as SqlExpr<T>;
 }
+
+// For `relations.ts` alone. SECURITY: `index.ts` exports none of them, so an app reaches no tree and cannot make one.
+export {
+  BuilderObject,
+  checkOwn,
+  columnsOf,
+  Expression,
+  filtered,
+  isQuery,
+  ordered,
+  OWN,
+  refuseForeign,
+  returned,
+  selected,
+  selecting,
+  sources,
+  wholeNumber,
+};
+export type { Columns, Computed, Condition, Members };

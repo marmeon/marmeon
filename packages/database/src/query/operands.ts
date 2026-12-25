@@ -20,6 +20,8 @@ export type ColumnClass =
   | 'bytes'
   | 'uuid'
   | 'json'
+  /** Rows inside a row: a relation. */
+  | 'rows'
   /** What the app's own SQL gives: nobody knows, so it is taken for whatever it stands beside. */
   | 'sql'
   | 'other';
@@ -35,6 +37,17 @@ export interface ColumnType {
   readonly summed?: true;
   /** The type as the schema names it, for `other`. */
   readonly declared?: string;
+  /** For `rows`: what one of them holds. */
+  readonly rows?: Rows;
+}
+
+/** Rows inside a row, as they travel: `[how many, [[cell, …], …]]`. */
+export interface Rows {
+  /** `false`: the first one, or `null`. */
+  readonly list: boolean;
+  /** The first cell is the place of the row in the order. */
+  readonly placed: boolean;
+  readonly outputs: readonly { readonly name: string; readonly type: ColumnType; readonly nullable: boolean }[];
 }
 
 const signed = (bits: number): ColumnType => ({
@@ -120,6 +133,7 @@ const WORDS: Readonly<Record<ColumnClass, readonly [string, string]>> = {
   bytes: ['bytes', 'bytes'],
   uuid: ['UUID', 'UUIDs'],
   json: ['JSON', 'JSON'],
+  rows: ['rows', 'rows'],
   sql: ['SQL of your own', 'what your SQL gives'],
   other: ['another type', 'values of another type'],
 };
@@ -268,6 +282,10 @@ export function assertComparable(type: ColumnType, label: string): void {
     throw new TypeError(
       `${label} holds JSON, which the databases compare differently: it can be selected and tested with isNull().`,
     );
+  if (type.class === 'rows')
+    throw new TypeError(
+      `${label} holds the rows of a relation, which can only be selected: count them with countOf(), ask with has(), or name a column in a query of its own.`,
+    );
   if (type.class === 'other')
     throw new TypeError(`${label} has the type "${type.declared}", which the builder does not compare or sort.`);
 }
@@ -336,6 +354,7 @@ export function bound(value: Bound, type: ColumnType, label: string, dialect: Di
     case 'sql':
       return unchecked(value, dialect);
     case 'json':
+    case 'rows':
     case 'other':
       // Refused above.
       return refuse(kindOf(value));

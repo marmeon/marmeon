@@ -1,4 +1,5 @@
 export { and, coalesce, exists, not, or, sql } from './builder.ts';
+export { all, countOf, has, many, one, related } from './relations.ts';
 export { Database, databaseOf } from './database.ts';
 export type { QueryRoot, WritableTables } from './database.ts';
 export type {
@@ -10,6 +11,7 @@ export type {
   QueryFrom,
   QuerySource,
   ReadsOf,
+  RelatedValue,
   Revealed,
   RevealedJson,
   SelectQuery,

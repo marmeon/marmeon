@@ -5,15 +5,15 @@ import { workspaceTempDir } from './test/temp-dir.js';
 // Each ceiling is the count when it was last set, plus a quarter. Raise one for a type that is worth it, or a TypeScript that
 // counts otherwise.
 const CEILINGS = {
-  /** A `Database` over the app's tables as they are (400 947). */
-  app: 505_000,
-  /** `databaseOf(connections)` over the whole app (429 579). */
-  connections: 540_000,
-  /** The databases of ten modules (519 402). */
-  modules: 650_000,
+  /** A `Database` over the app's tables as they are (433 881). */
+  app: 515_000,
+  /** `databaseOf(connections)` over the whole app (455 949). */
+  connections: 545_000,
+  /** The databases of ten modules (651 221). */
+  modules: 775_000,
 };
-/** What `ReadsOf` costs: the second count less the first (28 632). */
-const READS_CEILING = 36_000;
+/** What `ReadsOf` costs: the second count less the first (22 068). */
+const READS_CEILING = 28_000;
 
 it('keeps what 500 queries over 200 tables cost the compiler under the ceilings', { timeout: 60_000 }, async () => {
   const cost = await queryTypesCost(workspaceTempDir('marmeon-query-types-'), 200, 500);

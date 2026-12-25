@@ -43,6 +43,13 @@ export async function authors(
   await new Migrator(appOf([{ name: 'twins', migrations }], workspaceTempDir(`marmeon-query-${use}-`)), connections).migrate();
   const db: Kysely<any> = connections.get();
 
+  await seedAuthors(db, driver);
+
+  return { connections, close };
+}
+
+/** The rows alone, for a schema of more tables. */
+export async function seedAuthors(db: Kysely<any>, driver: TestDriver): Promise<void> {
   await db
     .insertInto('twin_users')
     .values([
@@ -88,6 +95,4 @@ export async function authors(
       { id: 5, user_id: 99, title: 'b', views: 1 },
     ])
     .execute();
-
-  return { connections, close };
 }

@@ -29,6 +29,7 @@ import {
   type SelectNode,
   type Source,
 } from './nodes.ts';
+import { countOf, related } from './relations.ts';
 import { render } from './render.ts';
 import { runStatement } from './statement.ts';
 import type { Reads } from './types.ts';
@@ -616,6 +617,17 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
 
       return found;
     };
+    /** The rows the callback of a relation gets, of each of the two classes. */
+    const relatedRows = (): any[] => {
+      const found: any[] = [];
+
+      users().select((t: any) => ({
+        list: (related as any)(t, 'any', (rows: any) => (found.push(rows), rows)),
+        number: (countOf as any)(t, 'any', (rows: any) => (found.push(rows), rows)),
+      }));
+
+      return found;
+    };
     /** The prototypes of an object of the builder, up to the one every object has. */
     const prototypes = (of: object) => {
       const found: any[] = [];
@@ -625,7 +637,9 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       return found;
     };
     const everyPrototype = () =>
-      new Set([loose, anExpression(), ...queries().map(([, made]) => made)].flatMap((made) => prototypes(made)));
+      new Set(
+        [loose, anExpression(), ...relatedRows(), ...queries().map(([, made]) => made)].flatMap((made) => prototypes(made)),
+      );
 
     const OF_A_CLASS = ['length', 'name', 'prototype'];
     const COMPARISONS = ['eq', 'gt', 'gte', 'lt', 'lte', 'ne'];
@@ -660,18 +674,21 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
           'whereIf',
         ],
       ],
+      RelatedFilter: [OF_A_CLASS, ['constructor', 'where', 'whereIf', 'withTrashed']],
+      RelatedQuery: [OF_A_CLASS, ['constructor', 'limit', 'offset', 'orderBy', 'select']],
     };
 
     it('has no member that gives or takes one', () => {
       for (const [kind, made] of queries())
         for (const name of ['next', 'node', 'connection']) expect(name in made, `${kind}: ${name}`).toBe(false);
+      for (const rows of relatedRows()) for (const name of ['next', 'node', 'state']) expect(name in rows, name).toBe(false);
       expect('nodeOf' in anExpression().constructor).toBe(false);
     });
 
     it('cannot put a `constructor`, a method or a static in front of one of the builder', () => {
       const all = [...everyPrototype()];
 
-      expect(all).toHaveLength(7);
+      expect(all).toHaveLength(9);
       // Every member by name: a new one that gives or takes a tree has to be added here.
       expect(
         Object.fromEntries(

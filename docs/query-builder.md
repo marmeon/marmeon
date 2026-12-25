@@ -9,11 +9,11 @@ This experimental query builder reads your app's tables, and names every column 
 > [what is public API](releases.md#what-is-public-api).
 
 A callback gets the columns of a table, and you call a method on the column you mean. The builder reads with `select()`,
-`where()`, joins, groups, subqueries, `orderBy()`, `limit()` and `offset()`. [`sql`](#your-own-sql) writes a part it has no method
+`where()`, joins, groups, subqueries, [relations](#relations), `orderBy()`, `limit()` and `offset()`. [`sql`](#your-own-sql) writes a part it has no method
 for, or a whole statement.
 
 Everything this page does not show is written with [queries](queries.md#writing-queries), which stays the standard way. That
-includes pagination helpers, streaming and relations, and typed methods for `union`, common table expressions, row locks and writes.
+includes pagination helpers, streaming and writing through relations, and typed methods for `union`, common table expressions, row locks and writes.
 
 ```ts title="modules/notes/NoteDirectory.ts"
 import { Database } from '@marmeon/database/query';
@@ -102,13 +102,34 @@ const titles = await db
 `select()` takes an object. Its keys are the names of the row. A value that is `undefined` leaves its column out, such as
 `{ body: withBody ? n.body : undefined }`. The type of the row then has an optional key.
 
+`all(n)` stands for every column of a table you can read, so you can add to them. A key you write after it takes the place of a
+column of that name, and one that holds `undefined` there removes the column. To hide columns, use `except`: it refuses a name the
+table does not have.
+
+```ts
+import { all, coalesce } from '@marmeon/database/query';
+
+const rows = await db
+  .from('notes')
+  .select((n) => ({ ...all(n, { except: ['updated_at'] }), body: coalesce(n.body, '') }))
+  .rows();
+```
+
+Only `except` and `undefined` leave a column out. Taking a key off the object or filtering its entries does not: the query reads
+the column all the same. The types refuse most such selections, which is a help and no guarantee. A key written before `all()`
+that names a column it gives is refused when the query runs, because an object keeps the first place of a key.
+
+`all()` takes the columns of a table. Of a query that is [read like a table](#subqueries), name each column.
+
 A query sends nothing until you call `rows()`, `first()` or `firstOrThrow()`. Awaiting a query itself is a compile error, and a
 `TypeError` when it runs.
 
 `firstOrThrow()` is for a query that always finds a row. Without one it throws a plain `Error`, which answers a request with 500.
 Use `first()` when a row can be missing.
 
-The builder adds no filter. A table with `softDeletes()` also returns its deleted rows, so add the condition yourself:
+`from()` and the joins add no filter. A table with `softDeletes()` also returns its deleted rows, so add the condition yourself.
+Only a [relation](#relations) leaves them out.
+
 
 ```ts
 const live = db.from('notes').where((n) => n.deleted_at.isNull());
@@ -357,6 +378,91 @@ const rows = await db
   `asValue()` takes no query that selects only such a column.
 - The parts are built on the same connection as the whole. A query of another connection is refused.
 
+## Relations
+
+The foreign keys of your migrations [relate your tables](queries.md#relations). `related()` loads the rows that belong to a row, inside
+it and in the same query:
+
+```ts
+import { all, countOf, has, related } from '@marmeon/database/query';
+
+const rows = await db
+  .from('users')
+  .where((u) => has(u, 'notes'))
+  .select((u) => ({
+    ...all(u),
+    total: countOf(u, 'notes'),
+    latest: related(u, 'notes', (notes) =>
+      notes
+        .where((n) => n.pinned.eq(true))
+        .orderBy((n) => n.updated_at, 'desc')
+        .limit(3)
+        .select((n) => ({ id: n.id, title: n.title })),
+    ),
+  }))
+  .rows();
+```
+
+| Call | Gives |
+| --- | --- |
+| `related(u, 'notes', callback)` | a list for a hasMany or belongsToMany, one row for a belongsTo or hasOne |
+| `countOf(u, 'notes', callback)` | the number of rows, for a hasMany or belongsToMany |
+| `has(u, 'notes', callback)` | whether there is a row: a condition, so `not(has(…))` asks for none |
+| `many(query)` | the rows of any query, as a list |
+| `one(query)` | the first row of any query, or `null` |
+
+The first argument is the columns of a table, as your callback gets them. That works with an alias and beside a join too. The second is
+the name of a relation of that table. A wrong name is a compile error that lists the right ones. A module names only relations whose
+tables it sees.
+
+The callback is optional. It gets the related rows and returns them. All three take `where()`, `whereIf()` and `withTrashed()`
+there, and `related()` also takes `orderBy()`, `limit()`, `offset()` and `select()`. Without `select()` a related row holds every column you
+can read. A condition can name the columns around it, and a callback can load, count or ask for relations again. A callback has no
+`fn`: count with `countOf()`, and load a query that aggregates with `one()` or `many()`. A relation whose key is a secret column is
+refused.
+
+- `limit()` and `offset()` count for each row outside.
+- A list without an order comes by the primary key, and so do rows that tie in the order. A table without a primary key has no
+  such order. A part of the key that is secret, JSON or of a type Marmeon does not know is left out of it.
+- A list without rows is `[]`. One row that is missing is `null`. The type leaves `null` out only for a belongsTo whose key is `NOT NULL`
+  and whose table has no soft deletes. `where()`, `whereIf()`, `limit()` and `offset()` in the callback bring it back, and so does a
+  join that can leave out the row outside.
+- Soft-deleted rows are left out, and so are rows that a soft-deleted row of the pivot leads to. `withTrashed()` keeps them for that
+  relation, and not for one inside it.
+- Values are those of the same columns outside. That includes bytes, which come as bytes. The exception is a value of a type Marmeon
+  does not know, from a column or from [your own SQL](#your-own-sql). On Postgres, whole numbers, decimals, floating point numbers,
+  bytes, dates, times, booleans, text, UUIDs and JSON come as they do outside. So do lists of whole numbers, booleans, text, UUIDs,
+  JSON and times of day. Other types come as the text Postgres writes for them, such as an interval, a point, a list of decimals or a
+  domain of your own. A domain over `boolean` is then the text `'false'`, which counts as true in an `if`.
+
+`many()` and `one()` load rows no foreign key describes, or a query that groups or joins. The query names the columns around it, as a
+[subquery](#subqueries) does. It keeps its own order, and nothing is added to it: no order by the key and no filter for deleted rows.
+
+```ts
+import { many } from '@marmeon/database/query';
+
+const rows = await db
+  .from({ u: 'users' })
+  .select(({ u }) => ({
+    name: u.name,
+    titles: many(
+      db
+        .from({ n: 'notes' })
+        .where(({ n }) => n.user_id.eq(u.id))
+        .groupBy(({ n }) => n.title)
+        .orderBy(({ n }) => n.title)
+        .select(({ n }, fn) => ({ title: n.title, notes: fn.count() })),
+    ),
+  }))
+  .rows();
+```
+
+Rows inside a row can only be selected. A query that reads this one like a table can select them too. They are not compared, sorted or
+counted, and are no part of `sql`. A query with `distinct()` cannot select them.
+
+On MySQL, the rows one relation loads for one row have to fit into `max_allowed_packet`, which is 64 MB unless your server says
+otherwise. Beyond it you never get a shorter list: the query fails. Load fewer rows with `limit()`, or select fewer columns.
+
 ## Order and pages
 
 `orderBy()` takes a column, a condition or something computed, and `'asc'` or `'desc'`. NULL counts as the largest value on every database: it comes last going up
@@ -401,6 +507,9 @@ The text itself goes into the query as you wrote it. The builder reads it for on
   SQLite.
 
 Pass such text as a value: `${'a;b'}`. JavaScript reads the escapes of a template first, so a pattern with a backslash is a value too.
+Inside a [relation](#relations), a value of a type the builder does not know can come in another form, and `sql` around a boolean
+column gives `1` or `0` on MySQL, where it gives `true` or `false` outside.
+
 In a query with a group or an aggregate, nobody checks a column inside `sql`. SQLite then answers with the value of any row of the
 group.
 
@@ -473,6 +582,11 @@ or in a query read like a table. You can select such an aggregate, but `orderBy(
 reads it like a table cannot name it. Select the counts and sort them in your code. An aggregate that you write in the text of
 `sql` is not seen. Nor is a plain column of a row that `reveal()` chose marked, not even where the join makes it equal to the secret.
 
+A [relation](#relations) never holds a secret. `related()`, `many()` and `one()` take neither `reveal()` nor `equalsHash()`: not in what
+they select, and not in a condition, an order or a query inside them. Read the column with a query of its own. `countOf()` and `has()` take
+both, and with `reveal()` the number and the answer tell about the secret. You can select them and use them in `where()`, but not in
+`orderBy()`, `groupBy()`, `distinct()` or an aggregate, and a query that reads them like a table cannot name them.
+
 A query that another one reads like a table keeps its secrets: what `reveal()` gave inside is a secret column outside, and needs
 `reveal()` again. The types cannot carry that through a comparison, such as `token.reveal().eq(…)`, or through `sql` around a
 revealed column, so such a column cannot be read from another query: that is refused when the query runs. Select the column itself
@@ -497,7 +611,12 @@ The databases do not compare everything alike:
   the collation of the column. `contains` does not.
 - On SQLite and MySQL a UUID is kept as text. `eq` and `in` find a value you give in capitals and in lower case, and
   `in(query)` finds what the query gives in the same way. A UUID stored in mixed case is found only in that form. Two columns that
-  you compare have to be stored in the same form: that holds in a join and with `eq(query.asValue())` too.
+  you compare have to be stored in the same form: that holds in a join, with `eq(query.asValue())` and for the two keys of a
+  [relation](#relations) too.
+- On MySQL, a relation whose two keys are of different kinds, such as a number and text, or of a kind Marmeon does not know, is
+  refused with error D29. MySQL would compare them as numbers and find rows of another owner. Keys of text are compared letter for
+  letter, whatever their collation. On SQLite, a relation is refused the same way where the key that references is a number by its
+  declared type and the referenced key is not, or where a key is declared `any`. A `uuid` column counts as a number there.
 - On SQLite, a comparison of times goes by the instant, while the order, `groupBy()`, `distinct()`, `min` and `max` take the stored
   text. In a column that holds times in several forms, one instant can be two groups.
 - On SQLite, a stored text that does not start with a date (`YYYY-MM-DD`) is no time and matches nothing.
@@ -515,12 +634,17 @@ You can move one query at a time. `databaseOf(this.db)` gives this builder insid
 | With [Kysely's builder](queries.md#writing-queries) | With this builder |
 | --- | --- |
 | `selectFrom('notes').selectAll().execute()` | `from('notes').rows()` |
+| `selectAll('users')` beside other columns | `...all(u)` in `select()` |
 | `executeTakeFirst()` | `first()` |
 | `where('user_id', '=', id)` | `where((n) => n.user_id.eq(id))` |
 | `$if(term !== undefined && term !== null, …)` | `whereIf(term, …)` |
 | `eb.or([…])`, `eb.not(…)` | `or(…)`, `not(…)` |
 | `eb.fn.countAll<number>()` | `fn.count()` |
 | `eb.exists(…)` | `exists(…)` |
+| `with('profile_links', …)` | `related(u, 'profile_links', …)` in `select()`, under a key you choose |
+| `withCount('profile_links')` | `countOf(u, 'profile_links')` in `select()` |
+| `whereHas('profile_links')`, `whereDoesntHave(…)` | `where((u) => has(u, 'profile_links'))`, `not(has(…))` |
+| `withRelation(…)` | `many(query)` or `one(query)` |
 | `` sql`…`.execute(db) `` | `` db.rows(sql`…`) `` |
 | `secret(eb, 'token_hash')` | `t.token_hash.reveal()` |
 | `secretEquals(eb, 'token_hash', hash)` | `t.token_hash.equalsHash(hash)` |
@@ -530,5 +654,6 @@ instead, and returns every row. For such a condition, keep `where()` and handle 
 
 > [!WARNING]
 > A repository's `query()` leaves soft-deleted rows out, and `databaseOf(this.db)` does not. Never replace `this.query()` by it.
+> `withRelation()` leaves them out too, and `many()` and `one()` do not: write the condition into their query.
 
 The expressions of one builder are refused in the queries of the other, and each entry point has its own `sql`.

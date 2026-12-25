@@ -12,13 +12,17 @@ const database = join(import.meta.dirname, '../..');
 
 /** Every kind of thing a class can return: a database, and a query at each of its steps. */
 const CASES = `import { Connections as AppConnections, Database as Old, type Connection, type Generated, type JsonColumn, type ModuleDatabase, type Secret, type Timestamp, type Transaction } from '@marmeon/database';
-import { and, coalesce, Connections, Database, databaseOf, exists, not, or, sql } from '@marmeon/database/query';
+import { all, and, coalesce, Connections, countOf, Database, databaseOf, exists, has, many, not, one, or, related, sql } from '@marmeon/database/query';
 
 declare module '@marmeon/database' {
   interface Tables { users: Users; posts: Posts; audits: { id: number } }
   interface TableOwners { users: 'auth'; posts: 'blog'; audits: 'auth' }
   interface ExposedTables { users: true }
   interface Modules { auth: true; blog: true }
+  interface Relations {
+    users: { posts: { kind: 'hasMany'; table: 'posts'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id' } };
+    posts: { user: { kind: 'belongsTo'; table: 'users'; foreignKey: 'user_id'; localKey: 'user_id'; targetKey: 'id'; nullable: false } };
+  }
 }
 export interface Users { id: Generated<number>; name: string; password: Secret<string>; blob: Secret<JsonColumn>; at: Timestamp; seen: Generated<Timestamp | null>; data: JsonColumn; active: Generated<boolean> }
 export interface Posts { id: Generated<number>; user_id: number; title: string; token: Secret<string> }
@@ -56,6 +60,14 @@ export class Whole {
   withPiece() { return this.#db.from('users').select((u) => ({ n: sql<string>\`upper(\${u.name})\`, ok: or(u.active, not(and(u.active, exists(this.table())))) })); }
   statement() { return this.#db.rows(sql<{ id: number }>\`select 1 as id\`); }
   one() { return this.#db.first(sql<{ id: number }>\`select 1 as id\`); }
+  whole() { return this.#db.from('users').select((u) => ({ ...all(u, { except: ['data'] }), posts: related(u, 'posts') })); }
+  everything() { return this.#db.from('users').select((u) => all(u)); }
+  listed() { return this.#db.from('users').select((u) => ({ posts: related(u, 'posts', (posts) => posts.where((p) => p.id.gt(1)).orderBy((p) => p.id).select((p) => ({ id: p.id, by: related(p, 'user') }))) })); }
+  owner() { return this.#db.from({ p: 'posts' }).select(({ p }) => ({ by: related(p, 'user', (user) => user.select((u) => ({ at: u.at, data: u.data }))) })); }
+  asked() { return this.#db.from('users').where((u) => has(u, 'posts')).select((u) => ({ posts: countOf(u, 'posts'), some: has(u, 'posts', (posts) => posts.where((p) => p.id.gt(1))) })); }
+  nested() { return this.#db.from('users').select((u) => ({ all: many(this.picked()), last: one(this.#db.from('posts').where((p) => p.user_id.eq(u.id))) })); }
+  ofRelation() { return this.#db.from({ s: this.listed() }).select(({ s }) => ({ posts: s.posts })); }
+  relationValue() { return this.listed().limit(1).asValue(); }
   written() { return this.#db.run(sql\`delete from posts\`); }
   db() { return this.#db; }
 }
@@ -64,6 +76,7 @@ export class Mine {
   readonly #old: Old<'blog'>;
   constructor(db: Database<'blog'>, old: Old<'blog'>) { this.#db = db; this.#old = old; }
   exposed() { return this.#db.from('users'); }
+  related() { return this.#db.from('posts').select((p) => ({ by: related(p, 'user') })); }
   own() { return this.#db.from('posts').select((p) => ({ t: p.token.reveal() })); }
   joined() { return this.#db.from({ p: 'posts' }).leftJoin({ u: 'users' }, ({ u, p }) => p.user_id.eq(u.id)); }
   moved() { return databaseOf(this.#old); }
@@ -171,6 +184,22 @@ describe('the types of the entry point in declarations an app emits', () => {
     expect(app.output).toBe('');
     expect(app.emitted('helper.d.ts')).toMatch(/SelectQuery<[\s\S]*TableSelectQuery</);
   });
+
+  it('lists the relations of the table for a name that is none', () => {
+    const wrong = `import type { Database } from '@marmeon/database/query';
+import { countOf, related } from '@marmeon/database/query';
+export const none = (db: Database) => db.from('users').select((u) => ({ x: related(u, 'post') }));
+export const noList = (db: Database) => db.from('posts').select((p) => ({ x: countOf(p, 'user') }));
+`;
+    const { output } = emit({ 'cases.ts': CASES, 'wrong.ts': wrong });
+
+    expect(output).toMatch(
+      /wrong\.ts\(3,\d+\): error TS2345: Argument of type '"post"' is not assignable to parameter of type '"posts"'/,
+    );
+    expect(output).toMatch(
+      /wrong\.ts\(4,\d+\): error TS2345: Argument of type '"user"' is not assignable to parameter of type 'never'/,
+    );
+  }, 60_000);
 
   it('names what has no public name (control)', () => {
     const { status, output } = emit({ 'cases.ts': CASES, 'control.ts': CONTROL });

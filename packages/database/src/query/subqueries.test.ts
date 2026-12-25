@@ -6,6 +6,7 @@ import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 import { authors } from './__fixtures__/authors.ts';
 import type { TwinTables } from './__fixtures__/twins.ts';
 import { and, coalesce, exists, not, readsOn, sql } from './builder.ts';
+import { many, one } from './relations.ts';
 
 // The cases on Postgres and MySQL run in `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and
 // MARMEON_TEST_MYSQL_URL.
@@ -763,6 +764,11 @@ describe.each(drivers)('a query inside another one, on %s', (driver) => {
         user().where(() => exists(theirs)),
         message,
       );
+      for (const inside of [many, one] as const)
+        await refuses(
+          user().select(() => ({ x: inside(theirs) })),
+          message,
+        );
       await refuses(
         db.from({ s: theirs }).select(({ s }) => ({ id: s.user_id })),
         message,
