@@ -79,6 +79,8 @@ export interface Introspected extends SchemaFacts {
   readonly neutralTypes?: ReadonlyMap<string, ReadonlyMap<string, string>>;
   /** Table → its columns that can hold NULL. */
   readonly nullable: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Table → the columns MySQL counts up (`auto_increment`), as the catalog says. A projection names none: its columns say it. */
+  readonly autoIncrement?: ReadonlyMap<string, ReadonlySet<string>>;
   /** The columns the migrations marked `.secret()`: the projection knows them, a catalog does not. */
   readonly secretColumns: readonly { readonly table: string; readonly column: string }[];
 }
@@ -93,7 +95,7 @@ export const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b
  * in `pg_index` only (not in `pg_constraint`) — so both are read where they are, and everything is sorted.
  */
 export async function introspect(run: CatalogQuery, driver: Driver): Promise<Introspected> {
-  const { types, nullable, holdsNull } = await tableColumns(run, driver);
+  const { types, nullable, holdsNull, counted } = await tableColumns(run, driver);
   const columns = new Map([...types].map(([table, map]) => [table, [...map.keys()]]));
   const uniques = await uniqueSets(run, driver);
   const foreignKeys = (await foreignKeyRows(run, driver))
@@ -112,6 +114,9 @@ export async function introspect(run: CatalogQuery, driver: Driver): Promise<Int
 
   return {
     nullable: nullableColumns,
+    autoIncrement: new Map(
+      [...columns].map(([table, names]) => [table, new Set(names.filter((column) => counted.has(`${table}\0${column}`)))]),
+    ),
     foreignKeys,
     uniques,
     columns,
@@ -132,6 +137,8 @@ export async function tableColumns(
   /** As `nullable`, but with the key columns in which SQLite does accept NULL. */
   holdsNull: Set<string>;
   extension: Set<string>;
+  /** MySQL only, as `nullable`: the columns it counts up. */
+  counted: Set<string>;
 }> {
   let columnRows: ColumnRow[];
 
@@ -165,7 +172,8 @@ export async function tableColumns(
     // the same holds for `migrations`: a role that does not see it is not told that Marmeon migrates the database (`assertNotMigrated`),
     // and no secret column is known — the role needs `select` on the whole database. See docs/database.md#the-catalog-of-mysql.
     columnRows =
-      await run<ColumnRow>(`select c.table_name as table_name, c.column_name as column_name, lower(c.column_type) as type, c.is_nullable = 'YES' as nullable
+      await run<ColumnRow>(`select c.table_name as table_name, c.column_name as column_name, lower(c.column_type) as type, c.is_nullable = 'YES' as nullable,
+          c.extra like '%auto_increment%' as counted
           from information_schema.columns c
             join information_schema.tables t on t.table_schema = c.table_schema and t.table_name = c.table_name
           where c.table_schema = database() and t.table_type = 'BASE TABLE'
@@ -178,8 +186,10 @@ export async function tableColumns(
   const nullable = new Set<string>();
   const holdsNull = new Set<string>();
   const extension = new Set<string>();
+  const counted = new Set<string>();
 
   for (const row of columnRows) {
+    if (Number(row.counted) === 1) counted.add(`${row.table_name}\0${row.column_name}`);
     // Numbers, not booleans: an app's own parser for booleans (global to `pg`) may give back strings.
     if (Number(row.extension) === 1) extension.add(row.table_name);
     let table = types.get(row.table_name);
@@ -191,7 +201,7 @@ export async function tableColumns(
   }
 
   // `extension`: tables an extension created (PostGIS's `spatial_ref_sys`) belong to no app — not an unknown table of it.
-  return { types, nullable, holdsNull, extension };
+  return { types, nullable, holdsNull, extension, counted };
 }
 
 interface ColumnRow {
@@ -203,6 +213,8 @@ interface ColumnRow {
   holds_null?: number;
   /** Postgres: the relation belongs to an extension. */
   extension?: number;
+  /** MySQL only. */
+  counted?: number;
 }
 
 async function foreignKeyRows(

@@ -149,8 +149,8 @@ function checkIdentityValue(key: ReadBackKey, value: unknown, method: string): v
   );
 }
 
-/** The positive integer `value` stands for, when it is one. */
-function positive(value: unknown): bigint | undefined {
+/** @internal The positive integer `value` stands for, when it is one. */
+export function positive(value: unknown): bigint | undefined {
   if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? BigInt(value) : undefined;
   if (typeof value === 'bigint') return value > 0n ? value : undefined;
 

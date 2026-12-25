@@ -59,3 +59,38 @@ export async function migrated(
 
 export const written = (driver: TestDriver, use: string): Promise<{ connections: Connections; close: () => Promise<void> }> =>
   migrated(driver, 'written', use);
+
+export interface UpsertedTables {
+  upserted: {
+    id: Generated<number>;
+    email: string;
+    code: number | null;
+    name: string | null;
+    visits: Generated<number>;
+    last: number | null;
+    token: Secret<string | null>;
+    spare: Secret<string | null>;
+  };
+  upserted_kept: {
+    id: Generated<number>;
+    email: string;
+    n: Generated<number>;
+    created_at: Generated<Timestamp | null>;
+    updated_at: Generated<Timestamp | null>;
+    deleted_at: Timestamp | null;
+  };
+  upserted_pairs: { id: Generated<number>; team: string; member: number; n: Generated<number> };
+  upserted_keys: {
+    id: Generated<number>;
+    big: number | null;
+    price: Decimal | null;
+    seen_at: Timestamp | null;
+    born_on: string | null;
+    ref: string | null;
+    active: boolean | null;
+    word: string | null;
+    secret: Secret<string | null>;
+    n: Generated<number>;
+    plain: number | null;
+  };
+}

@@ -38,7 +38,8 @@ import {
 } from './nodes.ts';
 import { render, renderWrite } from './render.ts';
 import { runStatement } from './statement.ts';
-import { assign, insert, remove, update, type WriteNode } from './write-nodes.ts';
+import { onConflict } from './upsert.ts';
+import { assign, insert, remove, update, type AssignNode, type InsertNode, type WriteNode } from './write-nodes.ts';
 
 // Every way to put a secret column into a tree, one level and two levels down. The cases on Postgres and MySQL run in
 // `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and MARMEON_TEST_MYSQL_URL.
@@ -47,6 +48,8 @@ const HASH = 'ab'.repeat(32);
 
 // One source for every tree: the nodes of a column name it by identity. Without a name of its own, as a write takes it.
 const u = source('twin_users', 'twin_users', false);
+// The row an insert could not write.
+const fresh = source('twin_users', 'excluded', true);
 let aliases = 0;
 
 /** A select of its own, used as a value. */
@@ -294,7 +297,16 @@ const fits = (name: string, wrapper: Wrapper, part: Type) =>
       ? OVER_A_NUMBER.includes(name)
       : wrapper.takes === 'any' || wrapper.takes === part;
 
-type Place = 'output' | 'where' | 'on' | 'order' | 'into a secret column' | 'into a plain column' | 'where of a write';
+type Place =
+  | 'output'
+  | 'where'
+  | 'on'
+  | 'order'
+  | 'into a secret column'
+  | 'into a plain column'
+  | 'where of a write'
+  | 'from the new row into a secret column'
+  | 'from the new row into a plain column';
 /** Text whatever stands in it: the column has to take it. */
 const written = (x: ExpressionNode) => sqlPiece(['case when ', " is null then 'a' else 'b' end"], [x]);
 const changed = (over: Partial<Parameters<typeof update>[0]>) =>
@@ -307,6 +319,18 @@ const changed = (over: Partial<Parameters<typeof update>[0]>) =>
     returning: undefined,
     ...over,
   });
+/** An insert of one row, and what the row that is there gets instead. */
+const upserted = (set: AssignNode[], over: Partial<Parameters<typeof onConflict>[1]> = {}): InsertNode =>
+  onConflict(
+    insert({
+      table: u,
+      rows: [[assign('id', param(1)), assign('name', param('a')), assign('token', param('b'))]],
+      part: false,
+      omitted: [],
+      returning: undefined,
+    }),
+    { columns: ['id'], set, omitted: [], excluded: fresh, ...over },
+  );
 const PLACES: Record<Place, (x: ExpressionNode) => SelectNode | WriteNode> = {
   output: (x) => select({ from: u, columns: [output('x', x)] }),
   where: (x) => select({ from: u, columns: [output('x', column(u, 'id'))], where: nullCheck(true, x) }),
@@ -321,15 +345,20 @@ const PLACES: Record<Place, (x: ExpressionNode) => SelectNode | WriteNode> = {
   'into a plain column': (x) => changed({ set: [assign('name', written(x))] }),
   'where of a write': (x) =>
     changed({ where: logic('and', [compare('gt', column(u, 'id'), param(0)), nullCheck(true, x)]), all: false }),
+  'from the new row into a secret column': (x) => upserted([assign('token', written(x))]),
+  'from the new row into a plain column': (x) => upserted([assign('name', written(x))]),
 };
 
+/** Whose secret it is. */
+const ofPlace = (place: Place): Source => (place.startsWith('from the new row') ? fresh : u);
+
 type Leaf = 'naked' | 'revealed' | 'equals-hash' | 'plain';
-const LEAVES: Record<Leaf, { type: Type; make(): ExpressionNode }> = {
-  naked: { type: 'text', make: () => column(u, 'token') },
-  revealed: { type: 'text', make: () => revealed(column(u, 'token')) },
-  'equals-hash': { type: 'boolean', make: () => equalsHash(column(u, 'token'), param(HASH)) },
+const LEAVES: Record<Leaf, { type: Type; make(from?: Source): ExpressionNode }> = {
+  naked: { type: 'text', make: (from = u) => column(from, 'token') },
+  revealed: { type: 'text', make: (from = u) => revealed(column(from, 'token')) },
+  'equals-hash': { type: 'boolean', make: (from = u) => equalsHash(column(from, 'token'), param(HASH)) },
   // The control: the same tree has to render, so that no tree is refused for another reason.
-  plain: { type: 'text', make: () => column(u, 'name') },
+  plain: { type: 'text', make: (from = u) => column(from, 'name') },
 };
 
 const NOT_SENT = 'The query was not sent.';
@@ -381,6 +410,8 @@ const STARTS: Partial<Record<Place, Stands>> = {
   order: 'order',
   'into a secret column': 'assign-secret',
   'into a plain column': 'assign-plain',
+  'from the new row into a secret column': 'assign-secret',
+  'from the new row into a plain column': 'assign-plain',
 };
 
 /** The outermost place that compares the rows holds for what is below it; else the innermost condition of a nested select decides. */
@@ -397,7 +428,8 @@ function standsAt(place: Place, wrappers: readonly string[]): Stands {
 }
 
 function treesOf(place: Place, leaf: Leaf, outer: [string, Wrapper]): Tree[] {
-  const { type, make } = LEAVES[leaf];
+  const { type } = LEAVES[leaf];
+  const make = () => LEAVES[leaf].make(ofPlace(place));
   const [outerName, over] = outer;
   const found: Tree[] = [];
   /** The places outside a selection take no rows. */
@@ -435,7 +467,7 @@ const bare: Tree[] = places.flatMap((place) =>
     place,
     leaf,
     wrappers: [],
-    query: () => PLACES[place](LEAVES[leaf].make()),
+    query: () => PLACES[place](LEAVES[leaf].make(ofPlace(place))),
   })),
 );
 const groups = places.flatMap((place) =>
@@ -448,7 +480,7 @@ const groups = places.flatMap((place) =>
 
 it('generates every tree of one and of two levels', () => {
   expect(WRAPPERS).toHaveLength(35);
-  expect(bare.length + groups.reduce((sum, group) => sum + group.trees.length, 0)).toBe(14_130);
+  expect(bare.length + groups.reduce((sum, group) => sum + group.trees.length, 0)).toBe(18_064);
 });
 
 describe.each(drivers)('a secret column in every part of a tree, on %s', (driver) => {
@@ -522,6 +554,11 @@ describe.each(drivers)('a secret column in every part of a tree, on %s', (driver
     ['all() beside a condition, of a delete', () => remove({ table: u, where: chosen, all: true, returning: undefined })],
     ['an update of nothing', () => changed({ set: [] })],
     ['an update of a column twice', () => changed({ set: [name, name] })],
+    ['a column twice on a conflict', () => upserted([name, name])],
+    ['a conflict that sets nothing', () => upserted([])],
+    ['a new row of another table', () => upserted([name], { excluded: source('twin_posts', 'excluded', true) })],
+    ['a new row under another name', () => upserted([name], { excluded: source('twin_users', 'other', true) })],
+    ['a new row that has no name', () => upserted([name], { excluded: source('twin_users', 'excluded', false) })],
   ];
   const MADE_BY_HAND: typeof MADE_ALWAYS = [
     ...MADE_ALWAYS,

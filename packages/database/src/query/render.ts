@@ -73,6 +73,7 @@ import { UnsupportedDriverError } from '../supported-driver.ts';
 import { relationIn, RELATION_CALLS } from './relation-names.ts';
 import { checkSql, isPosition, joined, mayNameColumn, writesRows } from './sql.ts';
 import type { Written } from './statement.ts';
+import { EXCLUDED, judge, sameRow, upsertDialectOf, type ConflictNode } from './upsert.ts';
 import { writeDialectOf } from './write-dialects.ts';
 import {
   readersFirst,
@@ -253,6 +254,9 @@ class Rendering {
   /** Set while one assignment is written: the columns of the written row it reads. */
   #reading: { readonly source: Source; readonly columns: Set<string> } | undefined;
 
+  /** The row an insert could not write, and the columns that every row of it gives. */
+  #excluded: { readonly source: Source; readonly given: ReadonlySet<string> } | undefined;
+
   constructor(metadata: SchemaMetadata) {
     this.#metadata = metadata;
     this.#dialect = dialectOf(metadata.driver);
@@ -355,7 +359,7 @@ class Rendering {
     return { ...piece, position: secret ? 'assign-secret' : 'assign-plain' };
   }
 
-  #insert({ rows, part, omitted }: InsertNode, scope: Scope, table: string): string {
+  #insert({ rows, part, omitted, conflict }: InsertNode, scope: Scope, table: string): string {
     const written = this.#into!.table;
     const dialect = writeDialectOf(this.#metadata.driver);
     // Every column that any row names, each once and in the order of the rows.
@@ -366,6 +370,17 @@ class Rendering {
 
     for (const name of omitted) this.#target(name);
     if (!rows.length) throw new TypeError(UNKNOWN);
+    const checked =
+      conflict &&
+      judge(conflict, rows, {
+        metadata: this.#metadata,
+        dialect: this.#dialect,
+        table: written,
+        text: table,
+        targets: conflict.columns.map((name) => this.#target(name)),
+        bind: (value) => this.#bind(value),
+      });
+
     if (!names.length) {
       const any = [...tableOf(this.#metadata, written).keys()][0];
 
@@ -394,17 +409,92 @@ class Rendering {
           return copiedInRow!(table);
         },
       };
-    const lines = rows.map((row) => {
+    const lines = rows.map((row, at) => {
       const given = new Map(row.map((assigned) => [assigned.column, assigned]));
 
       if (given.size !== row.length || (given.size !== names.length && !dialect.defaultWord)) throw new TypeError(UNKNOWN);
 
-      return `(${names.map((name, index) => (given.has(name) ? this.#assigned(given.get(name)!, targets[index]!) : 'default')).join(', ')})`;
+      const value = (name: string, index: number) =>
+        given.has(name) ? this.#assigned(given.get(name)!, targets[index]!) : 'default';
+
+      return `(${names
+        .map((name, index) =>
+          !at && checked?.column === name ? `case when ${checked.test()} then ${value(name, index)} end` : value(name, index),
+        )
+        .join(', ')})`;
     });
 
     this.#copy = undefined;
+    const action = conflict ? this.#onConflict(conflict, rows, part, scope) : '';
 
-    return `insert into ${table} (${targets.map(({ text }) => text).join(', ')}) values ${lines.join(', ')}`;
+    return `insert into ${table} (${targets.map(({ text }) => text).join(', ')}) values ${lines.join(', ')}${action}`;
+  }
+
+  /** What stands behind the values of an insert. */
+  #onConflict({ columns, set, omitted, excluded }: ConflictNode, rows: InsertNode['rows'], part: boolean, scope: Scope): string {
+    const dialect = upsertDialectOf(this.#metadata.driver);
+    const { source: into, table: written } = this.#into!;
+    const { kind, table: of, alias, named } = excluded;
+
+    if (kind !== 'source' || of !== written || alias !== EXCLUDED || !named) throw new TypeError(UNKNOWN);
+    this.#scopes.push({
+      ...scope,
+      sources: [...scope.sources, { source: excluded, alias, reads: { kind: 'table', table: of, named: true }, nullable: false }],
+      visible: 2,
+    });
+    const targets = columns.map((name) => this.#target(name).text).join(', ');
+
+    // Nothing to set is no `do nothing`: that is said with no list at all.
+    if (set && !set.length) throw new TypeError(UNKNOWN);
+    const [first] = set ?? [];
+    let sets: string | undefined;
+    let check: string | undefined;
+
+    if (first) {
+      const everywhere = rows[0]!
+        .map(({ column }) => column)
+        .filter((name) => rows.every((row) => row.some(({ column }) => column === name)));
+
+      this.#excluded = { source: excluded, given: new Set(everywhere) };
+      if (dialect.checksInSet || part || rows.length > 1) this.#copy = this.#unreadable(written);
+      sets = this.#assignments({ set: set!, omitted }, 'doUpdate()');
+      // Only compared, or put back where it came from: no `reveal()` is needed for a secret one.
+      const held = (source: Source, name: string) =>
+        this.#column({ kind: 'column', source, name }, 'equals-hash', 'condition').text;
+
+      check = sameRow(
+        dialect,
+        columns.map((name) => [held(into, name), held(excluded, name)] as const),
+      );
+      if (dialect.checksInSet) {
+        // A column of the key is what gets it back: the statement wrote that value, so the strict mode takes it. Any other column can
+        // hold one it refuses now, such as a zero date.
+        const key = columns[0]!;
+
+        sets = `${this.#target(key).text} = case when ${check} then ${held(into, key)} end, ${sets}`;
+      }
+
+      this.#copy = undefined;
+      this.#excluded = undefined;
+    }
+
+    this.#scopes.pop();
+
+    return dialect.clause(targets, sets, check);
+  }
+
+  /** The written table in a query of `doUpdate()`, where a row would see what happened to those before it. */
+  #unreadable(table: string): { readonly table: string; readonly text: () => string } | undefined {
+    if (this.#metadata.driver === 'pgsql') return undefined;
+
+    return {
+      table,
+      text: () => {
+        throw new TypeError(
+          `A value of doUpdate() reads ${quotedName(table)}, the table it writes to, in a query. ${this.#metadata.driver === 'mysql' ? 'MySQL takes no such query' : 'On SQLite, a row would see what became of the ones before it'}: read the value first${this.#metadata.driver === 'mysql' ? '' : ', or insert one row at a time'}. The query was not sent.`,
+        );
+      },
+    };
   }
 
   #change(node: UpdateNode | DeleteNode, table: string): string {
@@ -486,7 +576,7 @@ class Rendering {
     return text;
   }
 
-  #assignments({ set, omitted }: UpdateNode): string {
+  #assignments({ set, omitted }: Pick<UpdateNode, 'set' | 'omitted'>, method = 'set()'): string {
     if (!set.length || new Set(set.map(({ column }) => column)).size !== set.length) throw new TypeError(UNKNOWN);
     for (const name of omitted) this.#target(name);
     const outside = this.#parameters;
@@ -513,7 +603,7 @@ class Rendering {
 
     if (!ordered)
       throw new TypeError(
-        "MySQL carries out the assignments of set() one after the other, and these read each other's columns, so that one would read a value that is changed already. Read the row first, or use two updates in one transaction. The query was not sent.",
+        `MySQL carries out the assignments of ${method} one after the other, and these read each other's columns, so that one would read a value that is changed already. Read the row first, or use two updates in one transaction. The query was not sent.`,
       );
     for (const { parameters } of ordered) this.#append(parameters);
 
@@ -1611,6 +1701,10 @@ class Rendering {
     const type = columnTypeName(metadata, table, name);
 
     checkColumn(metadata, table, name, naming, position);
+    if (this.#excluded?.source === source && !this.#excluded.given.has(name))
+      throw new TypeError(
+        `${quotedName(`${EXCLUDED}.${name}`)} is read by doUpdate(), and a row of this insert leaves that column out: give it a value in every row. The query was not sent.`,
+      );
     this.#judge(level, source, name, `${table}.${name}`);
 
     return {

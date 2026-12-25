@@ -4,7 +4,7 @@
  */
 import type { SchemaMetadata } from '../metadata.ts';
 import { atomically } from '../mysql-returning.ts';
-import { assign, insert, remove, sameColumns, update, type AssignNode, type WriteNode } from './write-nodes.ts';
+import { assign, insert, remove, sameColumns, update, type AssignNode, type InsertNode, type WriteNode } from './write-nodes.ts';
 import { valueOf } from './assign.ts';
 import {
   both,
@@ -24,13 +24,23 @@ import {
   type Members,
 } from './builder.ts';
 import { quotedName } from './names.ts';
-import { source, type TableSource } from './nodes.ts';
+import { source, type ColumnNode, type TableSource } from './nodes.ts';
 import { writeAsJson } from './operands.ts';
 import { renderWrite } from './render.ts';
 import { runStatement, usableMetadata, type Writer } from './statement.ts';
 import type { Reads } from './types.ts';
+import { conflictError, EXCLUDED, inKeyOrder, onConflict, upsertDialectOf } from './upsert.ts';
 import { writeDialectOf } from './write-dialects.ts';
-import type { InsertInto, InsertQuery, UpdateTable, WriteQuery, Writes, WrittenRows } from './write-types.ts';
+import type {
+  InsertInto,
+  InsertQuery,
+  OnConflict,
+  UpdateTable,
+  UpsertQuery,
+  WriteQuery,
+  Writes,
+  WrittenRows,
+} from './write-types.ts';
 
 type Row = Record<string, unknown>;
 
@@ -147,16 +157,86 @@ function returning(write: Sendable<WriteNode>, columns: Condition, more: readonl
   return new Returned(OWN, sendsOn(write), named);
 }
 
-class Insert
-  extends Sendable<Extract<WriteNode, { kind: 'insert' }>>
-  implements Members<InsertQuery<Record<string, never>, string>>
-{
+/** An insert that says what it does on a conflict, or one that needs not. */
+class Upsert extends Sendable<InsertNode> implements Members<UpsertQuery<Record<string, never>, string>> {
   returning(columns: Condition, ...more: unknown[]): Returned {
     return returning(this, columns, more);
   }
 
   async run(): Promise<number> {
     return (await send(sendsOn(this), writeOf(this))).count;
+  }
+}
+
+class Insert extends Upsert implements Members<InsertQuery<Record<string, never>, string>> {
+  onConflict(columns: Condition, ...more: unknown[]): Conflicting {
+    only(more, 'onConflict() takes one callback');
+    const node = writeOf(this);
+    const given = columns(columnsOf(node.table));
+    const named = (Array.isArray(given) ? Array.from(given as unknown[]) : [given]).map(
+      (value) => conflictColumn(value, node.table).name,
+    );
+    const again = named.find((name, index) => named.indexOf(name) < index);
+
+    if (!named.length) throw new TypeError('onConflict() takes at least one column: the callback returned an empty list.');
+    if (again !== undefined) throw new TypeError(`onConflict() names ${quotedName(again)} twice.`);
+
+    return new Conflicting(OWN, sendsOn(this), node, named);
+  }
+}
+
+/** A column of the written table itself: what is computed from one is no column of an index here. */
+function conflictColumn(value: unknown, table: TableSource): ColumnNode {
+  const node = nodeOf(value);
+
+  if (node?.kind === 'column' && node.source === table) return node;
+  if (!node) refuseForeign(value);
+  throw new TypeError(
+    `onConflict() takes a column its callback got, or a list of them, not ${node ? 'another expression' : returned(value)}.`,
+  );
+}
+
+class Conflicting extends Unsent implements Members<OnConflict<Record<string, never>, string>> {
+  readonly #connection: Connection;
+  readonly #node: InsertNode;
+  readonly #columns: readonly string[];
+
+  constructor(own: typeof OWN, connection: Connection, node: InsertNode, columns: readonly string[]) {
+    checkOwn(own);
+    super();
+    this.#connection = connection;
+    this.#node = node;
+    this.#columns = columns;
+    Object.freeze(this);
+  }
+
+  protected override get runsBy(): string {
+    return 'doUpdate() or doNothing() first, then run()';
+  }
+
+  doUpdate(values: (table: object, excluded: object) => unknown, ...more: unknown[]): Upsert {
+    only(more, 'doUpdate() takes one callback');
+    if (typeof values !== 'function')
+      throw new TypeError(
+        `doUpdate() takes a callback that returns the columns to change, not ${returned(values)}: doUpdate((row, excluded) => ({ … })).`,
+      );
+    const { table } = this.#node;
+    const excluded = source(table.table, EXCLUDED, true);
+    const { assigned: set, omitted } = assignmentsOf(values(columnsOf(table), columnsOf(excluded)), 'doUpdate');
+
+    if (!set.length) throw new TypeError('doUpdate() takes at least one column with a value that is not undefined.');
+
+    return this.#with({ set, omitted, excluded });
+  }
+
+  doNothing(...given: unknown[]): Upsert {
+    only(given, 'doNothing() takes no argument');
+
+    return this.#with({ set: undefined, omitted: [], excluded: source(this.#node.table.table, EXCLUDED, true) });
+  }
+
+  #with(chosen: Omit<Parameters<typeof onConflict>[1], 'columns'>): Upsert {
+    return new Upsert(OWN, this.#connection, onConflict(this.#node, { columns: this.#columns, ...chosen }));
   }
 }
 
@@ -251,7 +331,7 @@ class WritableRoot extends Root implements Members<Writes<unknown>> {
 }
 
 // SECURITY: as for the classes of `builder.ts`.
-for (const made of [Unsent, Into, Table, Sendable, Insert, Changes, Returned, WritableRoot]) {
+for (const made of [Unsent, Into, Table, Sendable, Upsert, Insert, Conflicting, Changes, Returned, WritableRoot]) {
   Object.freeze(made);
   Object.freeze(made.prototype);
 }
@@ -268,7 +348,7 @@ function written(table: unknown, method: string): TableSource {
 }
 
 /** The columns of one row and what each gets, read once: what the app does with its object later changes nothing. */
-function assignmentsOf(given: unknown, method: 'values' | 'set'): { assigned: AssignNode[]; omitted: string[] } {
+function assignmentsOf(given: unknown, method: 'values' | 'set' | 'doUpdate'): { assigned: AssignNode[]; omitted: string[] } {
   refuseForeign(given);
   if (typeof given !== 'object' || given === null || Array.isArray(given) || BuilderObject.is(given))
     throw new TypeError(
@@ -304,20 +384,40 @@ function assignmentsOf(given: unknown, method: 'values' | 'set'): { assigned: As
 
 /** Async, so a refusal is a rejection; where one statement is enough, it is started before the first `await`. */
 async function send(connection: Connection, node: WriteNode): Promise<{ rows: Row[]; count: number }> {
+  if (node.kind !== 'insert' || !node.conflict) return sent(connection, node);
+  try {
+    return await sent(connection, node);
+  } catch (error) {
+    throw conflictError(error, node);
+  }
+}
+
+async function sent(connection: Connection, node: WriteNode): Promise<{ rows: Row[]; count: number }> {
   if (node.kind === 'insert' && !node.rows.length) return { rows: [], count: 0 };
   const db = connection();
   const metadata = usableMetadata(db);
   const { defaultWord } = writeDialectOf(metadata.driver);
-  const statements = node.kind === 'insert' && !defaultWord ? sameColumns(node) : [node];
+  // The node as it is sent, once the columns are known.
+  const sorted = (known: SchemaMetadata) => (node.kind === 'insert' ? inKeyOrder(node, known) : node);
+  // Whether there are several does not depend on the order: they are where the rows name different columns. How many can change.
+  let statements: readonly WriteNode[] = node.kind === 'insert' && !defaultWord ? sameColumns(node) : [node];
   const sendOne = async (on: typeof db, write: Writer) => {
     const { rows, numAffectedRows } = await runStatement(on, 'write', write);
+
+    // Every row of an upsert is written, or none.
+    if (node.kind === 'insert' && node.conflict?.set && upsertDialectOf(metadata.driver).miscounts)
+      return { rows, count: node.rows.length };
 
     return { rows, count: Number(numAffectedRows ?? rows.length) };
   };
 
-  if (statements.length === 1) return sendOne(db, (known) => renderWrite(statements[0]!, known));
+  if (statements.length === 1) return sendOne(db, (known) => renderWrite(sorted(known), known));
   // A row that is refused is so before the first one is written: here, or with the first statement where the schema is not known yet.
-  const check = (known: SchemaMetadata) => statements.map((one) => renderWrite(one, known))[0]!;
+  const check = (known: SchemaMetadata) => {
+    statements = sameColumns(sorted(known) as InsertNode);
+
+    return statements.map((one) => renderWrite(one, known))[0]!;
+  };
 
   if (metadata.fresh) check(metadata);
 

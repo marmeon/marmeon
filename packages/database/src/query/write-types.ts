@@ -6,9 +6,12 @@ import type {
   Expr,
   IsJson,
   JsonExpr,
+  NotAsked,
+  NotSql,
   OneName,
   Present,
   RowOf,
+  SecretColumn,
   Selection,
   SelectOf,
   SqlExpr,
@@ -92,15 +95,58 @@ export interface UpdateTable<DB, Name extends keyof DB> {
   ): WriteQuery<DB, Name>;
   set<V extends UpdateRow<DB[Name]>>(values: V & NoOther<V, DB[Name]>): WriteQuery<DB, Name>;
 }
+declare const UPSERT: unique symbol;
+
+/** What `onConflict()` takes: a column as its callback gets it, also a secret one, which is only compared. What `sql` gives is none. */
+type ConflictColumn = (Expr<unknown> & NotAsked & NotSql) | SecretColumn<unknown, never>;
+
 /** An insert that can run. */
 export interface InsertQuery<DB, Name extends keyof DB> {
   /** A write is never awaited itself: with this signature `await` does not compile, and at run time it throws. */
   then(notAwaited: never): void;
+  /**
+   * What happens to a row whose values in these columns are there already. They are all columns of the primary key or of one unique
+   * index, and every row gives each a value. It throws a `TypeError` itself for an empty list, a column named twice and what is no
+   * column: a condition or `coalesce()` has the type of one. Columns that are no key, and a row without a value for one, are refused by
+   * `run()`, before anything is sent. See `docs/query-builder.md#insert-or-update`.
+   */
+  onConflict(
+    columns: (table: Columns<DB[Name], never, DB, Name>) => ConflictColumn | readonly [ConflictColumn, ...ConflictColumn[]],
+  ): OnConflict<DB, Name>;
   /** Gives columns of the written rows. Refused on MySQL. */
   returning<Sel extends Selection & Whole<Sel>>(
     columns: (table: Columns<DB[Name], never, DB, Name>) => Sel,
   ): WrittenRows<RowOf<Sel>>;
   /** Runs the insert and says how many rows it wrote. A value a unique index holds already is the driver's error. */
+  run(): Promise<number>;
+}
+/** `onConflict()` before it says what happens. */
+export interface OnConflict<DB, Name extends keyof DB> {
+  /** A write is never awaited itself: with this signature `await` does not compile, and at run time it throws. */
+  then(notAwaited: never): void;
+  /**
+   * Changes the row that is there. The callback gets that row, and `excluded`, the row that was to be inserted. It throws a `TypeError`
+   * itself for a callback that gives no column or a value that is no value of a column. `run()` refuses the rest, such as two rows of one
+   * insert with the same key or a changed key column. `run()` also throws where another unique index holds a value of the new row and the
+   * key finds no row, or where a value written here is taken: then nothing is changed. See `docs/query-builder.md#insert-or-update`.
+   */
+  doUpdate<V extends UpdateRow<DB[Name]>>(
+    values: (table: Columns<DB[Name], never, DB, Name>, excluded: Columns<DB[Name], never, DB, Name>) => V & NoOther<V, DB[Name]>,
+  ): UpsertQuery<DB, Name>;
+  /** Leaves the row that is there as it is. Refused on MySQL, where `insertMissing()` of a repository does it. */
+  doNothing(): UpsertQuery<DB, Name>;
+}
+/** An insert that says what it does with a row that is there already. */
+export interface UpsertQuery<DB, Name extends keyof DB> {
+  /** A plain insert, update or delete is no upsert to the types. */
+  readonly [UPSERT]: true;
+  /** A write is never awaited itself: with this signature `await` does not compile, and at run time it throws. */
+  then(notAwaited: never): void;
+  /** Gives columns of the rows it wrote: with `doNothing()` only the new ones. Refused on MySQL. */
+  returning<Sel extends Selection & Whole<Sel>>(
+    columns: (table: Columns<DB[Name], never, DB, Name>) => Sel,
+  ): WrittenRows<RowOf<Sel>>;
+  /** Runs it and says how many rows it wrote: with `doUpdate()` every row given, also one that changed nothing; with `doNothing()` the new ones. */
   run(): Promise<number>;
 }
 /** An update or a delete. It runs only with a condition that can leave out a row, or with `all()`. */

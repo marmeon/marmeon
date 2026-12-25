@@ -148,6 +148,10 @@ export interface Aggregates<Grouped extends boolean = false> {
 export interface SqlExpr<out T> extends Expr<T> {
   readonly [SQL]: true;
 }
+/** Not what `sql` gives. */
+export interface NotSql {
+  readonly [SQL]?: never;
+}
 /** What stands between the texts of `sql`: an expression, a query, or a value, which is sent as a parameter. */
 export type SqlPart =
   | (Value<unknown> & NoRows)
