@@ -18,5 +18,6 @@ export type {
   SqlExpr,
   TableSelectQuery,
 } from './types.ts';
+export type { InsertInto, InsertQuery, UpdateTable, WriteQuery, WritesOf, WrittenRows } from './write-types.ts';
 export { Connections } from '../connections.ts';
 export type { Row } from '../types.ts';

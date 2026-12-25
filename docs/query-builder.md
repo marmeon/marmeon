@@ -2,18 +2,20 @@
 
 ## Introduction
 
-This experimental query builder reads your app's tables, and names every column as a value.
+This experimental query builder reads and writes your app's tables, and names every column as a value.
 
 > [!NOTE]
 > The entry point `@marmeon/database/query` is experimental. It can change in any minor version, see
 > [what is public API](releases.md#what-is-public-api).
 
 A callback gets the columns of a table, and you call a method on the column you mean. The builder reads with `select()`,
-`where()`, joins, groups, subqueries, [relations](#relations), `orderBy()`, `limit()` and `offset()`. [`sql`](#your-own-sql) writes a part it has no method
-for, or a whole statement.
+`where()`, joins, groups, subqueries, [relations](#relations), `orderBy()`, `limit()` and `offset()`. It [writes](#writing)
+with `insertInto()`, `update()` and `deleteFrom()`. [`sql`](#your-own-sql) writes a part it has no method for, or a whole
+statement.
 
 Everything this page does not show is written with [queries](queries.md#writing-queries), which stays the standard way. That
-includes pagination helpers, streaming and writing through relations, and typed methods for `union`, common table expressions, row locks and writes.
+includes pagination helpers, streaming and writing through relations, and typed methods for `union`, common table
+expressions, row locks and an insert that updates the row that is there.
 
 ```ts title="modules/notes/NoteDirectory.ts"
 import { Database } from '@marmeon/database/query';
@@ -49,16 +51,16 @@ import { Database } from '@marmeon/database';
 import { Database as QueryDatabase } from '@marmeon/database/query';
 ```
 
-`Database<'notes'>` reads the tables of the `notes` module and the tables other modules expose. A secret column of an exposed
+`Database<'notes'>` reads the tables of the `notes` module and the tables other modules expose, and writes only its own. A secret column of an exposed
 table cannot be read there. This is a boundary of types, like the [module boundaries](queries.md#module-boundaries) of the
 other builder. The connection is the same.
 
-Both read the default connection. A statement joins an open [transaction](transactions.md#transactions-you-control-yourself),
+Both use the default connection. A statement joins an open [transaction](transactions.md#transactions-you-control-yourself),
 so you do not pass a handle around.
 
 `databaseOf()` gives you this builder elsewhere:
 
-| Call | Reads |
+| Call | Reads and writes |
 | --- | --- |
 | `databaseOf(connections, 'reporting')` | the connection of that name |
 | `databaseOf(trx)` | inside the transaction of that handle |
@@ -72,7 +74,7 @@ export function salesOf(connections: Connections) {
 }
 ```
 
-`databaseOf(connections)` without a name, or with `undefined`, reads the `default` connection.
+`databaseOf(connections)` without a name, or with `undefined`, uses the `default` connection.
 
 `databaseOf()` refuses these when you call it:
 
@@ -413,7 +415,7 @@ const rows = await db
 
 The first argument is the columns of a table, as your callback gets them. That works with an alias and beside a join too. The second is
 the name of a relation of that table. A wrong name is a compile error that lists the right ones. A module names only relations whose
-tables it sees.
+tables it sees, and in a [write](#writing) only those between its own tables.
 
 The callback is optional. It gets the related rows and returns them. All three take `where()`, `whereIf()` and `withTrashed()`
 there, and `related()` also takes `orderBy()`, `limit()`, `offset()` and `select()`. Without `select()` a related row holds every column you
@@ -480,6 +482,216 @@ db.from('notes')
 pages can repeat or skip rows. End it in the primary key, and with joins in the primary key of every table in the query. For pages
 with totals or cursors, use [pagination](pagination.md) with the other builder.
 
+## Writing
+
+`insertInto()`, `update()` and `deleteFrom()` write one table. Nothing is sent before `run()`, which gives the number of rows:
+
+```ts
+await db.insertInto('notes').values({ user_id: userId, title: 'Milk' }).run();
+
+const changed = await db
+  .update('notes')
+  .set({ title: 'Oat milk' })
+  .where((n) => n.id.eq(id))
+  .run();
+
+const gone = await db
+  .deleteFrom('notes')
+  .where((n) => n.user_id.eq(userId))
+  .where((n) => n.updated_at.lt(lastYear))
+  .run();
+```
+
+`Database<'notes'>` writes only the tables of the `notes` module, not those other modules expose.
+
+> [!WARNING]
+> This is not a [repository](queries.md#repositories). `deleteFrom()` deletes for good, also in a table with `softDeletes()`. An
+> `update()` changes only what `set()` names and leaves `updated_at` as it is, and its condition also finds soft-deleted rows.
+> `insertInto()` leaves `created_at` and `updated_at` to the clock of the database.
+
+### Values
+
+`values()` takes one row or a list of rows. What you pass is read when you call it, so a later change to your object changes nothing.
+
+- A column that a row leaves out, or gives as `undefined`, gets its default. In `set()` it stays as it is.
+- `set()` needs at least one column with a value and throws a `TypeError` otherwise. Check for an empty change before you call it.
+- A column the table does not have is refused, also where its value is `undefined`.
+- `null` is NULL. A column that takes no NULL refuses it.
+- The rows of one list may name different columns.
+- An empty list writes nothing, sends nothing and gives `0`.
+
+Each value is checked against its column before the statement is sent, on every database. Refused is what one database would store
+in another form than the next: a decimal with more digits after the point than the column, a time without a zone, text that is too
+long. JSON is given as its text, `JSON.stringify(value)`. The database alone judges a value for a column whose type the builder does
+not know.
+
+Both `values()` and `set()` take [`sql`](#your-own-sql) and a query with [`asValue()`](#subqueries).
+
+`set()` also takes a callback. It gets the columns of the row as they were, and what it returns can be a column, a condition,
+a query or `sql`:
+
+```ts
+await db
+  .update('notes')
+  .set((n) => ({ views: sql<number>`${n.views} + 1`, views_before: n.views }))
+  .where((n) => n.id.eq(id))
+  .run();
+```
+
+[`countOf()`](#relations) goes into a whole-number column, and `has()` into a boolean one. The rows of `related()`, `many()` and
+`one()` go into no column, also not into one that holds JSON.
+
+An expression has to be of the kind of its column. The types catch only a part of the wrong ones: a time into a text column compiles.
+The rest is a `TypeError` before anything is sent. Nobody knows what `sql` gives, so it goes into every column.
+
+- In `sql<…>`, name the type the column reads as. Nobody checks it.
+- A condition is NULL where it compares with NULL, and by its type every one can be. For a boolean column that takes no NULL, write
+  `coalesce(condition, false)`, also around a relation: `coalesce(has(…), false)`.
+- In an insert, SQLite and MySQL give an integer primary key that counts up by itself the next number for an expression that is
+  NULL. MySQL does the same for `0`, where Postgres and SQLite store `0`.
+
+A statement takes a limited number of values: 65,535 on Postgres and MySQL, 32,766 on SQLite. An insert, update or delete beyond
+that is refused. For many rows, use [`insertMany()`](queries.md#repositories) of a repository, which writes them in parts.
+
+### Which rows
+
+An update or a delete runs only with a condition that can leave out a row. Without one it is refused with a `TypeError`, and nothing
+is sent. Where you mean every row, say so with `all()`:
+
+```ts
+await db.deleteFrom('drafts').all().run();
+```
+
+`all()` stands instead of `where()`. The two together are refused. There is no `whereIf()` here, because a value that is missing
+would then reach more rows.
+
+The condition can ask for a [relation](#relations): `where((u) => not(has(u, 'notes')))` chooses the rows without notes.
+
+Several `where()` calls all hold, and one of them has to be able to leave out a row. The builder judges that by the form of the
+condition. These count as no condition:
+
+- what always holds: `contains('')`, `notIn([])`, a column that equals itself, `isNotNull()` of a column that is never NULL;
+- what names no column of the row: `sql` without one, or an `exists()` whose query has no condition that names the row;
+- `in()` with a query that gives that same column of the whole table;
+- `has()` of a relation that every row has, because its foreign key is `NOT NULL` and neither a filter nor soft deletes leave out
+  a row;
+- `not(has(…))` or `countOf()` with a filter that never holds, such as `in([])` or `isNull()` of a column that is never NULL;
+- an `and()` of only such parts, an `or()` with one such part, and the `not()` of what never holds.
+
+A `not()` is judged part by part, so `not(and(a, b))` is refused where `not(a)` or `not(b)` would be refused alone.
+
+`contains('')` and an empty list are written without their column, so they name none. That is so also inside `sql` or as a side of a
+comparison: ``sql`${n.title.contains('')}` `` names no column of the row.
+
+A condition that never holds, such as `in([])`, is fine. It writes no row and gives `0`.
+
+> [!WARNING]
+> This catches a condition that got lost. It does not prove that your condition is the right one. The builder looks at each part alone
+> and does not read the text of `sql`. All of these reach every row:
+>
+> - `or(n.views.lt(5), n.views.gte(5))`, ``sql`${n.id} is not null` `` and a list that holds every id;
+> - a query or a relation that finds the row itself, or the row its `NOT NULL` key points to, such as `n.user_id.in()` with the id of
+>   every user;
+> - a `not(exists())` whose query finds nothing;
+> - `not(has())` of a relation that no row has;
+> - a comparison that every value passes, such as a count that is at least `0`;
+> - `sql` around an `or()` with a part that names no column of the row, such as ``sql`${or(n.id.eq(1), sql`1 = 1`)}` ``.
+>
+> In a query or a relation of the condition, a `whereIf()` with a missing value,
+> `contains('')` or `notIn([])` drops that filter, and the write can then reach other rows.
+
+Under `exists()`, leave out `select()` where the query is a `from('table')` without an alias. Where you need it, select a column and not
+`sql`. `sql` there could be an aggregate, so the builder cannot tell which rows the query finds.
+
+A query in `set()` or in the condition can read the table that is written, and so can a relation that leads to it or has it as its
+pivot. Both see the rows as they were before the statement. In a query, give the table a name of its own:
+
+```ts
+const newest = db
+  .from({ other: 'notes' })
+  .orderBy(({ other }) => other.id, 'desc')
+  .select(({ other }) => ({ id: other.id }))
+  .limit(100);
+
+await db
+  .deleteFrom('notes')
+  .where((n) => not(n.id.in(newest)))
+  .run();
+```
+
+SQLite and MySQL copy the whole table for that before they write, so mind its size. On SQLite only what stands in `set()` needs the
+copy. On MySQL, the copy also locks every row of the table until the transaction ends, so two such writes wait for each other. Two
+inserts that read their own table can still end in a deadlock error there. A table that only the text of `sql` names is not copied:
+MySQL can refuse the statement, and SQLite can read rows that it has changed already.
+
+While MySQL still looks for the rows of a delete, its foreign keys already delete and change the rows that hang on those it found. So
+where the condition reads more than the primary key of the row, the builder has MySQL choose all rows by their primary key first. `sql`
+in the condition counts as more. For a table without a primary key, such a delete is refused before it is sent if a
+[relation](#relations) shows a foreign key to the table. If none does, it is sent as it is. Some foreign keys give no relation, such
+as one of several columns, two from the same table without `.inverse()`, or one from `schema.raw()`. With such a key, the delete can take
+rows that your condition did not choose: give the table a primary key.
+
+> [!WARNING]
+> The builder takes the primary key from your migrations and does not read the SQL of `schema.raw()`. If `schema.raw()` changes the
+> primary key of a table on MySQL, for example from `id` to `tenant_id, id`, a delete there still goes by `id`. It then also takes the
+> rows of other tenants that have the same `id`. Delete from such a table with
+> [your own SQL](#whole-statements).
+
+An update on MySQL has a limit too. A foreign key from `schema.raw()`, or on a connection with `managed: false`, can have
+`on update cascade` or `on update set null`. Do not change the column it refers to in an update that reads the table with that key, or
+one that hangs on that table, in its condition or in `set()`. The update can then change other rows or write other values.
+
+### Rows back
+
+`returning()` gives columns of the written rows, and what is computed from them. It runs with `rows()`, `first()` or `firstOrThrow()`:
+
+```ts
+const note = await db
+  .insertInto('notes')
+  .values({ user_id: userId, title: 'Milk' })
+  .returning((n) => ({ id: n.id, at: n.updated_at }))
+  .firstOrThrow();
+```
+
+Each of the three writes every row, also `first()`. After an update you get the new values, after a delete the old ones. The rows
+come in no order. `...all(n)` gives every column you can read, as in [`select()`](#reading). A query or a relation inside
+`returning()` is refused.
+
+MySQL has no `returning`, so it is refused there before anything is sent. `insert()` and `update()` of a
+[repository](queries.md#repositories) give the row back on every database.
+
+### Writes on each database
+
+| | Postgres | MySQL | SQLite |
+| --- | --- | --- | --- |
+| `returning()` | yes | refused | yes |
+| Two columns that take each other's value | yes | refused | yes |
+| Rows that name different columns | one statement | one statement | one for each run of equal columns, all or nothing |
+| A row whose value is read from the written table | yes | only as the one row of its insert | yes, where all rows name the same columns |
+| A delete with a condition, from a table without a primary key, where a relation shows a foreign key to it | yes | refused | yes |
+
+MySQL carries out the assignments of an update one after the other. The builder puts one that reads a column before the one that
+changes it, so each reads the old value. It does not read the text of `sql`: write `${n.views}`, not `views`.
+
+On SQLite, an insert of rows that name different columns opens a savepoint inside a transaction. Await it before you send the next
+statement: if the insert fails, a statement that you sent beside it is taken back with it, although it reported success. Where the insert goes through
+`databaseOf(trx)`, Marmeon [refuses](transactions.md#savepoints-beside-each-other) the second statement instead.
+
+`run()` counts alike on all three:
+
+- An insert gives the rows it wrote, and a delete the rows its condition chose.
+- An update gives the rows its condition chose, also those that held the value already.
+- Rows that a foreign key deletes or changes along with them, and what a trigger writes, are not counted. One case differs: where a delete
+  chooses a row and also the row it hangs on, in the same table with `cascadeOnDelete()`, Postgres counts both, and MySQL and SQLite may count only one.
+
+On SQLite, a time is stored in UTC with milliseconds, also when an expression gives it. On SQLite and MySQL, a UUID is stored in lower
+case. So they [compare and sort](#database-differences) as one form. A number that `sql` computes for a decimal or whole-number column
+is rounded to the digits of the column, as the other databases do. On SQLite, a text that `sql` gives there is stored as it is.
+
+`run()` throws the driver's error for a value that a unique index holds already. `isUniqueViolation()` of `@marmeon/database`
+[tells it](queries.md#errors). For a [`Result`](errors.md#results), use `tryInsert()` or `tryUpdate()` of a
+[repository](queries.md#repositories).
+
 ## Your own SQL
 
 `sql` of `@marmeon/database/query` writes what the builder has no method for. It stands where a value or a condition does:
@@ -524,8 +736,8 @@ cast, such as `cast(${id} as integer)`.
 
 ### Whole statements
 
-`db.rows()`, `db.first()` and `db.run()` send a statement you write yourself, such as a `union`, a common table expression or a
-write:
+`db.rows()`, `db.first()` and `db.run()` send a statement you write yourself, such as a `union`, a common table expression or an
+insert of what a query finds:
 
 ```ts
 const found = await db.rows(sql<{ id: number; kind: string }>`
@@ -571,8 +783,8 @@ const token = await db
   .first();
 ```
 
-A query that names a secret column without `reveal()` or `equalsHash()` is refused with error D9 before it is sent. That holds in
-every position, also when a cast or data from outside names the column. `orderBy()`, `groupBy()`, `distinct()` and the functions
+A query that reads, compares, sorts or groups by a secret column without `reveal()` or `equalsHash()` is refused with error D9
+before it is sent. That holds in every such position, also when a cast or data from outside names the column. `orderBy()`, `groupBy()`, `distinct()` and the functions
 `count`, `sum`, `min` and `max` take neither `reveal()` nor `equalsHash()`, because an order, a group or a comparison of the rows tells
 what a secret holds. A query that another one reads like a table can select what `equalsHash()` gave, and outside it is a
 plain condition: whoever asks holds the hash.
@@ -597,6 +809,26 @@ an outer join inside such a query marks all its columns, also plain ones, so kee
 > Rows without `orderBy()`, and rows that tie in one, may come back in the order of a secret column that has an index. Only an
 > order that leaves no two rows equal hides it: end it in the primary key, and with joins in the primary key of every table in
 > the query.
+
+The column that `values()` or `set()` writes to needs no `reveal()`. Pass them only fields that you have validated: an object from a
+request can name a secret column too.
+
+A secret goes only into a secret column. A [write](#writing) into any other column refuses it with error D9, also where it stands in
+`coalesce()` or `sql`, or where `reveal()` only chooses the rows of a query or a relation whose value is written. A secret column takes a plain value, a
+plain column, and another secret when you ask for it with `reveal()`. `returning()` gives a secret back only with `reveal()`. The answer
+of `equalsHash()` can be written into any column that holds true or false. A plain value that you write under a `where()` with `reveal()`
+shows everyone who reads that column which rows the secret chose.
+
+```ts
+await db
+  .update('users')
+  .set({ password: await hasher.hash(password) })
+  .where((u) => u.id.eq(id))
+  .run();
+```
+
+An error of the builder never quotes a value. An error of the database can: a duplicate key names the value that is taken. On
+Postgres, the error for a refused NULL or a failed check holds the whole row in its `detail`, secret columns included.
 
 The check covers what you name through columns, not the text of [your own SQL](#your-own-sql). It does not stop code in the same process that patches built-ins, publishes
 another schema or uses the connection directly. A connection with `managed: false` knows no secret column, so every column of it
@@ -646,6 +878,10 @@ You can move one query at a time. `databaseOf(this.db)` gives this builder insid
 | `whereHas('profile_links')`, `whereDoesntHave(…)` | `where((u) => has(u, 'profile_links'))`, `not(has(…))` |
 | `withRelation(…)` | `many(query)` or `one(query)` |
 | `` sql`…`.execute(db) `` | `` db.rows(sql`…`) `` |
+| `insertInto('notes').values(row).execute()` | `insertInto('notes').values(row).run()` |
+| `insertInto('notes').values(row).returning('id')` | `insertInto('notes').values(row).returning((n) => ({ id: n.id }))` |
+| `updateTable('notes').set(values)` | `update('notes').set(values)` |
+| `deleteFrom('notes').where('id', '=', id)` | `deleteFrom('notes').where((n) => n.id.eq(id))` |
 | `secret(eb, 'token_hash')` | `t.token_hash.reveal()` |
 | `secretEquals(eb, 'token_hash', hash)` | `t.token_hash.equalsHash(hash)` |
 

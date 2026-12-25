@@ -23,6 +23,53 @@ class SignIns {
     return this.#db.insertInto('login_activity').values({ user_id: userId, last_login_at: at.toISOString() }).execute();
   }
 
+  /** Several rows in one call, all or none. */
+  recordAll(userIds: readonly number[], at: Date) {
+    return this.#reads
+      .insertInto('login_activity')
+      .values(userIds.map((user_id) => ({ user_id, last_login_at: at })))
+      .run();
+  }
+
+  move(userId: number, at: Date) {
+    return this.#reads
+      .update('login_activity')
+      .set({ last_login_at: at })
+      .where((a) => a.user_id.eq(userId))
+      .run();
+  }
+
+  forget(before: Date) {
+    return this.#reads
+      .deleteFrom('login_activity')
+      .where((a) => a.last_login_at.lt(before))
+      .run();
+  }
+
+  /** Moves a user's sign-ins up to `at` where they are older: computed from the row. */
+  atLeast(userId: number, at: Date) {
+    return this.#reads
+      .update('login_activity')
+      .set((a) => ({
+        last_login_at: sql<string>`case when ${a.last_login_at} < ${at} then ${at} else ${a.last_login_at} end`,
+      }))
+      .where((a) => a.user_id.eq(userId))
+      .run();
+  }
+
+  /** Deletes a user's sign-ins and gives them back. */
+  take(userId: number) {
+    return this.#reads
+      .deleteFrom('login_activity')
+      .where((a) => a.user_id.eq(userId))
+      .returning((a) => ({ user: a.user_id, at: a.last_login_at }))
+      .rows();
+  }
+
+  forgetAll() {
+    return this.#reads.deleteFrom('login_activity').all().run();
+  }
+
   since(at: Date) {
     return this.#reads
       .from({ u: 'users' })
@@ -195,11 +242,35 @@ it('loads, counts and asks for what belongs to a row, in one query', async () =>
   void ((db: QueryDatabase<'user-profile'>) => db.from('users').select((u) => ({ signIns: related(u, 'sign_ins') })));
 });
 
+it('writes the rows of its own table, and says how many', async () => {
+  const app = await createTestApp(application, { database: 'refresh' });
+  const ada = await app.factory(UserFactory).create({ name: 'Ada' });
+  const bob = await app.factory(UserFactory).create({ name: 'Bob' });
+  const signIns = app.make(SignIns);
+  const all = new Date('2026-01-01T00:00:00Z');
+
+  expect(await signIns.recordAll([ada.id, bob.id], new Date('2026-01-02T03:04:05Z'))).toBe(2);
+  expect(await signIns.move(bob.id, new Date('2026-01-05T00:00:00Z'))).toBe(1);
+  expect(await signIns.forget(new Date('2026-01-03T00:00:00Z'))).toBe(1);
+  expect(await signIns.since(all)).toEqual([{ name: 'Bob', at: '2026-01-05T00:00:00.000Z' }]);
+  expect(await signIns.recordAll([], all)).toBe(0);
+  expect(await signIns.atLeast(bob.id, new Date('2026-01-04T00:00:00Z'))).toBe(1);
+  expect(await signIns.since(all)).toEqual([{ name: 'Bob', at: '2026-01-05T00:00:00.000Z' }]);
+  expect(await signIns.atLeast(bob.id, new Date('2026-01-06T00:00:00Z'))).toBe(1);
+  expect(await signIns.since(all)).toEqual([{ name: 'Bob', at: '2026-01-06T00:00:00.000Z' }]);
+  await signIns.record(ada.id, all);
+  expect(await signIns.take(ada.id)).toEqual([{ user: ada.id, at: all.toISOString() }]);
+  expect(await signIns.forgetAll()).toBe(1);
+  expect(await signIns.since(all)).toEqual([]);
+});
+
 it('the module boundary holds for the builder too', () => {
   // @ts-expect-error — another module's table, which it does not expose
   void ((db: QueryDatabase<'user-profile'>) => db.from('sign_ins'));
   // @ts-expect-error — a secret of an exposed table is not asked for
   void ((db: QueryDatabase<'user-profile'>) => db.from('users').select((u) => ({ password: u.password.reveal() })));
+  // @ts-expect-error — a table another module exposes is read, never written
+  void ((db: QueryDatabase<'user-profile'>) => db.deleteFrom('users'));
   // @ts-expect-error — a typo in the module name
   void ((db: QueryDatabase<'user-profil'>) => db);
 

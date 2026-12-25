@@ -1,12 +1,15 @@
 /**
- * Writes the text of a read from its tree. Every name comes from the schema or was checked, every value is bound, and
+ * Writes the text of a query from its tree. Every name comes from the schema or was checked, every value is bound, and
  * every other piece of text is one of this file or of `dialects.ts`. Every column is checked by `guard.ts` where it is written.
  */
 import { withCode } from '@marmeon/core/internal';
 import type { SchemaMetadata } from '../metadata.ts';
+import { parameterLimit } from '../repository-base.ts';
+import { checkStored, stored } from './assign.ts';
 import { below, checkColumn, checkNamed, mayStand, type Naming, type Position, refuseChosen } from './guard.ts';
 import { decoding } from './decode.ts';
 import { dialectOf, sqliteAffinity, type Dialect } from './dialects.ts';
+import { leavesOut, rowOf } from './effective.ts';
 import { checkOutputName, columnTypeName, foldAlias, hint, quotedName, tableOf } from './names.ts';
 import {
   aggregate,
@@ -47,6 +50,7 @@ import type {
   SelectNode,
   Source,
   SqlNode,
+  TableSource,
 } from './nodes.ts';
 import {
   alike,
@@ -69,6 +73,15 @@ import { UnsupportedDriverError } from '../supported-driver.ts';
 import { relationIn, RELATION_CALLS } from './relation-names.ts';
 import { checkSql, isPosition, joined, mayNameColumn, writesRows } from './sql.ts';
 import type { Written } from './statement.ts';
+import { writeDialectOf } from './write-dialects.ts';
+import {
+  readersFirst,
+  type AssignNode,
+  type DeleteNode,
+  type InsertNode,
+  type UpdateNode,
+  type WriteNode,
+} from './write-nodes.ts';
 
 // Every word of the tree that becomes text is looked up here: a node made by hand, or by a JavaScript caller, holds any.
 const OPERATORS: Readonly<Record<Comparison, string>> = Object.freeze({
@@ -121,6 +134,8 @@ const ROWS = '__marmeon_r';
 const PLACED = '__marmeon_position';
 const RELATED = '__marmeon_t';
 const PIVOT = '__marmeon_p';
+const COPY = '__marmeon_w';
+const CHOSEN = '__marmeon_c';
 const MAX_LETTERS = 64;
 
 /** What stands beside an operator as it is: a name, a call, or a text with brackets of its own. */
@@ -201,6 +216,11 @@ export function render(query: SelectNode, metadata: SchemaMetadata): Rendered {
   return new Rendering(metadata).statement(query);
 }
 
+/** An insert, update or delete, with the rows of its `returning()`. */
+export function renderWrite(node: WriteNode, metadata: SchemaMetadata): Rendered {
+  return new Rendering(metadata).write(node);
+}
+
 /** A whole statement of the app. Its rows come as the driver gives them; `writes` is false where it cannot write one. */
 export function renderSql(statement: SqlNode, metadata: SchemaMetadata): Written & { readonly writes: boolean } {
   return new Rendering(metadata).whole(statement);
@@ -224,6 +244,14 @@ class Rendering {
   /** How many selects were written: one inside a part shows by it. */
   #selects = 0;
   #appText = false;
+  /** The table a write is on, its name read once from the tree. */
+  #into: { readonly source: TableSource; readonly table: string } | undefined;
+  /** Set while a part of a write is written: what a query in it reads instead of the table that is written. */
+  #copy: { readonly table: string; readonly text: () => string } | undefined;
+  /** Set while the condition of a delete is written: whether it reads anything but these columns of the written row, its primary key. */
+  #beyond: { readonly keys: ReadonlySet<string>; found: boolean } | undefined;
+  /** Set while one assignment is written: the columns of the written row it reads. */
+  #reading: { readonly source: Source; readonly columns: Set<string> } | undefined;
 
   constructor(metadata: SchemaMetadata) {
     this.#metadata = metadata;
@@ -233,6 +261,10 @@ class Rendering {
   statement(query: SelectNode): Rendered {
     const { text, outputs } = this.#select(query, 'output', false, true);
 
+    return this.#finished(text, outputs);
+  }
+
+  #finished(text: string, outputs: readonly Selected[]): Rendered {
     return {
       sql: this.#placed(text),
       parameters: this.#parameters,
@@ -262,6 +294,288 @@ class Rendering {
       // Read again with its parts written: the body of a common table expression can be one.
       writes: writesRows(checkSql([text], this.#metadata.driver, 'written')),
     };
+  }
+
+  /** A whole insert, update or delete. */
+  write(node: WriteNode): Rendered {
+    // Read once: what is checked is what is written.
+    const { kind, table: into, returning } = node;
+    const { driver } = this.#metadata;
+
+    if (returning && !writeDialectOf(driver).returning)
+      throw new TypeError(
+        'MySQL has no returning, so the query was not sent: call run() and read the rows, or use a repository, whose insert() and update() give the row back.',
+      );
+    const scope: Scope = {
+      sources: [this.#written(into)],
+      visible: 1,
+      grouped: false,
+      groups: [],
+      result: false,
+      free: 0,
+      argument: undefined,
+    };
+    const table = this.#table(scope.sources[0]!);
+    let text: string;
+
+    if (kind === 'insert') text = this.#insert(node, scope, table);
+    else {
+      this.#scopes.push(scope);
+      text = this.#change(node, table);
+      this.#scopes.pop();
+    }
+
+    const outputs = returning ? this.#returned(returning, scope) : [];
+    const list = outputs.map(({ name, piece }) => `${piece.text} as ${this.#dialect.quote(name)}`).join(', ');
+    const limit = parameterLimit(driver);
+
+    if (this.#parameters.length > limit)
+      throw new TypeError(
+        `This ${kind} binds ${this.#parameters.length} values and the database takes at most ${limit} in one statement, so the query was not sent. Write it in parts in one transaction; insertMany() of a repository does that for an insert.`,
+      );
+
+    return this.#finished(outputs.length ? `${text} returning ${list}` : text, outputs);
+  }
+
+  #written(source: TableSource): Entry {
+    const { kind, table, alias, named } = source;
+
+    if (kind !== 'source' || named || alias !== table) throw new TypeError(UNKNOWN);
+    this.#into = { source, table };
+
+    return { source, alias, reads: { kind: 'table', table, named }, nullable: false };
+  }
+
+  /** A column of the written table as a list of it names one, and what may be written into it. */
+  #target(name: string): Piece & { readonly position: Position } {
+    const { source, table } = this.#into!;
+    const piece = this.#column({ kind: 'column', source, name }, 'column', 'target');
+    const secret = this.#metadata.secrets.get(table)?.has(name);
+
+    return { ...piece, position: secret ? 'assign-secret' : 'assign-plain' };
+  }
+
+  #insert({ rows, part, omitted }: InsertNode, scope: Scope, table: string): string {
+    const written = this.#into!.table;
+    const dialect = writeDialectOf(this.#metadata.driver);
+    // Every column that any row names, each once and in the order of the rows.
+    const names = [...new Set(rows.flatMap((row) => row.map(({ column }) => column)))];
+
+    this.#scopes.push(scope);
+    const targets = names.map((name) => this.#target(name));
+
+    for (const name of omitted) this.#target(name);
+    if (!rows.length) throw new TypeError(UNKNOWN);
+    if (!names.length) {
+      const any = [...tableOf(this.#metadata, written).keys()][0];
+
+      if (any === undefined) throw new TypeError(UNKNOWN);
+      const text = dialect.onlyDefaults(rows.length, this.#target(any).text);
+
+      this.#scopes.pop();
+
+      return `insert into ${table} ${text}`;
+    }
+
+    // The values see no row of the table: there is none yet.
+    this.#scopes.pop();
+    const { copiedInRow } = dialect;
+    const inOrder = part || (dialect.rowsInOrder && rows.length > 1);
+
+    if (inOrder || copiedInRow)
+      this.#copy = {
+        table: written,
+        text: () => {
+          if (inOrder)
+            throw new TypeError(
+              `A value of this insert reads ${quotedName(written)}, the table it writes to. On ${part ? 'SQLite, where rows that name different columns are written one after the other' : 'MySQL'}, a row would see the ones before it. Read the value first, or insert one row at a time. The query was not sent.`,
+            );
+
+          return copiedInRow!(table);
+        },
+      };
+    const lines = rows.map((row) => {
+      const given = new Map(row.map((assigned) => [assigned.column, assigned]));
+
+      if (given.size !== row.length || (given.size !== names.length && !dialect.defaultWord)) throw new TypeError(UNKNOWN);
+
+      return `(${names.map((name, index) => (given.has(name) ? this.#assigned(given.get(name)!, targets[index]!) : 'default')).join(', ')})`;
+    });
+
+    this.#copy = undefined;
+
+    return `insert into ${table} (${targets.map(({ text }) => text).join(', ')}) values ${lines.join(', ')}`;
+  }
+
+  #change(node: UpdateNode | DeleteNode, table: string): string {
+    const { copied, copy, chosenFirst } = writeDialectOf(this.#metadata.driver);
+    const { quote } = this.#dialect;
+    let used = false;
+    const reading = {
+      table: this.#into!.table,
+      text: () => {
+        used = true;
+
+        return quote(COPY);
+      },
+    };
+
+    this.#copy = copied.set ? reading : undefined;
+    const verb = node.kind === 'update' ? `update ${table} set ${this.#assignments(node)}` : `delete from ${table}`;
+
+    this.#copy = copied.where ? reading : undefined;
+    const name = this.#into!.table;
+    const keys = this.#metadata.primaryKeys.get(name) ?? [];
+    const beyond = { keys: new Set(keys), found: false };
+
+    this.#beyond = beyond;
+    const where = this.#chosen(node);
+
+    this.#beyond = undefined;
+    this.#copy = undefined;
+    // SQLite and MySQL fill the copy when they first read it, which would be after rows were changed, or locked one by one: two such
+    // statements then deadlock. A count of it in the condition is computed before that, and is never below 0.
+    const filled = used ? `(select count(*) from ${quote(COPY)}) >= 0` : undefined;
+    const condition = [where, filled].filter((text) => text !== undefined).join(' and ');
+    const before = used ? copy(quote(COPY), table) : '';
+
+    // SECURITY: read while the rows go one by one, what a foreign key changes would choose rows that nobody did. The metadata does not
+    // know every foreign key (`schema.raw()`, another database), so the condition alone decides. On a managed connection the primary
+    // key is the one of the migrations: docs/query-builder.md#which-rows warns of one that `schema.raw()` changed.
+    if (node.kind === 'delete' && chosenFirst && beyond.found) {
+      // A query in it on the written table still reads the copy: beside a part that never holds, such as `1 = 0`, MySQL refuses the
+      // table itself in here too.
+      if (keys.length) return `${before}${chosenFirst(keys.map(quote), quote(CHOSEN), table, condition)}`;
+      if (this.#referredTo(name))
+        throw new TypeError(
+          `This delete reads ${quotedName(name)} or a table that refers to it, which foreign keys change while MySQL still chooses the rows. They have to be chosen by their primary key first, and ${quotedName(name)} has none: give it one, or delete with your own SQL. The query was not sent.`,
+        );
+    }
+
+    return `${before}${verb}${condition ? ` where ${condition}` : ''}`;
+  }
+
+  /** Whether a relation shows a foreign key that leads to the table: every kind but a `belongsTo` of another one. */
+  #referredTo(table: string): boolean {
+    const relations = this.#metadata.relations.get(table)?.values() ?? [];
+
+    return [...relations].some((relation) => relation.kind !== 'belongsTo' || relation.table === table);
+  }
+
+  /** The condition of an update or a delete. SECURITY: one that leaves out no row is refused, unless the app said that it means every row. */
+  #chosen({ kind, where, all }: UpdateNode | DeleteNode): string | undefined {
+    const { source, table } = this.#into!;
+    const effect = kind === 'update' ? 'change' : 'delete';
+
+    if (all && where) throw new TypeError(UNKNOWN);
+    if (!where) {
+      if (all) return undefined;
+
+      throw new TypeError(
+        `This ${kind} has no condition and would ${effect} every row of ${quotedName(table)}: call where(), or all() where every row is meant. The query was not sent.`,
+      );
+    }
+
+    const text = this.#where(where, 'condition', 'where');
+
+    if (!leavesOut(where, rowOf(this.#metadata, table, source)))
+      throw new TypeError(
+        `The condition of this ${kind} may hold for every row of ${quotedName(table)}, and would then ${effect} them all: a part that always holds, or that names no column of the row, leaves out none (contains(''), notIn([]), an exists() that does not name the row). Compare a column of the row, or call all() instead of where() where every row is meant. The query was not sent.`,
+      );
+
+    return text;
+  }
+
+  #assignments({ set, omitted }: UpdateNode): string {
+    if (!set.length || new Set(set.map(({ column }) => column)).size !== set.length) throw new TypeError(UNKNOWN);
+    for (const name of omitted) this.#target(name);
+    const outside = this.#parameters;
+    const written = set.map((assigned) => {
+      const target = this.#target(assigned.column);
+      const parameters: unknown[] = [];
+      const columns = new Set<string>();
+
+      this.#parameters = parameters;
+      this.#reading = { source: this.#into!.source, columns };
+      try {
+        return {
+          column: assigned.column,
+          text: `${target.text} = ${this.#assigned(assigned, target)}`,
+          parameters,
+          reads: columns,
+        };
+      } finally {
+        this.#parameters = outside;
+        this.#reading = undefined;
+      }
+    });
+    const ordered = writeDialectOf(this.#metadata.driver).setsInOrder ? readersFirst(written) : written;
+
+    if (!ordered)
+      throw new TypeError(
+        "MySQL carries out the assignments of set() one after the other, and these read each other's columns, so that one would read a value that is changed already. Read the row first, or use two updates in one transaction. The query was not sent.",
+      );
+    for (const { parameters } of ordered) this.#append(parameters);
+
+    return ordered.map(({ text }) => text).join(', ');
+  }
+
+  /** One by one: spread into one call, a long list overflows the stack before the limit of the database is reported. */
+  #append(parameters: readonly unknown[]): void {
+    for (const parameter of parameters) this.#parameters.push(parameter);
+  }
+
+  /** What goes into one column. */
+  #assigned({ value }: AssignNode, { type, label, nullable, position }: Piece & { readonly position: Position }): string {
+    if (value === null) {
+      // MySQL and SQLite would put a new number into a primary key, and MySQL a value of its own into some others.
+      if (!nullable)
+        throw new TypeError(
+          `${label} cannot be null, so the query was not sent. Leave the column out of an insert where it has a default.`,
+        );
+
+      return 'null';
+    }
+
+    if (value.kind === 'param') return this.#bind(stored(value.value, type, label, this.#dialect));
+    const from = this.#operand(value, position);
+
+    checkStored(from.type, type, [from.label, label]);
+    const { quote, instant, uuidAsText, decimalDigits } = this.#dialect;
+    const column = `${quote(OPERAND)}.${quote('x')}`;
+    const once = (text: string) => `(select ${text} from (select ${from.text} as ${quote('x')}) as ${quote(OPERAND)})`;
+
+    // What is stored has one form, whoever wrote it: a time sorts by its text, and a UUID is found by it.
+    if (instant && type.class === 'time') return once(`coalesce(${instant(() => column)}, ${column})`);
+    if (uuidAsText && type.class === 'uuid') return `lower(${from.text})`;
+    // SQLite computes with doubles and keeps all of their digits, where the others round to those of the column.
+    if (decimalDigits !== undefined && holdsSql(value) && (type.class === 'decimal' || type.class === 'integer'))
+      return once(`case when typeof(${column}) = 'real' then round(${column}, ${type.scale ?? 0}) else ${column} end`);
+
+    return from.text;
+  }
+
+  #returned(columns: readonly OutputNode[], scope: Scope): readonly Selected[] {
+    const selects = this.#selects;
+
+    if (!columns.length) throw new TypeError(UNKNOWN);
+    const { columns: named } = this.#spread(select({ from: this.#into!.source, columns }));
+
+    if (named === 'all') throw new TypeError(UNKNOWN);
+    this.#scopes.push(scope);
+    const outputs = named.map(({ name, of }) => {
+      this.#checkKept(name);
+
+      return { name, piece: this.#expression(of, 'output') };
+    });
+
+    this.#scopes.pop();
+    if (this.#selects > selects)
+      throw new TypeError(
+        'returning() gives columns of the written rows and what is computed from them. A query in it would see the tables before the write on one database and after it on another: run it on its own. The query was not sent.',
+      );
+
+    return outputs;
   }
 
   #bind(value: unknown): string {
@@ -630,7 +944,7 @@ class Rendering {
   /** The only place that brings a table into the statement, so every one is recorded. */
   #table({ alias, reads }: Entry): string {
     if (reads.kind === 'derived') {
-      this.#parameters.push(...reads.parameters);
+      this.#append(reads.parameters);
 
       return `(${reads.text}) as ${this.#dialect.quote(alias)}`;
     }
@@ -639,7 +953,11 @@ class Rendering {
 
     tableOf(this.#metadata, table);
     this.#tables.add(table);
-    const name = this.#dialect.quote(table);
+    if (this.#beyond) this.#beyond.found = true;
+    const copied = this.#copy?.table === table ? this.#copy.text() : undefined;
+    const name = copied ?? this.#dialect.quote(table);
+
+    if (copied !== undefined) return `${name} as ${this.#dialect.quote(alias)}`;
 
     return named ? `${name} as ${this.#dialect.quote(alias)}` : name;
   }
@@ -967,6 +1285,8 @@ class Rendering {
 
   #sqlText({ texts, parts }: SqlNode, position: Position): string {
     this.#appText = true;
+    // What the text reads is not known.
+    if (this.#beyond) this.#beyond.found = true;
     checkSql(texts, this.#metadata.driver);
     const scope = this.#scopes.at(-1);
 
@@ -1085,7 +1405,13 @@ class Rendering {
           ? this.#dialect.decimal(this.#bind(decimalText(value as string, scale!, left.label)), scale!)
           : this.#bind(value);
 
-      return { ...left, text: `coalesce(${left.text}, ${given})`, nullable: false, label: `coalesce() of ${left.label}` };
+      return {
+        ...left,
+        text: `coalesce(${left.text}, ${given})`,
+        nullable: false,
+        label: `coalesce() of ${left.label}`,
+        always: false,
+      };
     }
 
     const right = this.#expression(fallback, position);
@@ -1260,7 +1586,11 @@ class Rendering {
 
     if (!found) leaked(quotedName(`${source.kind === 'source' ? source.table : source.alias}.${name}`));
     const { alias, reads, nullable } = found;
-    const text = `${this.#dialect.quote(alias)}.${this.#dialect.quote(name)}`;
+    // In the lists of an insert and an update a column stands without its table.
+    const text = `${position === 'target' ? '' : `${this.#dialect.quote(alias)}.`}${this.#dialect.quote(name)}`;
+
+    if (this.#reading?.source === source) this.#reading.columns.add(name);
+    if (this.#beyond && !(this.#into?.source === source && this.#beyond.keys.has(name))) this.#beyond.found = true;
 
     if (reads.kind === 'derived') {
       const inner = reads.columns.get(name);

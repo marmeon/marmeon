@@ -69,6 +69,17 @@ export class Whole {
   ofRelation() { return this.#db.from({ s: this.listed() }).select(({ s }) => ({ posts: s.posts })); }
   relationValue() { return this.listed().limit(1).asValue(); }
   written() { return this.#db.run(sql\`delete from posts\`); }
+  into() { return this.#db.insertInto('users'); }
+  inserted() { return this.into().values({ name: 'a', password: 'b', blob: '{}', at: new Date(), data: '{}' }); }
+  gave() { return this.inserted().returning((u) => ({ id: u.id, at: u.at, d: u.data, p: u.password.reveal() })); }
+  gaveRows() { return this.gave().rows(); }
+  updating() { return this.#db.update('users'); }
+  updated() { return this.updating().set((u) => ({ name: sql<string>\`upper(\${u.name})\`, seen: u.at })).where((u) => u.id.eq(1)); }
+  updatedGave() { return this.updated().returning((u) => ({ id: u.id })); }
+  deleted() { return this.#db.deleteFrom('posts').all(); }
+  changedBy() { return this.updating().set((u) => ({ active: coalesce(has(u, 'posts'), false) })).where((u) => countOf(u, 'posts').gt(1)); }
+  gaveWhole() { return this.changedBy().returning((u) => ({ ...all(u, { except: ['data'] }), more: u.name })); }
+  many(title: string) { return this.#db.insertInto('posts').values([{ user_id: 1, title, token: 'x' }]); }
   db() { return this.#db; }
 }
 export class Mine {
@@ -81,6 +92,8 @@ export class Mine {
   joined() { return this.#db.from({ p: 'posts' }).leftJoin({ u: 'users' }, ({ u, p }) => p.user_id.eq(u.id)); }
   moved() { return databaseOf(this.#old); }
   movedRead() { return databaseOf(this.#old).from('users'); }
+  movedWrite() { return databaseOf(this.#old).deleteFrom('posts'); }
+  ownInsert() { return this.#db.insertInto('posts').values({ user_id: 1, title: 'a', token: 'x' }).returning((p) => ({ id: p.id })); }
   db() { return this.#db; }
 }
 export const byName = (c: Connections) => databaseOf<Sales>(c, 'reporting');
@@ -102,12 +115,14 @@ export class Only {
   mine() { return this.#mine.from('users'); }
   join() { return this.#mine.from({ p: 'posts' }).leftJoin({ u: 'users' }, ({ u, p }) => p.user_id.eq(u.id)); }
   root() { return this.#mine; }
+  change() { return this.#db.update('users').set({ name: 'a' }).where((u) => u.id.eq(1)); }
+  add() { return this.#mine.insertInto('posts'); }
 }
 export const other = (c: Connections) => databaseOf(c, 'reporting');
 `;
 
 /** Helpers that take a query. */
-const HELPER = `import { coalesce, Database, sql, type Condition, type Expr, type SelectQuery, type SqlExpr, type TableSelectQuery } from '@marmeon/database/query';
+const HELPER = `import { coalesce, Database, sql, type Condition, type Expr, type SelectQuery, type SqlExpr, type TableSelectQuery, type WriteQuery, type WrittenRows } from '@marmeon/database/query';
 import type { Tables } from '@marmeon/database';
 export const firstTwo = <Row>(query: SelectQuery<Row>) => query.limit(2).rows();
 export const ids = (query: SelectQuery<{ id: number }>) => query;
@@ -115,6 +130,16 @@ export const recent = <Row, Sel>(query: TableSelectQuery<Tables, 'users', Row, S
 export const upper = (of: Expr<string | null>): SqlExpr<string> => sql<string>\`upper(\${of})\`;
 export const orZero = (of: Expr<number | null>) => coalesce(of, 0);
 export const isIn = (of: Expr<number>, query: SelectQuery<{ id: number }>): Condition => of.in(query);
+export const ofUser = (write: WriteQuery<Tables, 'posts'>, id: number) => write.where((p) => p.user_id.eq(id));
+export const one = <Row>(write: WrittenRows<Row>) => write.firstOrThrow();
+export async function writes(db: Database) {
+  await ofUser(db.update('posts').set({ title: 'a' }), 1).run();
+  await ofUser(db.deleteFrom('posts'), 1).run();
+  const id: { id: number } = await one(db.deleteFrom('posts').all().returning((p) => ({ id: p.id })));
+  // @ts-expect-error another table
+  ofUser(db.deleteFrom('users'), 1);
+  return id;
+}
 export async function used(db: Database) {
   const a: { id: number }[] = await firstTwo(db.from('users').select((u) => ({ id: u.id })));
   const b: { id: number; name: string }[] = await firstTwo(db.from('users'));

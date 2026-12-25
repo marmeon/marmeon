@@ -636,9 +636,27 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
 
       return found;
     };
+    /** A write at each of its steps. */
+    const writes = (): [string, any][] => {
+      const root: any = databaseOf(connections);
+
+      return [
+        ['an insert before its values', root.insertInto('twin_users')],
+        ['an insert', root.insertInto('twin_users').values({ name: 'a' })],
+        ['an update before its values', root.update('twin_users')],
+        ['an update', root.update('twin_users').set({ name: 'a' })],
+        ['a write that gives rows', root.deleteFrom('twin_users').returning((t: any) => ({ id: t.id }))],
+      ];
+    };
     const everyPrototype = () =>
       new Set(
-        [loose, anExpression(), ...relatedRows(), ...queries().map(([, made]) => made)].flatMap((made) => prototypes(made)),
+        [
+          loose,
+          databaseOf(connections),
+          anExpression(),
+          ...relatedRows(),
+          ...[...queries(), ...writes()].map(([, made]) => made),
+        ].flatMap((made) => prototypes(made)),
       );
 
     const OF_A_CLASS = ['length', 'name', 'prototype'];
@@ -676,11 +694,19 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       ],
       RelatedFilter: [OF_A_CLASS, ['constructor', 'where', 'whereIf', 'withTrashed']],
       RelatedQuery: [OF_A_CLASS, ['constructor', 'limit', 'offset', 'orderBy', 'select']],
+      WritableRoot: [OF_A_CLASS, ['constructor', 'deleteFrom', 'insertInto', 'update']],
+      Unsent: [OF_A_CLASS, ['constructor', 'runsBy', 'then', 'toJSON']],
+      Into: [OF_A_CLASS, ['constructor', 'runsBy', 'values']],
+      Table: [OF_A_CLASS, ['constructor', 'runsBy', 'set']],
+      Sendable: [OF_A_CLASS, ['constructor']],
+      Insert: [OF_A_CLASS, ['constructor', 'returning', 'run']],
+      Changes: [OF_A_CLASS, ['constructor', 'all', 'returning', 'run', 'where']],
+      Returned: [OF_A_CLASS, ['constructor', 'first', 'firstOrThrow', 'rows', 'runsBy']],
     };
 
     it('has no member that gives or takes one', () => {
-      for (const [kind, made] of queries())
-        for (const name of ['next', 'node', 'connection']) expect(name in made, `${kind}: ${name}`).toBe(false);
+      for (const [kind, made] of [...queries(), ...writes()])
+        for (const name of ['next', 'node', 'connection', 'table']) expect(name in made, `${kind}: ${name}`).toBe(false);
       for (const rows of relatedRows()) for (const name of ['next', 'node', 'state']) expect(name in rows, name).toBe(false);
       expect('nodeOf' in anExpression().constructor).toBe(false);
     });
@@ -688,7 +714,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
     it('cannot put a `constructor`, a method or a static in front of one of the builder', () => {
       const all = [...everyPrototype()];
 
-      expect(all).toHaveLength(9);
+      expect(all).toHaveLength(17);
       // Every member by name: a new one that gives or takes a tree has to be added here.
       expect(
         Object.fromEntries(
@@ -713,7 +739,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       const attempts: [string, () => unknown][] = [
         ['an expression', () => new (anExpression().constructor)(forged, tree)],
         ['an expression without a key', () => new (anExpression().constructor)(tree)],
-        ...queries().map(([kind, made]): [string, () => unknown] => [
+        ...[...queries(), ...writes()].map(([kind, made]): [string, () => unknown] => [
           kind,
           () => new made.constructor(forged, () => db, query()),
         ]),
@@ -725,8 +751,8 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
 
       for (const [what, attempt] of attempts) {
         log.length = 0;
-        // The class every object comes from takes no tree at all.
-        if (what === 'BuilderObject') expect('rows' in (attempt() as object), what).toBe(false);
+        // The classes the others come from take no tree at all.
+        if (what === 'BuilderObject' || what === 'Unsent') expect('rows' in (attempt() as object), what).toBe(false);
         else expect(attempt, what).toThrow(new TypeError(MADE_BY_METHODS));
         expect(log, what).toEqual([]);
       }
@@ -1167,6 +1193,18 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       await ids((u) => u.token.equalsHash(HASH));
       await ids((u) => u.id.eq(1));
       await reads.from('twin_posts').rows();
+      // A write by the columns of its text and the tables it reads.
+      const root = databaseOf<TwinTables>(connections);
+
+      await root.insertInto('twin_users').values({ id: 900, name: 'marked', data: '{}', token: HASH }).run();
+      await root
+        .deleteFrom('twin_users')
+        .where((u) => u.name.eq('marked'))
+        .run();
+      await root
+        .deleteFrom('twin_posts')
+        .where((p) => p.id.in([]))
+        .run();
       // A table inside another query, and one that only the text of the app's SQL names.
       await reads
         .from('twin_posts')
@@ -1182,7 +1220,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       off();
     }
 
-    expect(seen.map((message) => message.secret)).toEqual([true, true, true, false, true, true, true, false]);
+    expect(seen.map((message) => message.secret)).toEqual([true, true, true, false, true, true, false, true, true, true, false]);
   });
 });
 
