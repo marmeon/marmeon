@@ -151,19 +151,31 @@ const NAMED: Readonly<Record<Driver, ReadonlyMap<string, Convert>>> = {
   ]),
 };
 
+/** A value that travels with what the database calls its type: `[type, value]`. */
+const fromTagged = ([named, given]: [string, unknown], { driver }: Dialect): unknown =>
+  given === null ? null : (NAMED[driver].get(named) ?? unnamed)(given);
+
 /** A value inside a relation came as JSON, in the form `JsonDialect.value` gave it. */
-function carriedOf({ name, type, nullable }: Output, dialect: Dialect): Convert {
+function carriedOf(output: Output, dialect: Dialect): Convert {
+  const { name, type } = output;
+  const compact = compactOf(output, dialect);
+
+  if (dialect.driver !== 'sqlite' || type.class === 'rows' || type.class === 'sql' || type.class === 'other') return compact;
+  // SQLite alone tags a value of another storage class than the column's: it is read as the driver gives it at the top level.
+  // No compact form of it is a list, a JSON document included, which travels as the text it is stored as.
+  const outside = converterOf(name, type, dialect) ?? asIs;
+
+  return (value) => (Array.isArray(value) ? outside(fromTagged(value as [string, unknown], dialect)) : compact(value));
+}
+
+/** Of a value in the form its class travels in. */
+function compactOf({ name, type, nullable }: Output, dialect: Dialect): Convert {
   switch (type.class) {
     case 'rows':
       return toRows(name, type.rows!, nullable, dialect);
     case 'sql':
     case 'other':
-      return (value) => {
-        const [named, given] = (value as [string, unknown] | null) ?? lost(name);
-
-        return given === null ? null : (NAMED[dialect.driver].get(named) ?? unnamed)(given);
-      };
-
+      return (value) => fromTagged((value as [string, unknown] | null) ?? lost(name), dialect);
     case 'bytes':
       return toBytes(dialect);
 

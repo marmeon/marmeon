@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { sql as kyselySql, type Kysely } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { drivers, freshConnections, unfresh } from '../__fixtures__/databases.ts';
@@ -720,7 +721,10 @@ describe.each(drivers)('relations, on %s', (driver) => {
     const ROWS = {
       sqlite:
         'json_array(count(*), json_group_array(json_array(json_array("__marmeon_r"."__marmeon_position", ' +
-        `case typeof("__marmeon_r"."big") when 'integer' then cast("__marmeon_r"."big" as text) else "__marmeon_r"."big" end))))`,
+        `case typeof("__marmeon_r"."big") when 'integer' then cast("__marmeon_r"."big" as text) when 'null' then null ` +
+        `else json_array(typeof("__marmeon_r"."big"), case typeof("__marmeon_r"."big") when 'integer' then ` +
+        `cast("__marmeon_r"."big" as text) when 'blob' then hex("__marmeon_r"."big") when 'text' then "__marmeon_r"."big" || '' ` +
+        `else "__marmeon_r"."big" end) end))))`,
       pgsql:
         'json_build_array(count(*), json_agg(json_build_array(json_build_array("__marmeon_r"."__marmeon_position", cast("__marmeon_r"."big" as text)))))',
       mysql:
@@ -2640,6 +2644,84 @@ describe('keys as SQLite compares them', () => {
             ).rejects.toThrow(message);
       },
     );
+  });
+});
+
+// A table that is not STRICT takes a value of any storage class into a column of any type.
+describe('a value of another storage class than its column, on SQLite', () => {
+  const COLUMNS = ['integer', 'real', 'decimal(10,2)', 'text', 'uuid', 'boolean', 'timestamp', 'date', 'json', 'blob', 'thing'];
+  const VALUES = [
+    'null',
+    '1',
+    '2',
+    '9007199254740993',
+    '1.5',
+    '0.1 + 0.2',
+    "'abc'",
+    "'2026-01-02T03:04:05.000Z'",
+    `'["integer","1"]'`,
+    "x'0102'",
+    '9e999',
+    '-9223372036854775807',
+  ];
+
+  it('comes out of a relation as at the top level, or is refused the same way', async () => {
+    const { connections, close } = await freshConnections('sqlite', { managed: false });
+
+    try {
+      const theirs: Kysely<any> = connections.get();
+      const run = (statement: string) => kyselySql.raw(statement).execute(theirs);
+      const cells = COLUMNS.flatMap((type, column) => VALUES.map((value) => ({ type, name: `c${column}`, value })));
+
+      await run('create table o (id integer primary key)');
+      await run(
+        `create table v (id integer primary key, o_id integer references o(id), ${COLUMNS.map((type, column) => `c${column} ${type}`).join(', ')})`,
+      );
+
+      // One row for each cell, so a value that is refused takes no other with it.
+      for (const [index, { name, value }] of cells.entries()) {
+        await run(`insert into o values (${index})`);
+        await run(`insert into v (id, o_id, ${name}) values (${index}, ${index}, ${value})`);
+      }
+
+      const ours = readsOn<any>(() => theirs) as any;
+      const differs: string[] = [];
+      const read = async (name: string, rows: () => Promise<any>) => {
+        try {
+          return { value: (await rows())[name] };
+        } catch (error) {
+          return { refused: (error as Error).constructor };
+        }
+      };
+
+      for (const [index, { type, name, value }] of cells.entries()) {
+        const row = () =>
+          ours
+            .from({ w: 'v' })
+            .where(({ w }: any) => w.id.eq(index))
+            .select(({ w }: any) => all(w));
+        const owner = (pick: (o: any) => unknown) =>
+          ours
+            .from({ o: 'o' })
+            .where(({ o }: any) => o.id.eq(index))
+            .select(({ o }: any) => ({ of: pick(o) }))
+            .rows();
+        const top = await read(name, async () => (await row().rows())[0]);
+        const inside = {
+          related: await read(name, async () => (await owner((o) => related(o, 'v' as never)))[0].of[0]),
+          many: await read(name, async () => (await owner(() => many(row())))[0].of[0]),
+          one: await read(name, async () => (await owner(() => one(row())))[0].of),
+        };
+
+        for (const [by, got] of Object.entries(inside)) {
+          if (!isDeepStrictEqual(got, top)) differs.push(`${by}: ${value} in ${type}`);
+        }
+      }
+
+      expect(differs).toEqual([]);
+    } finally {
+      await close();
+    }
   });
 });
 

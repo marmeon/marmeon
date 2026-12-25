@@ -90,24 +90,29 @@ const jsonList =
 const quotedList = (words: readonly string[]) => words.map((word) => `'${word}'`).join(', ');
 
 function sqliteValue(value: string, type: ColumnClass): string {
-  // A column holds what it was given: a whole number in one of decimals too.
-  const whole = `when 'integer' then cast(${value} as text)`;
+  if (type === 'rows') return `json(${value})`;
+  // `||` for text the app's SQL made with a JSON function, which would go in as JSON and not as the text it is.
+  const tagged = `json_array(typeof(${value}), case typeof(${value}) when 'integer' then cast(${value} as text) when 'blob' then hex(${value}) when 'text' then ${value} || '' else ${value} end)`;
 
-  switch (type) {
-    case 'integer':
-    case 'decimal':
-      return `case typeof(${value}) ${whole} else ${value} end`;
-    case 'bytes':
-      return `case when ${value} is not null then hex(${value}) end`;
-    case 'rows':
-      return `json(${value})`;
-    case 'sql':
-    case 'other':
-      // `||` for text the app's SQL made with a JSON function, which would go in as JSON and not as the text it is.
-      return `json_array(typeof(${value}), case typeof(${value}) ${whole} when 'blob' then hex(${value}) when 'text' then ${value} || '' else ${value} end)`;
-    default:
-      return value;
-  }
+  if (type === 'sql' || type === 'other') return tagged;
+
+  // A column takes a value of any storage class, unless its table is STRICT: one of another than the class's keeps its tag.
+  const whole = `when 'integer' then cast(${value} as text)`;
+  const fits: Record<typeof type, string> = {
+    integer: whole,
+    decimal: `${whole} when 'real' then ${value}`,
+    float: `when 'real' then ${value}`,
+    // Any other number would have to be exact beyond 2^53, which one of JSON is not.
+    boolean: `when 'integer' then case when ${value} in (0, 1) then ${value} else ${tagged} end`,
+    bytes: `when 'blob' then hex(${value})`,
+    text: `when 'text' then ${value}`,
+    uuid: `when 'text' then ${value}`,
+    time: `when 'text' then ${value}`,
+    date: `when 'text' then ${value}`,
+    json: `when 'text' then ${value}`,
+  };
+
+  return `case typeof(${value}) ${fits[type]} when 'null' then null else ${tagged} end`;
 }
 
 /**
