@@ -597,7 +597,7 @@ A condition that never holds, such as `in([])`, is fine. It writes no row and gi
 > - a comparison that every value passes, such as a count that is at least `0`;
 > - `sql` around an `or()` with a part that names no column of the row, such as ``sql`${or(n.id.eq(1), sql`1 = 1`)}` ``.
 >
-> The builder judges only the condition itself. In a query or a relation of the condition, a `whereIf()` with a missing value,
+> In a query or a relation of the condition, a `whereIf()` with a missing value,
 > `contains('')` or `notIn([])` drops that filter, and the write can then reach other rows.
 
 Under `exists()`, leave out `select()` where the query is a `from('table')` without an alias. Where you need it, select a column and not
@@ -627,8 +627,18 @@ MySQL can refuse the statement, and SQLite can read rows that it has changed alr
 While MySQL still looks for the rows of a delete, its foreign keys already delete and change the rows that hang on those it found. So
 where the condition reads more than the primary key of the row, the builder has MySQL choose all rows by their primary key first. `sql`
 in the condition counts as more. For a table without a primary key, such a delete is refused before it is sent if a
-[relation](#relations) shows a foreign key to the table. If none does, it is sent as it is. With a foreign key that the builder does not
-know, such as one from `schema.raw()`, it can then take rows that your condition did not choose: give the table a primary key.
+[relation](#relations) shows a foreign key to the table. If none does, it is sent as it is. Some foreign keys give no relation: one of
+several columns, two from the same table, or one from `schema.raw()`. With such a key, the delete can take rows that your condition did
+not choose: give the table a primary key.
+
+> [!WARNING]
+> The builder takes the primary key from your migrations and does not read the SQL of `schema.raw()`. If `schema.raw()` changes the
+> primary key of a table on MySQL, for example from `id` to `tenant_id, id`, a delete there still goes by `id`. It then also takes the
+> rows of other tenants that have the same `id`. Delete from such a table with your own SQL.
+
+An update on MySQL has a limit too. If a foreign key from `schema.raw()` has `on update cascade` or `on update set null`, do not change the
+column it refers to in an update whose condition reads the table with that key. The update can then change other rows than your
+condition chose.
 
 ### Rows back
 
@@ -657,7 +667,7 @@ MySQL has no `returning`, so it is refused there before anything is sent. `inser
 | Two columns that take each other's value | yes | refused | yes |
 | Rows that name different columns | one statement | one statement | one for each run of equal columns, all or nothing |
 | A row whose value is read from the written table | yes | only as the one row of its insert | yes, where all rows name the same columns |
-| A delete with a condition, from a table without a primary key that a known foreign key refers to | yes | refused | yes |
+| A delete with a condition, from a table without a primary key, where a relation shows a foreign key to it | yes | refused | yes |
 
 MySQL carries out the assignments of an update one after the other. The builder puts one that reads a column before the one that
 changes it, so each reads the old value. It does not read the text of `sql`: write `${n.views}`, not `views`.

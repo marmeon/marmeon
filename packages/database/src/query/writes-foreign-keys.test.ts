@@ -37,6 +37,11 @@ const TABLES = (sqlite: boolean): readonly string[] => [
   'create table bare (code bigint not null unique, label varchar(20))',
   'create table bare_kids (id bigint not null primary key, bare_code bigint, foreign key (bare_code) references bare (code))',
   'create table strays (label varchar(20), tag_id bigint, foreign key (tag_id) references tags (id) on delete cascade)',
+  // Referred to by one row only, and by itself through two keys.
+  'create table sole (code bigint not null unique, label varchar(20))',
+  'create table sole_kids (id bigint not null primary key, sole_code bigint unique, foreign key (sole_code) references sole (code))',
+  `create table twin (code bigint not null unique, label varchar(20), a_id bigint, b_id bigint,
+    foreign key (a_id) references twin (code), foreign key (b_id) references twin (code))`,
 ];
 
 /** The same numbers in every run (mulberry32). */
@@ -310,6 +315,17 @@ describe.each(drivers)('a delete and its foreign keys, on %s', (driver) => {
               .select(({ l }: any) => ({ id: l.id })),
           ),
       ],
+      [
+        'a count that names no column',
+        'tags',
+        (t) =>
+          t.id.lte(
+            db
+              .from('item_tags')
+              .select((_: any, fn: any) => ({ n: fn.count() }))
+              .asValue(),
+          ),
+      ],
     ])('for %s', async (_, table, condition) => {
       await db.deleteFrom(table).where(condition).run();
       expect(log).toHaveLength(1);
@@ -408,6 +424,35 @@ describe.each(drivers)('a delete and its foreign keys, on %s', (driver) => {
     if (mysql) await expect(run()).rejects.toThrow('"bare" has none: give it one');
     else expect(await run()).toBe(0);
     expect(log).toHaveLength(mysql ? 0 : 1);
+  });
+
+  it.each(['sole', 'twin'])('%s, without a primary key, is refused on MySQL', async (table) => {
+    const run = () =>
+      db
+        .deleteFrom(table)
+        .where((row: any) => row.label.eq('x'))
+        .run();
+
+    if (mysql) await expect(run()).rejects.toThrow(`"${table}" has none: give it one`);
+    else expect(await run()).toBe(0);
+    expect(log).toHaveLength(mysql ? 0 : 1);
+  });
+
+  it('an insert that reads its table takes no lock clause', async () => {
+    await chain();
+    log.length = 0;
+    await db
+      .insertInto('items')
+      .values({
+        id: 9,
+        label: 'n',
+        parent_id: db
+          .from('items')
+          .select((i: any, fn: any) => ({ n: fn.max(i.id) }))
+          .asValue(),
+      })
+      .run();
+    expect(log.map((event) => event.sql.includes('for update'))).toEqual([false]);
   });
 
   it('a table without a primary key that refers to itself is refused on MySQL, and right elsewhere', async () => {
@@ -684,7 +729,7 @@ describe.each(drivers)('a delete on tables of a migration, on %s', (driver) => {
     expect(await left('raw_places')).toEqual([2, 3]);
   });
 
-  it('does not see what is deleted three tables away', async () => {
+  it('takes the rows it chose where a cascade reaches its condition three tables away', async () => {
     await db
       .insertInto('chain_a')
       .values([
