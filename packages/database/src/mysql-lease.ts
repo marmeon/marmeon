@@ -421,6 +421,20 @@ export class LeasedConnection {
     // Given back however the stream ends: read to its end, left early, failed, or never sent because `query` threw.
     const done = values.length === 0 ? this.#sending() : undefined;
     let answered = false;
+    // A connection that dies while a stream is open tells only the connection: the command of a stream has no callback, so its rows
+    // would neither end nor fail.
+    const raw = this.#raw as unknown as EventEmitter;
+    let lost: Error | undefined;
+    let rows: { destroy?: (error: Error) => void } | undefined;
+    const fail = (error: Error) => {
+      lost ??= error;
+      rows?.destroy?.(lost);
+    };
+    // Later than an error the close of the socket may bring, which says more.
+    const ended = () => void setImmediate(() => fail(new Error('The connection ended while the rows of a stream were read.')));
+
+    raw.on('error', fail);
+    raw.on('end', ended);
 
     try {
       let running: StreamQuery;
@@ -450,7 +464,12 @@ export class LeasedConnection {
       let completed = false;
 
       try {
-        for await (const row of running.stream(streamOptions)) {
+        const stream = running.stream(streamOptions);
+
+        rows = stream as typeof rows;
+        if (lost) rows?.destroy?.(lost);
+
+        for await (const row of stream) {
           // A destroyed stream is drained by `mysql2`'s command: the statements after it work.
           const failure = castFailure([row]);
 
@@ -467,6 +486,8 @@ export class LeasedConnection {
         if (!completed) this.#transaction.streamLeft();
       }
     } finally {
+      raw.off('error', fail);
+      raw.off('end', ended);
       done?.();
     }
 

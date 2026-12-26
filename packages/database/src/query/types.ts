@@ -1,5 +1,6 @@
 /** The types of the read builder. A query says what a row of it holds; `builder.ts` is what runs. */
 import type { Tables } from '../types.ts';
+import type { LockOptions, RunOptions } from './options.ts';
 
 declare const TYPE: unique symbol;
 declare const ALSO: unique symbol;
@@ -406,12 +407,27 @@ export interface SelectQuery<Row, Sel = unknown> {
   then(notAwaited: never): void;
   limit(count: number): this;
   offset(count: number): this;
+  /**
+   * Locks the rows it reads until the transaction ends, against a change and another lock: only tables, joined with `innerJoin()`.
+   * SQLite takes no lock. See `docs/query-builder.md#locking-rows`.
+   */
+  forUpdate(options?: LockOptions): this;
+  /**
+   * As {@link forUpdate}, against a change alone: others may lock the rows so too. MySQL locks only the index it reads, so columns
+   * outside it can still be changed.
+   */
+  forShare(options?: LockOptions): this;
   /** Runs the query. A builder is never awaited itself. */
-  rows(): Promise<Row[]>;
+  rows(options?: RunOptions): Promise<Row[]>;
   /** The first row, or `undefined`. */
-  first(): Promise<Row | undefined>;
+  first(options?: RunOptions): Promise<Row | undefined>;
   /** The first row of a query that always finds one. Without a row it throws a plain `Error`: a defect of the app, not an answer. */
-  firstOrThrow(): Promise<Row>;
+  firstOrThrow(options?: RunOptions): Promise<Row>;
+  /**
+   * The rows one by one, for `for await`: they are never all in memory. It keeps its connection until the loop ends. On Postgres it
+   * throws. See `docs/query-builder.md#streaming`.
+   */
+  stream(options?: RunOptions): AsyncGenerator<Row, void, undefined>;
 }
 /** A row type that says nothing about its columns is let through. */
 type OneColumn<R> = string extends keyof R

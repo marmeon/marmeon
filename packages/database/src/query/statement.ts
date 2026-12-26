@@ -76,6 +76,61 @@ const unwritten = new WeakMap<CompiledQuery, Statement>();
 /** Texts written before their connection was there, each with the view of the schema it was written from. */
 const early = new WeakMap<CompiledQuery, Statement & { view: SchemaMetadata['columns'] }>();
 const decoders = new WeakMap<CompiledQuery, Written['decode']>();
+/** The signal of a statement of ours that was sent with one, by the query object that takes the turn and is logged. */
+const signals = new WeakMap<CompiledQuery, AbortSignal>();
+const skipped = new WeakSet<CompiledQuery>();
+
+/**
+ * Asked on the turn of a statement, right before it is sent: its signal may have fired while it waited, and its caller was
+ * told then. What it gives is what the statement fails with, and the statement is not sent. On MySQL `mysql2` may still prepare
+ * it on the server after this, before it runs: an abort in that time does not hold it back.
+ *
+ * @internal
+ */
+export function skipsStatement(query: CompiledQuery): { reason: unknown } | undefined {
+  const signal = signals.get(query);
+
+  if (!signal?.aborted) return undefined;
+  skipped.add(query);
+
+  return { reason: signal.reason };
+}
+
+/** @internal — whether {@link skipsStatement} held the statement back: it never ran, so it is not logged. */
+export const wasSkipped = (query: CompiledQuery): boolean => skipped.has(query);
+
+/** @internal — whether the statement failed with an error of its own after its signal had told the caller to stop waiting. */
+export function failedAfterAbort(query: CompiledQuery, error: unknown): boolean {
+  const signal = signals.get(query);
+
+  return !!signal?.aborted && error !== signal.reason;
+}
+
+/**
+ * `sent`, or the reason of `signal` as soon as it fires, whichever comes first. What `sent` does later is observed here, so it
+ * is never an unhandled rejection; the query log is told of it.
+ *
+ * @internal
+ */
+export function unlessAborted<T>(sent: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    const settled = () => signal.removeEventListener('abort', abort);
+
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+    void sent.then(
+      (value) => {
+        settled();
+        resolve(value);
+      },
+      (error: unknown) => {
+        settled();
+        reject(error);
+      },
+    );
+  });
+}
 
 /**
  * Sends a statement whose text `write` produces, on the connection `db` runs on. While the schema is known the text is
@@ -93,12 +148,21 @@ export async function runStatement(
   write: Writer,
   options?: { signal?: AbortSignal },
 ): Promise<QueryResult<Row>> {
-  return db.executeQuery<Row>(prepare(db, kind, write, options?.signal), options);
+  const signal = options?.signal;
+  const query = prepare(db, kind, write, signal);
+
+  if (!signal) return db.executeQuery<Row>(query);
+  signal.throwIfAborted();
+
+  // SECURITY: Kysely is not handed the signal: it prints the later error of the statement, which can hold a value of a row, with
+  // `console.error`. The connection is held until the statement ended all the same.
+  return unlessAborted(db.executeQuery<Row>(query), signal);
 }
 
 /**
  * {@link runStatement} for a select that is read in chunks. The text is written when the first chunk is read; Postgres has no
- * streams, so that first read fails there.
+ * streams, so that first read fails there. The signal keeps the statement from being sent once it fired; ending the reads is the
+ * caller's.
  *
  * @internal
  */
@@ -108,7 +172,14 @@ export async function* streamStatement(
   chunkSize: number,
   options?: { signal?: AbortSignal },
 ): AsyncIterableIterator<QueryResult<Row>> {
-  yield* db.getExecutor().stream<Row>(prepare(db, 'select', write, options?.signal), chunkSize, options);
+  yield* db.getExecutor().stream<Row>(prepare(db, 'select', write, options?.signal), chunkSize);
+}
+
+/** A statement written again keeps its signal. */
+function carrying(signal: AbortSignal | undefined, query: CompiledQuery<Row>): CompiledQuery<Row> {
+  if (signal) signals.set(query, signal);
+
+  return query;
 }
 
 /**
@@ -120,8 +191,13 @@ export async function* streamStatement(
 export function withStatements(
   resolver: DeferredQueries & { readonly metadata: SchemaMetadata },
   results: { convert(query: CompiledQuery, result: QueryResult<unknown>): void },
-): { deferred: DeferredQueries; results: { convert(query: CompiledQuery, result: QueryResult<unknown>): void } } {
+): {
+  deferred: DeferredQueries;
+  results: { convert(query: CompiledQuery, result: QueryResult<unknown>): void };
+  skip(query: CompiledQuery): { reason: unknown } | undefined;
+} {
   return {
+    skip: skipsStatement,
     deferred: {
       // While the view tells whether a text holds, a text written early is checked here, once: it leaves `early`, so that the
       // pass inside the query log runs what the log names. One written again is written without waiting, so statements that are
@@ -136,7 +212,7 @@ export function withStatements(
         early.delete(query);
         if (statement.view === resolver.metadata.columns) return undefined;
 
-        return written(query, statement.kind, statement.write(resolver.metadata));
+        return carrying(statement.signal, written(query, statement.kind, statement.write(resolver.metadata)));
       },
       // Still in `early`: the view alone does not say the text holds. A change of the catalog, or a schema that was forgotten,
       // leaves it in place until the next load, which `resolve` waits for.
@@ -145,10 +221,10 @@ export function withStatements(
         const statement = unwritten.get(query) ?? early.get(query);
 
         if (!statement) return resolver.resolve(query);
-        // Kysely rejects an aborted query at once, while this one still waits for the schema: it must not be sent then.
+        // `unlessAborted` rejects an aborted call at once, while its query may still wait for the schema: it is not sent then.
         statement.signal?.throwIfAborted();
 
-        return written(query, statement.kind, statement.write(resolver.metadata));
+        return carrying(statement.signal, written(query, statement.kind, statement.write(resolver.metadata)));
       },
     },
     results: {
@@ -196,6 +272,7 @@ function prepare(db: Kysely<any>, kind: StatementKind, write: Writer, signal: Ab
   const query = Object.freeze({ ...blank, query: standIn(kind, [], false) }) as CompiledQuery<Row>;
 
   unwritten.set(query, statement);
+  if (signal) signals.set(query, signal);
 
   return query;
 }
@@ -205,6 +282,7 @@ function writtenNow(metadata: SchemaMetadata, query: CompiledQuery, statement: S
   const view = metadata.columns;
   const compiled = written(query, statement.kind, statement.write(metadata));
 
+  if (statement.signal) signals.set(compiled, statement.signal);
   early.set(compiled, { ...statement, view });
 
   return compiled;

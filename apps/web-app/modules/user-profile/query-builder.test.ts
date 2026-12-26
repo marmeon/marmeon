@@ -1,6 +1,22 @@
 import { UserFactory } from '#modules/auth';
-import { Database } from '@marmeon/database';
-import { all, coalesce, countOf, Database as QueryDatabase, exists, has, not, one, related, sql } from '@marmeon/database/query';
+import { Connections, Database } from '@marmeon/database';
+import {
+  all,
+  coalesce,
+  countOf,
+  cursorPaginate,
+  Database as QueryDatabase,
+  exists,
+  has,
+  InvalidCursorError,
+  not,
+  one,
+  paginate,
+  related,
+  sql,
+  type PageRequest,
+} from '@marmeon/database/query';
+import { Encrypter } from '@marmeon/encryption';
 import { createTestApp } from '@marmeon/testing';
 import { beforeAll, expect, expectTypeOf, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
@@ -13,10 +29,37 @@ beforeAll(warmUpDatabase, WARM_UP_TIMEOUT);
 class SignIns {
   readonly #db: Database<'user-profile'>;
   readonly #reads: QueryDatabase<'user-profile'>;
+  readonly #connections: Connections;
 
-  constructor(db: Database<'user-profile'>, reads: QueryDatabase<'user-profile'>) {
+  constructor(db: Database<'user-profile'>, reads: QueryDatabase<'user-profile'>, connections: Connections) {
     this.#db = db;
     this.#reads = reads;
+    this.#connections = connections;
+  }
+
+  /** Puts the sign-ins of a user on `at`, with their rows locked between the read and the write. */
+  reset(userId: number, at: Date) {
+    return this.#connections.transaction(async () => {
+      const held = await this.#reads
+        .from('login_activity')
+        .where((a) => a.user_id.eq(userId))
+        .forUpdate()
+        .rows();
+
+      await this.move(userId, at);
+
+      return held.length;
+    });
+  }
+
+  /** The sign-ins of a user one by one, so that many are never all in memory; the signal ends the read. */
+  async *times(userId: number, signal: AbortSignal) {
+    const query = this.#reads
+      .from('login_activity')
+      .where((a) => a.user_id.eq(userId))
+      .orderBy((a) => a.last_login_at);
+
+    for await (const { last_login_at } of query.stream({ signal })) yield last_login_at;
   }
 
   record(userId: number, at: Date) {
@@ -139,9 +182,40 @@ class SignIns {
 /** The profiles a page lists, each with what belongs to it. */
 class Profiles {
   readonly #db: QueryDatabase<'user-profile'>;
+  readonly #encrypter: Encrypter;
 
-  constructor(db: QueryDatabase<'user-profile'>) {
+  constructor(db: QueryDatabase<'user-profile'>, encrypter: Encrypter) {
     this.#db = db;
+    this.#encrypter = encrypter;
+  }
+
+  #links(userId: number) {
+    return this.#db
+      .from('profile_links')
+      .where((link) => link.user_id.eq(userId))
+      .select((link) => ({ id: link.id, label: link.label }));
+  }
+
+  /** The links of a user by number, sorted by their label. */
+  page(userId: number, request: PageRequest) {
+    return paginate(
+      this.#db,
+      this.#links(userId)
+        .orderBy((link) => link.label)
+        .orderBy((link) => link.id),
+      request,
+    );
+  }
+
+  /** The links of a user, a few more at a time. */
+  more(userId: number, cursor?: string | null) {
+    return cursorPaginate(this.#links(userId), {
+      column: 'label',
+      perPage: 2,
+      cursor,
+      encrypter: this.#encrypter,
+      name: 'links',
+    });
   }
 
   linked(term?: string) {
@@ -186,6 +260,35 @@ it('a module reads its own table and the users auth exposes, with the types of t
   expect(rows).toEqual([{ name: 'Ada', at: '2026-01-02T03:04:05.000Z' }]);
   expectTypeOf(rows).toEqualTypeOf<{ name: string; at: string }[]>();
   expect(await signIns.since(new Date('2026-01-03T00:00:00Z'))).toEqual([]);
+});
+
+it('locks what it changes, and reads row by row until the signal fires', async () => {
+  const app = await createTestApp(application, { database: 'refresh' });
+  const { id } = await app.factory(UserFactory).create({ name: 'Ada' });
+  const signIns = app.make(SignIns);
+  const at = new Date('2026-01-02T03:04:05Z');
+
+  await signIns.record(id, at);
+  expect(await signIns.reset(id, at)).toBe(1);
+  // The Postgres driver reads no row by row: cursorPaginate() reads there in parts.
+  if (process.env.DB_DRIVER === 'pgsql') {
+    await expect(signIns.times(id, new AbortController().signal).next()).rejects.toThrow('stream() reads row by row on SQLite');
+
+    return;
+  }
+
+  const stop = new AbortController();
+  const reason = new Error('enough');
+  const seen: string[] = [];
+  const read = async () => {
+    for await (const time of signIns.times(id, stop.signal)) {
+      seen.push(time);
+      stop.abort(reason);
+    }
+  };
+
+  await expect(read()).rejects.toBe(reason);
+  expect(seen).toEqual([at.toISOString()]);
 });
 
 it('counts what a join finds, and finds what a query inside another one does not', async () => {
@@ -252,6 +355,26 @@ it('loads, counts and asks for what belongs to a row, in one query', async () =>
   expectTypeOf(first!.activity).toEqualTypeOf<{ at: string } | null>();
   // @ts-expect-error — a relation to a table of another module, which it does not expose
   void ((db: QueryDatabase<'user-profile'>) => db.from('users').select((u) => ({ signIns: related(u, 'sign_ins') })));
+});
+
+it('reads a list in pages, by number and by cursor', async () => {
+  const app = await createTestApp(application, { database: 'refresh' });
+  const { id } = await app.factory(UserFactory).create({ name: 'Ada' });
+
+  for (const label of ['Work', 'Blog', 'Talks'])
+    await app.factory(ProfileLinkFactory).create({ user_id: id, label, url: `https://example.com/${label}` });
+  const profiles = app.make(Profiles);
+  const { data, meta } = await profiles.page(id, { page: 2, perPage: 2 });
+
+  expect(data.map(({ label }) => label)).toEqual(['Work']);
+  expect(meta).toEqual({ page: 2, perPage: 2, total: 3, lastPage: 2, from: 3, to: 3 });
+
+  const first = await profiles.more(id);
+  const second = await profiles.more(id, first.meta.nextCursor);
+
+  expect([...first.data, ...second.data].map(({ label }) => label)).toEqual(['Blog', 'Talks', 'Work']);
+  expect(second.meta.nextCursor).toBeNull();
+  await expect(profiles.more(id, 'made up')).rejects.toBeInstanceOf(InvalidCursorError);
 });
 
 it('writes the rows of its own table, and says how many', async () => {

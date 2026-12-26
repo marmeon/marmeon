@@ -1677,7 +1677,7 @@ describe('one exported name, one declaration', () => {
     expect(Object.keys(SAME_VALUE).sort()).toEqual(['RevalidateOnBack', 'Translator']);
     expect(
       PARALLEL_ENTRIES.map(({ package: name, entries, names: listed }) => [name, entries, Object.keys(listed).sort()]),
-    ).toEqual([['@marmeon/database', ['.', './query'], ['Database', 'SelectQuery']]]);
+    ).toEqual([['@marmeon/database', ['.', './query'], ['Database', 'SelectQuery', 'cursorPaginate', 'paginate']]]);
   });
 });
 

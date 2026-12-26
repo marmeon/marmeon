@@ -1,6 +1,6 @@
 /**
  * The read builder: a call returns a new object around a frozen tree (a skipped `whereIf` returns the same one), and nothing
- * is sent before `rows()`, `first()` or `firstOrThrow()`.
+ * is sent before `rows()`, `first()`, `firstOrThrow()` or `stream()`, or before `paginate()` or `cursorPaginate()` get the query.
  */
 import type { Kysely } from 'kysely';
 import { checkAlias, checkOutputName, quotedName } from './names.ts';
@@ -39,9 +39,11 @@ import {
   type SqlNode,
 } from './nodes.ts';
 import { asJson, checkText, hashParam, mixedIn, mixedOut, paramOf, partOf, rootAsJson } from './operands.ts';
+import { lockOf, signalOf } from './options.ts';
 import { render, renderSql } from './render.ts';
 import { templateTexts } from './sql.ts';
 import { runStatement, usableMetadata } from './statement.ts';
+import { checkStreams, optional, streamedRows } from './stream.ts';
 import type {
   Condition as ConditionType,
   Expr,
@@ -487,18 +489,49 @@ class SelectQuery extends Unawaited implements Members<QueryType<unknown>> {
     return next<this>(this, select({ ...nodeIn(this), offset: wholeNumber('offset', count) }));
   }
 
-  rows(): Promise<Record<string, unknown>[]> {
-    return this.#run(nodeIn(this));
+  forUpdate(options?: unknown): this {
+    return this.#lock('update', options);
   }
 
-  async first(): Promise<Record<string, unknown> | undefined> {
-    const rows = await this.#run(select({ ...nodeIn(this), limit: Math.min(nodeIn(this).limit ?? 1, 1) }));
-
-    return rows[0];
+  forShare(options?: unknown): this {
+    return this.#lock('share', options);
   }
 
-  async firstOrThrow(): Promise<Record<string, unknown>> {
-    const row = await this.first();
+  #lock(strength: 'update' | 'share', options: unknown): this {
+    const lock = lockOf(strength, options);
+
+    // Postgres takes several, MySQL one.
+    if (nodeIn(this).lock) throw new TypeError('A query takes one lock: call forUpdate() or forShare() once.');
+
+    return next<this>(this, select({ ...nodeIn(this), lock }));
+  }
+
+  rows(options?: unknown): Promise<Record<string, unknown>[]> {
+    return this.#run(nodeIn(this), 'rows', options);
+  }
+
+  first(options?: unknown): Promise<Record<string, unknown> | undefined> {
+    return this.#first('first', options);
+  }
+
+  async #first(method: string, options: unknown): Promise<Record<string, unknown> | undefined> {
+    const node = select({ ...nodeIn(this), limit: Math.min(nodeIn(this).limit ?? 1, 1) });
+
+    return (await this.#run(node, method, options))[0];
+  }
+
+  stream(options?: unknown): AsyncGenerator<Record<string, unknown>, void, undefined> {
+    const signal = signalOf(options, 'stream');
+    const db = connectionOf(this)();
+    const node = nodeIn(this);
+
+    checkStreams(db);
+
+    return streamedRows(db, (metadata) => render(node, metadata), signal);
+  }
+
+  async firstOrThrow(options?: unknown): Promise<Record<string, unknown>> {
+    const row = await this.#first('firstOrThrow', options);
 
     if (!row)
       throw new Error(
@@ -509,8 +542,9 @@ class SelectQuery extends Unawaited implements Members<QueryType<unknown>> {
   }
 
   // Async, so a refusal is a rejection; the statement is started before the first `await`.
-  async #run(node: SelectNode): Promise<Record<string, unknown>[]> {
-    const result = await runStatement(connectionOf(this)(), 'select', (metadata) => render(node, metadata));
+  async #run(node: SelectNode, method: string, options: unknown): Promise<Record<string, unknown>[]> {
+    const signal = optional(signalOf(options, method));
+    const result = await runStatement(connectionOf(this)(), 'select', (metadata) => render(node, metadata), signal);
 
     return result.rows;
   }
@@ -643,22 +677,22 @@ export class Root extends BuilderObject {
     return new FromQuery(OWN, this.#connection, select({ origin, from: namedSource(given, 'from') }));
   }
 
-  async rows(statement: unknown): Promise<Record<string, unknown>[]> {
-    return (await this.#run('rows', statement)).rows;
+  async rows(statement: unknown, options?: unknown): Promise<Record<string, unknown>[]> {
+    return (await this.#run('rows', statement, options)).rows;
   }
 
-  async first(statement: unknown): Promise<Record<string, unknown> | undefined> {
-    return (await this.#run('first', statement)).rows[0];
+  async first(statement: unknown, options?: unknown): Promise<Record<string, unknown> | undefined> {
+    return (await this.#run('first', statement, options)).rows[0];
   }
 
-  async run(statement: unknown): Promise<number> {
-    const { count } = await this.#run('run', statement);
+  async run(statement: unknown, options?: unknown): Promise<number> {
+    const { count } = await this.#run('run', statement, options);
 
     return count;
   }
 
   /** Sent as a write, whatever it is: a select in it is not known, a schema change has to be seen, and the log reads its text. */
-  async #run(method: string, statement: unknown): Promise<{ rows: Record<string, unknown>[]; count: number }> {
+  async #run(method: string, statement: unknown, options: unknown): Promise<{ rows: Record<string, unknown>[]; count: number }> {
     const node = nodeOf(statement);
 
     if (node?.kind !== 'sql') {
@@ -666,14 +700,16 @@ export class Root extends BuilderObject {
       throw new TypeError(`${method}() takes a whole statement in sql\`…\` of \`@marmeon/database/query\`.`);
     }
 
+    const signal = optional(signalOf(options, method));
     let writes = true;
-    const { rows, numAffectedRows } = await runStatement(this.#connection(), 'write', (metadata) => {
+    const write = (metadata: Parameters<typeof renderSql>[1]) => {
       const written = renderSql(node, metadata);
 
       writes = written.writes;
 
       return written;
-    });
+    };
+    const { rows, numAffectedRows } = await runStatement(this.#connection(), 'write', write, signal);
 
     // SQLite counts no rows of a statement that returns them.
     return { rows, count: writes ? Number(numAffectedRows ?? rows.length) : 0 };
@@ -764,11 +800,12 @@ export function sql<T = unknown>(strings: TemplateStringsArray, ...parts: readon
   return new Expression(OWN, sqlPiece(texts, nodes)) as unknown as SqlExpr<T>;
 }
 
-// For `relations.ts`, `writes.ts` and their tests alone. SECURITY: `index.ts` exports none of them, so an app reaches no tree and cannot make one.
+// For `relations.ts`, `pages.ts`, `writes.ts` and their tests alone. SECURITY: `index.ts` exports none of them, so an app reaches no tree and cannot make one.
 export {
   BuilderObject,
   checkOwn,
   columnsOf,
+  connectionOf,
   Expression,
   filtered,
   isQuery,

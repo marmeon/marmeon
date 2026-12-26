@@ -46,7 +46,7 @@ import { unknownDriver } from './supported-driver.ts';
 import { MigrationStateError } from './migration-state.ts';
 import { migrationFiles } from './migrations/files.ts';
 import { createPostgresDialect } from './postgres.ts';
-import { asksForSecrets, withStatements } from './query/statement.ts';
+import { asksForSecrets, failedAfterAbort, wasSkipped, withStatements } from './query/statement.ts';
 import { RelationsPlugin } from './relations.ts';
 import { fold } from './secret-guard.ts';
 import { SchemaResolver } from './schema-resolver.ts';
@@ -591,6 +591,27 @@ export class Connections {
     guardedLog(() => this.#logger.warn(message, { error: this.#redactor.text(error.message) }));
   }
 
+  /**
+   * A statement that failed after its caller was told of the abort, so the log is where it is seen. Its text can quote a value of
+   * a row: it is left out for a statement that is marked secret, and on a connection another tool manages, where no secret column
+   * is known. Its code says what failed all the same.
+   */
+  #failedLate(connection: string, event: Extract<LogEvent, { level: 'error' }>): void {
+    const metadata = this.#instances.get(connection)?.metadata;
+    const secret = this.#migrating > 0 || !metadata?.managed || marksSecret(event.query, metadata);
+
+    guardedLog(() => {
+      const { code } = (event.error ?? {}) as { code?: unknown };
+
+      this.#logger.warn('A statement failed after its signal was aborted, so its caller did not get the error', {
+        connection,
+        // Not `code`: the redactor hides a key of that name.
+        errorCode: typeof code === 'string' || typeof code === 'number' ? code : undefined,
+        error: secret ? undefined : this.#redactor.text(event.error instanceof Error ? event.error.message : String(event.error)),
+      });
+    });
+  }
+
   /** @internal — the file of a SQLite connection as the app opens it; `undefined` for an in-memory database and for Postgres. */
   sqliteFile(name = 'default'): string | undefined {
     const options = this.options(name);
@@ -605,6 +626,8 @@ export class Connections {
   #log(connection: string, event: LogEvent): void {
     // SQLite refuses some statements before the adapter sees their parameters: the mark is taken back before a listener gets them.
     OWN_DECODED.delete(event.query.parameters);
+    if (wasSkipped(event.query)) return;
+    if (event.level === 'error' && failedAfterAbort(event.query, event.error)) this.#failedLate(connection, event);
     const query: QueryEvent = {
       connection,
       sql: event.query.sql,

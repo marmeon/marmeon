@@ -90,6 +90,8 @@ export interface DriverContext {
   readonly metadata?: SchemaMetadata;
   /** Queries compiled before the metadata was fresh: resolved on the connection that runs them, after it loaded the metadata. */
   readonly deferred?: DeferredQueries;
+  /** {@link SerialHooks.skip} for every connection of the driver. */
+  readonly skip?: SerialHooks['skip'];
   /** What the rows of a query get once it ran — the relations' nested values converted (`RelationsPlugin.convert`). */
   readonly results?: { convert(query: CompiledQuery, result: QueryResult<unknown>): void };
 }
@@ -2042,7 +2044,7 @@ export class MarmeonDriver implements Driver {
 
     if (!serial) {
       const { metadata, deferred, results } = this.#context;
-      const hooks: SerialHooks = { name: this.#context.name };
+      const hooks: SerialHooks = { name: this.#context.name, ...(this.#context.skip ? { skip: this.#context.skip } : {}) };
       // A migration's transaction sees the schema as its plan has changed it so far (`SchemaMetadata.during`); everyone else the published one.
       const seen = <T>(work: () => T): T => (metadata ? metadata.as(serial!, work) : work());
 
@@ -2702,6 +2704,12 @@ export interface SerialHooks {
   /** Why a statement must not be sent, checked on its turn, before it runs or streams: the error it fails with instead. */
   refuse?(query: CompiledQuery): Error | undefined;
   /**
+   * Whether a statement was given up while it waited, asked on its turn: it is not sent and fails with `reason`, which can be any
+   * value. It never ran, so `ran`, `passed` and `failed` do not see it: a reason that looks like an error of the server does not
+   * abort a transaction. On MySQL a statement is still prepared on the server after this: an abort in that time comes too late.
+   */
+  skip?(query: CompiledQuery): { reason: unknown } | undefined;
+  /**
    * Why a statement must not be sent, asked when it is sent through the connection (not its unlogged view), in the sender's call chain, before it is
    * resolved and again right before it queues; unlike `refuse`, which is asked on its turn. A stream asks it on its turn as well: the transaction
    * it was admitted to can end while it waits for the turn.
@@ -2750,7 +2758,7 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
   type Stream = (query: CompiledQuery, ...rest: unknown[]) => AsyncIterableIterator<QueryResult<unknown>>;
   const execute = connection.executeQuery.bind(connection) as Execute;
   const stream = connection.streamQuery.bind(connection) as Stream;
-  const { ran, failed, passed, refuse, admit, queued, queuedBy } = hooks;
+  const { ran, failed, passed, refuse, skip, admit, queued, queuedBy } = hooks;
   const checked: Execute = refuse
     ? (query, ...rest) => {
         const refusal = refuse(query);
@@ -2758,7 +2766,7 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
         return refusal ? Promise.reject(refusal) : execute(query, ...rest);
       }
     : execute;
-  const run: Execute =
+  const counted: Execute =
     ran || failed || passed
       ? async (query, ...rest) => {
           ran?.(query);
@@ -2776,6 +2784,13 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
           }
         }
       : checked;
+  const run: Execute = skip
+    ? (query, ...rest) => {
+        const unsent = skip(query);
+
+        return unsent ? Promise.reject(unsent.reason) : counted(query, ...rest);
+      }
+    : counted;
   let tail: Promise<unknown> | undefined;
   // Streams that hold the turn, queries that wait for it, and users of the connection outside the turns (`DEMAND`): any of the last two
   // ends the first at their next chunk.
@@ -2870,9 +2885,18 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
     const step = async (): Promise<IteratorResult<QueryResult<unknown>>> => {
       if (phase === 'ended') throw new Error(withCode('D33', streamEnded(hooks.name ?? 'default')));
       if (phase === 'closed') return { done: true, value: undefined };
+      let skipped = false;
+
       try {
         if (!inner) {
           await take();
+          const unsent = skip?.(query);
+
+          if (unsent) {
+            skipped = true;
+            throw unsent.reason;
+          }
+
           const refusal = admitted?.(query) ?? refuse?.(query);
 
           if (refusal) throw refusal;
@@ -2888,7 +2912,7 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
 
         return next;
       } catch (error) {
-        failed?.(error);
+        if (!skipped) failed?.(error);
         phase = 'closed';
         await close(true);
         throw error;

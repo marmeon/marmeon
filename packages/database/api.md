@@ -931,6 +931,8 @@ Types from other packages: `kysely`
 ### Experimental
 
 ```ts
+// CheckPageRequest
+export type CheckPageRequest<Q> = [keyof Q & keyof PageRequest] extends [never] ? "this query has no page — spread pageQuery() into the route's query schema: r.query({ ...pageQuery({ perPage: [25, 50] }), … }), or pass { page, perPage }" : Q extends PageRequest ? Q : PageRequest;
 // Condition
 export interface Condition extends Expr<boolean | null> {
 }
@@ -945,6 +947,29 @@ export declare class Connections {
     options(name?: string): ConnectionOptions;
     onQuery(listener: (query: QueryEvent) => void): () => void;
     destroy(): Promise<void>;
+}
+// CursorEncrypter
+export interface CursorEncrypter {
+    encrypt(plaintext: string, context: string): Promise<string>;
+    decrypt(payload: string, context: string): Promise<string>;
+}
+// CursorOptions
+export interface CursorOptions<C extends string> {
+    readonly column: C | readonly [C, ...C[]];
+    readonly key?: C;
+    readonly cursor?: string | null | undefined;
+    readonly perPage?: number;
+    readonly direction?: 'asc' | 'desc';
+    readonly encrypter: CursorEncrypter;
+    readonly name?: string;
+}
+// CursorPaginated
+export interface CursorPaginated<T> {
+    readonly data: T[];
+    readonly meta: {
+        readonly perPage: number;
+        readonly nextCursor: string | null;
+    };
 }
 // Database
 export type Database<M extends keyof Modules & string = never> = [M] extends [never] ? QueryRoot<Tables, Tables> : QueryRoot<ReadsOf<ModuleTables<Tables, TableOwners, ExposedTables, M>>, WritableTables<Tables, TableOwners, M>>;
@@ -983,7 +1008,12 @@ export interface InsertQuery<DB, Name extends keyof DB> {
     then(notAwaited: never): void;
     onConflict(columns: (table: Columns<DB[Name], never, DB, Name>) => ConflictColumn | readonly [ConflictColumn, ...ConflictColumn[]]): OnConflict<DB, Name>;
     returning<Sel extends Selection & Whole<Sel>>(columns: (table: Columns<DB[Name], never, DB, Name>) => Sel): WrittenRows<RowOf<Sel>>;
-    run(): Promise<number>;
+    run(options?: RunOptions): Promise<number>;
+}
+// InvalidCursorError
+export declare class InvalidCursorError extends HttpError {
+    name: string;
+    constructor();
 }
 // JsonExpr
 export interface JsonExpr<out T> extends Value<T> {
@@ -991,11 +1021,39 @@ export interface JsonExpr<out T> extends Value<T> {
     isNull(): Condition;
     isNotNull(): Condition;
 }
+// LockOptions
+export type LockOptions = {
+    readonly skipLocked?: boolean | undefined;
+    readonly noWait?: false | undefined;
+} | {
+    readonly skipLocked?: false | undefined;
+    readonly noWait?: boolean | undefined;
+};
 // OnConflict
 export interface OnConflict<DB, Name extends keyof DB> {
     then(notAwaited: never): void;
     doUpdate<V extends UpdateRow<DB[Name]>>(values: (table: Columns<DB[Name], never, DB, Name>, excluded: Columns<DB[Name], never, DB, Name>) => V & NoOther<V, DB[Name]>): UpsertQuery<DB, Name>;
     doNothing(): UpsertQuery<DB, Name>;
+}
+// PageMeta
+export interface PageMeta {
+    readonly page: number;
+    readonly perPage: number;
+    readonly total: number;
+    readonly lastPage: number;
+    readonly from: number | null;
+    readonly to: number | null;
+}
+// PageRequest
+export interface PageRequest {
+    readonly page?: number;
+    readonly per_page?: number;
+    readonly perPage?: number;
+}
+// Paginated
+export interface Paginated<T> {
+    readonly data: T[];
+    readonly meta: PageMeta;
 }
 // QueryFrom
 export interface QueryFrom<DB, S extends Scope, Grouped extends boolean = false> {
@@ -1015,11 +1073,11 @@ export interface QueryFrom<DB, S extends Scope, Grouped extends boolean = false>
 // QueryRoot
 export interface QueryRoot<Read, Write> extends Reads<Read>, Writes<Write> {
     readonly [WRITES]?: Write;
-    rows<T extends object>(statement: SqlExpr<T>): Promise<T[]>;
-    rows<T>(statement: SqlExpr<T> & OneRow<T>): Promise<T[]>;
-    first<T extends object>(statement: SqlExpr<T>): Promise<T | undefined>;
-    first<T>(statement: SqlExpr<T> & OneRow<T>): Promise<T | undefined>;
-    run(statement: SqlExpr<unknown>): Promise<number>;
+    rows<T extends object>(statement: SqlExpr<T>, options?: RunOptions): Promise<T[]>;
+    rows<T>(statement: SqlExpr<T> & OneRow<T>, options?: RunOptions): Promise<T[]>;
+    first<T extends object>(statement: SqlExpr<T>, options?: RunOptions): Promise<T | undefined>;
+    first<T>(statement: SqlExpr<T> & OneRow<T>, options?: RunOptions): Promise<T | undefined>;
+    run(statement: SqlExpr<unknown>, options?: RunOptions): Promise<number>;
 }
 // QuerySource
 export interface QuerySource<T, N, DB = unknown, Name = never> {
@@ -1046,6 +1104,10 @@ export interface RevealedJson<out T> extends JsonExpr<T>, Marked {
 }
 // Row
 export type Row<T extends keyof Tables> = RowOf<Tables[T]>;
+// RunOptions
+export interface RunOptions {
+    readonly signal?: AbortSignal | undefined;
+}
 // SelectQuery
 export interface SelectQuery<Row, Sel = unknown> {
     readonly [COLUMNS]?: Sel;
@@ -1054,9 +1116,12 @@ export interface SelectQuery<Row, Sel = unknown> {
     then(notAwaited: never): void;
     limit(count: number): this;
     offset(count: number): this;
-    rows(): Promise<Row[]>;
-    first(): Promise<Row | undefined>;
-    firstOrThrow(): Promise<Row>;
+    forUpdate(options?: LockOptions): this;
+    forShare(options?: LockOptions): this;
+    rows(options?: RunOptions): Promise<Row[]>;
+    first(options?: RunOptions): Promise<Row | undefined>;
+    firstOrThrow(options?: RunOptions): Promise<Row>;
+    stream(options?: RunOptions): AsyncGenerator<Row, void, undefined>;
 }
 // SqlExpr
 export interface SqlExpr<out T> extends Expr<T> {
@@ -1080,7 +1145,7 @@ export interface UpsertQuery<DB, Name extends keyof DB> {
     readonly [UPSERT]: true;
     then(notAwaited: never): void;
     returning<Sel extends Selection & Whole<Sel>>(columns: (table: Columns<DB[Name], never, DB, Name>) => Sel): WrittenRows<RowOf<Sel>>;
-    run(): Promise<number>;
+    run(options?: RunOptions): Promise<number>;
 }
 // WritableTables
 export type WritableTables<All, Owners, M extends string> = {
@@ -1092,7 +1157,7 @@ export interface WriteQuery<DB, Name extends keyof DB> {
     where(condition: (table: Columns<DB[Name], never, DB, Name>) => Condition): this;
     all(): this;
     returning<Sel extends Selection & Whole<Sel>>(columns: (table: Columns<DB[Name], never, DB, Name>) => Sel): WrittenRows<RowOf<Sel>>;
-    run(): Promise<number>;
+    run(options?: RunOptions): Promise<number>;
 }
 // WritesOf
 export type WritesOf<DB> = {
@@ -1101,9 +1166,9 @@ export type WritesOf<DB> = {
 // WrittenRows
 export interface WrittenRows<Row> {
     then(notAwaited: never): void;
-    rows(): Promise<Row[]>;
-    first(): Promise<Row | undefined>;
-    firstOrThrow(): Promise<Row>;
+    rows(options?: RunOptions): Promise<Row[]>;
+    first(options?: RunOptions): Promise<Row | undefined>;
+    firstOrThrow(options?: RunOptions): Promise<Row>;
 }
 // all
 export declare function all<T, DB, Name extends keyof DB, N, const X extends keyof ReadableOf<T, N> = never>(source: SourceOf<DB, Name, N, T> & OfTable<Name>, options?: {
@@ -1125,6 +1190,8 @@ export declare function coalesce<T, A, const F extends Fallback<T, A>>(value: Ex
 export declare function countOf<DB, Name extends keyof DB, N, const K extends {
     [R in keyof RelationsOf<Name>]: RelationsOf<Name>[R] extends ListRelation ? Sees<DB, RelationsOf<Name>[R]> extends true ? R : never : never;
 }[keyof RelationsOf<Name>]>(source: SourceOf<DB, Name, N>, name: K, build?: (rows: FilterType<DB, Target<DB, Name, K>>) => FilterType<DB, Target<DB, Name, K>>): Expr<number>;
+// cursorPaginate
+export declare function cursorPaginate<Row, Sel>(query: SelectQuery<Row, Sel>, options: CursorOptions<CursorNames<NoInfer<Row>, NoInfer<Sel>>> & KeyNeeded<CursorNames<NoInfer<Row>, NoInfer<Sel>>>): Promise<CursorPaginated<Row>>;
 // databaseOf
 export declare function databaseOf<DB = Tables>(connections: Connections, name?: string): QueryRoot<ReadsOf<DB>, WritesOf<DB>>;
 export declare function databaseOf<All, Owners, Exposed, M extends string, Foreign>(database: ModuleDatabase<All, Owners, Exposed, M, Foreign>): QueryRoot<ReadsOf<ModuleTables<All, Owners, Exposed, M>, All>, WritableTables<All, Owners, M>>;
@@ -1143,6 +1210,15 @@ export declare const not: (condition: ConditionType) => ConditionType;
 export declare const one: <Row>(query: SelectQuery<Row, any>) => RelatedValue<Row | null>;
 // or
 export declare const or: (...conditions: readonly [ConditionType, ...ConditionType[]]) => ConditionType;
+// pageQuery
+export declare function pageQuery<const P extends number = 15>({ perPage }?: {
+    perPage?: PageSizes<P>;
+}): {
+    page: import("@marmeon/validation").Rule<number, number | `${number}` | undefined>;
+    per_page: import("@marmeon/validation").Rule<Exclude<P, undefined>, P | (P extends number ? `${P}` : never) | undefined>;
+};
+// paginate
+export declare function paginate<Row, const Q = PageRequest>(db: Pick<QueryRoot<any, any>, 'from'>, query: SelectQuery<Row, any>, request?: CheckPageRequest<Q>): Promise<Paginated<Row>>;
 // related
 export declare function related<DB, Name extends keyof DB, N, const K extends {
     [R in keyof RelationsOf<Name>]: Sees<DB, RelationsOf<Name>[R]> extends true ? R : never;
@@ -1241,6 +1317,12 @@ type Counted = Value<unknown> & NoRows & {
     readonly [REVEALED]?: never;
     readonly [HASHED]?: never;
 };
+// CursorName
+type CursorName<K, E> = [Extract<E, JsonExpr<any> | Revealed<any> | SqlExpr<any> | HashCondition>] extends [never] ? [E] extends [Expr<infer T>] ? [Extract<T, Uint8Array>] extends [never] ? K : never : never : never;
+// CursorNames
+export type CursorNames<Row, Sel> = unknown extends Row ? string : string extends keyof Row ? string : unknown extends Sel ? keyof Row & string : {
+    [K in keyof Row & string]-?: {} extends Pick<Row, K> ? never : K extends keyof Sel ? CursorName<K, Sel[K]> : never;
+}[keyof Row & string];
 // Dates
 export type Dates<A> = unknown extends A ? never : Extract<A, Date>;
 // DeclaredTables
@@ -1339,6 +1421,10 @@ type IsUnion<T, U = T> = [T] extends [never] ? false : T extends unknown ? ([U] 
 export type IsolationLevel = 'read committed' | 'repeatable read' | 'serializable';
 // JSON_VALUE
 declare const JSON_VALUE: unique symbol;
+// KeyNeeded
+type KeyNeeded<C> = 'id' extends C ? unknown : {
+    readonly key: C;
+};
 // KeyOf
 type KeyOf<V> = V extends unknown ? keyof V : never;
 // LOADED
@@ -1462,6 +1548,8 @@ type OriginalOf<All, T, C> = T extends keyof All ? (C extends keyof All[T] ? All
 export type OwnedTables<All, Owners, M extends string> = {
     [T in keyof All as T extends keyof Owners ? (Owners[T] extends M ? T : never) : never]: All[T];
 };
+// PageSizes
+type PageSizes<P extends number> = P | readonly [P, ...P[]];
 // Present
 export type Present<T> = Exclude<T, null | undefined>;
 // QueryEvent

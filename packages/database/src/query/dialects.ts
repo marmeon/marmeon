@@ -45,6 +45,8 @@ export interface Dialect {
   order(write: () => string, direction: OrderDirection, nulls: 'first' | 'last' | undefined, grouped: boolean): string;
   page(limit: string | undefined, offset: string | undefined): string;
   readonly fullJoin: boolean;
+  /** Whether a select can lock rows. SQLite has one writer at a time and no such words. */
+  readonly locks: boolean;
   readonly json: JsonDialect;
 }
 
@@ -232,6 +234,7 @@ export const DIALECTS: Record<Driver, Dialect> = {
         offset !== undefined && `offset ${offset}`,
       ),
     fullJoin: true,
+    locks: false,
     json: {
       list: jsonList('json_array'),
       rows: (row) => `json_array(count(*), json_group_array(${row}))`,
@@ -260,6 +263,7 @@ export const DIALECTS: Record<Driver, Dialect> = {
       `${write()} ${direction}${nulls && nulls !== (direction === 'asc' ? 'last' : 'first') ? ` nulls ${nulls}` : ''}`,
     page: (limit, offset) => clauses(limit !== undefined && `limit ${limit}`, offset !== undefined && `offset ${offset}`),
     fullJoin: true,
+    locks: true,
     json: {
       list: jsonList('json_build_array'),
       rows: (row) => `json_build_array(count(*), json_agg(${row}))`,
@@ -298,6 +302,7 @@ export const DIALECTS: Record<Driver, Dialect> = {
         offset !== undefined && `offset ${offset}`,
       ),
     fullJoin: false,
+    locks: true,
     json: {
       list: jsonList('json_array'),
       rows: (row) => `json_array(count(*), json_arrayagg(${row}))`,

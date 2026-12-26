@@ -679,7 +679,22 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       ],
       Root: [OF_A_CLASS, ['constructor', 'first', 'from', 'rows', 'run', 'toJSON']],
       Unawaited: [OF_A_CLASS, ['constructor', 'runsBy', 'then']],
-      SelectQuery: [OF_A_CLASS, ['constructor', 'asValue', 'distinct', 'first', 'firstOrThrow', 'limit', 'offset', 'rows']],
+      SelectQuery: [
+        OF_A_CLASS,
+        [
+          'constructor',
+          'asValue',
+          'distinct',
+          'first',
+          'firstOrThrow',
+          'forShare',
+          'forUpdate',
+          'limit',
+          'offset',
+          'rows',
+          'stream',
+        ],
+      ],
       TableQuery: [OF_A_CLASS, ['constructor', 'orderBy', 'select', 'where', 'whereIf']],
       FromQuery: [
         OF_A_CLASS,
