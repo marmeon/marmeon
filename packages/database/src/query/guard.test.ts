@@ -639,10 +639,16 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
     /** A write at each of its steps. */
     const writes = (): [string, any][] => {
       const root: any = databaseOf(connections);
+      const conflict = root
+        .insertInto('twin_users')
+        .values({ id: 1, name: 'a' })
+        .onConflict((t: any) => t.id);
 
       return [
         ['an insert before its values', root.insertInto('twin_users')],
         ['an insert', root.insertInto('twin_users').values({ name: 'a' })],
+        ['a conflict before what happens', conflict],
+        ['an insert or update', conflict.doUpdate(() => ({ name: 'b' }))],
         ['an update before its values', root.update('twin_users')],
         ['an update', root.update('twin_users').set({ name: 'a' })],
         ['a write that gives rows', root.deleteFrom('twin_users').returning((t: any) => ({ id: t.id }))],
@@ -699,7 +705,9 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       Into: [OF_A_CLASS, ['constructor', 'runsBy', 'values']],
       Table: [OF_A_CLASS, ['constructor', 'runsBy', 'set']],
       Sendable: [OF_A_CLASS, ['constructor']],
-      Insert: [OF_A_CLASS, ['constructor', 'returning', 'run']],
+      Upsert: [OF_A_CLASS, ['constructor', 'returning', 'run']],
+      Insert: [OF_A_CLASS, ['constructor', 'onConflict']],
+      Conflicting: [OF_A_CLASS, ['constructor', 'doNothing', 'doUpdate', 'runsBy']],
       Changes: [OF_A_CLASS, ['constructor', 'all', 'returning', 'run', 'where']],
       Returned: [OF_A_CLASS, ['constructor', 'first', 'firstOrThrow', 'rows', 'runsBy']],
     };
@@ -714,7 +722,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
     it('cannot put a `constructor`, a method or a static in front of one of the builder', () => {
       const all = [...everyPrototype()];
 
-      expect(all).toHaveLength(17);
+      expect(all).toHaveLength(19);
       // Every member by name: a new one that gives or takes a tree has to be added here.
       expect(
         Object.fromEntries(

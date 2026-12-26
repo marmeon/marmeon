@@ -106,6 +106,12 @@ const KINDS: readonly ((x: number, y: number, z: number, own: number) => readonl
     `db.insertInto('t${own}').values([{ parent_id: 1, name: 'a', status: 'draft', price: 5 }, { parent_id: 1, name: 'b', status: 'live', price: 5, title: null, updated_at: new Date() }])` +
       `.returning((t) => ({ id: t.id, name: t.name, created_at: t.created_at }))`,
   ],
+  (_x, _y, _z, own) => [
+    `{ id: number; views: number; title: string | null }`,
+    `db.insertInto('t${own}').values({ parent_id: 1, name: 'a', status: 'draft', price: 5, views: 1, title: null }).onConflict((t) => t.name)` +
+      `.doUpdate((t, excluded) => ({ views: sql<number>\`\${t.views} + \${excluded.views}\`, title: coalesce(excluded.title, t.name), updated_at: excluded.updated_at }))` +
+      `.returning((t) => ({ id: t.id, views: t.views, title: t.title }))`,
+  ],
   (_x, y, _z, own) => [
     `{ id: number; views: number }`,
     `db.update('t${own}').set((t) => ({ views: sql<number>\`\${t.views} + 1\`, title: t.name, owner_id: db.from('t${y}').select((b, fn) => ({ n: fn.max(b.id) })).asValue() }))` +

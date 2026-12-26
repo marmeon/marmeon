@@ -31,6 +31,18 @@ class SignIns {
       .run();
   }
 
+  /** Records sign-ins of users who may have one already: the later time stays. */
+  keepLatest(userIds: readonly number[], at: Date) {
+    return this.#reads
+      .insertInto('login_activity')
+      .values(userIds.map((user_id) => ({ user_id, last_login_at: at })))
+      .onConflict((a) => a.user_id)
+      .doUpdate((a, excluded) => ({
+        last_login_at: sql<string>`case when ${a.last_login_at} < ${excluded.last_login_at} then ${excluded.last_login_at} else ${a.last_login_at} end`,
+      }))
+      .run();
+  }
+
   move(userId: number, at: Date) {
     return this.#reads
       .update('login_activity')
@@ -258,6 +270,16 @@ it('writes the rows of its own table, and says how many', async () => {
   expect(await signIns.since(all)).toEqual([{ name: 'Bob', at: '2026-01-05T00:00:00.000Z' }]);
   expect(await signIns.atLeast(bob.id, new Date('2026-01-06T00:00:00Z'))).toBe(1);
   expect(await signIns.since(all)).toEqual([{ name: 'Bob', at: '2026-01-06T00:00:00.000Z' }]);
+  expect(await signIns.keepLatest([ada.id, bob.id], new Date('2026-01-05T00:00:00Z'))).toBe(2);
+  expect((await signIns.since(all)).toSorted((a, b) => a.name.localeCompare(b.name))).toEqual([
+    { name: 'Ada', at: '2026-01-05T00:00:00.000Z' },
+    { name: 'Bob', at: '2026-01-06T00:00:00.000Z' },
+  ]);
+  const later = new Date('2026-01-07T00:00:00Z');
+
+  expect(await signIns.keepLatest([ada.id], later)).toBe(1);
+  expect((await signIns.since(all)).find((row) => row.name === 'Ada')?.at).toBe(later.toISOString());
+  await signIns.take(ada.id);
   await signIns.record(ada.id, all);
   expect(await signIns.take(ada.id)).toEqual([{ user: ada.id, at: all.toISOString() }]);
   expect(await signIns.forgetAll()).toBe(1);

@@ -73,6 +73,10 @@ export class Whole {
   inserted() { return this.into().values({ name: 'a', password: 'b', blob: '{}', at: new Date(), data: '{}' }); }
   gave() { return this.inserted().returning((u) => ({ id: u.id, at: u.at, d: u.data, p: u.password.reveal() })); }
   gaveRows() { return this.gave().rows(); }
+  conflicting() { return this.inserted().onConflict((u) => [u.id, u.password]); }
+  upserted() { return this.conflicting().doUpdate((u, excluded) => ({ at: excluded.at, name: coalesce(excluded.name, u.name) })); }
+  upsertedGave() { return this.upserted().returning((u) => ({ id: u.id, d: u.data })); }
+  leftAlone() { return this.conflicting().doNothing(); }
   updating() { return this.#db.update('users'); }
   updated() { return this.updating().set((u) => ({ name: sql<string>\`upper(\${u.name})\`, seen: u.at })).where((u) => u.id.eq(1)); }
   updatedGave() { return this.updated().returning((u) => ({ id: u.id })); }
@@ -122,7 +126,7 @@ export const other = (c: Connections) => databaseOf(c, 'reporting');
 `;
 
 /** Helpers that take a query. */
-const HELPER = `import { coalesce, Database, sql, type Condition, type Expr, type SelectQuery, type SqlExpr, type TableSelectQuery, type WriteQuery, type WrittenRows } from '@marmeon/database/query';
+const HELPER = `import { coalesce, Database, sql, type Condition, type Expr, type SelectQuery, type SqlExpr, type TableSelectQuery, type UpsertQuery, type WriteQuery, type WrittenRows } from '@marmeon/database/query';
 import type { Tables } from '@marmeon/database';
 export const firstTwo = <Row>(query: SelectQuery<Row>) => query.limit(2).rows();
 export const ids = (query: SelectQuery<{ id: number }>) => query;
@@ -131,10 +135,12 @@ export const upper = (of: Expr<string | null>): SqlExpr<string> => sql<string>\`
 export const orZero = (of: Expr<number | null>) => coalesce(of, 0);
 export const isIn = (of: Expr<number>, query: SelectQuery<{ id: number }>): Condition => of.in(query);
 export const ofUser = (write: WriteQuery<Tables, 'posts'>, id: number) => write.where((p) => p.user_id.eq(id));
+export const count = (upsert: UpsertQuery<Tables, 'posts'>) => upsert.run();
 export const one = <Row>(write: WrittenRows<Row>) => write.firstOrThrow();
 export async function writes(db: Database) {
   await ofUser(db.update('posts').set({ title: 'a' }), 1).run();
   await ofUser(db.deleteFrom('posts'), 1).run();
+  await count(db.insertInto('posts').values({ user_id: 1, title: 'a', token: 'x' }).onConflict((p) => p.id).doNothing());
   const id: { id: number } = await one(db.deleteFrom('posts').all().returning((p) => ({ id: p.id })));
   // @ts-expect-error another table
   ofUser(db.deleteFrom('users'), 1);

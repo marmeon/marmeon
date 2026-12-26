@@ -17,6 +17,8 @@ interface Facts {
   readonly nullable: ReadonlyMap<string, ReadonlySet<string>>;
   readonly columns: ReadonlyMap<string, readonly string[]>;
   readonly primaryKeys: ReadonlyMap<string, readonly string[]>;
+  readonly uniques: ReadonlyMap<string, readonly (readonly string[])[]>;
+  readonly autoIncrement: ReadonlyMap<string, ReadonlySet<string>>;
   readonly relations: ReadonlyMap<string, ReadonlyMap<string, Relation>>;
   readonly problems: readonly string[];
   readonly softDeletes: ReadonlySet<string>;
@@ -30,6 +32,8 @@ const NO_FACTS: Facts = {
   nullable: new Map(),
   columns: new Map(),
   primaryKeys: new Map(),
+  uniques: new Map(),
+  autoIncrement: new Map(),
   relations: new Map(),
   problems: [],
   softDeletes: new Set(),
@@ -66,6 +70,8 @@ function factsFrom(found: Introspected, driver: Driver): Facts {
       [...found.columns].map(([table, columns]) => [table, columns.filter((column) => !secrets.get(table)?.has(column))]),
     ),
     primaryKeys: found.primaryKeys,
+    uniques: found.uniques,
+    autoIncrement: found.autoIncrement ?? new Map(),
     relations: derived.relations,
     problems: derived.problems,
     softDeletes: new Set(found.markers.filter((m) => m.marker === 'soft_deletes').map((m) => m.table)),
@@ -229,6 +235,19 @@ export class SchemaMetadata {
   /** Table → the columns of its primary key, in key order; a table without one is missing. */
   get primaryKeys(): ReadonlyMap<string, readonly string[]> {
     return this.#current.primaryKeys;
+  }
+
+  /**
+   * Table → the column sets of its primary key and unique indexes. An index with a condition, on a prefix (MySQL) or from `schema.raw()` on a
+   * managed connection is not among them, so it says which columns are unique and never that no other index is.
+   */
+  get uniques(): ReadonlyMap<string, readonly (readonly string[])[]> {
+    return this.#current.uniques;
+  }
+
+  /** Table → the columns a MySQL catalog says it counts up. Empty on a managed connection, whose migrations say it. */
+  get autoIncrement(): ReadonlyMap<string, ReadonlySet<string>> {
+    return this.#current.autoIncrement;
   }
 
   /** Table → relation name → relation, derived from the foreign keys (as `db:types` derives them). */

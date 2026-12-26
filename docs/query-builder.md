@@ -10,12 +10,12 @@ This experimental query builder reads and writes your app's tables, and names ev
 
 A callback gets the columns of a table, and you call a method on the column you mean. The builder reads with `select()`,
 `where()`, joins, groups, subqueries, [relations](#relations), `orderBy()`, `limit()` and `offset()`. It [writes](#writing)
-with `insertInto()`, `update()` and `deleteFrom()`. [`sql`](#your-own-sql) writes a part it has no method for, or a whole
-statement.
+with `insertInto()`, `update()` and `deleteFrom()`, and inserts or updates with [`onConflict()`](#insert-or-update).
+[`sql`](#your-own-sql) writes a part it has no method for, or a whole statement.
 
 Everything this page does not show is written with [queries](queries.md#writing-queries), which stays the standard way. That
 includes pagination helpers, streaming and writing through relations, and typed methods for `union`, common table
-expressions, row locks and an insert that updates the row that is there.
+expressions and row locks.
 
 ```ts title="modules/notes/NoteDirectory.ts"
 import { Database } from '@marmeon/database/query';
@@ -660,6 +660,107 @@ come in no order. `...all(n)` gives every column you can read, as in [`select()`
 MySQL has no `returning`, so it is refused there before anything is sent. `insert()` and `update()` of a
 [repository](queries.md#repositories) give the row back on every database.
 
+### Insert or update
+
+`onConflict()` says what an insert does with a row whose key is there already: `doUpdate()` changes that row, and `doNothing()`
+leaves it as it is.
+
+```ts
+await db
+  .insertInto('activity')
+  .values({ user_id: userId, visits: 1, last_seen_at: new Date() })
+  .onConflict((a) => a.user_id)
+  .doUpdate((a, excluded) => ({
+    visits: sql<number>`${a.visits} + ${excluded.visits}`,
+    last_seen_at: excluded.last_seen_at,
+  }))
+  .run();
+```
+
+The callback of `doUpdate()` gets the row that is there, and `excluded`, the row that was to be inserted. It returns what `set()` of
+an update takes.
+
+`onConflict()` takes all columns of the primary key or of one unique index, in any order: `(m) => [m.team_id, m.user_id]`. On a
+connection of your migrations, an index with a condition, on a prefix or an expression, or from `schema.raw()` does not count. On a
+connection with `managed: false`, the keys come from the database, so an index that you made by hand counts too. There, on Postgres,
+an index with `include` columns is not recognised as a key by its key columns.
+
+#### What is refused
+
+These are refused with a `TypeError` before anything is sent:
+
+- a row that leaves out a column of the key or gives `null` for it;
+- a `doUpdate()` that changes a column of the key;
+- `excluded.visits` where a row leaves `visits` out: the databases do not agree on what it would hold;
+- on MySQL, a key value such as `0` for an auto-increment column. MySQL would replace it with a new id, so each run would write another
+  row. Your migrations say which columns those are, and with `managed: false` the database does. A value that `sql` or a query
+  computes is not judged.
+
+With `doUpdate()`, these are refused too:
+
+- two rows with the same key in one insert, because the second would change what the first wrote. Whether two texts are the same is up to
+  the collation of the column, so there the database can be the one that refuses. Then nothing is written either. A MySQL server that
+  limits `max_sort_length`, as the option `--maximum-max-sort-length` does, can miss two such rows among long text keys, and only warns;
+- several rows with a key that `sql` or a query computes, or whose column holds a float, JSON or a type the builder does not know.
+  Insert such rows one at a time.
+
+#### The row that changes
+
+`doUpdate()` changes only a row whose key equals the one you give, as the column of the key compares. A database can take another index
+for the conflict than the one you mean: MySQL any unique index, Postgres and SQLite every unique index on the columns of the key. The
+builder therefore has the database compare the key of the row it found, and the whole insert fails if it is not yours. That needs
+nothing from your schema, so it also holds for an index that the builder does not know.
+
+With `doUpdate()`, `run()` throws and no row is changed in these cases:
+
+- another unique index already holds a value of the new row, and your key finds no row. That includes a second index on the columns of
+  the key that takes more for equal, such as one with another collation;
+- `doUpdate()` writes a value that another row holds.
+
+Where your key finds its row and another index finds a second one, Postgres and SQLite change the row of your key, and MySQL can refuse.
+A MySQL table whose engine has no transactions, such as MyISAM, keeps the rows that were written before the one that fails.
+
+`isUniqueViolation()` of `@marmeon/database` [tells the error](queries.md#errors) on every database, with one exception. On Postgres,
+two rows of one insert that only a second index takes for one give the `TypeError` about two rows, and `isUniqueViolation()` is `false`
+for it. Where the comparison of the key fails the insert, the error names no column, so `failOnDuplicate()` passes it on as it is.
+
+> [!NOTE]
+> For that comparison, your MySQL user needs `select` on the columns of the key, and `update` on the first column that `onConflict()`
+> names, which gets its own value back.
+
+> [!WARNING]
+> On a connection of your migrations, the builder takes the key from them and does not ask the database whether its index is there. If
+> `schema.raw()` changes the primary key of a table or drops the unique index that your `onConflict()` names, Postgres and SQLite report
+> an error. MySQL reports none and inserts a second row with the same key. A unique index on exactly these columns, made with
+> `create unique index`, makes the upsert change the row again. Remove the second rows first, or the database refuses the index.
+
+#### Leaving the row as it is
+
+`doNothing()` inserts only the new rows. `run()` counts those, and `returning()` gives only those, so `first()` can be `undefined`.
+A row that another unique index on the columns of the key takes for equal is left out too. SQLite can report a unique violation
+instead, depending on the order of the indexes. A value that a unique index on other columns holds is still an error, where your key
+finds no row.
+
+Of two new rows with the same key, the first is kept. Where only the column takes two values for one, the one that comes first in the
+order of the keys is kept: text in another letter case with a case-insensitive collation, or on Postgres two times that a coarser
+column rounds together.
+
+MySQL does not say which rows are new, so `doNothing()` is refused there. Use [`insertMissing()`](queries.md#repositories) of a
+repository, which runs on every database.
+
+#### Order and other details
+
+- The rows are written in the order of their keys, not in yours. Two inserts of the same keys then wait for each other instead of
+  ending in a deadlock. On MySQL, inserts that share only some of their keys can still end in one. So can two inserts that write a text
+  key in different letter case where the column takes both for one.
+- With `doNothing()`, where `sql` or a query computes the key of one row, all of them are written in your order, so two such inserts
+  can end in a deadlock.
+- New ids follow the order in which the rows are written, and `returning()` does not promise the order of your list.
+- With `doUpdate()` and several rows, MySQL gets each text key twice, so you reach its limit of 65,535 [values](#values) sooner.
+  `insertMany()` of a repository writes in parts, but cannot update the row that is there.
+- The row is found also when it is soft-deleted, and it stays deleted. `updated_at` stays as it is unless you name it.
+- A key that is a [secret column](#secret-columns) needs no `reveal()`, because it is only compared.
+
 ### Writes on each database
 
 | | Postgres | MySQL | SQLite |
@@ -668,9 +769,12 @@ MySQL has no `returning`, so it is refused there before anything is sent. `inser
 | Two columns that take each other's value | yes | refused | yes |
 | Rows that name different columns | one statement | one statement | one for each run of equal columns, all or nothing |
 | A row whose value is read from the written table | yes | only as the one row of its insert | yes, where all rows name the same columns |
+| `doUpdate()` | yes | yes | yes |
+| `doNothing()` | yes | refused | yes |
+| `doUpdate()` with a query on the written table | yes | refused | only for one row |
 | A delete with a condition, from a table without a primary key, where a relation shows a foreign key to it | yes | refused | yes |
 
-MySQL carries out the assignments of an update one after the other. The builder puts one that reads a column before the one that
+MySQL carries out the assignments of an update, also those of `doUpdate()`, one after the other. The builder puts one that reads a column before the one that
 changes it, so each reads the old value. It does not read the text of `sql`: write `${n.views}`, not `views`.
 
 On SQLite, an insert of rows that name different columns opens a savepoint inside a transaction. Await it before you send the next
@@ -681,6 +785,8 @@ statement: if the insert fails, a statement that you sent beside it is taken bac
 
 - An insert gives the rows it wrote, and a delete the rows its condition chose.
 - An update gives the rows its condition chose, also those that held the value already.
+- An insert with [`doUpdate()`](#insert-or-update) gives every row you passed, also one that changes nothing, and one with
+  `doNothing()` only the new ones.
 - Rows that a foreign key deletes or changes along with them, and what a trigger writes, are not counted. One case differs: where a delete
   chooses a row and also the row it hangs on, in the same table with `cascadeOnDelete()`, Postgres counts both, and MySQL and SQLite may count only one.
 
@@ -688,7 +794,7 @@ On SQLite, a time is stored in UTC with milliseconds, also when an expression gi
 case. So they [compare and sort](#database-differences) as one form. A number that `sql` computes for a decimal or whole-number column
 is rounded to the digits of the column, as the other databases do. On SQLite, a text that `sql` gives there is stored as it is.
 
-`run()` throws the driver's error for a value that a unique index holds already. `isUniqueViolation()` of `@marmeon/database`
+Without `onConflict()`, `run()` throws the driver's error for a value that a unique index holds already. `isUniqueViolation()` of `@marmeon/database`
 [tells it](queries.md#errors). For a [`Result`](errors.md#results), use `tryInsert()` or `tryUpdate()` of a
 [repository](queries.md#repositories).
 
@@ -810,8 +916,9 @@ an outer join inside such a query marks all its columns, also plain ones, so kee
 > order that leaves no two rows equal hides it: end it in the primary key, and with joins in the primary key of every table in
 > the query.
 
-The column that `values()` or `set()` writes to needs no `reveal()`. Pass them only fields that you have validated: an object from a
-request can name a secret column too.
+The column that `values()`, `set()` or `doUpdate()` writes to needs no `reveal()`. A secret of `excluded` does, and it goes
+only into a secret column: `doUpdate((_, excluded) => ({ token_hash: excluded.token_hash.reveal() }))`. Pass them only fields that
+you have validated: an object from a request can name a secret column too.
 
 A secret goes only into a secret column. A [write](#writing) into any other column refuses it with error D9, also where it stands in
 `coalesce()` or `sql`, or where `reveal()` only chooses the rows of a query or a relation whose value is written. A secret column takes a plain value, a
@@ -880,6 +987,8 @@ You can move one query at a time. `databaseOf(this.db)` gives this builder insid
 | `` sql`…`.execute(db) `` | `` db.rows(sql`…`) `` |
 | `insertInto('notes').values(row).execute()` | `insertInto('notes').values(row).run()` |
 | `insertInto('notes').values(row).returning('id')` | `insertInto('notes').values(row).returning((n) => ({ id: n.id }))` |
+| `onConflict((oc) => oc.column('email').doUpdateSet({ name }))` | `onConflict((u) => u.email).doUpdate(() => ({ name }))` |
+| `onConflict((oc) => oc.column('email').doNothing())` | `onConflict((u) => u.email).doNothing()` |
 | `updateTable('notes').set(values)` | `update('notes').set(values)` |
 | `deleteFrom('notes').where('id', '=', id)` | `deleteFrom('notes').where((n) => n.id.eq(id))` |
 | `secret(eb, 'token_hash')` | `t.token_hash.reveal()` |

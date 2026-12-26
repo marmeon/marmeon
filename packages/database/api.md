@@ -981,6 +981,7 @@ export interface InsertInto<DB, Name extends keyof DB> {
 // InsertQuery
 export interface InsertQuery<DB, Name extends keyof DB> {
     then(notAwaited: never): void;
+    onConflict(columns: (table: Columns<DB[Name], never, DB, Name>) => ConflictColumn | readonly [ConflictColumn, ...ConflictColumn[]]): OnConflict<DB, Name>;
     returning<Sel extends Selection & Whole<Sel>>(columns: (table: Columns<DB[Name], never, DB, Name>) => Sel): WrittenRows<RowOf<Sel>>;
     run(): Promise<number>;
 }
@@ -989,6 +990,12 @@ export interface JsonExpr<out T> extends Value<T> {
     readonly [JSON_VALUE]: true;
     isNull(): Condition;
     isNotNull(): Condition;
+}
+// OnConflict
+export interface OnConflict<DB, Name extends keyof DB> {
+    then(notAwaited: never): void;
+    doUpdate<V extends UpdateRow<DB[Name]>>(values: (table: Columns<DB[Name], never, DB, Name>, excluded: Columns<DB[Name], never, DB, Name>) => V & NoOther<V, DB[Name]>): UpsertQuery<DB, Name>;
+    doNothing(): UpsertQuery<DB, Name>;
 }
 // QueryFrom
 export interface QueryFrom<DB, S extends Scope, Grouped extends boolean = false> {
@@ -1067,6 +1074,13 @@ export interface UpdateTable<DB, Name extends keyof DB> {
     then(notAwaited: never): void;
     set<V extends UpdateRow<DB[Name]>>(values: (table: Columns<DB[Name], never, DB, Name>) => V & NoOther<V, DB[Name]>): WriteQuery<DB, Name>;
     set<V extends UpdateRow<DB[Name]>>(values: V & NoOther<V, DB[Name]>): WriteQuery<DB, Name>;
+}
+// UpsertQuery
+export interface UpsertQuery<DB, Name extends keyof DB> {
+    readonly [UPSERT]: true;
+    then(notAwaited: never): void;
+    returning<Sel extends Selection & Whole<Sel>>(columns: (table: Columns<DB[Name], never, DB, Name>) => Sel): WrittenRows<RowOf<Sel>>;
+    run(): Promise<number>;
 }
 // WritableTables
 export type WritableTables<All, Owners, M extends string> = {
@@ -1200,6 +1214,8 @@ export interface Compared<out T, out A> extends Value<T> {
 }
 // Computed
 type Computed<S, U> = IsJson<S, Present<U>> extends true ? JsonExpr<S> | SqlExpr<S> : [Extract<U, Date>] extends [never] ? Expr<S> : Expr<S, Date> | SqlExpr<S>;
+// ConflictColumn
+type ConflictColumn = (Expr<unknown> & NotAsked & NotSql) | SecretColumn<unknown, never>;
 // Connection
 export type Connection<DB> = Kysely<DB>;
 // ConnectionOptions
@@ -1378,6 +1394,10 @@ type NoTime<A> = [Dates<A>] extends [never] ? unknown : {
 export interface NotAsked {
     readonly [REVEALED]?: never;
     readonly [HASHED]?: never;
+}
+// NotSql
+export interface NotSql {
+    readonly [SQL]?: never;
 }
 // NullIn
 type NullIn<F> = F extends Expr<infer S> ? Extract<S, null> : never;
@@ -1582,6 +1602,8 @@ export interface TransactionOptions {
     readonly connection?: string;
     readonly isolationLevel?: IsolationLevel;
 }
+// UPSERT
+declare const UPSERT: unique symbol;
 // Unfiltered
 export type Unfiltered<Name, K> = RelationAt<Name, K> extends {
     readonly nullable: false;

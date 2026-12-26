@@ -1,5 +1,6 @@
 /** An insert, update or delete as data, frozen like the tree of a read. */
 import type { ExpressionNode, OutputNode, ParamNode, TableSource } from './nodes.ts';
+import { withoutKeys, type ConflictNode } from './upsert.ts';
 
 /** What is written into one column. `null` is NULL. */
 export interface AssignNode {
@@ -15,6 +16,7 @@ export interface InsertNode extends Written {
   readonly kind: 'insert';
   /** A column a row does not name gets its default. */
   readonly rows: readonly (readonly AssignNode[])[];
+  readonly conflict?: ConflictNode | undefined;
   /** One of several statements for what the app wrote as one insert. */
   readonly part: boolean;
   /** Columns the app named with `undefined`: nothing is written for them, and the table has to have them. */
@@ -43,6 +45,7 @@ export const insert = (node: Omit<InsertNode, 'kind'>): InsertNode =>
     kind: 'insert',
     table: node.table,
     rows: Object.freeze(node.rows.map((row) => Object.freeze([...row]))),
+    conflict: node.conflict,
     part: node.part,
     omitted: Object.freeze([...node.omitted]),
     returning: node.returning && Object.freeze([...node.returning]),
@@ -83,7 +86,11 @@ export function sameColumns(node: InsertNode): readonly InsertNode[] {
     else groups.push({ key, rows: [row] });
   }
 
-  return groups.length > 1 ? groups.map(({ rows }) => insert({ ...node, rows, part: true })) : [node];
+  return groups.length > 1
+    ? groups.map(({ rows }, index) =>
+        insert({ ...node, rows, part: true, conflict: index ? withoutKeys(node.conflict) : node.conflict }),
+      )
+    : [node];
 }
 
 /**
