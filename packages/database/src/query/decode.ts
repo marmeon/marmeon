@@ -49,12 +49,40 @@ function toWhole(value: unknown): unknown {
   return number;
 }
 
-/** A sum of decimals where the database adds doubles: past the digits one keeps, the sum is another number. */
-function toSummedDecimal(scale: number, digits: number): Convert {
-  const convert = toDecimal(scale);
+/**
+ * A decimal SQLite keeps as a double: its shortest digits, filled up to the scale. `toFixed()` alone would show the error of the
+ * double where queries put together give a column more digits than a value has.
+ */
+function toScaled(scale: number): Convert {
+  const rest = toDecimal(scale);
 
   return (value) => {
-    if (typeof value === 'number' && Math.abs(value) * 10 ** scale >= 10 ** digits)
+    // The digits of a whole number are exact, and beyond 2^53 the shortest ones say less.
+    if (typeof value !== 'number' || !Number.isFinite(value) || Number.isInteger(value)) return rest(value);
+    // With an exponent only below 1e-6.
+    const [shortest, exponent] = String(value).split('e-') as [string, string?];
+    const point = shortest.indexOf('.');
+    const places = (point < 0 ? 0 : shortest.length - point - 1) + Number(exponent ?? 0);
+
+    if (places > scale) return rest(value);
+    const plain =
+      exponent === undefined
+        ? shortest
+        : `${value < 0 ? '-' : ''}0.${'0'.repeat(Number(exponent) - 1)}${shortest.replace(/[-.]/g, '')}`;
+
+    return plain + '0'.repeat(scale - places);
+  };
+}
+
+/**
+ * A sum of decimals where the database adds doubles: past the digits one keeps, the sum is another number. Those are counted at
+ * the scale of the sum, which the column can have more than.
+ */
+function toSummedDecimal(scale: number, summedScale: number, digits: number): Convert {
+  const convert = toScaled(scale);
+
+  return (value) => {
+    if (typeof value === 'number' && Math.abs(value) * 10 ** summedScale >= 10 ** digits)
       throw new RangeError(
         `A sum of decimals has more than the ${digits} digits that SQLite adds exactly, so the row cannot be read.`,
       );
@@ -67,7 +95,9 @@ function converterOf(name: string, type: ColumnType, dialect: Dialect): Convert 
   if (type.class === 'boolean') return toBoolean;
   if (type.class === 'integer') return type.summed ? toWhole : undefined;
   if (type.class === 'decimal')
-    return type.summed && dialect.decimalDigits ? toSummedDecimal(type.scale!, dialect.decimalDigits) : toDecimal(type.scale!);
+    return type.summed && dialect.decimalDigits
+      ? toSummedDecimal(type.scale!, type.sumScale!, dialect.decimalDigits)
+      : toScaled(type.scale!);
   // Only where a comparison goes by the instant: elsewhere the server compares the day it stores, one that does not exist included.
   if (type.class === 'time')
     return dialect.instant ? toTime : (value) => (typeof value === 'string' ? isoTimestamp(value) : value);

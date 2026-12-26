@@ -7,7 +7,8 @@ import type { Dialect } from './dialects.ts';
 import { NOT_SENT } from './guard.ts';
 import { quotedName } from './names.ts';
 import type { ConstantNode } from './nodes.ts';
-import { bound, decimalText, holds, type ColumnClass, type ColumnType } from './operands.ts';
+import { canonicalDecimal } from '../mysql-decimal.ts';
+import { bound, decimalText, holds, MOST_DIGITS, summedOf, wholeDigits, type ColumnClass, type ColumnType } from './operands.ts';
 import { comparesRows } from './sets.ts';
 import type { SetOperator } from './nodes.ts';
 
@@ -40,9 +41,6 @@ export interface Meeting {
   /** The migrations own the tables, so every text is compared letter for letter. */
   readonly managed: boolean;
 }
-
-/** MySQL's most digits of a decimal. */
-const MOST_DIGITS = 65;
 
 /** The type a value or a NULL is given, by class. */
 const TYPES: Readonly<Record<Exclude<Driver, 'sqlite'>, (of: ColumnType) => string | undefined>> = {
@@ -170,6 +168,13 @@ export function meet(parts: readonly Part[], meeting: Meeting): Met {
       );
   }
 
+  if (type.class === 'decimal')
+    for (const { constant } of parts) {
+      const text = constant && canonicalDecimal(String(constant.value));
+
+      if (text) type = { ...type, digits: Math.max(type.digits!, wholeDigits(text) + type.scale!) };
+    }
+
   if (dialect.driver === 'mysql' && type.class === 'decimal' && type.digits! > MOST_DIGITS)
     refuse(
       `${quotedName(name)} would need ${type.digits} digits to hold the decimals of every query of ${call}, and MySQL keeps ${MOST_DIGITS}: round them to the same number of digits after the point in a query that from() reads.`,
@@ -221,9 +226,9 @@ function together(a: ColumnType, b: ColumnType): ColumnType | undefined {
 
     case 'decimal': {
       const scale = Math.max(a.scale!, b.scale!);
-      const digits = Math.max(wholeDigits(a), wholeDigits(b)) + scale;
+      const digits = Math.max(a.digits! - a.scale!, b.digits! - b.scale!) + scale;
 
-      return { class: 'decimal', digits, scale, ...((a.summed || b.summed) && { summed: true }) };
+      return { class: 'decimal', digits, scale, ...summedOf(a, b) };
     }
 
     case 'json':
@@ -237,10 +242,6 @@ function together(a: ColumnType, b: ColumnType): ColumnType | undefined {
       return a;
   }
 }
-
-/** A sum of MySQL has 22 digits more than its column. */
-const wholeDigits = ({ digits, scale, summed }: ColumnType): number =>
-  Math.min(digits! + (summed ? 22 : 0), Math.max(digits!, MOST_DIGITS)) - scale!;
 
 function formOf(
   { type, constant, compared }: Part,

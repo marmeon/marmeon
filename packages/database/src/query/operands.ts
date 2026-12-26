@@ -40,6 +40,8 @@ export interface ColumnType {
   readonly length?: number;
   /** A sum: the driver may give more digits than a JavaScript number, or a column, holds. */
   readonly summed?: true;
+  /** Of a sum of decimals: its digits after the point, which a column that holds it beside finer ones has more of. */
+  readonly sumScale?: number;
   /** The type as the schema names it, for `other` and `json`. */
   readonly declared?: string;
   /** For `rows`: what one of them holds. */
@@ -254,6 +256,21 @@ export function unchecked(value: Bound, dialect: Dialect): unknown {
 export const alike = (left: ColumnType, right: ColumnType): [ColumnType, ColumnType] =>
   left.class === 'sql' ? [right, right] : right.class === 'sql' ? [left, left] : [left, right];
 
+/** MySQL's most digits of a decimal. */
+export const MOST_DIGITS = 65;
+
+/** What a sum of the column gives: MySQL gives it 22 digits more. `digits` of a type are always those of its values. */
+export const summedType = (type: ColumnType): ColumnType => ({
+  ...type,
+  ...(type.digits !== undefined && { digits: Math.min(type.digits + 22, Math.max(type.digits, MOST_DIGITS)) }),
+  summed: true,
+  ...(type.scale !== undefined && { sumScale: type.scale }),
+});
+
+/** What a value that is either of two decimals keeps of a sum in one of them: the finer scale of the sums. */
+export const summedOf = (a: ColumnType, b: ColumnType): Pick<ColumnType, 'summed' | 'sumScale'> =>
+  a.summed || b.summed ? { summed: true, sumScale: Math.max(a.sumScale ?? 0, b.sumScale ?? 0) } : {};
+
 /**
  * The one type of a value that is either of two, `coalesce`. Decimals keep their digits after the point only where both have as
  * many: SQLite would show the one kind in the form of the other.
@@ -268,9 +285,12 @@ export function merged(left: ColumnType, right: ColumnType, labels: readonly [st
     );
   const summed = a.summed || b.summed ? { summed: true as const } : {};
 
-  return a.class === 'integer'
-    ? { class: 'integer', min: a.min! < b.min! ? a.min! : b.min!, max: a.max! > b.max! ? a.max! : b.max!, ...summed }
-    : { ...a, ...summed };
+  if (a.class === 'integer')
+    return { class: 'integer', min: a.min! < b.min! ? a.min! : b.min!, max: a.max! > b.max! ? a.max! : b.max!, ...summed };
+
+  if (a.class === 'decimal') return { ...a, digits: Math.max(a.digits!, b.digits!), ...summedOf(a, b) };
+
+  return { ...a, ...summed };
 }
 
 /** 128 bits, the least that cannot be guessed: 32 hexadecimal digits or 16 bytes. */
@@ -421,6 +441,12 @@ function decimalOf(value: Bound, scale: number, digits: number | undefined, refu
 
   return text;
 }
+
+/**
+ * The digits a plain decimal has before the point. A type of a decimal counts those of the values the app gives too: MySQL clamps
+ * what its cast has no room for, without a word.
+ */
+export const wholeDigits = (text: string): number => text.split('.')[0]!.replace(/^-?0*/, '').length;
 
 /** `YYYY-MM-DD` as UTC midnight, or `undefined` for a text or day that does not exist. */
 export function calendarDay(text: string): Date | undefined {

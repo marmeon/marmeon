@@ -275,7 +275,8 @@ const busy = await db
   refused when it runs. `sql` in `select()` counts as an aggregate there, because nobody reads it, and then the database judges.
 - A sum of whole numbers is a number. One that is too large for a JavaScript number throws a `RangeError`. A sum of decimals is
   text, as a decimal column is. SQLite adds decimals as floating point numbers, so a sum with more than 15 digits throws a
-  `RangeError` there.
+  `RangeError` there. In a column of a [whole](#combining-queries) that holds a sum, every value is counted like the sum, so a
+  large value of another query throws too.
 - `min` and `max` take numbers, text, times and dates, and `sum` takes numbers and decimals, not times. The types cannot tell a
   UUID or a decimal from text, so a wrong one is refused when the query runs.
 
@@ -299,7 +300,8 @@ const titles = await db
 ```
 
 `coalesce(value, fallback)` gives the value, or the fallback where it is NULL. The fallback is a value or an expression of the same
-type:
+type. MySQL keeps 65 digits of a decimal, so a fallback or a [`constant()`](#combining-queries) with too many digits before the point
+is refused there with a `TypeError`:
 
 ```ts
 import { coalesce } from '@marmeon/database/query';

@@ -66,9 +66,12 @@ import {
   columnTypeOf,
   comparable,
   decimalText,
+  MOST_DIGITS,
+  wholeDigits,
   foldSearch,
   holds,
   merged,
+  summedType,
   unchecked,
   type ColumnClass,
   type ColumnType,
@@ -2076,7 +2079,7 @@ class Rendering {
       const text =
         type.class === 'decimal' && type.scale && this.#dialect.decimalDigits ? `round(${made.text}, ${type.scale})` : made.text;
 
-      return { ...made, text, type: type.class === 'integer' ? SUM : { ...type, summed: true }, nullable };
+      return { ...made, text, type: type.class === 'integer' ? SUM : summedType(type), nullable };
     }
 
     if (!ORDERED.has(type.class))
@@ -2119,13 +2122,25 @@ class Rendering {
     if (fallback.kind === 'param') {
       const value = bound(fallback.value, left.type, left.label, this.#dialect);
       const { scale } = left.type;
-      const second =
-        left.type.class === 'decimal'
-          ? this.#dialect.decimal(this.#bind(decimalText(value as string, scale!, left.label)), scale!)
-          : this.#uncut(value);
+      let { type } = left;
+      let second: string;
+
+      if (type.class === 'decimal') {
+        const text = decimalText(value as string, scale!, left.label);
+        const digits = wholeDigits(text) + scale!;
+
+        // The cast below would clamp it without a word.
+        if (this.#metadata.driver === 'mysql' && digits > MOST_DIGITS)
+          throw new TypeError(
+            `${left.label} has ${scale} digits after the point, and MySQL keeps ${MOST_DIGITS - scale!} before it: the value beside it has more than the ${MOST_DIGITS - scale!} digits before the point, so the query was not sent.`,
+          );
+        type = { ...type, digits: Math.max(type.digits!, digits) };
+        second = this.#dialect.decimal(this.#bind(text), scale!);
+      } else second = this.#uncut(value);
 
       return {
         ...left,
+        type,
         text: `coalesce(${left.text}, ${second})`,
         nullable: false,
         label: `coalesce() of ${left.label}`,

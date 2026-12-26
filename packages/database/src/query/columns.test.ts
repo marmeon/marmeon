@@ -5,9 +5,10 @@ import type { Connections } from '../connections.ts';
 import { coalesce, readsOn, sql } from './builder.ts';
 import { meet, typeOfConstant, type Part } from './columns.ts';
 import { constant } from './constant.ts';
+import { many } from './relations.ts';
 import { DIALECTS } from './dialects.ts';
 import { NOT_SENT } from './guard.ts';
-import type { ColumnClass, ColumnType } from './operands.ts';
+import { merged, summedType, type ColumnClass, type ColumnType } from './operands.ts';
 
 // The cases on Postgres and MySQL run in `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and
 // MARMEON_TEST_MYSQL_URL.
@@ -32,6 +33,22 @@ describe.each(drivers)('one column of tables that another tool made, on %s', (dr
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver, { managed: false }));
     await run(`create table cells (${TABLE[driver]})`);
+    await run('create table money (id integer primary key, price decimal(10,2), fine decimal(30,20), mid decimal(20,14))');
+    await run('insert into money values (1, 1.50, 2.5, 3.5), (2, 2.25, 4.5, 5.5)');
+    await run(
+      'create table sizes (id integer primary key, coarse decimal(20,2), four decimal(10,4), ten decimal(20,10), fine decimal(30,20))',
+    );
+    await run(
+      'insert into sizes values (1, 1.1, 1.0001, 7, 0.0000001), (2, -19.99, 2.0002, 8, -0.00000015), (3, 200000.5, 3, 9, 3)',
+    );
+    await run('create table heavy (id integer primary key, amount decimal(20,2), fine decimal(30,20))');
+    await run('insert into heavy values (1, 9999999999999.99, 1), (2, 9999999999999.99, 1)');
+    await run(
+      'create table wider (id integer primary key, four decimal(30,4), none decimal(20,2), two decimal(20,2), big decimal(30,2))',
+    );
+    await run(
+      'insert into wider values (1, 500000000000.0001, null, 9999999999999.99, 100000000000000000000), (2, 0.0002, null, 9999999999999.99, 18446744073709551616)',
+    );
   });
   afterAll(() => close());
 
@@ -56,6 +73,204 @@ describe.each(drivers)('one column of tables that another tool made, on %s', (dr
     expect(await put(rows, (row) => row(1, (c) => c.big).unionAll(() => row(1, (c) => c.part)))).toEqual([1.5, 9007199254740992]);
     // Alone, and beside a whole number, it is refused as in any other query.
     await expect(put(rows, (row) => row(1, (c) => c.big).unionAll(() => row(1, (c) => c.id)))).rejects.toThrow(RangeError);
+  });
+
+  const total = () => db.from('money').select((m: any, fn: any) => ({ x: fn.sum(m.price) }));
+  const fine = () => db.from('money').select((m: any) => ({ x: m.fine }));
+  const mid = () => db.from('money').select((m: any) => ({ x: m.mid }));
+  const values = async (query: { rows(): Promise<unknown> }) =>
+    ((await query.rows()) as { x: unknown }[]).map(({ x }) => Number(x)).toSorted((a, b) => a - b);
+
+  it('gives two sums and a finer decimal in every order, and nested in every way', async () => {
+    for (const query of [
+      total().unionAll(total).unionAll(fine),
+      total().unionAll(fine).unionAll(total),
+      fine().unionAll(total).unionAll(total),
+      total().unionAll(() => total().unionAll(fine)),
+      db
+        .from({ q: total().unionAll(total) })
+        .select(({ q }: any) => ({ x: q.x }))
+        .unionAll(fine),
+    ])
+      expect(await values(query)).toEqual([2.5, 3.75, 3.75, 4.5]);
+  });
+
+  const of = (table: string, name: string) => () => db.from(table).select((t: any) => ({ x: t[name] }));
+  const sum = (table: string, name: string) => () => db.from(table).select((t: any, fn: any) => ({ x: fn.sum(t[name]) }));
+  const texts = async (query: { rows(): Promise<unknown> }) =>
+    ((await query.rows()) as { x: string }[]).map(({ x }) => x).toSorted();
+  /** As a decimal of so many digits after the point is read. */
+  const padded = (scale: number, values: readonly string[]) =>
+    values
+      .map((value) => {
+        const [whole, fraction = ''] = value.split('.') as [string, string?];
+
+        return `${whole}.${fraction.padEnd(scale, '0')}`;
+      })
+      .toSorted();
+
+  it.runIf(driver === 'sqlite')('counts the digits of two sums at the finer of their scales', async () => {
+    const query = sum('money', 'price')().unionAll(sum('wider', 'four'));
+
+    await expect(texts(query)).rejects.toThrow('more than the 15 digits');
+  });
+
+  it.runIf(driver === 'sqlite')('counts the digits of a sum in coalesce() beside a value that is none', async () => {
+    const query = db.from('wider').select((t: any, fn: any) => ({ x: coalesce(fn.max(t.none), fn.sum(t.two)) }));
+
+    await expect(query.rows()).rejects.toThrow('more than the 15 digits');
+  });
+
+  it.runIf(driver === 'sqlite')('reads a whole number beyond 2^53 with every digit of the double', async () => {
+    expect(await texts(of('wider', 'big')())).toEqual(['100000000000000000000.00', '18446744073709551616.00']);
+  });
+
+  const sevens = (count: number) => '7'.repeat(count);
+  const fine20 = () => of('money', 'fine')();
+  const price = () => of('money', 'price')();
+  const given = (value: string) => () => db.from('money').select(() => ({ x: constant(value) }));
+  const orElse = (value: string) => () => db.from('money').select((m: any) => ({ x: coalesce(m.price, value) }));
+
+  it.runIf(driver !== 'sqlite').each<[string, () => any, string, number]>([
+    ['a constant() beside 20 digits', () => fine20().unionAll(given(sevens(46))), `${sevens(46)}.${'0'.repeat(20)}`, 66],
+    [
+      'a constant() before 20 digits',
+      () =>
+        price()
+          .unionAll(given(sevens(50)))
+          .unionAll(fine20),
+      `${sevens(50)}.${'0'.repeat(20)}`,
+      70,
+    ],
+    [
+      'a constant() of a query in from()',
+      () =>
+        db
+          .from({ q: price().unionAll(given(sevens(50))) })
+          .select(({ q }: any) => ({ x: q.x }))
+          .unionAll(fine20),
+      `${sevens(50)}.${'0'.repeat(20)}`,
+      70,
+    ],
+    [
+      'a constant() under max()',
+      () =>
+        db
+          .from({ q: price().unionAll(given(sevens(50))) })
+          .select(({ q }: any, fn: any) => ({ x: fn.max(q.x) }))
+          .unionAll(fine20),
+      `${sevens(50)}.${'0'.repeat(20)}`,
+      70,
+    ],
+    ['a value of coalesce() beside 20 digits', () => orElse(sevens(50))().unionAll(fine20), `1.50${'0'.repeat(18)}`, 70],
+  ])('keeps every digit of %s, or refuses it on MySQL', async (_, build, read, digits) => {
+    if (driver === 'pgsql') return expect(await texts(build())).toContain(read);
+    const error = await texts(build()).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(TypeError);
+    expect((error as Error).message).toContain(`"x" would need ${digits} digits`);
+    expect((error as Error).message).not.toContain('777');
+  });
+
+  it.runIf(driver !== 'sqlite')('keeps every digit of a value of coalesce() alone, or refuses it on MySQL', async () => {
+    const query = db.from('wider').select((t: any) => ({ x: coalesce(t.none, sevens(64)) }));
+
+    if (driver === 'pgsql') return expect(await texts(query)).toEqual([`${sevens(64)}.00`, `${sevens(64)}.00`]);
+    const error = await texts(query).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(TypeError);
+    expect((error as Error).message).toContain('more than the 63 digits before the point');
+    expect((error as Error).message).not.toContain('777');
+  });
+
+  it.runIf(driver !== 'sqlite')('reads the largest value that fits beside a decimal unchanged', async () => {
+    const nines = `${'9'.repeat(45)}.${'9'.repeat(20)}`;
+    const beside = fine20()
+      .unionAll(given(`-000${nines}`))
+      .unionAll(given('000'));
+    const alone = db.from('wider').select((t: any) => ({ x: coalesce(t.none, `-000${'9'.repeat(63)}`) }));
+
+    expect(await texts(beside)).toEqual(expect.arrayContaining([`-${nines}`, `0.${'0'.repeat(20)}`]));
+    expect(await texts(alone)).toEqual([`-${'9'.repeat(63)}.00`, `-${'9'.repeat(63)}.00`]);
+  });
+
+  it.each([
+    ['coarse', 'fine'],
+    ['fine', 'coarse'],
+  ])('reads %s before %s with the digits of each value, not those of a double', async (first, second) => {
+    const query = of('sizes', first)().unionAll(of('sizes', second));
+
+    expect(await texts(query)).toEqual(padded(20, ['1.1', '-19.99', '200000.5', '0.0000001', '-0.00000015', '3']));
+  });
+
+  it.each<[string, () => any, number, string[]]>([
+    ['a small sum beside 20 digits', () => sum('money', 'price')().unionAll(of('money', 'fine')), 20, ['3.75', '2.5', '4.5']],
+    [
+      'a large sum beside 10 digits',
+      () => sum('sizes', 'coarse')().unionAll(of('sizes', 'ten')),
+      10,
+      ['199981.61', '7', '8', '9'],
+    ],
+    [
+      'a sum of 2 digits, one of 4 and 20 digits',
+      () => sum('sizes', 'coarse')().unionAll(sum('sizes', 'four')).unionAll(of('money', 'fine')),
+      20,
+      ['199981.61', '6.0003', '2.5', '4.5'],
+    ],
+    [
+      'a sum of 4 digits, one of 2 and 20 digits',
+      () => sum('sizes', 'four')().unionAll(sum('sizes', 'coarse')).unionAll(of('money', 'fine')),
+      20,
+      ['199981.61', '6.0003', '2.5', '4.5'],
+    ],
+  ])('reads %s', async (_, query, scale, values) => {
+    expect(await texts(query())).toEqual(padded(scale, values));
+  });
+
+  it('reads a sum beside a finer decimal inside a relation too', async () => {
+    const rows = await db
+      .from({ m: 'money' })
+      .where(({ m }: any) => m.id.eq(1))
+      .select(() => ({
+        all: many(
+          sum('money', 'price')()
+            .unionAll(of('money', 'fine'))
+            .orderBy((r: any) => r.x),
+        ),
+      }))
+      .rows();
+
+    expect(rows[0].all.map(({ x }: any) => x)).toEqual(padded(20, ['2.5', '3.75', '4.5']));
+  });
+
+  it('still refuses a sum beyond the 15 digits of SQLite at its own scale, inside a whole too', async () => {
+    const query = sum('heavy', 'amount')().unionAll(of('heavy', 'fine'));
+
+    if (driver === 'sqlite') await expect(query.rows()).rejects.toThrow('more than the 15 digits');
+    else expect(await texts(query)).toEqual(padded(20, ['19999999999999.98', '1', '1']));
+  });
+
+  it('counts the digits of a sum again for a sum over it', async () => {
+    const grouped = () => db.from({ q: total() }).select(({ q }: any, fn: any) => ({ x: fn.sum(q.x) }));
+    const whole = () => db.from({ q: total().unionAll(total) }).select(({ q }: any, fn: any) => ({ x: fn.sum(q.x) }));
+
+    // 52 digits before the point and 14 after it: 8 and 22 and 22.
+    for (const [sums, found] of [
+      [grouped, [3.5, 3.75, 5.5]],
+      [whole, [3.5, 5.5, 7.5]],
+    ] as const) {
+      const query = sums().unionAll(mid);
+
+      if (driver === 'mysql')
+        await expect(query.rows()).rejects.toThrow('"x" would need 66 digits to hold the decimals of every query of unionAll()');
+      else expect(await values(query)).toEqual(found);
+    }
   });
 
   it('writes decimals with the digits of the finer one, whichever comes first, and finds equal ones', async () => {
@@ -466,6 +681,69 @@ describe('the class of one column', () => {
     dialect: DIALECTS[driver],
     managed: true,
   });
+  const part = (type: ColumnType): Part => ({ type, label: 'd', constant: undefined, compared: false });
+  const decimal = (digits: number, scale: number) => part({ class: 'decimal', digits, scale });
+  /** Columns, sums of them and sums of those, of many digits and scales. */
+  const decimals = [
+    [10, 2],
+    [30, 20],
+    [40, 0],
+    [20, 14],
+    [65, 30],
+  ].flatMap(([digits, scale]) => {
+    const column = decimal(digits!, scale!).type;
+
+    return [column, summedType(column), summedType(summedType(column))].map(part);
+  });
+  /** The type on MySQL, or the refusal. */
+  const met = (parts: readonly Part[]): ColumnType | string => {
+    try {
+      return meet(parts, meeting('mysql')).type;
+    } catch (error) {
+      return (error as Error).message;
+    }
+  };
+
+  it('never lets the order of the decimals, or how they are nested, decide between a type and a refusal', () => {
+    for (const a of decimals)
+      for (const b of decimals)
+        for (const c of decimals) {
+          const whole = met([a, b, c]);
+
+          for (const order of [
+            [a, c, b],
+            [b, a, c],
+            [b, c, a],
+            [c, a, b],
+            [c, b, a],
+          ])
+            expect(met(order)).toEqual(whole);
+          // Put together first, as a query inside another one, and combined again.
+          const first = met([a, b]);
+
+          if (typeof first !== 'string') expect(met([part(first), c])).toEqual(whole);
+          if (typeof first !== 'string') expect(met([c, part(first)])).toEqual(whole);
+        }
+  });
+
+  it('keeps the digits of both values of a coalesce(), whichever comes first', () => {
+    const [column, sum] = [decimal(10, 2).type, summedType(decimal(10, 2).type)];
+
+    for (const sides of [
+      [column, sum],
+      [sum, column],
+      [column, decimal(32, 2).type],
+    ] as const)
+      expect(merged(sides[0], sides[1], ['a', 'b']).digits).toBe(32);
+  });
+
+  it('keeps the range of whole numbers in every order', () => {
+    const whole = (max: bigint, summed?: true) => part({ class: 'integer', min: 0n, max, ...(summed && { summed }) });
+    const [a, b, c] = [whole(9n), whole(99n), whole(9n, true)];
+
+    expect(met([part(met([a, b]) as ColumnType), c])).toEqual(met([c, b, a]));
+    expect(met([a, b, c])).toEqual({ class: 'integer', min: 0n, max: 99n, summed: true });
+  });
 
   it('is that of text for SQL of your own beside a text of yours', () => {
     const parts: Part[] = [
@@ -477,14 +755,12 @@ describe('the class of one column', () => {
   });
 
   it('counts the digits a sum of MySQL has beyond its column', () => {
-    const decimal = (digits: number, scale: number, summed?: true): Part => ({
-      type: { class: 'decimal', digits, scale, ...(summed && { summed }) },
-      label: 'd',
-      constant: undefined,
-      compared: false,
+    const sum = (digits: number, scale: number): Part => ({
+      ...decimal(digits, scale),
+      type: summedType(decimal(digits, scale).type),
     });
 
-    expect(() => meet([decimal(40, 0, true), decimal(10, 10)], meeting('mysql'))).toThrow(
+    expect(() => meet([sum(40, 0), decimal(10, 10)], meeting('mysql'))).toThrow(
       '"x" would need 72 digits to hold the decimals of every query of unionAll(), and MySQL keeps 65',
     );
     expect(meet([decimal(40, 0), decimal(10, 10)], meeting('mysql')).type.digits).toBe(50);
