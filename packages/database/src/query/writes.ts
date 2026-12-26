@@ -26,8 +26,10 @@ import {
 import { quotedName } from './names.ts';
 import { source, type ColumnNode, type TableSource } from './nodes.ts';
 import { writeAsJson } from './operands.ts';
+import { signalOf } from './options.ts';
 import { renderWrite } from './render.ts';
 import { runStatement, usableMetadata, type Writer } from './statement.ts';
+import { optional } from './stream.ts';
 import type { Reads } from './types.ts';
 import { conflictError, EXCLUDED, inKeyOrder, onConflict, upsertDialectOf } from './upsert.ts';
 import { writeDialectOf } from './write-dialects.ts';
@@ -163,8 +165,8 @@ class Upsert extends Sendable<InsertNode> implements Members<UpsertQuery<Record<
     return returning(this, columns, more);
   }
 
-  async run(): Promise<number> {
-    return (await send(sendsOn(this), writeOf(this))).count;
+  async run(options?: unknown): Promise<number> {
+    return (await send(sendsOn(this), writeOf(this), signalOf(options, 'run'))).count;
   }
 }
 
@@ -277,8 +279,8 @@ class Changes
     return returning(this, columns, more);
   }
 
-  async run(): Promise<number> {
-    return (await send(sendsOn(this), writeOf(this))).count;
+  async run(options?: unknown): Promise<number> {
+    return (await send(sendsOn(this), writeOf(this), signalOf(options, 'run'))).count;
   }
 }
 
@@ -289,16 +291,16 @@ class Returned extends Sendable<WriteNode> implements Members<WrittenRows<Row>> 
     return 'rows(), first() or firstOrThrow()';
   }
 
-  async rows(): Promise<Row[]> {
-    return (await send(sendsOn(this), writeOf(this))).rows;
+  async rows(options?: unknown): Promise<Row[]> {
+    return (await send(sendsOn(this), writeOf(this), signalOf(options, 'rows'))).rows;
   }
 
-  async first(): Promise<Row | undefined> {
-    return (await this.rows())[0];
+  async first(options?: unknown): Promise<Row | undefined> {
+    return (await send(sendsOn(this), writeOf(this), signalOf(options, 'first'))).rows[0];
   }
 
-  async firstOrThrow(): Promise<Row> {
-    const row = await this.first();
+  async firstOrThrow(options?: unknown): Promise<Row> {
+    const [row] = (await send(sendsOn(this), writeOf(this), signalOf(options, 'firstOrThrow'))).rows;
 
     if (!row) throw new Error('firstOrThrow() found no row: nothing was written. Use first() where that can happen.');
 
@@ -383,16 +385,27 @@ function assignmentsOf(given: unknown, method: 'values' | 'set' | 'doUpdate'): {
 }
 
 /** Async, so a refusal is a rejection; where one statement is enough, it is started before the first `await`. */
-async function send(connection: Connection, node: WriteNode): Promise<{ rows: Row[]; count: number }> {
-  if (node.kind !== 'insert' || !node.conflict) return sent(connection, node);
+async function send(
+  connection: Connection,
+  node: WriteNode,
+  signal: AbortSignal | undefined,
+): Promise<{ rows: Row[]; count: number }> {
+  if (node.kind !== 'insert' || !node.conflict) return sent(connection, node, signal);
   try {
-    return await sent(connection, node);
+    return await sent(connection, node, signal);
   } catch (error) {
-    throw conflictError(error, node);
+    // The reason of a signal is the app's own, whatever it looks like.
+    throw signal?.aborted && error === signal.reason ? error : conflictError(error, node);
   }
 }
 
-async function sent(connection: Connection, node: WriteNode): Promise<{ rows: Row[]; count: number }> {
+async function sent(
+  connection: Connection,
+  node: WriteNode,
+  signal: AbortSignal | undefined,
+): Promise<{ rows: Row[]; count: number }> {
+  // Also where nothing is written, and before a transaction is opened for it.
+  signal?.throwIfAborted();
   if (node.kind === 'insert' && !node.rows.length) return { rows: [], count: 0 };
   const db = connection();
   const metadata = usableMetadata(db);
@@ -402,7 +415,7 @@ async function sent(connection: Connection, node: WriteNode): Promise<{ rows: Ro
   // Whether there are several does not depend on the order: they are where the rows name different columns. How many can change.
   let statements: readonly WriteNode[] = node.kind === 'insert' && !defaultWord ? sameColumns(node) : [node];
   const sendOne = async (on: typeof db, write: Writer) => {
-    const { rows, numAffectedRows } = await runStatement(on, 'write', write);
+    const { rows, numAffectedRows } = await runStatement(on, 'write', write, optional(signal));
 
     // Every row of an upsert is written, or none.
     if (node.kind === 'insert' && node.conflict?.set && upsertDialectOf(metadata.driver).miscounts)

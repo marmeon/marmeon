@@ -103,6 +103,8 @@ to do:
 this query has no page — spread pageQuery() into the route's query schema: r.query({ ...pageQuery({ perPage: [25, 50] }), … }), or pass { page, perPage }
 ```
 
+For a query of `@marmeon/database/query`, take [`paginate()` and `cursorPaginate()`](query-builder.md#pages) of that entry point.
+
 You can also pass `{ page, perPage }` yourself, from a job or a command. Values you write out are not checked like a query: a page
 below 1 or a size that is not a whole number throws a `RangeError`.
 

@@ -415,7 +415,7 @@ function decimalOf(value: Bound, scale: number, digits: number | undefined, refu
 }
 
 /** `YYYY-MM-DD` as UTC midnight, or `undefined` for a text or day that does not exist. */
-function calendarDay(text: string): Date | undefined {
+export function calendarDay(text: string): Date | undefined {
   const match = /^(\d{4})-(\d\d)-(\d\d)$/.exec(text);
 
   if (!match || match[1] === '0000') return undefined;

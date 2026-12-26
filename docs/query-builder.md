@@ -14,8 +14,7 @@ with `insertInto()`, `update()` and `deleteFrom()`, and inserts or updates with 
 [`sql`](#your-own-sql) writes a part it has no method for, or a whole statement.
 
 Everything this page does not show is written with [queries](queries.md#writing-queries), which stays the standard way. That
-includes pagination helpers, streaming and writing through relations, and typed methods for `union`, common table
-expressions and row locks.
+includes writing through relations, and typed methods for `union` and common table expressions.
 
 ```ts title="modules/notes/NoteDirectory.ts"
 import { Database } from '@marmeon/database/query';
@@ -123,8 +122,8 @@ that names a column it gives is refused when the query runs, because an object k
 
 `all()` takes the columns of a table. Of a query that is [read like a table](#subqueries), name each column.
 
-A query sends nothing until you call `rows()`, `first()` or `firstOrThrow()`. Awaiting a query itself is a compile error, and a
-`TypeError` when it runs.
+A query sends nothing until you call `rows()`, `first()`, `firstOrThrow()` or [`stream()`](#streaming), or give it to
+[`paginate()` or `cursorPaginate()`](#pages). Awaiting a query itself is a compile error, and a `TypeError` when it runs.
 
 `firstOrThrow()` is for a query that always finds a row. Without one it throws a plain `Error`, which answers a request with 500.
 Use `first()` when a row can be missing.
@@ -480,7 +479,159 @@ db.from('notes')
 
 `limit()` and `offset()` take a whole number from 0. Only an order that leaves no two rows equal is stable, and without one
 pages can repeat or skip rows. End it in the primary key, and with joins in the primary key of every table in the query. For pages
-with totals or cursors, use [pagination](pagination.md) with the other builder.
+with totals or cursors, use [`paginate()` and `cursorPaginate()`](#pages).
+
+## Pages
+
+`paginate()` and `cursorPaginate()` of this entry point do for these queries what [pagination](pagination.md) describes, with the
+same options, the same result and the same cursors. A cursor of the other builder holds a time in milliseconds, so on a column
+that keeps microseconds the first page after you move a query can repeat or skip rows.
+
+`cursorPaginate()` refuses an option it does not know, so pass `cursor: ctx.query.cursor` and not the whole query. `paginate()`
+takes the whole query.
+
+```ts
+import { cursorPaginate, paginate } from '@marmeon/database/query';
+
+const query = db
+  .from('notes')
+  .where((n) => n.user_id.eq(userId))
+  .select((n) => ({ id: n.id, title: n.title, updated_at: n.updated_at }));
+
+const page = await paginate(db, query.orderBy((n) => n.title).orderBy((n) => n.id), ctx.query);
+
+const more = await cursorPaginate(query, { column: 'updated_at', direction: 'desc', cursor: ctx.query.cursor, encrypter });
+```
+
+`pageQuery()` comes from this entry point too, and is the same function as that of `@marmeon/database`.
+
+`paginate()` counts what the query gives: the groups of a grouped query, the distinct rows of a `distinct()` one. Both statements
+run where the query was built, so a query of `databaseOf(trx)` is counted and read in that transaction. The database you pass has to be
+one of the same connection. A page far beyond the last one is empty.
+
+`cursorPaginate()` orders by the values that your `select()` gives under the names in `column` and `key`, and leaves out an
+`orderBy()` of the query. They can be columns, aggregates and computed values. Every row comes once over all pages, also with
+times finer than a millisecond, which a row shows cut off. That holds while the columns have the types that the schema knows.
+Some values cannot be named there, and are refused with a `TypeError` before the query is sent:
+
+- a [secret column](#secret-columns), also with `reveal()`, because the order would tell what it holds
+- JSON, bytes, the rows of a relation, and a column whose type the builder does not know
+- what [`sql`](#your-own-sql) has a part in, because nobody knows its type
+- a name that `select()` does not give
+
+`key` is `id` unless you name another, and no two rows of the query may share it. Where the rows have no `id`, the types ask you
+to name it, and so they do in a function that is generic over its row. Two rows on both sides of the end of a page that
+are equal in all of these values are refused with a `TypeError`, because the next page would leave one out. With a join that gives a row
+several times, select a key that tells the rows apart.
+
+> [!WARNING]
+> The migrations say which column can hold NULL and of which type it is. Where `schema.raw()` took the NOT NULL away, the pages can
+> leave out the rows with NULL in that column, or throw a `TypeError` where a page ends on one. Where it, or another tool, changed the
+> type of a column, pages can leave out rows, or throw a `TypeError` instead of giving the same page again.
+>
+> Keys that differ only in what the collation of the column ignores are the same key and are not refused, so the next page leaves the
+> second row out.
+
+Both refuse a query that has a `limit()`, an `offset()` or a [lock](#locking-rows). To page through the first hundred rows, read
+that query [like a table](#subqueries):
+
+```ts
+const newest = db.from('notes').orderBy((n) => n.id, 'desc').limit(100).select((n) => ({ id: n.id, title: n.title }));
+
+const page = await paginate(
+  db,
+  db.from({ n: newest }).orderBy(({ n }) => n.id).select(({ n }) => ({ id: n.id, title: n.title })),
+  ctx.query,
+);
+```
+
+## Locking rows
+
+`forUpdate()` locks the rows a query reads until the [transaction](transactions.md) ends. Another transaction that wants to change or lock
+them waits. `forShare()` lets others lock the rows with `forShare()` too, and keeps what it locks from being changed. That is not every
+column on MySQL, as the warning below says:
+
+```ts
+await connections.transaction(async () => {
+  const seat = await db
+    .from('seats')
+    .where((s) => s.id.eq(id))
+    .forUpdate()
+    .firstOrThrow();
+
+  await db
+    .update('seats')
+    .set({ free: seat.free - 1 })
+    .where((s) => s.id.eq(id))
+    .run();
+});
+```
+
+Outside a transaction the lock is gone as soon as the statement is done, so it protects nothing.
+
+| Option | Rows that another transaction holds |
+| --- | --- |
+| none | The query waits for them. |
+| `{ skipLocked: true }` | They are left out. |
+| `{ noWait: true }` | The query fails at once with an error of the database. |
+
+With `innerJoin()`, the rows of every table are locked. Rows that `offset()` passes over are locked too. What a query inside the
+locked one reads is not locked: a [relation](#relations), a count, a query in a condition, and `asValue()`, `one()` and `many()` in
+`select()`. After a wait it can also be older than the locked row. When it has to fit, read it with a query of its own that locks
+too: a plain read on MySQL shows what the transaction saw at its first one. A count takes no lock, because `forUpdate()` with
+`fn.count()` is refused: lock the rows and count them in your code.
+
+A lock is refused with a `TypeError` where the databases would lock different rows or none: with `leftJoin()`, `rightJoin()` and
+`fullJoin()`, with `groupBy()`, an aggregate of `fn` and `distinct()`, where the query reads another query like a table, and in a
+query that is a part of another one. The builder does not read your [`sql`](#your-own-sql): with an aggregate or a window function
+in it, Postgres fails. A query takes one lock.
+
+SQLite has no row locks. The query runs there without one, and gives rows that `skipLocked` would leave out: a transaction that
+writes holds the whole database. MySQL locks every row it looks at, not only those it gives, so a condition needs an index.
+
+> [!WARNING]
+> On MySQL, `forShare()` locks only the index that it reads, with or without a join, so another transaction can still change a column
+> outside that index. Select such a column, or use `forUpdate()`.
+
+## Streaming
+
+`stream()` gives the rows one by one, so a large result is never all in memory:
+
+```ts
+for await (const note of db.from('notes').stream()) await archive.add(note);
+```
+
+It works on SQLite and MySQL. On Postgres it throws a `TypeError` at the call: read the rows in parts there with `cursorPaginate()`, or
+with [`chunk()`](queries.md#repositories) of a repository.
+
+The loop keeps its connection until it ends. A `break`, a `return`, an error and its [signal](#stopping-a-query) give it back. On
+MySQL the driver reads the rest of the rows first. In a transaction, and on SQLite, other queries share that connection:
+[finish the loop](queries.md#queries-take-turns) before you send one.
+
+## Stopping a query
+
+`rows()`, `first()`, `firstOrThrow()`, `stream()` and `run()` take an `AbortSignal`, and so do those of `db` that take a whole
+statement:
+
+```ts
+const notes = await db.from('notes').rows({ signal: AbortSignal.timeout(2000) });
+```
+
+When it aborts, the call rejects at once with the reason of the signal. A statement that still waits for a connection or for its
+turn is never sent, also one behind another in a transaction. On MySQL it counts as sent once its turn began. One that was sent
+is not stopped: the database may still carry it out, also a write, and its connection is free only after that. When it then
+fails, your call does not get the error. [`onQuery()` listeners and `db.query` subscribers](observability.md) get it, as for
+every statement. The app's log gets a warning with the code of the error. It leaves out the text of the database for a statement
+on a table with secrets, during a migration, and on a connection with `managed: false`. A stream is closed as soon as its signal
+fires, also while the body of the loop waits, and its next read throws the reason.
+
+SQLite runs a statement without a break, so a signal that fires meanwhile does not stop it: the call gives its result, and a write is
+done. A stream notices a signal there only when the loop waits for something else. An insert that the builder sends as several
+statements is one such case: a timeout cannot fire between them, so the insert succeeds. When your code calls `abort()` meanwhile,
+the insert rejects once it was taken back.
+
+To know that a write did not happen, run it in a [transaction](transactions.md) and let the error leave it: then all of it is taken
+back. An insert that the builder sends as several statements is taken back on its own.
 
 ## Writing
 
@@ -960,9 +1111,12 @@ The databases do not compare everything alike:
   text. In a column that holds times in several forms, one instant can be two groups.
 - On SQLite, a stored text that does not start with a date (`YYYY-MM-DD`) is no time and matches nothing.
 - On SQLite, fractions finer than milliseconds are cut. Rows of one millisecond compare as equal, but the order still
-  tells them apart, so a page by time and key needs times stored in milliseconds.
+  tells them apart, so a page you write yourself with a time and a key needs times stored in milliseconds.
+  [`cursorPaginate()`](#pages) does not.
 - On a Postgres or MySQL connection with `managed: false`, a column that keeps microseconds is read in milliseconds. A value you
   just read may not equal its row.
+- On a MySQL connection with `managed: false`, text in a collation that ignores spaces at its end is sorted by its first 1024
+  bytes. `cursorPaginate()` can leave out rows whose texts differ only after them.
 - On MySQL, `contains` also finds `İ` and the Kelvin sign for `i` and `k`.
 - MySQL 8.4 cuts a text off at U+023A or U+023E before `contains` searches it, so what follows is not found there.
 
@@ -985,6 +1139,9 @@ You can move one query at a time. `databaseOf(this.db)` gives this builder insid
 | `whereHas('profile_links')`, `whereDoesntHave(…)` | `where((u) => has(u, 'profile_links'))`, `not(has(…))` |
 | `withRelation(…)` | `many(query)` or `one(query)` |
 | `` sql`…`.execute(db) `` | `` db.rows(sql`…`) `` |
+| `paginate(db, query, …)`, `cursorPaginate(query, …)` | the same names of this entry point |
+| `forUpdate().skipLocked()` | `forUpdate({ skipLocked: true })` |
+| `stream()`, `execute({ signal })` | `stream()`, `rows({ signal })` or `run({ signal })` |
 | `insertInto('notes').values(row).execute()` | `insertInto('notes').values(row).run()` |
 | `insertInto('notes').values(row).returning('id')` | `insertInto('notes').values(row).returning((n) => ({ id: n.id }))` |
 | `onConflict((oc) => oc.column('email').doUpdateSet({ name }))` | `onConflict((u) => u.email).doUpdate(() => ({ name }))` |

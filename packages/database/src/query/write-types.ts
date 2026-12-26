@@ -1,4 +1,5 @@
 /** The types of an insert, an update and a delete: what a column takes, and what is given back. */
+import type { RunOptions } from './options.ts';
 import type {
   Big,
   Columns,
@@ -118,7 +119,7 @@ export interface InsertQuery<DB, Name extends keyof DB> {
     columns: (table: Columns<DB[Name], never, DB, Name>) => Sel,
   ): WrittenRows<RowOf<Sel>>;
   /** Runs the insert and says how many rows it wrote. A value a unique index holds already is the driver's error. */
-  run(): Promise<number>;
+  run(options?: RunOptions): Promise<number>;
 }
 /** `onConflict()` before it says what happens. */
 export interface OnConflict<DB, Name extends keyof DB> {
@@ -147,7 +148,7 @@ export interface UpsertQuery<DB, Name extends keyof DB> {
     columns: (table: Columns<DB[Name], never, DB, Name>) => Sel,
   ): WrittenRows<RowOf<Sel>>;
   /** Runs it and says how many rows it wrote: with `doUpdate()` every row given, also one that changed nothing; with `doNothing()` the new ones. */
-  run(): Promise<number>;
+  run(options?: RunOptions): Promise<number>;
 }
 /** An update or a delete. It runs only with a condition that can leave out a row, or with `all()`. */
 export interface WriteQuery<DB, Name extends keyof DB> {
@@ -168,18 +169,18 @@ export interface WriteQuery<DB, Name extends keyof DB> {
    * Runs it and says how many rows the condition chose, also those an update left as they were. A value a unique index holds already is
    * the driver's error.
    */
-  run(): Promise<number>;
+  run(options?: RunOptions): Promise<number>;
 }
 /** A write with `returning()`. Each of its methods runs the whole write. */
 export interface WrittenRows<Row> {
   /** A write is never awaited itself: with this signature `await` does not compile, and at run time it throws. */
   then(notAwaited: never): void;
   /** Runs the write and gives a row for each row it wrote, in no order. */
-  rows(): Promise<Row[]>;
+  rows(options?: RunOptions): Promise<Row[]>;
   /** Runs the write and gives one of its rows, or `undefined` where it wrote none. */
-  first(): Promise<Row | undefined>;
+  first(options?: RunOptions): Promise<Row | undefined>;
   /** {@link first} for a write that always writes a row. Without one it throws a plain `Error`. */
-  firstOrThrow(): Promise<Row>;
+  firstOrThrow(options?: RunOptions): Promise<Row>;
 }
 
 /** What an insert or an update puts into a column of `C`, a union of columns: `never` where none of them is written. */

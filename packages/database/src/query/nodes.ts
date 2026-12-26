@@ -165,6 +165,12 @@ export interface OrderNode {
 }
 /** What a query was built on: asked when the text is written, and compared by identity with what the text is written from. */
 export type Origin = () => object;
+/** Holds the rows a query reads until its transaction ends. */
+export interface Lock {
+  readonly strength: 'update' | 'share';
+  /** What it does about a row that another transaction holds. */
+  readonly wait: 'wait' | 'skip locked' | 'nowait';
+}
 export interface SelectNode {
   readonly kind: 'select';
   readonly origin: Origin | undefined;
@@ -178,6 +184,7 @@ export interface SelectNode {
   readonly order: readonly OrderNode[];
   readonly limit: number | undefined;
   readonly offset: number | undefined;
+  readonly lock: Lock | undefined;
 }
 
 /** A select among them is a query used as a value. */
@@ -304,6 +311,7 @@ export function select(parts: Partial<Omit<SelectNode, 'kind' | 'from'>> & { rea
     order: by,
     limit,
     offset,
+    lock,
   } = {
     origin: undefined,
     distinct: false,
@@ -315,6 +323,7 @@ export function select(parts: Partial<Omit<SelectNode, 'kind' | 'from'>> & { rea
     order: [],
     limit: undefined,
     offset: undefined,
+    lock: undefined,
     ...parts,
   };
 
@@ -331,6 +340,7 @@ export function select(parts: Partial<Omit<SelectNode, 'kind' | 'from'>> & { rea
     order: Object.freeze([...by]),
     limit,
     offset,
+    lock,
   });
 }
 

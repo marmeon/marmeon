@@ -40,6 +40,7 @@ import type {
   InQueryNode,
   JoinType,
   KeyNode,
+  Lock,
   LogicNode,
   OrderDirection,
   OrderNode,
@@ -68,9 +69,11 @@ import {
   type ColumnType,
 } from './operands.ts';
 import type { Relation } from '../introspection.ts';
+import { InvalidCursorError, keyNotSelected } from '../pagination.ts';
 import { EXACT_KEY, joinKeys } from '../relation-keys.ts';
 import { UnsupportedDriverError } from '../supported-driver.ts';
 import { relationIn, RELATION_CALLS } from './relation-names.ts';
+import { checkSeekable, exactName, exactOf, placed as placedAt, rowsAfter, type Seek, type SeekColumn } from './seek.ts';
 import { checkSql, isPosition, joined, mayNameColumn, writesRows } from './sql.ts';
 import type { Written } from './statement.ts';
 import { EXCLUDED, judge, sameRow, upsertDialectOf, type ConflictNode } from './upsert.ts';
@@ -107,6 +110,12 @@ const AGGREGATES: Readonly<Record<AggregateName, AggregateName>> = Object.freeze
   min: 'min',
   max: 'max',
   sum: 'sum',
+});
+const LOCKS: Readonly<Record<Lock['strength'], string>> = Object.freeze({ update: 'for update', share: 'for share' });
+const WAITS: Readonly<Record<Lock['wait'], string>> = Object.freeze({
+  wait: '',
+  'skip locked': ' skip locked',
+  nowait: ' nowait',
 });
 const UNKNOWN = 'The query holds a part this renderer does not know, so it was not sent.';
 
@@ -205,6 +214,13 @@ interface Selected {
   readonly piece: Piece;
 }
 
+/** A page while it is written: `columns` are found once its selection is. */
+interface Paging extends Seek {
+  readonly found: SeekColumn[];
+  /** The values of the cursor as they were bound. */
+  readonly bound: unknown[];
+}
+
 export interface Rendered extends Written {
   /**
    * The output names whose value a revealed column is part of: all of them where a select with an outer join has one in any
@@ -215,6 +231,15 @@ export interface Rendered extends Written {
 
 export function render(query: SelectNode, metadata: SchemaMetadata): Rendered {
   return new Rendering(metadata).statement(query);
+}
+
+/** A page of the query, in the order of `seek` and after its values, with what a cursor for the next one is read from. */
+export function renderPage(
+  query: SelectNode,
+  seek: Seek,
+  metadata: SchemaMetadata,
+): Rendered & { readonly columns: readonly SeekColumn[]; readonly cursorBound: readonly unknown[] } {
+  return new Rendering(metadata).page(query, seek);
 }
 
 /** An insert, update or delete, with the rows of its `returning()`. */
@@ -266,6 +291,14 @@ class Rendering {
     const { text, outputs } = this.#select(query, 'output', false, true);
 
     return this.#finished(text, outputs);
+  }
+
+  page(query: SelectNode, seek: Seek): Rendered & { columns: readonly SeekColumn[]; cursorBound: readonly unknown[] } {
+    const found: SeekColumn[] = [];
+    const bound: unknown[] = [];
+    const { text, outputs } = this.#select(query, 'output', false, true, { ...seek, found, bound });
+
+    return { ...this.#finished(text, outputs), columns: found, cursorBound: bound };
   }
 
   #finished(text: string, outputs: readonly Selected[]): Rendered {
@@ -711,12 +744,19 @@ class Rendering {
   }
 
   /** Without a `select()` it stands for every column of its table. */
-  #select(given: SelectNode, position: Position, placed = false, top = false): { text: string; outputs: readonly Selected[] } {
-    const node = this.#spread(given);
+  #select(
+    given: SelectNode,
+    position: Position,
+    placed = false,
+    top = false,
+    paging?: Paging,
+  ): { text: string; outputs: readonly Selected[] } {
+    const node = paging ? this.#paged(this.#spread(given), paging) : this.#spread(given);
     const scope = this.#scopeOf(node, position);
     const conditions = below(position, 'condition');
     const sorting = below(position, 'order');
 
+    if (node.lock) this.#checkLock(node, scope, top);
     this.#selects++;
     this.#scopes.push(scope);
     try {
@@ -739,6 +779,9 @@ class Rendering {
 
       if (node.distinct) for (const { piece } of outputs) assertComparable(piece.type, piece.label);
       if (placed && !node.distinct) list.push(this.#place(sorted(true)));
+      const exact = paging ? this.#exact(node, outputs, paging, sorting) : [];
+
+      if (!node.distinct) list.push(...exact.map(({ text, name }) => `${text} as ${this.#dialect.quote(name)}`));
       scope.result = false;
       scope.visible = 1;
       const parts = [`select ${node.distinct ? 'distinct ' : ''}${list.join(', ')} from ${this.#table(scope.sources[0]!)}`];
@@ -767,7 +810,9 @@ class Rendering {
       }
 
       const reveals = this.#reveals;
-      const where = this.#where(node.where, conditions, 'where');
+      const after = () => (paging?.after ? [this.#after(node, paging, sorting)] : []);
+      const chosenBy = this.#where(node.where, conditions, 'where');
+      const where = [...(chosenBy ? [chosenBy] : []), ...(scope.grouped ? [] : after())].join(' and ');
       // Which rows there are was chosen by a secret. A `having` chooses groups only and leaves what is in each.
       const chosen = asked || this.#reveals > reveals;
 
@@ -775,7 +820,8 @@ class Rendering {
       if (node.group.length)
         parts.push(`group by ${node.group.map((by) => this.#group(by, below(position, 'group'))).join(', ')}`);
       scope.result = true;
-      const having = this.#where(node.having, conditions, 'having');
+      const groups = this.#where(node.having, conditions, 'having');
+      const having = [...(groups ? [groups] : []), ...(scope.grouped ? after() : [])].join(' and ');
 
       if (having) parts.push(`having ${having}`);
       this.#checkGroups(node, scope);
@@ -784,7 +830,7 @@ class Rendering {
 
       if (chosen && node.order.some(({ by }) => holdsAggregate(by))) refuseChosen('order');
       if (node.distinct && told.includes(true)) refuseChosen('distinct');
-      if (node.order.length && node.distinct) this.#wrapDistinct(node, parts, outputs, sorting, placed);
+      if (node.order.length && node.distinct) this.#wrapDistinct(node, parts, outputs, sorting, placed, exact);
       // Where each row says its place, the order is only for what a limit leaves.
       else if (node.order.length && (!placed || node.limit !== undefined || node.offset !== undefined))
         parts.push(`order by ${sorted()}`);
@@ -793,16 +839,140 @@ class Rendering {
       const page = this.#dialect.page(limit, offset);
 
       if (page) parts.push(page);
+      if (node.lock && this.#dialect.locks) parts.push(`${word(LOCKS, node.lock.strength)}${word(WAITS, node.lock.wait)}`);
 
       return {
         text: parts.join(' '),
-        outputs: outputs.map((out, index) =>
+        outputs: [...outputs, ...exact.map(({ name, piece }) => ({ name, piece }))].map((out, index) =>
           (outer && asked) || told[index] ? { name: out.name, piece: { ...out.piece, secret: true } } : out,
         ),
       };
     } finally {
       this.#scopes.pop();
     }
+  }
+
+  /** The query in the order of the page: by what its selection holds under the names. */
+  #paged(node: SelectNode, { columns, direction }: Paging): SelectNode {
+    const { from, columns: selected } = node;
+    const table = selected === 'all' ? this.#tableOf(from) : undefined;
+    const readable = table === undefined ? [] : this.#readable(table);
+
+    return select({
+      ...node,
+      order: columns.map((name, index) => {
+        const by =
+          selected === 'all'
+            ? readable.includes(name)
+              ? column(from, name)
+              : undefined
+            : selected.find((out) => out.name === name)?.of;
+
+        if (by) return order(by, direction, 'last');
+        if (index === columns.length - 1) throw keyNotSelected(name);
+        throw new TypeError(
+          `cursorPaginate() orders by ${quotedName(name)}, but the query does not select it: a cursor is made from the last row. The query was not sent.`,
+        );
+      }),
+    });
+  }
+
+  /** What a page is ordered by, where the row the app gets does not hold it exactly: an output of its own for each. */
+  #exact(
+    node: SelectNode,
+    outputs: readonly Selected[],
+    { columns, found }: Paging,
+    sorting: Position,
+  ): (Selected & { readonly text: string })[] {
+    const { quote, driver } = this.#dialect;
+
+    return columns.flatMap((name, index) => {
+      const { by } = node.order[index]!;
+      const { type, nullable, label } = outputs.find((out) => out.name === name)!.piece;
+
+      checkSeekable(name, by, type, label);
+      // `only_full_group_by` does not take a grouped expression inside a cast for the one of `group by`.
+      const { grouped } = this.#scopes.at(-1)!;
+      const operand = () => {
+        const { text } = this.#operand(by, sorting);
+
+        return grouped && driver === 'mysql' ? `any_value(${text})` : text;
+      };
+      const write = node.distinct ? () => `${quote(WRAPPED)}.${quote(name)}` : operand;
+      const text = exactOf(write, type, driver);
+      const exact = text === undefined ? undefined : exactName(index);
+
+      found.push({ name, type, nullable, exact });
+      if (text === undefined || exact === undefined) return [];
+
+      return [
+        {
+          name: exact,
+          text,
+          piece: { text, type: { class: 'sql' }, nullable, label, secret: false, always: false },
+        },
+      ];
+    });
+  }
+
+  /** The condition that a row comes after the ones of the pages before. */
+  #after(node: SelectNode, { after, direction, found, bound }: Paging, sorting: Position): string {
+    const { driver } = this.#metadata;
+    const { grouped } = this.#scopes.at(-1)!;
+    const parts = found.map(({ type, nullable }, index) => {
+      const value = after![index];
+      const at = value === null || value === undefined ? null : placedAt(value, type, driver);
+
+      // Not one of this list's: it is told before the database would.
+      if (at === undefined || (at === null && !nullable)) throw new InvalidCursorError();
+
+      const { by } = node.order[index]!;
+      // MySQL finds no column of a grouped expression in `having`. Its smallest value of a group is the one of the group.
+      const least = grouped && driver === 'mysql' && by.kind !== 'column' && !holdsAggregate(by);
+      const write = () => {
+        const { text } = this.#operand(by, sorting);
+
+        return least ? `min(${text})` : text;
+      };
+
+      return { write, nullable, placed: at };
+    });
+
+    return rowsAfter(
+      parts,
+      direction,
+      (value) => {
+        bound.push(value);
+
+        return this.#bind(value);
+      },
+      (text) => `${text} is null`,
+    );
+  }
+
+  /** SECURITY: a lock that one database holds and another drops without a word is no lock, so what they differ in is refused on each. */
+  #checkLock({ joins, distinct, lock }: SelectNode, { sources, grouped }: Scope, top: boolean): void {
+    const method = lock!.strength === 'share' ? 'forShare()' : 'forUpdate()';
+    const refuse = (why: string): never => {
+      throw new TypeError(`${method} ${why} The query was not sent.`);
+    };
+
+    if (!top)
+      refuse(
+        'stands in a query that is a part of another one, where the databases lock different rows or none: call it on the whole query, or run this one on its own first.',
+      );
+    if (sources.some(({ reads }) => reads.kind === 'derived'))
+      refuse(
+        'locks the rows of tables, and this query reads another query with from() or a join, whose rows MySQL would not lock: join the tables themselves.',
+      );
+    if (grouped || distinct)
+      refuse(
+        `locks rows, and ${distinct ? 'distinct()' : 'groupBy() or an aggregate'} gives none of a table: lock the rows with a query of their own first, then compute.`,
+      );
+    if (joins.some(({ type }) => type !== 'inner'))
+      refuse(
+        'cannot lock the side of an outer join that may have no row: use innerJoin(), or read the other table with a query of its own.',
+      );
   }
 
   /**
@@ -823,7 +993,14 @@ class Rendering {
    * A distinct query with an order is read by another select that sorts it by its output: Postgres and MySQL take no other order
    * there, and compare the text of the two, in which every value is a parameter of its own.
    */
-  #wrapDistinct(node: SelectNode, parts: string[], outputs: readonly Selected[], sorting: Position, placed: boolean): void {
+  #wrapDistinct(
+    node: SelectNode,
+    parts: string[],
+    outputs: readonly Selected[],
+    sorting: Position,
+    placed: boolean,
+    exact: readonly { readonly name: string; readonly text: string }[],
+  ): void {
     const { quote } = this.#dialect;
     const read = (name: string) => `${quote(WRAPPED)}.${quote(name)}`;
 
@@ -851,7 +1028,12 @@ class Rendering {
     });
 
     const order = by.join(', ');
-    const list = [...outputs.map(({ name }) => `${read(name)} as ${quote(name)}`), ...(placed ? [this.#place(order)] : [])];
+    const more = exact.map(({ name, text }) => `${text} as ${quote(name)}`);
+    const list = [
+      ...outputs.map(({ name }) => `${read(name)} as ${quote(name)}`),
+      ...more,
+      ...(placed ? [this.#place(order)] : []),
+    ];
 
     parts.push(`select ${list.join(', ')} from (${inner}) as ${quote(WRAPPED)}`, `order by ${order}`);
   }

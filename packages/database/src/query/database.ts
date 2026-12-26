@@ -2,6 +2,7 @@ import { token } from '@marmeon/core';
 import type { Connection, Transaction } from '../builder.ts';
 import { Connections } from '../connections.ts';
 import type { ExposedTables, ModuleDatabase, Modules, ModuleTables, OwnedTables, TableOwners, Tables } from '../types.ts';
+import type { RunOptions } from './options.ts';
 import { usableMetadata } from './statement.ts';
 import type { ReadsOf, Reads, SqlExpr } from './types.ts';
 import type { Writes, WritesOf } from './write-types.ts';
@@ -23,13 +24,13 @@ export interface QueryRoot<Read, Write> extends Reads<Read>, Writes<Write> {
    * The rows of a whole statement in `sql`, as they come from a raw query. Nobody reads its text: not for secret columns, and not for
    * the tables a module may touch. See `docs/query-builder.md#your-own-sql`.
    */
-  rows<T extends object>(statement: SqlExpr<T>): Promise<T[]>;
-  rows<T>(statement: SqlExpr<T> & OneRow<T>): Promise<T[]>;
+  rows<T extends object>(statement: SqlExpr<T>, options?: RunOptions): Promise<T[]>;
+  rows<T>(statement: SqlExpr<T> & OneRow<T>, options?: RunOptions): Promise<T[]>;
   /** The first row of a whole statement, or `undefined`. It reads all of them: write `limit 1` into the statement. */
-  first<T extends object>(statement: SqlExpr<T>): Promise<T | undefined>;
-  first<T>(statement: SqlExpr<T> & OneRow<T>): Promise<T | undefined>;
+  first<T extends object>(statement: SqlExpr<T>, options?: RunOptions): Promise<T | undefined>;
+  first<T>(statement: SqlExpr<T> & OneRow<T>, options?: RunOptions): Promise<T | undefined>;
   /** Runs a whole statement and says how many rows it wrote, as the database counts them. */
-  run(statement: SqlExpr<unknown>): Promise<number>;
+  run(statement: SqlExpr<unknown>, options?: RunOptions): Promise<number>;
 }
 
 /**

@@ -90,6 +90,10 @@ const rows = conflict.doNothing().returning((u) => ({ id: u.id }));
 
 assert<Equal<Awaited<ReturnType<typeof rows.first>>, { id: number } | undefined>>();
 assert<Equal<Awaited<ReturnType<typeof rows.firstOrThrow>>, { id: number }>>();
+void upsert.run({ signal: AbortSignal.timeout(1000) });
+void rows.rows({ signal: AbortSignal.timeout(1000) });
+// @ts-expect-error the signal, not what makes it
+void upsert.run({ signal: new AbortController() });
 // @ts-expect-error it does not say yet what happens
 conflict.run();
 // @ts-expect-error a secret is asked for

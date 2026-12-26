@@ -12,7 +12,7 @@ const database = join(import.meta.dirname, '../..');
 
 /** Every kind of thing a class can return: a database, and a query at each of its steps. */
 const CASES = `import { Connections as AppConnections, Database as Old, type Connection, type Generated, type JsonColumn, type ModuleDatabase, type Secret, type Timestamp, type Transaction } from '@marmeon/database';
-import { all, and, coalesce, Connections, countOf, Database, databaseOf, exists, has, many, not, one, or, related, sql } from '@marmeon/database/query';
+import { all, and, coalesce, Connections, countOf, cursorPaginate, Database, databaseOf, exists, has, many, not, one, or, paginate, related, sql, type CursorEncrypter } from '@marmeon/database/query';
 
 declare module '@marmeon/database' {
   interface Tables { users: Users; posts: Posts; audits: { id: number } }
@@ -84,6 +84,10 @@ export class Whole {
   changedBy() { return this.updating().set((u) => ({ active: coalesce(has(u, 'posts'), false) })).where((u) => countOf(u, 'posts').gt(1)); }
   gaveWhole() { return this.changedBy().returning((u) => ({ ...all(u, { except: ['data'] }), more: u.name })); }
   many(title: string) { return this.#db.insertInto('posts').values([{ user_id: 1, title, token: 'x' }]); }
+  page() { return paginate(this.#db, this.picked()); }
+  after(encrypter: CursorEncrypter) { return cursorPaginate(this.picked(), { column: 'at', encrypter }); }
+  locked() { return this.picked().forUpdate({ skipLocked: true }); }
+  streamed() { return this.picked().stream(); }
   db() { return this.#db; }
 }
 export class Mine {
@@ -92,6 +96,7 @@ export class Mine {
   constructor(db: Database<'blog'>, old: Old<'blog'>) { this.#db = db; this.#old = old; }
   exposed() { return this.#db.from('users'); }
   related() { return this.#db.from('posts').select((p) => ({ by: related(p, 'user') })); }
+  page() { return paginate(this.#db, this.exposed()); }
   own() { return this.#db.from('posts').select((p) => ({ t: p.token.reveal() })); }
   joined() { return this.#db.from({ p: 'posts' }).leftJoin({ u: 'users' }, ({ u, p }) => p.user_id.eq(u.id)); }
   moved() { return databaseOf(this.#old); }

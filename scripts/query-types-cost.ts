@@ -121,6 +121,15 @@ const KINDS: readonly ((x: number, y: number, z: number, own: number) => readonl
     `{ id: number }`,
     `db.deleteFrom('t${own}').where((t) => t.status.eq('draft')).where((t) => not(exists(db.from('t${y}').where((b) => b.parent_id.eq(t.id))))).returning((t) => ({ id: t.id }))`,
   ],
+  (x, y) => [
+    `{ id: number; title: string | null; at: string }`,
+    `({ rows: async () => (await cursorPaginate(db.from({ a: 't${x}' }).innerJoin({ b: 't${y}' }, ({ a, b }) => b.parent_id.eq(a.id))` +
+      `.select(({ a, b }) => ({ id: b.id, title: a.title, at: b.created_at })), { column: ['at', 'title'], encrypter })).data })`,
+  ],
+  (x) => [
+    `{ id: number; name: string }`,
+    `({ rows: async () => (await paginate(db, db.from('t${x}').orderBy((t) => t.id).select((t) => ({ id: t.id, name: t.name })), { page: 1 })).data })`,
+  ],
 ];
 
 /** The lines that declare `db` in a file of queries, and what the schema adds for them. */
@@ -171,9 +180,10 @@ async function instantiations(directory: string, tables: number, queries: number
   for (let file = 0; file < files; file++) {
     const lines = [
       ...declared(root, source, file),
-      `import { all, coalesce, countOf, exists, has, many, not, one, or, related, sql } from '${source}/query/index.ts';`,
+      `import { all, coalesce, countOf, cursorPaginate, exists, has, many, not, one, or, paginate, related, sql, type CursorEncrypter } from '${source}/query/index.ts';`,
       'declare const text: string | undefined;',
-      'void [db, text, all, coalesce, countOf, exists, has, many, not, one, or, related, sql];',
+      'declare const encrypter: CursorEncrypter;',
+      'void [db, text, encrypter, all, coalesce, countOf, cursorPaginate, exists, has, many, not, one, or, paginate, related, sql];',
     ];
     const every = Array.from({ length: tables }, (_, i) => i);
     const read = root === 'modules' ? visibleTo(tables, file) : every;

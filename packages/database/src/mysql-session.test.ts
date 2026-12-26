@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 import { TransactionError } from '@marmeon/core';
 import { CompiledQuery, type DatabaseConnection, type MysqlPool, type MysqlPoolConnection } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1495,6 +1496,39 @@ describe('the prepared statements a lease keeps', () => {
 
   const rowsOf = (connection: MysqlPoolConnection) =>
     (connection.query('select rows', []) as unknown as { stream: () => AsyncIterable<unknown> }).stream()[Symbol.asyncIterator]();
+
+  it('fails a stream whose connection ends without an error, as after a close on this side', async () => {
+    const raw = stubConnection();
+    // Rows that never end by themselves: `mysql2` ends no stream of a connection that was closed on this side.
+    const sent = new Readable({ objectMode: true, read: () => {} });
+
+    raw.running = () => Object.assign(new EventEmitter(), { stream: () => sent }) as never;
+    const { connection } = await acquire(stubPool(raw));
+    const rows = rowsOf(connection!);
+
+    sent.push({ row: 1 });
+    expect(await rows.next()).toMatchObject({ value: { row: 1 } });
+    const next = rows.next();
+
+    raw.emit('end');
+    await expect(next).rejects.toThrow('The connection ended while the rows of a stream were read.');
+  });
+
+  it('fails a stream whose connection was already closed when it was sent', async () => {
+    const raw = stubConnection();
+    const sent = new Readable({ objectMode: true, read: () => {} });
+
+    // `mysql2` tells a statement without a callback on the connection, while `query` still runs, and never ends its rows.
+    raw.running = () => {
+      raw.emit('error', new Error("Can't add new command when connection is in closed state"));
+
+      return Object.assign(new EventEmitter(), { stream: () => sent }) as never;
+    };
+
+    const { connection } = await acquire(stubPool(raw));
+
+    await expect(rowsOf(connection!).next()).rejects.toThrow('closed state');
+  });
 
   it('prepares a kept text again while a text stream is open', async () => {
     const { raw, connection } = await open();

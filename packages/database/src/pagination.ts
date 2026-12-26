@@ -84,10 +84,7 @@ export async function paginate<DB, TB extends keyof DB, O, const Q = PageRequest
   query: SelectQuery<DB, TB, O>,
   request?: CheckPageRequest<Q>,
 ): Promise<Paginated<O>> {
-  const { page = 1, perPage = 15 } = pageOf(request as PageRequest | undefined);
-
-  if (!Number.isSafeInteger(page) || page < 1) throw new RangeError(`page must be a whole number ≥ 1, got ${page}.`);
-  if (!Number.isSafeInteger(perPage) || perPage < 1) throw new RangeError(`perPage must be a whole number ≥ 1, got ${perPage}.`);
+  const { page, perPage } = pageNumbers(request as PageRequest | undefined);
   // A `distinct()` query counts its distinct rows, so it keeps its selections; any other counts rows only.
   const node = query.toOperationNode();
   const distinct = node.frontModifiers?.some((modifier) => modifier.modifier === 'Distinct') === true;
@@ -104,27 +101,38 @@ export async function paginate<DB, TB extends keyof DB, O, const Q = PageRequest
     .limit(perPage)
     .offset((page - 1) * perPage)
     .execute();
-  const total = Number(count);
-  const from = data.length ? (page - 1) * perPage + 1 : null;
 
-  return {
-    data,
-    meta: {
-      page,
-      perPage,
-      total,
-      lastPage: Math.max(1, Math.ceil(total / perPage)),
-      from,
-      to: from === null ? null : from + data.length - 1,
-    },
-  };
+  return { data, meta: pageMeta(page, perPage, Number(count), data.length) };
 }
 
-/** `page` and the page size of a {@link PageRequest} — `per_page` (a parsed query's) before `perPage`. */
-function pageOf(request: PageRequest | undefined): { page?: number | undefined; perPage?: number | undefined } {
-  if (!request) return {};
+/** @internal `page` and the page size of a {@link PageRequest}, checked: `per_page` (a parsed query's) before `perPage`. */
+export function pageNumbers(request: PageRequest | undefined): { page: number; perPage: number } {
+  // The defaults stand for `undefined`: `page: null` and `perPage: null` are refused, `per_page: null` leaves the size to `perPage`.
+  const { page = 1, perPage = 15 } = { page: request?.page, perPage: request?.per_page ?? request?.perPage };
 
-  return { page: request.page, perPage: request.per_page ?? request.perPage };
+  if (!Number.isSafeInteger(page) || page < 1) throw new RangeError(`page must be a whole number ≥ 1, got ${page}.`);
+  checkPerPage(perPage);
+
+  return { page, perPage };
+}
+
+/** @internal */
+export function checkPerPage(perPage: number): void {
+  if (!Number.isSafeInteger(perPage) || perPage < 1) throw new RangeError(`perPage must be a whole number ≥ 1, got ${perPage}.`);
+}
+
+/** @internal Where a page of `rows` rows stands. */
+export function pageMeta(page: number, perPage: number, total: number, rows: number): PageMeta {
+  const from = rows ? (page - 1) * perPage + 1 : null;
+
+  return {
+    page,
+    perPage,
+    total,
+    lastPage: Math.max(1, Math.ceil(total / perPage)),
+    from,
+    to: from === null ? null : from + rows - 1,
+  };
 }
 
 /** What encrypts a cursor — the app's `Encrypter` (`@marmeon/encryption`), injected where the list is read. */
@@ -147,7 +155,10 @@ export class InvalidCursorError extends HttpError {
 
 /** How `cursorPaginate` reads a list: its order, where it goes on, and what encrypts the cursor. */
 export interface CursorOptions<C extends string> {
-  /** The column(s) to order by — names of selected columns that are columns of the query (usable in `where`). */
+  /**
+   * The column(s) to order by — names of selected columns that are columns of the query (usable in `where`).
+   * `@marmeon/database/query` takes the name of any selected value that a cursor can hold, a computed one too.
+   */
   readonly column: C | readonly [C, ...C[]];
   /**
    * The unique column that breaks ties, ordered by last — default `id`. Added after `column` unless it is there already: rows
@@ -181,6 +192,30 @@ function cursorContext(name: string | undefined, direction: 'asc' | 'desc', colu
   return name === undefined ? `${CURSOR_CONTEXT}:${order}` : `${CURSOR_CONTEXT}@${encodeURIComponent(name)}:${order}`;
 }
 
+/** @internal What a list is ordered by, the unique key last, and the context its cursors are encrypted with. */
+export function cursorOrder({
+  column,
+  key,
+  direction,
+  name,
+}: {
+  column: string | readonly string[];
+  key: string;
+  direction: 'asc' | 'desc';
+  name: string | undefined;
+}): { columns: readonly string[]; context: string } {
+  const sorted: readonly string[] = typeof column === 'string' ? [column] : column;
+  const columns = sorted.at(-1) === key ? sorted : [...sorted.filter((name) => name !== key), key];
+
+  return { columns, context: cursorContext(name, direction, columns) };
+}
+
+/** @internal */
+export const keyNotSelected = (key: string): TypeError =>
+  new TypeError(
+    `cursorPaginate() orders by the unique key "${key}" last, but the query does not select it — select it, or name another: { key: 'uuid' }.`,
+  );
+
 /**
  * Keyset pagination for large tables and "load more": rows after the cursor, ordered by `column` and then the unique `key`
  * (NULLs last) — no count, no offset, stable while rows are added. An `orderBy` the query had is taken out. The cursor is the
@@ -199,27 +234,14 @@ export async function cursorPaginate<DB, TB extends keyof DB, O extends Record<s
     name,
   }: CursorOptions<keyof O & string>,
 ): Promise<CursorPaginated<O>> {
-  if (!Number.isSafeInteger(perPage) || perPage < 1) throw new RangeError(`perPage must be a whole number ≥ 1, got ${perPage}.`);
-  const sorted: readonly string[] = typeof column === 'string' ? [column] : column;
-  const columns = sorted.at(-1) === key ? sorted : [...sorted.filter((name) => name !== key), key];
-  const context = cursorContext(name, direction, columns);
-  let after: unknown[] | undefined;
-
-  if (cursor) {
-    after = await decodeCursor(encrypter, cursor, context, columns.length);
-    // Not one of this list's (changed, made up, another list's or key's): a 400 — never page 1 again.
-    if (!after) throw new InvalidCursorError();
-  }
-
+  checkPerPage(perPage);
+  const { columns, context } = cursorOrder({ column, key, direction, name });
+  const after = cursor ? await cursorValues(encrypter, cursor, context, columns.length) : undefined;
   const rows = await keyset(query, columns, after, direction, perPage + 1).execute();
   const data = rows.slice(0, perPage);
   const last = data.at(-1);
 
-  if (last && !Object.hasOwn(last, key)) {
-    throw new TypeError(
-      `cursorPaginate() orders by the unique key "${key}" last, but the query does not select it — select it, or name another: { key: 'uuid' }.`,
-    );
-  }
+  if (last && !Object.hasOwn(last, key)) throw keyNotSelected(key);
 
   const next = rows.length > perPage && last ? columns.map((name) => cursorValue(last[name])) : undefined;
 
@@ -298,26 +320,31 @@ function cursorValue(value: unknown): unknown {
   return typeof value === 'bigint' ? String(value) : value;
 }
 
-/** The values of a cursor of this list, one per column — undefined for anything else. */
-async function decodeCursor(
+/** What a cursor holds for one column. */
+export type CursorValue = string | number | boolean | null;
+
+/**
+ * @internal The values of a cursor of this list, one per column. Anything else (changed, made up, another list's or key's) is a
+ * 400, never page 1 again.
+ */
+export async function cursorValues(
   encrypter: CursorEncrypter,
   cursor: string,
   context: string,
   columns: number,
-): Promise<unknown[] | undefined> {
+): Promise<CursorValue[]> {
   let values: unknown;
 
   try {
     values = JSON.parse(await encrypter.decrypt(cursor, context));
   } catch {
-    return undefined;
+    throw new InvalidCursorError();
   }
 
-  if (!Array.isArray(values) || values.length !== columns) return undefined;
+  if (!Array.isArray(values) || values.length !== columns || !values.every(isCursorValue)) throw new InvalidCursorError();
 
-  return values.every(
-    (item) => item === null || typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean',
-  )
-    ? values
-    : undefined;
+  return values;
 }
+
+const isCursorValue = (item: unknown): item is CursorValue =>
+  item === null || typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean';
