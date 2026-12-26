@@ -10,11 +10,12 @@ This experimental query builder reads and writes your app's tables, and names ev
 
 A callback gets the columns of a table, and you call a method on the column you mean. The builder reads with `select()`,
 `where()`, joins, groups, subqueries, [relations](#relations), `orderBy()`, `limit()` and `offset()`. It [writes](#writing)
-with `insertInto()`, `update()` and `deleteFrom()`, and inserts or updates with [`onConflict()`](#insert-or-update).
+with `insertInto()`, `update()` and `deleteFrom()`, and inserts or updates with [`onConflict()`](#insert-or-update). It puts the rows of
+several queries together with [`union()`](#combining-queries).
 [`sql`](#your-own-sql) writes a part it has no method for, or a whole statement.
 
 Everything this page does not show is written with [queries](queries.md#writing-queries), which stays the standard way. That
-includes writing through relations, and typed methods for `union` and common table expressions.
+includes writing through relations, and typed methods for common table expressions.
 
 ```ts title="modules/notes/NoteDirectory.ts"
 import { Database } from '@marmeon/database/query';
@@ -379,6 +380,84 @@ const rows = await db
   `asValue()` takes no query that selects only such a column.
 - The parts are built on the same connection as the whole. A query of another connection is refused.
 
+## Combining queries
+
+`unionAll()` adds the rows of another query. The callback gets the same database and gives a query that selects the same names:
+
+```ts
+import { constant } from '@marmeon/database/query';
+
+const feed = await db
+  .from('notes')
+  .where((n) => n.user_id.eq(userId))
+  .select((n) => ({ id: n.id, kind: constant('note'), title: n.title, at: n.created_at }))
+  .unionAll((db) =>
+    db
+      .from('drafts')
+      .where((d) => d.user_id.eq(userId))
+      .select((d) => ({ id: d.id, kind: constant('draft'), title: d.title, at: d.created_at })),
+  )
+  .orderBy((row) => row.at, 'desc')
+  .orderBy((row) => row.kind)
+  .orderBy((row) => row.id)
+  .limit(20)
+  .rows();
+```
+
+| Call | Gives |
+| --- | --- |
+| `unionAll(…)` | the rows of both, all of them |
+| `union(…)` | the rows of both, each once |
+| `intersect(…)` | the rows that are in both, each once |
+| `except(…)` | the rows of this query that the other one does not have, each once |
+
+`constant()` selects a value of yours: text, a number, `true`, `false`, a `Date` or `null`. Its type is the value itself, so `kind` above is
+`'note' | 'draft'`. Beside a column of any text, the type of `constant('note')` is `string`. A `Date` reads as a string, like a time column.
+Write `constant(null)` where one query has no such column.
+
+- `constant()` throws a `TypeError` for NaN, an infinity, a `bigint`, an invalid `Date` and a year outside 1 to 9999. It also refuses text
+  with NUL or half a surrogate pair.
+- What `constant(null)` gives, or `constant()` of a value that may be `null`, you can only select and test with `isNull()`.
+
+- Columns are put together by their name, whatever their order. A name that only one query selects is refused.
+- `db.from()` in any query of the chain adds no filter and gives soft-deleted rows too. Write `deleted_at.isNull()` into each query that
+  needs it.
+- The calls run from left to right on every database: `a.union(b).intersect(c)` is what `a` and `b` give, as far as `c` has it too. For
+  another order, combine inside the callback: `a.union((db) => b.intersect((db) => c))`.
+- `orderBy()`, `limit()` and `offset()` after the call are those of the whole, and before it those of the one query. An order without a
+  `limit()` or an `offset()` would be lost there and is refused.
+- Without `orderBy()` the rows come in no order, also after `unionAll()`.
+- The whole has no `where()`, `whereIf()`, `select()` or joins. Put them into each query. To use `groupBy()` or `distinct()`, read the whole
+  with `db.from({ r: query })`. The rows of a whole cannot be locked. A query that you put together only sometimes is read the same way,
+  `db.from({ r: rows })`, and sorted there.
+- NULL equals NULL in `union()`, `intersect()` and `except()`.
+- [Another query](#subqueries) can read the whole, for instance to filter, join or count its rows.
+  [`paginate()` and `cursorPaginate()`](#pages) take it too. A `limit()` of one of its queries stays, and a page counts what it leaves.
+- One chain takes 500 queries. More are refused with a `TypeError` on every database, because SQLite takes no more.
+- A [lock](#locking-rows) is refused, on the whole and in each of its queries.
+
+### Which columns fit together
+
+A database makes one column out of two, and some change values on the way or refuse. So the queries have to give the same kind of value
+under a name. The rest is refused with a `TypeError` before the query is sent, such as a number beside text, or a column of text beside a
+UUID:
+
+- Whole numbers and floating-point numbers together are floating-point numbers. A whole number beyond 2^53 is rounded then.
+- Decimals with different digits after the point get the most of them: `1.5` beside `1.25` is `1.50`.
+- A `constant()` is taken as what the column holds. A text beside a decimal, a time or a UUID takes the form of that column. One that is none
+  is refused.
+- What [`sql`](#your-own-sql) gives goes beside text, as text, beside `constant(null)`, and beside what other `sql` gives, as the database
+  takes it. Beside anything else it is refused, because nobody knows its type and some databases change the other values to fit it.
+- A column that is `constant(null)` in the first two queries cannot take `sql` or a type the builder does not know from a later one. Begin
+  with a query that has the column.
+- JSON goes beside JSON and `constant(null)` only.
+- The rows of a [relation](#relations) and a column that may be absent are no columns here.
+- `union()`, `intersect()` and `except()` compare every column, so they take no JSON and no column whose type the builder does not know.
+  In a chain this goes for all queries up to the last such call. `unionAll()` takes them.
+
+They also take no [secret column](#secret-columns). After `unionAll()` a column is secret as soon as one of its queries gives a secret under
+the name.
+
 ## Relations
 
 The foreign keys of your migrations [relate your tables](queries.md#relations). `related()` loads the rows that belong to a row, inside
@@ -583,7 +662,7 @@ too: a plain read on MySQL shows what the transaction saw at its first one. A co
 
 A lock is refused with a `TypeError` where the databases would lock different rows or none: with `leftJoin()`, `rightJoin()` and
 `fullJoin()`, with `groupBy()`, an aggregate of `fn` and `distinct()`, where the query reads another query like a table, and in a
-query that is a part of another one. The builder does not read your [`sql`](#your-own-sql): with an aggregate or a window function
+query that is a part of another one or [puts several together](#combining-queries). The builder does not read your [`sql`](#your-own-sql): with an aggregate or a window function
 in it, Postgres fails. A query takes one lock.
 
 SQLite has no row locks. The query runs there without one, and gives rows that `skipLocked` would leave out: a transaction that
@@ -722,7 +801,8 @@ Several `where()` calls all hold, and one of them has to be able to leave out a 
 condition. These count as no condition:
 
 - what always holds: `contains('')`, `notIn([])`, a column that equals itself, `isNotNull()` of a column that is never NULL;
-- what names no column of the row: `sql` without one, or an `exists()` whose query has no condition that names the row;
+- what names no column of the row: `sql` without one, a comparison of two [`constant()`](#combining-queries) values, or an `exists()`
+  whose query has no condition that names the row;
 - `in()` with a query that gives that same column of the whole table;
 - `has()` of a relation that every row has, because its foreign key is `NOT NULL` and neither a filter nor soft deletes leave out
   a row;
@@ -993,14 +1073,13 @@ cast, such as `cast(${id} as integer)`.
 
 ### Whole statements
 
-`db.rows()`, `db.first()` and `db.run()` send a statement you write yourself, such as a `union`, a common table expression or an
-insert of what a query finds:
+`db.rows()`, `db.first()` and `db.run()` send a statement you write yourself, such as a common table expression or an insert of what a
+query finds:
 
 ```ts
-const found = await db.rows(sql<{ id: number; kind: string }>`
-  select id, 'note' as kind from notes where user_id = ${userId}
-  union all
-  select id, 'draft' as kind from drafts where user_id = ${userId}
+const found = await db.rows(sql<{ user_id: number; notes: number }>`
+  with written as (select user_id, count(*) as notes from notes group by user_id)
+  select user_id, notes from written where notes > ${10}
 `);
 
 const pinned = await db.run(sql`update notes set pinned = ${true} where user_id = ${userId}`);
@@ -1046,15 +1125,21 @@ before it is sent. That holds in every such position, also when a cast or data f
 what a secret holds. A query that another one reads like a table can select what `equalsHash()` gave, and outside it is a
 plain condition: whoever asks holds the hash.
 
+[`union()`, `intersect()` and `except()`](#combining-queries) compare the rows of their queries, so none of these can select what
+`reveal()` or `equalsHash()` gave. Nor can they select an aggregate over rows that `reveal()` chose, or a `countOf()` or `has()` that uses
+`reveal()`. Both may stand in the `where()` of such a query. `unionAll()` takes them, and `orderBy()` after it refuses a column that holds a
+secret.
+
 A count or a sum over rows that `reveal()` chose tells about the secret too. That holds for a `reveal()` in `where()`, in an `on`,
-or in a query read like a table. You can select such an aggregate, but `orderBy()` and `distinct()` refuse it, and a query that
-reads it like a table cannot name it. Select the counts and sort them in your code. An aggregate that you write in the text of
+or in a query read like a table. You can select such an aggregate, but `orderBy()`, `distinct()`, `union()`, `intersect()` and `except()`
+refuse it, and a query that reads it like a table cannot name it. Select the counts and sort them in your code. An aggregate that you write in the text of
 `sql` is not seen. Nor is a plain column of a row that `reveal()` chose marked, not even where the join makes it equal to the secret.
 
 A [relation](#relations) never holds a secret. `related()`, `many()` and `one()` take neither `reveal()` nor `equalsHash()`: not in what
 they select, and not in a condition, an order or a query inside them. Read the column with a query of its own. `countOf()` and `has()` take
 both, and with `reveal()` the number and the answer tell about the secret. You can select them and use them in `where()`, but not in
-`orderBy()`, `groupBy()`, `distinct()` or an aggregate, and a query that reads them like a table cannot name them.
+`orderBy()`, `groupBy()`, `distinct()`, `union()`, `intersect()`, `except()` or an aggregate, and a query that reads them like a table cannot
+name them.
 
 A query that another one reads like a table keeps its secrets: what `reveal()` gave inside is a secret column outside, and needs
 `reveal()` again. The types cannot carry that through a comparison, such as `token.reveal().eq(…)`, or through `sql` around a
@@ -1109,6 +1194,23 @@ The databases do not compare everything alike:
   declared type and the referenced key is not, or where a key is declared `any`. A `uuid` column counts as a number there.
 - On SQLite, a comparison of times goes by the instant, while the order, `groupBy()`, `distinct()`, `min` and `max` take the stored
   text. In a column that holds times in several forms, one instant can be two groups.
+- `union()`, `intersect()` and `except()` find two values equal where `eq` between two columns does, except these. A UUID is
+  found in any letter case and comes in lower case. On SQLite, a time comes in UTC, and a stored text that is no time equals itself.
+  On a MySQL connection with `managed: false`, text is compared letter for letter. As with `eq`, a time finer than a millisecond is
+  compared as the database keeps it, so two rows can look the same.
+- On Postgres, a `citext` column of a table that is not managed here is compared letter for letter once it stands beside a `constant()`
+  or `constant(null)`.
+- On a MySQL connection with `managed: false`, `unionAll()` converts text too, and an order of the whole follows `utf8mb4_0900_bin`.
+- On MySQL, a condition around an `intersect()` or `except()` is not carried into its queries. `explain` shows that each of them then reads
+  all the rows its own `where()` leaves, which is slow on large tables. Put the condition into each query. The `where()`, order and `limit()`
+  of a query itself use an index as they do on their own.
+- On MySQL, a query on the side of a join that may have no row is read the same way, where it selects a `constant()` or another computed
+  value: the `on` is not carried into it.
+- On MySQL, `in()` of a query, `exists()` and `has()` are not turned into a join of MySQL, which gets the rows wrong, in three places:
+  in the `on` of a left, right or full join, where their query puts queries together at any depth, and in `in()` with a query on its left.
+  An `exists()` then runs its query for each row.
+- On MySQL, a value in [`sql`](#your-own-sql) that queries put together select takes at most 16383 characters of text or 65535 bytes. MySQL
+  would cut a longer one, so it is refused.
 - On SQLite, a stored text that does not start with a date (`YYYY-MM-DD`) is no time and matches nothing.
 - On SQLite, fractions finer than milliseconds are cut. Rows of one millisecond compare as equal, but the order still
   tells them apart, so a page you write yourself with a time and a key needs times stored in milliseconds.
@@ -1140,6 +1242,7 @@ You can move one query at a time. `databaseOf(this.db)` gives this builder insid
 | `withRelation(…)` | `many(query)` or `one(query)` |
 | `` sql`…`.execute(db) `` | `` db.rows(sql`…`) `` |
 | `paginate(db, query, …)`, `cursorPaginate(query, …)` | the same names of this entry point |
+| `union(query)`, `unionAll(query)`, `intersect(query)`, `except(query)` | `union(() => query)` and so on, with the same names in both |
 | `forUpdate().skipLocked()` | `forUpdate({ skipLocked: true })` |
 | `stream()`, `execute({ signal })` | `stream()`, `rows({ signal })` or `run({ signal })` |
 | `insertInto('notes').values(row).execute()` | `insertInto('notes').values(row).run()` |

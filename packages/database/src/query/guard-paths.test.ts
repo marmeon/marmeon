@@ -10,7 +10,9 @@ import {
   aggregate,
   coalesce,
   column,
+  combined,
   compare,
+  constantOf,
   contains,
   derived,
   equalsHash,
@@ -34,6 +36,7 @@ import {
   type ExpressionNode,
   type RelationNode,
   type SelectNode,
+  type SetOperator,
   type Source,
 } from './nodes.ts';
 import { render, renderWrite } from './render.ts';
@@ -66,7 +69,7 @@ function notes(kind: RelationNode['kind'], over: Partial<SelectNode>): Expressio
   return relation(kind, u, 'notes', false, select({ from, ...over }));
 }
 
-type Compares = 'order' | 'group' | 'distinct' | 'aggregate' | 'relation';
+type Compares = 'order' | 'group' | 'distinct' | 'set' | 'aggregate' | 'relation';
 /** What a wrapper takes and gives: the types have to fit, so that no tree is refused for its types. */
 type Type = 'text' | 'boolean' | 'number' | 'rows';
 interface Wrapper {
@@ -89,6 +92,16 @@ function overDerived(query: SelectNode, name: string): SelectNode {
   return select({ from, columns: [output(name, column(from, name))] });
 }
 
+/** The part in one of two queries put together; the other one has NULL there. */
+function together(operator: SetOperator, side: 'left' | 'right', part: ExpressionNode): SelectNode {
+  const [own, other] = [part, constantOf(null)].map((x) => nested(() => ({ columns: [output('x', x)] }))) as [
+    SelectNode,
+    SelectNode,
+  ];
+
+  return select({ from: side === 'left' ? combined(operator, own, other) : combined(operator, other, own) });
+}
+
 const value = (boolean: boolean) => param(boolean ? true : 'a');
 
 /**
@@ -100,6 +113,7 @@ const BY_KIND = {
   revealed: {},
   'equals-hash': {},
   key: {},
+  constant: {},
   all: {},
   related: {
     'related output': {
@@ -255,6 +269,55 @@ const BY_KIND = {
         ),
     },
     'select output': { takes: 'any', gives: 'same', make: (x) => nested(() => ({ columns: [output('x', x)] })) },
+    'union output': { takes: 'any', gives: 'same', compares: 'set', make: (x) => together('union', 'left', x) },
+    'intersect output': { takes: 'any', gives: 'same', compares: 'set', make: (x) => together('intersect', 'right', x) },
+    'except output': { takes: 'any', gives: 'same', compares: 'set', make: (x) => together('except', 'right', x) },
+    'unionAll output': { takes: 'any', gives: 'same', make: (x) => together('unionAll', 'right', x) },
+    'unionAll output under union': {
+      takes: 'any',
+      gives: 'same',
+      compares: 'set',
+      make: (x) =>
+        select({ from: combined('union', together('unionAll', 'right', x), together('unionAll', 'left', constantOf(null))) }),
+    },
+    'right nested unionAll output under union': {
+      takes: 'any',
+      gives: 'same',
+      compares: 'set',
+      make: (x) =>
+        select({
+          from: combined(
+            'union',
+            nested(() => ({ columns: [output('x', constantOf(null))] })),
+            together('unionAll', 'left', x),
+          ),
+        }),
+    },
+    'limited unionAll output under except': {
+      takes: 'any',
+      gives: 'same',
+      compares: 'set',
+      make: (x) =>
+        select({
+          from: combined(
+            'except',
+            nested(() => ({ columns: [output('x', constantOf(null))] })),
+            select({ from: together('unionAll', 'left', x).from, limit: 1 }),
+          ),
+        }),
+    },
+    'union where': {
+      takes: 'boolean',
+      gives: 'number',
+      make: (x) =>
+        select({
+          from: combined(
+            'union',
+            nested((from) => ({ columns: [output('id', column(from, 'id'))] })),
+            nested(() => ({ where: x })),
+          ),
+        }),
+    },
     'select where': { takes: 'boolean', gives: 'number', make: (x) => nested(() => ({ where: x })) },
     'select on': {
       takes: 'boolean',
@@ -285,6 +348,8 @@ const OVER_A_NUMBER = [
   'select group',
   'select distinct',
   'derived output',
+  'union output',
+  'unionAll output',
 ];
 /** Rows inside a row are selected, and nothing else. */
 const OVER_ROWS = ['select output', 'exists output', 'derived output', 'related output', 'many output'];
@@ -364,6 +429,7 @@ const LEAVES: Record<Leaf, { type: Type; make(from?: Source): ExpressionNode }> 
 const NOT_SENT = 'The query was not sent.';
 const SELECTED = `this query selects it without asking. Read it with reveal() where its value is needed, or compare a hash with equalsHash(). ${NOT_SENT}`;
 const CONDITION = `this query has a condition on it without asking. Compare a hash with equalsHash(), or ask for the column with reveal(). ${NOT_SENT}`;
+const SET = `union(), intersect() and except() compare every column of their queries. The rows that are left tell which ones hold the same secret, so reveal() and equalsHash() are refused here too: select the column with reveal() and put the rows together with unionAll(), and compare in your code. ${NOT_SENT}`;
 const GROUPED = `this query groups by it or by what is computed from it. The groups tell which rows hold the same secret, so reveal() and equalsHash() are refused here too: select the column with reveal() and group in your code. ${NOT_SENT}`;
 const DISTINCT = `distinct() compares what this query selects. The rows that are left tell which ones hold the same secret, so reveal() and equalsHash() are refused here too: select the column with reveal() and without distinct(), and compare in your code. ${NOT_SENT}`;
 const AGGREGATED = `an aggregate of this query reads it. What it gives can tell what the secrets of many rows hold, so reveal() and equalsHash() are refused here too: select the column with reveal() and compute in your code. ${NOT_SENT}`;
@@ -389,6 +455,7 @@ const REFUSALS: Record<Stands, Partial<Record<Leaf, string>>> = {
   order: compared(SORTED),
   group: compared(GROUPED),
   distinct: compared(DISTINCT),
+  set: compared(SET),
   aggregate: compared(AGGREGATED),
   relation: compared(RELATED),
 };
@@ -402,8 +469,17 @@ interface Tree {
   query(): SelectNode | WriteNode;
 }
 
-const COMPARING: readonly Stands[] = ['order', 'group', 'distinct', 'aggregate', 'relation'];
-const CONDITIONS = ['select where', 'select on', 'select having', 'exists where', 'derived where', 'countOf where', 'has where'];
+const COMPARING: readonly Stands[] = ['order', 'group', 'distinct', 'set', 'aggregate', 'relation'];
+const CONDITIONS = [
+  'union where',
+  'select where',
+  'select on',
+  'select having',
+  'exists where',
+  'derived where',
+  'countOf where',
+  'has where',
+];
 
 const STARTS: Partial<Record<Place, Stands>> = {
   output: 'output',
@@ -479,8 +555,8 @@ const groups = places.flatMap((place) =>
 );
 
 it('generates every tree of one and of two levels', () => {
-  expect(WRAPPERS).toHaveLength(35);
-  expect(bare.length + groups.reduce((sum, group) => sum + group.trees.length, 0)).toBe(18_064);
+  expect(WRAPPERS).toHaveLength(43);
+  expect(bare.length + groups.reduce((sum, group) => sum + group.trees.length, 0)).toBe(30_906);
 });
 
 describe.each(drivers)('a secret column in every part of a tree, on %s', (driver) => {
@@ -641,6 +717,7 @@ describe.each(drivers)('a secret column in every part of a tree, on %s', (driver
 describe('the table of what may stand where', () => {
   const PLAIN: ExpressionKind[] = [
     'column',
+    'constant',
     'compare',
     'logic',
     'not',
@@ -667,6 +744,7 @@ describe('the table of what may stand where', () => {
     order: PLAIN,
     group: PLAIN,
     distinct: PLAIN,
+    set: PLAIN,
     aggregate: PLAIN,
     relation: PLAIN,
     'assign-secret': ALL,
@@ -713,9 +791,9 @@ describe.each(drivers)('the position of a column that is written, on %s', (drive
       );
     expect(check('column')).not.toThrow();
 
-    const parts = ['condition', 'order', 'group', 'distinct', 'aggregate', 'relation'] as const;
+    const parts = ['condition', 'order', 'group', 'distinct', 'set', 'aggregate', 'relation'] as const;
 
-    for (const position of ['order', 'group', 'distinct', 'aggregate', 'relation', 'target'] as const)
+    for (const position of ['order', 'group', 'distinct', 'set', 'aggregate', 'relation', 'target'] as const)
       for (const part of parts) expect(below(position, part), `${part} below ${position}`).toBe(position);
 
     // A relation in a written value is one like any other, and what only chooses rows there still decides what is written.

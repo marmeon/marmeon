@@ -8,6 +8,7 @@ import { parameterLimit } from '../repository-base.ts';
 import { checkStored, stored } from './assign.ts';
 import { below, checkColumn, checkNamed, mayStand, type Naming, type Position, refuseChosen } from './guard.ts';
 import { decoding } from './decode.ts';
+import { meet, MOST_LETTERS, typeOfConstant, valueForm, type Form } from './columns.ts';
 import { dialectOf, sqliteAffinity, type Dialect } from './dialects.ts';
 import { leavesOut, rowOf } from './effective.ts';
 import { checkOutputName, columnTypeName, foldAlias, hint, quotedName, tableOf } from './names.ts';
@@ -15,6 +16,7 @@ import {
   aggregate,
   column,
   holdsAggregate,
+  holdsConstant,
   holdsSql,
   join,
   key,
@@ -22,6 +24,7 @@ import {
   nullCheck,
   order,
   output,
+  param,
   same,
   select,
   source as tableSource,
@@ -31,8 +34,10 @@ import type {
   AggregateNode,
   CoalesceNode,
   ColumnNode,
+  CombinedSource,
   CompareNode,
   Comparison,
+  ConstantNode,
   ContainsNode,
   EqualsHashNode,
   ExpressionNode,
@@ -76,6 +81,18 @@ import { relationIn, RELATION_CALLS } from './relation-names.ts';
 import { checkSeekable, exactName, exactOf, placed as placedAt, rowsAfter, type Seek, type SeekColumn } from './seek.ts';
 import { checkSql, isPosition, joined, mayNameColumn, writesRows } from './sql.ts';
 import type { Written } from './statement.ts';
+import {
+  chainOf,
+  comparesRows,
+  losesRows,
+  isBareWhole,
+  holdsQuery,
+  joinedTexts,
+  readsSet,
+  readsWhole,
+  sameNames,
+  unknownOutput,
+} from './sets.ts';
 import { EXCLUDED, judge, sameRow, upsertDialectOf, type ConflictNode } from './upsert.ts';
 import { writeDialectOf } from './write-dialects.ts';
 import {
@@ -87,6 +104,25 @@ import {
   type WriteNode,
 } from './write-nodes.ts';
 
+/** The operator that says the same with its two sides changed. */
+const MIRRORED: Readonly<Record<Comparison, Comparison>> = Object.freeze({
+  eq: 'eq',
+  ne: 'ne',
+  lt: 'gt',
+  lte: 'gte',
+  gt: 'lt',
+  gte: 'lte',
+});
+
+/** A function, so that no value can reach the message. */
+function refuseLong(): never {
+  throw new TypeError(
+    'This value is too long for `sql` in what queries put together select: MySQL would cut it without a word. Use constant() or coalesce() with a plain value, or compute it outside of the query. The query was not sent.',
+  );
+}
+
+/** What gives on a value as it is, and compares it with nothing. */
+const HANDS_ON: ReadonlySet<ExpressionNode['kind']> = new Set(['column', 'coalesce', 'constant', 'aggregate', 'select']);
 // Every word of the tree that becomes text is looked up here: a node made by hand, or by a JavaScript caller, holds any.
 const OPERATORS: Readonly<Record<Comparison, string>> = Object.freeze({
   eq: '=',
@@ -146,6 +182,9 @@ const RELATED = '__marmeon_t';
 const PIVOT = '__marmeon_p';
 const COPY = '__marmeon_w';
 const CHOSEN = '__marmeon_c';
+const WHOLE = '__marmeon_s';
+/** The limit of MySQL that leaves out nothing. */
+const EVERY_ROW = '18446744073709551615';
 const MAX_LETTERS = 64;
 
 /** What stands beside an operator as it is: a name, a call, or a text with brackets of its own. */
@@ -156,6 +195,7 @@ const BRACKETED: ReadonlySet<ExpressionNode['kind']> = new Set([
   'sql',
   'aggregate',
   'coalesce',
+  'constant',
   'exists',
   'count-of',
   'has',
@@ -214,6 +254,33 @@ interface Selected {
   readonly piece: Piece;
 }
 
+/** What a select is written for. */
+interface Use {
+  /** Each row says its place in the order. */
+  readonly placed?: boolean;
+  /** The statement itself. */
+  readonly top?: boolean;
+  readonly paging?: Paging;
+  /** Another query's rows are compared with its own. */
+  readonly compared?: boolean;
+}
+
+/** One value of a selection before it has its name: what puts queries together may have to give it another form. */
+interface Item {
+  readonly name: string;
+  readonly text: string;
+  readonly of: ExpressionNode | undefined;
+  /** Where the first of its parameters is. */
+  readonly at: number;
+}
+
+interface WrittenSelect {
+  readonly text: string;
+  readonly outputs: readonly Selected[];
+  /** The selection of `text`, which stands between the two others. `undefined` where it is not one list any more. */
+  readonly open?: { readonly before: string; readonly items: readonly Item[]; readonly after: string } | undefined;
+}
+
 /** A page while it is written: `columns` are found once its selection is. */
 interface Paging extends Seek {
   readonly found: SeekColumn[];
@@ -267,6 +334,18 @@ class Rendering {
   readonly #related = new Map<Source, { readonly table: string; readonly alias: string }>();
   /** How many relations were written: each names its tables apart from every other. */
   #relations = 0;
+  /** How many wholes of several queries were written: each has a name of its own, since one can stand in the order of another. */
+  #wholes = 0;
+  /** The `on` of a left, right or full join is being written, and no select inside it. */
+  #outerOn = false;
+  /** How deep what is written stands on a side of a join that may have no row. */
+  #emptyable = 0;
+  /** How deep what is written stands in queries put together. */
+  #combining = 0;
+  /** How deep it stands in what compares or judges it. */
+  #judging = 0;
+  /** How deep it stands in `sql` of the app, whose text is not ours to add to. */
+  #inSql = 0;
   /** How many selects were written: one inside a part shows by it. */
   #selects = 0;
   #appText = false;
@@ -288,7 +367,7 @@ class Rendering {
   }
 
   statement(query: SelectNode): Rendered {
-    const { text, outputs } = this.#select(query, 'output', false, true);
+    const { text, outputs } = this.#select(query, 'output', { top: true });
 
     return this.#finished(text, outputs);
   }
@@ -296,7 +375,7 @@ class Rendering {
   page(query: SelectNode, seek: Seek): Rendered & { columns: readonly SeekColumn[]; cursorBound: readonly unknown[] } {
     const found: SeekColumn[] = [];
     const bound: unknown[] = [];
-    const { text, outputs } = this.#select(query, 'output', false, true, { ...seek, found, bound });
+    const { text, outputs } = this.#select(query, 'output', { top: true, paging: { ...seek, found, bound } });
 
     return { ...this.#finished(text, outputs), columns: found, cursorBound: bound };
   }
@@ -649,7 +728,10 @@ class Rendering {
   }
 
   /** What goes into one column. */
-  #assigned({ value }: AssignNode, { type, label, nullable, position }: Piece & { readonly position: Position }): string {
+  #assigned({ value: given }: AssignNode, { type, label, nullable, position }: Piece & { readonly position: Position }): string {
+    // As the value it is, so that what a column takes is checked.
+    const value = given?.kind === 'constant' ? (given.value === null ? null : param(given.value)) : given;
+
     if (value === null) {
       // MySQL and SQLite would put a new number into a primary key, and MySQL a value of its own into some others.
       if (!nullable)
@@ -717,15 +799,17 @@ class Rendering {
   }
 
   /** A query inside another one. */
-  #nested(query: SelectNode, position: Position, placed = false): { text: string; outputs: readonly Selected[] } {
-    const { origin } = query;
+  #nested(query: SelectNode, position: Position, use?: Use): WrittenSelect {
+    this.#checkOrigin(query);
 
+    return this.#select(query, position, use);
+  }
+
+  #checkOrigin({ origin }: SelectNode): void {
     if (origin && origin() !== this.#metadata)
       throw new TypeError(
         'A query built on another connection cannot be a part of this one, which would read its tables here. Read its rows first and pass their values. The query was not sent.',
       );
-
-    return this.#select(query, position, placed);
   }
 
   /** A query used as one value, and whether a secret decides any part of it: its conditions decide the value too. */
@@ -736,7 +820,7 @@ class Rendering {
     // Without a select(), the columns of its table that can be read: known only here.
     if (outputs.length !== 1)
       throw new TypeError(
-        `A query used as a value selects exactly one column${query.columns === 'all' ? ': call select()' : ''}.`,
+        `A query used as a value selects exactly one column${query.columns === 'all' && query.from.kind !== 'combined' ? ': call select()' : ''}.`,
       );
     const { name, piece } = outputs[0]!;
 
@@ -744,15 +828,32 @@ class Rendering {
   }
 
   /** Without a `select()` it stands for every column of its table. */
-  #select(
+  #select(given: SelectNode, position: Position, use?: Use): WrittenSelect {
+    const outerOn = this.#outerOn;
+
+    this.#outerOn = false;
+    try {
+      return this.#selected(given, position, use);
+    } finally {
+      this.#outerOn = outerOn;
+    }
+  }
+
+  #selected(
     given: SelectNode,
     position: Position,
-    placed = false,
-    top = false,
-    paging?: Paging,
-  ): { text: string; outputs: readonly Selected[] } {
+    { placed = false, top = false, paging, compared = false }: Use = {},
+  ): WrittenSelect {
+    if (isBareWhole(given) && !paging && !placed) {
+      const whole = this.#combined(given.from, position, compared, top);
+
+      this.#append(whole.parameters);
+
+      return { text: whole.text, outputs: this.#allOf(whole, '', compared ? below(position, 'set') : position) };
+    }
+
     const node = paging ? this.#paged(this.#spread(given), paging) : this.#spread(given);
-    const scope = this.#scopeOf(node, position);
+    const scope = this.#scopeOf(node, position, compared);
     const conditions = below(position, 'condition');
     const sorting = below(position, 'order');
 
@@ -763,9 +864,10 @@ class Rendering {
       // The list comes first in the text and may name every source.
       scope.visible = scope.sources.length;
       scope.result = true;
-      const outputs = this.#outputs(node, node.distinct ? below(position, 'distinct') : position);
+      const comparing = node.distinct ? 'distinct' : compared ? 'set' : undefined;
+      const outputs = this.#outputs(node, comparing ? below(position, comparing) : position);
       const { columns } = node;
-      const list = outputs.map(({ name, piece }, index) => {
+      const items = outputs.map(({ name, piece, at }, index): Item => {
         const of = columns === 'all' ? undefined : columns[index]!.of;
 
         const text = of ? this.#ownRow(of, piece.text) : piece.text;
@@ -773,18 +875,21 @@ class Rendering {
         // `decode.ts` parses it. Only what the statement gives, since rows inside rows stay JSON.
         const asText = top && piece.type.class === 'rows' && this.#metadata.driver === 'mysql';
 
-        return `${asText ? `cast(${text} as char)` : text} as ${this.#dialect.quote(name)}`;
+        return { name, text: asText ? `cast(${text} as char)` : text, of, at };
       });
+      const list = items.map(({ name, text }) => `${text} as ${this.#dialect.quote(name)}`);
       const sorted = (ofRow = false) => node.order.map((by) => this.#order(by, sorting, ofRow)).join(', ');
 
-      if (node.distinct) for (const { piece } of outputs) assertComparable(piece.type, piece.label);
+      if (node.distinct)
+        for (const { piece } of outputs) if (piece.type.class !== 'null') assertComparable(piece.type, piece.label);
       if (placed && !node.distinct) list.push(this.#place(sorted(true)));
       const exact = paging ? this.#exact(node, outputs, paging, sorting) : [];
 
       if (!node.distinct) list.push(...exact.map(({ text, name }) => `${text} as ${this.#dialect.quote(name)}`));
       scope.result = false;
       scope.visible = 1;
-      const parts = [`select ${node.distinct ? 'distinct ' : ''}${list.join(', ')} from ${this.#table(scope.sources[0]!)}`];
+      const head = `select ${node.distinct ? 'distinct ' : ''}`;
+      const parts = [`from ${this.#table(scope.sources[0]!)}`];
       // With an outer join, a secret in any `on` can decide which columns are NULL: in that of an inner join too, whose rows a
       // later join keeps or fills up. Then every output tells something about it.
       let outer = false;
@@ -801,7 +906,11 @@ class Rendering {
 
         scope.visible++;
         const reveals = this.#reveals;
+
+        this.#outerOn = type !== 'inner';
         const on = this.#condition(join.on, conditions, `${type}Join() takes a condition for on`);
+
+        this.#outerOn = false;
 
         if (type !== 'inner') outer = true;
         if (this.#reveals > reveals) asked = true;
@@ -830,7 +939,12 @@ class Rendering {
 
       if (chosen && node.order.some(({ by }) => holdsAggregate(by))) refuseChosen('order');
       if (node.distinct && told.includes(true)) refuseChosen('distinct');
-      if (node.order.length && node.distinct) this.#wrapDistinct(node, parts, outputs, sorting, placed, exact);
+      const sortsDistinct = node.distinct && node.order.length > 0;
+
+      if (sortsDistinct) {
+        parts.unshift(`${head}${list.join(', ')}`);
+        this.#wrapDistinct(node, parts, outputs, sorting, placed, exact);
+      }
       // Where each row says its place, the order is only for what a limit leaves.
       else if (node.order.length && (!placed || node.limit !== undefined || node.offset !== undefined))
         parts.push(`order by ${sorted()}`);
@@ -841,11 +955,15 @@ class Rendering {
       if (page) parts.push(page);
       if (node.lock && this.#dialect.locks) parts.push(`${word(LOCKS, node.lock.strength)}${word(WAITS, node.lock.wait)}`);
 
+      const rest = ` ${parts.join(' ')}`;
+
       return {
-        text: parts.join(' '),
-        outputs: [...outputs, ...exact.map(({ name, piece }) => ({ name, piece }))].map((out, index) =>
-          (outer && asked) || told[index] ? { name: out.name, piece: { ...out.piece, secret: true } } : out,
-        ),
+        text: sortsDistinct ? parts.join(' ') : `${head}${list.join(', ')}${rest}`,
+        outputs: [...outputs, ...exact].map(({ name, piece }, index) => ({
+          name,
+          piece: (outer && asked) || told[index] ? { ...piece, secret: true } : piece,
+        })),
+        open: sortsDistinct || list.length > items.length ? undefined : { before: head, items, after: rest },
       };
     } finally {
       this.#scopes.pop();
@@ -855,8 +973,7 @@ class Rendering {
   /** The query in the order of the page: by what its selection holds under the names. */
   #paged(node: SelectNode, { columns, direction }: Paging): SelectNode {
     const { from, columns: selected } = node;
-    const table = selected === 'all' ? this.#tableOf(from) : undefined;
-    const readable = table === undefined ? [] : this.#readable(table);
+    const readable = selected === 'all' ? this.#namesOf(node) : [];
 
     return select({
       ...node,
@@ -959,7 +1076,11 @@ class Rendering {
 
     if (!top)
       refuse(
-        'stands in a query that is a part of another one, where the databases lock different rows or none: call it on the whole query, or run this one on its own first.',
+        `stands in a query that is a part of another one, where the databases lock different rows or none: ${
+          this.#combining
+            ? 'lock the rows with a query of their own first'
+            : 'call it on the whole query, or run this one on its own first'
+        }.`,
       );
     if (sources.some(({ reads }) => reads.kind === 'derived'))
       refuse(
@@ -1143,15 +1264,247 @@ class Rendering {
 
       checkFolded(outputs);
       const columns = new Map(outputs.map(({ name, piece }) => [name, piece]));
+      // A column is NULL where the join finds nothing. A value made here would not be, once MySQL has merged the two.
+      const sealed = this.#metadata.driver === 'mysql' && this.#emptyable > 0 && !selectsColumns(query);
 
-      return { kind: 'derived', text, parameters, columns, asked: this.#reveals > reveals };
+      return {
+        kind: 'derived',
+        text: sealed ? this.#sealed([...columns.keys()], text) : text,
+        parameters,
+        columns,
+        asked: this.#reveals > reveals,
+      };
     } finally {
       this.#parameters = outside;
     }
   }
 
-  #scopeOf(node: SelectNode, position: Position): Scope {
+  /** The names a query gives, before it is written. */
+  #namesOf(query: SelectNode): readonly string[] {
+    let node = query;
+
+    while (node.columns === 'all' && node.from.kind === 'combined') node = node.from.left;
+    if (node.columns !== 'all') {
+      const { columns } = this.#spread(node);
+
+      return columns === 'all' ? [] : columns.map(({ name }) => name);
+    }
+
+    const table = this.#tableOf(node.from);
+
+    if (table === undefined) throw new TypeError(UNKNOWN);
+
+    return this.#readable(table);
+  }
+
+  /**
+   * The rows of several queries put together, read like a table. They are written in one form for every database: SQLite takes no brackets
+   * around one and no order or limit in one, so such a query is read by a select of its own, and it carries them out from left to right,
+   * where the others take `intersect` first.
+   */
+  #combined(source: CombinedSource, position: Position, within = false, top = false): DerivedTable {
+    const { queries, operators } = chainOf(source);
+    const outside = this.#parameters;
+    const reveals = this.#reveals;
+    const judging = this.#judging;
+    const inSql = this.#inSql;
+    /** Up to here the rows are compared: by the operator in front of a query, or by a later one. */
+    const last = operators.findLastIndex(comparesRows) + 1;
+    // `within`: a later operator compares the rows of the whole, so those of each of its queries, however deep it stands.
+    const isCompared = (index: number) => within || (last > 0 && index <= last);
+
+    // SECURITY: before the schema is asked for the columns of its tables, which is that of this connection.
+    for (const query of queries) this.#checkOrigin(query);
+    const names = sameNames(
+      queries.map((query) => this.#namesOf(query)),
+      operators,
+    );
+
+    this.#combining++;
+    // Its rows are values again, also where the whole stands in a condition.
+    this.#judging = 0;
+    this.#inSql = 0;
+    try {
+      const written = queries.map((query, index) => {
+        const parameters: unknown[] = (this.#parameters = []);
+        const compared = isCompared(index);
+        const { text, outputs, open } = this.#nested(this.#arranged(query, names), position, { compared });
+        const byName = new Map(outputs.map((out) => [out.name, out.piece]));
+
+        if (compared && outputs.some(({ piece }) => piece.secret)) refuseChosen('set');
+
+        // The columns of a whole stand in an order of their own.
+        return { query, text, byName, open: query.from.kind === 'combined' ? undefined : open, parameters, compared };
+      });
+      const forms: (Form | undefined)[][] = queries.map(() => []);
+      const columns = new Map<string, Piece>();
+
+      for (const [column, name] of names.entries()) {
+        const pieces = written.map(({ byName }) => byName.get(name)!);
+        const met = meet(
+          written.map(({ open, compared }, index) => {
+            const of = open?.items[column]?.of;
+            const { type, label } = pieces[index]!;
+
+            return { type, label, compared, constant: of?.kind === 'constant' ? of : undefined };
+          }),
+          { name, operators, dialect: this.#dialect, managed: this.#metadata.managed },
+        );
+
+        for (const [index, form] of met.forms.entries()) forms[index]!.push(form);
+        columns.set(name, {
+          text: '',
+          type: met.type,
+          // What except() leaves, and what intersect() finds, are rows of the queries before it.
+          nullable: pieces.slice(1).reduce((nullable, piece, index) => {
+            const operator = operators[index]!;
+
+            return operator === 'except'
+              ? nullable
+              : operator === 'intersect'
+                ? nullable && piece.nullable
+                : nullable || piece.nullable;
+          }, pieces[0]!.nullable),
+          label: `${quotedName(name)} of ${source.operator}()`,
+          secret: pieces.some(({ secret }) => secret),
+          always: false,
+        });
+      }
+
+      const texts = written.map((one, index) => this.#formed(one, names, forms[index]!));
+      const parameters: unknown[] = [];
+
+      for (const one of written) for (const parameter of one.parameters) parameters.push(parameter);
+
+      const text = joinedTexts(texts, operators, (text) => this.#read(names, text, []));
+      // Also a later `intersect` or `except` loses rows, after a query of at most one: the whole chain is sealed, not one part.
+      const sealed = !top && this.#metadata.driver === 'mysql' && operators.some(losesRows);
+
+      return {
+        kind: 'derived',
+        text: sealed ? this.#sealed(names, text) : text,
+        parameters,
+        columns,
+        asked: this.#reveals > reveals,
+      };
+    } finally {
+      this.#parameters = outside;
+      this.#combining--;
+      this.#judging = judging;
+      this.#inSql = inSql;
+    }
+  }
+
+  /** The query with its columns in the order of the names, where its own selection stands in the text. */
+  #arranged(query: SelectNode, names: readonly string[]): SelectNode {
+    if (query.from.kind === 'combined') return query;
+    const spread = this.#spread(query);
+    const { columns, from } = spread;
+
+    if (columns === 'all')
+      return this.#namesOf(query).every((name, index) => name === names[index])
+        ? spread
+        : select({ ...spread, columns: names.map((name) => output(name, column(from, name))) });
+
+    return select({ ...spread, columns: names.map((name) => columns.find((out) => out.name === name)!) });
+  }
+
+  /** One of the queries as it stands between the operators, each value in the form that was found for its column. */
+  #formed(
+    { query, text, open, parameters }: Pick<WrittenSelect, 'text' | 'open'> & { query: SelectNode; parameters: unknown[] },
+    names: readonly string[],
+    forms: readonly (Form | undefined)[],
+  ): string {
+    const { quote } = this.#dialect;
+    const { from, order: by, limit, offset, distinct } = query;
+    const alone = from.kind === 'combined' || by.length > 0 || limit !== undefined || offset !== undefined;
+    // A cast of what a query groups or compares is another expression to a database.
+    const settled =
+      alone ||
+      distinct ||
+      query.group.length > 0 ||
+      (query.columns !== 'all' && query.columns.some(({ of }) => holdsAggregate(of)));
+    const outside: (Form | undefined)[] = [];
+    const items = open?.items.map((item, index): string => {
+      const form = forms[index];
+      const { of } = item;
+
+      if (form?.kind === 'value') {
+        parameters[item.at] = form.value;
+
+        return form.write(PLACE);
+      }
+
+      // A text in place of what binds a value would leave the value without its placeholder: only what binds none.
+      if (form?.kind === 'text' && (of?.kind === 'constant' || (!settled && (!of || of.kind === 'column')))) return form.text;
+      if (form?.kind === 'cast' && !settled && (form.once || !of || of.kind === 'column')) return form.write(item.text);
+      outside[index] = form;
+
+      return item.text;
+    });
+    const inner =
+      open && items
+        ? `${open.before}${items.map((item, index) => `${item} as ${quote(names[index]!)}`).join(', ')}${open.after}`
+        : text;
+    const left = items ? outside : forms;
+
+    return alone || left.some((form) => form) ? this.#read(names, inner, left) : inner;
+  }
+
+  /**
+   * SECURITY: MySQL merges a query inside another into it, or moves conditions into it, and then gets rows wrong: `intersect` and
+   * `except` lose rows or give other ones, and what is selected beside a column is not NULL where an outer join found nothing. A
+   * limit keeps it from both.
+   */
+  #sealed(names: readonly string[], text: string): string {
+    return `${this.#read(names, text, [])} limit ${EVERY_ROW}`;
+  }
+
+  /**
+   * SECURITY: MySQL turns `exists` and `in` into a join of its own. In the `on` of an outer join that matches rows it must not, over
+   * queries put together it repeats rows or finds none, and with a query left of `in` it misses decimals. Inside `if()` none happens.
+   */
+  #matching(text: string, query: SelectNode, left: ExpressionNode | null = null): string {
+    return this.#metadata.driver === 'mysql' && (this.#outerOn || readsSet(query) || holdsQuery(left))
+      ? `if(true, ${text}, null)`
+      : text;
+  }
+
+  /** A select that reads the rows of a text under their names. */
+  #read(names: readonly string[], text: string, forms: readonly (Form | undefined)[]): string {
+    const { quote } = this.#dialect;
+    const list = names.map((name, index) => {
+      const read = `${quote(WRAPPED)}.${quote(name)}`;
+      const form = forms[index];
+
+      return `${form?.kind === 'cast' ? form.write(read) : form?.kind === 'text' ? form.text : read} as ${quote(name)}`;
+    });
+
+    return `select ${list.join(', ')} from (${text}) as ${quote(WRAPPED)}`;
+  }
+
+  /** Every column of a whole. A secret one was asked for in the query it comes from, and what the whole gives is what that query does. */
+  #allOf({ columns }: DerivedTable, alias: string, position: Position): readonly (Selected & { readonly at: number })[] {
+    return [...columns].map(([name, piece]) => {
+      this.#checkKept(name);
+      checkNamed(piece.secret, piece.label, piece.secret ? 'revealed' : 'column', position);
+
+      return { name, piece: { ...piece, text: `${alias}${this.#dialect.quote(name)}` }, at: this.#parameters.length };
+    });
+  }
+
+  #scopeOf(node: SelectNode, position: Position, compared = false): Scope {
     const entry = (source: Source, nullable: boolean): Entry => {
+      if (nullable) this.#emptyable++;
+      try {
+        return written(source, nullable);
+      } finally {
+        if (nullable) this.#emptyable--;
+      }
+    };
+    const written = (source: Source, nullable: boolean): Entry => {
+      if (source.kind === 'combined')
+        return { source, alias: `${WHOLE}${++this.#wholes}`, reads: this.#combined(source, position, compared), nullable };
       if (source.kind === 'derived')
         return { source, alias: source.alias, reads: this.#derived(source.query, position), nullable };
       if (source.kind === 'related') {
@@ -1170,12 +1523,12 @@ class Rendering {
 
       return { source, alias, reads: { kind: 'table', table, named }, nullable };
     };
-    const sources = [entry(node.from, false)];
-
-    for (const { type, source } of node.joins) {
-      if (type === 'right' || type === 'full') for (const earlier of sources) earlier.nullable = true;
-      sources.push(entry(source, type === 'left' || type === 'full'));
-    }
+    // Known before any of them is written: a later right or full join leaves the earlier sources without a row too.
+    const keeps = node.joins.findLastIndex(({ type }) => type === 'right' || type === 'full');
+    const sources = [
+      entry(node.from, keeps >= 0),
+      ...node.joins.map(({ type, source }, index) => entry(source, type === 'left' || type === 'full' || index < keeps)),
+    ];
 
     const taken = new Map<string, string>();
 
@@ -1242,22 +1595,31 @@ class Rendering {
     );
   }
 
-  #outputs(node: SelectNode, position: Position): readonly Selected[] {
+  #outputs(node: SelectNode, position: Position): readonly (Selected & { readonly at: number })[] {
     if (node.columns !== 'all')
       return node.columns.map((out) => {
+        const at = this.#parameters.length;
+
         this.#checkKept(out.name);
 
-        return { name: out.name, piece: this.#expression(out.of, position) };
+        return { name: out.name, piece: this.#expression(out.of, position), at };
       });
-    const { source, reads } = this.#scopes.at(-1)!.sources[0]!;
+    const { source, alias, reads } = this.#scopes.at(-1)!.sources[0]!;
 
-    // The columns of a query are not all of a table's: it is read by name.
-    if (reads.kind === 'derived') throw new TypeError(UNKNOWN);
+    if (reads.kind === 'derived') {
+      if (source.kind === 'combined') return this.#allOf(reads, `${this.#dialect.quote(alias)}.`, position);
+      // The columns of a query are not all of a table's: it is read by name.
+      throw new TypeError(UNKNOWN);
+    }
 
     return this.#readable(reads.table).map((name) => {
       this.#checkKept(name);
 
-      return { name, piece: this.#column({ kind: 'column', source, name }, 'column', position) };
+      return {
+        name,
+        piece: this.#column({ kind: 'column', source, name }, 'column', position),
+        at: this.#parameters.length,
+      };
     });
   }
 
@@ -1276,6 +1638,16 @@ class Rendering {
   }
 
   #part(node: ExpressionNode, position: Position): Piece {
+    if (HANDS_ON.has(node.kind) || node.kind === 'sql') return this.#kind(node, position);
+    this.#judging++;
+    try {
+      return this.#kind(node, position);
+    } finally {
+      this.#judging--;
+    }
+  }
+
+  #kind(node: ExpressionNode, position: Position): Piece {
     // Read once: what is checked is what is written.
     const { kind } = node;
 
@@ -1287,6 +1659,8 @@ class Rendering {
     switch (kind) {
       case 'column':
         return this.#column(node, 'column', position);
+      case 'constant':
+        return this.#constant(node);
       case 'compare':
         return this.#compare(node, position);
       case 'logic':
@@ -1315,11 +1689,15 @@ class Rendering {
         const { text } = this.#nested(node.query, position);
 
         // Whether it finds a row tells about every secret that any part of it reads.
-        return { ...condition(`exists (${text})`, false, []), secret: this.#reveals > reveals };
+        return { ...condition(this.#matching(`exists (${text})`, node.query), false, []), secret: this.#reveals > reveals };
       }
 
-      case 'in-query':
-        return this.#inQuery(node, position);
+      case 'in-query': {
+        const piece = this.#inQuery(node, position);
+
+        return { ...piece, text: this.#matching(piece.text, node.query, node.left) };
+      }
+
       case 'aggregate':
         return this.#aggregate(node, position);
       case 'coalesce':
@@ -1424,7 +1802,7 @@ class Rendering {
 
       return kind === 'count-of'
         ? { text: `(${text})`, type: COUNT, nullable: false, label: call, secret, always: false }
-        : { ...condition(`exists (${text})`, false, []), secret };
+        : { ...condition(this.#matching(`exists (${text})`, query), false, []), secret };
     } finally {
       this.#related.delete(target);
     }
@@ -1457,7 +1835,7 @@ class Rendering {
     const { text, outputs } = this.#nested(
       list ? query : select({ ...query, limit: Math.min(query.limit ?? 1, 1) }),
       below(position, 'relation'),
-      placed,
+      { placed },
     );
     const read = (name: string) => `${quote(ROWS)}.${quote(name)}`;
 
@@ -1527,6 +1905,20 @@ class Rendering {
     return condition(text, left.nullable || right.nullable, [left, right]);
   }
 
+  #constant({ value }: ConstantNode): Piece {
+    const type = typeOfConstant(value);
+    const form = value === null ? undefined : valueForm(value, type, this.#dialect);
+    const text = !form
+      ? 'null'
+      : form.kind === 'value'
+        ? form.write(this.#bind(form.value))
+        : form.kind === 'text'
+          ? form.text
+          : '';
+
+    return { text, type, nullable: value === null, label: 'constant()', secret: false, always: false };
+  }
+
   /** The one part a query reads a secret with. */
   #revealed({ of }: RevealedNode, position: Position): Piece {
     const piece = this.#column(columnNode(of), 'revealed', position);
@@ -1564,6 +1956,7 @@ class Rendering {
 
     if (texts.length !== parts.length + 1) throw new TypeError(UNKNOWN);
     if (scope) scope.free++;
+    this.#inSql++;
     try {
       let text = texts[0]!;
 
@@ -1575,20 +1968,49 @@ class Rendering {
 
       return text;
     } finally {
+      this.#inSql--;
       if (scope) scope.free--;
     }
   }
 
   #sqlPart(part: ExpressionNode | ParamNode | null, position: Position): string {
     if (part === null) return this.#bind(null);
-    if (part.kind === 'param') return this.#bind(unchecked(part.value, this.#dialect));
+    if (part.kind === 'param') {
+      const value = unchecked(part.value, this.#dialect);
+
+      if (this.#cuts(value)) refuseLong();
+
+      return this.#bind(value);
+    }
+
+    // A cast of MySQL has a collation of its own, which the column beside it in the app's text would have to give way to.
+    if (part.kind === 'constant' && part.value !== null && this.#metadata.driver === 'mysql') {
+      const form = valueForm(part.value, typeOfConstant(part.value), this.#dialect);
+
+      if (form.kind === 'value') {
+        if (this.#cuts(form.value)) refuseLong();
+
+        return this.#bind(form.value);
+      }
+    }
+
     // The app's text can read a query like a table or as a list, so any number of columns is right.
     if (part.kind === 'select' && mayStand(position, 'select')) {
       const { text, outputs } = this.#nested(part, position);
 
       for (const { piece } of outputs) if (piece.type.class === 'rows') assertComparable(piece.type, piece.label);
+      // MySQL takes no limit in what `in` or `any` reads, and a sealed one has one: read by a select of its own it stands there too.
+      const list = this.#metadata.driver === 'mysql' && isBareWhole(part) && chainOf(part.from).operators.some(losesRows);
 
-      return `(${text})`;
+      return `(${
+        list
+          ? this.#read(
+              outputs.map(({ name }) => name),
+              text,
+              [],
+            )
+          : text
+      })`;
     }
 
     const piece = this.#operand(part, position);
@@ -1665,21 +2087,46 @@ class Rendering {
     return { ...made, type, nullable };
   }
 
-  #coalesce({ of, fallback }: CoalesceNode, position: Position): Piece {
+  /**
+   * A value bound beside another one in `coalesce()`. In queries put together MySQL cuts a long one at 64 KB, without a word, unless its
+   * length is said. The collation is said too: that of the cast would not go with every column, and there text is compared by it anyway.
+   */
+  #uncut(value: unknown): string {
+    if (!this.#cuts(value)) return this.#bind(value);
+    if (this.#inSql) refuseLong();
+    const placeholder = this.#bind(value);
+
+    return value instanceof Uint8Array
+      ? `cast(${placeholder} as binary(${value.length}))`
+      : `cast(${placeholder} as char(${[...(value as string)].length})) collate utf8mb4_0900_bin`;
+  }
+
+  /** Whether MySQL would cut the value where it stands, in what queries put together select. */
+  #cuts(value: unknown): boolean {
+    if (this.#metadata.driver !== 'mysql' || !this.#combining || this.#judging) return false;
+    if (value instanceof Uint8Array) return value.length > 65_535;
+
+    // Code points, of 4 bytes each at most; the length is at least their number.
+    return typeof value === 'string' && value.length > MOST_LETTERS && [...value].length > MOST_LETTERS;
+  }
+
+  #coalesce({ of, fallback: given }: CoalesceNode, position: Position): Piece {
+    // As in a comparison, a `constant()` is the value it is.
+    const fallback = given.kind === 'constant' && given.value !== null ? param(given.value) : given;
     const left = this.#expression(of, position);
 
     assertComparable(left.type, left.label);
     if (fallback.kind === 'param') {
       const value = bound(fallback.value, left.type, left.label, this.#dialect);
       const { scale } = left.type;
-      const given =
+      const second =
         left.type.class === 'decimal'
           ? this.#dialect.decimal(this.#bind(decimalText(value as string, scale!, left.label)), scale!)
-          : this.#bind(value);
+          : this.#uncut(value);
 
       return {
         ...left,
-        text: `coalesce(${left.text}, ${given})`,
+        text: `coalesce(${left.text}, ${second})`,
         nullable: false,
         label: `coalesce() of ${left.label}`,
         always: false,
@@ -1708,7 +2155,11 @@ class Rendering {
     comparable(type, other, [left.label, inner.piece.label]);
     const from: readonly Piece[] = [left, inner.piece];
     const wrapped = (select: string) => `select ${select} from (${inner.text}) as ${quote(WRAPPED)}`;
-    const column = `${quote(WRAPPED)}.${quote(inner.name)}`;
+    // MySQL 8.4 and 9.7 mix NULL and false up where `in` looks into queries put together, also read like a table and also sealed:
+    // `not()` of it then picks other rows. What may be NULL to it is compared as SQL says.
+    const unsure = this.#metadata.driver === 'mysql' && readsWhole(query);
+    const read = `${quote(WRAPPED)}.${quote(inner.name)}`;
+    const column = unsure ? `if(true, ${read}, null)` : read;
 
     if (instant && type.class === 'time') {
       this.#parameters.length = mark;
@@ -1729,7 +2180,7 @@ class Rendering {
 
     const limited = !limitInList && (query.limit !== undefined || query.offset !== undefined);
 
-    return condition(`${left.text} in (${limited ? wrapped(column) : inner.text})`, true, from);
+    return condition(`${left.text} in (${limited || unsure ? wrapped(column) : inner.text})`, true, from);
   }
 
   #operand(node: ExpressionNode, position: Position): Piece {
@@ -1738,7 +2189,14 @@ class Rendering {
     return BRACKETED.has(node.kind) ? piece : { ...piece, text: `(${piece.text})` };
   }
 
-  #compare({ operator, left: of, right }: CompareNode, position: Position): Piece {
+  #compare(node: CompareNode, position: Position): Piece {
+    let { operator, left: of, right } = node;
+
+    // A `constant()` beside something is the value it is, bound as for the other side: a cast would bring a collation of its own on
+    // MySQL, and the comparison would not be the one of the column.
+    if (of.kind === 'constant' && of.value !== null && right.kind !== 'param' && right.kind !== 'constant')
+      [operator, of, right] = [MIRRORED[operator], right, of];
+    if (right.kind === 'constant' && right.value !== null) right = param(right.value);
     const sign = word(OPERATORS, operator);
     const mark = this.#parameters.length;
     const left = this.#operand(of, position);
@@ -1866,8 +2324,9 @@ class Rendering {
 
     if (reads.kind === 'derived') {
       const inner = reads.columns.get(name);
-      const label = `${alias}.${name}`;
+      const label = source.kind === 'combined' ? `${quotedName(name)} of ${source.operator}()` : `${alias}.${name}`;
 
+      if (!inner && source.kind === 'combined') unknownOutput(source.operator, name, reads.columns);
       if (!inner)
         throw new TypeError(
           `The query ${quotedName(alias)} selects no column ${quotedName(name)}, so the query was not sent.${hint(reads.columns, name)}`,
@@ -1918,7 +2377,14 @@ class Rendering {
   }
 
   #condition(node: ExpressionNode, position: Position, takes: string): Piece {
-    const piece = this.#expression(node, position);
+    let piece: Piece;
+
+    this.#judging++;
+    try {
+      piece = this.#expression(node, position);
+    } finally {
+      this.#judging--;
+    }
 
     // MySQL and SQLite would take a number as true.
     if (piece.type.class !== 'boolean' && piece.type.class !== 'sql')
@@ -2052,7 +2518,7 @@ class Rendering {
     assertComparable(type, label);
     if (this.#parameters.length === values) this.#checkNoPosition(by, text, 'groupBy');
     // The select list writes it again, and a database takes the two for one only where no parameter stands in them.
-    if (this.#parameters.length > values || this.#selects > selects)
+    if (this.#parameters.length > values || this.#selects > selects || holdsConstant(by))
       throw new TypeError(
         'groupBy() takes a column, or what is computed from columns alone, and this one holds a value or a query. Select it in a query of its own and group that: db.from({ q: query }).groupBy(({ q }) => q.name). The query was not sent.',
       );
@@ -2108,6 +2574,14 @@ function leaked(column: string): never {
   throw new TypeError(
     `The column ${column} belongs to a source that is not part of this query, or is joined later: use the sources its own callback gets.`,
   );
+}
+
+/** Whether it selects nothing but columns of what it reads itself. */
+function selectsColumns({ columns, from, joins }: SelectNode): boolean {
+  if (columns === 'all') return true;
+  const own = new Set([from, ...joins.map(({ source }) => source)]);
+
+  return columns.every(({ of }) => of.kind === 'column' && own.has(of.source));
 }
 
 /** SQLite and MySQL read two names that fold to one as one column, and one of them can be a secret. */

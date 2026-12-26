@@ -24,6 +24,8 @@ export type ColumnClass =
   | 'rows'
   /** What the app's own SQL gives: nobody knows, so it is taken for whatever it stands beside. */
   | 'sql'
+  /** `constant(null)`: a value of every class, and of none. */
+  | 'null'
   | 'other';
 
 export interface ColumnType {
@@ -38,7 +40,7 @@ export interface ColumnType {
   readonly length?: number;
   /** A sum: the driver may give more digits than a JavaScript number, or a column, holds. */
   readonly summed?: true;
-  /** The type as the schema names it, for `other`. */
+  /** The type as the schema names it, for `other` and `json`. */
   readonly declared?: string;
   /** For `rows`: what one of them holds. */
   readonly rows?: Rows;
@@ -67,6 +69,8 @@ const decimal = (match: RegExpExecArray): ColumnType | undefined =>
   // Precision 0 is what a `numeric` without one reports.
   Number(match[1]) > 0 ? { class: 'decimal', digits: Number(match[1]), scale: Number(match[2]) } : undefined;
 
+const json = ([declared]: RegExpExecArray): ColumnType => ({ class: 'json', declared });
+
 const text = ([type]: RegExpExecArray): ColumnType => {
   const length = /\((\d+)\)/.exec(type)?.[1];
 
@@ -86,7 +90,7 @@ const PGSQL: readonly Rule[] = [
   [/^date$/, of('date')],
   [/^bytea$/, of('bytes')],
   [/^uuid$/, of('uuid')],
-  [/^jsonb?$/, of('json')],
+  [/^jsonb?$/, json],
 ];
 
 const SQLITE: readonly Rule[] = [
@@ -99,7 +103,7 @@ const SQLITE: readonly Rule[] = [
   [/^date$/, of('date')],
   [/^blob$/, of('bytes')],
   [/^uuid$/, of('uuid')],
-  [/^jsonb?$/, of('json')],
+  [/^jsonb?$/, json],
 ];
 
 const MYSQL_BITS: Readonly<Record<string, number>> = { tinyint: 8, smallint: 16, mediumint: 24, int: 32, bigint: 64 };
@@ -113,7 +117,7 @@ const MYSQL: readonly Rule[] = [
   [/^(datetime|timestamp)(\(\d+\))?$/, of('time')],
   [/^date$/, of('date')],
   [/^(binary\(\d+\)|varbinary\(\d+\)|tinyblob|blob|mediumblob|longblob)$/, of('bytes')],
-  [/^json$/, of('json')],
+  [/^json$/, json],
 ];
 
 const RULES: Readonly<Record<Driver, readonly Rule[]>> = { sqlite: SQLITE, pgsql: PGSQL, mysql: MYSQL };
@@ -144,6 +148,7 @@ const WORDS: Readonly<Record<ColumnClass, readonly [string, string]>> = {
   json: ['JSON', 'JSON'],
   rows: ['rows', 'rows'],
   sql: ['SQL of your own', 'what your SQL gives'],
+  null: ['NULL', 'NULL'],
   other: ['another type', 'values of another type'],
 };
 
@@ -302,6 +307,8 @@ export function assertComparable(type: ColumnType, label: string): void {
     throw new TypeError(
       `${label} holds the rows of a relation, which can only be selected: count them with countOf(), ask with has(), or name a column in a query of its own.`,
     );
+  if (type.class === 'null')
+    throw new TypeError(`${label} is NULL, which is compared with nothing and sorts nothing: it can only be selected.`);
   if (type.class === 'other')
     throw new TypeError(`${label} has the type "${type.declared}", which the builder does not compare or sort.`);
 }
@@ -377,6 +384,7 @@ export function bound(
       return unchecked(value, dialect);
     case 'json':
     case 'rows':
+    case 'null':
     case 'other':
       // Refused above.
       return refuse(kindOf(value));

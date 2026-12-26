@@ -352,6 +352,47 @@ describe.each(drivers)('relations, on %s', (driver) => {
       ]);
     });
 
+    it('is that row in queries put together', async () => {
+      const rows = await groups()
+        .select(({ g }) => {
+          const of = () =>
+            db
+              .from({ n: 'kin_notes' })
+              .where(({ n }) => n.group_id.eq(g.id))
+              .orderBy(({ n }) => n.id)
+              .select(() => ({
+                name: db
+                  .from({ x: 'kin_groups' })
+                  .where(({ x }) => x.id.eq(g.id))
+                  .select(({ x }) => ({ name: x.name }))
+                  .limit(1)
+                  .asValue(),
+                id: g.id,
+              }))
+              .limit(1);
+          const both = () => of().unionAll(of);
+          const read = () => db.from({ q: both() }).select(({ q }) => ({ name: q.name, id: q.id }));
+
+          return {
+            many: many(both()),
+            read: many(read()),
+            cut: many(read().limit(1)),
+            value: db
+              .from({ q: both() })
+              .select(({ q }) => ({ id: q.id }))
+              .limit(1)
+              .asValue(),
+          };
+        })
+        .rows();
+      const found = [
+        { id: 1, name: 'one' },
+        { id: 2, name: 'two' },
+      ].map((row) => ({ many: [row, row], read: [row, row], cut: [row], value: row.id }));
+
+      expect(rows).toEqual([...found, { many: [], read: [], cut: [], value: null }]);
+    });
+
     // However SQL of the app spells it, only MySQL knows what it reads.
     const WRITTEN: Record<string, (id: any) => unknown> = {
       'with a comment': (id) => sql`${id} /* of this row */`,
@@ -683,6 +724,70 @@ describe.each(drivers)('relations, on %s', (driver) => {
       expect((await old.whereDoesntHave('twin_users').execute()).map((row: { id: number }) => row.id)).toEqual(
         await where(({ g }) => not(has(g, 'twin_users'))),
       );
+    });
+
+    // MySQL turns one that stands there as it is into a join of its own, which matches rows of an outer join it must not.
+    it.runIf(driver === 'mysql')('keep that join of MySQL out of the on of an outer join, and nowhere else', async () => {
+      let text = '';
+      const stop = connections.onQuery((event) => void (text = event.sql));
+      const joined = (type: 'leftJoin' | 'innerJoin') =>
+        db
+          .from({ n: 'kin_notes' })
+          [type]({ g: 'kin_groups' }, ({ n, g }) =>
+            and(
+              g.id.eq(n.group_id),
+              has(g, 'notes', (list) => list.where((of) => has(of, 'user'))),
+              exists(groups2().select(({ x }) => ({ id: x.id }))),
+              g.id.in(groups2().select(({ x }) => ({ id: x.id }))),
+            ),
+          )
+          .select(({ n }) => ({ id: n.id }));
+
+      try {
+        await joined('leftJoin').rows();
+        // The two conditions of the `on` itself, and the one by `in()`; not the one inside the first.
+        expect(text.match(/if\(true, (exists \(|`g`\.`id` in )/g)).toHaveLength(3);
+        expect(text.match(/exists \(/g)).toHaveLength(3);
+        await joined('innerJoin').rows();
+        expect(text).not.toContain('if(true');
+      } finally {
+        stop();
+      }
+    });
+
+    it.runIf(driver === 'mysql')('keep it out of a query that reads queries put together anywhere in it', async () => {
+      let text = '';
+      const stop = connections.onQuery((event) => void (text = event.sql));
+      const ids = (alias: string) => untyped.from({ [alias]: 'kin_groups' }).select((v: any) => ({ id: v[alias].id }));
+      const both = () => ids('a').union(() => ids('b'));
+      /** The ids of the notes a condition chooses, or of all. */
+      const notes = (condition?: (n: any) => unknown) => {
+        const all = untyped.from({ n: 'kin_notes' });
+
+        return (condition ? all.where(({ n }: any) => condition(n)) : all).select(({ n }: any) => ({ id: n.id }));
+      };
+      const wrapped = async (condition: (g: any) => unknown) => {
+        await untyped
+          .from({ g: 'kin_groups' })
+          .where(({ g }: any) => condition(g))
+          .select(({ g }: any) => ({ id: g.id }))
+          .rows();
+
+        return /where if\(true, (exists \(|`g`\.`id` in )/.test(text);
+      };
+
+      try {
+        // In a condition of the query, in what it selects, in the filter of a relation and behind an `in()`.
+        expect(await wrapped(() => exists(notes(() => exists(both()))))).toBe(true);
+        expect(
+          await wrapped(() => exists(untyped.from({ n: 'kin_notes' }).select(() => ({ x: both().limit(1).asValue() })))),
+        ).toBe(true);
+        expect(await wrapped((g) => (has as any)(g, 'notes', (list: any) => list.where(() => exists(both()))))).toBe(true);
+        expect(await wrapped((g) => g.id.in(notes((n) => n.id.in(both()))))).toBe(true);
+        expect(await wrapped(() => exists(notes(() => exists(ids('c')))))).toBe(false);
+      } finally {
+        stop();
+      }
     });
 
     it('are computed with, and in a group', async () => {

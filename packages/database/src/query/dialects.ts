@@ -93,6 +93,7 @@ const quotedList = (words: readonly string[]) => words.map((word) => `'${word}'`
 
 function sqliteValue(value: string, type: ColumnClass): string {
   if (type === 'rows') return `json(${value})`;
+  if (type === 'null') return 'null';
   // `||` for text the app's SQL made with a JSON function, which would go in as JSON and not as the text it is.
   const tagged = `json_array(typeof(${value}), case typeof(${value}) when 'integer' then cast(${value} as text) when 'blob' then hex(${value}) when 'text' then ${value} || '' else ${value} end)`;
 

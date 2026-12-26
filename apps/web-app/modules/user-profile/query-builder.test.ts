@@ -3,6 +3,7 @@ import { Connections, Database } from '@marmeon/database';
 import {
   all,
   coalesce,
+  constant,
   countOf,
   cursorPaginate,
   Database as QueryDatabase,
@@ -218,6 +219,23 @@ class Profiles {
     });
   }
 
+  /** What there is to tell about a user, out of two tables. */
+  trail(userId: number) {
+    return this.#db
+      .from('login_activity')
+      .where((a) => a.user_id.eq(userId))
+      .select((a) => ({ kind: constant('sign-in'), at: a.last_login_at, label: constant(null) }))
+      .unionAll((db) =>
+        db
+          .from('profile_links')
+          .where((link) => link.user_id.eq(userId))
+          .select((link) => ({ kind: constant('link'), label: link.label, at: link.created_at })),
+      )
+      .orderBy((row) => row.kind)
+      .orderBy((row) => row.label)
+      .rows();
+  }
+
   linked(term?: string) {
     return this.#db
       .from('users')
@@ -375,6 +393,24 @@ it('reads a list in pages, by number and by cursor', async () => {
   expect([...first.data, ...second.data].map(({ label }) => label)).toEqual(['Blog', 'Talks', 'Work']);
   expect(second.meta.nextCursor).toBeNull();
   await expect(profiles.more(id, 'made up')).rejects.toBeInstanceOf(InvalidCursorError);
+});
+
+it('puts the rows of two tables together', async () => {
+  const app = await createTestApp(application, { database: 'refresh' });
+  const { id } = await app.factory(UserFactory).create({ name: 'Ada' });
+  const at = new Date('2026-01-02T03:04:05Z');
+
+  await app.make(SignIns).record(id, at);
+  await app.factory(ProfileLinkFactory).create({ user_id: id, label: 'Blog', url: 'https://example.com/blog' });
+  const trail = await app.make(Profiles).trail(id);
+
+  expect(trail.map(({ kind, label }) => [kind, label])).toEqual([
+    ['link', 'Blog'],
+    ['sign-in', null],
+  ]);
+  expect(trail[1]!.at).toBe(at.toISOString());
+  expectTypeOf(trail[0]!.kind).toEqualTypeOf<'sign-in' | 'link'>();
+  expectTypeOf(trail[0]!.label).toEqualTypeOf<string | null>();
 });
 
 it('writes the rows of its own table, and says how many', async () => {

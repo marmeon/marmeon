@@ -1,6 +1,7 @@
 /** The types of the read builder. A query says what a row of it holds; `builder.ts` is what runs. */
 import type { Tables } from '../types.ts';
 import type { LockOptions, RunOptions } from './options.ts';
+import type { Selected } from './set-types.ts';
 
 declare const TYPE: unique symbol;
 declare const ALSO: unique symbol;
@@ -13,6 +14,7 @@ declare const HASHED: unique symbol;
 declare const SQL: unique symbol;
 declare const GROUPED: unique symbol;
 declare const RELATED: unique symbol;
+declare const NULLED: unique symbol;
 
 /** Flattens an intersection, so an editor shows the columns and not how they were computed. */
 type Flat<T> = { [K in keyof T]: T[K] } & {};
@@ -47,6 +49,21 @@ export interface JsonExpr<out T> extends Value<T> {
 }
 
 /**
+ * What `constant()` gives for `null`, or for a value that may be it: it is selected and tested for NULL, and neither compared,
+ * computed with nor sorted by. See `docs/query-builder.md#combining-queries`.
+ */
+export interface NullValue<out T> extends Value<T> {
+  readonly [NULLED]: true;
+  isNull(): Condition;
+  isNotNull(): Condition;
+}
+/** Such a column of a query that is read like a table, or of queries put together that hold nothing else. */
+interface HeldNull<S> {
+  readonly __select__: S;
+  readonly [NULLED]: S;
+}
+
+/**
  * Anything a query computes. A comparison reads its type off `this`, so that a column whose type is a union can still be compared.
  * The databases do not compare everything alike: `docs/query-builder.md#database-differences`.
  */
@@ -60,7 +77,10 @@ export interface Expr<out T, out A = unknown> extends Compared<T, A> {
   /** On SQLite and MySQL a UUID with letters binds two or three values, so a very long list reaches the parameter limit sooner. */
   in<S, A>(this: Compared<S, A>, values: readonly (Present<NoInfer<S>> | Big<NoInfer<S>> | Dates<NoInfer<A>>)[]): Condition;
   /** The query selects one column. `docs/query-builder.md#subqueries` */
-  in<S, A, R>(this: Compared<S, A>, query: SelectQuery<R> & OneColumnOf<R, Present<NoInfer<S>> | null>): Condition;
+  in<S, A, R, Sel>(
+    this: Compared<S, A>,
+    query: SelectQuery<R, Sel> & OneColumnOf<R, Present<NoInfer<S>> | null> & NotOnlyNull<NoInfer<Sel>>,
+  ): Condition;
   notIn<S, A>(this: Compared<S, A>, values: readonly (Present<NoInfer<S>> | Big<NoInfer<S>> | Dates<NoInfer<A>>)[]): Condition;
   /**
    * The text anywhere in the value, in any letter case for letters with one lower case; accents count. See
@@ -70,6 +90,12 @@ export interface Expr<out T, out A = unknown> extends Compared<T, A> {
   isNull(): Condition;
   isNotNull(): Condition;
 }
+/** A column that only `constant(null)` fills is compared with nothing, also as the list of `in()`. */
+type NotOnlyNull<Sel> = unknown extends Sel
+  ? unknown
+  : [Exclude<Sel[keyof Sel], NullValue<any>>] extends [never]
+    ? { readonly 'constant(null) is compared with nothing': never }
+    : unknown;
 /** A query of one column that holds `T`, or the message the compiler shows. */
 type OneColumnOf<R, T> =
   IsUnion<keyof R> extends false
@@ -93,7 +119,7 @@ interface NoRows {
 }
 
 /** Marks what `reveal()` gave, so `orderBy()` does not take it. */
-interface Marked {
+export interface Marked {
   readonly [REVEALED]: true;
 }
 /** Not what `reveal()` gave. */
@@ -223,22 +249,24 @@ type NullOf<Whole, N> = true extends (
 type Column<C, N, Whole = C> =
   C extends HeldRows<infer S>
     ? RelatedValue<S | N>
-    : C extends { readonly __select__: never; readonly __update__: infer U }
-      ? [U] extends [never]
-        ? WithheldColumn
-        : SecretColumn<RevealedOf<U, N>, HashOf<U>>
-      : C extends { readonly __select__: infer S; readonly __update__: infer U }
-        ? [Extract<U, Date>] extends [never]
-          ? [S] extends [null]
+    : C extends HeldNull<infer S>
+      ? NullValue<S | N>
+      : C extends { readonly __select__: never; readonly __update__: infer U }
+        ? [U] extends [never]
+          ? WithheldColumn
+          : SecretColumn<RevealedOf<U, N>, HashOf<U>>
+        : C extends { readonly __select__: infer S; readonly __update__: infer U }
+          ? [Extract<U, Date>] extends [never]
+            ? [S] extends [null]
+              ? NullOf<Whole, N>
+              : IsJson<S, U> extends true
+                ? JsonExpr<S | N>
+                : Expr<S | N>
+            : Expr<S | N, Date>
+          : // The `null` of `Timestamp | null` must not hide the `Date` beside it.
+            [C] extends [null]
             ? NullOf<Whole, N>
-            : IsJson<S, U> extends true
-              ? JsonExpr<S | N>
-              : Expr<S | N>
-          : Expr<S | N, Date>
-        : // The `null` of `Timestamp | null` must not hide the `Date` beside it.
-          [C] extends [null]
-          ? NullOf<Whole, N>
-          : Expr<SelectOf<Whole> | N>;
+            : Expr<SelectOf<Whole> | N>;
 /** The columns of a source; `N` is `null` where a join can leave the source out. */
 export type Columns<T, N = never, DB = unknown, Name = never> = { readonly [C in keyof T]-?: Column<T[C], N> } & {
   readonly [SOURCE]?: QuerySource<T, N, DB, Name>;
@@ -286,7 +314,11 @@ export type DerivedTable<R, Sel = unknown> = {
     ? R[K]
     : DerivedColumn<R[K], Sel[K & keyof Sel]>;
 };
-type DerivedColumn<T, E> = [Extract<E, RelatedValue<any>>] extends [never] ? DerivedValue<T, E> : HeldRows<T>;
+type DerivedColumn<T, E> = [Extract<E, RelatedValue<any>>] extends [never]
+  ? [Exclude<E, NullValue<any>>] extends [never]
+    ? HeldNull<T>
+    : DerivedValue<T, E>
+  : HeldRows<T>;
 type DerivedValue<T, E> = [Extract<E, Marked>] extends [never] ? DerivedPlain<T, E> : Held<never, DerivedPlain<T, E>>;
 type DerivedPlain<T, E> = [Extract<E, JsonExpr<any>>] extends [never]
   ? [E extends Compared<any, infer A> ? Dates<A> : never] extends [never]
@@ -387,7 +419,7 @@ export interface QueryFrom<DB, S extends Scope, Grouped extends boolean = false>
   orderBy(by: (sources: View<S>, fn: Aggregates<Grouped>) => Sortable, direction?: Direction, options?: OrderOptions): this;
   select<Sel extends Selection & Whole<Sel>>(
     columns: (sources: View<S>, fn: Aggregates<Grouped>) => Sel,
-  ): SelectQuery<RowOf<Sel>, Sel>;
+  ): Selected<DB, RowOf<Sel>, Sel>;
 }
 
 /**
@@ -441,7 +473,11 @@ type OneColumn<R> = string extends keyof R
       : unknown;
 /** What the one column was: a time stays one, and a secret that was asked for stays marked. */
 type ValueOfQuery<R, S> = unknown extends S ? Expr<R[keyof R] | null> : MaybeOf<S[keyof S], R[keyof R] | null>;
-type MaybeOf<E, T> = [Extract<E, RelatedValue<any>>] extends [never] ? MaybeValue<E, T> : RelatedValue<T>;
+type MaybeOf<E, T> = [Extract<E, RelatedValue<any>>] extends [never]
+  ? [Exclude<E, NullValue<any>>] extends [never]
+    ? NullValue<T>
+    : MaybeValue<E, T>
+  : RelatedValue<T>;
 type MaybeValue<E, T> = [Extract<E, JsonExpr<any>>] extends [never]
   ? [Extract<E, Marked>] extends [never]
     ? Expr<T, AlsoOf<E>>
@@ -451,7 +487,7 @@ type MaybeValue<E, T> = [Extract<E, JsonExpr<any>>] extends [never]
     : RevealedJson<T>;
 type AlsoOf<E> = [E extends Compared<any, infer A> ? Dates<A> : never] extends [never] ? unknown : Date;
 /** A query over one table: it can run at once, with every readable column. */
-export interface TableSelectQuery<DB, Name extends keyof DB, Row, Sel = unknown> extends SelectQuery<Row, Sel> {
+export interface TableSelectQuery<DB, Name extends keyof DB, Row, Sel = unknown> extends Selected<DB, Row, Sel> {
   /** Conditions of several calls all hold. Chain them, or join them with `and()` and `or()`: `a && b` in one callback is `b` alone. */
   where(condition: (table: Columns<DB[Name], never, DB, Name>) => Condition): this;
   /** Adds the condition unless `value` is `undefined` or `null`, and hands it on. `false`, `0` and `''` add it. */

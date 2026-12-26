@@ -18,7 +18,7 @@ export const databaseSolutions = defineSolutions([
     when: (e) => e.message.endsWith(NOT_SENT),
     solve: () => ({
       title: 'Read a secret column with reveal() or equalsHash(), and write a secret only into a secret column',
-      text: 'Compare a hash with equalsHash(), and read the value with reveal() only where it is needed. A secret is written only into a secret column. No order, group, distinct(), aggregate, related(), many() or one() takes a secret column: select it with reveal() in a query of its own and compute in your code.',
+      text: 'Compare a hash with equalsHash(), and read the value with reveal() only where it is needed. A secret is written only into a secret column. No order, group, distinct(), union(), intersect(), except(), aggregate, related(), many() or one() takes a secret column: select it with reveal() in a query of its own and compute in your code.',
       docs: 'docs/query-builder.md#secret-columns',
     }),
   },

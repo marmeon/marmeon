@@ -18,6 +18,8 @@ export type Position =
   | 'order'
   | 'group'
   | 'distinct'
+  /** What a query selects that union(), intersect() or except() compares with another. */
+  | 'set'
   | 'aggregate'
   | 'relation'
   /** What is written into a secret column, and into any other one. */
@@ -28,6 +30,7 @@ export type Position =
 
 const PLAIN: readonly ExpressionKind[] = [
   'column',
+  'constant',
   'compare',
   'logic',
   'not',
@@ -55,6 +58,7 @@ const PLACES: ReadonlyMap<Position, ReadonlySet<ExpressionKind>> = new Map<Posit
   ['order', new Set(PLAIN)],
   ['group', new Set(PLAIN)],
   ['distinct', new Set(PLAIN)],
+  ['set', new Set(PLAIN)],
   ['aggregate', new Set(PLAIN)],
   // Everything inside a relation, its conditions and its order among it: the rows are data the app hands on.
   ['relation', new Set(PLAIN)],
@@ -70,7 +74,10 @@ export const mayStand = (position: Position, kind: ExpressionKind): boolean => P
  * The position of a part of what stands at `outer`. One that refuses more than a condition does holds for everything below it:
  * what a nested select finds decides what its value is.
  */
-export const below = (outer: Position, part: 'condition' | 'order' | 'group' | 'distinct' | 'aggregate' | 'relation'): Position =>
+export const below = (
+  outer: Position,
+  part: 'condition' | 'order' | 'group' | 'distinct' | 'set' | 'aggregate' | 'relation',
+): Position =>
   outer === 'output' ||
   outer === 'condition' ||
   outer === 'assign-secret' ||
@@ -98,6 +105,7 @@ const CHOSEN = {
     'orderBy() takes an aggregate of rows that a reveal() chose or gave. The order of the rows then tells what a secret holds: select it, and sort in your code.',
   distinct:
     'distinct() compares an aggregate of rows that a reveal() chose or gave. The rows that are left then tell what a secret holds: select it without distinct(), and compare in your code.',
+  set: 'union(), intersect() and except() compare every column of their queries, and one of these holds an aggregate of rows that a reveal() chose or gave, or what the on of an outer join with reveal() decides. The rows that are left then tell what a secret holds: put the rows together with unionAll(), and compare in your code.',
 } as const;
 
 /** Refuses what would sort or compare by an aggregate over rows that a `reveal()` chose. */
@@ -133,6 +141,8 @@ function reason(position: Position): string {
       return `this query groups by it or by what is computed from it. The groups tell which rows hold the same secret, so ${IN_CODE} group in your code.`;
     case 'distinct':
       return `distinct() compares what this query selects. The rows that are left tell which ones hold the same secret, so ${IN_CODE} without distinct(), and compare in your code.`;
+    case 'set':
+      return `union(), intersect() and except() compare every column of their queries. The rows that are left tell which ones hold the same secret, so ${IN_CODE} put the rows together with unionAll(), and compare in your code.`;
     case 'aggregate':
       return `an aggregate of this query reads it. What it gives can tell what the secrets of many rows hold, so ${IN_CODE} compute in your code.`;
     case 'relation':

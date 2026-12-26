@@ -25,7 +25,19 @@ export interface RelatedSource {
   readonly kind: 'related';
   readonly alias: string;
 }
-export type Source = TableSource | DerivedSource | RelatedSource;
+/**
+ * The rows of two queries put together. Only the select that stands for the whole reads it: the order and the limit of the whole are
+ * those of that select. `alias` is the method, for messages only; the renderer gives it a name of its own.
+ */
+export interface CombinedSource {
+  readonly kind: 'combined';
+  readonly alias: string;
+  readonly operator: SetOperator;
+  readonly left: SelectNode;
+  readonly right: SelectNode;
+}
+export type SetOperator = 'union' | 'unionAll' | 'intersect' | 'except';
+export type Source = TableSource | DerivedSource | RelatedSource | CombinedSource;
 
 export type Bound = string | number | bigint | boolean | Date | Uint8Array;
 export type Comparison = 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
@@ -41,6 +53,11 @@ export interface ColumnNode {
 export interface ParamNode {
   readonly kind: 'param';
   readonly value: Bound;
+}
+/** A value of the app that a query selects. Its class is that of its column where queries are put together. */
+export interface ConstantNode {
+  readonly kind: 'constant';
+  readonly value: string | number | boolean | Date | null;
 }
 export interface CompareNode {
   readonly kind: 'compare';
@@ -190,6 +207,7 @@ export interface SelectNode {
 /** A select among them is a query used as a value. */
 export type ExpressionNode =
   | ColumnNode
+  | ConstantNode
   | CompareNode
   | LogicNode
   | NullCheckNode
@@ -215,6 +233,9 @@ export const source = (table: string, alias: string, named: boolean): TableSourc
 
 export const derived = (query: SelectNode, alias: string): DerivedSource => Object.freeze({ kind: 'derived', query, alias });
 
+export const combined = (operator: SetOperator, left: SelectNode, right: SelectNode): CombinedSource =>
+  Object.freeze({ kind: 'combined', alias: `${operator}()`, operator, left, right });
+
 export const relatedSource = (name: string): RelatedSource => Object.freeze({ kind: 'related', alias: name });
 
 export const column = (of: Source, name: string): ColumnNode => Object.freeze({ kind: 'column', source: of, name });
@@ -225,6 +246,10 @@ export function param(value: Bound): ParamNode {
 
   return Object.freeze({ kind: 'param', value: copy });
 }
+
+/** A `Date` is copied, as in {@link param}. */
+export const constantOf = (value: ConstantNode['value']): ConstantNode =>
+  Object.freeze({ kind: 'constant', value: value instanceof Date ? new Date(value.getTime()) : value });
 
 export const compare = (operator: Comparison, left: ExpressionNode, right: ExpressionNode | ParamNode): CompareNode =>
   Object.freeze({ kind: 'compare', operator, left, right });
@@ -347,7 +372,7 @@ export function select(parts: Partial<Omit<SelectNode, 'kind' | 'from'>> & { rea
 type Below = ExpressionNode | ParamNode | null | undefined;
 
 /** The expressions right below one, those of a query inside it left out: its columns and aggregates are its own. */
-function below(node: ExpressionNode): readonly Below[] {
+export function below(node: ExpressionNode): readonly Below[] {
   switch (node.kind) {
     case 'compare':
     case 'key':
@@ -366,6 +391,7 @@ function below(node: ExpressionNode): readonly Below[] {
     case 'aggregate':
       return [node.of];
     case 'column':
+    case 'constant':
     case 'revealed':
     case 'equals-hash':
     case 'select':
@@ -387,10 +413,13 @@ function below(node: ExpressionNode): readonly Below[] {
 /** Whether an aggregate stands in the expression, so that it is computed from many rows. The text of the app's SQL is not read. */
 export const holdsAggregate = (node: Below): boolean => holds(node, 'aggregate');
 
+/** Whether a `constant()` stands in the expression. */
+export const holdsConstant = (node: Below): boolean => holds(node, 'constant');
+
 /** Whether SQL of the app stands in the expression: what it computes, nobody knows. */
 export const holdsSql = (node: Below): boolean => holds(node, 'sql');
 
-const holds = (node: Below, kind: 'aggregate' | 'sql'): boolean =>
+const holds = (node: Below, kind: 'aggregate' | 'constant' | 'sql'): boolean =>
   !!node && node.kind !== 'param' && (node.kind === kind || below(node).some((part) => holds(part, kind)));
 
 /**
