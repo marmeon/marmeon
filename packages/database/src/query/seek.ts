@@ -5,9 +5,10 @@
  */
 import type { CursorValue } from '../pagination.ts';
 import type { Driver } from '../schema/blueprint.ts';
-import { holdsSql, type ExpressionNode, type OrderDirection } from './nodes.ts';
+import { holdsSql, type CombinedSource, type ExpressionNode, type OrderDirection, type SelectNode } from './nodes.ts';
 import { quotedName } from './names.ts';
 import { assertComparable, calendarDay, type ColumnType } from './operands.ts';
+import { chainOf } from './sets.ts';
 
 export interface Seek {
   /** Names of selected values, the unique key last. */
@@ -33,15 +34,29 @@ export const exactName = (index: number): string => `${EXACT}${index}`;
 /** Whether SQL of the app has a part in the value, also inside a query it is read from: its type is then what the app says. */
 function madeOfSql(node: ExpressionNode): boolean {
   if (holdsSql(node)) return true;
-  if (node.kind === 'select') return node.columns !== 'all' && node.columns.some(({ of }) => madeOfSql(of));
+  if (node.kind === 'select') return node.columns === 'all' ? wholeGivesSql(node) : node.columns.some(({ of }) => madeOfSql(of));
   if (node.kind === 'coalesce') return [node.of, node.fallback].some((part) => part.kind !== 'param' && madeOfSql(part));
   if (node.kind === 'aggregate') return node.of !== undefined && madeOfSql(node.of);
-  if (node.kind !== 'column' || node.source.kind !== 'derived') return false;
-  const { columns } = node.source.query;
-  const from = columns === 'all' ? undefined : columns.find(({ name }) => name === node.name);
+  if (node.kind !== 'column') return false;
+  const { source, name } = node;
 
-  return from !== undefined && madeOfSql(from.of);
+  return source.kind === 'derived' ? givesSql(source.query, name) : source.kind === 'combined' && sidesGiveSql(source, name);
 }
+
+function givesSql({ columns, from }: SelectNode, name: string): boolean {
+  if (columns === 'all') return from.kind === 'combined' && sidesGiveSql(from, name);
+  const found = columns.find((out) => out.name === name);
+
+  return found !== undefined && madeOfSql(found.of);
+}
+
+/** Of a query used as a value, which has one column, whatever its name. */
+const wholeGivesSql = ({ from }: SelectNode): boolean =>
+  from.kind === 'combined' && chainOf(from).queries.some((query) => madeOfSql(query));
+
+/** Of any of the queries: a column holds what every one of them gives. */
+const sidesGiveSql = (source: CombinedSource, name: string): boolean =>
+  chainOf(source).queries.some((query) => givesSql(query, name));
 
 /** Refuses what no cursor can hold. */
 export function checkSeekable(name: string, node: ExpressionNode, type: ColumnType, label: string): void {

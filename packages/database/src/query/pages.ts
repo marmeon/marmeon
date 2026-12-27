@@ -22,7 +22,7 @@ import { render, renderPage } from './render.ts';
 import { cursorOptionsOf } from './options.ts';
 import { cursorValueOf, placed, type SeekColumn } from './seek.ts';
 import { runStatement, usableMetadata } from './statement.ts';
-import type { Expr, HashCondition, JsonExpr, Revealed, SelectQuery, SqlExpr } from './types.ts';
+import type { Expr, HashCondition, JsonExpr, NullValue, Revealed, SelectQuery, SqlExpr } from './types.ts';
 import type { QueryRoot } from './database.ts';
 
 /**
@@ -106,12 +106,16 @@ export type CursorNames<Row, Sel> = unknown extends Row
         }[keyof Row & string];
 // A part of a union is enough: which of them is selected is known only when the query runs.
 type CursorName<K, E> = [Extract<E, JsonExpr<any> | Revealed<any> | SqlExpr<any> | HashCondition>] extends [never]
-  ? [E] extends [Expr<infer T>]
+  ? Held<K, Exclude<E, NullValue<any>>>
+  : never;
+// A column that only `constant(null)` fills orders nothing.
+type Held<K, E> = [E] extends [never]
+  ? never
+  : [E] extends [Expr<infer T>]
     ? [Extract<T, Uint8Array>] extends [never]
       ? K
       : never
-    : never
-  : never;
+    : never;
 
 /** Where `id` is not among the names, the unique key is named: there is no default to fall back on. */
 type KeyNeeded<C> = 'id' extends C ? unknown : { readonly key: C };

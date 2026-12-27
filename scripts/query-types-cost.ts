@@ -101,6 +101,17 @@ const KINDS: readonly ((x: number, y: number, z: number, own: number) => readonl
     `db.from({ a: 't${x}' }).select(({ a }) => ({ id: a.id, list: many(db.from({ b: 't${y}' }).where(({ b }) => b.parent_id.eq(a.id)).select(({ b }) => ({ id: b.id, title: b.title }))), ` +
       `last: one(db.from('t${z}').where((c) => c.parent_id.eq(a.id)).orderBy((c) => c.id, 'desc').select((c) => ({ at: c.created_at }))) }))`,
   ],
+  (x, y) => [
+    `{ id: number; name: string; at: string }`,
+    `db.from('t${x}').where((t) => t.status.eq('live')).select((t) => ({ id: t.id, name: t.name, at: t.created_at }))` +
+      `.union((db) => db.from({ b: 't${y}' }).where(({ b }) => b.views.gt(1)).select(({ b }) => ({ at: b.created_at, name: b.name, id: b.id }))).orderBy((r) => r.at, 'desc').limit(10)`,
+  ],
+  (x, y, z) => [
+    `({ kind: 'a'; id: number; title: string | null; price: null } | { kind: 'b'; id: number; title: null; price: number } | { kind: 'c'; id: number; title: null; price: null })`,
+    `db.from('t${x}').select((t) => ({ kind: constant('a'), id: t.id, title: t.title, price: constant(null) }))` +
+      `.unionAll((db) => db.from('t${y}').select((t) => ({ kind: constant('b'), id: t.id, title: constant(null), price: t.price })))` +
+      `.unionAll((db) => db.from('t${z}').select((t) => ({ kind: constant('c'), id: t.id, title: constant(null), price: constant(null) })))`,
+  ],
   (_x, _y, _z, own) => [
     `{ id: number; name: string; created_at: string }`,
     `db.insertInto('t${own}').values([{ parent_id: 1, name: 'a', status: 'draft', price: 5 }, { parent_id: 1, name: 'b', status: 'live', price: 5, title: null, updated_at: new Date() }])` +
@@ -180,10 +191,10 @@ async function instantiations(directory: string, tables: number, queries: number
   for (let file = 0; file < files; file++) {
     const lines = [
       ...declared(root, source, file),
-      `import { all, coalesce, countOf, cursorPaginate, exists, has, many, not, one, or, paginate, related, sql, type CursorEncrypter } from '${source}/query/index.ts';`,
+      `import { all, coalesce, constant, countOf, cursorPaginate, exists, has, many, not, one, or, paginate, related, sql, type CursorEncrypter } from '${source}/query/index.ts';`,
       'declare const text: string | undefined;',
       'declare const encrypter: CursorEncrypter;',
-      'void [db, text, encrypter, all, coalesce, countOf, cursorPaginate, exists, has, many, not, one, or, paginate, related, sql];',
+      'void [db, text, encrypter, all, coalesce, constant, countOf, cursorPaginate, exists, has, many, not, one, or, paginate, related, sql];',
     ];
     const every = Array.from({ length: tables }, (_, i) => i);
     const read = root === 'modules' ? visibleTo(tables, file) : every;

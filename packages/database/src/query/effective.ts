@@ -4,7 +4,17 @@
  */
 import type { SchemaMetadata } from '../metadata.ts';
 import { holdsAggregate, holdsSql } from './nodes.ts';
-import type { Comparison, ExpressionNode, ParamNode, RelationNode, SelectNode, Source } from './nodes.ts';
+import type {
+  ColumnNode,
+  CombinedSource,
+  Comparison,
+  ExpressionNode,
+  ParamNode,
+  RelationNode,
+  SelectNode,
+  Source,
+} from './nodes.ts';
+import { chainOf, readsWhole } from './sets.ts';
 
 /**
  * For which rows of a table a condition is true: for `every` one, for `none` (it is false or NULL), or for `some`, where it hangs on
@@ -62,9 +72,14 @@ interface Memo {
   /** Of the negation of a part. */
   readonly negated: Map<object, Holds>;
   readonly hangs: Map<object, boolean>;
-  /** Of a query: whether what rows it finds hangs on the row. Its value is remembered in `hangs`. */
+  /** Of a query: whether what rows it finds hangs on the row. */
   readonly exists: Map<object, boolean>;
+  /** The same where what it gives counts too. */
+  readonly value: Map<object, boolean>;
   readonly finds: Map<object, Holds>;
+  readonly wholes: Map<object, WholeHangs>;
+  /** Of queries put together, by the column that is looked for: `null` for no answer. */
+  readonly itself: Map<object, Map<string, 'every' | 'unknown' | null>>;
   readonly neverNull: Map<object, boolean>;
   /** The row of a query on the table itself, one for each source, so that its answers are remembered too. */
   readonly rows: Map<object, Row>;
@@ -81,7 +96,10 @@ function memoOf(row: Row): Memo {
       negated: new Map(),
       hangs: new Map(),
       exists: new Map(),
+      value: new Map(),
       finds: new Map(),
+      wholes: new Map(),
+      itself: new Map(),
       neverNull: new Map(),
       rows: new Map(),
     };
@@ -91,7 +109,7 @@ function memoOf(row: Row): Memo {
   return memo;
 }
 
-function once<V>(answers: Map<object, V>, part: object, answer: () => V): V {
+function once<K, V>(answers: Map<K, V>, part: K, answer: () => V): V {
   let found = answers.get(part);
 
   if (found === undefined) answers.set(part, (found = answer()));
@@ -143,6 +161,12 @@ function judge(node: ExpressionNode, row: Row, negated: boolean): Holds {
     case 'equals-hash':
     case 'sql':
       return hanging(node);
+    // Only true, false and NULL are a condition. Any other value stands beside something, and what a comparison says of two of
+    // them only the database knows.
+    case 'constant':
+      if (typeof node.value === 'boolean') return turned(node.value ? 'every' : 'none');
+
+      return node.value === null ? turned('none') : 'unknown';
     case 'logic':
       // A negated `and` is the `or` of the negated parts, and the other way round.
       return ((node.operator === 'and') === !negated ? all : any)(node.parts.map((part) => truth(part, row, negated)));
@@ -163,6 +187,8 @@ function judge(node: ExpressionNode, row: Row, negated: boolean): Holds {
 
       if (right.kind === 'param' && typeof right.value === 'boolean') return besideBoolean(operator, right.value, left, row);
       if (equal(left, right)) return besideItself(operator, left, neverNull(left, row));
+      // A column of queries put together may give the other side itself.
+      if (right.kind !== 'param' && (mayGive(left, right, row) || mayGive(right, left, row))) return 'unknown';
       // A constant condition on a side is written without its column: the other side is compared with `true` or `false`.
       const fixed = constantValue(right, row);
 
@@ -289,9 +315,9 @@ function hangs(node: Below, row: Row): boolean {
         const { source, name } = node;
 
         if (rowAt(source, row)) return true;
-        if (source.kind !== 'derived') return false;
 
-        return outputsNamed(source.query, name).some((of) => hangs(of, row));
+        // A column of queries put together stands only in their own order, which what they give is judged with.
+        return source.kind === 'derived' && columnHangs(source.query, name, row);
       }
 
       case 'revealed':
@@ -299,8 +325,9 @@ function hangs(node: Below, row: Row): boolean {
         return hangs(node.of, row);
       case 'sql':
         return node.parts.some((part) => hangs(part, row));
+      // Computed from many rows: one of the queries that gives the row in one of them is enough.
       case 'aggregate':
-        return hangs(node.of, row);
+        return hangs(node.of, row) || anyColumnHangs(node.of, row);
       case 'select':
         return reaches(node, row, 'value');
       case 'count-of':
@@ -315,6 +342,8 @@ function hangs(node: Below, row: Row): boolean {
       case 'related':
       case 'rows':
       case 'all':
+      // The same for every row.
+      case 'constant':
         return false;
       case 'logic':
       case 'not':
@@ -367,7 +396,8 @@ function partHangs(node: ConditionNode, row: Row): boolean {
     case 'exists':
       return reaches(node.query, row, 'exists');
     case 'coalesce':
-      return anyHangs(node.of, node.fallback);
+      // The second counts only where the first can be NULL.
+      return anyHangs(node.of) || (!neverNull(node.of, row) && anyHangs(node.fallback));
     default:
       node satisfies never;
 
@@ -390,7 +420,11 @@ function reaches(query: SelectNode, row: Row, use: 'value' | 'exists'): boolean 
     const sources = [from, ...joins.map((joined) => joined.source)];
 
     return (
-      sources.some((source) => source.kind === 'derived' && reaches(source.query, row, 'exists')) ||
+      sources.some(
+        (source) =>
+          (source.kind === 'derived' && reaches(source.query, row, 'exists')) ||
+          (source.kind === 'combined' && wholeReaches(source, row, use)),
+      ) ||
       anyHangs([where, having, ...group, ...joins.map((joined) => joined.on)]) ||
       ((use === 'value' || aggregated) && anyHangs(outputs(query))) ||
       (use === 'value' && (limit !== undefined || !!offset) && anyHangs(order.map(({ by }) => by)))
@@ -398,11 +432,142 @@ function reaches(query: SelectNode, row: Row, use: 'value' | 'exists'): boolean 
   };
 
   // A query that another one reads like a table is asked for by each that does.
-  return use === 'exists' ? once(memoOf(row).exists, query, judged) : judged();
+  return once(memoOf(row)[use], query, judged);
 }
 
-const outputsNamed = (query: SelectNode, name: string): readonly ExpressionNode[] =>
-  query.columns === 'all' ? [] : query.columns.filter((out) => out.name === name).map(({ of }) => of);
+/** Of queries put together: for which of them a condition on their rows, or on one of their columns, hangs on the row. */
+interface WholeHangs {
+  /** Whether the rows do, after each of the queries. */
+  readonly rows: readonly boolean[];
+  readonly value: (name: string) => boolean;
+}
+
+/**
+ * SECURITY: after `union()` and `unionAll()` what hangs on the row is what every query that can find a row hangs on: one that does not
+ * gives its rows for every row. After `intersect()` and `except()` one side is enough, but not by a value both sides select: `u.id`
+ * beside `u.id` is always the same.
+ */
+function wholeHangs(source: CombinedSource, row: Row): WholeHangs {
+  return once(memoOf(row).wholes, source, () => {
+    const { queries, operators } = chainOf(source);
+    const names = [...new Set(queries.flatMap((query) => namesOfOutputs(query)))];
+    let found = finds(queries[0]!, row) !== 'none';
+    /** What the queries before give under the name. */
+    const given = new Map(names.map((name) => [name, found ? behind(outputsNamed(queries[0]!, name)) : []]));
+    const values = new Map(names.map((name) => [name, columnHangs(queries[0]!, name, row)]));
+    let hanging = reaches(queries[0]!, row, 'exists');
+    const rows = [hanging];
+
+    for (const [index, operator] of operators.entries()) {
+      const query = queries[index + 1]!;
+      const other = finds(query, row) !== 'none';
+      const compared = operator === 'intersect' || operator === 'except';
+      const either = (before: boolean, after: boolean): boolean => (!found || before) && (!other || after);
+
+      // What leaves out nothing changes nothing.
+      if (operator === 'except' && !other) {
+        rows.push(hanging);
+        continue;
+      }
+
+      hanging = compared ? hanging || reaches(query, row, 'exists') : either(hanging, reaches(query, row, 'exists'));
+
+      for (const name of names) {
+        const before = given.get(name)!;
+        const more = other ? behind(outputsNamed(query, name)) : [];
+        const shared = compared && before.some((one) => more.some((two) => equal(one, two)));
+        const value = columnHangs(query, name, row);
+
+        values.set(name, compared ? !shared && (values.get(name)! || value) : either(values.get(name)!, value));
+        given.set(name, [...before, ...more]);
+        if (compared && values.get(name)) hanging = true;
+      }
+
+      if (operator === 'intersect') found &&= other;
+      else if (operator !== 'except') found ||= other;
+      rows.push(hanging);
+    }
+
+    return { rows, value: (name) => values.get(name) ?? false };
+  });
+}
+
+/** Whether a column of a query that is read like a table hangs on the row. */
+function columnHangs({ columns, from }: SelectNode, name: string, row: Row): boolean {
+  if (columns !== 'all') return columns.some((out) => out.name === name && hangs(out.of, row));
+
+  return from.kind === 'combined' && wholeHangs(from, row).value(name);
+}
+
+/** Whether any query that a column in the expression comes from makes it hang on the row. */
+const anyColumnHangs = (node: Below, row: Row): boolean =>
+  some(node, (part) => {
+    const { source, name } = part as Partial<ColumnNode>;
+
+    if (part.kind !== 'column') return false;
+    if (source!.kind === 'combined') return chainOf(source!).queries.some((query) => givenHangs(query, name!, row));
+
+    return source!.kind === 'derived' && givenHangs(source!.query, name!, row);
+  });
+
+const givenHangs = (query: SelectNode, name: string, row: Row): boolean => outputsNamed(query, name).some((of) => hangs(of, row));
+
+/** Of the query itself, or of the first one it puts together: all of them give the same names. */
+function namesOfOutputs(query: SelectNode): readonly string[] {
+  let node = query;
+
+  while (node.columns === 'all' && node.from.kind === 'combined') node = node.from.left;
+
+  return node.columns === 'all' ? [] : node.columns.map(({ name }) => name);
+}
+
+/**
+ * The expressions that the values of these come from: a column of a query that is read like a table, or of queries put together, is
+ * what is selected there.
+ */
+function behind(of: readonly ExpressionNode[]): readonly ExpressionNode[] {
+  // A set grows while it is gone through, and holds what is asked for twice once.
+  const all = new Set(of);
+
+  for (const one of all) {
+    if (one.kind !== 'column') continue;
+    const { source, name } = one;
+    const queries = source.kind === 'combined' ? chainOf(source).queries : source.kind === 'derived' ? [source.query] : [];
+
+    for (const query of queries) for (const next of outputsNamed(query, name)) all.add(next);
+  }
+
+  return [...all];
+}
+
+/** Whether the side is a column of queries put together that one of them may fill with `other`, which names the row. */
+function mayGive(side: ExpressionNode, other: ExpressionNode, row: Row): boolean {
+  if (side.kind !== 'column' || !hangs(other, row)) return false;
+  const { source } = side;
+  const whole = source.kind === 'combined' || (source.kind === 'derived' && readsWhole(source.query));
+
+  return whole && behind([side]).some((of) => equal(of, other));
+}
+
+/** What the queries find hangs on the row, and where their values count, what they give. */
+function wholeReaches(source: CombinedSource, row: Row, use: 'value' | 'exists'): boolean {
+  const { rows, value } = wholeHangs(source, row);
+
+  return rows.at(-1)! || (use === 'value' && namesOfOutputs(source.left).some(value));
+}
+
+/** Of a query that puts others together, what each of them gives. */
+function outputsNamed(query: SelectNode, name: string): readonly ExpressionNode[] {
+  // A set grows while it is gone through, and holds a query that is asked for twice once.
+  const queries = new Set([query]);
+  const found: ExpressionNode[] = [];
+
+  for (const { columns, from } of queries)
+    if (columns !== 'all') found.push(...columns.filter((out) => out.name === name).map(({ of }) => of));
+    else if (from.kind === 'combined') for (const of of chainOf(from).queries) queries.add(of);
+
+  return found;
+}
 
 /** A comparison with `true` or `false`; `false` is the smaller one. */
 function besideBoolean(operator: Comparison, value: boolean, of: ExpressionNode, row: Row): Holds {
@@ -451,7 +616,8 @@ function finds(query: SelectNode, row: Row): Holds {
 
 function findsAny(query: SelectNode, row: Row): Holds {
   const { group, columns, joins } = query;
-  const from = (source: Source): Holds => (source.kind === 'derived' ? finds(source.query, row) : 'unknown');
+  const from = (source: Source): Holds =>
+    source.kind === 'derived' ? finds(source.query, row) : source.kind === 'combined' ? findsWhole(source, row) : 'unknown';
   let sources = from(query.from);
 
   for (const { type, source, on } of joins) {
@@ -478,6 +644,27 @@ function findsAny(query: SelectNode, row: Row): Holds {
   return having ? all([rows, having]) : rows;
 }
 
+/** Whether several queries put together find a row. */
+function findsWhole(source: CombinedSource, row: Row): Holds {
+  const { queries, operators } = chainOf(source);
+  let found = finds(queries[0]!, row);
+
+  for (const [index, operator] of operators.entries()) {
+    const query = queries[index + 1]!;
+    const other = finds(query, row);
+
+    if (operator === 'intersect' || operator === 'except') {
+      if (found === 'none' || (operator === 'except' && other === 'none')) continue;
+      // Which rows both have, or only one, is not known.
+      const hanging = wholeHangs(source, row).rows[index + 1]!;
+
+      found = operator === 'intersect' && other === 'none' ? 'none' : hanging ? 'some' : 'unknown';
+    } else found = any([found, other]);
+  }
+
+  return found;
+}
+
 const outputs = (query: SelectNode): readonly ExpressionNode[] =>
   query.columns === 'all' ? [] : query.columns.map(({ of }) => of);
 
@@ -485,9 +672,25 @@ const outputs = (query: SelectNode): readonly ExpressionNode[] =>
 function inItself(left: ExpressionNode, query: SelectNode, row: Row): 'every' | 'unknown' | undefined {
   const { from, columns, joins, where, having, limit, offset } = query;
 
+  // Its order, or an offset of 0, leaves out nothing.
+  if (from.kind === 'combined' && columns === 'all' && !joins.length && !where && limit === undefined && !offset) {
+    // Remembered by the name alone, so only for the columns of the one row.
+    if (left.kind !== 'column' || left.source !== row.source) return wholeItself(left, from, row);
+    const answers = once(memoOf(row).itself, query, () => new Map());
+
+    return once(answers, left.name, () => wholeItself(left, from, row) ?? null) ?? undefined;
+  }
+
   const own = left.kind === 'column' ? rowAt(left.source, row) : undefined;
 
   if (left.kind !== 'column' || !own) return undefined;
+  // Read like a table, queries put together are what they are on their own.
+  if (from.kind === 'derived' && readsWhole(from.query) && !joins.length && !where && !having && limit === undefined && !offset) {
+    const [only, ...more] = columns === 'all' ? [] : columns;
+
+    if (only && !more.length && only.of.kind === 'column' && only.of.source === from) return inItself(left, from.query, row);
+  }
+
   const table = own.source.kind === 'source' ? own.source.table : own.table;
 
   if (from.kind !== 'source' || from.table !== table) return undefined;
@@ -506,6 +709,30 @@ function inItself(left: ExpressionNode, query: SelectNode, row: Row): 'every' | 
   if (chosen === 'some' || chosen === 'none') return undefined;
 
   return chosen === 'every' && neverNull(left, row) ? 'every' : 'unknown';
+}
+
+/** {@link inItself} for several queries put together. */
+function wholeItself(left: ExpressionNode, source: CombinedSource, row: Row): 'every' | 'unknown' | undefined {
+  const { queries, operators } = chainOf(source);
+
+  // One of them gives the value of the row itself, so the row may always be in the list, or never.
+  const itself = (query: SelectNode): boolean =>
+    namesOfOutputs(query).some((name) => behind(outputsNamed(query, name)).some((of) => equal(of, left)));
+
+  if (queries.some(itself)) return 'unknown';
+  let found = inItself(left, queries[0]!, row);
+
+  for (const [index, operator] of operators.entries()) {
+    const query = queries[index + 1]!;
+    const other = inItself(left, query, row);
+
+    if (operator === 'intersect') found = found && other && (found === other ? found : 'unknown');
+    // Every row but some, unless there are none of these.
+    else if (operator === 'except') found = finds(query, row) === 'none' ? found : undefined;
+    else found = found === 'every' || other === 'every' ? 'every' : (found ?? other);
+  }
+
+  return found;
 }
 
 type Below = ExpressionNode | ParamNode | null | undefined;
@@ -538,6 +765,8 @@ function neverNull(node: Below, row: Row): boolean {
 
 function judgeNeverNull(node: ExpressionNode | ParamNode, row: Row): boolean {
   switch (node.kind) {
+    case 'constant':
+      return node.value !== null;
     case 'param':
     case 'null-check':
     case 'exists':

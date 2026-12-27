@@ -12,7 +12,7 @@ const database = join(import.meta.dirname, '../..');
 
 /** Every kind of thing a class can return: a database, and a query at each of its steps. */
 const CASES = `import { Connections as AppConnections, Database as Old, type Connection, type Generated, type JsonColumn, type ModuleDatabase, type Secret, type Timestamp, type Transaction } from '@marmeon/database';
-import { all, and, coalesce, Connections, countOf, cursorPaginate, Database, databaseOf, exists, has, many, not, one, or, paginate, related, sql, type CursorEncrypter } from '@marmeon/database/query';
+import { all, and, coalesce, Connections, constant, countOf, cursorPaginate, Database, databaseOf, exists, has, many, not, one, or, paginate, related, sql, type CursorEncrypter } from '@marmeon/database/query';
 
 declare module '@marmeon/database' {
   interface Tables { users: Users; posts: Posts; audits: { id: number } }
@@ -88,6 +88,11 @@ export class Whole {
   after(encrypter: CursorEncrypter) { return cursorPaginate(this.picked(), { column: 'at', encrypter }); }
   locked() { return this.picked().forUpdate({ skipLocked: true }); }
   streamed() { return this.picked().stream(); }
+  together() { return this.picked().union((db) => db.from('posts').select((p) => ({ id: p.id, at: constant(new Date()) }))); }
+  sorted() { return this.together().orderBy((r) => r.at, 'desc').limit(3); }
+  feed() { return this.#db.from('users').select((u) => ({ kind: constant('user'), id: u.id, p: u.password.reveal() })).unionAll((db) => db.from('posts').select((p) => ({ kind: constant('post'), id: p.id, p: constant(null) }))); }
+  ofFeed() { return this.#db.from({ f: this.feed() }); }
+  without() { return this.#db.from('posts').except(() => this.#db.from('posts').where((p) => p.id.gt(1))).intersect((db) => db.from('posts')); }
   db() { return this.#db; }
 }
 export class Mine {
@@ -131,11 +136,13 @@ export const other = (c: Connections) => databaseOf(c, 'reporting');
 `;
 
 /** Helpers that take a query. */
-const HELPER = `import { coalesce, Database, sql, type Condition, type Expr, type SelectQuery, type SqlExpr, type TableSelectQuery, type UpsertQuery, type WriteQuery, type WrittenRows } from '@marmeon/database/query';
+const HELPER = `import { coalesce, Database, sql, type Combined, type Condition, type Expr, type Selected, type SelectQuery, type SqlExpr, type TableSelectQuery, type UpsertQuery, type WriteQuery, type WrittenRows } from '@marmeon/database/query';
 import type { Tables } from '@marmeon/database';
 export const firstTwo = <Row>(query: SelectQuery<Row>) => query.limit(2).rows();
 export const ids = (query: SelectQuery<{ id: number }>) => query;
 export const recent = <Row, Sel>(query: TableSelectQuery<Tables, 'users', Row, Sel>) => query.orderBy((u) => u.at, 'desc');
+export const twice = <DB, Row, Sel>(query: Selected<DB, Row, Sel>) => query.unionAll(() => query as never);
+export const newest = <DB>(query: Combined<DB, { id: number }>) => query.orderBy((r) => r.id, 'desc');
 export const upper = (of: Expr<string | null>): SqlExpr<string> => sql<string>\`upper(\${of})\`;
 export const orZero = (of: Expr<number | null>) => coalesce(of, 0);
 export const isIn = (of: Expr<number>, query: SelectQuery<{ id: number }>): Condition => of.in(query);

@@ -35,12 +35,15 @@ import {
   type OutputNode,
   type ParamNode,
   type SelectNode,
+  type SetOperator,
   type Source,
   type SqlNode,
 } from './nodes.ts';
 import { asJson, checkText, hashParam, mixedIn, mixedOut, paramOf, partOf, rootAsJson } from './operands.ts';
 import { lockOf, signalOf } from './options.ts';
 import { render, renderSql } from './render.ts';
+import type { Combined as CombinedType, Selected as SelectedType } from './set-types.ts';
+import { wholeOf } from './sets.ts';
 import { templateTexts } from './sql.ts';
 import { runStatement, usableMetadata } from './statement.ts';
 import { checkStreams, optional, streamedRows } from './stream.ts';
@@ -248,6 +251,9 @@ class Expression extends BuilderObject implements Members<Expr<unknown>>, Member
 
 const isQuery = (value: unknown): value is Unawaited => value instanceof Unawaited;
 
+/** Whether a query puts the rows of several together, so that a row of it is not one of a table. */
+const isCombined = (query: Unawaited): boolean => query instanceof CombinedQuery;
+
 /** The tree of a query that has its columns: on named sources a query is none before its `select()`. */
 function selecting(query: Unawaited, taker: string): SelectNode {
   if (query instanceof FromQuery) throw new TypeError(`${taker} takes a query that knows what it selects: call select() first.`);
@@ -452,7 +458,14 @@ abstract class Unawaited extends BuilderObject {
 
 /** The same kind of query over another tree. */
 function next<Q extends Unawaited>(query: Q, node: SelectNode): Q {
-  const Kind = query instanceof TableQuery ? TableQuery : query instanceof FromQuery ? FromQuery : SelectQuery;
+  const Kind =
+    query instanceof TableQuery
+      ? TableQuery
+      : query instanceof FromQuery
+        ? FromQuery
+        : query instanceof CombinedQuery
+          ? CombinedQuery
+          : SelectQuery;
 
   return new Kind(OWN, connectionOf(query), node) as Unawaited as Q;
 }
@@ -461,7 +474,7 @@ function next<Q extends Unawaited>(query: Q, node: SelectNode): Q {
 const givesOneRow = ({ limit, group, columns }: SelectNode): boolean =>
   (limit !== undefined && limit <= 1) || (!group.length && columns !== 'all' && columns.some(({ of }) => holdsAggregate(of)));
 
-class SelectQuery extends Unawaited implements Members<QueryType<unknown>> {
+class SelectQuery extends Unawaited implements Members<QueryType<unknown>>, Members<SelectedType<unknown, unknown>> {
   distinct(): this {
     return next<this>(this, select({ ...nodeIn(this), distinct: true }));
   }
@@ -504,6 +517,29 @@ class SelectQuery extends Unawaited implements Members<QueryType<unknown>> {
     if (nodeIn(this).lock) throw new TypeError('A query takes one lock: call forUpdate() or forShare() once.');
 
     return next<this>(this, select({ ...nodeIn(this), lock }));
+  }
+
+  union(branch: unknown): CombinedQuery {
+    return this.#with('union', branch);
+  }
+
+  unionAll(branch: unknown): CombinedQuery {
+    return this.#with('unionAll', branch);
+  }
+
+  intersect(branch: unknown): CombinedQuery {
+    return this.#with('intersect', branch);
+  }
+
+  except(branch: unknown): CombinedQuery {
+    return this.#with('except', branch);
+  }
+
+  /** The other query starts on the connection of this one. */
+  #with(operator: SetOperator, branch: unknown): CombinedQuery {
+    const connection = connectionOf(this);
+
+    return new CombinedQuery(OWN, connection, wholeOf(operator, nodeIn(this), branchOf(operator, branch, connection)));
   }
 
   rows(options?: unknown): Promise<Record<string, unknown>[]> {
@@ -570,6 +606,50 @@ class TableQuery extends SelectQuery implements Members<TableQueryType<Record<st
   select(columns: Computed): TableQuery {
     return next<TableQuery>(this, selected(nodeIn(this), this.#columns(), columns));
   }
+}
+
+/** What `union()` and its siblings give: its order and its limit are those of the whole. */
+class CombinedQuery extends SelectQuery implements Members<CombinedType<unknown, unknown, unknown>> {
+  orderBy(by: Condition, direction?: unknown, options?: unknown): this {
+    const node = nodeIn(this);
+
+    return next<this>(this, ordered(node, columnsOf(node.from), by, direction, options));
+  }
+
+  override distinct(): never {
+    throw new TypeError(
+      'distinct() is no part of queries put together: union(), intersect() and except() give each row once already. After unionAll(), use union() instead.',
+    );
+  }
+
+  override forUpdate(): never {
+    return unlocked('forUpdate');
+  }
+
+  override forShare(): never {
+    return unlocked('forShare');
+  }
+}
+
+function unlocked(method: string): never {
+  throw new TypeError(
+    `${method}() locks the rows of one query, and this one puts those of several together: lock them with a query of their own first.`,
+  );
+}
+
+/** The query a callback of `union()` or a sibling gives. */
+function branchOf(operator: SetOperator, branch: unknown, connection: Connection): SelectNode {
+  if (typeof branch !== 'function')
+    throw new TypeError(
+      `${operator}() takes a function that gives the other query, ${operator}((db) => db.from('users')), not ${isQuery(branch) ? 'the query itself' : returned(branch)}.`,
+    );
+  const given: unknown = branch(new Root(OWN, connection));
+
+  if (isQuery(given)) return selecting(given, `${operator}()`);
+  if (given instanceof Promise)
+    throw new TypeError(`The function of ${operator}() is async, or runs its query: it gives the query itself, without rows().`);
+  refuseForeign(given);
+  throw new TypeError(`The function of ${operator}() gives the other query: it returned ${returned(given)}.`);
 }
 
 class FromQuery extends Unawaited implements Members<FromType<unknown, {}>> {
@@ -717,7 +797,7 @@ export class Root extends BuilderObject {
 }
 
 // SECURITY: nobody puts a method or a `constructor` of their own in front of one of the builder's.
-for (const made of [BuilderObject, Expression, Unawaited, SelectQuery, TableQuery, FromQuery, Root]) {
+for (const made of [BuilderObject, Expression, Unawaited, SelectQuery, TableQuery, CombinedQuery, FromQuery, Root]) {
   Object.freeze(made);
   Object.freeze(made.prototype);
 }
@@ -808,6 +888,7 @@ export {
   connectionOf,
   Expression,
   filtered,
+  isCombined,
   isQuery,
   nodeOf,
   ordered,

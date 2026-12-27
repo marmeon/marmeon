@@ -609,6 +609,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       ['a table', users()],
       ['named sources', loose.from({ u: 'twin_users' })],
       ['a selection', loose.from({ u: 'twin_users' }).select(({ u }: any) => ({ id: u.id }))],
+      ['queries put together', users().unionAll(() => users())],
     ];
     const anExpression = () => {
       let found: any;
@@ -685,16 +686,21 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
           'constructor',
           'asValue',
           'distinct',
+          'except',
           'first',
           'firstOrThrow',
           'forShare',
           'forUpdate',
+          'intersect',
           'limit',
           'offset',
           'rows',
           'stream',
+          'union',
+          'unionAll',
         ],
       ],
+      CombinedQuery: [OF_A_CLASS, ['constructor', 'distinct', 'forShare', 'forUpdate', 'orderBy']],
       TableQuery: [OF_A_CLASS, ['constructor', 'orderBy', 'select', 'where', 'whereIf']],
       FromQuery: [
         OF_A_CLASS,
@@ -737,7 +743,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
     it('cannot put a `constructor`, a method or a static in front of one of the builder', () => {
       const all = [...everyPrototype()];
 
-      expect(all).toHaveLength(19);
+      expect(all).toHaveLength(20);
       // Every member by name: a new one that gives or takes a tree has to be added here.
       expect(
         Object.fromEntries(
