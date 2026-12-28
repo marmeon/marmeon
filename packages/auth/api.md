@@ -1246,12 +1246,12 @@ export declare function combineFactors(...sources: readonly TwoFactorState[]): T
 // confirmedPassword
 export declare function confirmedPassword<const N extends RouteNameInput = never>(options?: ConfirmedPasswordOptions<N>): MiddlewareClass<Authenticated, {}>;
 // credentialWriter
-export declare function credentialWriter(db: Connection<any> | Transaction<any>, options?: {
+export declare function credentialWriter(db: Connection<any> | Transaction<any> | BuilderDatabase, options?: {
     table?: string;
 }): CredentialWriter;
 export declare function credentialWriter<U extends {
     readonly id: string | number;
-}>(db: Connection<any> | Transaction<any>, options: {
+}>(db: Connection<any> | Transaction<any> | BuilderDatabase, options: {
     table: string;
 }): CredentialWriter<U>;
 // defineGuard
@@ -1303,6 +1303,11 @@ export declare function verified<const N extends RouteNameInput = never>(options
 ### Referenced, not exported
 
 ```ts
+// BuilderDatabase
+interface BuilderDatabase {
+    from(source: never): unknown;
+    run(statement: never): Promise<number>;
+}
 // ChallengeError
 export type ChallengeError = {
     readonly kind: 'no-challenge';

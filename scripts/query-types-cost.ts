@@ -24,7 +24,7 @@ const visibleTo = (tables: number, module: number): number[] =>
   Array.from({ length: tables }, (_, i) => i).filter((i) => Math.floor(i / owned(tables)) === module || i % owned(tables) === 1);
 
 /** A schema of `tables` tables as apps have them: a generated id, foreign keys and their relations, nullable text, times; every tenth has a secret. */
-function schema(tables: number, source: string): string {
+export function schema(tables: number, source: string): string {
   const names = Array.from({ length: tables }, (_, i) => i);
   const table = (i: number) =>
     `export interface T${i} { id: Generated<number>; parent_id: number; owner_id: number | null; name: string; title: string | null; ` +
@@ -179,15 +179,6 @@ async function instantiations(directory: string, tables: number, queries: number
 
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, 'schema.ts'), schema(tables, source));
-  writeFileSync(
-    join(directory, 'tsconfig.json'),
-    JSON.stringify({
-      extends: `${relative(directory, repo).replaceAll('\\', '/')}/tsconfig.base.json`,
-      include: ['*.ts'],
-      exclude: [],
-      compilerOptions: { noEmit: true },
-    }),
-  );
   for (let file = 0; file < files; file++) {
     const lines = [
       ...declared(root, source, file),
@@ -212,6 +203,20 @@ async function instantiations(directory: string, tables: number, queries: number
     writeFileSync(join(directory, `q${file}.ts`), `${lines.join('\n')}\n`);
   }
 
+  return countedIn(directory);
+}
+
+/** The instantiations `tsc` counts for the files of `directory`, which is inside the checkout. */
+export async function countedIn(directory: string): Promise<number> {
+  writeFileSync(
+    join(directory, 'tsconfig.json'),
+    JSON.stringify({
+      extends: `${relative(directory, repo).replaceAll('\\', '/')}/tsconfig.base.json`,
+      include: ['*.ts'],
+      exclude: [],
+      compilerOptions: { noEmit: true },
+    }),
+  );
   const { stdout } = await promisify(execFile)(
     join(repo, 'node_modules/.bin/tsc'),
     ['-p', directory, '--singleThreaded', '--extendedDiagnostics'],

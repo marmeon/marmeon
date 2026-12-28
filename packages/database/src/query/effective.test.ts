@@ -6,6 +6,7 @@ import { and, coalesce, exists, nodeOf, not, or, sql } from './builder.ts';
 import { constant, countOf, databaseOf, has } from './index.ts';
 import { rowOf, truth, type Row } from './effective.ts';
 import {
+  alive,
   column,
   compare,
   derived,
@@ -406,6 +407,33 @@ describe.each(drivers)('what a condition is said to hold for, on %s', (driver) =
     // Most of them run.
     expect(ran).toBeGreaterThan((driver === 'sqlite' ? checked.length : 300) * 3 * 0.75);
   });
+});
+
+it('knows that a row is alive of the row itself alone', () => {
+  const [of, other] = [source('t', 't', false), source('t', 'u', true)];
+  const row = (softDeletes?: boolean): Row => ({
+    source: of,
+    nullable: () => true,
+    ...(softDeletes === undefined ? {} : { softDeletes }),
+  });
+  const id = compare('eq', column(of, 'id'), param(1));
+
+  expect(truth(alive(of), row(true))).toBe('some');
+  expect(truth(alive(of), row(false))).toBe('every');
+  expect(truth(alive(of), row())).toBe('unknown');
+  expect(truth(alive(other), row(true))).toBe('unknown');
+  expect(truth(logic('and', [alive(of), id]), row(false))).toBe('some');
+  expect(truth(logic('or', [alive(of), id]), row(false))).toBe('every');
+  // Named in a query inside another one, it is of the row outside: whether the inner one finds a row then hangs on that row.
+  const elsewhere = existsNode(select({ from: source('t', 'v', true) }));
+
+  const inner = existsNode(select({ from: other, where: logic('or', [alive(of), elsewhere]) }));
+
+  expect(truth(compare('lt', inner, param(1)), row(true))).toBe('some');
+  // Of the rows of another query it says nothing about this one.
+  expect(truth(existsNode(select({ from: other, where: alive(other) })), row(true))).toBe(
+    truth(existsNode(select({ from: other })), row(true)),
+  );
 });
 
 /**

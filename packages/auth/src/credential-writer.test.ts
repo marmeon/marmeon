@@ -1,5 +1,6 @@
 import { TestClock } from '@marmeon/core/testing';
 import { sql, type Connections } from '@marmeon/database';
+import { databaseOf, Repository } from '@marmeon/database/query';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { drivers, migratedConnections } from './__fixtures__/databases.ts';
 import { credentialWriter } from './credential-writer.ts';
@@ -226,5 +227,60 @@ describe.each(drivers)('credentialWriter on %s', (driver) => {
     for (const table of ['users; drop table users', 'Users', '"users"', 'a.b', '', '1users']) {
       expect(() => credentialWriter(db(), { table }), table).toThrow(TypeError);
     }
+  });
+
+  describe('on the Database of the query builder', () => {
+    class Accounts extends Repository<'accounts', any> {
+      static table = 'accounts' as const;
+      writer() {
+        return credentialWriter(this.db, { table: 'accounts' });
+      }
+    }
+
+    it('writes what it writes on a connection', async () => {
+      for (const on of [credentialWriter(databaseOf(connections), { table: 'accounts' }), new Accounts(connections).writer()]) {
+        expect(await on.updatePasswordHash(1, NEW, { expected: OLD, sessionKey: NEXT_KEY, expectedSessionKey: KEY })).toBe(true);
+        expect(await row(1)).toMatchObject({ password: NEW, session_key: NEXT_KEY });
+        // The clock of the app, which is years ahead.
+        expect(Math.abs((await stamped(1)) - clock.now())).toBeLessThan(60_000);
+        expect(await on.updatePasswordHash(1, OLD, { expected: OLD })).toBe(false);
+        expect(await on.updateSessionKey(2, OTHER_KEY, null)).toBe(true);
+        expect(await on.updateEverySessionKey(KEY)).toMatchObject({ accounts: 2 });
+        await sql`update accounts set password = ${OLD}, session_key = null where id = 2`.execute(db());
+        await sql`update accounts set password = ${OLD} where id = 1`.execute(db());
+      }
+    });
+
+    it('joins the transaction around it and the one the repository is bound to', async () => {
+      const inside = async (write: () => Promise<unknown>) => {
+        await write();
+        expect((await row(1)).password).toBe(NEW);
+        throw new Error('back');
+      };
+
+      await expect(
+        connections.transaction(() => inside(() => new Accounts(connections).writer().updatePasswordHash(1, NEW))),
+      ).rejects.toThrow('back');
+      expect((await row(1)).password).toBe(OLD);
+      await expect(
+        db()
+          .transaction()
+          .execute(async (trx) => {
+            await new Accounts(connections).using(trx).writer().updatePasswordHash(1, NEW);
+            expect(
+              (await sql<{ password: string }>`select password from accounts where id = 1`.execute(trx)).rows[0]!.password,
+            ).toBe(NEW);
+            throw new Error('back');
+          }),
+      ).rejects.toThrow('back');
+      expect((await row(1)).password).toBe(OLD);
+    });
+
+    it('refuses what is no connection, before anything is written', () => {
+      for (const given of [undefined, null, {}, connections, databaseOf(connections).from('accounts' as never), 'default'])
+        expect(() => credentialWriter(given as never, { table: 'accounts' })).toThrow(
+          'credentialWriter() takes the connection it writes on first: the `this.db` of a repository, a `Database`, or the trx of a transaction.',
+        );
+    });
   });
 });

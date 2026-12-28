@@ -191,9 +191,11 @@ describe('the text of sql`…`', () => {
     expect(part(`a${String.fromCharCode(0)}`)).toThrow('a text with NUL');
     expect(part({ a: 1 })).toThrow('this one is something else. Pass JSON as its text.');
     expect(part(Symbol('a'))).toThrow('this one is something else');
-    expect(part(kyselySql`1`)).toThrow('import `sql` from the entry point your `Database` comes from');
+    expect(part(kyselySql`1`)).toThrow('import `sql`, `Repository` and `Database` from the same entry point');
     // The other way round it is refused where Kysely asks the part for its node.
-    expect(() => kyselySql`${sql`1`}`.toOperationNode()).toThrow('import `sql` from the entry point your `Database` comes from');
+    expect(() => kyselySql`${sql`1`}`.toOperationNode()).toThrow(
+      'import `sql`, `Repository` and `Database` from the same entry point',
+    );
   });
 });
 
@@ -600,7 +602,10 @@ describe.each(drivers)('SQL of the app, on %s', (driver) => {
       await refuses(() => untyped.rows('select 1'), `rows() ${takes}`);
       await refuses(() => untyped.first(undefined), `first() ${takes}`);
       await refuses(() => untyped.run(['delete from twin_posts']), `run() ${takes}`);
-      await refuses(() => untyped.rows(kyselySql`select 1`), 'import `sql` from the entry point');
+      await refuses(
+        () => untyped.rows(kyselySql`select 1`),
+        'import `sql`, `Repository` and `Database` from the same entry point',
+      );
       await refuses(() => untyped.rows(db.from('twin_posts')), 'A query cannot be used as a value');
       await refuses(() => db.rows(sql`select 1 as a; select 2 as a`), 'holds a semicolon');
       let column: any;

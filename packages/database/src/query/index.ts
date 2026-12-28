@@ -3,6 +3,7 @@ export { constant } from './constant.ts';
 export { all, countOf, has, many, one, related } from './relations.ts';
 export { Database, databaseOf } from './database.ts';
 export { cursorPaginate, paginate } from './pages.ts';
+export { Repository } from './repository.ts';
 export { InvalidCursorError, pageQuery } from '../pagination.ts';
 export type {
   CheckPageRequest,
@@ -15,6 +16,7 @@ export type {
 } from '../pagination.ts';
 export type { Combined, Selected } from './set-types.ts';
 export type { LockOptions, RunOptions } from './options.ts';
+export type { RepositoryQuery } from './repository-types.ts';
 export type { QueryRoot, WritableTables } from './database.ts';
 export type {
   Condition,
@@ -44,4 +46,6 @@ export type {
   WrittenRows,
 } from './write-types.ts';
 export { Connections } from '../connections.ts';
-export type { Row } from '../types.ts';
+export { RecordNotFoundError } from '../repository-base.ts';
+export type { DuplicateError, PrimaryKeyOf } from '../repository-base.ts';
+export type { NewRow, Row, RowUpdate } from '../types.ts';

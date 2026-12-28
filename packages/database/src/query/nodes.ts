@@ -163,6 +163,14 @@ export interface AllNode {
   readonly before: readonly string[];
   readonly without: readonly string[];
 }
+/**
+ * That the row of a repository's table is not soft-deleted. Which tables have such rows is known when the text is written: where
+ * the table has none, the condition leaves out nothing.
+ */
+export interface AliveNode {
+  readonly kind: 'alive';
+  readonly of: TableSource;
+}
 export interface OutputNode {
   readonly kind: 'output';
   readonly name: string;
@@ -225,6 +233,7 @@ export type ExpressionNode =
   | RowsNode
   | KeyNode
   | AllNode
+  | AliveNode
   | SelectNode;
 export type Node = ExpressionNode | ParamNode | OutputNode | JoinNode | OrderNode | Source;
 
@@ -310,6 +319,8 @@ export const allOf = (
     without: Object.freeze([...without]),
   });
 
+export const alive = (of: TableSource): AliveNode => Object.freeze({ kind: 'alive', of });
+
 export const output = (name: string, of: ExpressionNode): OutputNode => Object.freeze({ kind: 'output', name, of });
 
 export const join = (type: JoinType, of: Source, on: ExpressionNode): JoinNode =>
@@ -321,6 +332,35 @@ export const order = (
   direction: OrderDirection,
   nulls: OrderNode['nulls'] = direction === 'asc' ? 'last' : 'first',
 ): OrderNode => Object.freeze({ kind: 'order', by, direction, nulls });
+
+/**
+ * `node` with every mention of the source `from` as one of `to`: a condition of one query, said of the rows of another. What does
+ * not mention it stays as it is, and a part mentioned twice stays one part.
+ */
+export function rebased<N>(node: N, from: Source, to: Source): N {
+  const made = new Map<unknown, unknown>([[from, to]]);
+  const walk = (value: unknown): unknown => {
+    const array = Array.isArray(value);
+
+    // Nodes are plain objects and arrays. A `Date`, bytes and the function of an origin are none.
+    if (!array && (typeof value !== 'object' || value === null || Object.getPrototypeOf(value) !== Object.prototype))
+      return made.get(value) ?? value;
+    if (made.has(value)) return made.get(value);
+    const entries = Object.entries(value as object).map(([name, part]) => [name, part, walk(part)] as const);
+    const same = entries.every(([, before, after]) => before === after);
+    const copy = same
+      ? value
+      : Object.freeze(
+          array ? entries.map(([, , after]) => after) : Object.fromEntries(entries.map(([name, , after]) => [name, after])),
+        );
+
+    made.set(value, copy);
+
+    return copy;
+  };
+
+  return walk(node) as N;
+}
 
 export function select(parts: Partial<Omit<SelectNode, 'kind' | 'from'>> & { readonly from: Source }): SelectNode {
   // Defaults of its own: a part that is not given must not be found on the prototype of the object.
@@ -401,6 +441,7 @@ export function below(node: ExpressionNode): readonly Below[] {
     case 'has':
     case 'rows':
     case 'all':
+    case 'alive':
       return [];
     default:
       node satisfies never;

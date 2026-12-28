@@ -104,6 +104,25 @@ describe('a tinker session (in-process)', () => {
     expect(tinker.names()).toContain('OrderRepository');
   });
 
+  it('finds the repositories of both entry points of @marmeon/database', async () => {
+    const own = tempDir('marmeon-tinker-repositories-');
+    const from = (path: string) => new URL(`../../../database/src/${path}`, import.meta.url).href;
+
+    for (const [name, table, path] of [
+      ['InvoiceRepository', 'invoices', 'index.ts'],
+      ['PostRepository', 'posts', 'query/index.ts'],
+    ] as const)
+      writeFileSync(
+        join(own, `${name}.ts`),
+        `import { Repository } from '${from(path)}';\nexport class ${name} extends Repository { static table = '${table}'; }\n`,
+      );
+    const tinker = new TinkerSession(
+      await createApplication({ root: own, discover: false, modules: [] }, { env: {}, override: (container) => container }),
+    );
+
+    expect(await tinker.repositoryNames()).toEqual(['invoices', 'posts']);
+  });
+
   it('puts the helpers on the context lazily and takes them away again', async () => {
     const tinker = new TinkerSession(app);
 

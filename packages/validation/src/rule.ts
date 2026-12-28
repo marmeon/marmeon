@@ -12,6 +12,7 @@ import type { ValidationContext } from '@marmeon/router';
 import * as engine from './engine.ts';
 import type { BuildContext, CheckAnswer, ConditionalFields, Confirmation, Engine, RuleMessage } from './engine.ts';
 import { anyOf, DIALECTS, isJsonValue, SchemaDraft, withNull, type JsonSchemaSide } from './json-schema.ts';
+import { HOLDS_VALUE, type HoldsValue } from './holds-value.ts';
 import type { TextKey } from './texts.ts';
 
 /** One part of a rule's pipe — built per validation (it may depend on the request), or left out (`undefined`). */
@@ -427,7 +428,24 @@ function databaseStep(
             );
           }
 
-          const repository = request.resolve(Repository) as RepositoryLike;
+          const repository = request.resolve(Repository) as RepositoryLike & Partial<HoldsValue>;
+
+          // Before its `query()` is called: the query of another builder takes none of the calls below.
+          if (typeof repository[HOLDS_VALUE] === 'function') {
+            const ignored = kind === 'unique' ? await options.ignore?.(request.ctx) : undefined;
+            const { where } = options;
+
+            return repository[HOLDS_VALUE]({
+              kind,
+              column,
+              value,
+              ...(ignored === undefined || ignored === null
+                ? {}
+                : { except: { column: options.ignoreColumn ?? 'id', value: ignored } }),
+              ...(where ? { narrow: (query) => where(query, request.ctx) } : {}),
+            });
+          }
+
           let query = repository.query() as any;
 
           // Soft-deleted rows hold the unique index too: they count for unique (not for exists).

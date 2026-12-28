@@ -30,6 +30,7 @@ import {
   source as tableSource,
 } from './nodes.ts';
 import type {
+  AliveNode,
   AggregateName,
   AggregateNode,
   CoalesceNode,
@@ -81,6 +82,7 @@ import { InvalidCursorError, keyNotSelected } from '../pagination.ts';
 import { EXACT_KEY, joinKeys } from '../relation-keys.ts';
 import { UnsupportedDriverError } from '../supported-driver.ts';
 import { relationIn, RELATION_CALLS } from './relation-names.ts';
+import { lookedUp, type Lookup, type LookupCondition } from './lookup.ts';
 import { checkSeekable, exactName, exactOf, placed as placedAt, rowsAfter, type Seek, type SeekColumn } from './seek.ts';
 import { checkSql, isPosition, joined, mayNameColumn, writesRows } from './sql.ts';
 import type { Written } from './statement.ts';
@@ -266,6 +268,8 @@ interface Use {
   readonly paging?: Paging;
   /** Another query's rows are compared with its own. */
   readonly compared?: boolean;
+  /** What a repository adds for a read of its own. */
+  readonly lookup?: Lookup | undefined;
 }
 
 /** One value of a selection before it has its name: what puts queries together may have to give it another form. */
@@ -310,6 +314,11 @@ export function renderPage(
   metadata: SchemaMetadata,
 ): Rendered & { readonly columns: readonly SeekColumn[]; readonly cursorBound: readonly unknown[] } {
   return new Rendering(metadata).page(query, seek);
+}
+
+/** The query with what a repository adds to it for a read of its own. */
+export function renderLookup(query: SelectNode, lookup: Lookup, metadata: SchemaMetadata): Rendered {
+  return new Rendering(metadata).statement(query, lookup);
 }
 
 /** An insert, update or delete, with the rows of its `returning()`. */
@@ -369,8 +378,8 @@ class Rendering {
     this.#dialect = dialectOf(metadata.driver);
   }
 
-  statement(query: SelectNode): Rendered {
-    const { text, outputs } = this.#select(query, 'output', { top: true });
+  statement(query: SelectNode, lookup?: Lookup): Rendered {
+    const { text, outputs } = this.#select(query, 'output', { top: true, lookup });
 
     return this.#finished(text, outputs);
   }
@@ -845,9 +854,9 @@ class Rendering {
   #selected(
     given: SelectNode,
     position: Position,
-    { placed = false, top = false, paging, compared = false }: Use = {},
+    { placed = false, top = false, paging, compared = false, lookup }: Use = {},
   ): WrittenSelect {
-    if (isBareWhole(given) && !paging && !placed) {
+    if (isBareWhole(given) && !paging && !placed && !lookup) {
       const whole = this.#combined(given.from, position, compared, top);
 
       this.#append(whole.parameters);
@@ -889,6 +898,11 @@ class Rendering {
       const exact = paging ? this.#exact(node, outputs, paging, sorting) : [];
 
       if (!node.distinct) list.push(...exact.map(({ text, name }) => `${text} as ${this.#dialect.quote(name)}`));
+      const keys = (lookup?.keys ?? []).map(({ column, alias }) => ({ name: alias, piece: this.#sought(node.from, column) }));
+
+      list.push(...keys.map(({ name, piece }) => `${piece.text} as ${this.#dialect.quote(name)}`));
+      // A statement selects something, also where only whether there is a row is asked.
+      if (!list.length) list.push(`1 as ${this.#dialect.quote('found')}`);
       scope.result = false;
       scope.visible = 1;
       const head = `select ${node.distinct ? 'distinct ' : ''}`;
@@ -924,7 +938,16 @@ class Rendering {
       const reveals = this.#reveals;
       const after = () => (paging?.after ? [this.#after(node, paging, sorting)] : []);
       const chosenBy = this.#where(node.where, conditions, 'where');
-      const where = [...(chosenBy ? [chosenBy] : []), ...(scope.grouped ? [] : after())].join(' and ');
+      const looked = (lookup?.where ?? []).map((condition) =>
+        lookedUp(
+          condition,
+          (name) => this.#lookedAt(node.from, name, condition),
+          (value) => this.#bind(value),
+          this.#dialect,
+          'json' in condition && condition.json === true && this.#sought(node.from, condition.column).type.class === 'json',
+        ),
+      );
+      const where = [...(chosenBy ? [chosenBy] : []), ...looked, ...(scope.grouped ? [] : after())].join(' and ');
       // Which rows there are was chosen by a secret. A `having` chooses groups only and leaves what is in each.
       const chosen = asked || this.#reveals > reveals;
 
@@ -962,7 +985,7 @@ class Rendering {
 
       return {
         text: sortsDistinct ? parts.join(' ') : `${head}${list.join(', ')}${rest}`,
-        outputs: [...outputs, ...exact].map(({ name, piece }, index) => ({
+        outputs: [...outputs, ...exact, ...keys].map(({ name, piece }, index) => ({
           name,
           piece: (outer && asked) || told[index] ? { ...piece, secret: true } : piece,
         })),
@@ -971,6 +994,21 @@ class Rendering {
     } finally {
       this.#scopes.pop();
     }
+  }
+
+  /** A column of its table that a repository looks a row up by, or compares in JavaScript: a secret key too, which it shows nobody. */
+  #sought(source: Source, name: string): Piece {
+    return this.#column({ kind: 'column', source, name }, 'column', 'lookup');
+  }
+
+  #lookedAt(source: Source, name: string, condition: LookupCondition): string {
+    const { text, type, label } = this.#sought(source, name);
+
+    // The other classes no expression compares, an enum say, are compared as the database does it.
+    if (type.class === 'json' && !('isNull' in condition) && !('json' in condition && condition.json))
+      assertComparable(type, label);
+
+    return text;
   }
 
   /** The query in the order of the page: by what its selection holds under the names. */
@@ -1001,7 +1039,7 @@ class Rendering {
   #exact(
     node: SelectNode,
     outputs: readonly Selected[],
-    { columns, found }: Paging,
+    { columns, found, inProcess }: Paging,
     sorting: Position,
   ): (Selected & { readonly text: string })[] {
     const { quote, driver } = this.#dialect;
@@ -1010,7 +1048,7 @@ class Rendering {
       const { by } = node.order[index]!;
       const { type, nullable, label } = outputs.find((out) => out.name === name)!.piece;
 
-      checkSeekable(name, by, type, label);
+      checkSeekable(name, by, type, label, inProcess);
       // `only_full_group_by` does not take a grouped expression inside a cast for the one of `group by`.
       const { grouped } = this.#scopes.at(-1)!;
       const operand = () => {
@@ -1734,6 +1772,8 @@ class Rendering {
 
       case 'key':
         return this.#key(node, position);
+      case 'alive':
+        return this.#alive(node, position);
       case 'all':
         throw new TypeError(UNKNOWN);
 
@@ -1906,6 +1946,13 @@ class Rendering {
       : `${left.text} = ${right.text}`;
 
     return condition(text, left.nullable || right.nullable, [left, right]);
+  }
+
+  #alive({ of }: AliveNode, position: Position): Piece {
+    if (!this.#metadata.softDeletes.has(of.table)) return { ...condition('1 = 1', false, []), always: true };
+    const deleted = this.#column({ kind: 'column', source: of, name: 'deleted_at' }, 'column', position);
+
+    return condition(`${deleted.text} is null`, false, [deleted]);
   }
 
   #constant({ value }: ConstantNode): Piece {

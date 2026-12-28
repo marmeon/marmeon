@@ -1,5 +1,6 @@
 // Type guarantees of `credentialWriter()` — checked by `tsc` (typecheck), never run.
-import type { Connection, Transaction } from '@marmeon/database';
+import type { Connection, ModuleDatabase, ModuleTables, Transaction } from '@marmeon/database';
+import { Repository, type Database, type QueryRoot } from '@marmeon/database/query';
 import { expectTypeOf } from 'vitest';
 import { credentialWriter, type CredentialWriter } from './credential-writer.ts';
 import type { PasswordHash } from './hashing.ts';
@@ -48,4 +49,47 @@ export async function credentialWriterTypes(db: Connection<any>, hash: PasswordH
 export function credentialWriterOnTransaction(trx: Transaction<{}>) {
   credentialWriter(trx);
   credentialWriter<NumberedUser>(trx, { table: 'office_users' });
+}
+
+class Users extends Repository<'users', { users: { id: number; password: string } }> {
+  static table = 'users' as const;
+  credentials(): CredentialWriter {
+    return credentialWriter(this.db);
+  }
+}
+
+/** The `Database` of the query builder is one too, the app's and the `this.db` of a repository. */
+export function credentialWriterOnBuilder(db: Database, users: Users) {
+  expectTypeOf(credentialWriter(db)).toEqualTypeOf<CredentialWriter<AuthUser>>();
+  expectTypeOf(users.credentials()).toEqualTypeOf<CredentialWriter<AuthUser>>();
+  credentialWriter<NumberedUser>(db, { table: 'office_users' });
+  // @ts-expect-error a query is no connection
+  credentialWriter(users.query());
+}
+
+interface Company {
+  users: { id: number; password: string };
+  notes: { id: number; body: string };
+}
+type Owners = { users: 'auth'; notes: 'notes' };
+type NotesView = ModuleTables<Company, Owners, { users: true }, 'notes'>;
+
+class Notes extends Repository<'notes', NotesView> {
+  static table = 'notes' as const;
+  // The table of another module: the boundary of the view is not checked here.
+  credentials(): CredentialWriter {
+    return credentialWriter(this.db);
+  }
+}
+
+/** A module's view: the query builder's database is taken whatever it writes, the other builder's module database is none. */
+export function credentialWriterOfModule(
+  notes: Notes,
+  builder: QueryRoot<NotesView, { notes: Company['notes'] }>,
+  kysely: ModuleDatabase<Company, Owners, { users: true }, 'notes'>,
+) {
+  notes.credentials();
+  credentialWriter(builder);
+  // @ts-expect-error a module's database of the other builder gives no connection
+  credentialWriter(kysely);
 }

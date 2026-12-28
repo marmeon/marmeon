@@ -14,6 +14,7 @@ import {
   one,
   paginate,
   related,
+  Repository,
   sql,
   type PageRequest,
 } from '@marmeon/database/query';
@@ -267,6 +268,23 @@ class Profiles {
   }
 }
 
+/** The links that are shown first. What `query()` leaves out is neither read nor changed by its id. */
+class FeaturedLinks extends Repository<'profile_links'> {
+  static table = 'profile_links' as const;
+
+  override query() {
+    return super.query().where((link) => link.featured.eq(true));
+  }
+
+  labels(userId: number) {
+    return this.query()
+      .where((link) => link.user_id.eq(userId))
+      .orderBy((link) => link.label)
+      .select((link) => ({ label: link.label }))
+      .rows();
+  }
+}
+
 it('a module reads its own table and the users auth exposes, with the types of the generated schema', async () => {
   const app = await createTestApp(application, { database: 'refresh' });
   const user = await app.factory(UserFactory).create({ name: 'Ada' });
@@ -393,6 +411,30 @@ it('reads a list in pages, by number and by cursor', async () => {
   expect([...first.data, ...second.data].map(({ label }) => label)).toEqual(['Blog', 'Talks', 'Work']);
   expect(second.meta.nextCursor).toBeNull();
   await expect(profiles.more(id, 'made up')).rejects.toBeInstanceOf(InvalidCursorError);
+});
+
+it('a repository reads and writes the rows of its query() alone', async () => {
+  const app = await createTestApp(application, { database: 'refresh' });
+  const { id: user_id } = await app.factory(UserFactory).create({ name: 'Ada' });
+  const links = app.factory(ProfileLinkFactory);
+  const shown = await links.create({ user_id, label: 'Work', url: 'https://example.com/work', featured: true });
+  const other = await links.create({ user_id, label: 'Blog', url: 'https://example.com/blog', featured: false });
+  const featured = app.make(FeaturedLinks);
+
+  expect(await featured.labels(user_id)).toEqual([{ label: 'Work' }]);
+  expect(await featured.find(other.id)).toBeUndefined();
+  expect(await featured.update(other.id, { label: 'Changed' })).toBeUndefined();
+  expect(await featured.delete(other.id)).toBe(false);
+  expect(await featured.update(shown.id, { label: 'Talks' })).toMatchObject({ id: shown.id, label: 'Talks', featured: true });
+  expect(await featured.delete(shown.id)).toBe(true);
+  expect(
+    await app
+      .make(QueryDatabase)
+      .from('profile_links')
+      .select(({ label }) => ({ label }))
+      .rows(),
+  ).toEqual([{ label: 'Blog' }]);
+  expectTypeOf(featured.labels(user_id)).resolves.toEqualTypeOf<{ label: string }[]>();
 });
 
 it('puts the rows of two tables together', async () => {

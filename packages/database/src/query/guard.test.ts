@@ -30,6 +30,7 @@ import {
   type Source,
 } from './nodes.ts';
 import { countOf, related } from './relations.ts';
+import { Repository } from './repository.ts';
 import { render } from './render.ts';
 import { runStatement } from './statement.ts';
 import type { Reads } from './types.ts';
@@ -38,6 +39,10 @@ import type { Reads } from './types.ts';
 // MARMEON_TEST_MYSQL_URL.
 
 const migrations = new URL('./__fixtures__/migrations/', import.meta.url);
+
+class Users extends Repository<'twin_users', TwinTables> {
+  static table = 'twin_users' as const;
+}
 // Joined at run time: a scanner takes a literal of this shape for a token.
 const HASH = 'ab'.repeat(32);
 const BASE64URL = 'Zm9vYmFyQmF6-_x'.repeat(3).slice(0, 43);
@@ -460,7 +465,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       );
       await refused(
         () => ids((u) => u.token.equalsHash(sql`x`)),
-        'This expression comes from `@marmeon/database`, the query from `@marmeon/database/query`. The two builders do not mix: import `sql` from the entry point your `Database` comes from, and write the whole query with one of them.',
+        'This expression comes from `@marmeon/database`, the query from `@marmeon/database/query`. The two builders do not mix: import `sql`, `Repository` and `Database` from the same entry point, and write the whole query with one builder.',
       );
     });
 
@@ -609,6 +614,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       ['a table', users()],
       ['named sources', loose.from({ u: 'twin_users' })],
       ['a selection', loose.from({ u: 'twin_users' }).select(({ u }: any) => ({ id: u.id }))],
+      ['a query of a repository', new Users(connections).query()],
       ['queries put together', users().unionAll(() => users())],
     ];
     const anExpression = () => {
@@ -702,6 +708,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       ],
       CombinedQuery: [OF_A_CLASS, ['constructor', 'distinct', 'forShare', 'forUpdate', 'orderBy']],
       TableQuery: [OF_A_CLASS, ['constructor', 'orderBy', 'select', 'where', 'whereIf']],
+      RepositoryQuery: [OF_A_CLASS, ['constructor', 'withTrashed']],
       FromQuery: [
         OF_A_CLASS,
         [
@@ -743,7 +750,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
     it('cannot put a `constructor`, a method or a static in front of one of the builder', () => {
       const all = [...everyPrototype()];
 
-      expect(all).toHaveLength(20);
+      expect(all).toHaveLength(21);
       // Every member by name: a new one that gives or takes a tree has to be added here.
       expect(
         Object.fromEntries(

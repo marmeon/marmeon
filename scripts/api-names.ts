@@ -31,6 +31,7 @@ export const PARALLEL_ENTRIES: readonly ParallelEntries[] = [
     entries: ['.', './query'],
     names: {
       Database: 'the default connection, each with the query builder of its entry point',
+      Repository: 'the base of a repository, each with the query builder of its entry point',
       SelectQuery: 'a query that reads, each of the query builder of its entry point',
       cursorPaginate: 'a page by cursor, each for a query of its entry point',
       paginate: 'a page by number, each for a query of its entry point',

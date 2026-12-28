@@ -26,7 +26,12 @@ export type Position =
   | 'assign-secret'
   | 'assign-plain'
   /** The column that is written, not read. */
-  | 'target';
+  | 'target'
+  /**
+   * A column a repository looks a row up by or compares in its own code: its key, and those of `findBy()`, `unique` and `exists`.
+   * Only the renderer writes a column there, and what it holds stays in the repository.
+   */
+  | 'lookup';
 
 const PLAIN: readonly ExpressionKind[] = [
   'column',
@@ -48,6 +53,7 @@ const PLAIN: readonly ExpressionKind[] = [
   'key',
   'related',
   'rows',
+  'alive',
 ];
 const ASKED: readonly ExpressionKind[] = ['revealed', 'equals-hash'];
 
@@ -66,6 +72,7 @@ const PLACES: ReadonlyMap<Position, ReadonlySet<ExpressionKind>> = new Map<Posit
   // The answer of equalsHash() tells nothing to whoever holds the hash.
   ['assign-plain', new Set([...PLAIN, 'equals-hash'])],
   ['target', new Set(['column'])],
+  ['lookup', new Set(['column'])],
 ]);
 
 export const mayStand = (position: Position, kind: ExpressionKind): boolean => PLACES.get(position)?.has(kind) ?? false;
@@ -93,7 +100,7 @@ export function checkColumn(metadata: SchemaMetadata, table: string, column: str
 
 /** {@link checkColumn} for a column of a query that is read like a table: `secret` where that query asked for one. */
 export function checkNamed(secret: boolean, label: string, naming: Naming, position: Position, read?: 'from a query'): void {
-  if (mayStand(position, naming) && (naming !== 'column' || !secret || position === 'target')) return;
+  if (mayStand(position, naming) && (naming !== 'column' || !secret || position === 'target' || position === 'lookup')) return;
   const computed = read !== undefined && naming === 'column' && (position === 'output' || position === 'condition');
   const why = computed ? FROM_A_QUERY[position] : reason(position);
 

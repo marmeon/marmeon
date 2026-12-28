@@ -157,7 +157,7 @@ const WORDS: Readonly<Record<ColumnClass, readonly [string, string]>> = {
 export const holds = (type: ColumnType): string => WORDS[type.class][1];
 
 const NO_MIX =
-  'The two builders do not mix: import `sql` from the entry point your `Database` comes from, and write the whole query with one of them.';
+  'The two builders do not mix: import `sql`, `Repository` and `Database` from the same entry point, and write the whole query with one builder.';
 
 export const mixedIn = (): never => {
   throw new TypeError(`This expression comes from \`@marmeon/database\`, the query from \`@marmeon/database/query\`. ${NO_MIX}`);

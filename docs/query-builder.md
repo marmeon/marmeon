@@ -14,8 +14,10 @@ with `insertInto()`, `update()` and `deleteFrom()`, and inserts or updates with 
 several queries together with [`union()`](#combining-queries).
 [`sql`](#your-own-sql) writes a part it has no method for, or a whole statement.
 
+A [repository](#in-a-repository) can use this builder too.
+
 Everything this page does not show is written with [queries](queries.md#writing-queries), which stays the standard way. That
-includes writing through relations, and typed methods for common table expressions.
+includes typed methods for common table expressions.
 
 ```ts title="modules/notes/NoteDirectory.ts"
 import { Database } from '@marmeon/database/query';
@@ -64,7 +66,7 @@ so you do not pass a handle around.
 | --- | --- |
 | `databaseOf(connections, 'reporting')` | the connection of that name |
 | `databaseOf(trx)` | inside the transaction of that handle |
-| `databaseOf(this.db)` | on the connection a class holds already, such as a repository |
+| `databaseOf(this.db)` | on the connection a class holds already, such as a repository of `@marmeon/database` |
 
 ```ts
 import { Connections, databaseOf } from '@marmeon/database/query';
@@ -423,7 +425,7 @@ Write `constant(null)` where one query has no such column.
 
 - Columns are put together by their name, whatever their order. A name that only one query selects is refused.
 - `db.from()` in any query of the chain adds no filter and gives soft-deleted rows too. Write `deleted_at.isNull()` into each query that
-  needs it.
+  needs it. `this.query()` of [a repository](#in-a-repository) leaves them out, for its own query only.
 - The calls run from left to right on every database: `a.union(b).intersect(c)` is what `a` and `b` give, as far as `c` has it too. For
   another order, combine inside the callback: `a.union((db) => b.intersect((db) => c))`.
 - `orderBy()`, `limit()` and `offset()` after the call are those of the whole, and before it those of the one query. An order without a
@@ -683,7 +685,7 @@ for await (const note of db.from('notes').stream()) await archive.add(note);
 ```
 
 It works on SQLite and MySQL. On Postgres it throws a `TypeError` at the call: read the rows in parts there with `cursorPaginate()`, or
-with [`chunk()`](queries.md#repositories) of a repository.
+with [`chunk()`](#batches) of a repository.
 
 The loop keeps its connection until it ends. A `break`, a `return`, an error and its [signal](#stopping-a-query) give it back. On
 MySQL the driver reads the rest of the rows first. In a transaction, and on SQLite, other queries share that connection:
@@ -1105,6 +1107,124 @@ const pinned = await db.run(sql`update notes set pinned = ${true} where user_id 
 > check. A statement whose text names a table with secret columns is still marked in the
 > [query log](observability.md#queries-and-secret-columns).
 
+## In a repository
+
+`Repository` of `@marmeon/database/query` is the [repository](queries.md#repositories) you know, with this builder in it. A class
+moves when its import changes. The compiler then names every query in it that is still written the other way:
+
+```ts title="modules/notes/NoteRepository.ts"
+import { Repository } from '@marmeon/database/query';
+
+export class NoteRepository extends Repository<'notes'> {
+  static table = 'notes' as const;
+
+  latestOf(userId: number) {
+    return this.query()
+      .where((n) => n.user_id.eq(userId))
+      .orderBy((n) => n.updated_at, 'desc')
+      .limit(10)
+      .rows();
+  }
+}
+```
+
+The methods that take and return rows are the same: `find()`, `firstWhere()`, `insert()`, `update()`, `delete()`, `relation()`,
+`transaction()`, `using()` and the others. So are the [route binding](queries.md#route-binding) and the rules
+[`unique` and `exists`](validation.md#database-rules-and-why-they-never-run-live). These four have the types of this builder:
+
+| Member | Gives you |
+| --- | --- |
+| `this.query()` | a query of the table without soft-deleted rows; `.withTrashed()` keeps them |
+| `this.db` | the `Database` of this builder, on the connection or the transaction of the repository |
+| `this.paginate(query, ctx.query)` | a [page](#pages) of a query |
+| `this.chunk(size, query?)` | every row in batches, by primary key |
+
+`this.query()` stays `this.query()` when you move a class, and `this.db.selectFrom()` becomes `this.db.from()`. Only `query()`
+leaves soft-deleted rows out: `this.db.from('notes')` has them all.
+
+This class has no member that gives you Kysely's builder. Write what this builder has no method for as a
+[whole statement](#whole-statements): `this.db.run(sql…)` and `this.db.rows(sql…)`. A class that needs Kysely keeps its import.
+
+### Which rows it has
+
+Override `query()` to say which rows the repository has:
+
+```ts
+export class TeamNoteRepository extends NoteRepository {
+  override query() {
+    return super.query().where((n) => n.team_id.eq(currentTeam()));
+  }
+}
+```
+
+Every method that reads keeps to them, also with a relation, in a route binding and in `unique` and `exists`. So do `update()`,
+`tryUpdate()`, `delete()`, `forceDelete()` and `restore()`: a row that `query()` leaves out is changed by none of them, and they
+answer as for a row that is not there. The `Repository` of `@marmeon/database` narrows its reads alone.
+
+- `query()` takes conditions and an order. With a join, a group, a limit, an offset, `distinct()`, a lock, an aggregate, a
+  `union()` or one of its siblings, or a query of another table, every method that reads a row, or changes one by its key, throws a
+  `TypeError` and sends nothing. The inserts do not ask `query()`. Put a limit or a join where you call `query()`.
+- Such a write first reads the row and locks it, then writes, in one transaction. On SQLite, the transaction locks the file. A
+  condition on another table, such as `has(n, 'team')`, is checked when the row is read, and the rows of that table are not locked.
+- Inside any transaction, also one of `connections.transaction()`, run these writes one after the other, as
+  [the other calls that need a savepoint](transactions.md#savepoints-beside-each-other).
+- An order in `query()` would be lost in [`union()` and its siblings](#combining-queries), so they refuse `this.query()` then. Read it
+  like a table: `this.db.from({ r: this.query() })`.
+- What you insert is not checked: `insert()`, `insertMany()` and `insertMissing()` write any row. `update()` may move a row out of the
+  repository, and gives it back as it is stored.
+- `relation(id, …)` looks for the row `id` among the rows of the repository. The related rows are not narrowed by a repository of
+  their own.
+- Your own `this.db` queries are not narrowed.
+
+`using()` builds a new repository from the class. `transaction()` does the same on a repository that you bound to a connection with
+`using()`. What you assigned to the old object is not on the new one. So set what decides the scope in the constructor, or read it
+inside `query()`.
+
+- `using()` throws when the new `query()` has fewer conditions, or when only the old one throws. It compares only the number of
+  conditions, so another column, operator or value, or a change inside an `or` or a subquery, goes unnoticed.
+  When the new `query()` throws at `using()`, the check runs at the first method that reads or changes a row; what you read
+  with `query()` yourself is not checked.
+- The writes by id, `tryUpdate()` and `relation()` keep to the conditions of the object you call them on.
+- In the callback of `transaction((repository) => …)`, the methods of `repository` that read or change a row, `chunk()` included,
+  keep to the conditions of both objects. Where the two differ, they may find no row. The same holds in an overridden `update()` or
+  `insert()` that `tryUpdate()` or `tryInsert()` calls.
+- `repository.query()` keeps only to its own conditions. It can give rows that your object leaves out, also through `paginate()`.
+
+### Batches
+
+`chunk()` reads the rows in the order of the primary key, one query for each batch. The callback says which rows, and what you get
+of them. You may leave the key out of `select()`:
+
+```ts
+for await (const notes of this.chunk(500, (query) => query.where((n) => n.archived_at.isNull()))) {
+  await this.export(notes);
+}
+```
+
+A row that is removed meanwhile makes the next batch skip none. A row added meanwhile comes at the end, or not at all when it is
+committed later with a smaller key. The callback cannot set an order, a limit, an offset or `distinct()`, or call `union()` or one
+of its siblings. A key that is a secret column, or of a type this builder does not order, is refused.
+
+### Both kinds together
+
+Repositories of both entry points run in one transaction. Inside `connections.transaction()` they join it by themselves, and with
+`using(trx)` you bind each one to the same handle. A rollback takes back what both wrote. `using()` takes the handle `trx`, not a
+`Database` of this builder.
+
+### Differences
+
+- `findBy()` and `firstWhere()` compare a JSON column on Postgres, as the other class does: an object is sent as JSON text, and a
+  string is read as JSON text. On SQLite and MySQL they refuse one, except with `null`. On SQLite, the other class compares a text
+  or a number there. With `managed: false`, they compare a text or a number on SQLite too.
+- `unique` and `exists` refuse a JSON column on every database, and their `where` adds conditions only.
+- On SQLite, a stored text that reads as a time comes back in one form: `2026-10-01T12:00:00.000Z`.
+- On SQLite, `unique` finds a UUID written in capitals. `unique` and `exists` fail for a list or an object, which no column holds.
+- `query()` and the methods that read or change a row refuse a table made with `schema.raw()`, as
+  [every query of this builder](#reading) does. `insertMany()` without `returning` still writes such a table, and so does `insert()`
+  on SQLite and Postgres. Their `try…` forms do the same.
+- `using()` of this class refuses a handle with another plugin, such as `db.withSchema()` or the `db` of a `schema.data()` step.
+  Such a step keeps the other class, or writes with its `db`.
+
 ## Secret columns
 
 A [secret column](migrations.md#secret-columns) is not selected or compared by itself. You ask for it by name:
@@ -1226,7 +1346,8 @@ The databases do not compare everything alike:
 
 ## Moving a query
 
-You can move one query at a time. `databaseOf(this.db)` gives this builder inside a repository:
+You can move a whole [repository](#in-a-repository), or one query at a time. `databaseOf(this.db)` gives this builder inside a
+repository of `@marmeon/database`:
 
 | With [Kysely's builder](queries.md#writing-queries) | With this builder |
 | --- | --- |

@@ -115,6 +115,7 @@ const BY_KIND = {
   key: {},
   constant: {},
   all: {},
+  alive: {},
   related: {
     'related output': {
       takes: 'any',
@@ -735,6 +736,7 @@ describe('the table of what may stand where', () => {
     'key',
     'related',
     'rows',
+    'alive',
   ];
   const ALL: ExpressionKind[] = [...PLAIN, 'revealed', 'equals-hash'];
   // `all` nowhere: it stands for columns, and is replaced by them before anything is written.
@@ -750,6 +752,7 @@ describe('the table of what may stand where', () => {
     'assign-secret': ALL,
     'assign-plain': [...PLAIN, 'equals-hash'],
     target: ['column'],
+    lookup: ['column'],
   } satisfies Record<Position, ExpressionKind[]>;
 
   it('the table is this', () => {

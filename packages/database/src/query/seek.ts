@@ -15,7 +15,9 @@ export interface Seek {
   readonly columns: readonly string[];
   readonly direction: OrderDirection;
   /** One for each of the columns, `undefined` for the first page. */
-  readonly after: readonly CursorValue[] | undefined;
+  readonly after: readonly (CursorValue | Uint8Array)[] | undefined;
+  /** The values never leave the process, so they can be bytes, which no cursor carries. */
+  readonly inProcess?: true;
 }
 
 /** One value the rows are ordered by, as the statement gives it. */
@@ -59,8 +61,9 @@ const sidesGiveSql = (source: CombinedSource, name: string): boolean =>
   chainOf(source).queries.some((query) => givesSql(query, name));
 
 /** Refuses what no cursor can hold. */
-export function checkSeekable(name: string, node: ExpressionNode, type: ColumnType, label: string): void {
+export function checkSeekable(name: string, node: ExpressionNode, type: ColumnType, label: string, inProcess?: boolean): void {
   assertComparable(type, label);
+  if (inProcess) return;
   const sql = type.class === 'sql' || madeOfSql(node);
 
   if (sql || type.class === 'bytes')
@@ -120,7 +123,9 @@ const DECIMAL = /^-?(\d{1,1000})(?:\.(\d{1,1000}))?$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** `undefined` for what a value of this class cannot be. */
-export function placed(value: string | number | boolean, type: ColumnType, driver: Driver): Placed | undefined {
+export function placed(value: string | number | boolean | Uint8Array, type: ColumnType, driver: Driver): Placed | undefined {
+  // A cell of SQLite can hold bytes whatever its column says.
+  if (value instanceof Uint8Array) return type.class === 'bytes' || driver === 'sqlite' ? { value } : undefined;
   if (type.class === 'integer') return wholeOf(value, type, driver);
   if (type.class === 'text') return clean(value, driver) ? { value } : undefined;
   if (type.class === 'float' && typeof value === 'number') return { value };
