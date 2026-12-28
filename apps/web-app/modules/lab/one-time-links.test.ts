@@ -1,5 +1,8 @@
+import { Writable } from 'node:stream';
+import { Application, Logger } from '@marmeon/core';
 import { Connections, Database, secret } from '@marmeon/database';
 import { hashLinkToken } from '@marmeon/encryption';
+import { createPinoLogger } from '@marmeon/log';
 import { createTestApp, type TestApp } from '@marmeon/testing';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
@@ -88,6 +91,62 @@ describe('a link that is used once', () => {
     await app.get(`/lab/one-time-links/${hashLinkToken(token)}`).assertNotFound();
     await app.post(`/lab/one-time-links/${other}`, { json: {}, headers: json }).assertNotFound();
     await app.get(path).assertOk();
+  });
+
+  it('answers a token of the wrong shape, an unknown one and a used one alike', async () => {
+    const path = await create();
+    await app.post(path, { json: {}, headers: json }).assertOk();
+    for (const send of [
+      (url: string) => app.get(url, { headers: json }),
+      (url: string) => app.post(url, { json: {}, headers: json }),
+    ]) {
+      const answers = await Promise.all(
+        ['/lab/one-time-links/short', `/lab/one-time-links/${'A'.repeat(43)}`, path].map(async (url) => {
+          const response = await send(url);
+          return { status: response.status, body: response.body };
+        }),
+      );
+      expect(answers[0]!.status).toBe(404);
+      expect(answers).toEqual([answers[0], answers[0], answers[0]]);
+    }
+  });
+
+  it('gives no row with the hash, and logs neither the token nor its hash while queries are logged', async () => {
+    await app.close();
+    const lines: string[] = [];
+    const stream = new Writable({
+      write(chunk, _encoding, done) {
+        lines.push(String(chunk));
+        done();
+      },
+    });
+    app = await createTestApp(application, {
+      database: 'refresh',
+      env: { LAB_PAGES: 'true' },
+      override: (container) =>
+        container.instance(
+          Logger,
+          createPinoLogger({ level: 'debug', format: 'json' }, { destination: stream, app: container.make(Application) }),
+        ),
+    });
+    const links = app.make(OneTimeLinkRepository);
+
+    const path = await create();
+    const token = path.split('/').pop()!;
+    await app.get(path).assertOk();
+    const bound = (await links.resolveRouteBinding(token))!;
+    const open = (await links.findOpen(bound.id))!;
+    await app.post(path, { json: {}, headers: json }).assertOk();
+
+    for (const row of [bound, open]) expect(Object.keys(row).sort()).toEqual(['created_at', 'id', 'updated_at', 'used_at']);
+    const written = lines.join('');
+    // The statements are in the log, with the column by name: what stays out is the value.
+    expect(written).toMatch(/insert into .{0,4}lab_one_time_links/);
+    expect(written).toMatch(/update .{0,4}lab_one_time_links/);
+    // The lookup by the hash is one of them, with its value as a parameter.
+    expect(written).toMatch(/select [^\n]*token_hash[^ ]* = (\?|\$1)/);
+    expect(written).not.toContain(token);
+    expect(written).not.toContain(hashLinkToken(token));
   });
 
   it('is used up by one of two requests that arrive at once', async () => {

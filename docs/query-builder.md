@@ -1110,7 +1110,7 @@ const pinned = await db.run(sql`update notes set pinned = ${true} where user_id 
 ## In a repository
 
 `Repository` of `@marmeon/database/query` is the [repository](queries.md#repositories) you know, with this builder in it. A class
-moves when its import changes. The compiler then names every query in it that is still written the other way:
+[moves](#moving-a-class) when its import changes. The compiler then names every query in it that is still written the other way:
 
 ```ts title="modules/notes/NoteRepository.ts"
 import { Repository } from '@marmeon/database/query';
@@ -1139,8 +1139,9 @@ The methods that take and return rows are the same: `find()`, `firstWhere()`, `i
 | `this.paginate(query, ctx.query)` | a [page](#pages) of a query |
 | `this.chunk(size, query?)` | every row in batches, by primary key |
 
-`this.query()` stays `this.query()` when you move a class, and `this.db.selectFrom()` becomes `this.db.from()`. Only `query()`
-leaves soft-deleted rows out: `this.db.from('notes')` has them all.
+`this.query()` stays `this.query()` when you move a class, and `this.db.selectFrom()` becomes `this.db.from()`.
+`this.query()` takes no join and no `groupBy()`: [Moving a class](#moving-a-class) shows what to write. Only `query()` leaves
+soft-deleted rows out: `this.db.from('notes')` has them all.
 
 This class has no member that gives you Kysely's builder. Write what this builder has no method for as a
 [whole statement](#whole-statements): `this.db.run(sql…)` and `this.db.rows(sql…)`. A class that needs Kysely keeps its import.
@@ -1346,42 +1347,225 @@ The databases do not compare everything alike:
 
 ## Moving a query
 
-You can move a whole [repository](#in-a-repository), or one query at a time. `databaseOf(this.db)` gives this builder inside a
-repository of `@marmeon/database`:
+You can move a whole [class](#moving-a-class), or [one query](#moving-one-query) at a time. Both builders use the same connection
+and the same open transaction.
+
+The table shows how you write each part. You import `all()`, `or()`, `not()`, `exists()`, `coalesce()`, `related()`, `countOf()`,
+`has()`, `many()`, `one()` and `sql` in the right column from `@marmeon/database/query`:
 
 | With [Kysely's builder](queries.md#writing-queries) | With this builder |
 | --- | --- |
 | `selectFrom('notes').selectAll().execute()` | `from('notes').rows()` |
+| `select(['id', 'title as name'])` | `select((n) => ({ id: n.id, name: n.title }))` |
 | `selectAll('users')` beside other columns | `...all(u)` in `select()` |
-| `executeTakeFirst()` | `first()` |
+| `executeTakeFirst()`, `executeTakeFirstOrThrow()` | `first()`, `firstOrThrow()` |
 | `where('user_id', '=', id)` | `where((n) => n.user_id.eq(id))` |
+| `where('views', '>=', 10)` | `where((n) => n.views.gte(10))`, and `ne`, `lt`, `lte`, `gt` |
+| `where('id', 'in', ids)`, `where('id', 'not in', ids)` | `where((n) => n.id.in(ids))`, `where((n) => n.id.notIn(ids))` |
+| `where('body', 'is', null)`, `where('body', 'is not', null)` | `where((n) => n.body.isNull())`, `where((n) => n.body.isNotNull())` |
+| `whereRef('views', '>', 'user_id')` | `where((n) => n.views.gt(n.user_id))` |
 | `$if(term !== undefined && term !== null, …)` | `whereIf(term, …)` |
 | `eb.or([…])`, `eb.not(…)` | `or(…)`, `not(…)` |
+| `orderBy('updated_at', 'desc')` | `orderBy((n) => n.updated_at, 'desc')` |
+| `selectFrom('notes').innerJoin('users', 'users.id', 'notes.user_id')` | `from({ n: 'notes' }).innerJoin({ u: 'users' }, ({ n, u }) => u.id.eq(n.user_id))` |
+| `selectFrom('notes').groupBy('user_id')` | `from({ n: 'notes' }).groupBy(({ n }) => n.user_id)` |
 | `eb.fn.countAll<number>()` | `fn.count()` |
+| `eb.fn.sum('views')`, `eb.fn.max('views')` | `fn.sum(n.views)`, `fn.max(n.views)` |
+| `eb.fn.coalesce('body', eb.val(''))` | `coalesce(n.body, '')` |
 | `eb.exists(…)` | `exists(…)` |
 | `with('profile_links', …)` | `related(u, 'profile_links', …)` in `select()`, under a key you choose |
 | `withCount('profile_links')` | `countOf(u, 'profile_links')` in `select()` |
 | `whereHas('profile_links')`, `whereDoesntHave(…)` | `where((u) => has(u, 'profile_links'))`, `not(has(…))` |
 | `withRelation(…)` | `many(query)` or `one(query)` |
-| `` sql`…`.execute(db) `` | `` db.rows(sql`…`) `` |
+| `` sql`…`.execute(db) `` | `` db.rows(sql`…`) ``, or `` db.run(sql`…`) `` for a write |
 | `paginate(db, query, …)`, `cursorPaginate(query, …)` | the same names of this entry point |
 | `union(query)`, `unionAll(query)`, `intersect(query)`, `except(query)` | `union(() => query)` and so on, with the same names in both |
 | `forUpdate().skipLocked()` | `forUpdate({ skipLocked: true })` |
 | `stream()`, `execute({ signal })` | `stream()`, `rows({ signal })` or `run({ signal })` |
 | `insertInto('notes').values(row).execute()` | `insertInto('notes').values(row).run()` |
-| `insertInto('notes').values(row).returning('id')` | `insertInto('notes').values(row).returning((n) => ({ id: n.id }))` |
+| `insertInto('notes').values(row).returning('id').execute()` | `insertInto('notes').values(row).returning((n) => ({ id: n.id })).rows()` |
 | `onConflict((oc) => oc.column('email').doUpdateSet({ name }))` | `onConflict((u) => u.email).doUpdate(() => ({ name }))` |
 | `onConflict((oc) => oc.column('email').doNothing())` | `onConflict((u) => u.email).doNothing()` |
-| `updateTable('notes').set(values)` | `update('notes').set(values)` |
-| `deleteFrom('notes').where('id', '=', id)` | `deleteFrom('notes').where((n) => n.id.eq(id))` |
+| `onDuplicateKeyUpdate({ name })` on MySQL | `onConflict((u) => u.email).doUpdate(() => ({ name }))` |
+| `updateTable('notes').set(values).where('id', '=', id).execute()` | `update('notes').set(values).where((n) => n.id.eq(id)).run()` |
+| `set((eb) => ({ views: eb('views', '+', 1) }))` | `` set((n) => ({ views: sql<number>`${n.views} + 1` })) `` |
+| `deleteFrom('notes').where('id', '=', id).execute()` | `deleteFrom('notes').where((n) => n.id.eq(id)).run()` |
+| `numUpdatedRows`, `numDeletedRows` of the result | the number that `run()` gives |
+| `db.transaction().execute(async (trx) => …)` | `connections.transaction(async () => …)`, see [transactions](transactions.md#running-a-transaction) |
 | `secret(eb, 'token_hash')` | `t.token_hash.reveal()` |
 | `secretEquals(eb, 'token_hash', hash)` | `t.token_hash.equalsHash(hash)` |
 
-With `null`, a `$if` that tests only `undefined` compared with NULL and found nothing. `whereIf()` leaves the condition out
-instead, and returns every row. For such a condition, keep `where()` and handle `null` yourself.
+A `$if` that tests only for `undefined` lets `null` through. Its query then compares with NULL and finds nothing. `whereIf()`
+leaves the condition out for `null` too, so you get every row. Where `null` can arrive, keep `where()` and handle `null` yourself.
 
 > [!WARNING]
-> A repository's `query()` leaves soft-deleted rows out, and `databaseOf(this.db)` does not. Never replace `this.query()` by it.
-> `withRelation()` leaves them out too, and `many()` and `one()` do not: write the condition into their query.
+> A repository's `query()` leaves soft-deleted rows out and keeps the conditions of an override. `databaseOf(this.db)` and
+> `this.db.from('notes')` do neither, so never replace `this.query()` by one of them. For a join or a `groupBy()`, read
+> `this.query()` [like a table](#moving-a-class).
+> `withRelation()` leaves deleted rows out too. `many()` and `one()` do not, so write the condition into their query.
 
-The expressions of one builder are refused in the queries of the other, and each entry point has its own `sql`.
+A query refuses the expressions of the other builder. Each entry point has its own `sql`.
+
+### Moving a class
+
+This repository uses Kysely's builder:
+
+```ts title="modules/notes/NoteRepository.ts"
+import { Repository } from '@marmeon/database';
+
+export class NoteRepository extends Repository<'notes'> {
+  static table = 'notes' as const;
+
+  latestOf(userId: number) {
+    return this.query()
+      .select(['notes.id', 'notes.title'])
+      .with('user', (user) => user.select('name'))
+      .where('user_id', '=', userId)
+      .orderBy('updated_at', 'desc')
+      .orderBy('id')
+      .limit(10)
+      .execute();
+  }
+
+  totals(userId: number) {
+    return this.query()
+      .select((eb) => [eb.fn.countAll<number>().as('notes'), eb.fn.count<number>('body').as('written')])
+      .where('user_id', '=', userId)
+      .executeTakeFirstOrThrow();
+  }
+
+  async pin(id: number): Promise<boolean> {
+    const result = await this.db
+      .updateTable('notes')
+      .set({ pinned: true })
+      .where('id', '=', id)
+      .where('pinned', '=', false)
+      .executeTakeFirst();
+
+    return result.numUpdatedRows === 1n;
+  }
+}
+```
+
+Change the import, and then each query that the compiler names. The callers stay as they are, because the methods return the same
+rows:
+
+```ts title="modules/notes/NoteRepository.ts"
+import { related, Repository } from '@marmeon/database/query';
+
+export class NoteRepository extends Repository<'notes'> {
+  static table = 'notes' as const;
+
+  latestOf(userId: number) {
+    return this.query()
+      .where((n) => n.user_id.eq(userId))
+      .orderBy((n) => n.updated_at, 'desc')
+      .orderBy((n) => n.id)
+      .limit(10)
+      .select((n) => ({
+        id: n.id,
+        title: n.title,
+        user: related(n, 'user', (user) => user.select((u) => ({ name: u.name }))),
+      }))
+      .rows();
+  }
+
+  totals(userId: number) {
+    return this.query()
+      .where((n) => n.user_id.eq(userId))
+      .select((n, fn) => ({ notes: fn.count(), written: fn.count(n.body) }))
+      .firstOrThrow();
+  }
+
+  async pin(id: number): Promise<boolean> {
+    const changed = await this.db
+      .update('notes')
+      .set({ pinned: true })
+      .where((n) => n.id.eq(id))
+      .where((n) => n.pinned.eq(false))
+      .run();
+
+    return changed === 1;
+  }
+}
+```
+
+The compiler does not name everything that changes. In a moved class, `update()`, `tryUpdate()`, `delete()`, `forceDelete()` and
+`restore()` keep to [the rows of `query()`](#which-rows-it-has). A write through `this.db`, such as the one in `pin()`, does not.
+A few methods [differ](#differences).
+
+`this.query()` has no join and no `groupBy()`. Read it like a table, and you keep its rows. A `groupBy()` starts the same way:
+
+```ts
+this.db
+  .from({ n: this.query() })
+  .innerJoin({ u: 'users' }, ({ n, u }) => u.id.eq(n.user_id))
+  .select(({ n, u }) => ({ id: n.id, author: u.name }))
+  .rows();
+```
+
+This form refuses a [lock](#locking-rows). For a join that locks, start with `this.db.from({ n: 'notes' })`, and write the condition on
+`deleted_at` and those of an overridden `query()` yourself.
+
+A class that asks for `Database` moves in the same way. `Database<'notes'>` of this entry point sees the same tables. It also
+takes [whole statements](#whole-statements), which reach every table. With `Database<'notes'>` of `@marmeon/database`,
+``sql`…`.execute(db)`` does not compile. Other classes can stay on Kysely's builder. [One transaction](#both-kinds-together)
+holds the writes of both.
+
+### Moving one query
+
+The class keeps its import. `databaseOf(this.db)` gives one method this builder:
+
+```ts title="modules/notes/NoteRepository.ts"
+import { Repository } from '@marmeon/database';
+import { databaseOf } from '@marmeon/database/query';
+
+export class NoteRepository extends Repository<'notes'> {
+  static table = 'notes' as const;
+
+  pinnedOf(userId: number) {
+    return databaseOf(this.db)
+      .from('notes')
+      .where((n) => n.user_id.eq(userId))
+      .where((n) => n.pinned.eq(true))
+      .where((n) => n.deleted_at.isNull())
+      .rows();
+  }
+}
+```
+
+The condition on `deleted_at` stands there because the table has `softDeletes()`. Repeat the conditions of an overridden
+`query()` there too. In a class that holds a `Database<'notes'>` of `@marmeon/database`, `databaseOf()` keeps the boundary of the
+module for the queries you build.
+
+### What you write with `sql`
+
+- There is no `like()`. [`contains()`](#conditions) finds a text anywhere and needs no pattern. For the start of a text, or for exactly the
+  rows your pattern finds today, keep `like`: ``where((n) => sql<boolean>`${n.title} like ${pattern}`)``. Add `escape '!'` only
+  where your code escapes the text in the pattern with `!`, as [text from a request needs](queries.md#writing-queries). On
+  SQLite, `contains('ä')` also finds `Ä`, and `lower(title) like '%ä%'` does not.
+- Arithmetic, `case`, `avg` and the functions of your database stand in [`sql`](#your-own-sql).
+- `fn.sum()` takes a column. To count the rows of a condition, give `count()` a `case`:
+  ``fn.count(sql`case when ${n.views} > ${10} then 1 end`)``.
+- An insert of what a query finds, and an update that joins another table, are [whole statements](#whole-statements).
+
+> [!WARNING]
+> `doUpdate()` has no `where()`. Do not leave out the condition of a `doUpdateSet(…).where(…)`: the upsert would change rows that
+> it leaves alone today. Write it as a [whole statement](#whole-statements) and send it with `db.run()`.
+
+### What is different
+
+- NULL comes last going up and first going down [on every database](#order-and-pages). Kysely's builder leaves that to the
+  database. SQLite and MySQL do the opposite. To keep their order, pass `{ nulls: 'first' }`, or `{ nulls: 'last' }` for `'desc'`.
+- The builder refuses a value that does not fit its column before it sends the query, such as text for a number or a time without
+  a zone. It refuses `null` and `undefined` in a comparison too. Only a write refuses a text that is too long.
+- Text that is no UUID gives a `TypeError` for a UUID column. On SQLite and MySQL, Kysely's builder finds no row for it. Check an id from a
+  URL first, or use `find()` or `findByRouteKey()`, which [check the format](queries.md#reading).
+- An empty list is fine in a read: `in([])` finds no row, and `notIn([])` finds every row.
+- An update or a delete [needs a condition](#which-rows), or `all()`. `notIn([])` alone is none.
+- `onDuplicateKeyUpdate()` updates on a conflict with any unique key. `doUpdate()` changes
+  [only the row of your key](#the-row-that-changes). Where another unique key holds a value and your key finds no row, it throws.
+- `fn.sum()` of whole numbers is a number on every database. `eb.fn.sum()` gives text on MySQL, and on Postgres for a
+  `bigInteger()` column.
+- The types of `fn.sum()`, `fn.min()` and `fn.max()` without a group include `null`, which they give when there is no row.
+- On SQLite, the builder compares a time by its instant and not as text.

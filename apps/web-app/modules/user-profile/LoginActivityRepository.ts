@@ -1,4 +1,4 @@
-import { Repository } from '@marmeon/database';
+import { Repository } from '@marmeon/database/query';
 
 /** When each user last signed in — this module's own table. */
 export class LoginActivityRepository extends Repository<'login_activity'> {
@@ -8,7 +8,8 @@ export class LoginActivityRepository extends Repository<'login_activity'> {
     await this.db
       .insertInto('login_activity')
       .values({ user_id: userId, last_login_at: at })
-      .onConflict((conflict) => conflict.column('user_id').doUpdateSet({ last_login_at: at }))
-      .execute();
+      .onConflict((activity) => activity.user_id)
+      .doUpdate(() => ({ last_login_at: at }))
+      .run();
   }
 }
