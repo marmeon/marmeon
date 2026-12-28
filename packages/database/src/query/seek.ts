@@ -5,7 +5,16 @@
  */
 import type { CursorValue } from '../pagination.ts';
 import type { Driver } from '../schema/blueprint.ts';
-import { holdsSql, type CombinedSource, type ExpressionNode, type OrderDirection, type SelectNode } from './nodes.ts';
+import {
+  holdsSql,
+  type CombinedSource,
+  type CteNode,
+  type ExpressionNode,
+  type OrderDirection,
+  type Recursion,
+  type SelectNode,
+  type SelfNode,
+} from './nodes.ts';
 import { quotedName } from './names.ts';
 import { assertComparable, calendarDay, type ColumnType } from './operands.ts';
 import { chainOf } from './sets.ts';
@@ -42,10 +51,13 @@ function madeOfSql(node: ExpressionNode): boolean {
   if (node.kind !== 'column') return false;
   const { source, name } = node;
 
-  if (source.kind === 'cte')
-    return (
-      source.of.kind === 'named' && [source.of.query, source.of.recursion?.next].some((query) => query && givesSql(query, name))
-    );
+  if (source.kind === 'cte') {
+    const { of } = source;
+
+    if (of.kind === 'self') return stepsOf(of).gives(name);
+
+    return of.recursion ? recursionGivesSql(of, of.recursion, name) : givesSql(of.query, name);
+  }
 
   return source.kind === 'derived' ? givesSql(source.query, name) : source.kind === 'combined' && sidesGiveSql(source, name);
 }
@@ -54,21 +66,63 @@ const sqlGivers = new WeakMap<SelectNode, Map<string, boolean>>();
 
 /** Remembered: a query with a name is read by many. */
 function givesSql(query: SelectNode, name: string): boolean {
-  const { columns, from } = query;
   const answers = sqlGivers.get(query) ?? new Map<string, boolean>();
   let found = answers.get(name);
 
   if (found === undefined) {
-    // What `all()` stands for has the names of its source.
-    const of = columns === 'all' ? undefined : columns.find((out) => out.of.kind !== 'all' && out.name === name)?.of;
-    const from_ = columns === 'all' ? [from] : of ? [] : columns.flatMap((out) => (out.of.kind === 'all' ? [out.of.of] : []));
-
-    found = of ? madeOfSql(of) : from_.some((source) => madeOfSql({ kind: 'column', source, name }));
+    found = selectsSql(query, name);
     answers.set(name, found);
     sqlGivers.set(query, answers);
   }
 
   return found;
+}
+
+function selectsSql({ columns, from }: SelectNode, name: string): boolean {
+  // What `all()` stands for has the names of its source.
+  const of = columns === 'all' ? undefined : columns.find((out) => out.of.kind !== 'all' && out.name === name)?.of;
+  const from_ = columns === 'all' ? [from] : of ? [] : columns.flatMap((out) => (out.of.kind === 'all' ? [out.of.of] : []));
+
+  return of ? madeOfSql(of) : from_.some((source) => madeOfSql({ kind: 'column', source, name }));
+}
+
+/** The columns of one recursion that somebody asked for, and those of them that SQL of the app has a part in. */
+class Steps {
+  readonly asked = new Set<string>();
+  readonly made = new Set<string>();
+
+  gives(name: string): boolean {
+    this.asked.add(name);
+
+    return this.made.has(name);
+  }
+}
+
+const steps = new WeakMap<SelfNode, Steps>();
+
+function stepsOf(self: SelfNode): Steps {
+  const found = steps.get(self) ?? new Steps();
+
+  steps.set(self, found);
+
+  return found;
+}
+
+/**
+ * `next` can hand a value on into another column, which hands it on again in the step after. So it is asked until no column is new:
+ * what it answers in between is not remembered, because it may still change.
+ */
+function recursionGivesSql({ query }: CteNode, { self, next }: Recursion, name: string): boolean {
+  const { asked, made } = stepsOf(self);
+  let before = -1;
+
+  asked.add(name);
+  while (before !== asked.size + made.size) {
+    before = asked.size + made.size;
+    for (const one of asked) if (!made.has(one) && (givesSql(query, one) || selectsSql(next, one))) made.add(one);
+  }
+
+  return made.has(name);
 }
 
 /** Of a query used as a value, which has one column, whatever its name. */

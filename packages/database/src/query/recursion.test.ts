@@ -1076,6 +1076,42 @@ describe.each(drivers)('a recursion over the notes, on %s', (driver) => {
     expect(log).toEqual([]);
   });
 
+  it('takes no cursor over what SQL gave to another column, however many steps ago', async () => {
+    const tree = stepping(
+      (d) =>
+        joined(d).select(({ t, n }: any) => ({
+          id: n.id,
+          a: t.b,
+          b: t.c,
+          c: t.c,
+          e: t.f,
+          f: coalesce(t.e, t.c),
+          plain: t.other,
+          other: t.plain,
+        })),
+      { maxDepth: 3 },
+      {
+        a: constant('a'),
+        b: constant('b'),
+        c: sql`concat('c', '')`,
+        e: constant('e'),
+        f: constant('f'),
+        plain: constant('p'),
+        other: constant('o'),
+      },
+    ).orderBy((t: any) => t.id);
+    const by = (column: string) =>
+      cursorPaginate(tree as never, { column: column as never, key: 'id' as never, perPage: 2, encrypter: testEncrypter() });
+
+    log.length = 0;
+    for (const column of ['a', 'e', 'f', 'b', 'c'])
+      await expect(by(column), column).rejects.toThrow(
+        `cursorPaginate() cannot order by "${column}": SQL of your own has a part in it`,
+      );
+    expect(log).toEqual([]);
+    await expect(by('plain')).resolves.toMatchObject({ data: { length: 2 } });
+  });
+
   it('pages by cursor over a column that can be NULL only in next, and leaves no row out', async () => {
     const tree = untyped
       .recursiveCte('tree', {
