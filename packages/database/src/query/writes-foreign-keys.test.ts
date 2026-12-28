@@ -123,6 +123,26 @@ describe.each(drivers)('a delete and its foreign keys, on %s', (driver) => {
     expect(await left('items')).toEqual([2, 3, 4]);
   });
 
+  it('chooses first, also where only a query with a name reads the table', async () => {
+    await chain();
+    log.length = 0;
+    const roots = () =>
+      db
+        .cte('roots', (d: any) => d.from('items').where((i: any) => i.parent_id.isNull()))
+        .from('roots')
+        .select((_: unknown, fn: any) => ({ n: fn.count() }))
+        .asValue();
+
+    expect(
+      await db
+        .deleteFrom('items')
+        .where((i: any) => roots().gte(i.id))
+        .run(),
+    ).toBe(1);
+    expect(log.at(-1)!.sql.includes(CHOSEN)).toBe(mysql);
+    expect(await left('items')).toEqual([2, 3, 4]);
+  });
+
   it('takes the row without a parent alone, asked for by the relation', async () => {
     await chain();
     expect(

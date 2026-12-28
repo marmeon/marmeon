@@ -15,6 +15,7 @@ export type {
   Paginated,
 } from '../pagination.ts';
 export type { Combined, Selected } from './set-types.ts';
+export type { WithNamed } from './cte-types.ts';
 export type { LockOptions, RunOptions } from './options.ts';
 export type { RepositoryQuery } from './repository-types.ts';
 export type { QueryRoot, WritableTables } from './database.ts';
@@ -26,6 +27,7 @@ export type {
   JsonExpr,
   QueryFrom,
   QuerySource,
+  Reads,
   ReadsOf,
   NullValue,
   RelatedValue,

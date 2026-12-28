@@ -141,6 +141,18 @@ const KINDS: readonly ((x: number, y: number, z: number, own: number) => readonl
     `{ id: number; name: string }`,
     `({ rows: async () => (await paginate(db, db.from('t${x}').orderBy((t) => t.id).select((t) => ({ id: t.id, name: t.name })), { page: 1 })).data })`,
   ],
+  (x, y) => [
+    `{ id: number; name: string; at: string | null; n: number | null }`,
+    `db.cte('recent', (db) => db.from({ b: 't${y}' }).groupBy(({ b }) => b.parent_id).select(({ b }, fn) => ({ parent: b.parent_id, at: fn.max(b.created_at), n: fn.count() })))` +
+      `.cte('some', (db) => db.from('recent').where((r) => r.n.gt(1))).from({ a: 't${x}' }).leftJoin({ s: 'some' }, ({ a, s }) => s.parent.eq(a.id))` +
+      `.select(({ a, s }) => ({ id: a.id, name: a.name, at: s.at, n: s.n }))`,
+  ],
+  (x) => [
+    `{ id: number; name: string; depth: number }`,
+    `db.recursiveCte('tree', { start: (db) => db.from('t${x}').where((t) => t.id.eq(1)).select((t) => ({ id: t.id, name: t.name })), ` +
+      `next: (db) => db.from({ t: 'tree' }).innerJoin({ c: 't${x}' }, ({ t, c }) => c.parent_id.eq(t.id)).select(({ c }) => ({ id: c.id, name: c.name })), maxDepth: 9 })` +
+      `.from('tree').orderBy((t) => t.depth)`,
+  ],
 ];
 
 /** The lines that declare `db` in a file of queries, and what the schema adds for them. */

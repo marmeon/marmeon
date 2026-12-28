@@ -1,5 +1,6 @@
 /** The types of the relations of a query: which names there are, and what each gives. */
 import type { Relations } from '../types.ts';
+import type { NamedIn } from './cte-types.ts';
 import type {
   Columns,
   Condition,
@@ -20,16 +21,24 @@ export interface ListRelation {
   readonly kind: 'hasMany' | 'belongsToMany';
 }
 
-/** Whether `DB` has every table the relation reads: a module sees only its own and those exposed to it. */
-export type Sees<DB, R> = R extends { readonly table: infer T; readonly pivot: infer P }
-  ? [T | P] extends [keyof DB]
-    ? true
-    : false
-  : R extends { readonly table: infer T }
-    ? [T] extends [keyof DB]
+/** The names of `DB` that stand for tables: a query with a name is none, also where it is called like a table. */
+type TablesIn<DB> = Exclude<keyof DB, NamedIn<DB>>;
+
+/**
+ * Whether `DB` has every table the relation reads: a module sees only its own and those exposed to it. SECURITY: a named query called like
+ * another module's table does not open it, and one called like a table of the schema has none of its relations.
+ */
+export type Sees<DB, R, Of = never> = [Of] extends [TablesIn<DB>]
+  ? R extends { readonly table: infer T; readonly pivot: infer P }
+    ? [T | P] extends [TablesIn<DB>]
       ? true
       : false
-    : false;
+    : R extends { readonly table: infer T }
+      ? [T] extends [TablesIn<DB>]
+        ? true
+        : false
+      : false
+  : false;
 
 /**
  * The relations of a table, by name: `db:types` writes them from the foreign keys. A query that is read like a table has the name

@@ -71,11 +71,12 @@ function nodeOfRepository(given: unknown, name: string, what: string): SelectNod
  * that is added to it is an error here until somebody decides. What the query reads from is checked by the caller.
  */
 export function conditionsOnly(node: SelectNode, name: string): SelectNode {
-  const { kind, origin, from, joins, where, columns, group, having, order, distinct, limit, offset, lock, ...rest } = node;
+  const { kind, origin, ctes, from, joins, where, columns, group, having, order, distinct, limit, offset, lock, ...rest } = node;
 
   rest satisfies Record<string, never>;
   void [kind, origin, from, where];
   const more = [
+    ctes.length > 0 && 'a query with a name (cte() or recursiveCte())',
     joins.length > 0 && 'a join',
     group.length > 0 && 'groupBy()',
     having !== undefined && 'having()',

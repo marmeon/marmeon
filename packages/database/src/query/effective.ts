@@ -3,7 +3,8 @@
  * counts as holding for every row. The text of the app's SQL is not read.
  */
 import type { SchemaMetadata } from '../metadata.ts';
-import { holdsAggregate, holdsSql } from './nodes.ts';
+import { column, combined, constantOf, holdsAggregate, holdsSql, logic, output, select } from './nodes.ts';
+import { DEPTH } from './ctes.ts';
 import type {
   ColumnNode,
   CombinedSource,
@@ -13,6 +14,7 @@ import type {
   RelationNode,
   SelectNode,
   Source,
+  CteSource,
 } from './nodes.ts';
 import { chainOf, readsWhole } from './sets.ts';
 
@@ -86,6 +88,8 @@ interface Memo {
   readonly neverNull: Map<object, boolean>;
   /** The row of a query on the table itself, one for each source, so that its answers are remembered too. */
   readonly rows: Map<object, Row>;
+  /** How often a `where()` was put into a query that is read, see {@link MOST_PUSHED}. */
+  pushed: number;
 }
 
 const memos = new WeakMap<Row, Memo>();
@@ -105,6 +109,7 @@ function memoOf(row: Row): Memo {
       itself: new Map(),
       neverNull: new Map(),
       rows: new Map(),
+      pushed: 0,
     };
     memos.set(row, memo);
   }
@@ -537,7 +542,7 @@ function namesOfOutputs(query: SelectNode): readonly string[] {
  * what is selected there.
  */
 function behind(of: readonly ExpressionNode[]): readonly ExpressionNode[] {
-  // A set grows while it is gone through, and holds what is asked for twice once.
+  // A set grows while it is gone through, and holds what is asked for twice once. What a query with a name gives never names the row.
   const all = new Set(of);
 
   for (const one of all) {
@@ -615,6 +620,17 @@ function besideItself(operator: Comparison, of: ExpressionNode, sure: boolean): 
   return holdsSql(of) || holdsQuery(of) ? 'unknown' : 'none';
 }
 
+/**
+ * Whether a query with a name has a row. Nothing in it names the row, so it never hangs on it: what only a value of a table decides may hold
+ * for every one.
+ */
+function findsNamed({ of }: CteSource, row: Row): Holds {
+  // A recursion has the rows it starts with. What it finds of its own is asked for in no condition outside it.
+  const found = of.kind === 'self' ? 'unknown' : finds(of.query, row);
+
+  return found === 'some' ? 'unknown' : found;
+}
+
 /** Whether the query finds a row, asked for each row of the table around it. */
 function finds(query: SelectNode, row: Row): Holds {
   return once(memoOf(row).finds, query, () => {
@@ -628,7 +644,13 @@ function finds(query: SelectNode, row: Row): Holds {
 function findsAny(query: SelectNode, row: Row): Holds {
   const { group, columns, joins } = query;
   const from = (source: Source): Holds =>
-    source.kind === 'derived' ? finds(source.query, row) : source.kind === 'combined' ? findsWhole(source, row) : 'unknown';
+    source.kind === 'derived'
+      ? finds(source.query, row)
+      : source.kind === 'combined'
+        ? findsWhole(source, row)
+        : source.kind === 'cte'
+          ? findsNamed(source, row)
+          : 'unknown';
   let sources = from(query.from);
 
   for (const { type, source, on } of joins) {
@@ -695,12 +717,10 @@ function inItself(left: ExpressionNode, query: SelectNode, row: Row): 'every' | 
   const own = left.kind === 'column' ? rowAt(left.source, row) : undefined;
 
   if (left.kind !== 'column' || !own) return undefined;
-  // Read like a table, queries put together are what they are on their own.
-  if (from.kind === 'derived' && readsWhole(from.query) && !joins.length && !where && !having && limit === undefined && !offset) {
-    const [only, ...more] = columns === 'all' ? [] : columns;
+  // A query with a name, and one that is read like a table, are what they are on their own. A recursion has every row that it starts with.
+  const read = from.kind === 'derived' ? from.query : from.kind === 'cte' && from.of.kind === 'named' ? from.of.query : undefined;
 
-    if (only && !more.length && only.of.kind === 'column' && only.of.source === from) return inItself(left, from.query, row);
-  }
+  if (read) return joins.length || having || limit !== undefined || offset ? undefined : inRead(left, query, read, row);
 
   const table = own.source.kind === 'source' ? own.source.table : own.table;
 
@@ -720,6 +740,196 @@ function inItself(left: ExpressionNode, query: SelectNode, row: Row): 'every' | 
   if (chosen === 'some' || chosen === 'none') return undefined;
 
   return chosen === 'every' && neverNull(left, row) ? 'every' : 'unknown';
+}
+
+/** {@link inItself} for a query that reads `read` like a table, or by its name. */
+function inRead(
+  left: ColumnNode,
+  { from, columns, where }: SelectNode,
+  read: SelectNode,
+  row: Row,
+): 'every' | 'unknown' | undefined {
+  const [only, ...more] = columns === 'all' ? [] : columns;
+  const named = only?.of.kind === 'column' && only.of.source === from ? only.of.name : undefined;
+
+  if (more.length || (only && named === undefined && only.of.kind !== 'all')) return undefined;
+  // Which column it gives is not always known by its name: any of them may be the row's own.
+  const names = named === undefined ? [...givenNames(read)].map((name) => name ?? left.name) : [named];
+  const answers = names.map((name) => {
+    if (!where) return inItself(left, oneOf(read, name), row);
+
+    // SECURITY: in doubt every row.
+    return ++memoOf(row).pushed > MOST_PUSHED ? 'unknown' : inItself(left, pushed(read, name, where, from), row);
+  });
+  const found = answers.includes('unknown') ? 'unknown' : answers.find((answer) => answer !== undefined);
+
+  if (!found) return undefined;
+
+  // Which rows `intersect()` and `except()` leave of one column alone says nothing about those of all of them.
+  return found === 'every' && named !== undefined && neverNull(left, row) && !readsWhole(read) ? 'every' : 'unknown';
+}
+
+/**
+ * How often one condition is put into a query. A chain of queries, each of which puts the one before together with itself, doubles that with
+ * every name.
+ */
+const MOST_PUSHED = 256;
+
+/**
+ * The query with the one column alone, and with the `where()` of its reader in its own words: each column of `source` there is what the query
+ * gives under that name. So the condition is judged as one that is written on the query itself, for each of the queries it puts together.
+ */
+function pushed(read: SelectNode, name: string, where: ExpressionNode, source: Source): SelectNode {
+  const { columns, from } = read;
+
+  if (columns === 'all' && from.kind === 'combined') {
+    if (ignoresRight(from)) return withinPage(read, pushed(from.left, name, where, source));
+    const [left, right] = [from.left, from.right].map((side) => pushed(side, name, where, source));
+
+    return select({ ...read, from: combined(from.operator, left!, right!) });
+  }
+
+  const give = (asked: string): ExpressionNode => {
+    const plain = columns === 'all' ? undefined : columns.find((out) => out.of.kind !== 'all' && out.name === asked);
+
+    if (plain) return plain.of;
+    // SECURITY: a tree starts with rows of depth 0, whatever it goes on with, so the depth alone chooses none of them.
+    if (isDepth(source, asked)) return constantOf(0);
+    const whole = columns === 'all' ? undefined : columns.find(({ of }) => of.kind === 'all')?.of;
+
+    return column(whole?.kind === 'all' ? whole.of : from, asked);
+  };
+  const condition = replaced(where, source, give, new Map()) as ExpressionNode;
+  const both = (own: ExpressionNode | undefined): ExpressionNode => (own ? logic('and', [own, condition]) : condition);
+  const chosen = (query: SelectNode): SelectNode => {
+    const { from } = query;
+
+    // Several `all()` may hold the name: then the condition stands in each of the queries that {@link oneOf} put together.
+    if (query.columns === 'all' && from.kind === 'combined')
+      return select({ ...query, from: combined(from.operator, chosen(from.left), chosen(from.right)) });
+
+    // A condition on an aggregate is one on the groups.
+    return holdsAggregate(condition)
+      ? select({ ...query, having: both(query.having) })
+      : select({ ...query, where: both(query.where) });
+  };
+
+  return chosen(oneOf(read, name));
+}
+
+/** What a condition can read a column of: what stands here is kept as it is. */
+const KEPT: ReadonlySet<unknown> = new Set(['source', 'derived', 'cte', 'related', 'self', 'named']);
+
+/** The part with each column of `source` replaced, also in the queries inside it. What holds none of them stays the same object. */
+function replaced(part: unknown, source: Source, give: (name: string) => ExpressionNode, done: Map<object, unknown>): unknown {
+  if (typeof part !== 'object' || part === null || part instanceof Date || part instanceof Uint8Array) return part;
+  let made = done.get(part);
+
+  if (made !== undefined) return made;
+  const { kind } = part as { readonly kind?: unknown };
+
+  made = part;
+
+  if (kind === 'column') {
+    if ((part as ColumnNode).source === source) made = give((part as ColumnNode).name);
+  } else if (!KEPT.has(kind)) {
+    const entries = Object.entries(part).map(([key, one]) => [key, replaced(one, source, give, done)] as const);
+
+    if (entries.some(([key, one]) => one !== (part as Record<string, unknown>)[key]))
+      made = Object.freeze(Array.isArray(part) ? entries.map(([, one]) => one) : Object.fromEntries(entries));
+  }
+
+  done.set(part, made);
+
+  return made;
+}
+
+/** The column `maxDepth` adds, which is in no query of the tree. */
+const isDepth = (source: Source, name: string): boolean =>
+  name === DEPTH && source.kind === 'cte' && source.of.kind === 'named' && source.of.recursion?.maxDepth !== undefined;
+
+const namesGiven = new WeakMap<SelectNode, ReadonlySet<string | null>>();
+
+/** The names of the columns a query gives, `null` for those of a table. */
+function givenNames(query: SelectNode): ReadonlySet<string | null> {
+  let found = namesGiven.get(query);
+
+  if (!found) {
+    const { columns, from } = query;
+    const of = (source: Source): Iterable<string | null> =>
+      source.kind === 'derived'
+        ? givenNames(source.query)
+        : source.kind === 'combined'
+          ? givenNames(source.left)
+          : source.kind === 'cte' && source.of.kind === 'named'
+            ? givenNames(source.of.query)
+            : [null];
+
+    found = new Set(
+      columns === 'all' ? of(from) : columns.flatMap((out) => (out.of.kind === 'all' ? [...of(out.of.of)] : [out.name])),
+    );
+    namesGiven.set(query, found);
+  }
+
+  return found;
+}
+
+const narrowed = new WeakMap<SelectNode, Map<string, SelectNode>>();
+
+/**
+ * SECURITY: `except()` takes away what is the same in every column. Read by one column of several, it may take nothing away: then only its
+ * left side says what is found. A filter on one side of `intersect()` narrows it, however many columns are read.
+ */
+const ignoresRight = ({ operator, left }: CombinedSource): boolean => operator === 'except' && !givesOne(left);
+
+/** `only` with the limit and offset that `whole` has around it, which leave out rows of their own. */
+const withinPage = ({ limit, offset }: SelectNode, only: SelectNode): SelectNode =>
+  limit === undefined && !offset ? only : select({ ...only, limit: limit ?? only.limit, offset: offset ?? only.offset });
+
+/** Whether a query gives one column for certain. Of what `all()` takes from a table nobody says. */
+function givesOne({ columns, from }: SelectNode): boolean {
+  const single = (source: Source): boolean => {
+    if (source.kind === 'derived') return givesOne(source.query);
+    if (source.kind === 'combined') return givesOne(source.left);
+
+    return source.kind === 'cte' && source.of.kind === 'named' && givesOne(source.of.query);
+  };
+
+  if (columns === 'all') return single(from);
+  const [only, ...more] = columns;
+
+  return !!only && !more.length && (only.of.kind !== 'all' || single(only.of.of));
+}
+
+/** The query with the one column alone: the same object for the same name, so that what was answered for it is found again. */
+function oneOf(query: SelectNode, name: string): SelectNode {
+  const known = narrowed.get(query) ?? new Map<string, SelectNode>();
+  let found = known.get(name);
+
+  if (!found) {
+    const { columns, from } = query;
+
+    if (columns === 'all' && from.kind === 'combined')
+      found = ignoresRight(from)
+        ? withinPage(query, oneOf(from.left, name))
+        : select({ ...query, from: combined(from.operator, oneOf(from.left, name), oneOf(from.right, name)) });
+    else {
+      const named = columns === 'all' ? [] : columns.filter((out) => out.of.kind !== 'all' && out.name === name);
+      const all = columns === 'all' ? [from] : columns.flatMap(({ of }) => (of.kind === 'all' ? [of.of] : []));
+      const chosen = named.length ? named : all.map((source) => output(name, column(source, name)));
+      const [first, ...rest] = chosen.map((one) => select({ ...query, columns: [one] }));
+
+      // More than one `all()` may hold it: any of them may be the row's own.
+      found = rest.length
+        ? rest.reduce((left, right) => select({ from: combined('union', left, right) }), first!)
+        : (first ?? select({ ...query, columns: [] }));
+    }
+
+    known.set(name, found);
+    narrowed.set(query, known);
+  }
+
+  return found;
 }
 
 /** {@link inItself} for several queries put together. */
@@ -750,9 +960,13 @@ type Below = ExpressionNode | ParamNode | null | undefined;
 
 const holdsQuery = (node: Below): boolean => some(node, (part) => part.kind === 'select');
 
-/** Every object of a tree, those of the queries in it too. A tree holds no circle: it is frozen from the leaves up. */
+/**
+ * Every object of a tree, those of the queries in it too. A tree holds no circle: it is frozen from the leaves up. A query with a name is
+ * passed by: nothing in it names the row, and one that reads the one before it twice would double the work with each.
+ */
 function some(node: unknown, test: (part: { readonly kind?: unknown }) => boolean): boolean {
   if (typeof node !== 'object' || node === null || node instanceof Date || node instanceof Uint8Array) return false;
+  if ((node as { kind?: unknown }).kind === 'named') return false;
 
   return test(node) || Object.values(node).some((part) => some(part, test));
 }
@@ -762,6 +976,8 @@ function equal(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
   if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  // A query with a name is itself.
+  if ((a as { kind?: unknown }).kind === 'named') return false;
   const [keys, others] = [Object.keys(a), Object.keys(b)];
 
   return (

@@ -684,7 +684,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
         OF_A_CLASS,
         ['constructor', ...COMPARISONS, 'contains', 'equalsHash', 'in', 'isNotNull', 'isNull', 'notIn', 'reveal'],
       ],
-      Root: [OF_A_CLASS, ['constructor', 'first', 'from', 'rows', 'run', 'toJSON']],
+      Root: [OF_A_CLASS, ['constructor', 'cte', 'first', 'from', 'recursiveCte', 'rows', 'run', 'toJSON']],
       Unawaited: [OF_A_CLASS, ['constructor', 'runsBy', 'then']],
       SelectQuery: [
         OF_A_CLASS,

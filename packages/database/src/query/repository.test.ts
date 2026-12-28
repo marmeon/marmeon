@@ -15,8 +15,19 @@ import {
 } from '../__fixtures__/crews.ts';
 import { drivers, freshConnections, unfresh } from '../__fixtures__/databases.ts';
 import { databaseSolutions } from '../solutions.ts';
-import { Migrator, RecordNotFoundError, Repository as KyselyRepository, sql as kyselySql, type Connections } from '../index.ts';
+import {
+  type Generated,
+  Migrator,
+  RecordNotFoundError,
+  type Timestamp,
+  Repository as KyselyRepository,
+  sql as kyselySql,
+  type Connections,
+} from '../index.ts';
 import { kin, type KinTables } from './__fixtures__/kin.ts';
+import { migrated } from './__fixtures__/written.ts';
+import { cteNode, select, source } from './nodes.ts';
+import { conditionsOnly } from './repository-query.ts';
 import { all, and, constant, databaseOf, exists, has, not, or, paginate, related, Repository, sql } from './index.ts';
 
 class Sailors extends Repository<'sailors', CrewTables> {
@@ -1506,6 +1517,178 @@ describe.each(drivers)('a repository of the query builder on %s', (driver) => {
         'It returned queries put together by union()',
       );
       expect(sent).toEqual([]);
+    });
+  });
+
+  describe('beside queries with a name', () => {
+    const crewOf = (db: any, id: number) =>
+      db.cte('one', (d: any) =>
+        d
+          .from('crews')
+          .where((c: any) => c.id.eq(id))
+          .select((c: any) => ({ id: c.id })),
+      );
+
+    it('query() is read by one, by the start and by the next of a recursion, and leaves the soft-deleted rows out', async () => {
+      const repository = new Sailors(connections);
+      const db = databaseOf<CrewTables>(connections);
+      const ids = async (query: { rows: () => Promise<{ id: number }[]> }) => (await query.rows()).map(({ id }) => id).toSorted();
+      const every = db.cte('every', (d) => d.from('sailors').select((s) => ({ id: s.id })));
+      const live = every.cte('live', () => repository.query().select((s) => ({ id: s.id })));
+
+      expect(await ids(live.from('every'))).toEqual([1, 2, 3, 4]);
+      expect(await ids(live.from('live'))).toEqual([1, 2, 3]);
+      const upTo = (start: () => any, next: () => any) =>
+        (db as any)
+          .recursiveCte('up', {
+            start: () =>
+              start()
+                .where((s: any) => s.id.lte(2))
+                .select((s: any) => ({ id: s.id })),
+            next: (d: any) =>
+              d
+                .from({ u: 'up' })
+                .innerJoin({ s: next() }, ({ u, s }: any) => s.id.gt(u.id))
+                .select(({ s }: any) => ({ id: s.id })),
+          })
+          .from('up');
+      const plain = () => db.from('sailors');
+
+      expect(
+        await ids(
+          upTo(
+            () => repository.query(),
+            () => repository.query(),
+          ),
+        ),
+      ).toEqual([1, 2, 3]);
+      expect(await ids(upTo(() => repository.query(), plain))).toEqual([1, 2, 3, 4]);
+    });
+
+    it('query() in next cuts off what hangs below a soft-deleted row, and from() does not', async () => {
+      interface Folders {
+        folders: { id: Generated<number>; parent_id: number | null; deleted_at: Timestamp | null };
+      }
+      class FolderRepository extends Repository<'folders', Folders> {
+        static table = 'folders' as const;
+      }
+      const { connections: own, close: done } = await migrated(driver, 'folders', 'repository-folders');
+
+      try {
+        const db = databaseOf<Folders>(own);
+
+        await db
+          .insertInto('folders')
+          .values([
+            { id: 1, parent_id: null },
+            { id: 2, parent_id: 1, deleted_at: new Date('2026-01-01T00:00:00Z') as never },
+            { id: 3, parent_id: 2 },
+          ])
+          .run();
+        const repository = new FolderRepository(own);
+        const below = async (next: () => any) =>
+          (
+            await (db as any)
+              .recursiveCte('tree', {
+                start: (d: any) =>
+                  d
+                    .from('folders')
+                    .where((f: any) => f.id.eq(1))
+                    .select((f: any) => ({ id: f.id })),
+                next: (d: any) =>
+                  d
+                    .from({ t: 'tree' })
+                    .innerJoin({ f: next() }, ({ t, f }: any) => f.parent_id.eq(t.id))
+                    .select(({ f }: any) => ({ id: f.id })),
+              })
+              .from('tree')
+              .orderBy((t: any) => t.id)
+              .rows()
+          ).map(({ id }: any) => id);
+
+        expect(await below(() => repository.query())).toEqual([1]);
+        expect(await below(() => db.from('folders'))).toEqual([1, 2, 3]);
+      } finally {
+        await done();
+      }
+    });
+
+    it('a query() with a condition on one narrows reads and writes, also in a transaction', async () => {
+      class Chosen extends Sailors {
+        override query() {
+          return super.query().where((s) => s.crew_id.in(crewOf(this.db, 1).from('one')));
+        }
+      }
+      const chosen = loose(new Chosen(connections));
+
+      await seedWritten();
+      expect(await chosen.find!(11)).toMatchObject({ name: 'Di' });
+      expect(await chosen.find!(12)).toBeUndefined();
+      expect(await chosen.update!(12, { name: 'x' })).toBeUndefined();
+      expect(await chosen.delete!(12)).toBe(false);
+      await connections
+        .get<any>()
+        .transaction()
+        .execute((trx) =>
+          loose(new Chosen(connections).using(trx)).transaction!(async (repository: Loose) => {
+            expect(await repository.find!(12)).toBeUndefined();
+            expect(await repository.update!(11, { name: 'Dora' })).toMatchObject({ id: 11, name: 'Dora' });
+          }),
+        );
+      expect(await stored(12)).toMatchObject({ name: 'Ed', deleted_at: null });
+      expect(await stored(11)).toMatchObject({ name: 'Dora' });
+    });
+
+    it('query() cannot be a query that reads one', async () => {
+      class Named extends Sailors {
+        override query(): any {
+          return (this.db as any).cte('live', () => super.query()).from('live');
+        }
+      }
+      class Beside extends Sailors {
+        override query(): any {
+          return (this.db as any).cte('one', () => super.query()).from('sailors');
+        }
+      }
+      for (const Of of [Named, Beside]) {
+        await sailors.count!();
+        sent = [];
+        await expect((async () => loose(new Of(connections)).count!())()).rejects.toThrow(
+          /a query of its own table: start from super\.query\(\)|another table/,
+        );
+        expect(sent).toEqual([]);
+      }
+    });
+
+    it('a tree that knows a query with a name is none of query(), whoever made it', () => {
+      const from = source('notes', 'notes', false);
+
+      expect(() => conditionsOnly(select({ from, ctes: [cteNode('some', select({ from }))] }), 'query() reads "notes"')).toThrow(
+        'query() reads "notes", so it takes conditions and an order, and it has a query with a name (cte() or recursiveCte()).',
+      );
+    });
+
+    it('chunk() takes a condition on one, and paginate() reads one', async () => {
+      const repository = new Sailors(connections);
+      const db = databaseOf<CrewTables>(connections);
+      const rows = await collected(
+        loose(repository).chunk!(1, (query: any) => query.where((s: any) => s.crew_id.in(crewOf(db, 1).from('one')))) as never,
+      );
+      const of = rows.flat().map((row: any) => row.crew_id);
+
+      expect(of.length).toBeGreaterThan(0);
+      expect(new Set(of)).toEqual(new Set([1]));
+      const live = db.cte('live', () => repository.query().select((s) => ({ id: s.id })));
+
+      expect(
+        await repository.paginate(
+          live.from('live').orderBy((l) => l.id),
+          { page: 2, perPage: 2 },
+        ),
+      ).toMatchObject({
+        data: [{ id: 3 }],
+        meta: { total: 3 },
+      });
     });
   });
 

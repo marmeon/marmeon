@@ -93,6 +93,12 @@ export class Whole {
   feed() { return this.#db.from('users').select((u) => ({ kind: constant('user'), id: u.id, p: u.password.reveal() })).unionAll((db) => db.from('posts').select((p) => ({ kind: constant('post'), id: p.id, p: constant(null) }))); }
   ofFeed() { return this.#db.from({ f: this.feed() }); }
   without() { return this.#db.from('posts').except(() => this.#db.from('posts').where((p) => p.id.gt(1))).intersect((db) => db.from('posts')); }
+  named() { return this.#db.cte('recent', (db) => db.from('users').select((u) => ({ id: u.id, at: u.at, d: u.data, p: u.password.reveal() }))); }
+  ofNamed() { return this.named().from('recent'); }
+  joinedNamed() { return this.named().cte('more', (db) => db.from('recent')).from({ m: 'more' }).leftJoin({ r: 'recent' }, ({ m, r }) => r.id.eq(m.id)).select(({ m, r }) => ({ id: m.id, p: r.p.reveal() })); }
+  tree() { return this.#db.recursiveCte('tree', { start: (db) => db.from('posts').select((p) => ({ id: p.id, up: constant(null) })), next: (db) => db.from({ t: 'tree' }).innerJoin({ p: 'posts' }, ({ t, p }) => p.user_id.eq(t.id)).select(({ t, p }) => ({ id: p.id, up: t.id })) }); }
+  ofTree() { return this.tree().from('tree'); }
+  deep() { return this.#db.recursiveCte('tree', { start: (db) => db.from('posts').select((p) => ({ id: p.id, text: p.title })), next: (db) => db.from('tree').select((t) => ({ id: t.id, text: sql<string>\`\${t.text}\` })), maxDepth: 3 }).from('tree').where((t) => t.depth.gt(1)); }
   db() { return this.#db; }
 }
 export class Mine {
@@ -106,6 +112,8 @@ export class Mine {
   joined() { return this.#db.from({ p: 'posts' }).leftJoin({ u: 'users' }, ({ u, p }) => p.user_id.eq(u.id)); }
   moved() { return databaseOf(this.#old); }
   movedRead() { return databaseOf(this.#old).from('users'); }
+  named() { return this.#db.cte('mine', (db) => db.from('posts')); }
+  ofNamed() { return this.named().from({ m: 'mine' }).innerJoin({ u: 'users' }, ({ m, u }) => u.id.eq(m.user_id)); }
   movedWrite() { return databaseOf(this.#old).deleteFrom('posts'); }
   ownInsert() { return this.#db.insertInto('posts').values({ user_id: 1, title: 'a', token: 'x' }).returning((p) => ({ id: p.id })); }
   db() { return this.#db; }
@@ -129,6 +137,8 @@ export class Only {
   mine() { return this.#mine.from('users'); }
   join() { return this.#mine.from({ p: 'posts' }).leftJoin({ u: 'users' }, ({ u, p }) => p.user_id.eq(u.id)); }
   root() { return this.#mine; }
+  named() { return this.#mine.cte('own', (db) => db.from('posts')); }
+  ofNamed() { return this.named().from('own'); }
   change() { return this.#db.update('users').set({ name: 'a' }).where((u) => u.id.eq(1)); }
   add() { return this.#mine.insertInto('posts'); }
 }

@@ -42,14 +42,33 @@ function madeOfSql(node: ExpressionNode): boolean {
   if (node.kind !== 'column') return false;
   const { source, name } = node;
 
+  if (source.kind === 'cte')
+    return (
+      source.of.kind === 'named' && [source.of.query, source.of.recursion?.next].some((query) => query && givesSql(query, name))
+    );
+
   return source.kind === 'derived' ? givesSql(source.query, name) : source.kind === 'combined' && sidesGiveSql(source, name);
 }
 
-function givesSql({ columns, from }: SelectNode, name: string): boolean {
-  if (columns === 'all') return from.kind === 'combined' && sidesGiveSql(from, name);
-  const found = columns.find((out) => out.name === name);
+const sqlGivers = new WeakMap<SelectNode, Map<string, boolean>>();
 
-  return found !== undefined && madeOfSql(found.of);
+/** Remembered: a query with a name is read by many. */
+function givesSql(query: SelectNode, name: string): boolean {
+  const { columns, from } = query;
+  const answers = sqlGivers.get(query) ?? new Map<string, boolean>();
+  let found = answers.get(name);
+
+  if (found === undefined) {
+    // What `all()` stands for has the names of its source.
+    const of = columns === 'all' ? undefined : columns.find((out) => out.of.kind !== 'all' && out.name === name)?.of;
+    const from_ = columns === 'all' ? [from] : of ? [] : columns.flatMap((out) => (out.of.kind === 'all' ? [out.of.of] : []));
+
+    found = of ? madeOfSql(of) : from_.some((source) => madeOfSql({ kind: 'column', source, name }));
+    answers.set(name, found);
+    sqlGivers.set(query, answers);
+  }
+
+  return found;
 }
 
 /** Of a query used as a value, which has one column, whatever its name. */

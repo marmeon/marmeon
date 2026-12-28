@@ -14,6 +14,8 @@ import {
   compare,
   constantOf,
   contains,
+  cteNode,
+  cteSource,
   derived,
   equalsHash,
   exists,
@@ -31,6 +33,7 @@ import {
   revealed,
   rowsOf,
   select,
+  selfNode,
   source,
   sqlPiece,
   type ExpressionNode,
@@ -55,6 +58,8 @@ const u = source('twin_users', 'twin_users', false);
 const fresh = source('twin_users', 'excluded', true);
 let aliases = 0;
 
+const of = (from: Source) => nullCheck(true, column(from, 'id'));
+
 /** A select of its own, used as a value. */
 function nested(over: (from: Source) => Partial<SelectNode>): SelectNode {
   const from = source('twin_posts', `v${aliases++}`, true);
@@ -69,7 +74,7 @@ function notes(kind: RelationNode['kind'], over: Partial<SelectNode>): Expressio
   return relation(kind, u, 'notes', false, select({ from, ...over }));
 }
 
-type Compares = 'order' | 'group' | 'distinct' | 'set' | 'aggregate' | 'relation';
+type Compares = 'order' | 'group' | 'distinct' | 'set' | 'recursion' | 'aggregate' | 'relation';
 /** What a wrapper takes and gives: the types have to fit, so that no tree is refused for its types. */
 type Type = 'text' | 'boolean' | 'number' | 'rows';
 interface Wrapper {
@@ -82,7 +87,6 @@ interface Wrapper {
   make(part: ExpressionNode, boolean: boolean): ExpressionNode;
 }
 
-const of = (from: Source) => nullCheck(true, column(from, 'id'));
 const counted = compare('gt', aggregate('count'), param(0));
 
 /** One column of a query that is read like a table. */
@@ -103,6 +107,37 @@ function together(operator: SetOperator, side: 'left' | 'right', part: Expressio
 }
 
 const value = (boolean: boolean) => param(boolean ? true : 'a');
+
+/** A select that has the sources of the leaves for its own: a query with a name sees none around it. */
+const standing = (over: Partial<SelectNode>) =>
+  select({ from: u, joins: [join('inner', fresh, of(fresh))], columns: [output('id', column(u, 'id'))], ...over });
+
+/** The keys of a query with a name, which gives more than them. */
+function named(query: SelectNode): SelectNode {
+  const cte = cteNode('kept', query);
+  const from = cteSource(cte, `k${aliases++}`);
+
+  return select({ ctes: [cte], from, columns: [output('id', column(from, 'id'))] });
+}
+
+/** The keys of a recursion, whose two queries give what `over` adds to them. */
+function recursion(start: Partial<SelectNode>, x: ExpressionNode, next: (from: Source) => Partial<SelectNode>): SelectNode {
+  const self = selfNode('kept');
+  const from = cteSource(self, `r${aliases++}`);
+  const cte = cteNode('kept', standing({ columns: [output('id', column(u, 'id')), output('x', x)], ...start }), {
+    self,
+    next: standing({
+      from,
+      joins: [u, fresh].map((source) => join('inner', source, of(source))),
+      columns: [output('id', column(from, 'id')), output('x', column(from, 'x'))],
+      ...next(from),
+    }),
+    maxDepth: 2,
+  });
+  const read = cteSource(cte, `k${aliases++}`);
+
+  return select({ ctes: [cte], from: read, columns: [output('id', column(read, 'id'))] });
+}
 
 /**
  * Keyed by the kind, so that a new kind of expression is not left out. A column and the two that ask for one are leaves. The two keys
@@ -307,6 +342,35 @@ const BY_KIND = {
           ),
         }),
     },
+    'cte output': {
+      takes: 'any',
+      gives: 'number',
+      make: (x) => named(standing({ columns: [output('id', column(u, 'id')), output('x', x)] })),
+    },
+    'cte where': { takes: 'boolean', gives: 'number', make: (x) => named(standing({ where: x })) },
+    'recursion start': {
+      takes: 'any',
+      gives: 'number',
+      compares: 'recursion',
+      make: (x) => recursion({}, x, () => ({})),
+    },
+    'recursion next': {
+      takes: 'any',
+      gives: 'number',
+      compares: 'recursion',
+      make: (x, b) =>
+        recursion({}, constantOf(b ? true : 'a'), (from) => ({ columns: [output('id', column(from, 'id')), output('x', x)] })),
+    },
+    'recursion start where': {
+      takes: 'boolean',
+      gives: 'number',
+      make: (x) => recursion({ where: x }, constantOf('a'), () => ({})),
+    },
+    'recursion next where': {
+      takes: 'boolean',
+      gives: 'number',
+      make: (x) => recursion({}, constantOf('a'), () => ({ where: x })),
+    },
     'union where': {
       takes: 'boolean',
       gives: 'number',
@@ -349,11 +413,13 @@ const OVER_A_NUMBER = [
   'select group',
   'select distinct',
   'derived output',
+  'cte output',
+  'recursion start',
   'union output',
   'unionAll output',
 ];
 /** Rows inside a row are selected, and nothing else. */
-const OVER_ROWS = ['select output', 'exists output', 'derived output', 'related output', 'many output'];
+const OVER_ROWS = ['select output', 'exists output', 'derived output', 'cte output', 'related output', 'many output'];
 /** What holds no value: the groups are of columns alone, so the control has nothing else to render there. */
 const GROUPS_ONLY = ['null-check', 'coalesce fallback', 'sql'];
 const fits = (name: string, wrapper: Wrapper, part: Type) =>
@@ -431,22 +497,29 @@ const NOT_SENT = 'The query was not sent.';
 const SELECTED = `this query selects it without asking. Read it with reveal() where its value is needed, or compare a hash with equalsHash(). ${NOT_SENT}`;
 const CONDITION = `this query has a condition on it without asking. Compare a hash with equalsHash(), or ask for the column with reveal(). ${NOT_SENT}`;
 const SET = `union(), intersect() and except() compare every column of their queries. The rows that are left tell which ones hold the same secret, so reveal() and equalsHash() are refused here too: select the column with reveal() and put the rows together with unionAll(), and compare in your code. ${NOT_SENT}`;
+const RECURSION = `recursiveCte() compares every column with the rows before. The rows that are left tell which ones hold the same secret, so a recursion never gives one, and reveal() and equalsHash() are refused in what it selects: read the secret with a query of its own, by the keys the recursion gives. ${NOT_SENT}`;
 const GROUPED = `this query groups by it or by what is computed from it. The groups tell which rows hold the same secret, so reveal() and equalsHash() are refused here too: select the column with reveal() and group in your code. ${NOT_SENT}`;
 const DISTINCT = `distinct() compares what this query selects. The rows that are left tell which ones hold the same secret, so reveal() and equalsHash() are refused here too: select the column with reveal() and without distinct(), and compare in your code. ${NOT_SENT}`;
 const AGGREGATED = `an aggregate of this query reads it. What it gives can tell what the secrets of many rows hold, so reveal() and equalsHash() are refused here too: select the column with reveal() and compute in your code. ${NOT_SENT}`;
 const SORTED = `this query sorts by it or by what is computed from it. The order of the rows tells what a secret holds, so reveal() and equalsHash() are refused here too: select the column with reveal() and sort in your code. ${NOT_SENT}`;
 const INTO_SECRET = `this query writes it into a secret column without asking. Ask for it with reveal(). ${NOT_SENT}`;
 const INTO_PLAIN = `this query writes it, or what it decides, into a column that is not secret, which everyone who reads that one could see. A secret goes only into a secret column. ${NOT_SENT}`;
+const WRITTEN = `A value of doUpdate() reads "twin_users", the table it writes to, in a query. MySQL takes no such query: read the value first. ${NOT_SENT}`;
 const NAKED = '[marmeon:D9] twin_users.token is a secret column, and ';
 
 /** Where the column of a refused tree stands. */
 type Stands = 'output' | 'condition' | 'assign-secret' | 'assign-plain' | Compares;
 const RELATED = `a relation, as related(), many() and one() give it, never holds a secret, nor rows that a secret chose or sorted. reveal() and equalsHash() are refused there too: read the column with a query of its own. ${NOT_SENT}`;
 /** What a place that compares the rows says to each way to name the column. */
-const compared = (why: string) => ({
+const compared = (why: string, what = 'twin_users.token') => ({
   naked: NAKED + why,
-  revealed: `[marmeon:D9] twin_users.token is asked for with reveal(), and ${why}`,
-  'equals-hash': `[marmeon:D9] twin_users.token is asked for with equalsHash(), and ${why}`,
+  revealed: `[marmeon:D9] ${what} is asked for with reveal(), and ${why}`,
+  'equals-hash': `[marmeon:D9] ${what} is asked for with equalsHash(), and ${why}`,
+});
+/** What reading a query with a name says to each way it asked for a secret. */
+const asked = (why: string) => ({
+  revealed: `[marmeon:D9] The query "kept" asks for a secret with reveal(), in what it gives or to choose its rows, and ${why}`,
+  'equals-hash': `[marmeon:D9] The query "kept" asks for a secret with equalsHash(), in what it gives or to choose its rows, and ${why}`,
 });
 const REFUSALS: Record<Stands, Partial<Record<Leaf, string>>> = {
   output: { naked: NAKED + SELECTED },
@@ -457,8 +530,19 @@ const REFUSALS: Record<Stands, Partial<Record<Leaf, string>>> = {
   group: compared(GROUPED),
   distinct: compared(DISTINCT),
   set: compared(SET),
+  recursion: compared(RECURSION),
   aggregate: compared(AGGREGATED),
   relation: compared(RELATED),
+};
+const WHY: Partial<Record<Stands, string>> = {
+  'assign-plain': INTO_PLAIN,
+  order: SORTED,
+  group: GROUPED,
+  distinct: DISTINCT,
+  set: SET,
+  recursion: RECURSION,
+  aggregate: AGGREGATED,
+  relation: RELATED,
 };
 
 interface Tree {
@@ -470,7 +554,7 @@ interface Tree {
   query(): SelectNode | WriteNode;
 }
 
-const COMPARING: readonly Stands[] = ['order', 'group', 'distinct', 'set', 'aggregate', 'relation'];
+const COMPARING: readonly Stands[] = ['order', 'group', 'distinct', 'set', 'recursion', 'aggregate', 'relation'];
 const CONDITIONS = [
   'union where',
   'select where',
@@ -480,7 +564,12 @@ const CONDITIONS = [
   'derived where',
   'countOf where',
   'has where',
+  'cte where',
+  'recursion start where',
+  'recursion next where',
 ];
+/** A query with a name is judged by itself, and then what it asked for by where it is read. */
+const NAMED = ['cte output', 'cte where', 'recursion start', 'recursion next', 'recursion start where', 'recursion next where'];
 
 const STARTS: Partial<Record<Place, Stands>> = {
   output: 'output',
@@ -492,8 +581,8 @@ const STARTS: Partial<Record<Place, Stands>> = {
 };
 
 /** The outermost place that compares the rows holds for what is below it; else the innermost condition of a nested select decides. */
-function standsAt(place: Place, wrappers: readonly string[]): Stands {
-  let stands: Stands = STARTS[place] ?? 'condition';
+function standsAt(start: Stands, wrappers: readonly string[]): Stands {
+  let stands = start;
 
   for (const name of wrappers) {
     if (COMPARING.includes(stands)) continue;
@@ -502,6 +591,32 @@ function standsAt(place: Place, wrappers: readonly string[]): Stands {
   }
 
   return stands;
+}
+
+/** What refuses the leaf, if anything does. */
+function refusalOf({ place, leaf, wrappers }: Pick<Tree, 'place' | 'leaf' | 'wrappers'>): string | undefined {
+  const at = wrappers.findLastIndex((name) => NAMED.includes(name));
+  const refused = (stands: Stands, texts = REFUSALS[stands]) =>
+    leaf === 'naked' || (leaf === 'revealed' && stands === 'assign-plain') || (leaf !== 'plain' && COMPARING.includes(stands))
+      ? texts[leaf]
+      : undefined;
+  const start = STARTS[place] ?? 'condition';
+
+  if (at < 0) return refused(standsAt(start, wrappers));
+  const inside = refused(standsAt('output', wrappers.slice(at)));
+
+  if (inside) return inside;
+  for (let index = at; index >= 0; index--) {
+    if (!NAMED.includes(wrappers[index]!)) continue;
+    const from = wrappers.findLastIndex((name, before) => before < index && NAMED.includes(name));
+    const stands = standsAt(from < 0 ? start : 'output', wrappers.slice(Math.max(from, 0), index));
+    const why = `${WHY[stands]?.slice(0, -NOT_SENT.length)}Where it only chose its rows by the secret, read them with a query of their own first, and pass their keys here. ${NOT_SENT}`;
+    const read = refused(stands, asked(why));
+
+    if (read) return read;
+  }
+
+  return undefined;
 }
 
 function treesOf(place: Place, leaf: Leaf, outer: [string, Wrapper]): Tree[] {
@@ -556,8 +671,8 @@ const groups = places.flatMap((place) =>
 );
 
 it('generates every tree of one and of two levels', () => {
-  expect(WRAPPERS).toHaveLength(43);
-  expect(bare.length + groups.reduce((sum, group) => sum + group.trees.length, 0)).toBe(30_906);
+  expect(WRAPPERS).toHaveLength(49);
+  expect(bare.length + groups.reduce((sum, group) => sum + group.trees.length, 0)).toBe(37_584);
 });
 
 describe.each(drivers)('a secret column in every part of a tree, on %s', (driver) => {
@@ -587,15 +702,25 @@ describe.each(drivers)('a secret column in every part of a tree, on %s', (driver
       : runStatement(db, 'write', (metadata) => renderWrite(query, metadata));
 
   async function judge({ path, place, leaf, wrappers, query }: Tree): Promise<void> {
-    const stands = standsAt(place, wrappers);
+    const refusal = refusalOf({ place, leaf, wrappers });
 
-    if (
-      leaf === 'naked' ||
-      (leaf === 'revealed' && stands === 'assign-plain') ||
-      (leaf !== 'plain' && COMPARING.includes(stands))
-    ) {
+    // The query with the name reads the written table, which MySQL takes nowhere in an upsert. Which of the two is said first is no matter.
+    if (driver === 'mysql' && place.startsWith('from the new row') && wrappers.some((name) => NAMED.includes(name))) {
       log.length = 0;
-      await expect(run(query()), path).rejects.toThrow(new TypeError(REFUSALS[stands][leaf]!));
+      const said = await run(query()).then(
+        () => 'nothing',
+        (error: Error) => error.message,
+      );
+
+      expect([refusal, WRITTEN], path).toContain(said);
+      expect(log, path).toEqual([]);
+
+      return;
+    }
+
+    if (refusal !== undefined) {
+      log.length = 0;
+      await expect(run(query()), path).rejects.toThrow(new TypeError(refusal));
       expect(log, path).toEqual([]);
 
       return;
@@ -747,6 +872,7 @@ describe('the table of what may stand where', () => {
     group: PLAIN,
     distinct: PLAIN,
     set: PLAIN,
+    recursion: PLAIN,
     aggregate: PLAIN,
     relation: PLAIN,
     'assign-secret': ALL,
@@ -794,9 +920,9 @@ describe.each(drivers)('the position of a column that is written, on %s', (drive
       );
     expect(check('column')).not.toThrow();
 
-    const parts = ['condition', 'order', 'group', 'distinct', 'set', 'aggregate', 'relation'] as const;
+    const parts = ['condition', 'order', 'group', 'distinct', 'set', 'recursion', 'aggregate', 'relation'] as const;
 
-    for (const position of ['order', 'group', 'distinct', 'set', 'aggregate', 'relation', 'target'] as const)
+    for (const position of ['order', 'group', 'distinct', 'set', 'recursion', 'aggregate', 'relation', 'target'] as const)
       for (const part of parts) expect(below(position, part), `${part} below ${position}`).toBe(position);
 
     // A relation in a written value is one like any other, and what only chooses rows there still decides what is written.

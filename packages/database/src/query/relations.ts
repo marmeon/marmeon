@@ -163,7 +163,7 @@ export function related<
   Name extends keyof DB,
   N,
   const K extends {
-    [R in keyof RelationsOf<Name>]: Sees<DB, RelationsOf<Name>[R]> extends true ? R : never;
+    [R in keyof RelationsOf<Name>]: Sees<DB, RelationsOf<Name>[R], Name> extends true ? R : never;
   }[keyof RelationsOf<Name>],
 >(source: SourceOf<DB, Name, N>, name: K): RelatedValue<Loaded<Name, K, N, RowIn<DB, Target<DB, Name, K>>, never>>;
 // Of its own: with a default for `Row`, a call without a callback would take it from the selection around it.
@@ -172,7 +172,7 @@ export function related<
   Name extends keyof DB,
   N,
   const K extends {
-    [R in keyof RelationsOf<Name>]: Sees<DB, RelationsOf<Name>[R]> extends true ? R : never;
+    [R in keyof RelationsOf<Name>]: Sees<DB, RelationsOf<Name>[R], Name> extends true ? R : never;
   }[keyof RelationsOf<Name>],
   Row,
   Maybe,
@@ -194,7 +194,7 @@ export function countOf<
   N,
   const K extends {
     [R in keyof RelationsOf<Name>]: RelationsOf<Name>[R] extends ListRelation
-      ? Sees<DB, RelationsOf<Name>[R]> extends true
+      ? Sees<DB, RelationsOf<Name>[R], Name> extends true
         ? R
         : never
       : never;
@@ -213,7 +213,7 @@ export function has<
   Name extends keyof DB,
   N,
   const K extends {
-    [R in keyof RelationsOf<Name>]: Sees<DB, RelationsOf<Name>[R]> extends true ? R : never;
+    [R in keyof RelationsOf<Name>]: Sees<DB, RelationsOf<Name>[R], Name> extends true ? R : never;
   }[keyof RelationsOf<Name>],
 >(
   source: SourceOf<DB, Name, N>,

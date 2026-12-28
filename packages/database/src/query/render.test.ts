@@ -225,6 +225,7 @@ describe('the text of a read', () => {
   it('takes no part of a select from `Object.prototype`', () => {
     const u = users();
     const values = {
+      ctes: [1],
       columns: [],
       joins: [1],
       where: column(u, 'id'),
@@ -238,7 +239,16 @@ describe('the text of a read', () => {
     };
     const made = polluted(values, () => select({ from: u }));
 
-    expect(made).toEqual({ kind: 'select', distinct: false, columns: 'all', from: u, joins: [], group: [], order: [] });
+    expect(made).toEqual({
+      kind: 'select',
+      ctes: [],
+      distinct: false,
+      columns: 'all',
+      from: u,
+      joins: [],
+      group: [],
+      order: [],
+    });
     // Read while polluted: a key that is not there would be found on the prototype.
     expect(polluted(values, () => [made.where, made.limit, made.offset, made.having, made.origin])).toEqual(
       Array(5).fill(undefined),

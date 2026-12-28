@@ -5,12 +5,12 @@ import { workspaceTempDir } from './test/temp-dir.js';
 // Each ceiling is the count when it was last set, plus a quarter. Raise one for a type that is worth it, or a TypeScript that
 // counts otherwise.
 const CEILINGS = {
-  /** A `Database` over the app's tables as they are (582 241). */
-  app: 728_000,
-  /** `databaseOf(connections)` over the whole app (618 766). */
-  connections: 774_000,
-  /** The databases of ten modules (713 547). */
-  modules: 892_000,
+  /** A `Database` over the app's tables as they are (675 517). */
+  app: 845_000,
+  /** `databaseOf(connections)` over the whole app (704 962). */
+  connections: 882_000,
+  /** The databases of ten modules (986 113). */
+  modules: 1_233_000,
 };
 /** What `ReadsOf` and `WritesOf` cost: the second count less the first (36 525). */
 const HANDLE_CEILING = 46_000;

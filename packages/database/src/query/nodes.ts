@@ -37,7 +37,36 @@ export interface CombinedSource {
   readonly right: SelectNode;
 }
 export type SetOperator = 'union' | 'unionAll' | 'intersect' | 'except';
-export type Source = TableSource | DerivedSource | RelatedSource | CombinedSource;
+/** The rows of a query with a name, wherever it is read. */
+export interface CteSource {
+  readonly kind: 'cte';
+  readonly of: CteNode | SelfNode;
+  readonly alias: string;
+}
+export type Source = TableSource | DerivedSource | RelatedSource | CombinedSource | CteSource;
+
+/**
+ * A query with a name. It is itself, not its name: whoever reads it holds this object. The database knows it by a name the renderer
+ * makes, so it can never stand in front of a table, not even of one the schema does not know.
+ */
+export interface CteNode {
+  readonly kind: 'named';
+  /** For messages, and for the app to find it by. */
+  readonly name: string;
+  /** Of a recursion, the rows it starts with. */
+  readonly query: SelectNode;
+  readonly recursion: Recursion | undefined;
+}
+export interface Recursion {
+  readonly self: SelfNode;
+  readonly next: SelectNode;
+  readonly maxDepth: number | undefined;
+}
+/** What `next` reads as the rows of the recursion so far. The {@link CteNode} holds `next`, so that one cannot hold it. */
+export interface SelfNode {
+  readonly kind: 'self';
+  readonly name: string;
+}
 
 export type Bound = string | number | bigint | boolean | Date | Uint8Array;
 export type Comparison = 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
@@ -199,6 +228,8 @@ export interface Lock {
 export interface SelectNode {
   readonly kind: 'select';
   readonly origin: Origin | undefined;
+  /** The queries with a name that it can read, the first one first, and in `next` the recursion itself. */
+  readonly ctes: readonly (CteNode | SelfNode)[];
   readonly distinct: boolean;
   readonly columns: 'all' | readonly OutputNode[];
   readonly from: Source;
@@ -244,6 +275,15 @@ export const derived = (query: SelectNode, alias: string): DerivedSource => Obje
 
 export const combined = (operator: SetOperator, left: SelectNode, right: SelectNode): CombinedSource =>
   Object.freeze({ kind: 'combined', alias: `${operator}()`, operator, left, right });
+
+export const cteSource = (of: CteNode | SelfNode, alias: string): CteSource => Object.freeze({ kind: 'cte', of, alias });
+
+export const cteNode = (name: string, query: SelectNode, recursion?: Recursion): CteNode =>
+  Object.freeze({ kind: 'named', name, query, recursion: recursion && Object.freeze({ ...recursion }) });
+
+export const selfNode = (name: string): SelfNode => Object.freeze({ kind: 'self', name });
+
+const NONE: SelectNode['ctes'] = Object.freeze([]);
 
 export const relatedSource = (name: string): RelatedSource => Object.freeze({ kind: 'related', alias: name });
 
@@ -366,6 +406,7 @@ export function select(parts: Partial<Omit<SelectNode, 'kind' | 'from'>> & { rea
   // Defaults of its own: a part that is not given must not be found on the prototype of the object.
   const {
     origin,
+    ctes,
     distinct,
     columns,
     from,
@@ -379,6 +420,7 @@ export function select(parts: Partial<Omit<SelectNode, 'kind' | 'from'>> & { rea
     lock,
   } = {
     origin: undefined,
+    ctes: NONE,
     distinct: false,
     columns: 'all' as const,
     joins: [],
@@ -395,6 +437,8 @@ export function select(parts: Partial<Omit<SelectNode, 'kind' | 'from'>> & { rea
   return Object.freeze({
     kind: 'select',
     origin,
+    // Shared by every query of a root: a list of its own for each would grow with their number.
+    ctes: Object.isFrozen(ctes) ? ctes : Object.freeze([...ctes]),
     distinct,
     columns: columns === 'all' ? columns : Object.freeze([...columns]),
     from,

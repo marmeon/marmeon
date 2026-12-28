@@ -11,13 +11,12 @@ This experimental query builder reads and writes your app's tables, and names ev
 A callback gets the columns of a table, and you call a method on the column you mean. The builder reads with `select()`,
 `where()`, joins, groups, subqueries, [relations](#relations), `orderBy()`, `limit()` and `offset()`. It [writes](#writing)
 with `insertInto()`, `update()` and `deleteFrom()`, and inserts or updates with [`onConflict()`](#insert-or-update). It puts the rows of
-several queries together with [`union()`](#combining-queries).
+several queries together with [`union()`](#combining-queries), reads one by a [name](#naming-a-query), and reads a [tree](#trees).
 [`sql`](#your-own-sql) writes a part it has no method for, or a whole statement.
 
 A [repository](#in-a-repository) can use this builder too.
 
-Everything this page does not show is written with [queries](queries.md#writing-queries), which stays the standard way. That
-includes typed methods for common table expressions.
+Everything this page does not show is written with [queries](queries.md#writing-queries), which stays the standard way.
 
 ```ts title="modules/notes/NoteDirectory.ts"
 import { Database } from '@marmeon/database/query';
@@ -123,7 +122,8 @@ Only `except` and `undefined` leave a column out. Taking a key off the object or
 the column all the same. The types refuse most such selections, which is a help and no guarantee. A key written before `all()`
 that names a column it gives is refused when the query runs, because an object keeps the first place of a key.
 
-`all()` takes the columns of a table. Of a query that is [read like a table](#subqueries), name each column.
+`all()` takes the columns of a table, and of a [named query](#naming-a-query). Of a query that is [read like a table](#subqueries), name each
+column.
 
 A query sends nothing until you call `rows()`, `first()`, `firstOrThrow()` or [`stream()`](#streaming), or give it to
 [`paginate()` or `cursorPaginate()`](#pages). Awaiting a query itself is a compile error, and a `TypeError` when it runs.
@@ -462,6 +462,141 @@ UUID:
 They also take no [secret column](#secret-columns). After `unionAll()` a column is secret as soon as one of its queries gives a secret under
 the name.
 
+## Naming a query
+
+`cte()` gives a query a name. Every query that starts on what it returns can read it like a table, as often as it needs:
+
+```ts
+const busiest = await db
+  .cte('counted', (db) =>
+    db
+      .from({ n: 'notes' })
+      .groupBy(({ n }) => n.user_id)
+      .select(({ n }, fn) => ({ user_id: n.user_id, notes: fn.count() })),
+  )
+  .cte('most', (db) => db.from({ c: 'counted' }).select(({ c }, fn) => ({ notes: fn.max(c.notes) })))
+  .from({ u: 'users' })
+  .innerJoin({ c: 'counted' }, ({ u, c }) => c.user_id.eq(u.id))
+  .innerJoin({ m: 'most' }, ({ c, m }) => m.notes.eq(c.notes))
+  .orderBy(({ u }) => u.id)
+  .select(({ u, c }) => ({ name: u.name, notes: c.notes }))
+  .rows();
+```
+
+What the query selects are the columns of the name. A time stays a time, and a column that can be NULL stays one. Without `select()`, a
+query over one table gives every column that is not secret.
+
+- `cte()` returns a place to start queries, with `from()`, `cte()` and `recursiveCte()`. Keep it in a variable and start several queries on
+  it, also parts of others: `n.user_id.in(named.from('counted').select(…))`. It does not write, and has no `rows()` for a whole statement.
+- A named query sees the ones before it, not itself and not a later one. It sees no source around it, even where the query that reads
+  it stands inside another one. Compare with the row outside where you read the name.
+- The name follows the rules for an alias. The name of an earlier query is refused, in any letter case. The name of a table your `Database`
+  sees is a compile error, in the same letter case. At run time the name of a table is not refused: the named query wins for the queries that
+  start there, and the table stays readable from the database itself.
+- `all()` takes what a named query gives. [Relations](#relations) are those of a table, so load them inside the named query or join the table.
+- A [lock](#locking-rows) is refused, over a named query and in it.
+- An order in a named query decides only which rows its `limit()` leaves. Order the query that reads it.
+- `db.from()` in a named query gives soft-deleted rows too. `this.query()` of [a repository](#in-a-repository) leaves them out.
+- Every named query is checked, also one that nobody reads. One query sees at most 100 of them. MySQL nests fewer: about 30, where each
+  reads the one before it. The compiler stops at about 17 in a chain without `select()`, so give a long chain a `select()` in each.
+
+The database decides whether it computes a named query once or for each query that reads it. A `sql` in it that gives another value each time,
+such as a random number, can differ between two readers.
+
+## Trees
+
+`recursiveCte()` reads rows that lead to other rows, such as folders in folders. `start` gives the first rows. `next` reads them by the name
+and gives the rows below them, then the rows below those, until a step finds none:
+
+```ts
+const inside = await db
+  .recursiveCte('tree', {
+    start: (db) =>
+      db
+        .from('folders')
+        .where((f) => f.id.eq(folderId))
+        .select((f) => ({ id: f.id, parent_id: f.parent_id, name: f.name })),
+    next: (db) =>
+      db
+        .from({ t: 'tree' })
+        .innerJoin({ f: 'folders' }, ({ t, f }) => f.parent_id.eq(t.id))
+        .select(({ f }) => ({ id: f.id, parent_id: f.parent_id, name: f.name })),
+  })
+  .from('tree')
+  .orderBy((t) => t.name)
+  .orderBy((t) => t.id)
+  .rows();
+```
+
+For the way up, join the other way round: `f.id.eq(t.parent_id)`. The rows come in no order without `orderBy()`.
+
+Each row is there once, and a row that is already there leads nowhere again. So the query ends, also where the data goes round in a circle. For this
+to hold, `next` only hands on columns, `constant()` and `coalesce()` of them. A value it computes would be a new one in every step. A column
+that a joined subquery or named query computes is refused too. The `depth` of another tree may be handed on.
+
+Such a value takes `maxDepth`: the rows of `start` have the depth 0, and rows deeper than `maxDepth` are left out without an error. It is a whole number
+from 1 to 1000000, and adds the column `depth`:
+
+```ts
+import { sql } from '@marmeon/database/query';
+
+const paths = await db
+  .recursiveCte('tree', {
+    start: (db) =>
+      db
+        .from('folders')
+        .where((f) => f.parent_id.isNull())
+        .select((f) => ({ id: f.id, path: f.name })),
+    next: (db) =>
+      db
+        .from({ t: 'tree' })
+        .innerJoin({ f: 'folders' }, ({ t, f }) => f.parent_id.eq(t.id))
+        .select(({ t, f }) => ({ id: f.id, path: sql<string>`concat(${t.path}, ' / ', ${f.name})` })),
+    maxDepth: 20,
+  })
+  .from('tree')
+  .orderBy((t) => t.path)
+  .rows(); // { id: number; path: string; depth: number }[]
+```
+
+> [!WARNING]
+> With `maxDepth`, a row is another one at each depth, so data with a circle gives its rows again until `maxDepth`. Where a selected value tells
+> the paths apart, such as a path, and a row has several parents, the number of rows can double with every step. Keep `maxDepth` near the depth
+> you expect, and stop a long query with a [signal](#stopping-a-query).
+
+To delete a tree, look for its keys: `db.deleteFrom('folders').where((f) => f.id.in(tree.from('tree').select((t) => ({ id: t.id }))))`, where
+`tree` is what `recursiveCte()` returned. A condition on `depth` is never a filter by itself there, because the rows of `start` have the depth 0.
+
+On MySQL, this delete fails where a foreign key of the table to itself has neither `cascadeOnDelete()` nor `nullOnDelete()`, because MySQL
+checks the key row by row. With `cascadeOnDelete()`, delete the root alone. MySQL cascades a chain of at most 15 rows. For a longer one, and
+without either, take `maxDepth` and delete the rows of the deepest `depth` first, one depth at a time. [Which rows](#which-rows) says more about
+deletes on MySQL.
+
+`next` is one query that reads the name once, in its `from()` or in a join:
+
+- The join is one that always has the row: `innerJoin()`, `leftJoin()` with the other table on its right, or `rightJoin()` with the name as
+  the joined side. A query inside `next` cannot read the name.
+- It has no `distinct()`, `groupBy()`, `having()`, aggregate, `orderBy()`, `limit()`, `offset()` or lock, and no `union()` or sibling. Those
+  would be the ones of a single step. Write them into the query that reads the tree. `start` takes all but a lock. A lock is refused over a
+  tree too, so lock the rows with a query of their own, by their keys.
+- It selects the names of `start`, with the same kinds of values. The compiler refuses a column that can be NULL in `next` and
+  never is in `start`. Where `start` has `constant(null)`, the column holds what `next` gives. Beside `sql` in `next`, write
+  ``sql`cast(null as …)` `` in `start` instead.
+- Write `start` before `next`: the compiler reads the columns from it.
+- JSON, bytes, the rows of a [relation](#relations) and columns of a type the builder does not know are refused. Join the table outside by its
+  key. That goes for [secret columns](#secret-columns) too, with `reveal()` as well.
+- What [`sql`](#your-own-sql) gives goes beside text, and beside other `sql`. With `maxDepth`, write the same cast in both, because the databases
+  take the type of `start` for both, and MySQL rounds or refuses what does not fit. Without it, `next` takes no `sql`, so `sql` in `start` goes
+  beside text and `constant(null)` only.
+- `where()` takes any condition, `sql` too.
+
+In a [repository](#in-a-repository), start from `this.db.recursiveCte()`, or `this.db.cte()` for a named query. Use `this.query()` in `start` and
+in `next` to keep to the rows of the repository. A `start` on `db.from()` takes soft-deleted rows and rows out of its scope.
+
+> [!NOTE]
+> A row that a condition leaves out cuts off everything below it. With `this.query()` of a repository in `next`, that goes for a soft-deleted folder: the
+> folders in it are missing, though they are not deleted. `db.from()` gives the deleted ones too.
+
 ## Relations
 
 The foreign keys of your migrations [relate your tables](queries.md#relations). `related()` loads the rows that belong to a row, inside
@@ -666,7 +801,7 @@ too: a plain read on MySQL shows what the transaction saw at its first one. A co
 
 A lock is refused with a `TypeError` where the databases would lock different rows or none: with `leftJoin()`, `rightJoin()` and
 `fullJoin()`, with `groupBy()`, an aggregate of `fn` and `distinct()`, where the query reads another query like a table, and in a
-query that is a part of another one or [puts several together](#combining-queries). The builder does not read your [`sql`](#your-own-sql): with an aggregate or a window function
+query that is a part of another one or [puts several together](#combining-queries), and over or in a [named one](#naming-a-query). The builder does not read your [`sql`](#your-own-sql): with an aggregate or a window function
 in it, Postgres fails. A query takes one lock.
 
 SQLite has no row locks. The query runs there without one, and gives rows that `skipLocked` would leave out: a transaction that
@@ -808,6 +943,8 @@ condition. These count as no condition:
 - what names no column of the row: `sql` without one, a comparison of two [`constant()`](#combining-queries) values, or an `exists()`
   whose query has no condition that names the row;
 - `in()` with a query that gives that same column of the whole table;
+- `in()` with a named or nested query whose `except()` compares more than the column you read, where its left side gives that whole column:
+  what differs in another column is not taken away;
 - `has()` of a relation that every row has, because its foreign key is `NOT NULL` and neither a filter nor soft deletes leave out
   a row;
 - `not(has(…))` or `countOf()` with a filter that never holds, such as `in([])` or `isNull()` of a column that is never NULL;
@@ -1270,6 +1407,12 @@ revealed column, so such a column cannot be read from another query: that is ref
 with `reveal()` inside, ask with `reveal()` again outside, and compare or compute there. In the same way, `reveal()` in the `on` of
 an outer join inside such a query marks all its columns, also plain ones, so keep it out of that `on`.
 
+The same goes for a [named query](#naming-a-query): its secrets are secret again for everyone who reads the name, and a query without `select()`
+leaves them out. A name can be read from several places, so a query that used `reveal()` or `equalsHash()` anywhere is refused where the name stands in
+an order, a group, an aggregate or a relation, or in what `distinct()` or `union()` compares. What another query computes from the name is a value
+like any other, as with a subquery. [`recursiveCte()`](#trees) compares each row with the rows before, so it never gives a secret. Both may
+stand in the `where()` of `start` and `next`.
+
 > [!WARNING]
 > Rows without `orderBy()`, and rows that tie in one, may come back in the order of a secret column that has an index. Only an
 > order that leaves no two rows equal hides it: end it in the primary key, and with joins in the primary key of every table in
@@ -1328,12 +1471,20 @@ The databases do not compare everything alike:
   all the rows its own `where()` leaves, which is slow on large tables. Put the condition into each query. The `where()`, order and `limit()`
   of a query itself use an index as they do on their own.
 - On MySQL, a query on the side of a join that may have no row is read the same way, where it selects a `constant()` or another computed
-  value: the `on` is not carried into it.
+  value: the `on` is not carried into it. So is such a query inside a [named query](#naming-a-query), on whatever side that is read.
 - On MySQL, `in()` of a query, `exists()` and `has()` are not turned into a join of MySQL, which gets the rows wrong, in three places:
   in the `on` of a left, right or full join, where their query puts queries together at any depth, and in `in()` with a query on its left.
   An `exists()` then runs its query for each row.
-- On MySQL, a value in [`sql`](#your-own-sql) that queries put together select takes at most 16383 characters of text or 65535 bytes. MySQL
-  would cut a longer one, so it is refused.
+- On MySQL, a value in [`sql`](#your-own-sql) that queries put together, or a [named query](#naming-a-query), select takes at most 16383
+  characters of text or 65535 bytes. MySQL would cut a longer one, so it is refused.
+- In a [tree](#trees), text is compared letter for letter on every database, whatever the collation of its column, except where `start` gives `sql` and
+  `next` gives `sql` or `constant(null)`: that compares by its own collation. On MySQL, a text there takes at
+  most 1048576 characters. A longer one is an error of the database and is never cut. A value in `sql` has the limit of queries put together.
+- On MySQL, a [named query](#naming-a-query) is computed in full before it is read where it selects a computed value, has `distinct()`,
+  `groupBy()`, `limit()` or `offset()`, or reads another named one. Each query that reads it copies its rows, and those of a [tree](#trees). Put a condition into
+  it where you can, because one outside is not carried into it.
+- MySQL ends a recursion after 1000 steps unless a statement says otherwise. The statement of a [tree](#trees) says so, and the setting of the
+  connection stays as it is.
 - On SQLite, a stored text that does not start with a date (`YYYY-MM-DD`) is no time and matches nothing.
 - On SQLite, fractions finer than milliseconds are cut. Rows of one millisecond compare as equal, but the order still
   tells them apart, so a page you write yourself with a time and a key needs times stored in milliseconds.
