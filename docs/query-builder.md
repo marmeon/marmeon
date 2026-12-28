@@ -1216,8 +1216,8 @@ cast, such as `cast(${id} as integer)`.
 
 ### Whole statements
 
-`db.rows()`, `db.first()` and `db.run()` send a statement you write yourself, such as a common table expression or an insert of what a
-query finds:
+`db.rows()`, `db.first()` and `db.run()` send a statement you write yourself, such as one that no method here builds, or an insert of what
+a query finds:
 
 ```ts
 const found = await db.rows(sql<{ user_id: number; notes: number }>`
@@ -1302,8 +1302,9 @@ Every method that reads keeps to them, also with a relation, in a route binding 
 answer as for a row that is not there. The `Repository` of `@marmeon/database` narrows its reads alone.
 
 - `query()` takes conditions and an order. With a join, a group, a limit, an offset, `distinct()`, a lock, an aggregate, a
-  `union()` or one of its siblings, or a query of another table, every method that reads a row, or changes one by its key, throws a
-  `TypeError` and sends nothing. The inserts do not ask `query()`. Put a limit or a join where you call `query()`.
+  `union()` or one of its siblings, a start on `cte()` or `recursiveCte()`, or a query of another table, every method that reads a
+  row, or changes one by its key, throws a `TypeError` and sends nothing. The inserts do not ask `query()`. Put a limit or a join where
+  you call `query()`.
 - Such a write first reads the row and locks it, then writes, in one transaction. On SQLite, the transaction locks the file. A
   condition on another table, such as `has(n, 'team')`, is checked when the row is read, and the rows of that table are not locked.
 - Inside any transaction, also one of `connections.transaction()`, run these writes one after the other, as
@@ -1533,6 +1534,8 @@ The table shows how you write each part. You import `all()`, `or()`, `not()`, `e
 | `` sql`…`.execute(db) `` | `` db.rows(sql`…`) ``, or `` db.run(sql`…`) `` for a write |
 | `paginate(db, query, …)`, `cursorPaginate(query, …)` | the same names of this entry point |
 | `union(query)`, `unionAll(query)`, `intersect(query)`, `except(query)` | `union(() => query)` and so on, with the same names in both |
+| `db.with('recent', (db) => query)` | [`db.cte('recent', (db) => query)`](#naming-a-query) |
+| `db.withRecursive('tree', …)` with a `union` | [`db.recursiveCte('tree', { start, next })`](#trees) |
 | `forUpdate().skipLocked()` | `forUpdate({ skipLocked: true })` |
 | `stream()`, `execute({ signal })` | `stream()`, `rows({ signal })` or `run({ signal })` |
 | `insertInto('notes').values(row).execute()` | `insertInto('notes').values(row).run()` |
