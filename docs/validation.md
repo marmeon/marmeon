@@ -362,6 +362,9 @@ folder_id: r.integer().exists(FolderRepository, 'id', {
 - **`exists(Repository, column, { where?, message? })`** passes when a row holds the value. Soft-deleted rows do not count. It checks
   that the row exists, not that it belongs to the user: scope it with `where`, as above, or one user can point a record at another's.
 - `column` is typed from the repository's rows.
+- A repository of the [experimental query builder](query-builder.md#in-a-repository) works in both rules. Its `where` gets that
+  builder's query: `(query, ctx) => query.where((n) => n.user_id.eq(ctx.user.id))`. That `where` adds conditions only, and both
+  rules refuse a JSON column on every database.
 - **On MySQL** ([MySQL](database.md#mysql); MariaDB is not supported), `exists` compares exactly. MySQL compares a number with text as numbers, so `'5abc'` would equal `5`.
   - On an integer column the value must be a whole number, or text of digits without a leading zero. On a text column it must be a
     string, or a number, which counts as its canonical string. Any other value does not exist.

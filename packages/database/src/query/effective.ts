@@ -29,6 +29,8 @@ type Holds = 'every' | 'none' | 'some' | 'unknown';
 export interface Row {
   readonly source: Source;
   readonly nullable: (column: string) => boolean;
+  /** Whether rows of it can be soft-deleted. */
+  readonly softDeletes?: boolean;
   /** Of a source that does not name it. */
   readonly table?: string;
   /** The table of a relation, and whether it finds a row there for every one by its foreign key, unless a filter leaves it out. */
@@ -44,6 +46,7 @@ export const rowOf = (metadata: SchemaMetadata, table: string, source: Source): 
   source,
   table,
   nullable: (column) => metadata.nullable.get(table)?.has(column) ?? true,
+  softDeletes: metadata.softDeletes.has(table),
   relation: (name, trashed) => {
     const found = metadata.relations.get(table)?.get(name);
 
@@ -245,6 +248,12 @@ function judge(node: ExpressionNode, row: Row, negated: boolean): Holds {
       return fallback.kind === 'param' && fallback.value === negated ? 'none' : 'unknown';
     }
 
+    case 'alive': {
+      const own = rowAt(node.of, row);
+
+      return turned(own?.softDeletes ? 'some' : own?.softDeletes === false ? 'every' : 'unknown');
+    }
+
     case 'select':
     case 'count-of':
     case 'key':
@@ -338,6 +347,8 @@ function hangs(node: Below, row: Row): boolean {
         return findsRelated(node, row) !== 'none' && (linked(node, row) || reaches(node.query, row, 'exists'));
       case 'key':
         return hangs(node.left, row) || hangs(node.right, row);
+      case 'alive':
+        return truth(node, row) === 'some';
       // Rows are only selected, where nothing hangs on them, and `all` stands for columns that are not known yet.
       case 'related':
       case 'rows':
@@ -773,6 +784,7 @@ function judgeNeverNull(node: ExpressionNode | ParamNode, row: Row): boolean {
     case 'equals-hash':
     case 'has':
     case 'count-of':
+    case 'alive':
       return true;
     case 'column':
       return rowAt(node.source, row)?.nullable(node.name) === false;

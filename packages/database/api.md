@@ -985,6 +985,11 @@ export declare const Database: import("@marmeon/core").Token<QueryRoot<Tables, T
 export type DerivedTable<R, Sel = unknown> = {
     [K in keyof R & string as {} extends Pick<R, K> ? never : K]: unknown extends Sel ? R[K] : DerivedColumn<R[K], Sel[K & keyof Sel]>;
 };
+// DuplicateError
+export interface DuplicateError {
+    readonly kind: 'duplicate';
+    readonly columns: readonly string[];
+}
 // Expr
 export interface Expr<out T, out A = unknown> extends Compared<T, A> {
     eq<S, A>(this: Compared<S, A>, other: Operand<NoInfer<S>> | Dates<NoInfer<A>>): Condition;
@@ -1036,6 +1041,8 @@ export type LockOptions = {
     readonly skipLocked?: false | undefined;
     readonly noWait?: boolean | undefined;
 };
+// NewRow
+export type NewRow<T extends keyof Tables> = NewRowOf<Tables[T]>;
 // NullValue
 export interface NullValue<out T> extends Value<T> {
     readonly [NULLED]: true;
@@ -1068,6 +1075,8 @@ export interface Paginated<T> {
     readonly data: T[];
     readonly meta: PageMeta;
 }
+// PrimaryKeyOf
+export type PrimaryKeyOf<T extends keyof DB, DB = Tables> = T extends keyof PrimaryKeys ? PrimaryKeys[T] extends infer C extends string ? C extends keyof RowOf<DB[T]> ? RowOf<DB[T]>[C] : never : never : never;
 // QueryFrom
 export interface QueryFrom<DB, S extends Scope, Grouped extends boolean = false> {
     readonly [GROUPED]?: Grouped extends true ? true : boolean;
@@ -1105,9 +1114,31 @@ export type ReadsOf<DB, All = Tables> = {
         [C in keyof DB[T]]: Restored<DB[T][C], OriginalOf<All, T, C>>;
     };
 };
+// RecordNotFoundError
+export declare class RecordNotFoundError extends HttpError {
+    name: string;
+    readonly table: string;
+    readonly key: unknown;
+    constructor(table: string, key: unknown);
+}
 // RelatedValue
 export interface RelatedValue<out T> extends Value<T> {
     readonly [RELATED]: true;
+}
+// Repository
+export declare abstract class Repository<T extends keyof DB & string, DB = Tables> extends RepositoryBase<T, DB> {
+    #private;
+    constructor(connections: Connections);
+    protected get db(): QueryRoot<ReadsOf<DB>, WritesOf<DB>>;
+    query(): Start<DB, T>;
+    paginate<Row, const Q = PageRequest>(query: SelectQuery<Row, any>, request?: CheckPageRequest<Q>): Promise<Paginated<Row>>;
+    chunk(size: number): AsyncGenerator<RowOf<DB[T]>[], void, undefined>;
+    chunk<Row>(size: number, query: (query: Start<DB, T>) => RepositoryQuery<ReadsOf<DB>, T, Row, any>): AsyncGenerator<Row[], void, undefined>;
+}
+// RepositoryQuery
+export interface RepositoryQuery<DB, Name extends keyof DB, Row, Sel = unknown> extends TableSelectQuery<DB, Name, Row, Sel> {
+    withTrashed(): this;
+    select<S extends Selection & Whole<S>>(columns: (table: Columns<DB[Name], never, DB, Name>, fn: Aggregates) => S): RepositoryQuery<DB, Name, RowOf<S>, S>;
 }
 // Revealed
 export interface Revealed<out T, out A = unknown> extends Expr<T, A>, Marked {
@@ -1117,6 +1148,8 @@ export interface RevealedJson<out T> extends JsonExpr<T>, Marked {
 }
 // Row
 export type Row<T extends keyof Tables> = RowOf<Tables[T]>;
+// RowUpdate
+export type RowUpdate<T extends keyof Tables> = RowUpdateOf<Tables[T]>;
 // RunOptions
 export interface RunOptions {
     readonly signal?: AbortSignal | undefined;
@@ -1293,6 +1326,8 @@ export type Big<T> = [Extract<T, number>] extends [never] ? never : bigint;
 type Both<A, B> = Either<Widen<A, B>, Widen<B, A>>;
 // COLUMNS
 declare const COLUMNS: unique symbol;
+// CanWrite
+type CanWrite<DB, X> = X extends keyof DB ? ([keyof RowUpdateOf<DB[X]>] extends [never] ? false : true) : false;
 // Closed
 type Closed<T, V extends 'insert' | 'update'> = {
     [C in keyof T]-?: [V extends 'insert' ? InsertOf<T[C]> : UpdatedOf<T[C]>] extends [never] ? C : never;
@@ -1372,6 +1407,10 @@ type DerivedValue<T, E> = [Extract<E, Marked>] extends [never] ? DerivedPlain<T,
 export type Direction = 'asc' | 'desc';
 // Either
 type Either<A, B> = [B] extends [A] ? A : [A] extends [B] ? B : A | B;
+// Exact
+export type Exact<V, Shape> = V & {
+    [K in Exclude<keyof V, keyof Shape>]: never;
+};
 // ExposedTables
 export interface ExposedTables {
 }
@@ -1495,11 +1534,23 @@ type KeyOf<V> = V extends unknown ? keyof V : never;
 type Kind<T> = T extends null | undefined ? never : T extends string ? 'text' : T extends number ? 'number' : T extends boolean ? 'boolean' : T extends bigint ? 'bigint' : 'object';
 // LOADED
 declare const LOADED: unique symbol;
+// LinkWriter
+export interface LinkWriter<K> {
+    sync(ids: readonly K[]): Promise<{
+        attached: K[];
+        detached: K[];
+    }>;
+    attach(ids: K | readonly K[]): Promise<K[]>;
+    detach(): Promise<number>;
+    detach(ids: K | readonly K[]): Promise<number>;
+}
 // ListRelation
 export interface ListRelation {
     readonly kind: 'hasMany' | 'belongsToMany';
 }
 // Loaded
+type Loaded<DB, T extends keyof DB, O> = Simplify<[Extract<keyof O, keyof RowOf<DB[T]>>] extends [never] ? RowOf<DB[T]> & O : O>;
+// Loaded (2)
 export type Loaded<Name, K, N, Row, Maybe> = K extends unknown ? RelationAt<Name, K> extends ListRelation ? Row[] : RelationAt<Name, K> extends {
     readonly nullable: false;
 } ? Row | N | Maybe : Row | null : never;
@@ -1533,11 +1584,19 @@ export interface Modules {
 // NULLED
 declare const NULLED: unique symbol;
 // NamesOf
+type NamesOf<DB, T> = T extends keyof Relations ? {
+    [N in keyof Relations[T]]: Sees<DB, Relations[T][N]> extends true ? N : never;
+}[keyof Relations[T]] & string : never;
+// NamesOf (2)
 export type NamesOf<T> = string extends keyof T ? never : keyof T;
 // Narrow
 type Narrow<A, B> = {
     [K in keyof A]-?: K extends keyof B ? string extends B[K] ? string extends A[K] ? never : [Extract<A[K], string>] extends [never] ? never : K : never : never;
 }[keyof A];
+// NewRelated
+type NewRelated<DB, X extends keyof DB, F> = Omit<NewRowOf<DB[X]>, F & string>;
+// NewRowOf
+export type NewRowOf<T> = Insertable<T>;
 // NoOther
 type NoOther<V, T> = string extends keyof T ? unknown : [Exclude<KeyOf<V>, keyof T>] extends [never] ? unknown : {
     readonly [C in Exclude<KeyOf<V>, keyof T>]: never;
@@ -1638,6 +1697,9 @@ export type OwnedTables<All, Owners, M extends string> = {
 type PageSizes<P extends number> = P | readonly [P, ...P[]];
 // Present
 export type Present<T> = Exclude<T, null | undefined>;
+// PrimaryKeys
+export interface PrimaryKeys {
+}
 // QueryEvent
 export interface QueryEvent {
     readonly connection: string;
@@ -1687,15 +1749,91 @@ export interface RelatedQuery<DB, Name extends keyof DB, Row, Maybe> {
     offset(count: number): RelatedQuery<DB, Name, Row, null>;
     select<Sel extends Selection & Whole<Sel> & Readonly<Record<string, (Value<unknown> & NotAsked) | undefined>>>(columns: (table: Columns<DB[Name], never, DB, Name>) => Sel): RelatedQuery<DB, Name, RowOf<Sel>, Maybe>;
 }
+// RelatedWriter
+export interface RelatedWriter<DB, X extends keyof DB, F> {
+    create<V extends NewRelated<DB, X, F>>(values: Exact<V, NewRelated<DB, X, F>>): Promise<RowOf<DB[X]>>;
+    createMany<V extends NewRelated<DB, X, F>>(values: readonly Exact<V, NewRelated<DB, X, F>>[]): Promise<RowOf<DB[X]>[]>;
+}
 // RelationAt
 type RelationAt<Name, K> = Name extends keyof Relations ? (K extends keyof Relations[Name] ? Relations[Name][K] : never) : never;
+// RelationName
+export type RelationName<DB, TB extends keyof DB> = {
+    [T in TB]: Exclude<NamesOf<DB, T>, NamesOf<DB, Exclude<TB, T>>>;
+}[TB];
+// RelationOf
+type RelationOf<TB, N> = {
+    [T in TB & keyof Relations]: N extends keyof Relations[T] ? Relations[T][N] : never;
+}[TB & keyof Relations];
+// RelationOf (2)
+type RelationOf<T, N> = T extends keyof Relations ? (N extends keyof Relations[T] ? Relations[T][N] : never) : never;
+// RelationWriter
+export type RelationWriter<DB, T, N> = RelationOf<T, N> extends infer R ? R extends {
+    readonly kind: 'belongsToMany';
+} ? LinkWriter<TargetKey<DB, R>> : R extends {
+    readonly kind: 'hasMany' | 'hasOne';
+    readonly table: infer X extends keyof DB;
+    readonly foreignKey: infer F;
+} ? RelatedWriter<DB, X, F> : never : never;
 // Relations
 export interface Relations {
 }
 // RelationsOf
 export type RelationsOf<Name> = [Name] extends [never] ? {} : Name extends keyof Relations ? Relations[Name] : {};
+// RepositoryBase
+export declare abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> implements RouteBinder<RowOf<DB[T]>> {
+    #private;
+    static readonly routeBindingScoped = true;
+    readonly routeBindingWith?: RepositoryBindingWith<DB, T>;
+    constructor(connections: Connections);
+    get table(): T;
+    using(trx: Transaction<DB> | Connection<DB>): this;
+    transaction<R>(callback: (repository: this) => Promise<R>): Promise<R>;
+    find(id: PrimaryKeyOf<T, DB>): Promise<RowOf<DB[T]> | undefined>;
+    findOrFail<const W extends readonly RelationName<DB, T>[] = []>(id: PrimaryKeyOf<T, DB>, options?: {
+        readonly with?: W;
+    }): Promise<WithRelations<DB, T, W[number]>>;
+    findBy<C extends keyof RowOf<DB[T]> & string>(column: C, value: RowOf<DB[T]>[C]): Promise<RowOf<DB[T]> | undefined>;
+    firstWhere<V extends Partial<RowOf<DB[T]>>>(values: Exact<V, RowOf<DB[T]>>): Promise<RowOf<DB[T]> | undefined>;
+    pluck<C extends keyof RowOf<DB[T]> & string>(column: C): Promise<RowOf<DB[T]>[C][]>;
+    exists(id: PrimaryKeyOf<T, DB>): Promise<boolean>;
+    count(): Promise<number>;
+    insert<V extends NewRowOf<DB[T]>>(values: Exact<V, NewRowOf<DB[T]>>): Promise<RowOf<DB[T]>>;
+    tryInsert<V extends NewRowOf<DB[T]>>(values: Exact<V, NewRowOf<DB[T]>>): Promise<Result<RowOf<DB[T]>, DuplicateError>>;
+    insertMany<V extends NewRowOf<DB[T]>>(rows: readonly Exact<V, NewRowOf<DB[T]>>[]): Promise<number>;
+    insertMany<V extends NewRowOf<DB[T]>, const C extends readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]]>(rows: readonly Exact<V, NewRowOf<DB[T]>>[], options: {
+        readonly returning: C;
+    }): Promise<Pick<RowOf<DB[T]>, C[number]>[]>;
+    tryInsertMany<V extends NewRowOf<DB[T]>>(rows: readonly Exact<V, NewRowOf<DB[T]>>[]): Promise<Result<number, DuplicateError>>;
+    tryInsertMany<V extends NewRowOf<DB[T]>, const C extends readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]]>(rows: readonly Exact<V, NewRowOf<DB[T]>>[], options: {
+        readonly returning: C;
+    }): Promise<Result<Pick<RowOf<DB[T]>, C[number]>[], DuplicateError>>;
+    insertMissing<V extends NewRowOf<DB[T]>>(rows: readonly Exact<V, NewRowOf<DB[T]>>[], options: {
+        readonly on: readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]];
+    }): Promise<number>;
+    insertMissing<V extends NewRowOf<DB[T]>, const C extends readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]]>(rows: readonly Exact<V, NewRowOf<DB[T]>>[], options: {
+        readonly on: readonly [ReturnableColumn<DB[T]>, ...ReturnableColumn<DB[T]>[]];
+        readonly returning: C;
+    }): Promise<Pick<RowOf<DB[T]>, C[number]>[]>;
+    tryUpdate<V extends RowUpdateOf<DB[T]>>(id: PrimaryKeyOf<T, DB>, values: Exact<V, RowUpdateOf<DB[T]>>): Promise<Result<RowOf<DB[T]>, DuplicateError | {
+        kind: 'missing';
+    }>>;
+    relation<N extends WritableRelationName<DB, T>>(id: PrimaryKeyOf<T, DB>, name: N): RelationWriter<DB, T, N>;
+    update<V extends RowUpdateOf<DB[T]>>(id: PrimaryKeyOf<T, DB>, values: Exact<V, RowUpdateOf<DB[T]>>): Promise<RowOf<DB[T]> | undefined>;
+    delete(id: PrimaryKeyOf<T, DB>): Promise<boolean>;
+    forceDelete(id: PrimaryKeyOf<T, DB>): Promise<boolean>;
+    restore(id: PrimaryKeyOf<T, DB>): Promise<boolean>;
+    resolveRouteBinding(value: string, binding: RouteBindingContext): Promise<RowOf<DB[T]> | undefined>;
+    findByRouteKey(value: string): Promise<RowOf<DB[T]> | undefined>;
+}
+// RepositoryBindingWith
+export interface RepositoryBindingWith<DB, T extends keyof DB> extends RouteBindingWith {
+    readonly with: readonly RelationName<DB, T>[];
+    readonly value: WithRelations<DB, T, this['with'][number]>;
+}
 // Restored
 type Restored<C, O> = [C] extends [OnlyRead<infer S>] ? [SelectOf<O>] extends [S] ? [S] extends [SelectOf<O>] ? WithoutSecret<O> : C : C : C;
+// ReturnableColumn
+type ReturnableColumn<Table> = keyof RowOf<Table> & string;
 // RevealedOf
 type RevealedOf<U, N> = true extends (U extends {
     readonly __select__: infer S;
@@ -1711,6 +1849,8 @@ export type RowOf<Sel> = Flat<{
 } & {
     -readonly [K in keyof Sel as undefined extends Sel[K] ? Exclude<K, symbol> : never]?: ValueOf<Sel[K]>;
 }>;
+// RowUpdateOf
+export type RowUpdateOf<T> = Updateable<T>;
 // SECRET
 declare const SECRET: unique symbol;
 // SOURCE
@@ -1726,6 +1866,12 @@ export interface SecretColumn<out R, in H> {
     equalsHash(hash: H): HashCondition;
 }
 // Sees
+type Sees<DB, R> = R extends {
+    readonly table: infer T;
+} ? T extends keyof DB ? R extends {
+    readonly pivot: infer P;
+} ? P extends keyof DB ? true : false : true : false : false;
+// Sees (2)
 export type Sees<DB, R> = R extends {
     readonly table: infer T;
     readonly pivot: infer P;
@@ -1740,6 +1886,16 @@ export type SelectOf<C> = C extends {
 export type Selection = Readonly<Record<string, Value<unknown> | undefined>> & {
     readonly [SOURCE]?: never;
 };
+// Shaped
+type Shaped<R, V> = R extends {
+    readonly kind: 'hasMany' | 'belongsToMany';
+} ? V[] : R extends {
+    readonly nullable: false;
+} ? V : V | null;
+// Shown
+type Shown<Table> = {
+    [C in keyof ReadableOf<Table, never>]: ReadableOf<Table, never>[C];
+};
 // Sortable
 export type Sortable = Expr<unknown> & {
     readonly [REVEALED]?: never;
@@ -1753,6 +1909,8 @@ export interface SourceOf<DB, Name, N, T = any> {
 }
 // SqlPart
 export type SqlPart = (Value<unknown> & NoRows) | SelectQuery<any, any> | string | number | bigint | boolean | Date | Uint8Array | null;
+// Start
+type Start<DB, T extends keyof DB & string> = RepositoryQuery<ReadsOf<DB>, T, SelectedRow<Shown<ReadsOf<DB>[T]>>, Shown<ReadsOf<DB>[T]>>;
 // Summed
 type Summed<T> = T extends number ? number : T extends string ? string : T;
 // Switch
@@ -1769,6 +1927,15 @@ export interface Tables {
 export type Target<DB, Name, K> = RelationAt<Name, K> extends {
     readonly table: infer T extends keyof DB;
 } ? T : never;
+// TargetKey
+type TargetKey<DB, R> = R extends {
+    readonly table: infer X extends keyof DB;
+    readonly targetKey: infer K;
+} ? K extends keyof RowOf<DB[X]> ? RowOf<DB[X]>[K] : never : never;
+// TargetOf
+type TargetOf<DB, TB, N> = RelationOf<TB, N> extends {
+    readonly table: infer R extends keyof DB;
+} ? R : never;
 // Transaction
 export type Transaction<DB> = KyselyTransaction<DB>;
 // TransactionOptions
@@ -1822,6 +1989,12 @@ export interface Whole<Sel> {
 type Widen<A, B> = [Narrow<A, B>] extends [never] ? A : {
     [K in keyof A]: K extends Narrow<A, B> ? string | Exclude<A[K], string> : A[K];
 };
+// WithRelations
+export type WithRelations<DB, T extends keyof DB, N> = [N] extends [never] ? RowOf<DB[T]> : Simplify<RowOf<DB[T]> & {
+    [K in N & string]: WithResult<DB, T, K, {}>;
+}>;
+// WithResult
+type WithResult<DB, TB extends keyof DB, N, O> = Shaped<RelationOf<TB, N>, Loaded<DB, TargetOf<DB, TB, N>, O>>;
 // WithheldColumn
 export interface WithheldColumn {
     readonly [SECRET]: 'this column cannot be read';
@@ -1830,12 +2003,25 @@ export interface WithheldColumn {
 type WithoutSecret<C> = C extends {
     readonly __select__: infer S;
 } ? ([S] extends [never] ? OnlyRead<never> : C) : C;
+// WritableRelationName
+export type WritableRelationName<DB, T> = T extends keyof Relations ? {
+    [N in keyof Relations[T]]: Writes<DB, Relations[T][N]> extends true ? N : never;
+}[keyof Relations[T]] & string : never;
 // Writes
 export interface Writes<DB> {
     insertInto<const T extends keyof DB & string>(table: T & OneName<T>): InsertInto<DB, T>;
     update<const T extends keyof DB & string>(table: T & OneName<T>): UpdateTable<DB, T>;
     deleteFrom<const T extends keyof DB & string>(table: T & OneName<T>): WriteQuery<DB, T>;
 }
+// Writes (2)
+type Writes<DB, R> = R extends {
+    readonly kind: 'belongsToMany';
+    readonly table: infer X;
+    readonly pivot: infer P;
+} ? X extends keyof DB ? CanWrite<DB, P> : false : R extends {
+    readonly kind: 'hasMany' | 'hasOne';
+    readonly table: infer X;
+} ? CanWrite<DB, X> : false;
 // Written
 type Written<C> = C extends {
     readonly __insert__: infer I;

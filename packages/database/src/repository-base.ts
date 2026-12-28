@@ -235,8 +235,8 @@ function sameMysqlKey(kind: KeyClass, requested: unknown, stored: unknown): bool
   }
 }
 
-/** The name the key of a row is read under on MySQL, next to the row, for the comparison in JavaScript. */
-const KEY_ALIAS = '__marmeon_key';
+/** The name the key of a row is read under, next to the row: compared in JavaScript on MySQL, and read by a scoped write on every driver. */
+export const KEY_ALIAS = '__marmeon_key';
 
 /** The key column of a lookup and the value to compare it with; on MySQL also whether a stored key is the requested one. */
 interface Key {
@@ -278,6 +278,7 @@ export type RowCondition =
       readonly equals?: never;
       readonly decimal?: never;
       readonly bytes?: never;
+      readonly json?: never;
     }
   | {
       readonly column: string;
@@ -287,13 +288,15 @@ export type RowCondition =
       readonly decimal?: DecimalType;
       /** MySQL, a text column: compared by its bytes as well, whatever its collation. */
       readonly bytes?: true;
+      /** `equals` is a value an app passed to `findBy()` or `firstWhere()`: a JSON column is compared with it as the database does it. */
+      readonly json?: true;
       readonly isNull?: never;
     };
 
 /**
  * A read of the base class in plain values, for the query builder of the class to write. Conditions, relations and keys keep their order in the
- * statement. Every field is binding: a reader applies all of them or throws. The base compares stored keys on MySQL only: a scope or an
- * `isNull` left out returns another row on every driver, any other condition on SQLite and Postgres.
+ * statement. Every field is binding: a reader applies all of them or throws. A lost condition can only be noticed where the base compares a
+ * stored key, on MySQL: a scope or an `isNull` left out returns another row on every driver, any other condition on SQLite and Postgres.
  */
 export type RowRead =
   | {
@@ -303,8 +306,10 @@ export type RowRead =
       readonly relations?: never;
       readonly keys?: never;
       readonly limit?: never;
+      readonly trashed?: never;
       readonly lock?: never;
       readonly first?: never;
+      readonly on?: never;
     }
   | {
       /** The columns of the row: all but the secret ones, those named, or none, to see whether a row is there. */
@@ -318,10 +323,14 @@ export type RowRead =
        */
       readonly keys?: readonly { readonly column: string; readonly alias: string }[];
       readonly limit?: number;
+      /** The soft-deleted rows too. */
+      readonly trashed?: true;
       /** Locks the row until the transaction ends (SQLite leaves the clause out). */
       readonly lock?: boolean;
       /** Takes the first row with `executeTakeFirst()`, not every row with `execute()`: an overridden `query()` may tell the two apart. */
       readonly first?: true;
+      /** The connection the statement runs on, where it is not the reader's own: see {@link SCOPE}. */
+      readonly on?: Connection<any>;
     };
 
 /** What a read by key says itself; {@link byKey} adds the rest. */
@@ -342,6 +351,49 @@ export const READ_ROWS: unique symbol = Symbol('marmeon.repository.read-rows');
 export const CONNECTION: unique symbol = Symbol('marmeon.repository.connection');
 /** The table's primary key column. */
 export const KEY_COLUMN: unique symbol = Symbol('marmeon.repository.key-column');
+/** The reader of `query()`, where that leaves out rows which the writes by id have to leave alone too. */
+export const SCOPE: unique symbol = Symbol('marmeon.repository.scope');
+/** How many conditions `query()` has beside the one on soft-deleted rows. */
+export const CONDITIONS: unique symbol = Symbol('marmeon.repository.conditions');
+/** On a copy `transaction()` made: the repository it was made of. */
+export const ORIGINAL: unique symbol = Symbol('marmeon.repository.original');
+/** Judges a copy of `using()` whose `query()` threw then, and throws while nothing says what it leaves out. */
+export const REJUDGE: unique symbol = Symbol('marmeon.repository.rejudge');
+/** The kind of a column that may be compared, or a refusal. */
+export const COLUMN_KIND: unique symbol = Symbol('marmeon.repository.column-kind');
+/** What a value is compared with where the server compares loosely (MySQL). */
+export const COMPARED: unique symbol = Symbol('marmeon.repository.compared');
+
+/** The answer of {@link COMPARED}, in plain values. */
+export interface Compared {
+  /** The name a row comes back under. */
+  readonly column: string;
+  readonly value: unknown;
+  /** A decimal column: the type `value` is cast to. */
+  readonly decimal?: DecimalType;
+  readonly matches?: (stored: unknown) => boolean;
+  readonly none?: true;
+  readonly unsupported?: string;
+}
+
+/** Where a copy `transaction()` made comes from. */
+export interface Link<R> {
+  readonly of: R;
+  /** Code of the app gets the copy, so its own `query()` holds beside the one of `of`. */
+  readonly app: boolean;
+}
+
+/**
+ * The callbacks of the base's own transactions that run no code of the app on the repository they get. Such a copy is not judged by
+ * `using()`: what it reads of `query()` is the original's alone ({@link ORIGINAL}).
+ */
+const OWN_WORK = new WeakSet<object>();
+
+function ownWork<F extends object>(callback: F): F {
+  OWN_WORK.add(callback);
+
+  return callback;
+}
 
 /** The statics of a repository's class. */
 export const staticsOf = (repository: object): RepositoryStatics => repository.constructor as unknown as RepositoryStatics;
@@ -349,8 +401,8 @@ export const staticsOf = (repository: object): RepositoryStatics => repository.c
 /**
  * What the repository classes share, whichever query builder they offer: everything that takes and returns plain rows. A class adds
  * `query()`; the reads of this one and the row lookup of `relation()` go through it ({@link READ_ROWS}), so an app that overrides `query()`
- * narrows them too. `update()`, `tryUpdate()`, `delete()`, `forceDelete()` and `restore()` do not. Not exported from the package: an app
- * extends `Repository`.
+ * narrows them too. `update()`, `tryUpdate()`, `delete()`, `forceDelete()` and `restore()` do so in a class that gives a scope
+ * ({@link SCOPE}). Not exported from the package: an app extends `Repository`.
  */
 export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> implements RouteBinder<RowOf<DB[T]>> {
   /** Says a route binding scoped by a parent (`scopedBy`) is looked up within it: see `resolveRouteBinding`. */
@@ -392,6 +444,49 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
     return this.#db;
   }
 
+  /**
+   * @internal What a write by id first looks its row up with and locks it: the reader of one `query()`, run on the connection of
+   * `RowRead.on`. `undefined` sends the write alone: a class whose `query()` narrows nothing but its reads.
+   */
+  protected [SCOPE](): RowReader | undefined {
+    return undefined;
+  }
+
+  /** @internal {@link CONDITIONS}. A class whose `query()` narrows nothing but its reads has none. */
+  protected [CONDITIONS](): number {
+    return 0;
+  }
+
+  #original: Link<this> | undefined;
+  /** The repository this one still has to be judged against: its `query()` threw when `using()` built this one, or that one was not judged yet. */
+  #pending: this | undefined;
+  /** Set while `transaction()` calls `using()` for a copy that {@link OWN_WORK} gets. */
+  #unjudged = false;
+
+  /** @internal */
+  protected [ORIGINAL](): Link<this> | undefined {
+    return this.#original;
+  }
+
+  /** @internal Link by link, oldest first. A failed judgement keeps the mark. */
+  protected [REJUDGE](): void {
+    // A `transaction()` copy is judged through its original.
+    this.#original?.of[REJUDGE]();
+
+    const of = this.#pending;
+
+    if (!of) return;
+    of[REJUDGE]();
+    of.#refuseFewer(this.constructor.name, this[CONDITIONS]());
+    this.#pending = undefined;
+  }
+
+  #marked(): boolean {
+    const link = this.#original;
+
+    return this.#pending !== undefined || (link !== undefined && link.of.#marked());
+  }
+
   /** The base class works on a table only known at runtime — typed at its public surface instead. */
   get #untyped(): Connection<any> {
     return this.#db as Connection<any>;
@@ -418,7 +513,71 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
       );
     }
 
-    return new Class({ get: () => trx } as unknown as Connections);
+    // The `Database` of `@marmeon/database/query` and everything made of it: Kysely's handles have no such method.
+    if (typeof (trx as { toOperationNode?: unknown } | null | undefined)?.toOperationNode === 'function')
+      throw new TypeError(
+        `${Class.name}.using() takes the handle of a transaction, not the Database of @marmeon/database/query: pass the trx of connections.transaction(async (trx) => …).`,
+      );
+    const bound = new Class({ get: () => trx } as unknown as Connections);
+
+    // Against this one, never against what it is compared with itself: what was assigned to it is not on the new one.
+    if (!this.#unjudged) this.#refuseLoss(Class.name, bound);
+    if (this.#marked()) bound.#pending = this;
+
+    return bound;
+  }
+
+  /**
+   * Refuses a copy that would show and write rows which this repository leaves out, as far as the number of conditions tells: what
+   * was assigned to this object is not on the new one. See `docs/query-builder.md#in-a-repository`.
+   */
+  #refuseLoss(name: string, copy: this): void {
+    let kept: number;
+
+    try {
+      kept = copy[CONDITIONS]();
+    } catch {
+      // A `query()` that throws reads and writes nothing now. It may not throw later, so the copy is judged again then.
+      copy.#pending = this;
+
+      return;
+    }
+
+    this.#refuseFewer(name, kept);
+  }
+
+  #refuseFewer(name: string, kept: number): void {
+    let needed: number;
+
+    try {
+      needed = this[CONDITIONS]();
+    } catch (cause) {
+      throw new TypeError(
+        `${name}.using() builds a new repository, and query() of this one throws while that of the new one does not, so nothing says which rows the new one may leave out. Take it from the constructor or the class.`,
+        { cause },
+      );
+    }
+
+    if (kept < needed)
+      throw new TypeError(
+        `${name}.using() builds a new repository, and its query() no longer leaves out the rows this one does: what was assigned to this one after it was built is not on the new one. Take it from the constructor or the class.`,
+      );
+  }
+
+  /** The copy `transaction()` binds to its own handle. */
+  #copy(trx: Transaction<DB>, unjudged: boolean): this {
+    let copy: this;
+
+    this.#unjudged = unjudged;
+    try {
+      copy = this.using(trx);
+    } finally {
+      this.#unjudged = false;
+    }
+
+    if (copy !== this) copy.#original = { of: this, app: !unjudged };
+
+    return copy;
   }
 
   /** Whether a call now runs inside a transaction: the repository's own (`using(trx)`), or one of `connections.transaction()` around the call. */
@@ -455,7 +614,7 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
       try {
         return await db
           .transaction()
-          .execute(async (trx) => rollBackOnErr(await shielded(async () => callback(this.using(trx)))));
+          .execute(async (trx) => rollBackOnErr(await shielded(async () => callback(this.#copy(trx, OWN_WORK.has(callback))))));
       } catch (error) {
         const original = unshielded(error);
         const result = errOfRollback(original);
@@ -561,6 +720,23 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
       }
     | undefined
   > {
+    const compared = await this[COMPARED](name, value);
+
+    if (!compared?.decimal) return compared;
+    const { decimal, ...rest } = compared;
+
+    return { ...rest, value: castDecimal(rest.value, decimal) };
+  }
+
+  /** @internal The kind of a column of the table; a secret one, or one it does not have, is a `TypeError` that names `method`. */
+  protected async [COLUMN_KIND](method: string, column: string): Promise<ColumnKind | undefined> {
+    await this.#checkColumns(method, 'compares', [column]);
+
+    return this.#kind(column);
+  }
+
+  /** @internal {@link exactComparison} in plain values, for the query builder of the class to write. */
+  protected async [COMPARED](name: string, value: unknown): Promise<Compared | undefined> {
     if (metadataOf(this.#db)?.driver !== 'mysql') return undefined;
     // `users.id` names the column of this table: the kind and the key a row comes back under are those of `id`.
     const dot = name.indexOf('.');
@@ -585,7 +761,8 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
 
     return {
       column,
-      value: keyClass === 'decimal' ? castDecimal(key, this.#decimalType(column)) : key,
+      value: key,
+      ...(keyClass === 'decimal' ? { decimal: this.#decimalType(column) } : {}),
       matches: (stored) => sameMysqlKey(keyClass, key, stored),
     };
   }
@@ -616,9 +793,9 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
       const key = readBackKey(await this.#schema('insert()'), this.#name, 'insert');
       const row = keyedRow(key, stamped, 'insert');
 
-      return (await this.transaction((repository) => insertAndRead(repository.#untyped, key, row, 'all', 'insert'))) as RowOf<
-        DB[T]
-      >;
+      const write = (repository: this) => insertAndRead(repository.#untyped, key, row, 'all', 'insert');
+
+      return (await this.transaction(ownWork(write))) as RowOf<DB[T]>;
     }
 
     return (await this.#untyped.insertInto(this.#name).values(stamped).returningAll().executeTakeFirstOrThrow()) as RowOf<DB[T]>;
@@ -631,8 +808,11 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
    * transaction. Returned from a transaction's callback, the `err` rolls that transaction back. See `docs/queries.md#writing`.
    */
   async tryInsert<V extends NewRowOf<DB[T]>>(values: Exact<V, NewRowOf<DB[T]>>): Promise<Result<RowOf<DB[T]>, DuplicateError>> {
+    const write = (repository: this) => repository.insert(values);
+
     try {
-      return ok(await this.transaction((repository) => repository.insert(values)));
+      // An overridden `insert()` may read `query()` of the repository it runs on, as with `tryUpdate()`.
+      return ok(await this.transaction(this.insert === RepositoryBase.prototype.insert ? ownWork(write) : write));
     } catch (error) {
       if (isUniqueViolation(error)) return err({ kind: 'duplicate', columns: await this.#duplicateColumns(error) });
       throw error;
@@ -796,35 +976,37 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
     try {
       if (mysql && (on || returning)) {
         const rowByRow = (): Promise<{ count: number; rows: Record<string, unknown>[] }> =>
-          this.transaction(async (repository) => {
-            const db = repository.#untyped;
-            let count = 0;
-            const written: Record<string, unknown>[] = [];
+          this.transaction(
+            ownWork(async (repository: this) => {
+              const db = repository.#untyped;
+              let count = 0;
+              const written: Record<string, unknown>[] = [];
 
-            for (const row of keyed) {
-              if (!on) {
-                written.push(await insertAndRead(db, key!, row, returning!, method));
-                continue;
+              for (const row of keyed) {
+                if (!on) {
+                  written.push(await insertAndRead(db, key!, row, returning!, method));
+                  continue;
+                }
+
+                // A row is skipped only for a duplicate on a unique index over exactly `on`, or when a row with its exact `on` values is there
+                // (`skipsDuplicate`). `INSERT IGNORE` and `ON DUPLICATE KEY UPDATE` would skip a duplicate of any index, a fault the caller has to see.
+                let values: Record<string, unknown> | undefined;
+
+                try {
+                  if (key) values = await insertKeyed(db, key, row, method);
+                  else await db.insertInto(repository.#name).values(row).execute();
+                } catch (error) {
+                  if (await skipsDuplicate(db, error, repository.#name, names, on, row)) continue;
+                  throw error;
+                }
+
+                count++;
+                if (key && values) written.push(await readByKey(db, key, values, returning!, method));
               }
 
-              // A row is skipped only for a duplicate on a unique index over exactly `on`, or when a row with its exact `on` values is there
-              // (`skipsDuplicate`). `INSERT IGNORE` and `ON DUPLICATE KEY UPDATE` would skip a duplicate of any index, a fault the caller has to see.
-              let values: Record<string, unknown> | undefined;
-
-              try {
-                if (key) values = await insertKeyed(db, key, row, method);
-                else await db.insertInto(repository.#name).values(row).execute();
-              } catch (error) {
-                if (await skipsDuplicate(db, error, repository.#name, names, on, row)) continue;
-                throw error;
-              }
-
-              count++;
-              if (key && values) written.push(await readByKey(db, key, values, returning!, method));
-            }
-
-            return { count: returning ? written.length : count, rows: written };
-          });
+              return { count: returning ? written.length : count, rows: written };
+            }),
+          );
 
         // InnoDB's duplicate check locks index records, so two writers of the same keys can deadlock whatever the order. The victim's whole transaction is gone and
         // nothing of it applied: outside a transaction of the caller a run again is safe (rows another writer committed meanwhile are skipped as present). Inside
@@ -832,23 +1014,25 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
         return await (on && !this.#inTransaction() ? retryDeadlock(rowByRow) : rowByRow());
       }
 
-      return await this.transaction(async (repository) => {
-        let count = 0;
-        const written: Record<string, unknown>[] = [];
+      return await this.transaction(
+        ownWork(async (repository: this) => {
+          let count = 0;
+          const written: Record<string, unknown>[] = [];
 
-        for (let at = 0; at < stamped.length; at += size) {
-          let insert = repository.#untyped.insertInto(repository.#name).values(stamped.slice(at, at + size));
+          for (let at = 0; at < stamped.length; at += size) {
+            let insert = repository.#untyped.insertInto(repository.#name).values(stamped.slice(at, at + size));
 
-          if (on) insert = insert.onConflict((conflict) => conflict.columns(on as string[]).doNothing());
-          if (returning) {
-            written.push(...((await insert.returning(returning as string[]).execute()) as Record<string, unknown>[]));
-          } else {
-            count += Number((await insert.executeTakeFirst()).numInsertedOrUpdatedRows ?? 0);
+            if (on) insert = insert.onConflict((conflict) => conflict.columns(on as string[]).doNothing());
+            if (returning) {
+              written.push(...((await insert.returning(returning as string[]).execute()) as Record<string, unknown>[]));
+            } else {
+              count += Number((await insert.executeTakeFirst()).numInsertedOrUpdatedRows ?? 0);
+            }
           }
-        }
 
-        return returning ? { count: written.length, rows: written } : { count: on ? count : rows.length, rows: written };
-      });
+          return returning ? { count: written.length, rows: written } : { count: on ? count : rows.length, rows: written };
+        }),
+      );
     } catch (error) {
       if (on && noMatchingIndex(error)) {
         throw this.#noUniqueIndex(method, on, error);
@@ -896,8 +1080,11 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
     id: PrimaryKeyOf<T, DB>,
     values: Exact<V, RowUpdateOf<DB[T]>>,
   ): Promise<Result<RowOf<DB[T]>, DuplicateError | { kind: 'missing' }>> {
+    const write = (repository: this) => repository.update(id, values);
+
     try {
-      const row = await this.transaction((repository) => repository.update(id, values));
+      // An overridden `update()` may read `query()` of the repository it runs on: its copy is judged as any other.
+      const row = await this.transaction(this.update === RepositoryBase.prototype.update ? ownWork(write) : write);
 
       return row ? ok(row) : err({ kind: 'missing' });
     } catch (error) {
@@ -918,20 +1105,22 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
       name,
       missing: () => new RecordNotFoundError(this.table, id),
       run: (work) =>
-        this.transaction(async (repository) => {
-          const metadata = await repository.#schema(`relation('${name}')`);
-          // The row's key, locked (SQLite leaves the clause out): a concurrent soft delete of it waits until the links are written.
-          const key = async (column: string) => {
-            const idKey = await repository.#lookup(id);
+        this.transaction(
+          ownWork(async (repository: this) => {
+            const metadata = await repository.#schema(`relation('${name}')`);
+            // The row's key, locked (SQLite leaves the clause out): a concurrent soft delete of it waits until the links are written.
+            const key = async (column: string) => {
+              const idKey = await repository.#lookup(id);
 
-            if (idKey === undefined) return undefined;
-            const row = await repository.#rowOf(`relation('${name}')`, idKey, { columns: [column], lock: true });
+              if (idKey === undefined) return undefined;
+              const row = await repository.#rowOf(`relation('${name}')`, idKey, { columns: [column], lock: true });
 
-            return row && { value: row[column] };
-          };
+              return row && { value: row[column] };
+            };
 
-          return work(repository.#untyped, key, metadata);
-        }),
+            return work(repository.#untyped, key, metadata);
+          }),
+        ),
     }) as unknown as RelationWriter<DB, T, N>;
   }
 
@@ -948,6 +1137,7 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
 
     if (key === undefined) return undefined;
     const set = { ...(values as Record<string, unknown>), [TOUCH_COLUMN]: new Date(nowOf(this.#db)) };
+    const scope = this[SCOPE]();
 
     if (metadataOf(this.#db)?.driver === 'mysql') {
       const readBack = readBackKey(await this.#schema('update()'), this.#name, 'update');
@@ -957,9 +1147,11 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
 
       if (changesKey) checkPlainKeyValue(readBack, key.column, (values as Record<string, unknown>)[key.column], 'update');
 
-      return (await this.transaction(async (repository) => {
+      const change = async (repository: this) => {
         // The row is read and locked by its key and changed by the key it stores; two rows for one key throw, and the transaction rolls back.
-        const locked = await repository.#lockedKey('update()', key, (select) => select.where(softDeleteFilter(this.#name)));
+        const locked = scope
+          ? await repository.#scopedKey('update()', key, scope)
+          : await repository.#lockedKey('update()', key, (select) => select.where(softDeleteFilter(this.#name)));
 
         if (locked === undefined) return undefined;
         const result = await repository.#untyped
@@ -974,16 +1166,21 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
         const value = changesKey ? (values as Record<string, unknown>)[key.column] : locked.stored;
 
         return readByKey(repository.#untyped, readBack, { [key.column]: bound(key, value) }, 'all', 'update');
-      })) as RowOf<DB[T]> | undefined;
+      };
+
+      return (await this.transaction(ownWork(change))) as RowOf<DB[T]> | undefined;
     }
 
-    return (await this.#untyped
-      .updateTable(this.#name)
-      .set(set)
-      .where(key.column, '=', key.value)
-      .where(softDeleteFilter(this.#name))
-      .returningAll()
-      .executeTakeFirst()) as RowOf<DB[T]> | undefined;
+    const write = (db: Connection<any>) =>
+      db
+        .updateTable(this.#name)
+        .set(set)
+        .where(key.column, '=', key.value)
+        .where(softDeleteFilter(this.#name))
+        .returningAll()
+        .executeTakeFirst() as Promise<RowOf<DB[T]> | undefined>;
+
+    return scope ? this.#scopedWrite('update()', key, scope, undefined, write) : write(this.#untyped);
   }
 
   /** Deletes a row — sets `deleted_at` instead when the table's migration called `softDeletes()`. Returns whether there was one. */
@@ -991,11 +1188,13 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
     const key = await this.#lookup(id);
 
     if (key === undefined) return false;
+    const scope = this[SCOPE]();
+
     if (key.matches !== undefined) {
       return this.#lockedWrite(
         'delete()',
         key,
-        (select) => select.where(softDeleteFilter(this.#name)),
+        scope ? { scope } : (select) => select.where(softDeleteFilter(this.#name)),
         async (db, stored) => {
           const result = await db
             .deleteFrom(this.#name)
@@ -1008,13 +1207,17 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
       );
     }
 
-    const result = await this.#untyped
-      .deleteFrom(this.#name)
-      .where(key.column, '=', key.value)
-      .where(softDelete(this.#name))
-      .executeTakeFirst();
+    const write = async (db: Connection<any>) => {
+      const result = await db
+        .deleteFrom(this.#name)
+        .where(key.column, '=', key.value)
+        .where(softDelete(this.#name))
+        .executeTakeFirst();
 
-    return result.numDeletedRows > 0n;
+      return result.numDeletedRows > 0n;
+    };
+
+    return scope ? ((await this.#scopedWrite('delete()', key, scope, undefined, write)) ?? false) : write(this.#untyped);
   }
 
   /** Deletes a row for real, soft deletes or not. */
@@ -1022,11 +1225,13 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
     const key = await this.#lookup(id);
 
     if (key === undefined) return false;
+    const scope = this[SCOPE]();
+
     if (key.matches !== undefined) {
       return this.#lockedWrite(
         'forceDelete()',
         key,
-        (select) => select,
+        scope ? { scope, trashed: true } : (select) => select,
         async (db, stored) => {
           const result = await db.deleteFrom(this.#name).where(key.column, '=', bound(key, stored)).executeTakeFirst();
 
@@ -1035,9 +1240,13 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
       );
     }
 
-    const result = await this.#untyped.deleteFrom(this.#name).where(key.column, '=', key.value).executeTakeFirst();
+    const write = async (db: Connection<any>) => {
+      const result = await db.deleteFrom(this.#name).where(key.column, '=', key.value).executeTakeFirst();
 
-    return result.numDeletedRows > 0n;
+      return result.numDeletedRows > 0n;
+    };
+
+    return scope ? ((await this.#scopedWrite('forceDelete()', key, scope, true, write)) ?? false) : write(this.#untyped);
   }
 
   /** Brings a soft-deleted row back. Returns whether there was one: `false` for a row that is not deleted, or missing. */
@@ -1045,11 +1254,13 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
     const key = await this.#lookup(id);
 
     if (key === undefined) return false;
+    const scope = this[SCOPE]();
+
     if (key.matches !== undefined) {
       return this.#lockedWrite(
         'restore()',
         key,
-        (select) => select.where('deleted_at', 'is not', null),
+        scope ? { scope, trashed: true } : (select) => select.where('deleted_at', 'is not', null),
         async (db, stored) => {
           const result = await db
             .updateTable(this.#name)
@@ -1063,14 +1274,18 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
       );
     }
 
-    const result = await this.#untyped
-      .updateTable(this.#name)
-      .set({ deleted_at: null })
-      .where(key.column, '=', key.value)
-      .where('deleted_at', 'is not', null)
-      .executeTakeFirst();
+    const write = async (db: Connection<any>) => {
+      const result = await db
+        .updateTable(this.#name)
+        .set({ deleted_at: null })
+        .where(key.column, '=', key.value)
+        .where('deleted_at', 'is not', null)
+        .executeTakeFirst();
 
-    return result.numUpdatedRows > 0n;
+      return result.numUpdatedRows > 0n;
+    };
+
+    return scope ? ((await this.#scopedWrite('restore()', key, scope, true, write)) ?? false) : write(this.#untyped);
   }
 
   /**
@@ -1330,18 +1545,76 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
     return key.matches!(stored) ? { stored } : undefined;
   }
 
-  /** MySQL: {@link #lockedKey}, then `act` on the row by the stored key — all in one transaction. `false` when there is no such row. */
+  /**
+   * MySQL: the row is read and locked ({@link #lockedKey}, or {@link #scopedKey} for a scope), then `act` changes it by the stored key,
+   * all in one transaction. `false` when there is no such row.
+   */
   #lockedWrite(
     method: string,
     key: Key,
-    filter: (select: any) => any,
+    filter: ((select: any) => any) | { readonly scope: RowReader; readonly trashed?: true },
     act: (db: Connection<any>, stored: unknown) => Promise<boolean>,
   ): Promise<boolean> {
-    return this.transaction(async (repository) => {
-      const locked = await repository.#lockedKey(method, key, filter);
+    return this.transaction(
+      ownWork(async (repository: this) => {
+        const locked =
+          typeof filter === 'function'
+            ? await repository.#lockedKey(method, key, filter)
+            : await repository.#scopedKey(method, key, filter.scope, filter.trashed);
 
-      return locked === undefined ? false : act(repository.#untyped, locked.stored);
+        return locked === undefined ? false : act(repository.#untyped, locked.stored);
+      }),
+    );
+  }
+
+  /**
+   * SECURITY: the row a write by id may change, read through `scope` and locked in the transaction of `this`: nobody moves it out of the
+   * rows of the repository before the write. A row beyond them is `undefined`, like one that is not there.
+   */
+  async #scopedKey(
+    method: string,
+    key: Key,
+    scope: RowReader,
+    trashed?: true,
+  ): Promise<{ readonly stored: unknown } | undefined> {
+    const rows = await scope({
+      columns: 'none',
+      where: [{ column: key.column, equals: key.value, ...(key.decimal ? { decimal: key.decimal } : {}) }],
+      keys: [{ column: key.column, alias: KEY_ALIAS }],
+      limit: 2,
+      lock: true,
+      on: this.#untyped,
+      ...(trashed ? { trashed } : {}),
     });
+
+    if (rows.length === 0) return undefined;
+    if (rows.length > 1) {
+      if (key.matches) throw new TypeError(this.#looseMessage(method, key.column, rows.length));
+      throw new TypeError(
+        `${method} found ${rows.length} rows of ${this.#name} for one value of ${key.column}, its primary key, so nothing was changed.`,
+      );
+    }
+
+    const stored = rows[0]![KEY_ALIAS];
+
+    if (key.matches) return key.matches(stored) ? { stored } : undefined;
+
+    return { stored: key.value };
+  }
+
+  /** SQLite and Postgres: {@link #scopedKey}, then `write`, in one transaction. `undefined` when the repository has no such row. */
+  #scopedWrite<R>(
+    method: string,
+    key: Key,
+    scope: RowReader,
+    trashed: true | undefined,
+    write: (db: Connection<any>) => Promise<R>,
+  ): Promise<R | undefined> {
+    return this.transaction(
+      ownWork(async (repository: this) =>
+        (await repository.#scopedKey(method, key, scope, trashed)) === undefined ? undefined : write(repository.#untyped),
+      ),
+    );
   }
 
   /**
@@ -1410,7 +1683,10 @@ export abstract class RepositoryBase<T extends keyof DB & string, DB = Tables> i
       }
 
       if (!mysql) {
-        where.push({ column, equals: value });
+        // SQLite compares what it stores as text, which is left to a table another tool made.
+        const json = metadata.driver === 'pgsql' || !metadata.managed;
+
+        where.push({ column, equals: value, ...(json ? { json: true as const } : {}) });
         continue;
       }
 

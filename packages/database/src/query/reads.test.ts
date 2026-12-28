@@ -1860,7 +1860,7 @@ describe.each(drivers)('the read builder on %s', (driver) => {
 
     it('says that the two builders do not mix, and which import to change', async () => {
       const along =
-        'The two builders do not mix: import `sql` from the entry point your `Database` comes from, and write the whole query with one of them.';
+        'The two builders do not mix: import `sql`, `Repository` and `Database` from the same entry point, and write the whole query with one builder.';
 
       await expect((async () => sql`select ${reads as never}`.execute(db))()).rejects.toThrow(
         new TypeError(`This expression comes from \`@marmeon/database/query\`, the query from \`@marmeon/database\`. ${along}`),

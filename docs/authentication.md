@@ -2130,9 +2130,9 @@ a member that is never has a default.
 A `UserProvider` implements every method of the table. `findById()` and `findForSignIn()` both return the `sessionKey`, and
 `updatePasswordHash()` answers with a boolean. A provider that still has the old name `findForLogin()` stops the app at its start with an A5 error that names `findForSignIn()`; the signature is the same. The other three decide whether a session survives, so the package writes them for
 you: `credentialWriter(db, { table })` returns them for a table with the columns `id`, `password`, `session_key` and `updated_at`
-(`table` defaults to `'users'` and must be a plain lower-case name, or it throws a `TypeError`). Delegate to it, as the starter
-kit's `UserRepository` does. The kit keeps the default table; a repository of your own passes its table, which `Repository.table`
-gives (it is public):
+(`table` defaults to `'users'` and must be a plain lower-case name, or it throws a `TypeError`). It takes the `this.db` of either
+[`Repository`](query-builder.md#in-a-repository). The table is not checked against a module's boundary. Delegate to it, as the starter kit's `UserRepository` does. The kit
+keeps the default table; a repository of your own passes its table, which `Repository.table` gives (it is public):
 
 ```ts
 import { credentialWriter } from '@marmeon/auth';

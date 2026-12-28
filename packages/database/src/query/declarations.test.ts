@@ -135,6 +135,50 @@ export class Only {
 export const other = (c: Connections) => databaseOf(c, 'reporting');
 `;
 
+/** A repository and the classes below it. */
+const REPOSITORY = `import { all, Database, paginate, related, Repository, sql, type RepositoryQuery } from '@marmeon/database/query';
+import type { ExposedTables, ModuleTables, TableOwners, Tables } from '@marmeon/database';
+export type BlogView = ModuleTables<Tables, TableOwners, ExposedTables, 'blog'>;
+export class BlogPostRepository extends Repository<'posts', BlogView> {
+  static table = 'posts' as const;
+  module(): Database<'blog'> { return this.db; }
+  database() { return this.db; }
+  open() { return this.query().where((p) => p.title.ne('')); }
+  batches() { return this.chunk(100); }
+  exposed() {
+    // @ts-expect-error -- another module's table is not written
+    void this.db.update('users');
+    // @ts-expect-error -- exposed JSON is not compared
+    void this.db.from('users').where((u) => u.data.eq('{}'));
+    return this.db.from('users').where((u) => u.at.gt(new Date()));
+  }
+  titles() { return this.chunk(100, (query) => query.select((p) => ({ title: p.title }))); }
+}
+export class UserRepository extends Repository<'users'> {
+  static table = 'users' as const;
+  static routeKey = 'name';
+  open() { return this.query().where((u) => u.active); }
+  names() { return this.open().select((u) => ({ name: u.name })); }
+  withPosts() { return this.query().select((u) => ({ ...all(u), posts: related(u, 'posts') })); }
+  trashed() { return this.query().withTrashed(); }
+  page(page: number) { return this.paginate(this.names(), { page }); }
+  trail() { return this.names().unionAll((db) => db.from('posts').select((p) => ({ name: p.title }))).orderBy((r) => r.name); }
+  trailPage(page: number) { return this.paginate(this.trail(), { page }); }
+  others() { return this.query().unionAll(() => this.open()); }
+  batches() { return this.chunk(100, (query) => query.select((u) => ({ id: u.id }))); }
+  whole() { return this.chunk(100); }
+  database() { return this.db; }
+  asWhole(): Database { return this.db; }
+  copy() { return this.transaction(async (users) => users.db.run(sql\`insert into posts (title) select name from users\`)); }
+  other() { return paginate(this.db, this.db.from('posts')); }
+}
+export class ActiveUsers extends UserRepository {
+  override query() { return super.query().where((u) => u.active); }
+}
+export const named = <Row, Sel>(query: RepositoryQuery<Tables, 'users', Row, Sel>) => query.where((u) => u.name.ne(''));
+export const both = (users: ActiveUsers) => named(users.query());
+`;
+
 /** Helpers that take a query. */
 const HELPER = `import { coalesce, Database, sql, type Combined, type Condition, type Expr, type Selected, type SelectQuery, type SqlExpr, type TableSelectQuery, type UpsertQuery, type WriteQuery, type WrittenRows } from '@marmeon/database/query';
 import type { Tables } from '@marmeon/database';
@@ -214,13 +258,14 @@ describe('the types of the entry point in declarations an app emits', () => {
   let app: ReturnType<typeof emit>;
 
   beforeAll(() => {
-    app = emit({ 'cases.ts': CASES, 'only.ts': ONLY, 'helper.ts': HELPER });
+    app = emit({ 'cases.ts': CASES, 'only.ts': ONLY, 'helper.ts': HELPER, 'repository.ts': REPOSITORY });
   }, 60_000);
 
   it('emits a declaration for every query and database a class can return', () => {
     expect(app.output).toBe('');
     expect(app.status).toBe(0);
-    for (const name of ['cases.d.ts', 'only.d.ts']) expect(app.emitted(name), name).not.toMatch(/import\("\.\.?\//);
+    for (const name of ['cases.d.ts', 'only.d.ts', 'repository.d.ts'])
+      expect(app.emitted(name), name).not.toMatch(/import\("\.\.?\//);
   });
 
   it('takes a query in a helper by `SelectQuery` and `TableSelectQuery`', () => {

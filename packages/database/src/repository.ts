@@ -101,11 +101,13 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> exten
 
   /** `read` on `query`, which the class's `query()` gave. */
   #read(query: SelectQuery<any, any, any>, read: RowRead): Promise<Record<string, unknown>[]> {
-    const { columns, where, relations, keys, limit, lock, first, ...rest } = read;
-    let rows = query;
+    const { columns, where, relations, keys, limit, trashed, lock, first, on, ...rest } = read;
+    let rows = trashed ? query.withTrashed() : query;
 
     // A field of `RowRead` that is not taken above is a compile error: every one is binding.
     rest satisfies Record<string, never>;
+    // Only a class with a scope is asked to read on another connection, and this one has none.
+    if (on !== undefined) throw new TypeError('This repository reads on its own connection alone, so the query was not sent.');
 
     if (columns === 'all') rows = rows.selectAll();
     else if (columns === 'count') rows = rows.select(sql<number | string>`count(*)`.as('count'));
@@ -117,9 +119,11 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> exten
     // The names come from the code's types and are checked against the metadata when the query runs.
     for (const name of relations ?? []) rows = rows.with(name as never);
     for (const condition of where ?? []) {
-      const { column, isNull, equals, decimal, bytes, ...other } = condition;
+      const { column, isNull, equals, decimal, bytes, json, ...other } = condition;
 
       other satisfies Record<string, never>;
+      // Kysely compares a JSON column as the database does it.
+      void json;
 
       if (isNull === true) {
         rows = rows.where(column, 'is', null);

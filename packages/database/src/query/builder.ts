@@ -6,6 +6,7 @@ import type { Kysely } from 'kysely';
 import { checkAlias, checkOutputName, quotedName } from './names.ts';
 import {
   aggregate,
+  alive,
   allOf,
   coalesce as coalesced,
   column,
@@ -47,6 +48,7 @@ import { wholeOf } from './sets.ts';
 import { templateTexts } from './sql.ts';
 import { runStatement, usableMetadata } from './statement.ts';
 import { checkStreams, optional, streamedRows } from './stream.ts';
+import type { RepositoryQuery as RepositoryQueryType } from './repository-types.ts';
 import type {
   Condition as ConditionType,
   Expr,
@@ -459,13 +461,15 @@ abstract class Unawaited extends BuilderObject {
 /** The same kind of query over another tree. */
 function next<Q extends Unawaited>(query: Q, node: SelectNode): Q {
   const Kind =
-    query instanceof TableQuery
-      ? TableQuery
-      : query instanceof FromQuery
-        ? FromQuery
-        : query instanceof CombinedQuery
-          ? CombinedQuery
-          : SelectQuery;
+    query instanceof RepositoryQuery
+      ? RepositoryQuery
+      : query instanceof TableQuery
+        ? TableQuery
+        : query instanceof FromQuery
+          ? FromQuery
+          : query instanceof CombinedQuery
+            ? CombinedQuery
+            : SelectQuery;
 
   return new Kind(OWN, connectionOf(query), node) as Unawaited as Q;
 }
@@ -606,6 +610,34 @@ class TableQuery extends SelectQuery implements Members<TableQueryType<Record<st
   select(columns: Computed): TableQuery {
     return next<TableQuery>(this, selected(nodeIn(this), this.#columns(), columns));
   }
+}
+
+/** The parts of a condition that all have to hold. */
+const conditionsOf = (where: ExpressionNode | undefined): readonly ExpressionNode[] =>
+  where?.kind === 'logic' && where.operator === 'and' ? where.parts : where ? [where] : [];
+
+/** The tree without the condition that keeps soft-deleted rows out. */
+function trashedToo(node: SelectNode): SelectNode {
+  const kept = conditionsOf(node.where).filter(({ kind }) => kind !== 'alive');
+
+  return select({ ...node, where: kept.length > 1 ? logic('and', kept) : kept[0] });
+}
+
+/** The same kind of query over another tree, for a repository that adds conditions to what its `query()` gave. */
+const withTree = <Q extends object>(query: Q, node: SelectNode): Q => next(query as Q & Unawaited, node);
+
+/** What `query()` of a repository gives: the rows of its table that are not soft-deleted. */
+class RepositoryQuery extends TableQuery implements Members<RepositoryQueryType<any, any, unknown>> {
+  withTrashed(): this {
+    return next<this>(this, trashedToo(nodeIn(this)));
+  }
+}
+
+/** The query a repository starts with. Its table is looked up when the text is written, and so is whether rows of it can be soft-deleted. */
+function repositoryQuery(connection: Connection, table: string): RepositoryQuery {
+  const from = source(table, table, false);
+
+  return new RepositoryQuery(OWN, connection, select({ origin: () => usableMetadata(connection()), from, where: alive(from) }));
 }
 
 /** What `union()` and its siblings give: its order and its limit are those of the whole. */
@@ -797,7 +829,17 @@ export class Root extends BuilderObject {
 }
 
 // SECURITY: nobody puts a method or a `constructor` of their own in front of one of the builder's.
-for (const made of [BuilderObject, Expression, Unawaited, SelectQuery, TableQuery, CombinedQuery, FromQuery, Root]) {
+for (const made of [
+  BuilderObject,
+  Expression,
+  Unawaited,
+  SelectQuery,
+  TableQuery,
+  RepositoryQuery,
+  CombinedQuery,
+  FromQuery,
+  Root,
+]) {
   Object.freeze(made);
   Object.freeze(made.prototype);
 }
@@ -880,11 +922,12 @@ export function sql<T = unknown>(strings: TemplateStringsArray, ...parts: readon
   return new Expression(OWN, sqlPiece(texts, nodes)) as unknown as SqlExpr<T>;
 }
 
-// For `relations.ts`, `pages.ts`, `writes.ts` and their tests alone. SECURITY: `index.ts` exports none of them, so an app reaches no tree and cannot make one.
+// For `relations.ts`, `pages.ts`, `writes.ts`, `repository.ts` and their tests alone. SECURITY: `index.ts` exports none of them, so an app reaches no tree and cannot make one.
 export {
   BuilderObject,
   checkOwn,
   columnsOf,
+  conditionsOf,
   connectionOf,
   Expression,
   filtered,
@@ -894,11 +937,15 @@ export {
   ordered,
   OWN,
   refuseForeign,
+  RepositoryQuery,
+  repositoryQuery,
   returned,
   rootConnection,
   selected,
   selecting,
+  withTree,
   sources,
+  trashedToo,
   wholeNumber,
 };
 export type { Columns, Computed, Condition, Members };

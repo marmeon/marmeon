@@ -32,4 +32,5 @@ export {
   transactionConnectionKey,
   transactionIsolation,
 } from './connection-key.ts';
+export { handleOf } from './query/handle.ts';
 export { withinTransactionLevel } from './transaction-level.ts';
