@@ -1,11 +1,12 @@
-import { Database, paginate, sql } from '@marmeon/database';
+import { all, Database, paginate, related, sql } from '@marmeon/database/query';
 import type { RouteBinder } from '@marmeon/http';
 
 /**
  * The module's read model: people with their last sign-in and links. It opts into module boundaries
  * (`Database<'user-profile'>`): `users` belongs to auth, which exposes it for reading only;
- * `login_activity` and `profile_links` are this module's own tables. Each
- * read is one query — relations are eager-loaded (no N+1). Also a route binder: `Route.bind('user', ProfileDirectory)`.
+ * `login_activity` and `profile_links` are this module's own tables. The boundary holds for the queries you build, not for a whole
+ * statement in `sql`. Each read is one query — relations are eager-loaded (no N+1). Also a route binder:
+ * `Route.bind('user', ProfileDirectory)`.
  */
 export class ProfileDirectory implements RouteBinder<Profile> {
   readonly #db: Database<'user-profile'>;
@@ -16,23 +17,30 @@ export class ProfileDirectory implements RouteBinder<Profile> {
 
   /** By the key the URL shows: the user's `public_id`. */
   profile(publicId: string) {
-    return (
-      this.#db
-        .selectFrom('users')
+    return this.#db
+      .from('users')
+      .where((user) => user.public_id.eq(publicId))
+      .select((user) => ({
         // The row as the migrations define it — its columns reach the view (the controller holds back the e-mail;
-        // the connection leaves out the secret password hash).
-        .selectAll('users')
-        .with('login_activity', { as: 'activity' }, (activity) => activity.select('last_login_at'))
-        .with('profile_links', { as: 'links' }, (links) =>
+        // `all()` leaves out the secret password hash).
+        ...all(user),
+        activity: related(user, 'login_activity', (activity) => activity.select((a) => ({ last_login_at: a.last_login_at }))),
+        links: related(user, 'profile_links', (links) =>
           links
-            .select(['id', 'user_id', 'label', 'url', 'featured', 'updated_at'])
-            .orderBy('featured', 'desc')
-            .orderBy('created_at')
-            .orderBy('id'),
-        )
-        .where('users.public_id', '=', publicId)
-        .executeTakeFirst()
-    );
+            .orderBy((link) => link.featured, 'desc')
+            .orderBy((link) => link.created_at)
+            .orderBy((link) => link.id)
+            .select((link) => ({
+              id: link.id,
+              user_id: link.user_id,
+              label: link.label,
+              url: link.url,
+              featured: link.featured,
+              updated_at: link.updated_at,
+            })),
+        ),
+      }))
+      .first();
   }
 
   /** `/users/:user` → the profile, or a 404 (a value that is no UUID is not looked up). */
@@ -45,12 +53,12 @@ export class ProfileDirectory implements RouteBinder<Profile> {
   /** A profile's links, oldest first — what the edit layer lists (and removes). */
   links(id: number) {
     return this.#db
-      .selectFrom('profile_links')
-      .select(['id', 'user_id', 'label', 'url'])
-      .where('user_id', '=', id)
-      .orderBy('created_at')
-      .orderBy('id')
-      .execute();
+      .from('profile_links')
+      .where((link) => link.user_id.eq(id))
+      .orderBy((link) => link.created_at)
+      .orderBy((link) => link.id)
+      .select((link) => ({ id: link.id, user_id: link.user_id, label: link.label, url: link.url }))
+      .rows();
   }
 
   /**
@@ -60,19 +68,20 @@ export class ProfileDirectory implements RouteBinder<Profile> {
   async stats(id: number): Promise<{ links: number; memberNumber: number; members: number }> {
     const [links, rank] = await Promise.all([
       this.#db
-        .selectFrom('profile_links')
-        .select((eb) => eb.fn.countAll<number>().as('count'))
-        .where('user_id', '=', id)
-        .executeTakeFirstOrThrow(),
+        .from('profile_links')
+        .where((link) => link.user_id.eq(id))
+        .select((_, fn) => ({ count: fn.count() }))
+        .firstOrThrow(),
       this.#db
-        .selectFrom('users')
-        .select((eb) => [
-          eb.fn.countAll<number>().as('members'),
-          eb.fn.sum<number>(sql<number>`case when users.id <= ${id} then 1 else 0 end`).as('memberNumber'),
-        ])
-        .executeTakeFirstOrThrow(),
+        .from('users')
+        .select((user, fn) => ({
+          // Users after this one give NULL, which `count()` leaves out.
+          memberNumber: fn.count(sql`case when ${user.id} <= ${id} then 1 end`),
+          members: fn.count(),
+        }))
+        .firstOrThrow(),
     ]);
-    return { links: Number(links.count), memberNumber: Number(rank.memberNumber), members: Number(rank.members) };
+    return { links: links.count, ...rank };
   }
 
   /**
@@ -80,15 +89,20 @@ export class ProfileDirectory implements RouteBinder<Profile> {
    * "Recent sign-ins" island; names and times only.
    */
   recentSignIns({ since, limit }: { since: Date | undefined; limit: number }) {
-    let query = this.#db
-      .selectFrom('login_activity')
-      .innerJoin('users', 'users.id', 'login_activity.user_id')
-      .select(['users.id', 'users.public_id', 'users.name', 'login_activity.last_login_at'])
-      .orderBy('login_activity.last_login_at', 'desc')
-      .orderBy('users.id', 'desc')
-      .limit(limit);
-    if (since) query = query.where('login_activity.last_login_at', '>=', since.toISOString());
-    return query.execute();
+    return this.#db
+      .from({ activity: 'login_activity' })
+      .innerJoin({ user: 'users' }, ({ activity, user }) => user.id.eq(activity.user_id))
+      .whereIf(since, ({ activity }, from) => activity.last_login_at.gte(from))
+      .orderBy(({ activity }) => activity.last_login_at, 'desc')
+      .orderBy(({ user }) => user.id, 'desc')
+      .select(({ activity, user }) => ({
+        id: user.id,
+        public_id: user.public_id,
+        name: user.name,
+        last_login_at: activity.last_login_at,
+      }))
+      .limit(limit)
+      .rows();
   }
 
   /** How many members there are, how many confirmed their address, and who joined last — the dashboard's "Members" island. */
@@ -99,17 +113,17 @@ export class ProfileDirectory implements RouteBinder<Profile> {
   }> {
     const [counts, newest] = await Promise.all([
       this.#db
-        .selectFrom('users')
-        .select((eb) => [eb.fn.countAll<number>().as('members'), eb.fn.count<number>('users.email_verified_at').as('verified')])
-        .executeTakeFirstOrThrow(),
+        .from('users')
+        .select((user, fn) => ({ members: fn.count(), verified: fn.count(user.email_verified_at) }))
+        .firstOrThrow(),
       this.#db
-        .selectFrom('users')
-        .select(['users.public_id', 'users.name', 'users.created_at'])
-        .orderBy('users.id', 'desc')
+        .from('users')
+        .orderBy((user) => user.id, 'desc')
+        .select((user) => ({ public_id: user.public_id, name: user.name, created_at: user.created_at }))
         .limit(1)
-        .executeTakeFirst(),
+        .first(),
     ]);
-    return { members: Number(counts.members), verified: Number(counts.verified), newest };
+    return { ...counts, newest };
   }
 
   /**
@@ -118,19 +132,24 @@ export class ProfileDirectory implements RouteBinder<Profile> {
    * (with the total, for the page links). Sign-up order is the id's.
    */
   people({ q, sort, page = 1, per_page = 10 }: PeopleQuery) {
-    let query = this.#db
-      .selectFrom('users')
-      .select(['users.id', 'users.public_id', 'users.name', 'users.avatar_path'])
-      .with('login_activity', { as: 'activity' }, (activity) => activity.select('last_login_at'));
-    if (q) {
-      const pattern = `%${q.toLowerCase().replace(/[!%_]/g, (c) => `!${c}`)}%`;
-      query = query.where(sql<boolean>`lower(users.name) like ${pattern} escape '!'`);
-    }
+    const pattern = q ? `%${q.toLowerCase().replace(/[!%_]/g, (c) => `!${c}`)}%` : undefined;
     const direction = sort.startsWith('-') ? 'desc' : 'asc';
-    query = sort.endsWith('name')
-      ? query.orderBy('users.name', direction).orderBy('users.id', direction)
-      : query.orderBy('users.id', direction);
-    return paginate(this.#db, query, { page, per_page });
+    const query = this.#db
+      .from('users')
+      .whereIf(pattern, (user, like) => sql<boolean>`lower(${user.name}) like ${like} escape '!'`)
+      .select((user) => ({
+        id: user.id,
+        public_id: user.public_id,
+        name: user.name,
+        avatar_path: user.avatar_path,
+        activity: related(user, 'login_activity', (activity) => activity.select((a) => ({ last_login_at: a.last_login_at }))),
+      }));
+    const sorted = sort.endsWith('name') ? query.orderBy((user) => user.name, direction) : query;
+    return paginate(
+      this.#db,
+      sorted.orderBy((user) => user.id, direction),
+      { page, per_page },
+    );
   }
 }
 
