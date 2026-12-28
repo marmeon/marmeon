@@ -104,6 +104,13 @@ export function checkNext(name: string, self: SelfNode, node: SelectNode): void 
     refuse(
       `has ${more}, which would be that of one step and not of the whole: write it in the query that reads ${quotedName(name)}. Each row is there once already.`,
     );
+  // SQLite before 3.54 takes no right join in the recursive part, whatever it joins.
+  if (joins.some(({ type }) => type === 'right'))
+    refuse(
+      'has rightJoin(), which not every database takes in a recursion: write the tables the other way round, with leftJoin().',
+    );
+  if (joins.some(({ type }) => type === 'full'))
+    refuse('has fullJoin(), which not every database takes in a recursion: join with leftJoin() or innerJoin().');
   const sources = [from, ...joins.map((joined) => joined.source)];
   const count = sources.filter((source) => readsSelf(source, self)).length;
 
@@ -111,12 +118,7 @@ export function checkNext(name: string, self: SelfNode, node: SelectNode): void 
     refuse(
       `reads ${quotedName(name)} ${count ? 'more than once' : 'in neither its from() nor a join'}: it takes the rows of the step before exactly once, db.from({ t: ${quotedName(name)} }).innerJoin(…).`,
     );
-  /** The join that brings it in, -1 where it is the from(). */
-  const at = joins.findIndex(({ source }) => readsSelf(source, self));
-  const keeps = joins.findLastIndex(({ type }) => type === 'right' || type === 'full');
-  const type = joins[at]?.type;
-
-  if (at < keeps || type === 'left' || type === 'full')
+  if (joins.find(({ source }) => readsSelf(source, self))?.type === 'left')
     refuse(
       `reads ${quotedName(name)} on the side of an outer join that may have no row, where the databases differ: use innerJoin(), or leftJoin() with the other table on its right.`,
     );

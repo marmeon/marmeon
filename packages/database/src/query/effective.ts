@@ -6,6 +6,7 @@ import type { SchemaMetadata } from '../metadata.ts';
 import { column, combined, constantOf, holdsAggregate, holdsSql, logic, output, select } from './nodes.ts';
 import { DEPTH } from './ctes.ts';
 import type {
+  AggregateNode,
   ColumnNode,
   CombinedSource,
   Comparison,
@@ -613,11 +614,12 @@ function besideBoolean(operator: Comparison, value: boolean, of: ExpressionNode,
 
 /** `x = x`. Where `x` can be NULL it leaves out those rows, but nobody asks for them so. */
 function besideItself(operator: Comparison, of: ExpressionNode, sure: boolean): Holds {
-  if (operator === 'eq' || operator === 'lte' || operator === 'gte')
-    return sure && !holdsSql(of) && !holdsQuery(of) ? 'every' : 'unknown';
-
   // Written twice, SQL such as `random()` and a query need not give the same.
-  return holdsSql(of) || holdsQuery(of) ? 'unknown' : 'none';
+  const open = some(of, ({ kind }) => kind === 'sql' || kind === 'select');
+
+  if (operator === 'eq' || operator === 'lte' || operator === 'gte') return sure && !open ? 'every' : 'unknown';
+
+  return open ? 'unknown' : 'none';
 }
 
 /**
@@ -789,10 +791,14 @@ function pushed(read: SelectNode, name: string, where: ExpressionNode, source: S
     return select({ ...read, from: combined(from.operator, left!, right!) });
   }
 
+  const plainly = (asked: string) =>
+    columns === 'all' ? undefined : columns.find((out) => out.of.kind !== 'all' && out.name === asked)?.of;
+  const counted = plainly(name) ?? column(from, name);
+  const grouped = new Map<object, unknown>();
   const give = (asked: string): ExpressionNode => {
-    const plain = columns === 'all' ? undefined : columns.find((out) => out.of.kind !== 'all' && out.name === asked);
+    const plain = plainly(asked);
 
-    if (plain) return plain.of;
+    if (plain) return ofGroups(plain, counted, grouped) as ExpressionNode;
     // SECURITY: a tree starts with rows of depth 0, whatever it goes on with, so the depth alone chooses none of them.
     if (isDepth(source, asked)) return constantOf(0);
     const whole = columns === 'all' ? undefined : columns.find(({ of }) => of.kind === 'all')?.of;
@@ -808,41 +814,85 @@ function pushed(read: SelectNode, name: string, where: ExpressionNode, source: S
     if (query.columns === 'all' && from.kind === 'combined')
       return select({ ...query, from: combined(from.operator, chosen(from.left), chosen(from.right)) });
 
-    // A condition on an aggregate is one on the groups.
-    return holdsAggregate(condition)
-      ? select({ ...query, having: both(query.having) })
-      : select({ ...query, where: both(query.where) });
+    // Also one on an aggregate: a `having()` counts as a filter whatever it says, and this query is only judged.
+    return select({ ...query, where: both(query.where) });
   };
 
   return chosen(oneOf(read, name));
 }
 
-/** What a condition can read a column of: what stands here is kept as it is. */
-const KEPT: ReadonlySet<unknown> = new Set(['source', 'derived', 'cte', 'related', 'self', 'named']);
+/** What a condition can read a column of: {@link rebuilt} keeps it as it is. */
+const KEPT: ReadonlySet<unknown> = new Set(['source', 'cte', 'related', 'self', 'named']);
 
-/** The part with each column of `source` replaced, also in the queries inside it. What holds none of them stays the same object. */
-function replaced(part: unknown, source: Source, give: (name: string) => ExpressionNode, done: Map<object, unknown>): unknown {
+/**
+ * The part with what `change` puts in place of its nodes, `undefined` for a node it leaves to its own parts. What nothing changes stays the
+ * same object, and each object is gone through once.
+ */
+function rebuilt(
+  part: unknown,
+  change: (node: object, again: (part: unknown) => unknown) => unknown,
+  done: Map<object, unknown>,
+): unknown {
   if (typeof part !== 'object' || part === null || part instanceof Date || part instanceof Uint8Array) return part;
   let made = done.get(part);
 
   if (made !== undefined) return made;
-  const { kind } = part as { readonly kind?: unknown };
+  made = change(part, (one) => rebuilt(one, change, done));
 
-  made = part;
+  if (made === undefined) {
+    made = part;
 
-  if (kind === 'column') {
-    if ((part as ColumnNode).source === source) made = give((part as ColumnNode).name);
-  } else if (!KEPT.has(kind)) {
-    const entries = Object.entries(part).map(([key, one]) => [key, replaced(one, source, give, done)] as const);
+    if (!KEPT.has((part as { readonly kind?: unknown }).kind)) {
+      const entries = Object.entries(part).map(([key, one]) => [key, rebuilt(one, change, done)] as const);
 
-    if (entries.some(([key, one]) => one !== (part as Record<string, unknown>)[key]))
-      made = Object.freeze(Array.isArray(part) ? entries.map(([, one]) => one) : Object.fromEntries(entries));
+      if (entries.some(([key, one]) => one !== (part as Record<string, unknown>)[key]))
+        made = Object.freeze(Array.isArray(part) ? entries.map(([, one]) => one) : Object.fromEntries(entries));
+    }
   }
 
   done.set(part, made);
 
   return made;
 }
+
+/** The part with each column of `source` replaced, also in the queries inside it, those it reads like a table too. */
+const replaced = (part: unknown, source: Source, give: (name: string) => ExpressionNode, done: Map<object, unknown>): unknown =>
+  rebuilt(
+    part,
+    (node, again) => {
+      if ((node as ColumnNode).kind !== 'column') return undefined;
+      const { source: of, name } = node as ColumnNode;
+
+      if (of === source) return give(name);
+      // A derived table that reads the row is another one now, and so are its columns.
+      const now = again(of) as Source;
+
+      return now === of ? node : column(now, name);
+    },
+    done,
+  );
+
+/**
+ * A column of a query as a condition outside it reads it. `count()` counts `counted`, the column that is read, so that it hangs on the row
+ * like that one, and `min()`, `max()` and `sum()` are a value of theirs, which is never NULL where that is never.
+ */
+const ofGroups = (part: ExpressionNode, counted: ExpressionNode, done: Map<object, unknown>): unknown =>
+  rebuilt(
+    part,
+    (node, again) => {
+      const { kind } = node as ExpressionNode;
+
+      // What a query inside computes is of its own groups.
+      if (kind === 'select') return node;
+      if (kind !== 'aggregate') return undefined;
+      const { name, of } = node as AggregateNode;
+
+      if (name !== 'count') return again(of);
+
+      return of ? node : Object.freeze({ ...(node as AggregateNode), of: counted });
+    },
+    done,
+  );
 
 /** The column `maxDepth` adds, which is in no query of the tree. */
 const isDepth = (source: Source, name: string): boolean =>
@@ -958,32 +1008,39 @@ function wholeItself(left: ExpressionNode, source: CombinedSource, row: Row): 'e
 
 type Below = ExpressionNode | ParamNode | null | undefined;
 
-const holdsQuery = (node: Below): boolean => some(node, (part) => part.kind === 'select');
-
 /**
- * Every object of a tree, those of the queries in it too. A tree holds no circle: it is frozen from the leaves up. A query with a name is
- * passed by: nothing in it names the row, and one that reads the one before it twice would double the work with each.
+ * Every object of a tree, those of the queries in it too, each one once: one that stands in it twice over would double the work with each
+ * level. A tree holds no circle: it is frozen from the leaves up. A query with a name is passed by: nothing in it names the row.
  */
-function some(node: unknown, test: (part: { readonly kind?: unknown }) => boolean): boolean {
+function some(node: unknown, test: (part: { readonly kind?: unknown }) => boolean, seen = new Set<object>()): boolean {
   if (typeof node !== 'object' || node === null || node instanceof Date || node instanceof Uint8Array) return false;
-  if ((node as { kind?: unknown }).kind === 'named') return false;
+  if ((node as { kind?: unknown }).kind === 'named' || seen.has(node)) return false;
+  // What was found once ended the search, so what is seen again holds nothing.
+  seen.add(node);
 
-  return test(node) || Object.values(node).some((part) => some(part, test));
+  return test(node) || Object.values(node).some((part) => some(part, test, seen));
 }
 
-/** Whether two parts say the same, values and queries included. */
-function equal(a: unknown, b: unknown): boolean {
+/** Whether two parts say the same, values and queries included. `alike` holds the pairs that were found to, so each is gone through once. */
+function equal(a: unknown, b: unknown, alike = new Map<object, Set<object>>()): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
   if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
   // A query with a name is itself.
   if ((a as { kind?: unknown }).kind === 'named') return false;
-  const [keys, others] = [Object.keys(a), Object.keys(b)];
+  const known = alike.get(a) ?? new Set<object>();
 
-  return (
+  if (known.has(b)) return true;
+  const [keys, others] = [Object.keys(a), Object.keys(b)];
+  const same =
     keys.length === others.length &&
-    keys.every((key) => Object.hasOwn(b, key) && equal((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]))
-  );
+    keys.every(
+      (key) => Object.hasOwn(b, key) && equal((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key], alike),
+    );
+
+  if (same) alike.set(a, known.add(b));
+
+  return same;
 }
 
 function neverNull(node: Below, row: Row): boolean {

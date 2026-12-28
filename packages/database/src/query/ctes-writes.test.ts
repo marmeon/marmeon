@@ -623,6 +623,78 @@ describe.each(drivers)('a write with queries that have a name, on %s', (driver) 
     },
   );
 
+  /** One group for each post, so what is computed of a group is never NULL. */
+  const groups = (d: any) =>
+    d
+      .from({ o: 'twin_posts' })
+      .groupBy(({ o }: any) => o.id)
+      .select(({ o }: any, fn: any) => ({
+        id: o.id,
+        n: fn.count(),
+        low: fn.min(o.views),
+        top: fn.max(o.views),
+        many: fn.count().gt(3),
+      }));
+  /** A derived table inside the condition that reads the row of the reader: it holds rows where `about` does. */
+  const readingRow = (about: () => unknown) =>
+    db.from({
+      z: db
+        .from({ u: 'twin_users' })
+        .where(about)
+        .select(({ u }: any) => ({ id: u.id })),
+    });
+  const zid = ({ z }: any) => ({ id: z.id });
+  const KEEPS_ALL: [string, (d: any) => any, (x: any) => unknown][] = [
+    ['an empty list beside count()', groups, (x) => x.n.notIn([])],
+    ['count() is not NULL', groups, (x) => x.n.isNotNull()],
+    ['what always holds beside a count', groups, (x) => or(x.id.isNotNull(), x.n.gt(5))],
+    ['min() is not NULL', groups, (x) => x.low.isNotNull()],
+    ['max() is not NULL', groups, (x) => coalesce(x.top, 0).isNotNull()],
+    ['a condition on count() is not NULL', groups, (x) => x.many.isNotNull()],
+    [
+      'a derived table in exists()',
+      (d) => posts(d, (o) => o.views),
+      (x) => exists(readingRow(() => x.id.isNotNull()).select(zid)),
+    ],
+    [
+      'two derived tables put together in exists()',
+      (d) => posts(d, (o) => o.views),
+      (x) =>
+        exists(
+          db
+            .from({
+              q: readingRow(() => x.id.isNotNull())
+                .select(zid)
+                .union(() => readingRow(() => x.id.isNotNull()).select(zid)),
+            })
+            .select(({ q }: any) => ({ id: q.id })),
+        ),
+    ],
+  ];
+
+  it.each(
+    KEEPS_ALL.flatMap(([what, body, where]) =>
+      READERS.slice(0, 3).map(([how, read]) => [`${what}, ${how}`, body, where, read] as const),
+    ),
+  )('refuses a write by every row: %s', async (_, body, where, read) => {
+    const own = read === READERS[1]![1] ? READERS[0]![1] : read;
+    const condition = (p: any) =>
+      p.id.in(
+        (read === READERS[1]![1]
+          ? db
+              .cte('a', body)
+              .cte('b', (d: any) => d.from({ y: 'a' }).select(({ y }: any) => all(y)))
+              .from({ x: 'b' })
+          : own(body)
+        )
+          .where(({ x }: any) => where(x))
+          .select(({ x }: any) => ({ id: x.id })),
+      );
+
+    await expect((async () => db.deleteFrom('twin_posts').where(condition).run())()).rejects.toThrow('may hold for every row');
+    expect(await stored()).toEqual(POSTS);
+  });
+
   it.each(EVERY)('refuses a write by every row: %s', async (_, condition) => {
     for (const write of [
       () => db.deleteFrom('twin_posts').where(condition),
@@ -684,6 +756,20 @@ describe.each(drivers)('a write with queries that have a name, on %s', (driver) 
             .where(({ o }: any) => o.views.gt(2))
             .select(({ o }: any) => ({ id: o.id })),
         );
+    const top = (where: (q: any) => unknown) =>
+      chosen(
+        db
+          .cte('g', (d: any) =>
+            d
+              .from({ o: 'twin_posts' })
+              .groupBy(({ o }: any) => o.id)
+              .select(({ o }: any, fn: any) => ({ key: o.id, top: fn.max(o.views) })),
+          )
+          .from('g'),
+        where,
+      );
+    const own = (where: (q: any) => unknown) =>
+      chosen(db.cte('g', (d: any) => d.from('twin_posts').select((p: any) => ({ key: p.id }))).from('g'), where);
     const counted = (where: (q: any) => unknown) =>
       chosen(
         db
@@ -726,6 +812,23 @@ describe.each(drivers)('a write with queries that have a name, on %s', (driver) 
       ['a computed condition read like a table', outside((q) => q.late), ({ id }) => id > 2],
       ['except() of the keys alone', (p) => p.id.in(keyOf(db.cte('a', keys).from('a'))), ({ views }) => views <= 2],
       ['except() of the keys alone, read like a table', (p) => p.id.in(keyInside(keys(db))), ({ views }) => views <= 2],
+      ['max() of its groups', top((q) => q.top.gt(3)), ({ views }) => views > 3],
+      [
+        'a derived table in the condition of a reader',
+        own((q) => exists(readingRow(() => q.key.gt(2)).select(zid))),
+        ({ id }) => id > 2,
+      ],
+      [
+        'a derived table in the condition that names the row of the reader',
+        own((q) =>
+          exists(
+            readingRow(() => q.key.lt(3))
+              .where(({ z }: any) => z.id.eq(q.key))
+              .select(zid),
+          ),
+        ),
+        ({ id }) => id < 3,
+      ],
       ['a count of its groups', counted((q) => q.n.gt(1)), () => false],
       ['the depth of a tree that starts with some', some((t) => t.depth.gte(1)), ({ id }) => id > 2],
     ];

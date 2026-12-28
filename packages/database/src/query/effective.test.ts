@@ -10,6 +10,7 @@ import {
   combined,
   aggregate,
   alive,
+  coalesce as coalesceNode,
   column,
   compare,
   cteNode,
@@ -842,28 +843,42 @@ describe('what a condition on queries put together is said to hold for', () => {
       readonly flag: number;
       readonly where: number | undefined;
       readonly under: boolean;
+      /** One group for each row, with a count and a largest value of it. */
+      readonly grouped: boolean;
     }
     interface Body {
       readonly sides: readonly Side[];
       readonly operator?: 'union' | 'unionAll' | 'intersect' | 'except';
     }
-    const NAMES_OF = ['key', 'n', 'c', 'flag', 'twin'] as const;
+    const NAMES_OF = ['key', 'n', 'c', 'flag', 'twin', 'count', 'top'] as const;
     const kept = (from: any) => Object.fromEntries(NAMES_OF.map((name) => [name, from[name]]));
-    const side = (d: any, { c, flag, where, under }: Side) => {
+    const side = (d: any, { c, flag, where, under, grouped }: Side) => {
       let query = d.from({
         o: under ? d.from({ p: 'written_alone' }).select(({ p }: any) => ({ id: p.id, n: p.n })) : 'written_alone',
       });
 
       if (where !== undefined) query = query.where(({ o }: any) => REAL[where]!(o));
 
-      return query.select(({ o }: any) => ({ key: o.id, n: o.n, c: C[c]!(o), flag: FLAG[flag]!(o), twin: o.id }));
+      const columns = (o: any) => ({ key: o.id, n: o.n, c: C[c]!(o), flag: FLAG[flag]!(o), twin: o.id });
+
+      return grouped
+        ? query
+            .groupBy(({ o }: any) => [o.id, o.n])
+            .select(({ o }: any, fn: any) => ({ ...columns(o), count: fn.count(), top: fn.max(o.n) }))
+        : query.select(({ o }: any) => ({ ...columns(o), count: constant(1), top: o.n }));
     };
     const body =
       ({ sides: [first, second], operator }: Body) =>
       (d: any) =>
         operator ? side(d, first!)[operator]((e: any) => side(e, second!)) : side(d, first!);
     const drawnBody = (below: (count: number) => number): Body => {
-      const one = (): Side => ({ c: below(3), flag: below(3), where: below(2) ? undefined : below(3), under: below(3) === 0 });
+      const one = (): Side => ({
+        c: below(3),
+        flag: below(3),
+        where: below(2) ? undefined : below(3),
+        under: below(3) === 0,
+        grouped: below(3) === 0,
+      });
       const first = one();
 
       if (below(4) === 0) return { sides: [first] };
@@ -926,6 +941,21 @@ describe('what a condition on queries put together is said to hold for', () => {
       }
 
       const names = [...NAMES_OF, ...(depth ? [depth] : [])];
+      /**
+       * The same condition asked by a query inside, over a table that has rows: in `exists()`, in a derived table there, or beside `in()` with
+       * a query that gives every key where it holds.
+       */
+      const asked = ([leaf, whole]: [any, boolean]): [any, boolean] => {
+        const way = below(8);
+        const rows = () => db.from({ k: 'written_alone' }).where(() => leaf);
+        const ids = () => rows().select(({ k }: any) => ({ id: k.id }));
+
+        if (way === 0) return [exists(ids()), whole];
+        if (way === 1) return [exists(db.from({ z: ids() }).select(({ z }: any) => ({ id: z.id }))), whole];
+        if (way === 2) return [x.key.in(db.from({ z: ids() }).select(({ z }: any) => ({ id: z.id }))), whole];
+
+        return [leaf, whole];
+      };
       const column = () => x[names[below(names.length)]!];
       const fixed: (() => any)[] = [
         () => column().isNotNull(),
@@ -933,6 +963,8 @@ describe('what a condition on queries put together is said to hold for', () => {
         // A column that is NULL in every query is compared with nothing.
         ...(compared && !varies ? [() => x.c.eq(7)] : []),
         () => x.twin.eq(x.key),
+        () => x.count.notIn([]),
+        () => x.count.eq(x.count),
         ...(never ? [() => x.flag, () => not(x.flag), () => x.flag.eq(false)] : []),
         ...(depth ? [() => x[depth].gte(below(2)), () => x[depth].eq(below(2))] : []),
       ];
@@ -942,10 +974,13 @@ describe('what a condition on queries put together is said to hold for', () => {
         ...(compared ? [() => x.c.eq(1 + below(2))] : []),
         () => x.key.eq(x.n),
         ...(compared && varies ? [() => x.c.eq(7)] : []),
+        // No group has more than one row, but only the data says so.
+        () => x.count.gt(1),
+        () => x.top.eq(1),
         ...(never ? [] : [() => x.flag]),
       ];
 
-      return below(3) ? [fixed[below(fixed.length)]!(), true] : [real[below(real.length)]!(), false];
+      return asked(below(3) ? [fixed[below(fixed.length)]!(), true] : [real[below(real.length)]!(), false]);
     };
     const built = (shape: number, from: Body, where: (x: any, depth: string | undefined) => any) => {
       const [query, depth, aliased] = SHAPES[shape]!;
@@ -991,13 +1026,25 @@ describe('what a condition on queries put together is said to hold for', () => {
       if (found === stored.length) looser.push(`${seed} (${shape}): ${holds} of ${JSON.stringify(from)}`);
     }
 
-    const plain: Side = { c: 0, flag: 0, where: undefined, under: false };
+    const plain: Side = { c: 0, flag: 0, where: undefined, under: false, grouped: false };
     const filters: [Body, (x: any) => any][] = [
       [{ sides: [plain] }, (x) => x.key.gt(2)],
       [{ sides: [plain] }, (x) => x.n.eq(1)],
       [{ sides: [plain] }, (x) => x.c.eq(1)],
       [{ sides: [{ ...plain, under: true }] }, (x) => x.flag],
       [{ sides: [plain] }, (x) => not(x.flag)],
+      [{ sides: [{ ...plain, grouped: true }] }, (x) => or(x.count.gt(1), x.key.gt(2))],
+      [{ sides: [{ ...plain, grouped: true }] }, (x) => x.top.eq(1)],
+      [
+        { sides: [plain] },
+        (x) =>
+          exists(
+            db
+              .from({ z: db.from({ k: 'written_alone' }).select(({ k }: any) => ({ id: k.id, n: k.n })) })
+              .where(({ z }: any) => and(z.id.eq(x.key), z.n.eq(1)))
+              .select(({ z }: any) => ({ id: z.id })),
+          ),
+      ],
       [
         {
           sides: [
@@ -1153,6 +1200,34 @@ describe('judges each part once', () => {
 
     return select({ from, where, ...(selected && { columns: [output('id', column(from, 'id'))] }) });
   };
+  /**
+   * Forty queries with a name, each of which computes its columns from two uses of a column of the one before, under a condition on the
+   * last. Followed without a memory, the first column is reached 2 to the power of 40 times.
+   */
+  const computed = (where: (x: Source) => ExpressionNode): SelectNode => {
+    const first = source('written', 'o', false);
+    const leaf = () => counted(coalesceNode(param(1) as never, param(2)), 'of');
+    let named = cteNode(
+      'c0',
+      select({ from: first, columns: [output('id', column(first, 'id')), output('c', leaf()), output('e', leaf())] }),
+    );
+
+    for (let depth = 1; depth <= 40; depth++) {
+      const y = cteSource(named, 'y');
+      const twice = (name: string): ExpressionNode => coalesceNode(column(y, name), column(y, name));
+
+      named = cteNode(
+        `c${depth}`,
+        select({ from: y, columns: [output('id', column(y, 'id')), output('c', twice('c')), output('e', twice('e'))] }),
+      );
+    }
+
+    const x = cteSource(named, 'x');
+
+    return select({ from: x, where: where(x), columns: [output('id', column(x, 'id'))] });
+  };
+  // A row of its own: how often a condition is put into a query is counted by the row.
+  const reading = (where: (x: Source) => ExpressionNode) => truth(inQuery(column(table, 'id'), computed(where)), { ...row });
   /** `id in (select id … where id in (…) and id in (…))`, each level on the table of the row. */
   const inItself = (): ExpressionNode => {
     let from = source('written', 'o0', true);
@@ -1204,9 +1279,19 @@ describe('judges each part once', () => {
     ['of an aggregate of one', () => truth(compare('gt', aggregate('max', column(chained().from, 'id')), param(1)), row)],
     ['of a query on the table itself', () => truth(inItself(), row)],
     ['of the filter of a relation, for the related row', () => truth(...related())],
-    ['of a column of queries with a name put together', () => truth(inQuery(column(table, 'id'), unions(true)), row)],
-    ['of the columns they give, where none is selected', () => truth(inQuery(column(table, 'id'), unions(false)), row)],
-    ['of the columns that queries with a name take by all() of two', () => truth(inQuery(column(table, 'id'), joined()), row)],
+    ['of a column of queries with a name put together', () => truth(inQuery(column(table, 'id'), unions(true)), { ...row })],
+    ['of the columns they give, where none is selected', () => truth(inQuery(column(table, 'id'), unions(false)), { ...row })],
+    [
+      'of the columns that queries with a name take by all() of two',
+      () => truth(inQuery(column(table, 'id'), joined()), { ...row }),
+    ],
+    ['of a column computed twice over, compared with a value', () => reading((x) => compare('gt', column(x, 'c'), param(1)))],
+    ['of two columns computed alike, compared', () => reading((x) => compare('eq', column(x, 'c'), column(x, 'e')))],
+    [
+      'of a column computed twice over, compared with itself',
+      () => reading((x) => compare('eq', column(x, 'c'), column(x, 'c'))),
+    ],
+    ['of whether one is NULL', () => reading((x) => nullCheck(false, column(x, 'c')))],
   ])('%s', (_, judged) => {
     reads = 0;
     judged();

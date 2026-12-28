@@ -574,8 +574,10 @@ deletes on MySQL.
 
 `next` is one query that reads the name once, in its `from()` or in a join:
 
-- The join is one that always has the row: `innerJoin()`, `leftJoin()` with the other table on its right, or `rightJoin()` with the name as
-  the joined side. A query inside `next` cannot read the name.
+- The join is one that always has the row: `innerJoin()`, or `leftJoin()` with the other table on its right. A query inside `next` cannot read
+  the name.
+- It joins with `innerJoin()` and `leftJoin()` only. `rightJoin()` and `fullJoin()` are refused, because not every database takes them in a
+  recursion.
 - It has no `distinct()`, `groupBy()`, `having()`, aggregate, `orderBy()`, `limit()`, `offset()` or lock, and no `union()` or sibling. Those
   would be the ones of a single step. Write them into the query that reads the tree. `start` takes all but a lock. A lock is refused over a
   tree too, so lock the rows with a query of their own, by their keys.

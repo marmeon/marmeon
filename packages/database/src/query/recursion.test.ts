@@ -168,6 +168,53 @@ describe.each(drivers)('a recursion over the notes, on %s', (driver) => {
     ).toEqual([4]);
   });
 
+  it('takes a rightJoin() in start and in every query next reads', async () => {
+    const notes = (d: any) => d.from({ x: 'kin_notes' }).rightJoin({ y: 'kin_notes' }, ({ x, y }: any) => x.id.eq(y.id));
+    const ids = (d: any) => notes(d).select(({ y }: any) => ({ id: y.id }));
+    const start = (d: any) =>
+      notes(d)
+        .where(({ y }: any) => y.id.eq(1))
+        .select(({ y }: any) => ({ id: y.id }));
+    const step = (d: any) => d.from({ t: 'tree' }).innerJoin({ n: 'kin_notes' }, ({ t, n }: any) => n.parent_id.eq(t.id));
+    const given = ({ n }: any) => ({ id: n.id });
+    const found = async (next: (d: any) => unknown, root = untyped) =>
+      (
+        await root
+          .recursiveCte('tree', { start, next })
+          .from('tree')
+          .orderBy((t: any) => t.id)
+          .rows()
+      ).map(({ id }: any) => id);
+    const expected = await found((d) => step(d).select(given));
+
+    expect(expected.length).toBeGreaterThan(1);
+    for (const next of [
+      (d: any) =>
+        step(d)
+          .innerJoin({ q: ids(d) }, ({ q, n }: any) => q.id.eq(n.id))
+          .select(given),
+      (d: any) =>
+        step(d)
+          .innerJoin({ q: d.cte('every', ids).from('every') }, ({ q, n }: any) => q.id.eq(n.id))
+          .select(given),
+      (d: any) =>
+        step(d)
+          .where(({ n }: any) => n.id.in(ids(d)))
+          .select(given),
+      (d: any) =>
+        step(d)
+          .where(({ n }: any) =>
+            exists(
+              notes(d)
+                .where(({ y }: any) => y.id.eq(n.id))
+                .select(({ y }: any) => ({ id: y.id })),
+            ),
+          )
+          .select(given),
+    ])
+      expect(await found(next)).toEqual(expected);
+  });
+
   it('is read by a second one, and reads one', async () => {
     const rows = await db
       .cte('marked', (db) =>
@@ -667,27 +714,27 @@ describe.each(drivers)('a recursion over the notes, on %s', (driver) => {
       const id = ({ n }: any) => ({ id: n.id });
 
       await refuses(() => stepping((d) => notes(d).leftJoin({ t: 'tree' }, on).select(id)), optional);
-      await refuses(() => stepping((d) => notes(d).fullJoin({ t: 'tree' }, on).select(id)), optional);
-      await refuses(() => stepping((d) => d.from({ t: 'tree' }).rightJoin({ n: 'kin_notes' }, on).select(id)), optional);
+    });
+
+    it('a rightJoin() or a fullJoin(), wherever it stands among the joins of next', async () => {
+      const right = `${says}has rightJoin(), which not every database takes in a recursion: write the tables the other way round, with leftJoin().`;
+      const full = `${says}has fullJoin(), which not every database takes in a recursion: join with leftJoin() or innerJoin().`;
+      const notes = (d: any) => d.from({ n: 'kin_notes' });
+      const on = ({ t, n }: any) => n.parent_id.eq(t.id);
+      const other = ({ o, n }: any) => o.id.eq(n.id);
+      const id = ({ n }: any) => ({ id: n.id });
+
+      await refuses(() => stepping((d) => notes(d).rightJoin({ t: 'tree' }, on).select(id)), right);
+      await refuses(() => stepping((d) => d.from({ t: 'tree' }).rightJoin({ n: 'kin_notes' }, on).select(id)), right);
       await refuses(
-        () =>
-          stepping((d) =>
-            notes(d)
-              .innerJoin({ t: 'tree' }, on)
-              .rightJoin({ o: 'kin_notes' }, ({ o, n }: any) => o.id.eq(n.id))
-              .select(id),
-          ),
-        optional,
+        () => stepping((d) => notes(d).innerJoin({ t: 'tree' }, on).rightJoin({ o: 'kin_notes' }, other).select(id)),
+        right,
       );
-      expect(
-        (
-          await stepping((d) =>
-            notes(d)
-              .rightJoin({ t: 'tree' }, on)
-              .select(({ t }: any) => ({ id: t.id })),
-          ).rows()
-        ).length,
-      ).toBe(5);
+      await refuses(() => stepping((d) => notes(d).fullJoin({ t: 'tree' }, on).select(id)), full);
+      await refuses(
+        () => stepping((d) => notes(d).innerJoin({ t: 'tree' }, on).fullJoin({ o: 'kin_notes' }, other).select(id)),
+        full,
+      );
     });
 
     it('its own rows inside another query, or outside of it', async () => {
@@ -742,22 +789,6 @@ describe.each(drivers)('a recursion over the notes, on %s', (driver) => {
 
       stepping((d) => ((kept = d), joined(d).select(id)));
       await refuses(() => of(kept), inside);
-    });
-
-    it('nothing of a rightJoin() that brings the rows of the step before', async () => {
-      expect(
-        await stepping(
-          (d) =>
-            d
-              .from({ n: 'kin_notes' })
-              .rightJoin({ t: 'tree' }, ({ n, t }: any) => n.parent_id.eq(t.id))
-              .where(({ n }: any) => n.id.isNotNull())
-              .select(({ n }: any) => ({ id: n.id })),
-          { maxDepth: 3 },
-        )
-          .where((t: any) => t.depth.eq(2))
-          .rows(),
-      ).toEqual([{ id: 4, depth: 2 }]);
     });
 
     it('nothing of a query with a computed column that it joins, on either side of a join', async () => {
