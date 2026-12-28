@@ -104,7 +104,7 @@ export function checkNext(name: string, self: SelfNode, node: SelectNode): void 
     refuse(
       `has ${more}, which would be that of one step and not of the whole: write it in the query that reads ${quotedName(name)}. Each row is there once already.`,
     );
-  // SQLite before 3.54 takes no right join in the recursive part, whatever it joins.
+  // SQLite before 3.54 refuses most right joins in the recursive part, also of tables beside the name.
   if (joins.some(({ type }) => type === 'right'))
     refuse(
       'has rightJoin(), which not every database takes in a recursion: write the tables the other way round, with leftJoin().',
