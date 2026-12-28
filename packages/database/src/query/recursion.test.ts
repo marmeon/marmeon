@@ -10,7 +10,21 @@ import { databaseOf, type QueryRoot } from './database.ts';
 import { cursorPaginate, paginate } from './pages.ts';
 import { testEncrypter } from '../__fixtures__/encrypter.ts';
 import { all, many, related } from './relations.ts';
+import { handsOn } from './ctes.ts';
+import {
+  coalesce as nodeOfCoalesce,
+  column,
+  cteNode,
+  cteSource,
+  output,
+  select,
+  selfNode,
+  source,
+  type Source,
+} from './nodes.ts';
+import type { ColumnType } from './operands.ts';
 import { render } from './render.ts';
+import { checkSeekable } from './seek.ts';
 
 // The cases on Postgres and MySQL run in `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and
 // MARMEON_TEST_MYSQL_URL.
@@ -573,6 +587,39 @@ describe.each(drivers)('a recursion over the notes, on %s', (driver) => {
       await refuses(() => tree.from('tree'), computes);
     });
 
+    it('follows what another recursion hands on from one of its columns to the next', async () => {
+      const root = untyped.recursiveCte('far', {
+        start: (d: any) =>
+          d.from('kin_notes').select((n: any) => ({
+            id: n.id,
+            a: constant('a'),
+            b: constant('b'),
+            c: sql`concat('c', '')`,
+            e: constant('e'),
+            f: constant('f'),
+          })),
+        next: (d: any) =>
+          d
+            .from({ s: 'far' })
+            .innerJoin({ n: 'kin_notes' }, ({ s, n }: any) => n.parent_id.eq(s.id))
+            .select(({ s, n }: any) => ({ id: n.id, a: s.b, b: s.c, c: s.c, e: s.f, f: s.e })),
+      });
+      const reading = (column: string) =>
+        root
+          .recursiveCte('tree', {
+            start: (d: any) => d.from('kin_notes').select((n: any) => ({ id: n.id, x: constant('x') })),
+            next: (d: any) =>
+              d
+                .from({ t: 'tree' })
+                .innerJoin({ o: 'far' }, ({ t, o }: any) => o.id.eq(t.id))
+                .select(({ t, o }: any) => ({ id: t.id, x: o[column] })),
+          })
+          .from('tree');
+
+      for (const column of ['a', 'b', 'c', 'a']) await refuses(() => reading(column), computes);
+      expect((await reading('e').rows()).length).toBeGreaterThan(0);
+    });
+
     it('takes a column, a constant() and coalesce() of these', async () => {
       const rows = await giving(({ t, n }) => coalesce(n.rank, coalesce(t.x, 9)), constant(3))
         .where((t: any) => t.id.eq(4))
@@ -1110,6 +1157,68 @@ describe.each(drivers)('a recursion over the notes, on %s', (driver) => {
       );
     expect(log).toEqual([]);
     await expect(by('plain')).resolves.toMatchObject({ data: { length: 2 } });
+  });
+
+  it('takes no cursor over what SQL gave through a query inside next, whichever column is asked first', async () => {
+    for (const asked of [
+      ['a', 'b', 'c'],
+      ['c', 'b', 'a'],
+      ['b', 'a', 'c'],
+    ]) {
+      const tree = stepping(
+        (d) =>
+          joined(d).select(({ t, n }: any) => ({
+            id: n.id,
+            a: untyped
+              .from({
+                z: untyped
+                  .from('kin_notes')
+                  .where((o: any) => o.id.eq(1))
+                  .select(() => ({ v: t.b })),
+              })
+              .select(({ z }: any) => ({ v: z.v }))
+              .limit(1)
+              .asValue(),
+            b: t.c,
+            c: t.c,
+          })),
+        { maxDepth: 3 },
+        { a: constant('a'), b: constant('b'), c: sql`concat('c', '')` },
+      ).orderBy((t: any) => t.id);
+
+      for (const column of asked)
+        await expect(
+          cursorPaginate(tree as never, {
+            column: column as never,
+            key: 'id' as never,
+            perPage: 2,
+            encrypter: testEncrypter(),
+          }),
+          `${column} of ${asked.join()}`,
+        ).rejects.toThrow(`cursorPaginate() cannot order by "${column}": SQL of your own has a part in it`);
+    }
+  });
+
+  it('asks each column of a chain of recursions once', () => {
+    let of: Source = source('kin_notes', 'n', true);
+
+    // Each one asks twice for both columns of the one before: without an answer that stays, 40 of them never come to an end.
+    for (let index = 0; index < 40; index++) {
+      const from = of;
+      const either = () =>
+        select({
+          from,
+          columns: [
+            output('a', nodeOfCoalesce(column(from, 'a'), column(from, 'b'))),
+            output('b', nodeOfCoalesce(column(from, 'b'), column(from, 'a'))),
+          ],
+        });
+
+      of = cteSource(cteNode(`r${index}`, either(), { self: selfNode(`r${index}`), next: either(), maxDepth: undefined }), 'i');
+    }
+
+    expect(handsOn(column(of, 'a'))).toBe(true);
+    expect(() => checkSeekable('a', column(of, 'a'), { class: 'integer' } as ColumnType, 'a')).not.toThrow();
   });
 
   it('pages by cursor over a column that can be NULL only in next, and leaves no row out', async () => {

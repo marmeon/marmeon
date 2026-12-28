@@ -5,19 +5,11 @@
  */
 import type { CursorValue } from '../pagination.ts';
 import type { Driver } from '../schema/blueprint.ts';
-import {
-  holdsSql,
-  type CombinedSource,
-  type CteNode,
-  type ExpressionNode,
-  type OrderDirection,
-  type Recursion,
-  type SelectNode,
-  type SelfNode,
-} from './nodes.ts';
+import { holdsSql, type ExpressionNode, type OrderDirection, type SelectNode } from './nodes.ts';
 import { quotedName } from './names.ts';
 import { assertComparable, calendarDay, type ColumnType } from './operands.ts';
 import { chainOf } from './sets.ts';
+import { Answers, type Walk } from './walk.ts';
 
 export interface Seek {
   /** Names of selected values, the unique key last. */
@@ -42,96 +34,45 @@ const EXACT = '__marmeon_k';
 
 export const exactName = (index: number): string => `${EXACT}${index}`;
 
+const sqlGivers = new Answers(false);
+
 /** Whether SQL of the app has a part in the value, also inside a query it is read from: its type is then what the app says. */
-function madeOfSql(node: ExpressionNode): boolean {
+const madeOfSql = (node: ExpressionNode): boolean => sqlGivers.ask((walk) => hasSql(node, walk));
+
+function hasSql(node: ExpressionNode, walk: Walk): boolean {
   if (holdsSql(node)) return true;
-  if (node.kind === 'select') return node.columns === 'all' ? wholeGivesSql(node) : node.columns.some(({ of }) => madeOfSql(of));
-  if (node.kind === 'coalesce') return [node.of, node.fallback].some((part) => part.kind !== 'param' && madeOfSql(part));
-  if (node.kind === 'aggregate') return node.of !== undefined && madeOfSql(node.of);
+  if (node.kind === 'select')
+    return node.columns === 'all' ? wholeGivesSql(node, walk) : node.columns.some(({ of }) => hasSql(of, walk));
+  if (node.kind === 'coalesce') return [node.of, node.fallback].some((part) => part.kind !== 'param' && hasSql(part, walk));
+  if (node.kind === 'aggregate') return node.of !== undefined && hasSql(node.of, walk);
   if (node.kind !== 'column') return false;
   const { source, name } = node;
 
   if (source.kind === 'cte') {
-    const { of } = source;
+    const of = source.of.kind === 'self' ? walk.recursionOf(source.of) : walk.enter(source.of);
 
-    if (of.kind === 'self') return stepsOf(of).gives(name);
-
-    return of.recursion ? recursionGivesSql(of, of.recursion, name) : givesSql(of.query, name);
+    // `next` can hand a value on into another column, which hands it on again in the step after.
+    return of !== undefined && (givesSql(of.query, name, walk) || (!!of.recursion && givesSql(of.recursion.next, name, walk)));
   }
 
-  return source.kind === 'derived' ? givesSql(source.query, name) : source.kind === 'combined' && sidesGiveSql(source, name);
+  return source.kind === 'derived'
+    ? givesSql(source.query, name, walk)
+    : source.kind === 'combined' && chainOf(source).queries.some((query) => givesSql(query, name, walk));
 }
 
-const sqlGivers = new WeakMap<SelectNode, Map<string, boolean>>();
+const givesSql = (query: SelectNode, name: string, walk: Walk): boolean =>
+  sqlGivers.at(query, name, walk, () => {
+    const { columns, from } = query;
+    // What `all()` stands for has the names of its source.
+    const of = columns === 'all' ? undefined : columns.find((out) => out.of.kind !== 'all' && out.name === name)?.of;
+    const from_ = columns === 'all' ? [from] : of ? [] : columns.flatMap((out) => (out.of.kind === 'all' ? [out.of.of] : []));
 
-/** Remembered: a query with a name is read by many. */
-function givesSql(query: SelectNode, name: string): boolean {
-  const answers = sqlGivers.get(query) ?? new Map<string, boolean>();
-  let found = answers.get(name);
-
-  if (found === undefined) {
-    found = selectsSql(query, name);
-    answers.set(name, found);
-    sqlGivers.set(query, answers);
-  }
-
-  return found;
-}
-
-function selectsSql({ columns, from }: SelectNode, name: string): boolean {
-  // What `all()` stands for has the names of its source.
-  const of = columns === 'all' ? undefined : columns.find((out) => out.of.kind !== 'all' && out.name === name)?.of;
-  const from_ = columns === 'all' ? [from] : of ? [] : columns.flatMap((out) => (out.of.kind === 'all' ? [out.of.of] : []));
-
-  return of ? madeOfSql(of) : from_.some((source) => madeOfSql({ kind: 'column', source, name }));
-}
-
-/** The columns of one recursion that somebody asked for, and those of them that SQL of the app has a part in. */
-class Steps {
-  readonly asked = new Set<string>();
-  readonly made = new Set<string>();
-
-  gives(name: string): boolean {
-    this.asked.add(name);
-
-    return this.made.has(name);
-  }
-}
-
-const steps = new WeakMap<SelfNode, Steps>();
-
-function stepsOf(self: SelfNode): Steps {
-  const found = steps.get(self) ?? new Steps();
-
-  steps.set(self, found);
-
-  return found;
-}
-
-/**
- * `next` can hand a value on into another column, which hands it on again in the step after. So it is asked until no column is new:
- * what it answers in between is not remembered, because it may still change.
- */
-function recursionGivesSql({ query }: CteNode, { self, next }: Recursion, name: string): boolean {
-  const { asked, made } = stepsOf(self);
-  let before = -1;
-
-  asked.add(name);
-  while (before !== asked.size + made.size) {
-    before = asked.size + made.size;
-    for (const one of asked) if (!made.has(one) && (givesSql(query, one) || selectsSql(next, one))) made.add(one);
-  }
-
-  return made.has(name);
-}
+    return of ? hasSql(of, walk) : from_.some((source) => hasSql({ kind: 'column', source, name }, walk));
+  });
 
 /** Of a query used as a value, which has one column, whatever its name. */
-const wholeGivesSql = ({ from }: SelectNode): boolean =>
-  from.kind === 'combined' && chainOf(from).queries.some((query) => madeOfSql(query));
-
-/** Of any of the queries: a column holds what every one of them gives. */
-const sidesGiveSql = (source: CombinedSource, name: string): boolean =>
-  chainOf(source).queries.some((query) => givesSql(query, name));
+const wholeGivesSql = ({ from }: SelectNode, walk: Walk): boolean =>
+  from.kind === 'combined' && chainOf(from).queries.some((query) => hasSql(query, walk));
 
 /** Refuses what no cursor can hold. */
 export function checkSeekable(name: string, node: ExpressionNode, type: ColumnType, label: string, inProcess?: boolean): void {

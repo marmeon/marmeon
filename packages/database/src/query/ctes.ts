@@ -6,6 +6,7 @@ import { checkAlias, foldAlias, quotedName } from './names.ts';
 import { holdsAggregate, type CteSource, type ExpressionNode, type ParamNode, type SelectNode, type SelfNode } from './nodes.ts';
 import { holds, MOST_DIGITS, type ColumnType } from './operands.ts';
 import { chainOf } from './sets.ts';
+import { Answers, type Walk } from './walk.ts';
 
 /** The column that `maxDepth` adds. */
 export const DEPTH = 'depth';
@@ -129,8 +130,11 @@ export function checkNext(name: string, self: SelfNode, node: SelectNode): void 
  * many rows that can be made of the values the tables hold. SECURITY: so `next` hands on values and computes none. A query read like a table is
  * looked through, since a database may compute what it gives again in every step.
  */
-export function handsOn(node: ExpressionNode | ParamNode | null): boolean {
-  if (!node) return true;
+export const handsOn = (node: ExpressionNode): boolean => given.ask((walk) => isGiven(node, walk));
+
+const given = new Answers(true);
+
+function isGiven(node: ExpressionNode | ParamNode, walk: Walk): boolean {
   switch (node.kind) {
     case 'param':
     case 'constant':
@@ -138,7 +142,7 @@ export function handsOn(node: ExpressionNode | ParamNode | null): boolean {
     case 'revealed':
       return true;
     case 'coalesce':
-      return handsOn(node.of) && handsOn(node.fallback);
+      return isGiven(node.of, walk) && isGiven(node.fallback, walk);
 
     case 'column': {
       const { source, name } = node;
@@ -148,18 +152,19 @@ export function handsOn(node: ExpressionNode | ParamNode | null): boolean {
         case 'related':
           return true;
         case 'derived':
-          return givesOn(source.query, name);
+          return givesOn(source.query, name, walk);
         case 'combined':
-          return chainOf(source).queries.every((query) => givesOn(query, name));
+          return chainOf(source).queries.every((query) => givesOn(query, name, walk));
 
         case 'cte': {
-          const { of } = source;
+          const of = source.of.kind === 'self' ? walk.recursionOf(source.of) : walk.enter(source.of);
 
-          if (of.kind === 'self') return true;
+          // The rows of the step before, of the recursion that is asked about.
+          if (!of) return true;
           // The depth of a finished recursion ends at its maxDepth, so it is one of few values.
           if (name === DEPTH && of.recursion?.maxDepth !== undefined) return true;
 
-          return givesOn(of.query, name) && (!of.recursion || givesOn(of.recursion.next, name));
+          return givesOn(of.query, name, walk) && (!of.recursion || givesOn(of.recursion.next, name, walk));
         }
 
         default:
@@ -174,32 +179,19 @@ export function handsOn(node: ExpressionNode | ParamNode | null): boolean {
   }
 }
 
-const given = new WeakMap<SelectNode, Map<string, boolean>>();
-
-/** {@link handsOn} for a column of a query. Remembered: many queries can read one. */
-function givesOn(query: SelectNode, name: string): boolean {
-  const answers = given.get(query) ?? new Map<string, boolean>();
-  let found = answers.get(name);
-
-  if (found === undefined) {
+/** {@link handsOn} for a column of a query. */
+const givesOn = (query: SelectNode, name: string, walk: Walk): boolean =>
+  given.at(query, name, walk, () => {
     const { columns, from } = query;
-    const at = (source: SelectNode['from']) => handsOn({ kind: 'column', source, name });
+    const at = (source: SelectNode['from']) => isGiven({ kind: 'column', source, name }, walk);
 
-    if (columns === 'all') found = at(from);
-    else {
-      const named = columns.find((out) => out.of.kind !== 'all' && out.name === name);
+    if (columns === 'all') return at(from);
+    const named = columns.find((out) => out.of.kind !== 'all' && out.name === name);
 
-      found = named
-        ? handsOn(named.of)
-        : columns.some(({ of }) => of.kind === 'all') && columns.every(({ of }) => of.kind !== 'all' || at(of.of));
-    }
-
-    answers.set(name, found);
-    given.set(query, answers);
-  }
-
-  return found;
-}
+    return named
+      ? isGiven(named.of, walk)
+      : columns.some(({ of }) => of.kind === 'all') && columns.every(({ of }) => of.kind !== 'all' || at(of.of));
+  });
 
 /**
  * Whether the types say that an output is secret again for who reads it: then `all()`, and a query without `select()`, leave it out. One that is
