@@ -86,6 +86,42 @@ const TYPES: Readonly<Record<Exclude<Driver, 'sqlite'>, (of: ColumnType) => stri
  */
 export const MOST_LETTERS = 16_383;
 
+/**
+ * The most characters of a text in a recursion on MySQL, which gives a column the length `start` has. More is an error of the database: the mode
+ * the connection sets cuts nothing.
+ */
+const RECURSION_LETTERS = 1_048_576;
+
+/**
+ * A cast to the one type of a column of a recursion. Unlike in {@link TYPES}, every part is said: how long a text is, by which collation it is
+ * compared, and microseconds. `wide`: a whole number beyond 64 bits with a sign.
+ */
+export function castText(type: ColumnType, wide: boolean, driver: Exclude<Driver, 'sqlite'>): (text: string) => string {
+  if (driver === 'pgsql') {
+    const as = wide ? 'numeric(1000, 0)' : TYPES.pgsql(type)!;
+
+    // Two columns of another tool can have two collations, which Postgres does not put together in a recursion.
+    return (text) => `cast(${text} as ${as})${type.class === 'text' ? ' collate "default"' : ''}`;
+  }
+
+  const letters = (length: number) => (text: string) =>
+    `cast(${text} as char(${length}) character set utf8mb4) collate utf8mb4_0900_bin`;
+
+  switch (type.class) {
+    case 'text':
+      return letters(RECURSION_LETTERS);
+    case 'uuid':
+      return (text) => letters(36)(`lower(${text})`);
+    case 'time':
+      return (text) => `cast(${text} as datetime(6))`;
+    default: {
+      const as = wide ? `decimal(${MOST_DIGITS}, 0)` : TYPES.mysql(type)!;
+
+      return (text) => `cast(${text} as ${as})`;
+    }
+  }
+}
+
 /** A value of the app as a value of the class, which a parameter alone is not. */
 export function valueForm(value: string | number | boolean | Date, type: ColumnType, dialect: Dialect): Form {
   const label = 'constant()';
@@ -207,7 +243,7 @@ function orNull(form: Form | undefined): Form {
 const kind = (type: ColumnType): string => (type.class === 'other' ? `the type "${type.declared}"` : holds(type));
 
 /** The type that holds the values of both as they are, or `undefined`. */
-function together(a: ColumnType, b: ColumnType): ColumnType | undefined {
+export function together(a: ColumnType, b: ColumnType): ColumnType | undefined {
   // The least lossy of the two that JavaScript has one type for. A whole number beyond 2^53 is rounded, as on the way to JavaScript.
   if ((a.class === 'integer' && b.class === 'float') || (a.class === 'float' && b.class === 'integer')) return { class: 'float' };
   // SQL of the app beside text can be made one, whatever it gives.
@@ -243,7 +279,7 @@ function together(a: ColumnType, b: ColumnType): ColumnType | undefined {
   }
 }
 
-function formOf(
+export function formOf(
   { type, constant, compared }: Part,
   into: ColumnType,
   meeting: Meeting,

@@ -6,9 +6,15 @@ import { and, coalesce, exists, nodeOf, not, or, sql } from './builder.ts';
 import { constant, countOf, databaseOf, has } from './index.ts';
 import { rowOf, truth, type Row } from './effective.ts';
 import {
+  allOf,
+  combined,
+  aggregate,
   alive,
+  coalesce as coalesceNode,
   column,
   compare,
+  cteNode,
+  cteSource,
   derived,
   exists as existsNode,
   inQuery,
@@ -20,6 +26,7 @@ import {
   relatedSource,
   relation,
   select,
+  selfNode,
   source,
   sqlPiece,
   type ExpressionNode,
@@ -46,8 +53,34 @@ function numbersFrom(seed: number): (below: number) => number {
 
 const COMPARISONS = ['eq', 'ne', 'lt', 'lte', 'gt', 'gte'];
 
-/** Conditions of every form over the row `t`, some of them about nothing. `db` is the builder without its types. */
-function conditions(db: any, below: (count: number) => number) {
+/** The nodes under names: all of them, some, twice, in a query that reads another one, and as a tree. */
+const named = (db: any) =>
+  db
+    .cte('every', (d: any) => d.from('written_nodes'))
+    .cte('few', (d: any) => d.from('every').where((n: any) => n.id.gt(1)))
+    .cte('none', (d: any) => d.from('few').where((n: any) => n.id.in([])))
+    .cte('first', (d: any) =>
+      d
+        .from('written_nodes')
+        .orderBy((n: any) => n.id)
+        .limit(1),
+    )
+    .cte('put', (d: any) => d.from('few').union((other: any) => other.from('first')))
+    .recursiveCte('tree', {
+      start: (d: any) => d.from('first'),
+      next: (d: any) =>
+        d
+          .from({ t: 'tree' })
+          .innerJoin({ n: 'every' }, ({ t, n }: any) => n.parent_id.eq(t.id))
+          .select(({ n }: any) => ({ id: n.id, parent_id: n.parent_id, label: n.label, total: n.total })),
+    });
+const NAMES = ['every', 'few', 'none', 'first', 'put', 'tree'];
+
+/**
+ * Conditions of every form over the row `t`, some of them about nothing. `db` is the builder without its types, and `names` the queries with a
+ * name that it knows.
+ */
+function conditions(db: any, below: (count: number) => number, names: readonly string[] = []) {
   const pick = <T>(...from: (() => T)[]): T => from[below(from.length)]!();
   const compared = () => COMPARISONS[below(COMPARISONS.length)]!;
   const number = (t: any): any =>
@@ -101,13 +134,17 @@ function conditions(db: any, below: (count: number) => number) {
       },
     );
   const single = (t: any, deep: number): any => {
-    const from = db.from({ [`n${deep}`]: 'written_nodes' });
+    const name = names.length ? names[below(names.length)]! : undefined;
+    const from = db.from({ [`n${deep}`]: name ?? 'written_nodes' });
     const own = (view: any) => view[`n${deep}`];
     const chosen = pick(
       () => from,
       () => from.fullJoin({ [`m${deep}`]: 'written_nodes' }, (view: any) => own(view).id.eq(view[`m${deep}`].id)),
       () => from.where((view: any) => own(view).id.eq(t.id)),
-      () => from.where((view: any) => condition({ ...columns(own(view)), id: own(view).id }, deep - 1)),
+      () =>
+        from.where((view: any) =>
+          condition({ ...columns(own(view)), id: own(view).id, ...(name && { relates: relationOf(t) }) }, deep - 1),
+        ),
       () => from.where((view: any) => or(own(view).id.eq(t.id), condition(t, deep - 1))),
       () =>
         from[
@@ -300,15 +337,19 @@ describe.each(drivers)('what a condition is said to hold for, on %s', (driver) =
   });
   afterAll(() => close());
 
-  it('is so, for every row and for none, whatever the tables hold', async () => {
+  it.each([
+    ['whatever the tables hold', false],
+    ['also of queries with a name', true],
+  ])('is so, for every row and for none, %s', async (_, reading) => {
     const db: any = databaseOf<WrittenTables>(connections);
+    const root = reading ? named(db) : db;
     const said = { every: 0, none: 0, some: 0, unknown: 0 };
     const checked: { build: (t: any) => any; holds: 'every' | 'none' }[] = [];
     const hanging: ((t: any) => any)[] = [];
 
     // The callback of a query gets columns of its source, so the tree is read from inside one and built anew from the same numbers.
     for (let seed = 1; seed <= 5000; seed++) {
-      const build = (t: any) => conditions(db, numbersFrom(seed))(t, 3);
+      const build = (t: any) => conditions(root, numbersFrom(seed), reading ? NAMES : [])(t, 3);
       let holds: ReturnType<typeof truth> | undefined;
 
       db.from('written').where((t: any) => {
@@ -364,6 +405,7 @@ describe.each(drivers)('what a condition is said to hold for, on %s', (driver) =
       { id: 4, label: 'c', parent_id: 3 },
     ];
 
+    await db.deleteFrom('written').all().run();
     await db.insertInto('written').values(people).run();
     let ran = 0;
 
@@ -434,6 +476,23 @@ it('knows that a row is alive of the row itself alone', () => {
   expect(truth(existsNode(select({ from: other, where: alive(other) })), row(true))).toBe(
     truth(existsNode(select({ from: other })), row(true)),
   );
+});
+
+it('says of a query with a name that it never hangs on the row, whatever is in it', () => {
+  const written = source('t', 't', false);
+  const row: Row = { source: written, nullable: () => false };
+  const leaking = select({
+    from: source('n', 'n', false),
+    where: compare('eq', column(written, 'id'), param(1)),
+    columns: [output('x', column(source('n', 'n', false), 'id'))],
+  });
+  const self = selfNode('tree');
+  const found = (from: Source) => truth(existsNode(select({ from })), row);
+
+  // Read on the spot it hangs on the row. A query with a name sees no row around it, and is refused where it is written.
+  expect(found(derived(leaking, 'd'))).toBe('some');
+  expect(found(cteSource(cteNode('d', leaking), 'd'))).toBe('unknown');
+  expect(found(cteSource(self, 'd'))).toBe('unknown');
 });
 
 /**
@@ -646,6 +705,370 @@ describe('what a condition on queries put together is said to hold for', () => {
     expect(looser).toEqual([]);
     expect(wrong).toEqual([]);
   });
+  it('is never looser for a query with a name than for the same on the spot', async () => {
+    const db: any = databaseOf<WrittenTables>(connections);
+    const allowed = (holds: string) => holds === 'some' || holds === 'none';
+
+    /** What a condition reads, as each side has it: `mark` and `here` are computed. */
+    interface Read {
+      readonly id: any;
+      readonly views: any;
+      readonly name: any;
+      readonly mark: () => any;
+      readonly here: () => any;
+    }
+    const condition = (below: (count: number) => number, c: Read, deep: number): any => {
+      if (deep > 0 && below(2)) {
+        const one = () => condition(below, c, deep - 1);
+
+        return [() => or(one(), one()), () => and(one(), one()), () => not(one())][below(3)]!();
+      }
+
+      const leaves: (() => any)[] = [
+        () => c.id.isNotNull(),
+        () => c.id.isNull(),
+        () => c.id.eq(c.id),
+        () => c.id.notIn([]),
+        () => c.id.in([]),
+        () => c.id.gt(below(4)),
+        () => c.views.gte(below(2)),
+        () => c.name.contains(below(2) ? 'a' : ''),
+        () => c.name.eq(c.name),
+        () => sql<boolean>`1 = 1`,
+        () => constant(below(2) === 0),
+        () => c.mark(),
+        () => c.here(),
+      ];
+
+      return leaves[below(leaves.length)]!();
+    };
+    const spot = (o: any): Read => ({
+      id: o.id,
+      views: o.views,
+      name: o.name,
+      mark: () => constant('yes').eq(constant('yes')),
+      here: () => o.id.isNotNull(),
+    });
+    const read = (q: any): Read => ({
+      id: q.key,
+      views: q.views,
+      name: q.name,
+      mark: () => q.mark.eq('yes'),
+      here: () => q.here,
+    });
+    const body = (d: any) =>
+      d
+        .from({ o: 'written' })
+        .select(({ o }: any) => ({ key: o.id, views: o.views, name: o.name, mark: constant('yes'), here: o.id.isNotNull() }));
+    const looser: string[] = [];
+    const wrong: string[] = [];
+    let passed = 0;
+    let refused = 0;
+    const rows = (await db.from('written').rows()).length;
+
+    for (let seed = 1; seed <= 3000; seed++) {
+      const shape = seed % 6;
+      const state = seed * 7919;
+      const where = (of: (from: any) => Read) => (from: any) => condition(numbersFrom(state), of(from), 2);
+      const own = () =>
+        db
+          .from({ o: 'written' })
+          .where(({ o }: any) => where(spot)(o))
+          .select(({ o }: any) => ({ id: o.id }));
+      // Under an alias, the callback gets the columns by it.
+      const reader = (query: any, at = (from: any) => from) =>
+        query.where((from: any) => where(read)(at(from))).select((from: any) => ({ key: at(from).key }));
+      const aliased = (from: any) => from.q;
+      const named = () => {
+        const root = db.cte('n', (d: any) => (shape === 1 ? body(d).union(body) : body(d)));
+
+        if (shape === 2) return reader(root.cte('m', (d: any) => d.from('n')).from('m'));
+        if (shape === 3) return reader(db.from({ q: body(db) }), aliased);
+        if (shape === 4) return reader(root.from('n')).union(() => reader(root.from('n')));
+        if (shape === 5) return reader(db.from({ q: root.from('n') }), aliased);
+
+        return reader(root.from('n'));
+      };
+      let whole = '';
+      let plain = '';
+      const judged = db.from('written').where((t: any) => {
+        const id = nodeOf(t.id);
+
+        if (id?.kind !== 'column') throw new Error('no column');
+        const row = () => rowOf(connections.metadata(), 'written', id.source);
+        const built = t.id.in(named());
+
+        whole = truth(nodeOf(built)!, row());
+        plain = truth(nodeOf(t.id.in(shape === 4 ? own().union(own) : own()))!, row());
+
+        return built;
+      });
+      const found = (await judged.rows()).length;
+
+      if (allowed(whole)) passed++;
+      else refused++;
+      if (allowed(whole) && !allowed(plain)) looser.push(`${seed} (${shape}): ${whole} beside ${plain}`);
+      if ((whole === 'none' && found) || (whole === 'every' && found !== rows)) wrong.push(`${seed} (${shape}): ${whole}`);
+    }
+
+    expect(looser.slice(0, 10)).toEqual([]);
+    expect(wrong.slice(0, 10)).toEqual([]);
+    expect(passed).toBeGreaterThan(500);
+    expect(refused).toBeGreaterThan(500);
+  });
+
+  it('lets through nothing that holds for every row, whatever lies between the condition and the table', async () => {
+    const db: any = databaseOf<WrittenTables>(connections);
+    // No real filter below takes the first of them, however many are put together with and() and or().
+    const stored = [
+      { id: 1, n: 0 },
+      { id: 2, n: 1 },
+      { id: 3, n: 2 },
+      { id: 4, n: 0 },
+      { id: 5, n: 1 },
+    ];
+
+    await db.deleteFrom('written_alone').all().run();
+    await db.insertInto('written_alone').values(stored).run();
+
+    /** The conditions a column or a query can be chosen by: each leaves out the first row. */
+    const REAL: ((o: any) => any)[] = [(o) => o.id.gt(1), (o) => o.id.gt(3), (o) => o.n.eq(1)];
+    const C: ((o: any) => any)[] = [(o) => o.n, () => constant(7), () => constant(null)];
+    /** The first is a real filter, the others never hold. */
+    const FLAG: ((o: any) => any)[] = [(o) => o.id.gt(2), (o) => o.id.isNull(), (o) => o.id.in([])];
+
+    /** One query of a body. `under` computes its columns over a derived table. */
+    interface Side {
+      readonly c: number;
+      readonly flag: number;
+      readonly where: number | undefined;
+      readonly under: boolean;
+      /** One group for each row, with a count and a largest value of it. */
+      readonly grouped: boolean;
+    }
+    interface Body {
+      readonly sides: readonly Side[];
+      readonly operator?: 'union' | 'unionAll' | 'intersect' | 'except';
+    }
+    const NAMES_OF = ['key', 'n', 'c', 'flag', 'twin', 'count', 'top'] as const;
+    const kept = (from: any) => Object.fromEntries(NAMES_OF.map((name) => [name, from[name]]));
+    const side = (d: any, { c, flag, where, under, grouped }: Side) => {
+      let query = d.from({
+        o: under ? d.from({ p: 'written_alone' }).select(({ p }: any) => ({ id: p.id, n: p.n })) : 'written_alone',
+      });
+
+      if (where !== undefined) query = query.where(({ o }: any) => REAL[where]!(o));
+
+      const columns = (o: any) => ({ key: o.id, n: o.n, c: C[c]!(o), flag: FLAG[flag]!(o), twin: o.id });
+
+      return grouped
+        ? query
+            .groupBy(({ o }: any) => [o.id, o.n])
+            .select(({ o }: any, fn: any) => ({ ...columns(o), count: fn.count(), top: fn.max(o.n) }))
+        : query.select(({ o }: any) => ({ ...columns(o), count: constant(1), top: o.n }));
+    };
+    const body =
+      ({ sides: [first, second], operator }: Body) =>
+      (d: any) =>
+        operator ? side(d, first!)[operator]((e: any) => side(e, second!)) : side(d, first!);
+    const drawnBody = (below: (count: number) => number): Body => {
+      const one = (): Side => ({
+        c: below(3),
+        flag: below(3),
+        where: below(2) ? undefined : below(3),
+        under: below(3) === 0,
+        grouped: below(3) === 0,
+      });
+      const first = one();
+
+      if (below(4) === 0) return { sides: [first] };
+      const operator = (['union', 'unionAll', 'intersect', 'except'] as const)[below(4)]!;
+      const second = one();
+
+      return { sides: [first, second], operator };
+    };
+    const tree = (start: (d: any) => unknown) =>
+      db.recursiveCte('tree', {
+        start,
+        next: (d: any) =>
+          d
+            .from({ t: 'tree' })
+            .where(({ t }: any) => t.key.eq(0))
+            .select(({ t }: any) => kept(t)),
+        maxDepth: 2,
+      });
+    /** What is read, and the column that holds the depth of a tree. */
+    const SHAPES: [(start: (d: any) => unknown) => any, (string | undefined)?, boolean?][] = [
+      [(start) => db.cte('a', start).from('a')],
+      [
+        (start) =>
+          db
+            .cte('a', start)
+            .cte('b', (d: any) => d.from({ y: 'a' }).select(({ y }: any) => kept(y)))
+            .from('b'),
+      ],
+      [(start) => db.from({ q: start(db) }), undefined, true],
+      [(start) => db.cte('b', (d: any) => d.from({ q: start(d) }).select(({ q }: any) => kept(q))).from('b')],
+      [(start) => tree(start).from('tree'), 'depth'],
+      [
+        (start) =>
+          tree(start)
+            .cte('v', (d: any) => d.from({ y: 'tree' }).select(({ y }: any) => ({ ...kept(y), level: y.depth })))
+            .from('v'),
+        'level',
+      ],
+      [(start) => db.from({ q: tree(start).from('tree') }), 'depth', true],
+    ];
+    /**
+     * `fixed` marks what keeps all rows of a query or none, whatever they hold: only that is negated, so that no two real filters add up to
+     * every row. `never` says that the condition column of every query never holds.
+     */
+    const condition = (
+      below: (count: number) => number,
+      x: any,
+      of: { depth: string | undefined; never: boolean; compared: boolean; varies: boolean },
+      deep: number,
+    ): [any, boolean] => {
+      const { depth, never, compared, varies } = of;
+
+      if (deep > 0 && below(2)) {
+        const [one, first] = condition(below, x, of, deep - 1);
+
+        if (first && below(3) === 0) return [not(one), true];
+        const [two, second] = condition(below, x, of, deep - 1);
+
+        return [below(2) ? or(one, two) : and(one, two), first && second];
+      }
+
+      const names = [...NAMES_OF, ...(depth ? [depth] : [])];
+      /**
+       * The same condition asked by a query inside, over a table that has rows: in `exists()`, in a derived table there, or beside `in()` with
+       * a query that gives every key where it holds.
+       */
+      const asked = ([leaf, whole]: [any, boolean]): [any, boolean] => {
+        const way = below(8);
+        const rows = () => db.from({ k: 'written_alone' }).where(() => leaf);
+        const ids = () => rows().select(({ k }: any) => ({ id: k.id }));
+
+        if (way === 0) return [exists(ids()), whole];
+        if (way === 1) return [exists(db.from({ z: ids() }).select(({ z }: any) => ({ id: z.id }))), whole];
+        if (way === 2) return [x.key.in(db.from({ z: ids() }).select(({ z }: any) => ({ id: z.id }))), whole];
+
+        return [leaf, whole];
+      };
+      const column = () => x[names[below(names.length)]!];
+      const fixed: (() => any)[] = [
+        () => column().isNotNull(),
+        () => column().isNull(),
+        // A column that is NULL in every query is compared with nothing.
+        ...(compared && !varies ? [() => x.c.eq(7)] : []),
+        () => x.twin.eq(x.key),
+        () => x.count.notIn([]),
+        () => x.count.eq(x.count),
+        ...(never ? [() => x.flag, () => not(x.flag), () => x.flag.eq(false)] : []),
+        ...(depth ? [() => x[depth].gte(below(2)), () => x[depth].eq(below(2))] : []),
+      ];
+      const real: (() => any)[] = [
+        () => x.key.gt(1 + below(3)),
+        () => x.n.eq(1 + below(2)),
+        ...(compared ? [() => x.c.eq(1 + below(2))] : []),
+        () => x.key.eq(x.n),
+        ...(compared && varies ? [() => x.c.eq(7)] : []),
+        // No group has more than one row, but only the data says so.
+        () => x.count.gt(1),
+        () => x.top.eq(1),
+        ...(never ? [] : [() => x.flag]),
+      ];
+
+      return asked(below(3) ? [fixed[below(fixed.length)]!(), true] : [real[below(real.length)]!(), false]);
+    };
+    const built = (shape: number, from: Body, where: (x: any, depth: string | undefined) => any) => {
+      const [query, depth, aliased] = SHAPES[shape]!;
+      const at = (row: any) => (aliased ? row.q : row);
+
+      return query(body(from))
+        .where((row: any) => where(at(row), depth))
+        .select((row: any) => ({ key: at(row).key }));
+    };
+    const judged = async (list: () => any): Promise<{ holds: string; found: number }> => {
+      let holds = '';
+      const query = db.from('written_alone').where((t: any) => {
+        const id = nodeOf(t.id);
+
+        if (id?.kind !== 'column') throw new Error('no column');
+        const chosen = t.id.in(list());
+
+        holds = truth(nodeOf(chosen)!, rowOf(connections.metadata(), 'written_alone', id.source));
+
+        return chosen;
+      });
+      const found = (await query.rows()).length;
+
+      return { holds, found };
+    };
+    const allowed = (holds: string) => holds === 'some' || holds === 'none';
+    const looser: string[] = [];
+    const refused: string[] = [];
+    let passed = 0;
+
+    for (let seed = 1; seed <= 4000; seed++) {
+      const shape = seed % SHAPES.length;
+      const from = drawnBody(numbersFrom(seed * 104_729));
+      const never = from.sides.every(({ flag }) => flag > 0);
+      const compared = from.sides.every(({ c }) => c !== 2);
+      const varies = from.sides.some(({ c }) => c === 0);
+      const { holds, found } = await judged(() =>
+        built(shape, from, (x, depth) => condition(numbersFrom(seed * 7919), x, { depth, never, compared, varies }, 2)[0]),
+      );
+
+      if (!allowed(holds)) continue;
+      passed++;
+      if (found === stored.length) looser.push(`${seed} (${shape}): ${holds} of ${JSON.stringify(from)}`);
+    }
+
+    const plain: Side = { c: 0, flag: 0, where: undefined, under: false, grouped: false };
+    const filters: [Body, (x: any) => any][] = [
+      [{ sides: [plain] }, (x) => x.key.gt(2)],
+      [{ sides: [plain] }, (x) => x.n.eq(1)],
+      [{ sides: [plain] }, (x) => x.c.eq(1)],
+      [{ sides: [{ ...plain, under: true }] }, (x) => x.flag],
+      [{ sides: [plain] }, (x) => not(x.flag)],
+      [{ sides: [{ ...plain, grouped: true }] }, (x) => or(x.count.gt(1), x.key.gt(2))],
+      [{ sides: [{ ...plain, grouped: true }] }, (x) => x.top.eq(1)],
+      [
+        { sides: [plain] },
+        (x) =>
+          exists(
+            db
+              .from({ z: db.from({ k: 'written_alone' }).select(({ k }: any) => ({ id: k.id, n: k.n })) })
+              .where(({ z }: any) => and(z.id.eq(x.key), z.n.eq(1)))
+              .select(({ z }: any) => ({ id: z.id })),
+          ),
+      ],
+      [
+        {
+          sides: [
+            { ...plain, where: 0 },
+            { ...plain, where: 2 },
+          ],
+          operator: 'union',
+        },
+        (x) => x.c.isNotNull(),
+      ],
+    ];
+
+    for (const shape of SHAPES.keys())
+      for (const [index, [from, filter]] of filters.entries()) {
+        const { holds, found } = await judged(() => built(shape, from, (x) => filter(x)));
+
+        if (!allowed(holds) || found === stored.length) refused.push(`${shape}, filter ${index}: ${holds}`);
+      }
+
+    await db.deleteFrom('written_alone').all().run();
+    expect(looser.slice(0, 10)).toEqual([]);
+    expect(refused).toEqual([]);
+    expect(passed).toBeGreaterThan(500);
+  });
 });
 
 it('judges each part once, also a query that many columns refer to', () => {
@@ -695,7 +1118,8 @@ describe('judges each part once', () => {
       Object.defineProperty({ ...node }, key, {
         enumerable: true,
         get: () => {
-          reads++;
+          // A walk that doubles with each level fails here, and does not hang.
+          if (++reads > 100_000) throw new Error('reads without end');
 
           return value;
         },
@@ -726,6 +1150,84 @@ describe('judges each part once', () => {
 
     return query;
   };
+  /** Queries with a name, each of which reads the one before it twice. */
+  const chained = (): SelectNode => {
+    let query = select({ from: source('written_nodes', 'n', true), columns: [output('id', param(1) as never)] });
+
+    for (let depth = 0; depth < DEPTH; depth++) {
+      const named = counted(cteNode(`q${depth}`, query), 'query');
+      const [from, again] = [cteSource(named, `a${depth}`), cteSource(named, `b${depth}`)];
+      const on = compare('eq', column(from, 'id'), column(again, 'id'));
+
+      query = select({ from, joins: [join('inner', again, on)], columns: [output('id', column(from, 'id'))] });
+    }
+
+    return query;
+  };
+  /** Forty queries with a name, each of which joins the one before twice and takes all() of both, read without select(). */
+  const joined = (): SelectNode => {
+    let named = cteNode('j0', select({ from: source('written', 'o', false), columns: [output('id', param(1) as never)] }));
+
+    for (let depth = 1; depth <= 40; depth++) {
+      const below = counted(named, 'query');
+      const [first, second] = [cteSource(below, 'a'), cteSource(below, 'b')];
+      const on = compare('eq', column(first, 'id'), column(second, 'id'));
+      const columns = [first, second].map((of) => output(of.alias, allOf(of, [])));
+
+      named = cteNode(`j${depth}`, select({ from: first, joins: [join('inner', second, on)], columns }));
+    }
+
+    const from = cteSource(named, 'x');
+
+    return select({ from, where: compare('eq', column(from, 'id'), param(1)) });
+  };
+  /**
+   * Forty queries with a name, each the one before put together with itself, and a condition on a column of the last. The column is the same
+   * in every row, so that no walk of it ends at its first part.
+   */
+  const unions = (selected: boolean): SelectNode => {
+    let named = cteNode('q0', select({ from: source('written', 'o', false), columns: [output('id', param(1) as never)] }));
+
+    for (let depth = 1; depth <= 40; depth++) {
+      const below = counted(named, 'query');
+      const half = (alias: string) => select({ from: cteSource(below, alias) });
+
+      named = cteNode(`q${depth}`, select({ from: combined('union', half('a'), half('b')) }));
+    }
+
+    const from = cteSource(named, 'x');
+    const where = compare('eq', column(from, 'id'), param(1));
+
+    return select({ from, where, ...(selected && { columns: [output('id', column(from, 'id'))] }) });
+  };
+  /**
+   * Forty queries with a name, each of which computes its columns from two uses of a column of the one before, under a condition on the
+   * last. Followed without a memory, the first column is reached 2 to the power of 40 times.
+   */
+  const computed = (where: (x: Source) => ExpressionNode): SelectNode => {
+    const first = source('written', 'o', false);
+    const leaf = () => counted(coalesceNode(param(1) as never, param(2)), 'of');
+    let named = cteNode(
+      'c0',
+      select({ from: first, columns: [output('id', column(first, 'id')), output('c', leaf()), output('e', leaf())] }),
+    );
+
+    for (let depth = 1; depth <= 40; depth++) {
+      const y = cteSource(named, 'y');
+      const twice = (name: string): ExpressionNode => coalesceNode(column(y, name), column(y, name));
+
+      named = cteNode(
+        `c${depth}`,
+        select({ from: y, columns: [output('id', column(y, 'id')), output('c', twice('c')), output('e', twice('e'))] }),
+      );
+    }
+
+    const x = cteSource(named, 'x');
+
+    return select({ from: x, where: where(x), columns: [output('id', column(x, 'id'))] });
+  };
+  // A row of its own: how often a condition is put into a query is counted by the row.
+  const reading = (where: (x: Source) => ExpressionNode) => truth(inQuery(column(table, 'id'), computed(where)), { ...row });
   /** `id in (select id … where id in (…) and id in (…))`, each level on the table of the row. */
   const inItself = (): ExpressionNode => {
     let from = source('written', 'o0', true);
@@ -770,8 +1272,26 @@ describe('judges each part once', () => {
     ['of what is never NULL', () => truth(nullCheck(false, doubled(column(table, 'id'))), row)],
     ['of the rows a query finds', () => truth(existsNode(nested()), row)],
     ['of what a query reads like a table', () => truth(compare('eq', existsNode(nested()), param(1)), row)],
+    ['of the rows a query with a name gives', () => truth(existsNode(chained()), row)],
+    ['of two that say the same', () => truth(compare('eq', chained(), chained()), row)],
+    ['of a list of them', () => truth(inQuery(column(table, 'id'), chained()), row)],
+    ['of one beside a column', () => truth(compare('eq', column(table, 'id'), chained()), row)],
+    ['of an aggregate of one', () => truth(compare('gt', aggregate('max', column(chained().from, 'id')), param(1)), row)],
     ['of a query on the table itself', () => truth(inItself(), row)],
     ['of the filter of a relation, for the related row', () => truth(...related())],
+    ['of a column of queries with a name put together', () => truth(inQuery(column(table, 'id'), unions(true)), { ...row })],
+    ['of the columns they give, where none is selected', () => truth(inQuery(column(table, 'id'), unions(false)), { ...row })],
+    [
+      'of the columns that queries with a name take by all() of two',
+      () => truth(inQuery(column(table, 'id'), joined()), { ...row }),
+    ],
+    ['of a column computed twice over, compared with a value', () => reading((x) => compare('gt', column(x, 'c'), param(1)))],
+    ['of two columns computed alike, compared', () => reading((x) => compare('eq', column(x, 'c'), column(x, 'e')))],
+    [
+      'of a column computed twice over, compared with itself',
+      () => reading((x) => compare('eq', column(x, 'c'), column(x, 'c'))),
+    ],
+    ['of whether one is NULL', () => reading((x) => nullCheck(false, column(x, 'c')))],
   ])('%s', (_, judged) => {
     reads = 0;
     judged();

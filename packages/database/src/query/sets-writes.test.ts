@@ -628,6 +628,9 @@ describe.each(drivers)('a write with queries put together, on %s', (driver) => {
     bare: (whole, list) => [whole, list],
     'through from()': (whole, list) => [() => read(whole()), list],
     'through from() twice, with a limit': (whole, list) => [() => read(read(whole())).limit(50), list],
+    'by a name': (whole, list) => [() => db.cte('w', () => whole()).from('w'), list],
+    'by a name, with a limit': (whole, list) => [() => db.cte('w', () => whole().limit(50)).from('w'), list],
+    'by a name through from()': (whole, list) => [() => read(db.cte('w', () => whole()).from('w')), list],
     ordered: (whole, list) => [() => whole().orderBy((r: any) => r.x), list],
     'as the other side of union()': (whole, list) => [
       () => LEAVES.nothing![0]().union(() => whole()),

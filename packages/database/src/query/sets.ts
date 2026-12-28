@@ -36,8 +36,8 @@ export function wholeOf(operator: SetOperator, left: SelectNode, right: SelectNo
         `${operator}() puts rows together in no order, so the orderBy() of ${left.order === order ? 'the query before it' : 'its query'} would be lost without a limit() or an offset(): order the whole after ${operator}(). ${NOT_SENT}`,
       );
 
-  // The origin of the other one is checked where it is written.
-  return select({ origin: left.origin, from: combined(operator, left, right) });
+  // The origin of the other one is checked where it is written, and the queries with a name only it can read are.
+  return select({ origin: left.origin, ctes: left.ctes, from: combined(operator, left, right) });
 }
 
 /** Whether the select adds nothing to the queries it reads, so that their text stands for it. */
@@ -87,11 +87,23 @@ export function chainOf(source: CombinedSource): {
   return { queries: queries.reverse(), operators: operators.reverse() };
 }
 
-/** Whether the rows the query reads like a table are, at any depth, those of queries put together. */
-export const readsWhole = ({ from, joins }: SelectNode): boolean =>
-  [from, ...joins.map((joined) => joined.source)].some(
-    (source) => source.kind === 'combined' || (source.kind === 'derived' && readsWhole(source.query)),
-  );
+const wholeReaders = new WeakMap<SelectNode, boolean>();
+
+/** Whether the rows the query reads like a table are, at any depth, those of queries put together, as those of a recursion are. */
+export function readsWhole(query: SelectNode): boolean {
+  let found = wholeReaders.get(query);
+
+  if (found === undefined) {
+    found = [query.from, ...query.joins.map((joined) => joined.source)].some((source) => {
+      if (source.kind === 'cte') return source.of.kind === 'self' || !!source.of.recursion || readsWhole(source.of.query);
+
+      return source.kind === 'combined' || (source.kind === 'derived' && readsWhole(source.query));
+    });
+    wholeReaders.set(query, found);
+  }
+
+  return found;
+}
 
 const setReaders = new WeakMap<SelectNode, boolean>();
 
@@ -118,8 +130,11 @@ export function readsSet(query: SelectNode): boolean {
   return found;
 }
 
-const sourceReadsSet = (source: Source): boolean =>
-  source.kind === 'combined' || (source.kind === 'derived' && readsSet(source.query));
+function sourceReadsSet(source: Source): boolean {
+  if (source.kind === 'cte') return source.of.kind === 'self' || !!source.of.recursion || readsSet(source.of.query);
+
+  return source.kind === 'combined' || (source.kind === 'derived' && readsSet(source.query));
+}
 
 function expressionReadsSet(node: ExpressionNode | ParamNode | null | undefined): boolean {
   if (!node || node.kind === 'param') return false;

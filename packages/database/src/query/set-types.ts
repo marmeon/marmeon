@@ -79,9 +79,9 @@ type Kind<T> = T extends null | undefined
           : 'object';
 /** A column that is only ever `null` meets every other. */
 type Meets<A, B> = [Kind<A>] extends [Kind<B>] ? true : [Kind<B>] extends [Kind<A>] ? true : false;
-type Absent<R> = { [K in keyof R]-?: {} extends Pick<R, K> ? K : never }[keyof R];
+export type Absent<R> = { [K in keyof R]-?: {} extends Pick<R, K> ? K : never }[keyof R];
 type Other<A, B> = { [K in keyof A]-?: Meets<A[K], B[K & keyof B]> extends true ? never : K }[keyof A];
-type HeldBy<S, E> = unknown extends S
+export type HeldBy<S, E> = unknown extends S
   ? never
   : S extends unknown
     ? { [K in keyof S]-?: [Extract<S[K], E>] extends [never] ? never : K }[keyof S]

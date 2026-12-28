@@ -237,6 +237,24 @@ class Profiles {
       .rows();
   }
 
+  /** Who has the most links, everyone where several do. The counts are read twice, so they have a name. */
+  mostLinked() {
+    return this.#db
+      .cte('counted', (db) =>
+        db
+          .from({ link: 'profile_links' })
+          .groupBy(({ link }) => link.user_id)
+          .select(({ link }, fn) => ({ user_id: link.user_id, links: fn.count() })),
+      )
+      .cte('most', (db) => db.from({ c: 'counted' }).select(({ c }, fn) => ({ links: fn.max(c.links) })))
+      .from({ u: 'users' })
+      .innerJoin({ c: 'counted' }, ({ u, c }) => c.user_id.eq(u.id))
+      .innerJoin({ m: 'most' }, ({ c, m }) => m.links.eq(c.links))
+      .orderBy(({ u }) => u.id)
+      .select(({ u, c }) => ({ name: u.name, links: c.links }))
+      .rows();
+  }
+
   linked(term?: string) {
     return this.#db
       .from('users')
@@ -453,6 +471,33 @@ it('puts the rows of two tables together', async () => {
   expect(trail[1]!.at).toBe(at.toISOString());
   expectTypeOf(trail[0]!.kind).toEqualTypeOf<'sign-in' | 'link'>();
   expectTypeOf(trail[0]!.label).toEqualTypeOf<string | null>();
+});
+
+it('reads a named query twice in one statement', async () => {
+  const app = await createTestApp(application, { database: 'refresh' });
+  const profiles = app.make(Profiles);
+
+  expect(await profiles.mostLinked()).toEqual([]);
+
+  for (const [name, labels] of [
+    ['Ada', ['Blog', 'Work']],
+    ['Bob', ['Blog']],
+    ['Eve', ['Talks', 'Work']],
+  ] as const) {
+    const { id } = await app.factory(UserFactory).create({ name });
+
+    for (const label of labels)
+      await app.factory(ProfileLinkFactory).create({ user_id: id, label, url: `https://example.com/${label}` });
+  }
+  const most = await profiles.mostLinked();
+
+  expect(most).toEqual([
+    { name: 'Ada', links: 2 },
+    { name: 'Eve', links: 2 },
+  ]);
+  expectTypeOf(most).toEqualTypeOf<{ name: string; links: number }[]>();
+  // @ts-expect-error — a named query reads no table of another module either
+  void ((db: QueryDatabase<'user-profile'>) => db.cte('theirs', (inner) => inner.from('sign_ins')));
 });
 
 it('writes the rows of its own table, and says how many', async () => {

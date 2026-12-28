@@ -3,6 +3,7 @@
  * is sent before `rows()`, `first()`, `firstOrThrow()` or `stream()`, or before `paginate()` or `cursorPaginate()` get the query.
  */
 import type { Kysely } from 'kysely';
+import { checkCteName, recursionOptions } from './ctes.ts';
 import { checkAlias, checkOutputName, quotedName } from './names.ts';
 import {
   aggregate,
@@ -12,6 +13,8 @@ import {
   column,
   compare,
   contains,
+  cteNode,
+  cteSource,
   derived,
   equalsHash,
   exists as existing,
@@ -26,6 +29,7 @@ import {
   output,
   revealed,
   select,
+  selfNode,
   source,
   sqlPiece,
   type AggregateName,
@@ -404,8 +408,15 @@ function wholeNumber(method: 'limit' | 'offset', count: unknown): number {
   throw new TypeError(`${method}() takes a whole number from 0, not ${given}.`);
 }
 
-/** The one table or query of `from()` or a join, named by the app. */
-function namedSource(given: unknown, method: string): Source {
+/** What a name stands for: a query with that name where there is one, letter for letter, or else a table. */
+function tableOrNamed(name: string, alias: string, named: boolean, ctes: SelectNode['ctes']): Source {
+  const of = ctes.find((one) => one.name === name);
+
+  return of ? cteSource(of, alias) : source(name, alias, named);
+}
+
+/** The one table or query of `from()` or a join, named by the app. `ctes`: the queries with a name it can read. */
+function namedSource(given: unknown, method: string, ctes: SelectNode['ctes']): Source {
   refuseForeign(given);
   const keys = typeof given === 'object' && given !== null && !Array.isArray(given) ? Reflect.ownKeys(given) : [];
   const alias = keys.length === 1 ? keys[0] : undefined;
@@ -422,7 +433,7 @@ function namedSource(given: unknown, method: string): Source {
     throw new TypeError(`${method}() takes one alias for one table: { u: 'users' }, or for one query.`);
   checkAlias(alias);
 
-  return source(table, alias, true);
+  return tableOrNamed(table, alias, true, ctes);
 }
 
 export type Connection = () => Kysely<any>;
@@ -543,7 +554,9 @@ class SelectQuery extends Unawaited implements Members<QueryType<unknown>>, Memb
   #with(operator: SetOperator, branch: unknown): CombinedQuery {
     const connection = connectionOf(this);
 
-    return new CombinedQuery(OWN, connection, wholeOf(operator, nodeIn(this), branchOf(operator, branch, connection)));
+    const node = nodeIn(this);
+
+    return new CombinedQuery(OWN, connection, wholeOf(operator, node, branchOf(operator, branch, connection, node.ctes)));
   }
 
   rows(options?: unknown): Promise<Record<string, unknown>[]> {
@@ -670,18 +683,28 @@ function unlocked(method: string): never {
 }
 
 /** The query a callback of `union()` or a sibling gives. */
-function branchOf(operator: SetOperator, branch: unknown, connection: Connection): SelectNode {
+function branchOf(operator: SetOperator, branch: unknown, connection: Connection, ctes: SelectNode['ctes']): SelectNode {
   if (typeof branch !== 'function')
     throw new TypeError(
       `${operator}() takes a function that gives the other query, ${operator}((db) => db.from('users')), not ${isQuery(branch) ? 'the query itself' : returned(branch)}.`,
     );
-  const given: unknown = branch(new Root(OWN, connection));
 
-  if (isQuery(given)) return selecting(given, `${operator}()`);
-  if (given instanceof Promise)
-    throw new TypeError(`The function of ${operator}() is async, or runs its query: it gives the query itself, without rows().`);
+  return givenBy(branch, `${operator}()`, 'the other query', new Root(OWN, connection, ctes));
+}
+
+/** The query that a callback gives which starts one on `root`. */
+function givenBy(build: Function, method: string, what: string, root: Root): SelectNode {
+  const given: unknown = build(root);
+
+  if (isQuery(given)) return selecting(given, method);
+  if (given instanceof Promise) {
+    // Its rejection is nobody's: the refusal is what the caller gets.
+    given.catch(() => undefined);
+    throw new TypeError(`The function of ${method} is async, or runs its query: it gives the query itself, without rows().`);
+  }
+
   refuseForeign(given);
-  throw new TypeError(`The function of ${operator}() gives the other query: it returned ${returned(given)}.`);
+  throw new TypeError(`The function of ${method} gives ${what}: it returned ${returned(given)}.`);
 }
 
 class FromQuery extends Unawaited implements Members<FromType<unknown, {}>> {
@@ -700,7 +723,7 @@ class FromQuery extends Unawaited implements Members<FromType<unknown, {}>> {
   }
 
   #join(type: JoinType, given: unknown, on: Condition, method: string): this {
-    const added = namedSource(given, method);
+    const added = namedSource(given, method, nodeIn(this).ctes);
     const condition = expressionOf(on(this.#views(added)), method, 'a condition', ' for on');
 
     const node = nodeIn(this);
@@ -760,14 +783,18 @@ class FromQuery extends Unawaited implements Members<FromType<unknown, {}>> {
   }
 }
 
-/** Where a query starts. A `Database` is one of these, so it is refused where a value is meant, as every object of the builder is. */
-export class Root extends BuilderObject {
-  readonly #connection: Connection;
+const NO_CTES: SelectNode['ctes'] = Object.freeze([]);
 
-  constructor(own: typeof OWN, connection: Connection) {
+/** Where a query starts. A `Database` is one of these, so it is refused where a value is meant, as every object of the builder is. */
+export class Root extends BuilderObject implements Members<Reads<unknown>> {
+  readonly #connection: Connection;
+  readonly #ctes: SelectNode['ctes'];
+
+  constructor(own: typeof OWN, connection: Connection, ctes: SelectNode['ctes'] = NO_CTES) {
     checkOwn(own);
     super();
     this.#connection = connection;
+    this.#ctes = ctes;
     Object.freeze(this);
   }
 
@@ -783,10 +810,40 @@ export class Root extends BuilderObject {
     // Asked when the text is written, as the connection of the query is.
     const origin = () => usableMetadata(this.#connection());
 
-    if (typeof given === 'string')
-      return new TableQuery(OWN, this.#connection, select({ origin, from: source(given, given, false) }));
+    const ctes = this.#ctes;
 
-    return new FromQuery(OWN, this.#connection, select({ origin, from: namedSource(given, 'from') }));
+    if (typeof given === 'string')
+      return new TableQuery(OWN, this.#connection, select({ origin, ctes, from: tableOrNamed(given, given, false, ctes) }));
+
+    return new FromQuery(OWN, this.#connection, select({ origin, ctes, from: namedSource(given, 'from', ctes) }));
+  }
+
+  /** Only for reads: the root it gives has no write of the `Database`. */
+  cte(name: unknown, build: unknown): Root {
+    checkCteName('cte', name, this.#ctes);
+    if (typeof build !== 'function')
+      throw new TypeError(
+        `cte() takes a function that gives the query, cte(${quotedName(name)}, (db) => db.from('users')), not ${isQuery(build) ? 'the query itself' : returned(build)}.`,
+      );
+
+    return this.#withNamed(
+      cteNode(name, givenBy(build, `cte(${quotedName(name)}, …)`, 'the query', new Root(OWN, this.#connection, this.#ctes))),
+    );
+  }
+
+  recursiveCte(name: unknown, given: unknown): Root {
+    checkCteName('recursiveCte', name, this.#ctes);
+    const { start, next, maxDepth } = recursionOptions(name, given);
+    const call = `recursiveCte(${quotedName(name)}, …)`;
+    const self = selfNode(name);
+    const query = givenBy(start, `start of ${call}`, 'the first rows', new Root(OWN, this.#connection, this.#ctes));
+    const step = givenBy(next, `next of ${call}`, 'the rows of the next step', this.#withNamed(self));
+
+    return this.#withNamed(cteNode(name, query, { self, next: step, maxDepth }));
+  }
+
+  #withNamed(one: SelectNode['ctes'][number]): Root {
+    return new Root(OWN, this.#connection, Object.freeze([...this.#ctes, one]));
   }
 
   async rows(statement: unknown, options?: unknown): Promise<Record<string, unknown>[]> {
@@ -805,6 +862,10 @@ export class Root extends BuilderObject {
 
   /** Sent as a write, whatever it is: a select in it is not known, a schema change has to be seen, and the log reads its text. */
   async #run(method: string, statement: unknown, options: unknown): Promise<{ rows: Record<string, unknown>[]; count: number }> {
+    if (this.#ctes.length)
+      throw new TypeError(
+        `${method}() sends a statement as you wrote it, which knows none of the names of cte(): call it on the database itself, and write such a query into the statement as a part, sql\`… \${named.from('recent')}\`, where named is what cte() returned.`,
+      );
     const node = nodeOf(statement);
 
     if (node?.kind !== 'sql') {

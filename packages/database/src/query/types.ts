@@ -1,5 +1,6 @@
 /** The types of the read builder. A query says what a row of it holds; `builder.ts` is what runs. */
 import type { Tables } from '../types.ts';
+import type { CteName, FitsNext, FitsStart, MaxDepth, RecursionTable, StepTable, WithNamed } from './cte-types.ts';
 import type { LockOptions, RunOptions } from './options.ts';
 import type { Selected } from './set-types.ts';
 
@@ -334,7 +335,7 @@ interface HeldRows<S> {
 }
 /** An alias that is taken cannot be joined again. */
 type Free<S> = { readonly [A in keyof S]?: never };
-type IsUnion<T, U = T> = [T] extends [never] ? false : T extends unknown ? ([U] extends [T] ? false : true) : never;
+export type IsUnion<T, U = T> = [T] extends [never] ? false : T extends unknown ? ([U] extends [T] ? false : true) : never;
 /** `from` and a join take one source: two in one object would be a cross join nobody asked for. */
 type One<J> = IsUnion<keyof J> extends true ? { readonly 'name one source': never } : unknown;
 
@@ -526,8 +527,33 @@ type OriginalOf<All, T, C> = T extends keyof All ? (C extends keyof All[T] ? All
  */
 export type ReadsOf<DB, All = Tables> = { [T in keyof DB]: { [C in keyof DB[T]]: Restored<DB[T][C], OriginalOf<All, T, C>> } };
 
-/** The entry of the read builder for the tables of `DB`. */
+/**
+ * Where a query that reads starts: the tables of `DB`, and the queries that `cte()` and `recursiveCte()` gave a name. A function takes it to
+ * read on any database that has these tables: `(db: Reads<Tables>) => …`. The compiler also names it in the declaration of a method
+ * that returns one.
+ */
 export interface Reads<DB> {
   from<const T extends keyof DB & string>(table: T & OneName<T>): TableSelectQuery<DB, T, RowOf<AllOf<DB[T]>>, AllOf<DB[T]>>;
   from<const J extends SourceArg<DB>>(source: J & One<J>): QueryFrom<DB, Added<DB, J, never>>;
+  /**
+   * Gives a query a name, by which every query that starts on the result can read it like a table: `db.cte('recent', (db) => …).from('recent')`.
+   * It sees the ones before it and nothing around it. See `docs/query-builder.md#naming-a-query`.
+   */
+  cte<const Name extends string, R, S>(
+    name: Name & CteName<DB, Name>,
+    build: (db: Reads<DB>) => SelectQuery<R, S>,
+  ): Reads<WithNamed<DB, Name, DerivedTable<R, S>>>;
+  /**
+   * The rows of `start`, then those `next` finds for them, and so on until a step finds no new row: a tree or a chain, each row once. `next` reads
+   * the rows of the step before by the name. It hands on columns; what it computes takes `maxDepth`, which leaves out the rows deeper than that and adds
+   * the column `depth`, 0 for those of `start`. Write `start` before `next`: the compiler reads the columns from it. See
+   * `docs/query-builder.md#trees`.
+   */
+  recursiveCte<const Name extends string, A, SA, B, SB, const D extends number | undefined = undefined, M = undefined>(
+    name: Name & CteName<DB, Name>,
+    recursion: {
+      readonly start: (db: Reads<DB>) => SelectQuery<A, SA> & FitsStart<A, SA, D>;
+      readonly next: (db: Reads<WithNamed<DB, Name, StepTable<A, SA, D>>>) => SelectQuery<B, SB> & FitsNext<A, B, SA, SB>;
+    } & MaxDepth<D, M>,
+  ): Reads<WithNamed<DB, Name, RecursionTable<A, SA, B, SB, D>>>;
 }

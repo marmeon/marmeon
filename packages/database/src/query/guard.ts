@@ -4,6 +4,7 @@
  */
 import { withCode } from '@marmeon/core/internal';
 import type { SchemaMetadata } from '../metadata.ts';
+import { quotedName } from './names.ts';
 import type { ExpressionNode } from './nodes.ts';
 
 /** How every refusal of this file ends; `solutions.ts` tells them from those of the connection's own check by it. */
@@ -20,6 +21,8 @@ export type Position =
   | 'distinct'
   /** What a query selects that union(), intersect() or except() compares with another. */
   | 'set'
+  /** What a query of recursiveCte() gives on, which the database compares with every row before. */
+  | 'recursion'
   | 'aggregate'
   | 'relation'
   /** What is written into a secret column, and into any other one. */
@@ -65,6 +68,7 @@ const PLACES: ReadonlyMap<Position, ReadonlySet<ExpressionKind>> = new Map<Posit
   ['group', new Set(PLAIN)],
   ['distinct', new Set(PLAIN)],
   ['set', new Set(PLAIN)],
+  ['recursion', new Set(PLAIN)],
   ['aggregate', new Set(PLAIN)],
   // Everything inside a relation, its conditions and its order among it: the rows are data the app hands on.
   ['relation', new Set(PLAIN)],
@@ -83,7 +87,7 @@ export const mayStand = (position: Position, kind: ExpressionKind): boolean => P
  */
 export const below = (
   outer: Position,
-  part: 'condition' | 'order' | 'group' | 'distinct' | 'set' | 'aggregate' | 'relation',
+  part: 'condition' | 'order' | 'group' | 'distinct' | 'set' | 'recursion' | 'aggregate' | 'relation',
 ): Position =>
   outer === 'output' ||
   outer === 'condition' ||
@@ -113,6 +117,8 @@ const CHOSEN = {
   distinct:
     'distinct() compares an aggregate of rows that a reveal() chose or gave. The rows that are left then tell what a secret holds: select it without distinct(), and compare in your code.',
   set: 'union(), intersect() and except() compare every column of their queries, and one of these holds an aggregate of rows that a reveal() chose or gave, or what the on of an outer join with reveal() decides. The rows that are left then tell what a secret holds: put the rows together with unionAll(), and compare in your code.',
+  recursion:
+    'recursiveCte() compares every column with the rows before, and one of these holds an aggregate of rows that a reveal() chose or gave, or what the on of an outer join with reveal() decides. The rows that are left then tell what a secret holds: read the secret with a query of its own, by the keys the recursion gives.',
 } as const;
 
 /** Refuses what would sort or compare by an aggregate over rows that a `reveal()` chose. */
@@ -127,6 +133,33 @@ const FROM_A_QUERY: Readonly<Record<'output' | 'condition', string>> = {
   output: `this query selects it without asking. ${ADVICE}`,
   condition: `this query has a condition on it without asking. ${ADVICE}`,
 };
+
+/**
+ * A query with a name is written once and read from several places. SECURITY: what it asked for has to be allowed at each of them, as if it
+ * were written there.
+ */
+export function checkRead(
+  name: string,
+  asked: { readonly reveals: boolean; readonly hashes: boolean },
+  position: Position,
+): void {
+  const naming =
+    asked.reveals && !mayStand(position, 'revealed')
+      ? 'revealed'
+      : asked.hashes && !mayStand(position, 'equals-hash')
+        ? 'equals-hash'
+        : undefined;
+
+  if (!naming) return;
+  const asks = `The query ${quotedName(name)} asks for a secret with ${naming === 'revealed' ? 'reveal()' : 'equalsHash()'}, in what it gives or to choose its rows`;
+
+  throw new TypeError(
+    withCode(
+      'D9',
+      `${asks}, and ${reason(position)} Where it only chose its rows by the secret, read them with a query of their own first, and pass their keys here. ${NOT_SENT}`,
+    ),
+  );
+}
 
 function described(column: string, naming: Naming, secret: boolean): string {
   if (naming === 'column') return secret ? `${column} is a secret column` : column;
@@ -150,6 +183,8 @@ function reason(position: Position): string {
       return `distinct() compares what this query selects. The rows that are left tell which ones hold the same secret, so ${IN_CODE} without distinct(), and compare in your code.`;
     case 'set':
       return `union(), intersect() and except() compare every column of their queries. The rows that are left tell which ones hold the same secret, so ${IN_CODE} put the rows together with unionAll(), and compare in your code.`;
+    case 'recursion':
+      return 'recursiveCte() compares every column with the rows before. The rows that are left tell which ones hold the same secret, so a recursion never gives one, and reveal() and equalsHash() are refused in what it selects: read the secret with a query of its own, by the keys the recursion gives.';
     case 'aggregate':
       return `an aggregate of this query reads it. What it gives can tell what the secrets of many rows hold, so ${IN_CODE} compute in your code.`;
     case 'relation':
