@@ -195,6 +195,10 @@ see fails in the plain `pnpm test` instead of silently dropping out of the servi
 `not-selected-for-test-pgsql.invalid` (or `-redis`, `-s3`, `-mysql`) means exactly that: import the helper relatively, or extend the
 rule in `scripts/test/services.ts` — do not change the test.
 
+The random comparison of the query builder (`random-queries.test.ts`) builds the same statements in every run;
+`MARMEON_TEST_RANDOM_SEED` chooses another first one and `MARMEON_TEST_RANDOM_COUNT` how many. Run a big count against a throwaway
+server of your own, not the shared one.
+
 Tests that assert something about wall-clock time (a ratio, an upper bound) live in a file `<name>.timing.test.ts`. These files run
 in the `timing` project on SQLite, after all others and one at a time, so nothing of this run competes with the measurement; they need no
 service, and `pnpm test:pgsql` and its siblings leave them out.

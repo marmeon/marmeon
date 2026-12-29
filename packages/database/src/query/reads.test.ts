@@ -7,7 +7,7 @@ import { Migrator } from '../migrations/migrator.ts';
 import type { ProjectedColumn, SchemaProjection } from '../schema/projection.ts';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 import { twinsOn, type TwinTables } from './__fixtures__/twins.ts';
-import { readsOn } from './builder.ts';
+import { not, readsOn } from './builder.ts';
 import type { Reads } from './types.ts';
 
 // The cases on Postgres and MySQL run in `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and
@@ -1074,6 +1074,32 @@ describe.each(drivers)('the read builder on %s', (driver) => {
           .rows(),
       rows: ids(1, 2, 3, 4, 5),
       differs: { sqlite: ids(1, 3, 4, 5), pgsql: ids(1, 3, 4, 5), mysql: ids(1, 3, 4, 5) },
+    });
+  });
+
+  describe('contains() behind U+023A and U+023E', () => {
+    // These two are replaced before `lower()`.
+    const titles = [0x23a, 0x23e].map((point) => `${String.fromCodePoint(point)} needle`);
+    const found = (condition: (p: any) => unknown) =>
+      reads
+        .from('twin_posts')
+        .where((p) => p.id.gt(500))
+        .where(condition as any)
+        .orderBy((p) => p.id)
+        .select((p) => ({ id: p.id }))
+        .rows();
+
+    beforeAll(async () => {
+      await db
+        .insertInto('twin_posts')
+        .values(titles.map((title, index) => ({ id: 501 + index, title, views: 0 })))
+        .execute();
+    });
+    afterAll(async () => void (await db.deleteFrom('twin_posts').where('id', '>', 500).execute()));
+
+    it('reads a text to its end behind every letter', async () => {
+      expect(await found((p) => p.title.contains('needle'))).toEqual(ids(501, 502));
+      expect(await found((p) => not(p.title.contains('needle')))).toEqual([]);
     });
   });
 

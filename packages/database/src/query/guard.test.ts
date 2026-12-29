@@ -9,8 +9,9 @@ import { Connections, type QueryEvent } from '../connections.ts';
 import { Migrator } from '../migrations/migrator.ts';
 import type { ProjectedColumn, SchemaProjection } from '../schema/projection.ts';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
+import { kin, type KinTables } from './__fixtures__/kin.ts';
 import type { TwinTables } from './__fixtures__/twins.ts';
-import { readsOn, sql as ourSql } from './builder.ts';
+import { and, coalesce, or, readsOn, sql as ourSql } from './builder.ts';
 import { databaseOf } from './database.ts';
 import {
   column,
@@ -29,7 +30,8 @@ import {
   type SelectNode,
   type Source,
 } from './nodes.ts';
-import { countOf, related } from './relations.ts';
+import { paginate } from './pages.ts';
+import { countOf, has, related } from './relations.ts';
 import { Repository } from './repository.ts';
 import { render } from './render.ts';
 import { runStatement } from './statement.ts';
@@ -61,6 +63,20 @@ const REFUSAL = {
 };
 const NO_HASH =
   'equalsHash() takes the hash of a random token or a keyed MAC: at least 32 printable ASCII characters without a space, or at least 16 bytes. A shorter secret can be guessed: check it in your code.';
+
+/** The same numbers in every run (mulberry32). */
+function numbers(seed: number): (below: number) => number {
+  let state = seed;
+
+  return (below) => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+
+    return ((mixed ^ (mixed >>> 14)) >>> 0) % below;
+  };
+}
 
 describe.each(drivers)('secret columns in a read, on %s', (driver) => {
   let connections: Connections;
@@ -458,6 +474,20 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       }
     });
 
+    it('sorts by the answer read from another query, and never by one of reveal()', async () => {
+      const answers = (ask: (u: any) => any) => users().select((u: any) => ({ id: u.id, ok: ask(u) }));
+      const sorted = (ask: (u: any) => any) =>
+        loose
+          .from({ q: answers(ask) })
+          .orderBy(({ q }: any) => q.ok, 'desc')
+          .select(({ q }: any) => ({ id: q.id }))
+          .rows();
+
+      expect((await sorted((u) => u.token.equalsHash(HASH)))[0]).toEqual({ id: 1 });
+      // Under the other query the column is secret, so its own name stands in the message.
+      await refused(() => sorted((u) => u.token.reveal().eq(HASH)), `[marmeon:D9] q.ok is a secret column, and ${SORTS}`);
+    });
+
     it('refuses a query and what Kysely made as a hash', async () => {
       await refused(
         () => ids((u) => u.token.equalsHash(users())),
@@ -835,7 +865,7 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       const secret = select({ from: made, columns: [output('x', column(made, 'token'))] });
 
       log.length = 0;
-      await expect(runStatement(db, 'select', (metadata) => render(secret, metadata))).rejects.toThrow(
+      await expect(runStatement(db, 'select', (metadata) => render(secret, metadata), { of: {} })).rejects.toThrow(
         new TypeError(REFUSAL.output),
       );
       expect(log).toEqual([]);
@@ -879,7 +909,9 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
       });
 
       log.length = 0;
-      await expect(runStatement(db, 'select', (metadata) => render(query, metadata))).rejects.toThrow(new TypeError(UNKNOWN));
+      await expect(runStatement(db, 'select', (metadata) => render(query, metadata), { of: {} })).rejects.toThrow(
+        new TypeError(UNKNOWN),
+      );
       expect(log).toEqual([]);
     } finally {
       connections.publish(before);
@@ -1257,6 +1289,395 @@ describe.each(drivers)('secret columns in a read, on %s', (driver) => {
     }
 
     expect(seen.map((message) => message.secret)).toEqual([true, true, true, false, true, true, false, true, true, true, false]);
+  });
+});
+
+/**
+ * An outer join whose `on` or joined query asked for a secret leaves rows without a partner as the secret says, so whatever names that
+ * side cannot sort, group or compare them.
+ */
+describe.each(drivers)('what an outer join leaves empty by a secret, on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let log: QueryEvent[];
+  let db: any;
+  const mysql = driver === 'mysql';
+
+  beforeAll(async () => {
+    ({ connections, close } = await kin(driver, 'outer'));
+    db = databaseOf<KinTables>(connections);
+    connections.onQuery((event) => void log?.push(event));
+  });
+  afterAll(() => close());
+  beforeEach(() => {
+    log = [];
+  });
+
+  const secret = (user: any) => user.token.reveal().isNotNull();
+  const chosen = () =>
+    db
+      .from('twin_users')
+      .where(secret)
+      .select((u: any) => ({ id: u.id }));
+  const named = () => db.cte('chosen', chosen);
+  const users = () => db.from({ a: 'twin_users' });
+  const same = ({ a, b }: any) => b.id.eq(a.id);
+  const decided = ({ a, b }: any) => and(b.id.eq(a.id), secret(b));
+
+  /** Each leaves `empty` without a row where a secret says so, and every row of `whole`. */
+  const SHAPES: [name: string, query: () => any, empty: string[], whole: string[], derived?: string[]][] = [
+    ['a left join with reveal() in its on', () => users().leftJoin({ b: 'twin_users' }, decided), ['b'], ['a']],
+    ['a left join of a query that a secret chose', () => users().leftJoin({ b: chosen() }, same), ['b'], ['a'], ['b']],
+    [
+      'a left join of such a named query',
+      () => named().from({ a: 'twin_users' }).leftJoin({ b: 'chosen' }, same),
+      ['b'],
+      ['a'],
+      ['b'],
+    ],
+    ['a right join with reveal() in its on', () => users().rightJoin({ b: 'twin_users' }, decided), ['a'], ['b']],
+    [
+      'a right join of rows that a secret chose',
+      () => db.from({ a: chosen() }).rightJoin({ b: 'twin_users' }, same),
+      ['a'],
+      ['b'],
+      ['a'],
+    ],
+    ['a right join of such a query', () => users().rightJoin({ b: chosen() }, same), ['a'], ['b']],
+    [
+      'a right join of such a named query',
+      () => named().from({ a: 'twin_users' }).rightJoin({ b: 'chosen' }, same),
+      ['a'],
+      ['b'],
+    ],
+    [
+      'an inner join with reveal(), then a right join',
+      () =>
+        users()
+          .innerJoin({ x: 'twin_users' }, ({ a, x }: any) => and(x.id.eq(a.id), secret(x)))
+          .rightJoin({ b: 'twin_users' }, same),
+      ['a', 'x'],
+      ['b'],
+    ],
+    [
+      'an inner join of such a query, then a right join',
+      () =>
+        users()
+          .innerJoin({ x: chosen() }, ({ a, x }: any) => x.id.eq(a.id))
+          .rightJoin({ b: 'twin_users' }, same),
+      ['a'],
+      ['b'],
+    ],
+    // MySQL has no full join.
+    ...(mysql
+      ? []
+      : ([
+          ['a full join with reveal() in its on', () => users().fullJoin({ b: 'twin_users' }, decided), ['a', 'b'], []],
+          ['a full join of a query that a secret chose', () => users().fullJoin({ b: chosen() }, same), ['a', 'b'], [], ['b']],
+        ] as [string, () => any, string[], string[], string[]?][])),
+  ];
+
+  const sorts = 'or something of a source that an outer join leaves empty by what a reveal() says';
+  const groups = 'groupBy() takes something of a source that an outer join leaves empty by what a reveal() says';
+
+  it.each(SHAPES)('refuses to sort, group and compare by the empty side of %s', async (_, query, empty, _whole, derived = []) => {
+    for (const alias of empty) {
+      const id = (view: any) => ({ id: view[alias].id });
+      const terms: [string, (view: any) => unknown][] = [
+        ['the column', (view) => view[alias].id],
+        ['isNull()', (view) => view[alias].id.isNull()],
+        ['coalesce()', (view) => coalesce(view[alias].id, 0)],
+        [
+          'a query that names it',
+          (view) =>
+            db
+              .from('kin_notes')
+              .where((n: any) => n.user_id.eq(view[alias].id))
+              .select((_: any, fn: any) => ({ n: fn.count() }))
+              .asValue(),
+        ],
+        // Only a table has relations.
+        ...(!derived.includes(alias)
+          ? ([
+              ['has()', (view: any) => (has as any)(view[alias], 'notes')],
+              ['countOf()', (view: any) => (countOf as any)(view[alias], 'notes')],
+            ] as [string, (view: any) => unknown][])
+          : []),
+      ];
+      const refusals: [string, () => Promise<unknown>, string][] = [
+        ...terms.map(([what, term]): [string, () => Promise<unknown>, string] => [
+          `orderBy(${what})`,
+          () => query().orderBy(term).select(id).rows(),
+          sorts,
+        ]),
+        [
+          'groupBy()',
+          () =>
+            query()
+              .groupBy((view: any) => view[alias].id)
+              .select(id)
+              .rows(),
+          groups,
+        ],
+        ['distinct()', () => query().select(id).distinct().rows(), sorts],
+      ];
+
+      for (const [what, run, message] of refusals) {
+        log.length = 0;
+        await expect(run(), `${alias}: ${what}`).rejects.toThrow(message);
+        expect(log, what).toEqual([]);
+      }
+    }
+  });
+
+  it.each(SHAPES.filter(([, , , whole]) => whole.length))(
+    'still sorts, groups and compares by the side that has every row of %s',
+    async (_, query, _empty, whole) => {
+      for (const alias of whole) {
+        const id = (view: any) => ({ id: view[alias].id });
+
+        expect(
+          (
+            await query()
+              .orderBy((view: any) => view[alias].id)
+              .select(id)
+              .rows()
+          ).length,
+        ).toBeGreaterThan(0);
+        expect(
+          (
+            await query()
+              .groupBy((view: any) => view[alias].id)
+              .select(id)
+              .rows()
+          ).length,
+        ).toBeGreaterThan(0);
+        expect((await query().select(id).distinct().rows()).length).toBeGreaterThan(0);
+      }
+    },
+  );
+
+  /** Every user, with a token it only gives: no secret decides which rows it has. */
+  const giving = () => db.from('twin_users').select((u: any) => ({ id: u.id, token: u.token.reveal() }));
+  const byId = ({ a, b }: any) => b.id.eq(a.id);
+  const GIVES: [string, () => any, string][] = [
+    ['a left join of a query that only gives one', () => users().leftJoin({ b: giving() }, byId), 'b'],
+    [
+      'a left join of such a named query',
+      () => db.cte('given', giving).from({ a: 'twin_users' }).leftJoin({ b: 'given' }, byId),
+      'b',
+    ],
+    ['a right join from such a query', () => db.from({ a: giving() }).rightJoin({ b: 'twin_users' }, byId), 'a'],
+    [
+      'a left join of a query of such a query',
+      () => users().leftJoin({ b: db.from({ x: giving() }).select(({ x }: any) => ({ id: x.id })) }, byId),
+      'b',
+    ],
+  ];
+
+  it.each(GIVES)('sorts, groups, distincts and pages by the empty side of %s', async (_, query, empty) => {
+    const id = (view: any) => ({ id: view[empty].id });
+    const sorted = () =>
+      query()
+        .orderBy((view: any) => view[empty].id)
+        .select(id);
+    const grouped = query()
+      .groupBy((view: any) => view[empty].id)
+      .select(id);
+
+    expect((await sorted().rows()).length).toBeGreaterThan(0);
+    expect((await grouped.rows()).length).toBeGreaterThan(0);
+    expect((await query().select(id).distinct().rows()).length).toBeGreaterThan(0);
+    expect((await paginate(sorted(), { perPage: 2, page: 1 })).data.length).toBeGreaterThan(0);
+  });
+
+  const deciding: [string, () => any][] = [
+    ['where', () => giving().where(secret)],
+    [
+      'having',
+      () =>
+        db
+          .from({ u: 'twin_users' })
+          .groupBy(({ u }: any) => u.id)
+          .having(({ u }: any) => u.id.in(chosen()))
+          .select(({ u }: any) => ({ id: u.id })),
+    ],
+    [
+      'the on of its join',
+      () =>
+        db
+          .from({ x: 'twin_users' })
+          .innerJoin({ y: 'twin_users' }, ({ x, y }: any) => and(y.id.eq(x.id), secret(y)))
+          .select(({ x }: any) => ({ id: x.id })),
+    ],
+    ['a query it reads', () => db.from({ x: giving().where(secret) }).select(({ x }: any) => ({ id: x.id }))],
+    [
+      'a query with a name it reads, behind a limit',
+      () =>
+        db
+          .cte('few', () => giving().where(secret).limit(2))
+          .from('few')
+          .select((u: any) => ({ id: u.id })),
+    ],
+    [
+      'the second of two queries put together',
+      () =>
+        giving().unionAll(() =>
+          db
+            .from({ v: 'twin_users' })
+            .where(({ v }: any) => secret(v))
+            .select(({ v }: any) => ({ id: v.id, token: v.token.reveal() })),
+        ),
+    ],
+    [
+      'the next part of a recursive query',
+      () =>
+        db
+          .recursiveCte('tree', {
+            start: () =>
+              db
+                .from({ x: 'twin_users' })
+                .where(({ x }: any) => x.id.eq(1))
+                .select(({ x }: any) => ({ id: x.id })),
+            next: (inner: any) =>
+              inner
+                .from({ t: 'tree' })
+                .innerJoin({ m: 'twin_users' }, ({ t, m }: any) => and(m.id.gt(t.id), secret(m)))
+                .select(({ m }: any) => ({ id: m.id })),
+          })
+          .from('tree')
+          .select((t: any) => ({ id: t.id })),
+    ],
+  ];
+
+  it.each(deciding)('refuses to sort by the empty side of a query with reveal() in %s', async (_, chosenBy) => {
+    log.length = 0;
+    await expect(
+      users()
+        .leftJoin({ b: chosenBy() }, byId)
+        .orderBy(({ b }: any) => b.id)
+        .select(({ b }: any) => ({ id: b.id }))
+        .rows(),
+    ).rejects.toThrow(sorts);
+    expect(log).toEqual([]);
+  });
+
+  it('still sorts by a table joined to rows that a secret chose', async () => {
+    const query = db
+      .from({ a: chosen() })
+      .leftJoin({ n: 'kin_notes' }, ({ a, n }: any) => n.user_id.eq(a.id))
+      .orderBy(({ n }: any) => n.id)
+      .select(({ n }: any) => ({ id: n.id }));
+
+    expect(await query.rows()).toContainEqual({ id: 5 });
+  });
+
+  // What the database does with the rows is the same everywhere: which columns a secret empties is a matter of the query alone.
+  it.runIf(driver === 'sqlite')('lets sort by no source whose rows a secret decides, whatever the joins', async () => {
+    const lt = (user: any) => user.token.reveal().lt('n');
+    let told = 0;
+    let free = 0;
+    const leaking: string[] = [];
+    const plainRefused: number[] = [];
+    const cases: { seed: number; names: string[]; query: any; refused: Set<string>; seen: Map<string, Map<string, boolean>> }[] =
+      [];
+
+    for (let seed = 1; seed <= 300; seed++) {
+      const below = numbers(seed * 104_729);
+      const names = ['a', 'b', 'c', 'd'].slice(0, 2 + below(3));
+      let used = false;
+      const sources = names.map(() => {
+        const kind = below(6);
+
+        if (kind === 0) used = true;
+        if (kind > 1) return 'twin_users';
+
+        return db
+          .from('twin_users')
+          .where(kind === 0 ? lt : (u: any) => u.id.gt(below(3)))
+          .select((u: any) => ({ id: u.id }));
+      });
+      let query = db.from({ a: sources[0] });
+
+      for (let at = 1; at < names.length; at++) {
+        const name = names[at]!;
+        const type = ['innerJoin', 'leftJoin', 'leftJoin', 'rightJoin', 'fullJoin'][below(mysql ? 4 : 5)]!;
+
+        query = query[type]({ [name]: sources[at] }, (view: any) => {
+          const other = view[names[below(at)]!];
+          const parts: [any, ...any[]] = [view[name].id.eq(other.id)];
+          const kind = below(4);
+
+          if (kind === 0 && sources[at] === 'twin_users') {
+            used = true;
+            parts.push(lt(view[name]));
+          }
+
+          if (kind === 1) {
+            const earlier = below(at);
+
+            if (sources[earlier] === 'twin_users') {
+              used = true;
+              parts.push(lt(view[names[earlier]!]));
+            }
+          }
+
+          if (kind === 2 && type !== 'fullJoin')
+            parts[0] = below(2) ? view[name].id.lte(other.id) : or(view[name].id.eq(other.id), other.id.isNull());
+
+          return and(...parts);
+        });
+      }
+
+      const refused = new Set<string>();
+
+      for (const name of names)
+        try {
+          await query
+            .orderBy((view: any) => view[name].id)
+            .select((view: any) => ({ id: view[name].id }))
+            .rows();
+        } catch (error) {
+          if (!(error instanceof TypeError) || !error.message.includes('D9')) throw error;
+          refused.add(name);
+        }
+
+      if (!used && refused.size) plainRefused.push(seed);
+      cases.push({ seed, names, query, refused, seen: new Map(names.map((name) => [name, new Map()])) });
+    }
+
+    // Every way the three secrets can be.
+    for (let bits = 0; bits < 8; bits++) {
+      for (const id of [1, 2, 3])
+        await db
+          .update('twin_users')
+          .set({ token: bits & (1 << (id - 1)) ? 'apple' : 'zebra' })
+          .where((u: any) => u.id.eq(id))
+          .run();
+      for (const { seed, names, query, refused, seen } of cases) {
+        const rows = await query.select((view: any) => Object.fromEntries(names.map((name) => [name, view[name].id]))).rows();
+        const others = names.filter((name) => !refused.has(name));
+
+        for (const name of names)
+          for (const row of rows) {
+            const beside = JSON.stringify(others.filter((other) => other !== name).map((other) => row[other]));
+            const before = seen.get(name)!.get(beside);
+
+            if (before === undefined) seen.get(name)!.set(beside, row[name] === null);
+            else if (before !== (row[name] === null) && !refused.has(name)) leaking.push(`${seed}: ${name}`);
+          }
+      }
+    }
+
+    for (const { names, refused } of cases) {
+      told += refused.size;
+      free += names.length - refused.size;
+    }
+
+    expect([...new Set(leaking)].slice(0, 10)).toEqual([]);
+    expect(plainRefused).toEqual([]);
+    expect(told).toBeGreaterThan(100);
+    expect(free).toBeGreaterThan(300);
   });
 });
 

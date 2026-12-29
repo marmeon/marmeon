@@ -459,3 +459,96 @@ databaseOf(wide)
   .where((t) => (t['a'] as any).eq(1));
 databaseOf(wide).deleteFrom('anything').all();
 databaseOf<any>({} as any, 'x').deleteFrom('anything');
+
+// A JSON column that `JsonTypes` declares as text takes no text column: its value is written as JSON.
+declare module '../types.ts' {
+  interface JsonTypes {
+    'written_text.s': string;
+  }
+}
+interface Written {
+  id: Generated<number>;
+  name: string;
+  def: Generated<string>;
+  s: JsonColumn<'written_text.s'>;
+}
+declare const written: QueryRoot<{ written: Written }, { written: Written }>;
+
+// @ts-expect-error a text column is no JSON
+written.update('written').set((u) => ({ s: u.name }));
+written.update('written').set((u) => ({ s: u.s, name: u.def, def: u.name }));
+written.update('written').set({ s: '"x"' });
+written.insertInto('written').values({ name: 'x', s: '"x"' });
+
+// A handle of `any` takes every callback.
+export function ofAnyTable(transaction: Transaction<any>, link: Connection<any>) {
+  void databaseOf(transaction)
+    .update('x')
+    .set({ a: 1 })
+    .where((x) => x.id!.eq(1))
+    .run();
+  void databaseOf(transaction)
+    .deleteFrom('x')
+    .where((x) => x.id!.eq(1))
+    .run();
+  void databaseOf(transaction)
+    .insertInto('x')
+    .values({ id: 1 })
+    .onConflict((x) => x.id!)
+    .doNothing();
+  void databaseOf(link)
+    .from('x')
+    .where((x) => x.id!.eq(1))
+    .rows();
+}
+
+// set() takes the values or a callback, and a wrong column is told either way.
+declare const partial: { name?: string };
+declare const flag: boolean;
+db.update('users').set(() => ({ role: 'admin' }));
+db.update('users').set(() => ({ role: flag ? 'admin' : 'guest', name: undefined }));
+db.update('users').set({ role: 'admin' });
+db.update('users').set((u) => ({ name: sql<string>`upper(${u.name})`, seen: u.at }));
+db.update('users').set(partial);
+tables.update('twin_users').set((u) => ({ active: has(u, 'badge') }));
+// @ts-expect-error a number is no title
+db.update('posts').set((p) => ({ title: p.id }));
+// @ts-expect-error no such column
+db.update('posts').set((p) => ({ nope: p.title }));
+// @ts-expect-error no text
+db.update('users').set('x');
+// @ts-expect-error a callback answers at once
+db.update('users').set(async () => ({ name: 'x' }));
+
+// A write that is generic over the table compares no more than a read does.
+<K extends 'users' | 'posts'>(table: K) =>
+  // @ts-expect-error text for a number
+  db.deleteFrom(table).where((t) => t.id.eq('x'));
+<K extends 'users' | 'posts'>(table: K) =>
+  db
+    .update(table)
+    .set({} as never)
+    // @ts-expect-error a list of text for a number
+    .where((t) => t.id.in(['x']));
+
+// A function has a name of its own, which makes it no values.
+const renamed = (id: number) => ({ name: `user ${id}` });
+
+// @ts-expect-error a callback that does not take the columns is no values either
+db.update('users').set(renamed);
+// @ts-expect-error nor is one that takes a column type the table does not have
+db.update('users').set((u: { id: string }) => ({ name: u.id }));
+// @ts-expect-error nor a class
+db.update('users').set(class {});
+
+// A variable that is one of several values is taken, also one that a flag chooses.
+export function oneOfTwo(either: { name: string } | { role: 'admin' | 'guest' }) {
+  db.update('users').set(either);
+  db.update('users').set(flag ? { name: 'x' } : { role: 'admin' });
+  db.update('users').set(flag ? either : { seen: null });
+}
+
+export function oneOfTwoWrong(either: { name: string } | { nope: number }) {
+  // @ts-expect-error one of the values names a column the table does not have
+  db.update('users').set(either);
+}

@@ -19,9 +19,12 @@ import {
   type Connections,
   type Database,
   type Expr,
+  type ModuleRoot,
   type QueryFrom,
   type QueryRoot,
   type QuerySource,
+  sql as statement,
+  type SqlExpr,
   type TableSelectQuery,
 } from './index.ts';
 import type { Reads } from './types.ts';
@@ -120,11 +123,27 @@ blog.from('users').select((u) => ({ otp: u.otp.reveal() }));
 blog.from('audits');
 // @ts-expect-error the same as a joined table
 blog.from({ p: 'posts' }).innerJoin({ a: 'audits' }, ({ p, a }) => a.id.eq(p.id));
-type Read<Q> = Q extends QueryRoot<infer R, any> ? R : never;
+type Read<Q> = Q extends ModuleRoot<infer R, any> ? R : never;
 // @ts-expect-error a module's handle does not read every table
 blog satisfies Reads<App>;
 // @ts-expect-error nor may a write of it touch every table
 blog satisfies QueryRoot<Read<typeof blog>, App>;
+// A whole statement is text that nobody reads, so only a database without a module sends one.
+declare const whole: SqlExpr<{ n: number }>;
+void db.rows(whole);
+void db.first(statement<{ n: number }>`select 1 as n`);
+void databaseOf<App>(connections, 'reporting').run(whole);
+void databaseOf(trx).run(whole);
+// @ts-expect-error a module's database sends no whole statement
+void blog.rows(whole);
+// @ts-expect-error nor its first row
+void blog.first(whole);
+// @ts-expect-error nor a write
+void blog.run(whole);
+void module.transaction().execute(async (inner) => {
+  // @ts-expect-error nor does the transaction of a module's database
+  await databaseOf(inner).run(whole);
+});
 // @ts-expect-error a name beside a handle
 databaseOf(trx, 'reporting');
 // @ts-expect-error what databaseOf() returns is no handle of the connection

@@ -1,10 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { HOLDS_VALUE, type ValueQuestion } from '@marmeon/validation/internal';
 import { withCode } from '@marmeon/core/internal';
-import type { Kysely } from 'kysely';
+import { sql as ksql, type Kysely, type SqlBool } from 'kysely';
 import type { Connections } from '../connections.ts';
 import type { RowOf } from '../builder.ts';
 import type { ColumnKind } from '../metadata.ts';
 import type { CheckPageRequest, CursorValue, PageRequest, Paginated } from '../pagination.ts';
+import { runsWith } from '../connection-key.ts';
 import {
   COLUMN_KIND,
   COMPARED,
@@ -12,13 +14,16 @@ import {
   CONNECTION,
   KEY_ALIAS,
   KEY_COLUMN,
+  OPENED,
   ORIGINAL,
   READ_ROWS,
   REJUDGE,
   RepositoryBase,
   SCOPE,
+  AT_CALL,
   staticsOf,
   type RowReader,
+  type Scope,
 } from '../repository-base.ts';
 import type { Tables } from '../types.ts';
 import { repositoryQuery, trashedToo, withTree } from './builder.ts';
@@ -37,12 +42,12 @@ import {
 } from './nodes.ts';
 import { NOT_SENT } from './guard.ts';
 import { quotedName } from './names.ts';
-import { paginate } from './pages.ts';
+import { listed, paginate } from './pages.ts';
 import { conditionCount, conditionsOnly, descendant, ownNode, withConditionsOf } from './repository-query.ts';
 import type { RepositoryQuery } from './repository-types.ts';
-import { renderLookup, renderPage } from './render.ts';
+import { renderLookup, renderPage, renderScope } from './render.ts';
 import { cursorValueOf, placed } from './seek.ts';
-import { runStatement, usableMetadata } from './statement.ts';
+import { markAsked, runStatement, usableMetadata } from './statement.ts';
 import type { ReadableOf, ReadsOf, RowOf as SelectedRow, SelectQuery } from './types.ts';
 import type { WritesOf } from './write-types.ts';
 import { databaseOn } from './writes.ts';
@@ -57,6 +62,15 @@ type Start<DB, T extends keyof DB & string> = RepositoryQuery<
   SelectedRow<Shown<ReadsOf<DB>[T]>>,
   Shown<ReadsOf<DB>[T]>
 >;
+
+/** What `query()` of one repository had when a call was made that runs code of the app first, such as an overridden `update()`. */
+interface Held {
+  readonly of: object;
+  readonly node: () => SelectNode;
+  readonly next: Held | undefined;
+}
+
+const HELD = new AsyncLocalStorage<Held>();
 
 /**
  * Optional base for a table's repository, with the query builder of this entry point: rows in, rows out, and the same methods as the
@@ -96,7 +110,20 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> exten
    * `limit()`, `offset()` or a lock is refused with a `TypeError`.
    */
   paginate<Row, const Q = PageRequest>(query: SelectQuery<Row, any>, request?: CheckPageRequest<Q>): Promise<Paginated<Row>> {
-    return paginate<Row, Q>(this.#root, query, request);
+    return this.#paginate(query, request);
+  }
+
+  async #paginate<Row, Q>(query: SelectQuery<Row, any>, request: CheckPageRequest<Q> | undefined): Promise<Paginated<Row>> {
+    const { handle } = listed(query, 'paginate()');
+    const own = this[CONNECTION];
+
+    // SECURITY: the statement runs on the query's handle, which is not asked about the transaction of this repository.
+    if (handle !== own && (handle.isTransaction || own.isTransaction) && !runsBeside(own, handle))
+      throw new TypeError(
+        'paginate() of a repository got a query that runs outside of its transaction: start from this.query(). The query was not sent.',
+      );
+
+    return paginate<Row, Q>(query, request);
   }
 
   /**
@@ -143,11 +170,16 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> exten
 
     for (;;) {
       let sent: ReturnType<typeof renderPage> | undefined;
-      const { rows } = await runStatement(handle, 'select', (metadata) => {
-        sent = renderPage(wanted, { columns: [KEY_ALIAS], direction: 'asc', after, inProcess: true }, metadata);
+      const { rows } = await runStatement(
+        handle,
+        'select',
+        (metadata) => {
+          sent = renderPage(wanted, { columns: [KEY_ALIAS], direction: 'asc', after, inProcess: true }, metadata);
 
-        return sent;
-      });
+          return sent;
+        },
+        { of: wanted },
+      );
       const { exact, type } = sent!.columns[0]!;
       const { driver } = usableMetadata(handle);
       const keys = rows.map((row) => {
@@ -235,10 +267,87 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> exten
   }
 
   /** @internal */
-  protected override [SCOPE](): RowReader | undefined {
-    const node = this.#scoped();
+  protected override [AT_CALL](): <R>(run: () => R) => R {
+    let node: SelectNode | undefined;
+    let failed: { readonly error: unknown } | undefined;
 
-    return conditionCount(node) > 0 ? this.#reader(node) : undefined;
+    try {
+      node = this.#scoped();
+    } catch (error) {
+      failed = { error };
+    }
+
+    const held: Held = {
+      of: this,
+      node: () => {
+        if (failed) throw failed.error;
+
+        return node!;
+      },
+      next: HELD.getStore(),
+    };
+
+    return (run) => HELD.run(held, run);
+  }
+
+  /** What {@link AT_CALL} took of this repository, or of one it is a copy of, around this call: the latest one first. */
+  #held(): Held[] {
+    const chain = new Set<unknown>();
+    const found: Held[] = [];
+
+    for (let one: this | undefined = this; one; one = one[ORIGINAL]()?.of as this | undefined) chain.add(one);
+
+    for (let held = HELD.getStore(); held; held = held.next) if (chain.has(held.of)) found.push(held);
+
+    return found;
+  }
+
+  /**
+   * The tree a write goes by. SECURITY: what {@link AT_CALL} took holds too. For a copy it stands in place of the original's `query()`,
+   * which reads what was assigned to the original since the call.
+   */
+  #written(): SelectNode {
+    const [first, ...rest] = this.#held();
+
+    if (!first) return this.#scoped();
+    const link = this[ORIGINAL]();
+    let node: SelectNode;
+
+    if (!link) node = withConditionsOf(this.#scoped(), first.node());
+    else {
+      (link.of as this)[REJUDGE]();
+      node = link.app ? withConditionsOf(this.#own(this.query()), first.node()) : first.node();
+    }
+
+    for (const held of rest) node = withConditionsOf(node, held.node());
+
+    return node;
+  }
+
+  /** @internal */
+  protected override [SCOPE](): Scope | undefined {
+    const node = this.#written();
+
+    if (conditionCount(node) === 0) return undefined;
+
+    return {
+      read: this.#reader(node),
+      condition: (metadata, trashed) => {
+        const { texts, parameters, readsItself, askedSecret } = renderScope(trashed ? trashedToo(node) : node, metadata);
+
+        return {
+          // The text of this builder between Kysely's own placeholders, so that it numbers the values of the whole statement.
+          condition: ksql<SqlBool>(texts as unknown as TemplateStringsArray, ...parameters.map((value) => ksql.val(value))),
+          readsItself,
+          ...(askedSecret ? { mark: markAsked } : {}),
+        };
+      },
+    };
+  }
+
+  /** @internal */
+  protected override [OPENED](): RowReader {
+    return this[READ_ROWS]();
   }
 
   /** @internal */
@@ -283,7 +392,7 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> exten
   }
 
   async #read(node: SelectNode, lookup: Lookup, on: Kysely<any> = this[CONNECTION]): Promise<Values[]> {
-    return (await runStatement(on, 'select', (metadata) => renderLookup(node, lookup, metadata))).rows;
+    return (await runStatement(on, 'select', (metadata) => renderLookup(node, lookup, metadata), { of: node })).rows;
   }
 
   /**
@@ -304,6 +413,10 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> exten
       : this.#own(start);
     const { column, kind: of } = await this.#compared(given, `r.…${kind}`);
     const skipped = except && { column: (await this.#compared(except.column, `r.…${kind}`)).column, value: except.value };
+
+    // What no column holds is refused, not bound.
+    if (except && (!isColumnValue(except.value) || (typeof except.value === 'number' && !Number.isFinite(except.value))))
+      throw new TypeError(`The ignore of r.…${kind}() is no value of a column, so the query was not sent.`);
 
     // No unique index refuses a second NULL, and none is a row to refer to.
     if (value === null || value === undefined) return unique;
@@ -364,3 +477,7 @@ const ROWS = 50;
 
 const same = (a: CursorValue | Uint8Array | undefined, b: CursorValue | Uint8Array): boolean =>
   a instanceof Uint8Array && b instanceof Uint8Array ? a.length === b.length && a.every((byte, at) => byte === b[at]) : a === b;
+
+/** Whether the handles of a repository and of a query run in one transaction, whichever of the two is one. */
+const runsBeside = (own: Kysely<any>, handle: Kysely<any>): boolean =>
+  own.isTransaction ? runsWith(handle, usableMetadata(handle), [own]) : runsWith(own, usableMetadata(own), [handle]);

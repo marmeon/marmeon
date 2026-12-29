@@ -154,6 +154,9 @@ const toBuffer =
   (value) =>
     from(value as string);
 
+/** `base64:type15:AQI=`. */
+const fromBase64 = toBuffer((text) => Buffer.from(text.slice(text.lastIndexOf(':') + 1), 'base64'));
+
 /**
  * By what each database calls the types that travel otherwise: which one a value of the app's SQL is, only it knows, and one
  * database's name is free to the app in another. A name not listed stays as it came.
@@ -176,8 +179,7 @@ const NAMED: Readonly<Record<Driver, ReadonlyMap<string, Convert>>> = {
     ...['INTEGER', 'UNSIGNED INTEGER', 'DOUBLE'].map((name): [string, Convert] => [name, toNumber]),
     ...['DATETIME', 'TIMESTAMP'].map((name): [string, Convert] => [name, toUtc]),
     ['TIME', (value) => trimFraction(value as string)],
-    // `base64:type15:AQI=`.
-    ['BLOB', toBuffer((text) => Buffer.from(text.slice(text.lastIndexOf(':') + 1), 'base64'))],
+    ...['BIT', 'BLOB'].map((name): [string, Convert] => [name, fromBase64]),
   ]),
 };
 

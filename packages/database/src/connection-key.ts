@@ -1,8 +1,9 @@
-import type { DatabaseConnection, IsolationLevel, QueryExecutor, Transaction } from 'kysely';
+import type { DatabaseConnection, IsolationLevel, Kysely, QueryExecutor, Transaction } from 'kysely';
+import { transactionOf } from '@marmeon/core/internal';
 import type { Connections } from './connections.ts';
-import { tokens } from './connection-key-state.ts';
+import { drivers, tokens } from './connection-key-state.ts';
 import { beganIsolation, canonicalConnection } from './driver.ts';
-import { provideUnlessFinished, refusalOf } from './handle-guard.ts';
+import { heldConnection, provideUnlessFinished, refusalOf } from './handle-guard.ts';
 
 /** Per handle: the key promise. Kept so that callers that chain on it keep their order. */
 const keys = new WeakMap<object, Promise<object>>();
@@ -166,4 +167,36 @@ export function ambientTransactionIsolation(
   if (typeof resource !== 'object' || resource === null) return undefined;
 
   return beganIsolation(resource as DatabaseConnection, frame);
+}
+
+/**
+ * SECURITY: whether a statement on `db` runs in the transaction of every one of `others`, the handles of transactions. `metadata` is that of
+ * `db`. A part of another transaction would read, or decide a write, outside of it. It waits for nothing, so that the statement keeps its place
+ * among those that are not awaited: what cannot be told is `false`, as is a transaction that has ended (one of `connections.transaction()` throws its own error).
+ *
+ * A handle that is open holds its connection, so two open ones on one connection are in one transaction of the database.
+ * @internal
+ */
+export function runsWith(db: Kysely<any>, metadata: object, others: readonly Kysely<any>[]): boolean {
+  const own = transactionConnection(db, metadata);
+
+  return own !== undefined && others.every((other) => connectionOf(other) === own);
+}
+
+/** The connection of the transaction a statement on `db` runs in, or `undefined` when it runs in none. */
+function transactionConnection(db: Kysely<any>, metadata: object): object | undefined {
+  if (db.isTransaction) return connectionOf(db);
+  const root = drivers.get(metadata);
+  const resource = root && transactionOf(root.driver)?.resource;
+
+  if (typeof resource !== 'object' || resource === null) return undefined;
+
+  // The handle of a `db.connection()` stays on its connection: it is in the transaction of the call chain only where it was taken inside it.
+  return db.getExecutor() === root?.executor || connectionOf(db) === resource ? resource : undefined;
+}
+
+function connectionOf(handle: Kysely<any>): object | undefined {
+  const held = heldConnection(handle);
+
+  return held && canonicalConnection(held);
 }

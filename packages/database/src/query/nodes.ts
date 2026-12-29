@@ -3,6 +3,8 @@
  * once.
  */
 
+import type { Kysely } from 'kysely';
+
 /** One table as a query reads it. Identity is the object: a column belongs to the source it holds, never to an alias. */
 export interface TableSource {
   readonly kind: 'source';
@@ -217,8 +219,8 @@ export interface OrderNode {
   readonly direction: OrderDirection;
   readonly nulls: 'first' | 'last';
 }
-/** What a query was built on: asked when the text is written, and compared by identity with what the text is written from. */
-export type Origin = () => object;
+/** The handle a query was built on. What it knows of the schema is compared with what the text is written from. */
+export type Origin = () => Kysely<any>;
 /** Holds the rows a query reads until its transaction ends. */
 export interface Lock {
   readonly strength: 'update' | 'share';
@@ -538,3 +540,35 @@ export function same(a: Below, b: Below): boolean {
 
 const allSame = (a: readonly Below[], b: readonly Below[]): boolean =>
   a.length === b.length && a.every((part, index) => same(part, b[index]));
+
+const origins = new WeakMap<object, ReadonlySet<Origin>>();
+
+/** Where the queries of a tree were built, each of them once. */
+export function originsIn(node: object): ReadonlySet<Origin> {
+  let found = origins.get(node);
+
+  if (found) return found;
+  const all = new Set<Origin>();
+  const seen = new Set<object>();
+  // A list, not recursion: a chain of thousands of queries is refused by the writer of the text, which runs after this.
+  const open: unknown[] = [node];
+
+  while (open.length) {
+    const value = open.pop();
+
+    // Nodes are plain objects and arrays. A part mentioned twice is walked once.
+    if (typeof value !== 'object' || value === null || seen.has(value)) continue;
+    if (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype) continue;
+    seen.add(value);
+    const { kind, origin } = value as { readonly kind?: unknown; readonly origin?: Origin };
+
+    // Values of the app: nothing of them is a node.
+    if (kind === 'param' || kind === 'constant') continue;
+    if (kind === 'select' && origin) all.add(origin);
+    for (const part of Object.values(value)) open.push(part);
+  }
+
+  origins.set(node, (found = all));
+
+  return found;
+}

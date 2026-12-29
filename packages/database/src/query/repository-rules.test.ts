@@ -101,6 +101,12 @@ describe.each(drivers)('unique() and exists() with a repository of the query bui
     ).resolves.toMatchObject({ message: 'gone' });
   });
 
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])('refuses %s as ignore', async (ignored) => {
+    await expect(verdict(users, 'unique', 'email', 'ada@x.io', { ignore: () => ignored })).resolves.toMatchObject({
+      message: 'The ignore of r.…unique() is no value of a column, so the query was not sent.',
+    });
+  });
+
   it('take a value for taken when a full read of ignored rows may hide one that counts', async () => {
     const crews = await freshConnections(driver);
 

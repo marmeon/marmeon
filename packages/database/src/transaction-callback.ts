@@ -6,7 +6,7 @@ import {
   TransactionBuilder,
   type QueryExecutor,
 } from 'kysely';
-import { guardHandle } from './handle-guard.ts';
+import { guardHandle, tellsConnection } from './handle-guard.ts';
 
 /**
  * The mark of one `execute()`: the call chain of a `db.transaction()` callback, whose `parent` is the mark of the callback it was started in, if any.
@@ -132,7 +132,12 @@ function wrapConnection(): void {
     const callback = args[0];
 
     if (typeof callback === 'function')
-      args[0] = (handle: { getExecutor(): QueryExecutor }) => whileHeld(handle, () => callback(handle));
+      args[0] = (handle: { getExecutor(): QueryExecutor }) => {
+        // A transaction begun on it is made of its executor.
+        tellsConnection(handle.getExecutor());
+
+        return whileHeld(handle, () => callback(handle));
+      };
 
     return original.apply(this, args);
   };

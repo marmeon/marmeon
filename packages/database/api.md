@@ -979,7 +979,7 @@ export interface CursorPaginated<T> {
     };
 }
 // Database
-export type Database<M extends keyof Modules & string = never> = [M] extends [never] ? QueryRoot<Tables, Tables> : QueryRoot<ReadsOf<ModuleTables<Tables, TableOwners, ExposedTables, M>>, WritableTables<Tables, TableOwners, M>>;
+export type Database<M extends keyof Modules & string = never> = [M] extends [never] ? QueryRoot<Tables, Tables> : ModuleRoot<ReadsOf<ModuleTables<Tables, TableOwners, ExposedTables, M>>, WritableTables<Tables, TableOwners, M>>;
 export declare const Database: import("@marmeon/core").Token<QueryRoot<Tables, Tables>>;
 // DerivedTable
 export type DerivedTable<R, Sel = unknown> = {
@@ -1041,6 +1041,10 @@ export type LockOptions = {
     readonly skipLocked?: false | undefined;
     readonly noWait?: boolean | undefined;
 };
+// ModuleRoot
+export interface ModuleRoot<Read, Write> extends Reads<Read>, Writes<Write> {
+    readonly [WRITES]?: Write;
+}
 // NewRow
 export type NewRow<T extends keyof Tables> = NewRowOf<Tables[T]>;
 // NullValue
@@ -1093,8 +1097,7 @@ export interface QueryFrom<DB, S extends Scope, Grouped extends boolean = false>
     select<Sel extends Selection & Whole<Sel>>(columns: (sources: View<S>, fn: Aggregates<Grouped>) => Sel): Selected<DB, RowOf<Sel>, Sel>;
 }
 // QueryRoot
-export interface QueryRoot<Read, Write> extends Reads<Read>, Writes<Write> {
-    readonly [WRITES]?: Write;
+export interface QueryRoot<Read, Write> extends ModuleRoot<Read, Write> {
     rows<T extends object>(statement: SqlExpr<T>, options?: RunOptions): Promise<T[]>;
     rows<T>(statement: SqlExpr<T> & OneRow<T>, options?: RunOptions): Promise<T[]>;
     first<T extends object>(statement: SqlExpr<T>, options?: RunOptions): Promise<T | undefined>;
@@ -1200,8 +1203,7 @@ export interface TableSelectQuery<DB, Name extends keyof DB, Row, Sel = unknown>
 // UpdateTable
 export interface UpdateTable<DB, Name extends keyof DB> {
     then(notAwaited: never): void;
-    set<V extends UpdateRow<DB[Name]>>(values: (table: Columns<DB[Name], never, DB, Name>) => V & NoOther<V, DB[Name]>): WriteQuery<DB, Name>;
-    set<V extends UpdateRow<DB[Name]>>(values: V & NoOther<V, DB[Name]>): WriteQuery<DB, Name>;
+    set<const A extends UpdateRow<DB[Name]> | ((table: Columns<DB[Name], never, DB, Name>) => UpdateRow<DB[Name]>)>(values: A & (A extends (...given: never) => infer V ? (table: Columns<DB[Name], never, DB, Name>) => NoOther<V, DB[Name]> : NoOther<A, DB[Name]>)): WriteQuery<DB, Name>;
 }
 // UpsertQuery
 export interface UpsertQuery<DB, Name extends keyof DB> {
@@ -1268,7 +1270,7 @@ export declare function countOf<DB, Name extends keyof DB, N, const K extends {
 export declare function cursorPaginate<Row, Sel>(query: SelectQuery<Row, Sel>, options: CursorOptions<CursorNames<NoInfer<Row>, NoInfer<Sel>>> & KeyNeeded<CursorNames<NoInfer<Row>, NoInfer<Sel>>>): Promise<CursorPaginated<Row>>;
 // databaseOf
 export declare function databaseOf<DB = Tables>(connections: Connections, name?: string): QueryRoot<ReadsOf<DB>, WritesOf<DB>>;
-export declare function databaseOf<All, Owners, Exposed, M extends string, Foreign>(database: ModuleDatabase<All, Owners, Exposed, M, Foreign>): QueryRoot<ReadsOf<ModuleTables<All, Owners, Exposed, M>, All>, WritableTables<All, Owners, M>>;
+export declare function databaseOf<All, Owners, Exposed, M extends string, Foreign>(database: ModuleDatabase<All, Owners, Exposed, M, Foreign>): ModuleRoot<ReadsOf<ModuleTables<All, Owners, Exposed, M>, All>, WritableTables<All, Owners, M>>;
 export declare function databaseOf<DB>(connection: Connection<DB> | Transaction<DB>): QueryRoot<ReadsOf<DB>, WritesOf<DB>>;
 // exists
 export declare function exists(query: QueryType<any, any>): ConditionType;
@@ -1292,7 +1294,7 @@ export declare function pageQuery<const P extends number = 15>({ perPage }?: {
     per_page: import("@marmeon/validation").Rule<Exclude<P, undefined>, P | (P extends number ? `${P}` : never) | undefined>;
 };
 // paginate
-export declare function paginate<Row, const Q = PageRequest>(db: Pick<QueryRoot<any, any>, 'from'>, query: SelectQuery<Row, any>, request?: CheckPageRequest<Q>): Promise<Paginated<Row>>;
+export declare function paginate<Row, const Q = PageRequest>(query: SelectQuery<Row, any>, request?: CheckPageRequest<Q>): Promise<Paginated<Row>>;
 // related
 export declare function related<DB, Name extends keyof DB, N, const K extends {
     [R in keyof RelationsOf<Name>]: Sees<DB, RelationsOf<Name>[R], Name> extends true ? R : never;
@@ -1355,15 +1357,16 @@ type Closed<T, V extends 'insert' | 'update'> = {
     [C in keyof T]-?: [V extends 'insert' ? InsertOf<T[C]> : UpdatedOf<T[C]>] extends [never] ? C : never;
 }[keyof T];
 // Column
-type Column<C, N, Whole = C> = C extends HeldRows<infer S> ? RelatedValue<S | N> : C extends HeldNull<infer S> ? NullValue<S | N> : C extends {
+type Column<C, N, Whole = C> = C extends unknown ? 0 extends 1 & C ? Expr<any> : C extends HeldRows<infer S> ? RelatedValue<S | N> : C extends HeldNull<infer S> ? NullValue<S | N> : C extends {
     readonly __select__: never;
     readonly __update__: infer U;
 } ? [U] extends [never] ? WithheldColumn : SecretColumn<RevealedOf<U, N>, HashOf<U>> : C extends {
     readonly __select__: infer S;
+    readonly __insert__: infer I;
     readonly __update__: infer U;
-} ? [Extract<U, Date>] extends [never] ? [S] extends [null] ? NullOf<Whole, N> : IsJson<S, U> extends true ? JsonExpr<S | N> : Expr<S | N> : Expr<S | N, Date> : [
+} ? [Extract<U, Date>] extends [never] ? [S] extends [null] ? NullOf<Whole, N> : IsJson<S, I, U> extends true ? JsonExpr<S | N> : Expr<S | N> : Expr<S | N, Date> : [
     C
-] extends [null] ? NullOf<Whole, N> : Expr<SelectOf<Whole> | N>;
+] extends [null] ? NullOf<Whole, N> : Expr<SelectOf<Whole> | N> : never;
 // Columns
 export type Columns<T, N = never, DB = unknown, Name = never> = {
     readonly [C in keyof T]-?: Column<T[C], N>;
@@ -1381,7 +1384,7 @@ export interface Compared<out T, out A> extends Value<T> {
     readonly [ALSO]?: A;
 }
 // Computed
-type Computed<S, U> = IsJson<S, Present<U>> extends true ? JsonExpr<S> | SqlExpr<S> : [Extract<U, Date>] extends [never] ? Expr<S> : Expr<S, Date> | SqlExpr<S>;
+type Computed<S, I, U> = IsJson<S, I, Present<U>> extends true ? JsonExpr<S> | SqlExpr<S> : [Extract<U, Date>] extends [never] ? Expr<S> : Expr<S, Date> | SqlExpr<S>;
 // ConflictColumn
 type ConflictColumn = (Expr<unknown> & NotAsked & NotSql) | SecretColumn<unknown, never>;
 // Connection
@@ -1430,9 +1433,13 @@ type DeclaredTables<T> = 0 extends 1 & T ? [never] : [T] extends [never] ? [neve
 // DerivedColumn
 type DerivedColumn<T, E> = [Extract<E, RelatedValue<any>>] extends [never] ? [Exclude<E, NullValue<any>>] extends [never] ? HeldNull<T> : DerivedValue<T, E> : HeldRows<T>;
 // DerivedPlain
-type DerivedPlain<T, E> = [Extract<E, JsonExpr<any>>] extends [never] ? [E extends Compared<any, infer A> ? Dates<A> : never] extends [never] ? T : Held<T, T | Date> : Held<T, string>;
+type DerivedPlain<T, E> = [Extract<E, JsonExpr<any>>] extends [never] ? [E extends Compared<any, infer A> ? Dates<A> : never] extends [never] ? T : Held<T, T | Date> : Held<T, string, string>;
 // DerivedValue
 type DerivedValue<T, E> = [Extract<E, Marked>] extends [never] ? DerivedPlain<T, E> : Held<never, DerivedPlain<T, E>>;
+// DirectInsertOf
+type DirectInsertOf<C> = C extends {
+    readonly __insert__: infer I;
+} ? I : never;
 // Direction
 export type Direction = 'asc' | 'desc';
 // Either
@@ -1449,7 +1456,7 @@ export type ExposedToOthers<All, Owners, Exposed, M extends string> = {
     [T in keyof All as T extends keyof Exposed ? (T extends keyof Owners ? (Owners[T] extends M ? never : T) : never) : never]: ReadOnlyTable<All[T]>;
 };
 // Expression
-type Expression<C> = IsSecret<C> extends true ? Computed<SelectOf<Inner<C>>, UpdatedOf<C>> : Computed<SelectOf<C>, UpdatedOf<C>> & Unmarked;
+type Expression<C> = IsSecret<C> extends true ? Computed<SelectOf<Inner<C>>, DirectInsertOf<Inner<C>>, UpdatedOf<C>> : Computed<SelectOf<C>, DirectInsertOf<C>, UpdatedOf<C>> & Unmarked;
 // Fallback
 export type Fallback<T, A> = Present<T> | Big<T> | Dates<A> | Expr<Present<T> | null>;
 // Fill
@@ -1515,14 +1522,15 @@ declare const HASHED: unique symbol;
 // HashOf
 type HashOf<U> = true extends (U extends {
     readonly __select__: infer S;
+    readonly __insert__: infer I;
     readonly __update__: infer W;
-} ? IsJson<S, W> : never) ? never : [Extract<UpdateOf<U>, Date | number>] extends [never] ? ([Extract<SelectOf<U>, string>] extends [never] ? never : string) | Extract<SelectOf<U>, Uint8Array> : never;
+} ? IsJson<S, I, W> : never) ? never : [Extract<UpdateOf<U>, Date | number>] extends [never] ? ([Extract<SelectOf<U>, string>] extends [never] ? never : string) | Extract<SelectOf<U>, Uint8Array> : never;
 // Held
 type Held<K, E> = [E] extends [never] ? never : [E] extends [Expr<infer T>] ? [Extract<T, Uint8Array>] extends [never] ? K : never : never;
 // Held (2)
-type Held<S, U> = {
+type Held<S, U, I = never> = {
     readonly __select__: S;
-    readonly __insert__: never;
+    readonly __insert__: I;
     readonly __update__: U;
 };
 // HeldBy
@@ -1569,7 +1577,7 @@ type InsertRow<T> = {
     [C in keyof InsertParts<T>]: InsertParts<T>[C];
 };
 // IsJson
-export type IsJson<S, U> = [U] extends [never] ? false : [U] extends [string] ? [S] extends [string | null] ? false : true : false;
+export type IsJson<S, I, U> = [U] extends [never] ? false : [U] extends [string] ? [S] extends [string | null] ? [I, string, string] extends [string, I, U] ? true : false : true : false;
 // IsSecret
 type IsSecret<C> = [SelectOf<C>] extends [never] ? true : false;
 // IsUnion
@@ -1701,8 +1709,9 @@ type NullInStart<A, SA> = {
 // NullOf
 type NullOf<Whole, N> = true extends (Whole extends {
     readonly __select__: infer S;
+    readonly __insert__: infer I;
     readonly __update__: infer U;
-} ? IsJson<S, U> : never) ? JsonExpr<SelectOf<Whole> | N> : Expr<SelectOf<Whole> | N, never>;
+} ? IsJson<S, I, U> : never) ? JsonExpr<SelectOf<Whole> | N> : Expr<SelectOf<Whole> | N, never>;
 // Nullable
 type Nullable<S> = {
     [A in keyof S]: S[A] extends QuerySource<infer T, any, infer DB, infer Name> ? QuerySource<T, null, DB, Name> : never;
@@ -1914,8 +1923,9 @@ type ReturnableColumn<Table> = keyof RowOf<Table> & string;
 // RevealedOf
 type RevealedOf<U, N> = true extends (U extends {
     readonly __select__: infer S;
+    readonly __insert__: infer I;
     readonly __update__: infer W;
-} ? IsJson<S, W> : never) ? RevealedJson<SelectOf<U> | N> : [Extract<UpdateOf<U>, Date>] extends [never] ? Revealed<SelectOf<U> | N> : Revealed<SelectOf<U> | N, Date>;
+} ? IsJson<S, I, W> : never) ? RevealedJson<SelectOf<U> | N> : [Extract<UpdateOf<U>, Date>] extends [never] ? Revealed<SelectOf<U> | N> : Revealed<SelectOf<U> | N, Date>;
 // RowIn
 export type RowIn<DB, Name extends keyof DB> = RowOf<ReadableOf<DB[Name], never>>;
 // RowOf

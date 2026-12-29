@@ -14,3 +14,9 @@ export const tokens = new WeakMap<object, object>();
 export function forgetConnectionKey(connection: object): void {
   tokens.delete(connection);
 }
+
+/**
+ * The driver of a connection and the executor of its own handle, by what the connection knows of its schema: every handle of it, a
+ * transaction's too, leads to that.
+ */
+export const drivers = new WeakMap<object, { readonly driver: object; readonly executor: object }>();

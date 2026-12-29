@@ -1,13 +1,15 @@
-// MySQL rewrites a query inside another one, and a condition that stands in an `on`, and gets rows wrong that way. Every answer here is
-// compared with what JavaScript says of the same rows. The cases on Postgres and MySQL run in `pnpm test:pgsql` and
-// `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and MARMEON_TEST_MYSQL_URL.
+// Queries inside queries, and conditions in an `on`. Every answer here is compared with what JavaScript says of the same rows. The
+// cases on Postgres and MySQL run in `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and
+// MARMEON_TEST_MYSQL_URL.
 import { sql as kyselySql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { drivers, freshConnections } from '../__fixtures__/databases.ts';
+import { testEncrypter } from '../__fixtures__/encrypter.ts';
 import type { Connections } from '../connections.ts';
 import { and, coalesce, exists, not, or, readsOn, sql } from './builder.ts';
 import { constant } from './constant.ts';
 import { databaseOf } from './database.ts';
+import { cursorPaginate } from './pages.ts';
 
 type Value = number | null;
 /** What SQL says of `value in (list)`: `null` where nobody can tell. */
@@ -47,12 +49,12 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
     for (const text of [
       'create table ou (id integer primary key, n integer)',
       'create table ob (id integer primary key, n integer)',
-      // No key: with one MySQL picks another plan.
+      // No key: the rows are read without one.
       'create table oa (id integer, n integer)',
       'insert into ou values (1, 5), (2, 1), (3, 7)',
       'insert into ob values (1, 1), (2, 2), (3, null)',
       'insert into oa values (1, null), (2, 5), (3, 7)',
-      // Rows that MySQL gives twice for a condition it has turned into a join. `dq` holds those of `da` and of `db`.
+      // `dq` holds the rows of `da` and of `db`: a condition on them has to give each row once.
       'create table da (id integer primary key, num integer, own integer)',
       'create table db (id integer primary key, num integer, own integer)',
       'create table dq (id integer, own integer)',
@@ -64,8 +66,39 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
       // One value with another number of decimals.
       'create table two (d decimal(10,2))',
       'create table three (id integer primary key, d decimal(10,3))',
+      // A foreign key that may be NULL.
+      'create table op (id bigint primary key)',
+      'create table oj (id integer primary key, ref bigint, t text, foreign key (ref) references op (id))',
+      'insert into op values (1), (2)',
+      "insert into oj values (1, 1, 'a'), (2, null, 'b'), (3, 2, 'c')",
+      // Rows of a join that is run once for each row outside.
+      'create table oh (id integer primary key, a integer, b integer)',
+      'insert into oh values (1, 1, 3), (2, 3, 1)',
+      // Keys and rows with a missing value left of `in`, which matches nothing.
+      'create table ot (id bigint primary key, n integer)',
+      'create table ow (id bigint primary key, p integer)',
+      'create table ox (id integer)',
+      'insert into ot values (1, 2), (2, null), (3, 3), (4, 2), (5, null)',
+      'insert into ow values (1, null), (2, 5), (3, 2), (4, 1), (5, 3), (6, 4), (7, 2)',
+      'insert into ox values (1), (2), (3), (4), (5), (6)',
+      'create table om (id bigint primary key, team bigint, b boolean, foreign key (team) references ot (id))',
+      'insert into om values (1, 1, null), (2, 2, true), (3, null, false), (4, 4, true), (5, 5, null), (6, 1, false)',
+      // Five rows with four values.
+      'create table og (id integer primary key, m integer not null)',
+      'insert into og values (1, 1), (2, 1), (3, 2), (4, 3), (5, 4)',
+      'create table od (id integer primary key, ref bigint, d decimal(6,2), flag boolean)',
+      'create index od_ref on od (ref)',
+      'create index od_d on od (d)',
+      'insert into od values (1, 1, 1.50, true), (2, null, null, false)',
       'insert into two values (1.50)',
       'insert into three values (1, 1.500)',
+      // Sides that an outer join leaves empty, under a condition from outside.
+      'create table va (id bigint primary key)',
+      'create table vj (id bigint primary key, ref bigint, foreign key (ref) references va (id))',
+      'create table vm (id bigint primary key, ref bigint, foreign key (ref) references vj (id))',
+      'insert into va values (1), (2)',
+      'insert into vj values (1, 1), (2, null), (3, 2), (4, 1)',
+      'insert into vm values (1, 1), (2, null), (3, 2), (6, 4)',
     ])
       await kyselySql.raw(text).execute(connections.get() as any);
   });
@@ -297,7 +330,7 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
     expect(left).toEqual([{ id: 1 }, { id: 2 }, { id: 5 }, { id: 6 }]);
   });
 
-  // SECURITY: on MySQL each reader of a `with` reads a copy of its own; readers that share one can get wrong rows.
+  // SECURITY: every reader of a `with` gets the right rows.
   describe.each<[string, (d: any) => any]>([
     [
       'a value made in it',
@@ -497,6 +530,837 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
     expect(rows).toEqual([{ id: 1 }]);
   });
 
+  /** A query of `oj` that never finds a row, also where it names the row outside. */
+  const none = (named: (x: any) => unknown = (x) => x.id.gt(0)) =>
+    db
+      .from({ x: 'oj' })
+      .where(({ x }: any) => and(x.id.in([]), named(x) as any))
+      .select(({ x }: any) => ({ id: x.id }));
+
+  // SECURITY: a condition on a foreign key holds where the `on` of the join never does.
+  it.each<[string, (on: any) => any]>([
+    ['in([])', ({ j }) => j.id.in([])],
+    ['in([]) beside a key', ({ a, j }) => and(j.id.eq(a.id), j.id.in([]))],
+    ['in([]) twice', ({ j }) => or(j.id.in([]), j.ref.in([]))],
+    ['not(notIn([]))', ({ j }) => not(j.id.notIn([]))],
+    ["not(contains(''))", ({ j }) => not(j.t.contains(''))],
+    ['constant(false)', () => constant(false)],
+    ['not(constant(true))', () => not(constant(true) as any)],
+    ['a constant() of NULL that is not NULL', () => (constant(null) as any).isNotNull()],
+    ['exists() of no row that names the join', ({ j }) => exists(none((x) => x.id.eq(j.id)))],
+    ['in() of a query of no row that names the join', ({ j }) => j.id.in(none((x) => x.id.eq(j.id)))],
+    ['the value of a query of no row', ({ j }) => j.id.eq(none().limit(1).asValue())],
+    [
+      'the value of a query that finds no row by its data',
+      ({ j }) =>
+        j.id.eq(
+          db
+            .from({ x: 'oj' })
+            .where(({ x }: any) => x.id.eq(99))
+            .select(({ x }: any) => ({ id: x.id }))
+            .limit(1)
+            .asValue(),
+        ),
+    ],
+    [
+      'the value of a query with limit(0)',
+      ({ j }) =>
+        j.id.eq(
+          db
+            .from({ x: 'oj' })
+            .select(({ x }: any) => ({ id: x.id }))
+            .limit(0)
+            .asValue(),
+        ),
+    ],
+  ])('keeps every condition of where() where the on of a left join never holds: %s', async (_, on) => {
+    const chosen = () =>
+      db
+        .from({ a: 'ou' })
+        .leftJoin({ j: 'oj' }, on)
+        .where(({ a, j }: any) => or(a.n.eq(5), j.ref.eq(1)))
+        .select(({ a }: any) => ({ id: a.id }));
+
+    expect(await chosen().rows()).toEqual([{ id: 1 }]);
+    expect(
+      await db
+        .from({ u: 'ou' })
+        .where(({ u }: any) => u.id.in(chosen()))
+        .select(({ u }: any) => ({ id: u.id }))
+        .rows(),
+    ).toEqual([{ id: 1 }]);
+  });
+
+  // SECURITY: the same where two values of one column, which no row can hold together, say that the `on` never holds.
+  const chosen = (from: any) =>
+    from
+      .where(({ a, j }: any) => or(a.n.eq(5), j.ref.eq(1)))
+      .select(({ a }: any) => ({ id: a.id }))
+      .rows();
+
+  it.each<[string, (on: any) => any]>([
+    ['two values of the key', ({ j }) => and(j.id.eq(1), j.id.eq(2))],
+    ['a range without a value', ({ j }) => and(j.ref.gt(5), j.ref.lt(1))],
+    ['in() beside another value', ({ j }) => and(j.ref.eq(1), j.ref.in([2]))],
+    ['not(or()) of two values', ({ j }) => not(or(j.ref.ne(1), j.ref.ne(2)))],
+    ['or() of two such pairs', ({ j }) => or(and(j.id.eq(1), j.id.eq(2)), and(j.ref.eq(1), j.ref.eq(2)))],
+    ['a boolean column beside its value', ({ j }) => and(j.flag.eq(true), not(j.flag))],
+    ['more digits than a decimal column has', ({ j }) => j.d.eq('10000')],
+    ['in() of more digits than a decimal column has', ({ j }) => j.d.in(['10000', '20000'])],
+    ['a value that rounds beyond a decimal column', ({ j }) => j.d.eq('9999.999')],
+  ])('keeps every condition of where() where the values of an on leave no row: %s', async (_, on) => {
+    expect(await chosen(db.from({ a: 'ou' }).leftJoin({ j: 'od' }, on))).toEqual([{ id: 1 }]);
+  });
+
+  // SECURITY: a value beside a column that the on makes equal to another one counts for that one too.
+  it('keeps every condition of where() where a value of an on contradicts one of where() across columns', async () => {
+    const rows = await db
+      .from({ a: 'ou' })
+      .innerJoin({ k: 'od' }, ({ k }: any) => sql`${k.id} = ${k.id}`)
+      .leftJoin({ j: 'od' }, ({ j, k }: any) => and(j.id.eq(2), j.id.eq(k.id)))
+      .where(({ a, j, k }: any) => and(k.id.eq(1), or(a.n.eq(5), j.ref.eq(1))))
+      .select(({ a }: any) => ({ id: a.id }))
+      .rows();
+
+    expect(rows).toEqual([{ id: 1 }]);
+  });
+
+  const referring = (value: number) =>
+    db
+      .from({ k: 'od' })
+      .where(({ k }: any) => k.ref.eq(value))
+      .select((_: unknown, fn: any) => ({ n: fn.count() }));
+
+  it.each<[string, (x: any) => any]>([
+    ['two values of one column', (x) => and(x.ref.eq(1), x.ref.eq(2))],
+    ['not(exists()) of rows that are there', () => not(exists(referring(1)))],
+    ['a count that is zero', () => referring(1).asValue().eq(0)],
+  ])('keeps every condition of where() beside a joined query that %s empties', async (_, condition) => {
+    for (const shape of [(q: any) => q.distinct(), (q: any) => q.limit(5), (q: any) => q]) {
+      const none = shape(
+        db
+          .from({ x: 'od' })
+          .where(({ x }: any) => condition(x))
+          .select(({ x }: any) => ({ id: x.id, ref: x.ref })),
+      );
+
+      expect(await chosen(db.from({ a: 'ou' }).leftJoin({ j: none }, ({ a, j }: any) => j.id.eq(a.id)))).toEqual([{ id: 1 }]);
+    }
+  });
+
+  // SECURITY: needed for the right rows of a list that an on asks for.
+  it.runIf(driver === 'mysql')('tells MySQL not to hash in a list that the on of an outer join asks for', async () => {
+    const list = () =>
+      db
+        .from({ x: 'od' })
+        .innerJoin({ y: 'od' }, ({ x, y }: any) => y.id.eq(x.id))
+        .select(({ x }: any) => ({ id: x.id }));
+    const hints = async (type: 'leftJoin' | 'innerJoin') => {
+      let sent = '';
+      const stop = connections.onQuery((event) => void (sent = event.sql));
+
+      await db
+        .from({ a: 'ou' })
+        [type]({ j: 'od' }, ({ j }: any) => j.id.in(list()))
+        .select(({ a }: any) => ({ id: a.id }))
+        .rows();
+      stop();
+
+      return sent.split('NO_BNL()').length - 1;
+    };
+
+    expect(await hints('leftJoin')).toBe(1);
+    expect(await hints('innerJoin')).toBe(0);
+  });
+
+  // SECURITY: needed for the right rows of a query left of in().
+  it.runIf(driver === 'mysql')('keeps MySQL from turning in() with a query on its left into a join', async () => {
+    let sent = '';
+    const stop = connections.onQuery((event) => void (sent = event.sql));
+
+    await db
+      .from({ u: 'ou' })
+      .where(({ u }: any) =>
+        db
+          .from({ b: 'three' })
+          .where(({ b }: any) => b.id.eq(u.id))
+          .select(({ b }: any) => ({ x: b.d }))
+          .limit(1)
+          .asValue()
+          .in(db.from({ a: 'two' }).select(({ a }: any) => ({ x: a.d }))),
+      )
+      .select(({ u }: any) => ({ id: u.id }))
+      .rows();
+    stop();
+
+    // The value on the left is hidden on its own; the in() around it as well.
+    expect(sent).toContain('where if(true, if(true, ');
+  });
+
+  it.runIf(driver === 'mysql')('hides a value beside a column that the on compares with another one', async () => {
+    let sent = '';
+    const stop = connections.onQuery((event) => void (sent = event.sql));
+
+    await db
+      .from({ a: 'ou' })
+      .leftJoin({ x: 'od' }, ({ a, x }: any) => and(x.id.eq(a.id), x.id.eq(1), x.ref.eq(1)))
+      .select(({ a }: any) => ({ id: a.id }))
+      .rows();
+    stop();
+
+    expect(sent).toContain('`x`.`id` = `a`.`id` and if(rand() < 0, null, `x`.`id` = ?) and `x`.`ref` = ?');
+  });
+
+  it.runIf(driver === 'mysql')('leaves one comparison of a column bare in the ons of a statement', async () => {
+    let sent = '';
+    const stop = connections.onQuery((event) => void (sent = event.sql));
+
+    await db
+      .from({ a: 'ou' })
+      .leftJoin({ x: 'od' }, ({ a, x }: any) => and(x.id.eq(a.id), x.ref.eq(1), x.d.eq('1.50')))
+      .leftJoin({ j: 'od' }, ({ x, j }: any) => and(j.id.eq(x.id), j.ref.in([1, 2])))
+      .select(({ a }: any) => ({ id: a.id }))
+      .rows();
+    stop();
+
+    // A column beside a column carries the index of a join and stays.
+    expect(sent).toContain('`x`.`id` = `a`.`id` and `x`.`ref` = ? and if(rand() < 0, null, `x`.`d` = ?)');
+    expect(sent).toContain('`j`.`id` = `x`.`id` and if(rand() < 0, null, `j`.`ref` in (?, ?))');
+  });
+
+  it('keeps every condition of where() where an inner join that a right join follows never holds', async () => {
+    const rows = await db
+      .from({ b: 'ob' })
+      .innerJoin({ j: 'oj' }, ({ j }: any) => j.id.in([]))
+      .rightJoin({ a: 'ou' }, ({ a, b }: any) => b.id.eq(a.id))
+      .where(({ a, j }: any) => or(a.n.eq(5), j.ref.eq(1)))
+      .select(({ a }: any) => ({ id: a.id }))
+      .rows();
+
+    expect(rows).toEqual([{ id: 1 }]);
+  });
+
+  it('takes one row in a delete whose condition has a join that never holds', async () => {
+    const root = databaseOf(connections.get<any>()) as any;
+
+    await root.deleteFrom('dw').all().run();
+    await root
+      .insertInto('dw')
+      .values([1, 2, 3].map((id) => ({ id, own: id })))
+      .run();
+    await root
+      .deleteFrom('dw')
+      .where((w: any) =>
+        w.id.in(
+          root
+            .from({ a: 'ou' })
+            .leftJoin({ j: 'oj' }, ({ j }: any) => j.id.in([]))
+            .where(({ a, j }: any) => or(a.n.eq(5), j.ref.eq(1)))
+            .select(({ a }: any) => ({ id: a.id }))
+            .limit(10),
+        ),
+      )
+      .run();
+
+    expect(
+      await root
+        .from({ w: 'dw' })
+        .orderBy(({ w }: any) => w.id)
+        .select(({ w }: any) => ({ id: w.id }))
+        .rows(),
+    ).toEqual([{ id: 2 }, { id: 3 }]);
+  });
+
+  /** A joined query that finds no row. */
+  const empty: Record<string, () => any> = {
+    'in([]) and a limit': () =>
+      db
+        .from({ x: 'oj' })
+        .where(({ x }: any) => x.id.in([]))
+        .select(({ x }: any) => ({ id: x.id, ref: x.ref }))
+        .limit(10),
+    'in([]) and a constant()': () =>
+      db
+        .from({ x: 'oj' })
+        .where(({ x }: any) => x.id.in([]))
+        .select(({ x }: any) => ({ id: x.id, ref: x.ref, one: constant(1) })),
+    'an inner join that never holds, and a limit': () =>
+      db
+        .from({ x: 'oj' })
+        .innerJoin({ y: 'oj' }, ({ y }: any) => y.id.in([]))
+        .select(({ x }: any) => ({ id: x.id, ref: x.ref }))
+        .limit(10),
+    'having() that never holds, and a limit': () =>
+      db
+        .from({ x: 'oj' })
+        .groupBy(({ x }: any) => [x.id, x.ref])
+        .having(({ x }: any) => x.id.in([]))
+        .select(({ x }: any) => ({ id: x.id, ref: x.ref }))
+        .limit(10),
+    'limit(0)': () =>
+      db
+        .from({ x: 'oj' })
+        .select(({ x }: any) => ({ id: x.id, ref: x.ref }))
+        .limit(0),
+    'limit(0) under a name': () =>
+      db
+        .cte('nothing', (d: any) =>
+          d
+            .from({ x: 'oj' })
+            .select(({ x }: any) => ({ id: x.id, ref: x.ref }))
+            .limit(0),
+        )
+        .from({ n: 'nothing' })
+        .select(({ n }: any) => ({ id: n.id, ref: n.ref })),
+  };
+
+  it.each(Object.keys(empty))('keeps every condition of where() beside a joined query of no row: %s', async (name) => {
+    const rows = await db
+      .from({ a: 'ou' })
+      .leftJoin({ d: empty[name]!() }, ({ a, d }: any) => d.id.eq(a.id))
+      .where(({ a, d }: any) => or(a.n.eq(5), d.ref.eq(1)))
+      .select(({ a }: any) => ({ id: a.id }))
+      .rows();
+
+    expect(rows).toEqual([{ id: 1 }]);
+  });
+
+  it.runIf(driver === 'mysql').each(['limit(0)', 'limit(0) under a name'])(
+    'writes a query of no row beside an outer join with an offset past every row: %s',
+    async (name) => {
+      let sent = '';
+      const stop = connections.onQuery((event) => void (sent = event.sql));
+
+      await db
+        .from({ a: 'ou' })
+        .leftJoin({ d: empty[name]!() }, ({ a, d }: any) => d.id.eq(a.id))
+        .where(({ a, d }: any) => or(a.n.eq(5), d.ref.eq(1)))
+        .select(({ a }: any) => ({ id: a.id }))
+        .rows();
+      stop();
+
+      expect(sent).toContain('limit 1 offset 18446744073709551615');
+    },
+  );
+
+  it('leaves a list without a value as cheap as it is where no join may drop its rows', async () => {
+    let sent = '';
+    const stop = connections.onQuery((event) => void (sent = event.sql));
+
+    await db
+      .from({ x: 'oj' })
+      .where(({ x }: any) => x.id.in([]))
+      .select(({ x }: any) => ({ id: x.id }))
+      .rows();
+    stop();
+
+    expect(sent).toContain('1 = 0');
+  });
+
+  /** Four values of `m` from the five rows that `from` chooses. */
+  const counted: Record<string, (from: any) => any> = {
+    'a group': (from) => from.groupBy(({ g }: any) => g.m).select(({ g }: any) => ({ m: g.m })),
+    'distinct()': (from) => from.select(({ g }: any) => ({ m: g.m })).distinct(),
+  };
+
+  it.each(Object.keys(counted))('counts what %s gives before an offset in exists()', async (name) => {
+    const groups = (to: unknown = 4) => counted[name]!(db.from({ g: 'og' }).where(({ g }: any) => g.m.lte(to)));
+    const ids = async (condition: (u: any) => unknown) =>
+      (
+        await db
+          .from({ u: 'ou' })
+          .where(({ u }: any) => condition(u))
+          .orderBy(({ u }: any) => u.id)
+          .select(({ u }: any) => ({ id: u.id }))
+          .rows()
+      ).map((row: any) => row.id);
+    const past = () => groups().offset(4);
+    const last = () => groups().offset(3);
+
+    expect(await ids(() => exists(past()))).toEqual([]);
+    expect(await ids(() => not(exists(past())))).toEqual([1, 2, 3]);
+    expect(await ids(() => exists(last()))).toEqual([1, 2, 3]);
+    // Also a query that names the row outside: one of each value of `m` for the rows of `u`.
+    expect(await ids((u) => exists(groups(u.id).offset(2)))).toEqual([3]);
+    const joined = await db
+      .from({ u: 'ou' })
+      .leftJoin({ j: 'oj' }, ({ u, j }: any) => and(j.id.eq(u.id), exists(past())))
+      .orderBy(({ u }: any) => u.id)
+      .select(({ j }: any) => ({ id: j.id }))
+      .rows();
+
+    expect(joined).toEqual([{ id: null }, { id: null }, { id: null }]);
+
+    const root = databaseOf(connections.get<any>()) as any;
+
+    await root.deleteFrom('dw').all().run();
+    await root
+      .insertInto('dw')
+      .values([1, 2].map((id) => ({ id, own: id })))
+      .run();
+    await root
+      .deleteFrom('dw')
+      .where((w: any) => and(w.id.eq(1), exists(past())))
+      .run();
+    expect(
+      await root
+        .from({ w: 'dw' })
+        .select(({ w }: any) => ({ id: w.id }))
+        .rows(),
+    ).toHaveLength(2);
+  });
+
+  // NULL left of `in` is nobody's match, also where no row is found for it.
+  it('takes no row whose value beside a list of constant() values is missing', async () => {
+    const found = (l: any) =>
+      db
+        .from({ a: 'ot' })
+        .where(({ a }: any) => a.n.eq(l.p))
+        .orderBy(({ a }: any) => a.id)
+        .select(() => ({ x: constant(1) }))
+        .limit(1)
+        .asValue()
+        .in(db.from({ b: 'ox' }).select(() => ({ x: constant(1) })));
+    const ids = async (condition: (l: any) => unknown) =>
+      (
+        await db
+          .from({ l: 'ow' })
+          .where(({ l }: any) => condition(l))
+          .orderBy(({ l }: any) => l.id)
+          .select(({ l }: any) => ({ id: l.id }))
+          .rows()
+      ).map((row: any) => row.id);
+
+    expect(await ids(found)).toEqual([3, 5, 7]);
+    expect(await ids((l) => or(l.id.eq(0), found(l)))).toEqual([3, 5, 7]);
+    expect(await ids((l) => not(found(l)))).toEqual([]);
+
+    const root = databaseOf(connections.get<any>()) as any;
+
+    await root.deleteFrom('dw').all().run();
+    await root
+      .insertInto('dw')
+      .values([1, 2, 3, 4, 5, 6, 7].map((id) => ({ id, own: id })))
+      .run();
+    await root
+      .deleteFrom('dw')
+      .where((w: any) =>
+        w.id.in(
+          root
+            .from({ l: 'ow' })
+            .where(({ l }: any) => found(l))
+            .select(({ l }: any) => ({ id: l.id })),
+        ),
+      )
+      .run();
+    expect(
+      await root
+        .from({ w: 'dw' })
+        .orderBy(({ w }: any) => w.id)
+        .select(({ w }: any) => ({ id: w.id }))
+        .rows(),
+    ).toEqual([1, 2, 4, 6].map((id) => ({ id })));
+  });
+
+  it('gives each row once where exists() stands in the on of an inner join that a right join follows', async () => {
+    const rows = await db
+      .from({ u: 'ou' })
+      .innerJoin({ j: 'ob' }, ({ u, j }: any) =>
+        and(
+          j.id.eq(u.id),
+          exists(
+            db
+              .from({ a: 'oa' })
+              .where(({ a }: any) => a.n.gt(0))
+              .select(({ a }: any) => ({ x: a.id })),
+          ),
+        ),
+      )
+      .rightJoin({ r: 'ou' }, ({ u, r }: any) => r.id.eq(u.id))
+      .orderBy(({ r }: any) => r.id)
+      .select(({ j, r }: any) => ({ j: j.id, r: r.id }))
+      .rows();
+
+    expect(rows).toEqual([1, 2, 3].map((id) => ({ j: id, r: id })));
+  });
+
+  it('gives each row once where exists() that names its row stands in the on before a right join', async () => {
+    const rows = await db
+      .from({ a: 'ow' })
+      .innerJoin({ t: 'ot' }, ({ t }: any) =>
+        exists(
+          db
+            .from({ m: 'om' })
+            .where(({ m }: any) => and(m.team.eq(t.id), m.b))
+            .select(({ m }: any) => ({ id: m.id })),
+        ),
+      )
+      .rightJoin({ r: 'ow' }, ({ a, r }: any) => r.p.eq(a.id))
+      .select(({ r }: any) => ({ id: r.id }))
+      .rows();
+
+    // Every row with a `p` beside each of the two teams that are chosen, and the row without one once.
+    expect(rows).toHaveLength(13);
+  });
+
+  // A constant in the text must stay one operand beside `in`.
+  it.each<[string, () => any, number]>([
+    ['not in()', () => (constant(true) as any).notIn([false, true]), 0],
+    ['in()', () => (constant(true) as any).in([true]), 5],
+    ['in() of a query', () => (constant(true) as any).in(db.from({ m: 'om' }).select(({ m }: any) => ({ b: m.b }))), 5],
+    ['a comparison', () => (constant(false) as any).eq(constant(false)), 5],
+  ])('keeps a constant() truth value of a joined query whole beside %s', async (_, condition, count) => {
+    const joined = db
+      .from({ x: 'oj' })
+      .where(condition)
+      .select(({ x }: any) => ({ id: x.id, ref: x.ref }));
+    const rows = await db
+      .from({ a: 'ou' })
+      .leftJoin({ d: joined }, ({ a, d }: any) => d.id.eq(a.id))
+      .select(({ d }: any) => ({ id: d.id }))
+      .rows();
+
+    expect(rows.filter((row: any) => row.id !== null)).toHaveLength(count === 0 ? 0 : 3);
+  });
+
+  /** `oh` joined to a query of `oh` with a join of its own, without the row that names the `a` of the row outside. */
+  const twice = (u: any, second: 'leftJoin' | 'innerJoin' = 'leftJoin', and_?: unknown) =>
+    db
+      .from({ a: 'oh' })
+      [second](
+        {
+          q: db
+            .from({ b: 'oh' })
+            [second]({ d: 'oh' }, ({ b, d }: any) => d.a.eq(b.a))
+            .select(({ b }: any) => ({ y: b.a })),
+        },
+        ({ a, q }: any) => q.y.eq(a.a),
+      )
+      .where(({ a }: any) => (and_ ? and(a.id.ne(u.a), and_ as any) : a.id.ne(u.a)))
+      .select(({ a }: any) => ({ x: a.id }));
+  const count = (query: any) =>
+    db
+      .from({ r: query })
+      .select((_: unknown, fn: any) => ({ n: fn.count() }))
+      .asValue();
+
+  // SECURITY: each row once, where a join is run for each row outside.
+  it('counts the rows of a query that joins twice for each row outside', async () => {
+    const rows = await db
+      .from({ u: 'oh' })
+      .orderBy(({ u }: any) => u.id)
+      .select(({ u }: any) => ({ id: u.id, n: count(twice(u)) }))
+      .rows();
+
+    expect(rows).toEqual([
+      { id: 1, n: 1 },
+      { id: 2, n: 2 },
+    ]);
+  });
+
+  it('counts the rows of a query that joins a query with a name for each row outside', async () => {
+    const named = () =>
+      db
+        .from({ b: 'oh' })
+        .leftJoin({ d: 'oh' }, ({ b, d }: any) => d.a.eq(b.a))
+        .select(({ b }: any) => ({ y: b.a }));
+    const rows = await db
+      .from({ u: 'oh' })
+      .orderBy(({ u }: any) => u.id)
+      .select(({ u }: any) => ({
+        id: u.id,
+        n: count(
+          db
+            .cte('n', named)
+            .from({ a: 'oh' })
+            .leftJoin({ q: 'n' }, ({ a, q }: any) => q.y.eq(a.a))
+            .where(({ a }: any) => a.id.ne(u.a))
+            .select(({ a }: any) => ({ x: a.id })),
+        ),
+      }))
+      .rows();
+
+    expect(rows).toEqual([
+      { id: 1, n: 1 },
+      { id: 2, n: 2 },
+    ]);
+  });
+
+  it.runIf(driver === 'mysql')(
+    'tells MySQL not to hash in the selects of a query that joins twice for each row outside',
+    async () => {
+      const sent = async (query: any) => {
+        let text = '';
+        const stop = connections.onQuery((event) => void (text = event.sql));
+
+        await query.rows();
+        stop();
+
+        return text;
+      };
+      const hints = async (condition: (u: any) => unknown) =>
+        (
+          await sent(
+            db
+              .from({ u: 'oh' })
+              .where(({ u }: any) => condition(u))
+              .select(({ u }: any) => ({ id: u.id })),
+          )
+        ).split('NO_BNL()').length - 1;
+
+      expect(await hints((u) => exists(twice(u)))).toBe(2);
+      expect(await hints((u) => u.id.in(twice(u)))).toBe(2);
+      expect(await hints((u) => count(twice(u)).gt(0))).toBe(3);
+      // The app's SQL may name the row outside.
+      expect(await hints(() => exists(twice({ a: 0 }, 'leftJoin', sql`u.id > 0`)))).toBe(2);
+      // A query may run for each row also where it names none.
+      expect(await hints((u) => u.id.in(twice({ a: 0 })))).toBe(2);
+      // It writes a joined query of one table into the query around it.
+      const one = () => db.from({ b: 'oh' }).select(({ b }: any) => ({ y: b.a }));
+
+      expect(
+        await hints((u) =>
+          exists(
+            db
+              .from({ a: 'oh' })
+              .leftJoin({ q: one() }, ({ a, q }: any) => q.y.eq(a.a))
+              .leftJoin({ r: one() }, ({ q, r }: any) => r.y.eq(q.y))
+              .where(({ a }: any) => a.id.ne(u.a))
+              .select(({ a }: any) => ({ x: a.id })),
+          ),
+        ),
+      ).toBe(3);
+      // No outer join, or one join alone.
+      expect(await hints((u) => exists(twice(u, 'innerJoin')))).toBe(0);
+      expect(
+        await hints((u) =>
+          exists(
+            db
+              .from({ a: 'oh' })
+              .leftJoin({ b: 'oh' }, ({ a, b }: any) => b.a.eq(a.a))
+              .where(({ a }: any) => a.id.eq(u.id))
+              .select(({ a }: any) => ({ x: a.id })),
+          ),
+        ),
+      ).toBe(0);
+      expect((await sent(twice({ a: 0 }))).includes('NO_BNL')).toBe(false);
+      // One hint comment in a select, which is all that MySQL reads.
+      const root = db.recursiveCte('t', {
+        start: (e: any) => e.from({ a: 'oh' }).select(({ a }: any) => ({ id: a.id })),
+        next: (e: any) => e.from({ t: 't' }).select(({ t }: any) => ({ id: t.id })),
+      });
+      const tree = root
+        .from({ u: 'oh' })
+        .where(({ u }: any) => and(exists(twice(u)), u.id.in(root.from({ t: 't' }).select(({ t }: any) => ({ id: t.id })))))
+        .select(({ u }: any) => ({ id: u.id }));
+
+      expect(await sent(tree)).not.toMatch(/\/\*\+[^*]*\*\/\s*\/\*\+/);
+    },
+  );
+
+  // SECURITY: an `or` over a side that a left join can leave empty keeps its condition, also where the key of the row is known.
+  const joined = () => db.from({ a: 'ou' }).leftJoin({ j: 'oj' }, ({ a, j }: any) => j.id.eq(a.id));
+  const either = ({ a, j }: any) => or(a.n.eq(9), j.ref.eq(1));
+  const ids = ({ a }: any) => ({ id: a.id });
+  const flat = () => joined().select(({ a, j }: any) => ({ id: a.id, n: a.n, ref: j.ref }));
+  const keyed = (query: any, key: number) => query.where(({ q }: any) => q.id.eq(key));
+  const ofFlat = ({ q }: any) => or(q.n.eq(9), q.ref.eq(1));
+
+  it.each<[string, (key: number) => any]>([
+    [
+      'in where()',
+      (key) =>
+        joined()
+          .where(({ a }: any) => a.id.eq(key))
+          .where(either)
+          .select(ids),
+    ],
+    [
+      'under not()',
+      (key) =>
+        joined()
+          .where(({ a }: any) => a.id.eq(key))
+          .where(({ a, j }: any) => not(and(a.n.eq(1), j.ref.ne(1))))
+          .select(ids),
+    ],
+    [
+      'in the SQL of the app',
+      (key) =>
+        joined()
+          .where(({ a }: any) => a.id.eq(key))
+          .where(({ a, j }: any) => sql`(${a.n} = ${9} or ${j.ref} = ${1})`)
+          .select(ids),
+    ],
+    [
+      'in the on of a later inner join',
+      (key) =>
+        joined()
+          .innerJoin({ z: 'ou' }, ({ a, j, z }: any) => and(z.id.eq(a.id), either({ a, j })))
+          .where(({ a }: any) => a.id.eq(key))
+          .select(ids),
+    ],
+    [
+      'beside a right join',
+      (key) =>
+        db
+          .from({ j: 'oj' })
+          .rightJoin({ a: 'ou' }, ({ a, j }: any) => j.id.eq(a.id))
+          .where(({ a }: any) => a.id.eq(key))
+          .where(either)
+          .select(ids),
+    ],
+    [
+      'over a query that joins so',
+      (key) =>
+        keyed(db.from({ q: flat() }), key)
+          .where(ofFlat)
+          .select(({ q }: any) => ({ id: q.id })),
+    ],
+    [
+      'over a query with a name that joins so',
+      (key) =>
+        db
+          .cte('q', flat)
+          .from('q')
+          .where((q: any) => and(q.id.eq(key), or(q.n.eq(9), q.ref.eq(1))))
+          .select((q: any) => ({ id: q.id })),
+    ],
+    [
+      'in a query put together',
+      (key) =>
+        joined()
+          .where(({ a }: any) => a.id.eq(key))
+          .where(either)
+          .select(ids)
+          .unionAll((d: any) =>
+            d
+              .from({ a: 'ou' })
+              .where(({ a }: any) => a.id.eq(99))
+              .select(ids),
+          ),
+    ],
+    [
+      'in a query inside a condition that asks the row outside',
+      (key) =>
+        joined()
+          .where(({ a }: any) => a.id.eq(key))
+          .where(({ j }: any) =>
+            exists(
+              db
+                .from({ m: 'oh' })
+                .where(({ m }: any) => or(m.a.eq(9), j.ref.eq(1)))
+                .select(({ m }: any) => ({ id: m.id })),
+            ),
+          )
+          .select(ids),
+    ],
+    [
+      'where the on compares two values',
+      (key) =>
+        db
+          .from({
+            x: db.from({ a: 'ou' }).select(({ a }: any) => ({ id: a.id, n: a.n, c: constant(1), d: constant(2) })),
+          })
+          .leftJoin({ y: 'oj' }, ({ x, y }: any) => and(y.ref.eq(x.c), y.ref.eq(x.d)))
+          .where(({ x }: any) => x.id.eq(key))
+          .where(({ x, y }: any) => or(x.n.eq(key === 1 ? 5 : 9), y.ref.eq(1)))
+          .select(({ x }: any) => ({ id: x.id })),
+    ],
+  ])('keeps an or() over a side that a join can leave empty, %s', async (_, query) => {
+    expect(await query(1).rows()).toEqual([{ id: 1 }]);
+    expect(await query(2).rows()).toEqual([]);
+  });
+
+  // A page goes on with an `or` over what the list is ordered by.
+  it('goes on after a cursor that is ordered by a side a join can leave empty', async () => {
+    const encrypter = testEncrypter();
+    const list = (key: number) =>
+      joined()
+        .where(({ a }: any) => a.id.eq(key))
+        .select(({ a, j }: any) => ({ x: j.ref, id: a.id }));
+    // The row of key 2 has no `ref`, which comes after every value.
+    const first = await cursorPaginate(
+      joined().select(({ a, j }: any) => ({ x: j.ref, id: a.id })),
+      {
+        column: 'x',
+        perPage: 1,
+        encrypter,
+      },
+    );
+    const next = await cursorPaginate(list(2), { column: 'x', cursor: first.meta.nextCursor!, encrypter });
+
+    expect(next.data).toEqual([{ x: null, id: 2 }]);
+  });
+
+  // The comparison and not the `or` around it: one over the other side keeps its index.
+  it.runIf(driver === 'mysql')('hides only what asks a side that a join can leave empty', async () => {
+    let sent = '';
+    const stop = connections.onQuery((event) => void (sent = event.sql));
+
+    await joined()
+      .where(either)
+      .where(({ a }: any) => or(a.n.eq(1), a.n.eq(2)))
+      .select(ids)
+      .rows();
+    stop();
+
+    expect(sent).toContain('where ((`a`.`n` = ? or if(rand() < 0, null, `j`.`ref` = ?)) and (`a`.`n` = ? or `a`.`n` = ?))');
+  });
+
+  // `rand()` stands only in a select that runs once, which the rows of an update need.
+  it.runIf(driver === 'mysql')('hides with rand() only in a select that runs once', async () => {
+    let sent = '';
+    const stop = connections.onQuery((event) => void (sent = event.sql));
+    const inner = () => joined().where(either).select(ids);
+
+    await db
+      .from({ d: inner() })
+      .select(({ d }: any) => ({ id: d.id }))
+      .rows();
+
+    expect(sent).toContain('if(rand() < 0, null, `j`.`ref` = ?)');
+
+    await db
+      .from({ o: 'oa' })
+      .where(({ o }: any) => o.id.in(inner()))
+      .select(({ o }: any) => ({ id: o.id }))
+      .rows();
+    stop();
+
+    expect(sent).toContain('if(connection_id() < 0, null, `j`.`ref` = ?)');
+  });
+
+  // SECURITY: a value in one `on` reaches a column that another `on` compares with its own.
+  it('keeps the answer where a value of an on reaches a column that another on compares', async () => {
+    const rows = await db
+      .from({ a: 'ot' })
+      .leftJoin({ x: 'ow' }, ({ a, x }: any) => x.id.eq(a.id))
+      .leftJoin({ j: 'om' }, ({ x }: any) => x.id.eq(2))
+      .where(({ a }: any) => a.id.eq(1))
+      .select(({ j }: any) => ({ team: j.team }))
+      .rows();
+
+    expect(rows).toEqual([{ team: null }]);
+  });
+
+  // SECURITY: a write gets all of its rows, also where a comparison is hidden.
+  it('writes every row where exists() asks an or() over a side that a join can leave empty', async () => {
+    const root = databaseOf(connections.get<any>()) as any;
+    // It reads the written table, of which MySQL has a copy.
+    const found = root
+      .from({ x: 'od' })
+      .leftJoin({ y: 'ou' }, ({ x, y }: any) => y.id.eq(x.ref))
+      .where(({ x, y }: any) => or(y.n.gt(x.id), y.n.gt(0)))
+      .select(({ x }: any) => ({ id: x.id }));
+    const written = await root
+      .update('ou')
+      .set((o: any) => ({ n: o.n }))
+      .where((o: any) => and(o.id.ne(99), exists(found)))
+      .run();
+
+    expect(written).toBe(OU.length);
+  });
+
   /** The query as it is, under a name, under one that another reads twice, and as the start of a recursion that finds nothing more. */
   const forms: Record<string, (query: () => any) => () => any> = {
     'as it is': (query) => query,
@@ -572,4 +1436,147 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
       expect(got).toEqual(expected);
     },
   );
+
+  /** The keys of `vm`, each with what an outer join finds for it in `vj`: NULL for key 2. */
+  const holding = (from: any = db) => from.from({ a: 'vm' }).leftJoin({ j: 'vj' }, ({ a, j }: any) => j.id.eq(a.ref));
+  const owned = (from: any = db) => holding(from).select(({ a, j }: any) => ({ id: a.id, owner: j.ref }));
+  const grouped = (from: any = db) =>
+    from
+      .from({ a: 'vm' })
+      .leftJoin({ j: 'vj' }, ({ a, j }: any) => j.id.eq(a.ref))
+      .groupBy(({ a, j }: any) => [a.id, j.ref])
+      .select(({ a, j }: any) => ({ id: a.id, owner: j.ref }));
+  const under = (query: (from: any) => any) => () => {
+    const root = databaseOf(connections.get<any>()) as any;
+    const named = root.cte('v', (from: any) => query(from));
+
+    return named.from({ q: 'v' });
+  };
+
+  // SECURITY: a check of the key and the owner of a row holds outside a query with a name.
+  it.each<[string, () => any]>([
+    ['distinct()', () => db.from({ q: owned().distinct() })],
+    ['union()', () => db.from({ q: owned().union(() => owned()) })],
+    ['unionAll()', () => db.from({ q: owned().unionAll(() => owned()) })],
+    ['groupBy()', () => db.from({ q: grouped() })],
+    [
+      'a distinct() in another',
+      () =>
+        db.from({
+          q: db
+            .from({ i: owned().distinct() })
+            .select(({ i }: any) => ({ id: i.id, owner: i.owner }))
+            .distinct(),
+        }),
+    ],
+    ['a named distinct()', under((from) => owned(from).distinct())],
+    ['a named union()', under((from) => owned(from).union(() => owned(from)))],
+    ['a named groupBy()', under((from) => grouped(from))],
+  ])('keeps a condition outside %s with an outer join inside', async (_name, read) => {
+    const other = () => read().where(({ q }: any) => and(q.id.eq(2), q.owner.eq(7)));
+    const chosen = () => other().select(({ q }: any) => ({ id: q.id, owner: q.owner }));
+
+    expect(await chosen().rows()).toEqual([]);
+    expect(
+      await other()
+        .select((_: unknown, fn: any) => ({ n: fn.count() }))
+        .rows(),
+    ).toEqual([{ n: 0 }]);
+    expect(
+      await db
+        .from({ o: 'va' })
+        .where(() => exists(chosen()))
+        .select(({ o }: any) => ({ id: o.id }))
+        .rows(),
+    ).toEqual([]);
+  });
+
+  it.runIf(driver === 'mysql')('tells a tree and a query with an outer join what to do in one hint', async () => {
+    const root = databaseOf(connections.get<any>()) as any;
+    const tree = root.recursiveCte('t', {
+      start: (from: any) => from.from({ p: 'va' }).select(({ p }: any) => ({ id: p.id })),
+      next: (from: any) =>
+        from
+          .from({ t: 't' })
+          .innerJoin({ p: 'va' }, ({ t, p }: any) => p.id.eq(t.id))
+          .select(({ p }: any) => ({ id: p.id })),
+    });
+    let sent = '';
+    const stop = connections.onQuery((event) => void (sent = event.sql));
+    const rows = await tree
+      .from({ q: owned(tree).distinct() })
+      .innerJoin({ t: 't' }, ({ q, t }: any) => t.id.eq(q.id))
+      .where(({ q }: any) => and(q.id.eq(2), q.owner.eq(7)))
+      .select(({ q }: any) => ({ id: q.id }))
+      .rows();
+
+    stop();
+
+    expect(rows).toEqual([]);
+    expect(sent).toContain('select /*+ SET_VAR(cte_max_recursion_depth = 4294967295) NO_DERIVED_CONDITION_PUSHDOWN() */ ');
+  });
+
+  it('finds the row of exists() over a named query that joins outer and compares a value', async () => {
+    const root = databaseOf(connections.get<any>()) as any;
+    const named = root.cte('v', (from: any) =>
+      holding(from)
+        .where(({ a }: any) => a.id.eq(6))
+        .select(({ a, j }: any) => ({ id: a.id, owner: j.ref })),
+    );
+    const inner = () => named.from('v').select((q: any) => ({ id: q.id }));
+    const rows = (condition: (row: any) => any) =>
+      named
+        .from({ o: 'vm' })
+        .innerJoin({ y: 'va' }, ({ o, y }: any) => y.id.lte(o.id))
+        .where(condition)
+        .orderBy(({ o }: any) => o.id)
+        .orderBy(({ y }: any) => y.id)
+        .select(({ o }: any) => ({ id: o.id }))
+        .rows();
+    const all = await rows(({ o }: any) => o.id.gt(0));
+
+    expect(all.length).toBeGreaterThan(0);
+    expect(await rows(() => exists(inner()))).toEqual(all);
+    expect(await rows(() => not(exists(inner())))).toEqual([]);
+    expect(await rows(() => not(not(exists(inner()))))).toEqual(all);
+    expect(await rows(() => sql<boolean>`exists ${inner()}`)).toEqual(all);
+  });
+
+  const askedWith: Record<string, (inner: any) => any> = {
+    'exists()': (inner) => exists(inner),
+    'not() of not() of exists()': (inner) => not(not(exists(inner))),
+    'exists in sql': (inner) => sql<boolean>`exists ${inner}`,
+  };
+
+  // A named query is written once for every reader, also for one without an outer join.
+  it.each(
+    Object.keys(askedWith).flatMap((form) =>
+      ['and()', 'or()'].flatMap((body) => ['where', 'on'].map((place) => [form, body, place] as const)),
+    ),
+  )('finds each row of %s over a named query with %s, in the %s of an inner join', async (form, body, place) => {
+    const root = databaseOf(connections.get<any>()) as any;
+    // The rows 1 and 2 of `ob`: `n` of the third is NULL.
+    const named = root.cte('v', (from: any) =>
+      from
+        .from({ a: 'ob' })
+        .where(({ a }: any) => (body === 'and()' ? and(a.id.gt(0), a.n.gt(0)) : or(a.id.eq(1), a.n.gt(0))))
+        .select(({ a }: any) => ({ id: a.id })),
+    );
+    const asked = (o: any) =>
+      askedWith[form]!(
+        named
+          .from({ q: 'v' })
+          .where(({ q }: any) => and(q.id.gt(0), q.id.lte(o.id)))
+          .select(({ q }: any) => ({ id: q.id })),
+      );
+    const joined = named
+      .from({ o: 'ob' })
+      .innerJoin({ y: 'ou' }, ({ o, y }: any) => (place === 'on' ? and(y.id.eq(o.id), asked(o)) : y.id.eq(o.id)));
+    const rows = await (place === 'where' ? joined.where(({ o }: any) => asked(o)) : joined)
+      .orderBy(({ o }: any) => o.id)
+      .select(({ o }: any) => ({ id: o.id }))
+      .rows();
+
+    expect(rows.map(({ id }: any) => Number(id))).toEqual([1, 2, 3]);
+  });
 });

@@ -1,5 +1,7 @@
 import type { Application } from '@marmeon/core';
+import { channels, type DbQueryMessage } from '@marmeon/core/diagnostics';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 import { HOLDS_VALUE } from '@marmeon/validation/internal';
 import {
   Berths as KyselyBerths,
@@ -13,7 +15,7 @@ import {
   seedCrews,
   Tariffs as KyselyTariffs,
 } from '../__fixtures__/crews.ts';
-import { drivers, freshConnections, unfresh } from '../__fixtures__/databases.ts';
+import { appOf, drivers, freshConnections, freshDatabase, silent, unfresh } from '../__fixtures__/databases.ts';
 import { databaseSolutions } from '../solutions.ts';
 import {
   type Generated,
@@ -21,10 +23,12 @@ import {
   RecordNotFoundError,
   type Timestamp,
   Repository as KyselyRepository,
+  type Secret,
   sql as kyselySql,
-  type Connections,
+  Connections,
 } from '../index.ts';
 import { kin, type KinTables } from './__fixtures__/kin.ts';
+import { widen, widenedModule, type WidenedTables } from './__fixtures__/widened.ts';
 import { migrated } from './__fixtures__/written.ts';
 import { cteNode, select, source } from './nodes.ts';
 import { conditionsOnly } from './repository-query.ts';
@@ -120,6 +124,7 @@ function crewOne<R extends OtherCrew | FieldCrew | OwnerCrew>(repository: R): R 
 }
 
 const loose = (repository: object) => repository as unknown as Loose;
+const GONE = new Date('2026-01-01T00:00:00Z');
 const ctx = {} as never;
 const scoped = (id: number) => ({ ctx, scope: { param: 'crew', parent: { id }, column: 'crew_id' } });
 
@@ -408,6 +413,91 @@ describe.each(drivers)('a repository of the query builder on %s', (driver) => {
       await seedWritten();
       expect(await north.insert!({ id: 15, crew_id: 2, name: 'Hal', pin: 'p' })).toMatchObject({ crew_id: 2 });
     });
+  });
+
+  describe('the conditions of a write and a read', () => {
+    class Of extends Sailors {
+      crew = 1;
+      override query() {
+        const { crew } = this;
+
+        return super.query().where((s) => s.crew_id.eq(crew));
+      }
+    }
+
+    it.each(writes)('%s keeps the conditions that held at the call', async (_name, own, _other, write, none) => {
+      const repository = new Of(connections);
+
+      await seedWritten();
+      const running = write(loose(repository), own);
+
+      repository.crew = 2;
+      expect(await running).not.toEqual(none);
+    });
+
+    it.each(['of its connections', 'bound to one'])(
+      'tryUpdate() of a repository %s keeps the conditions that held at the call, also with an update() of its own',
+      async (place) => {
+        class Own extends Of {
+          override async update(...args: Parameters<Of['update']>) {
+            await this.exists(args[0]);
+
+            return super.update(...args);
+          }
+        }
+
+        const base = new Own(connections);
+        const repository = place === 'bound to one' ? (base.using(connections.get() as never) as Own) : base;
+        const call = async (id: number) => {
+          repository.crew = 1;
+          const running = loose(repository).tryUpdate!(id, { name: `new ${id}` });
+
+          repository.crew = 2;
+
+          return running;
+        };
+
+        await seedWritten();
+        expect(await call(12)).toMatchObject({ error: { kind: 'missing' } });
+        expect((await stored(12))!.name).toBe('Ed');
+        // A copy has the state the constructor gives, a repository of connections runs the override on itself and reads it later.
+        if (place === 'bound to one') expect(await call(11)).toMatchObject({ ok: true });
+      },
+    );
+
+    it.each([
+      [1, true],
+      [2, false],
+    ])('relation() reads the row %i by the conditions that held at the call', async (id, own) => {
+      class OfCrew extends Crews {
+        port = 1;
+        override query() {
+          const { port } = this;
+
+          return super.query().where((crew) => crew.id.eq(port));
+        }
+      }
+      const repository = new OfCrew(connections);
+      const writer = loose(repository).relation!(id, 'sailors');
+
+      await seedWritten();
+      repository.port = 2;
+      const written = writer.create({ id: 90, name: 'Una', pin: 'p' });
+
+      if (own) await expect(written).resolves.toBeTruthy();
+      else await expect(written).rejects.toBeInstanceOf(RecordNotFoundError);
+    });
+
+    it.each(reads.filter(([name]) => !name.startsWith('resolveRouteBinding() with') && name !== 'findByRouteKey()'))(
+      '%s keeps the conditions that held at the call',
+      async (_name, read) => {
+        const repository = new Of(connections);
+        const running = read(loose(repository), 1, 'Ada');
+
+        repository.crew = 2;
+        expect(await running).toBeTruthy();
+      },
+    );
   });
 
   describe('what counts as narrowed', () => {
@@ -1700,12 +1790,7 @@ describe.each(drivers)('a repository of the query builder on %s', (driver) => {
     );
 
     expect(page).toMatchObject({ data: [{ id: 3 }], meta: { total: 3 } });
-    expect(
-      await paginate(
-        databaseOf(connections),
-        repository.query().select((s) => ({ ...all(s) })),
-      ),
-    ).toMatchObject({ meta: { total: 3 } });
+    expect(await paginate(repository.query().select((s) => ({ ...all(s) })))).toMatchObject({ meta: { total: 3 } });
   });
 });
 
@@ -2336,3 +2421,201 @@ describe.each(drivers)('a repository on a schema the migrations do not describe,
     }
   });
 });
+
+/** Every write by id, and the row it is for: 1 is live, 2 soft-deleted. */
+const byId: readonly (readonly [string, number, (repository: Loose, id: number) => Promise<unknown>])[] = [
+  ['update()', 1, (repository, id) => repository.update!(id, { name: 'mine' })],
+  ['tryUpdate()', 1, (repository, id) => repository.tryUpdate!(id, { name: 'mine' })],
+  ['delete()', 1, (repository, id) => repository.delete!(id)],
+  ['forceDelete()', 1, (repository, id) => repository.forceDelete!(id)],
+  ['restore()', 2, (repository, id) => repository.restore!(id)],
+];
+
+describe.each(drivers)('a write by id on a table whose key the database has wider, on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+
+  class Widened extends Repository<'widened', WidenedTables> {
+    static table = 'widened' as const;
+    override query() {
+      return super.query().where((row) => row.tenant_id.eq(1));
+    }
+  }
+  class Both extends Repository<'widened', WidenedTables> {
+    static table = 'widened' as const;
+    override query() {
+      return super.query().where((row) => row.tenant_id.gt(0));
+    }
+  }
+  const rows = async () =>
+    (
+      await kyselySql<{
+        tenant_id: number;
+        name: string;
+        gone: unknown;
+      }>`select tenant_id, name, deleted_at is not null as gone from widened order by tenant_id`.execute(connections.get())
+    ).rows.map(({ tenant_id, name, gone }) => `${tenant_id} ${name}${Number(gone) ? ' gone' : ''}`);
+  const seed = async (id: number) => {
+    await kyselySql`delete from widened`.execute(connections.get());
+    for (const tenant of [1, 2])
+      await connections
+        .get<any>()
+        .insertInto('widened')
+        .values({ id, tenant_id: tenant, name: tenant === 1 ? 'own' : 'other', deleted_at: id === 2 ? GONE : null })
+        .execute();
+  };
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver));
+    await new Migrator({ modules: [widenedModule], root: '/' } as unknown as Application, connections).migrate();
+    await widen(connections, driver);
+    await new Widened(connections).count();
+  });
+  afterAll(() => close());
+
+  it.each(byId)('%s changes one row where the key names several and the scope one of them', async (name, id, write) => {
+    await seed(id);
+    const before = await rows();
+    const written = write(loose(new Widened(connections)), id);
+
+    // MySQL reads the row back by its key alone, which finds both: nothing is changed.
+    if (driver === 'mysql' && name.endsWith('pdate()')) {
+      await expect(written).rejects.toThrow('found 2 rows');
+      expect(await rows()).toEqual(before);
+
+      return;
+    }
+
+    await written;
+    const own = {
+      'update()': ['1 mine'],
+      'tryUpdate()': ['1 mine'],
+      'delete()': ['1 own gone'],
+      'forceDelete()': [],
+      'restore()': ['1 own'],
+    }[name]!;
+
+    expect(await rows()).toEqual([...own, before[1]]);
+  });
+
+  it.each(byId)('%s rolls back where the scope has two rows of one key', async (_name, id, write) => {
+    await seed(id);
+    const before = await rows();
+
+    await expect(write(loose(new Both(connections)), id)).rejects.toThrow(TypeError);
+    expect(await rows()).toEqual(before);
+  });
+});
+
+describe.each(drivers.flatMap((driver) => [true, false].map((managed) => [driver, managed] as const)))(
+  'the query log of a write whose scope asks for a secret, on %s with managed %s',
+  (driver, managed) => {
+    const HASH = 'ab'.repeat(32);
+    let connections: Connections;
+    let drop: () => Promise<void>;
+    let app: ReturnType<typeof appOf>;
+
+    class Hashed extends Repository<
+      'u_keys',
+      { u_keys: { id: number; name: string; token: Secret<string>; deleted_at: Timestamp | null } }
+    > {
+      static table = 'u_keys' as const;
+      static primaryKey = 'id' as const;
+      override query() {
+        return super.query().where((row) => row.token.equalsHash(HASH));
+      }
+    }
+    class CrewsOfSailors extends Crews {
+      override query() {
+        return super
+          .query()
+          .where((crew) => has(crew as never, 'sailors' as never, (q: any) => q.where((s: any) => s.pin.reveal().eq('p-1'))));
+      }
+    }
+    class Revealed extends Sailors {
+      override query() {
+        return super.query().where((s) => s.pin.reveal().eq('p'));
+      }
+    }
+
+    beforeAll(async () => {
+      const fresh = await freshDatabase(driver, { managed });
+      const root = workspaceTempDir('marmeon-query-mark-');
+
+      drop = fresh.drop;
+      app = appOf(managed ? crewModules(driver) : [], root);
+      connections = new Connections({ connections: { default: fresh.options }, root, logger: silent, app });
+      if (managed) {
+        await new Migrator(app, connections).migrate();
+        await seedCrews(connections.get(), driver);
+      } else
+        await kyselySql
+          .raw(
+            'create table u_keys (id integer not null primary key, name varchar(50), token varchar(100), deleted_at varchar(40))',
+          )
+          .execute(connections.get());
+    });
+    afterAll(async () => {
+      await connections.destroy();
+      await drop();
+    });
+
+    /** Row 1 is live, row 2 soft-deleted. */
+    const seed = async () => {
+      if (managed) {
+        await kyselySql`delete from sailors where id > 10`.execute(connections.get());
+        await connections
+          .get<any>()
+          .insertInto('sailors')
+          .values([
+            { id: 11, crew_id: 1, name: 'Di', pin: 'p' },
+            { id: 12, crew_id: 1, name: 'Ed', pin: 'p', deleted_at: GONE },
+          ])
+          .execute();
+      } else {
+        await kyselySql`delete from u_keys`.execute(connections.get());
+        await kyselySql
+          .raw(`insert into u_keys (id, name, token, deleted_at) values (1, 'a', '${HASH}', null), (2, 'b', '${HASH}', 'x')`)
+          .execute(connections.get());
+      }
+    };
+
+    it.each(byId)('%s is marked secret', async (_name, id, write) => {
+      await seed();
+      const repository = loose(managed ? new Revealed(connections) : new Hashed(connections));
+      const seen: DbQueryMessage[] = [];
+      const off = channels.subscribe(app, 'db.query', { end: (message) => void seen.push(message) });
+
+      try {
+        await write(repository, managed ? id + 10 : id);
+      } finally {
+        off();
+      }
+
+      // The write itself, and the read before it: each one asks for the secret.
+      const asking = seen.filter(({ sql }) => /token|pin/.test(sql));
+
+      expect(asking.map(({ secret }) => secret)).toEqual(asking.map(() => true));
+      expect(asking.some(({ sql }) => /^(?:update|delete)/i.test(sql))).toBe(true);
+    });
+
+    // Only a migrated schema has relations.
+    it.runIf(managed)('relation() is marked secret', async () => {
+      await seed();
+      await connections.get<any>().insertInto('sailors').values({ id: 40, crew_id: 2, name: 'Hu', pin: 'p-1' }).execute();
+      const seen: DbQueryMessage[] = [];
+      const off = channels.subscribe(app, 'db.query', { end: (message) => void seen.push(message) });
+
+      try {
+        await loose(new CrewsOfSailors(connections)).relation!(2, 'sailors').create({ id: 41, name: 'Una', pin: 'p' });
+      } finally {
+        off();
+      }
+
+      const asking = seen.filter(({ sql }) => /pin/.test(sql) && !/^insert/i.test(sql));
+
+      expect(asking.length).toBeGreaterThan(0);
+      expect(asking.map(({ secret }) => secret)).toEqual(asking.map(() => true));
+    });
+  },
+);

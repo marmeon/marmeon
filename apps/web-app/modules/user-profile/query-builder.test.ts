@@ -31,11 +31,19 @@ beforeAll(warmUpDatabase, WARM_UP_TIMEOUT);
 class SignIns {
   readonly #db: Database<'user-profile'>;
   readonly #reads: QueryDatabase<'user-profile'>;
+  /** Of no module: only this one sends whole statements. */
+  readonly #whole: QueryDatabase;
   readonly #connections: Connections;
 
-  constructor(db: Database<'user-profile'>, reads: QueryDatabase<'user-profile'>, connections: Connections) {
+  constructor(
+    db: Database<'user-profile'>,
+    reads: QueryDatabase<'user-profile'>,
+    whole: QueryDatabase,
+    connections: Connections,
+  ) {
     this.#db = db;
     this.#reads = reads;
+    this.#whole = whole;
     this.#connections = connections;
   }
 
@@ -168,7 +176,7 @@ class SignIns {
 
   /** A statement of its own. */
   initials() {
-    return this.#reads.rows(sql<{ initial: string }>`select substr(name, 1, ${1}) as initial from users order by name`);
+    return this.#whole.rows(sql<{ initial: string }>`select substr(name, 1, ${1}) as initial from users order by name`);
   }
 
   never() {
@@ -201,7 +209,6 @@ class Profiles {
   /** The links of a user by number, sorted by their label. */
   page(userId: number, request: PageRequest) {
     return paginate(
-      this.#db,
       this.#links(userId)
         .orderBy((link) => link.label)
         .orderBy((link) => link.id),

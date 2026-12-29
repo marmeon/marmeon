@@ -301,8 +301,10 @@ export function formOf(
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
 
+      const limit = driver === 'sqlite' && into.class === 'decimal' ? ' SQLite takes at most 15 digits.' : '';
+
       return refuse(
-        `${quotedName(meeting.name)} is a constant() in one query of ${meeting.operators[0]}() that is no value of what the others hold (${kind(into)}${into.class === 'decimal' ? ` with ${into.scale} digits after the point` : ''}): write it as one.`,
+        `${quotedName(meeting.name)} is a constant() in one query of ${meeting.operators[0]}() that is no value of what the others hold (${kind(into)}${into.class === 'decimal' ? ` with ${into.scale} digits after the point` : ''}): write it as one.${limit}`,
       );
     }
   }

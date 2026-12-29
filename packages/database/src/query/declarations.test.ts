@@ -84,7 +84,7 @@ export class Whole {
   changedBy() { return this.updating().set((u) => ({ active: coalesce(has(u, 'posts'), false) })).where((u) => countOf(u, 'posts').gt(1)); }
   gaveWhole() { return this.changedBy().returning((u) => ({ ...all(u, { except: ['data'] }), more: u.name })); }
   many(title: string) { return this.#db.insertInto('posts').values([{ user_id: 1, title, token: 'x' }]); }
-  page() { return paginate(this.#db, this.picked()); }
+  page() { return paginate(this.picked()); }
   after(encrypter: CursorEncrypter) { return cursorPaginate(this.picked(), { column: 'at', encrypter }); }
   locked() { return this.picked().forUpdate({ skipLocked: true }); }
   streamed() { return this.picked().stream(); }
@@ -107,7 +107,7 @@ export class Mine {
   constructor(db: Database<'blog'>, old: Old<'blog'>) { this.#db = db; this.#old = old; }
   exposed() { return this.#db.from('users'); }
   related() { return this.#db.from('posts').select((p) => ({ by: related(p, 'user') })); }
-  page() { return paginate(this.#db, this.exposed()); }
+  page() { return paginate(this.exposed()); }
   own() { return this.#db.from('posts').select((p) => ({ t: p.token.reveal() })); }
   joined() { return this.#db.from({ p: 'posts' }).leftJoin({ u: 'users' }, ({ u, p }) => p.user_id.eq(u.id)); }
   moved() { return databaseOf(this.#old); }
@@ -128,7 +128,7 @@ export const ofModule = (c: ModuleDatabase<Sales & { users: Users }, { sales: 'x
 
 /** A class that imports the entry point alone. */
 const ONLY = `// Imports the new entry alone, as an app's class does.
-import { Connections, Database, databaseOf } from '@marmeon/database/query';
+import { Connections, Database, databaseOf, sql, type SqlExpr } from '@marmeon/database/query';
 export class Only {
   constructor(private_: Database, mine: Database<'blog'>) { this.#db = private_; this.#mine = mine; }
   #db: Database; #mine: Database<'blog'>;
@@ -141,6 +141,15 @@ export class Only {
   ofNamed() { return this.named().from('own'); }
   change() { return this.#db.update('users').set({ name: 'a' }).where((u) => u.id.eq(1)); }
   add() { return this.#mine.insertInto('posts'); }
+  everything() { return this.#db.run(sql<number>\`delete from posts\`); }
+  none(statement: SqlExpr<{ n: number }>) {
+    // @ts-expect-error -- a module's database sends no whole statement
+    void this.#mine.rows(statement);
+    // @ts-expect-error -- nor its first row
+    void this.#mine.first(statement);
+    // @ts-expect-error -- nor a write
+    void this.#mine.run(statement);
+  }
 }
 export const other = (c: Connections) => databaseOf(c, 'reporting');
 `;
@@ -180,7 +189,7 @@ export class UserRepository extends Repository<'users'> {
   database() { return this.db; }
   asWhole(): Database { return this.db; }
   copy() { return this.transaction(async (users) => users.db.run(sql\`insert into posts (title) select name from users\`)); }
-  other() { return paginate(this.db, this.db.from('posts')); }
+  other() { return paginate(this.db.from('posts')); }
 }
 export class ActiveUsers extends UserRepository {
   override query() { return super.query().where((u) => u.active); }
@@ -297,6 +306,16 @@ export const noList = (db: Database) => db.from('posts').select((p) => ({ x: cou
     expect(output).toMatch(
       /wrong\.ts\(4,\d+\): error TS2345: Argument of type '"user"' is not assignable to parameter of type 'never'/,
     );
+  }, 60_000);
+
+  it('names the column that set() does not take, in a callback too', () => {
+    const wrong = `import type { Database } from '@marmeon/database/query';
+export const none = (db: Database) => db.update('users').set((u) => ({ name: u.id }));
+`;
+    const { output } = emit({ 'cases.ts': CASES, 'wrong.ts': wrong });
+
+    expect(output).toMatch(/wrong\.ts\(2,\d+\): error TS\d+:[\s\S]*'name'/);
+    expect(output).not.toContain('No overload matches this call');
   }, 60_000);
 
   it('names what has no public name (control)', () => {

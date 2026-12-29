@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { drivers, freshConnections, unfresh } from '../__fixtures__/databases.ts';
 import type { Connections, QueryEvent } from '../connections.ts';
 import { written, type WrittenTables } from './__fixtures__/written.ts';
-import { all, and, coalesce, countOf, databaseOf, exists, has, not, or, sql } from './index.ts';
+import { all, and, coalesce, constant, countOf, databaseOf, exists, has, not, or, sql } from './index.ts';
 
 // The cases on Postgres and MySQL run in `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and
 // MARMEON_TEST_MYSQL_URL.
@@ -888,6 +888,45 @@ describe.each(drivers)('writes on %s', (driver) => {
       expect((await numbers()).map(({ views }) => views)).toEqual([999, 30, 30]);
     });
 
+    // Each reader of the written table in such a nest needs a copy of its own.
+    it('reads its own table twice in its condition, through a join in the from() of a query', async () => {
+      await people({ name: 'a' }, { name: 'b' }, { name: 'c' }, { name: 'd' });
+      await untyped
+        .update('written')
+        .set({ views: 9 })
+        .where((w: any) =>
+          and(
+            w.id.lt(4),
+            untyped
+              .from({ c: 'written' })
+              .select((_: unknown, fn: any) => ({ n: fn.count() }))
+              .asValue()
+              .gte(0),
+            exists(
+              untyped
+                .from({ a: 'written' })
+                .where(({ a }: any) =>
+                  exists(
+                    untyped
+                      .from({
+                        q: untyped
+                          .from({ m: 'written' })
+                          .leftJoin({ w: 'written' }, ({ m, w: joined }: any) => joined.name.eq(m.name))
+                          .select(({ w: joined }: any) => ({ x: joined.name })),
+                      })
+                      .where(({ q }: any) => q.x.eq(a.name))
+                      .select(({ q }: any) => ({ x: q.x })),
+                  ),
+                )
+                .select(({ a }: any) => ({ id: a.id })),
+            ),
+          ),
+        )
+        .run();
+
+      expect((await numbers()).map(({ views }) => views)).toEqual([9, 9, 9, 0]);
+    });
+
     it('chooses its rows as they were before the update', async () => {
       await people({ views: 1 }, { views: 2 }, { views: 3 });
       // True for the first row alone; once that one is changed, a table read later would say the same of the next ones.
@@ -1160,6 +1199,83 @@ describe.each(drivers)('writes on %s', (driver) => {
     });
   });
 
+  // SQLite computes with doubles and keeps all of their digits, where the others round to those of the column.
+  describe('a number that sql gives', () => {
+    const calculated = () => untyped.from({ n: 'written_nodes' }).where(({ n }: any) => n.id.eq(1));
+    const made = () => calculated().select(() => ({ whole: sql`2.6`, price: sql`2.567` }));
+    const through: Record<string, (column: 'whole' | 'price') => any> = {
+      'asValue()': (column) =>
+        calculated()
+          .orderBy(({ n }: any) => n.id)
+          .select(() => ({ x: column === 'whole' ? sql`2.6` : sql`2.567` }))
+          .limit(1)
+          .asValue(),
+      'from()': (column) =>
+        untyped
+          .from({ q: made() })
+          .orderBy(({ q }: any) => q[column])
+          .select(({ q }: any) => ({ x: q[column] }))
+          .limit(1)
+          .asValue(),
+      'a named query': (column) =>
+        untyped
+          .cte('made', made)
+          .from({ q: 'made' })
+          .orderBy(({ q }: any) => q[column])
+          .select(({ q }: any) => ({ x: q[column] }))
+          .limit(1)
+          .asValue(),
+      'coalesce() of it': (column) => coalesce(through['from()']!(column), 0),
+    };
+
+    it.each(Object.keys(through))('rounds what sql gives through %s', async (name) => {
+      await untyped.insertInto('written_nodes').values({ id: 1, label: 'n' }).run();
+      const value = through[name]!;
+
+      await untyped
+        .insertInto('written')
+        .values({ id: 1, name: 'a', views: value('whole'), price: value('price') })
+        .run();
+      await untyped.insertInto('written').values({ id: 2, name: 'b', views: 0, price: '0.00' }).run();
+      await untyped
+        .update('written')
+        .set({ views: value('whole'), price: value('price') })
+        .where((w: any) => w.id.eq(2))
+        .run();
+
+      expect(
+        await untyped
+          .from({ w: 'written' })
+          .orderBy(({ w }: any) => w.id)
+          .select(({ w }: any) => ({ views: w.views, price: w.price }))
+          .rows(),
+      ).toEqual([
+        { views: 3, price: '2.57' },
+        { views: 3, price: '2.57' },
+      ]);
+      // Also as it is stored, which a read of a decimal does not show.
+      expect(
+        await untyped
+          .from({ w: 'written' })
+          .where(({ w }: any) => w.price.eq('2.57'))
+          .select(({ w }: any) => ({ id: w.id }))
+          .rows(),
+      ).toHaveLength(2);
+    });
+
+    it('leaves a plain column as it is', async () => {
+      await people({ name: 'a' });
+      log.length = 0;
+      await untyped
+        .update('written')
+        .set((w: any) => ({ views: w.views }))
+        .where((w: any) => w.id.eq(1))
+        .run();
+
+      expect(log[0]!.sql).not.toContain('round(');
+    });
+  });
+
   describe('a delete', () => {
     it('deletes what the condition chooses and counts it', async () => {
       await people({}, {}, {}, {});
@@ -1269,6 +1385,93 @@ describe.each(drivers)('writes on %s', (driver) => {
     const linked = (t: any, build?: (l: any) => any) => (has as any)(t, 'links', build && ((links: any) => links.where(build)));
     const links = (t: any, build?: (l: any) => any) => (countOf as any)(t, 'links', build && ((of: any) => of.where(build)));
     const none = (l: any) => l.id.in([]);
+
+    const ids = () => untyped.from({ o: 'written' }).select(({ o }: any) => ({ id: o.id }));
+    const idsOf = (query: any) => query.select((n: any) => ({ id: n.id }));
+    /** Finds no row whatever the table holds: its key is never NULL. */
+    const absent = () => idsOf(inner((n) => n.id.isNull()));
+    const absentFor = (t: any) => inner((n) => and(n.id.eq(t.id), n.id.isNull()));
+    /** Every id of the table but those of a query that the schema leaves empty. */
+    const exceptOf = (query: () => any) => (t: any) => t.id.in(ids().except(query));
+
+    const linksOf = ({ o, l }: any) => l.written_id.eq(o.id);
+    /** Every written row, with its links beside it. */
+    const withLinks = () => untyped.from({ o: 'written' }).leftJoin({ l: 'written_links' }, linksOf);
+    const idOf = (query: any) => query.select(({ o }: any) => ({ id: o.id }));
+    const grouped = () => untyped.from({ o: 'written' }).groupBy(({ o }: any) => o.id);
+
+    /** Every id of the table, a constant and a column that can be NULL, read like a table. */
+    const readWritten = () =>
+      untyped.from({
+        q: untyped.from({ w: 'written' }).select(({ w }: any) => ({ id: w.id, one: constant(1), prev: w.prev })),
+      });
+    const linksOfRead = ({ q, l }: any) => l.written_id.eq(q.id);
+    /** {@link readWritten} with its links beside it. */
+    const readLinked = () => readWritten().leftJoin({ l: 'written_links' }, linksOfRead);
+    const idOfRead = (query: any) => query.select(({ q }: any) => ({ id: q.id }));
+
+    /** Every id of the table, with a constant and the id again. */
+    const readRows = () => untyped.from({ w: 'written' }).select(({ w }: any) => ({ id: w.id, one: constant(1), same: w.id }));
+    const noRows = () =>
+      untyped
+        .from({ w: 'written' })
+        .where(({ w }: any) => w.id.isNull())
+        .select(({ w }: any) => ({ id: w.id, one: constant(1), same: w.id }));
+    /** What is read like a table, with the links of its rows beside it. */
+    const joinedTo = (read: any) => read.leftJoin({ l: 'written_links' }, linksOfRead);
+    const combinations: Record<string, () => any> = {
+      'a union()': () => untyped.from({ q: readRows().union(readRows) }),
+      'an intersect()': () => untyped.from({ q: readRows().intersect(readRows) }),
+      'an except()': () => untyped.from({ q: readRows().except(noRows) }),
+      'a named union()': () => untyped.cte('every', () => readRows().union(readRows)).from({ q: 'every' }),
+    };
+    const alwaysOfRead: Record<string, (q: any) => unknown> = {
+      'a constant column': (q) => q.one.eq(1),
+      'a column beside itself': (q) => q.same.eq(q.id),
+      'in() of every id': (q) => q.id.in(ids()),
+      'not(in()) of nothing': (q) => not(q.id.in(absent())),
+      'not(exists()) of nothing': (q) => not(exists(absentFor(q))),
+    };
+    const ofCombined = Object.fromEntries(
+      Object.entries(combinations).flatMap(([kind, read]) =>
+        Object.entries(alwaysOfRead).map(([name, condition]) => [
+          `${name} of ${kind} that is joined`,
+          (t: any) => t.id.in(idOfRead(joinedTo(read()).where(({ q }: any) => condition(q)))),
+        ]),
+      ),
+    );
+    /** Every id, from the side of a right join that keeps all of its rows, which is a table or a query. */
+    const rightTable = () =>
+      untyped.from({
+        q: untyped
+          .from({ r: 'written_links' })
+          .rightJoin({ w: 'written' }, ({ r, w }: any) => r.written_id.eq(w.id))
+          .select(({ w }: any) => ({ id: w.id, one: constant(1), same: w.id })),
+      });
+    const rightQuery = () =>
+      untyped.from({
+        q: untyped
+          .from({ r: 'written_links' })
+          .rightJoin({ w: readRows() }, ({ r, w }: any) => r.written_id.eq(w.id))
+          .select(({ w }: any) => ({ id: w.id, one: w.one, same: w.same })),
+      });
+    const ofRight = Object.fromEntries(
+      Object.entries({ 'a table': rightTable, 'a query': rightQuery }).flatMap(([kind, read]) =>
+        Object.entries({
+          'isNotNull()': (q: any) => q.id.isNotNull(),
+          'not(isNull())': (q: any) => not(q.id.isNull()),
+          'a constant column': (q: any) => q.one.eq(1),
+          'a column beside itself': (q: any) => q.same.eq(q.id),
+          'in() of every id': (q: any) => q.id.in(ids()),
+        }).map(([name, condition]) => [
+          `${name} of a right join of ${kind} that is read and joined`,
+          (t: any) => t.id.in(idOfRead(joinedTo(read()).where(({ q }: any) => condition(q)))),
+        ]),
+      ),
+    );
+
+    /** A filter on the related rows that finds none, by way of a query. */
+    const byNone = (l: any) => l.written_id.in(absent());
 
     /** `t` is the written row. None of them leaves out a row by its form, so each would write them all. */
     const EVERY: Record<string, (t: any) => unknown> = {
@@ -1535,6 +1738,181 @@ describe.each(drivers)('writes on %s', (driver) => {
       },
       'not(in()) of a query that finds nothing': (t) =>
         not(t.prev.in(inner((n) => n.id.in([])).select((n: any) => ({ id: n.id })))),
+      'except() of isNull() of a column that never is': exceptOf(absent),
+      'except() of not(isNotNull()) of such a column': exceptOf(() => idsOf(inner((n) => not(n.id.isNotNull())))),
+      'except() of and() with such a part': exceptOf(() => idsOf(inner((n) => and(n.id.isNull(), n.label.eq('n'))))),
+      'except() of isNull() = true': exceptOf(() => idsOf(inner((n) => n.id.isNull().eq(true)))),
+      'except() of a NULL constant': exceptOf(() => inner().select(() => ({ id: constant(null) }))),
+      'except() of an inner join on such a part': exceptOf(() =>
+        untyped
+          .from({ n: 'written_nodes' })
+          .innerJoin({ m: 'written_nodes' }, ({ m }: any) => m.id.isNull())
+          .select(({ n }: any) => ({ id: n.id })),
+      ),
+      'except() of a left join that keeps a side left empty': exceptOf(() =>
+        untyped
+          .from({ n: 'written_nodes' })
+          .leftJoin({ m: 'written_nodes' }, ({ n, m }: any) => m.id.eq(n.id))
+          .where(({ n }: any) => n.id.isNull())
+          .select(({ n }: any) => ({ id: n.id })),
+      ),
+      'except() of a group that having() leaves out': exceptOf(() =>
+        untyped
+          .from({ n: 'written_nodes' })
+          .groupBy(({ n }: any) => n.id)
+          .having(({ n }: any) => n.id.isNull())
+          .select(({ n }: any) => ({ id: n.id })),
+      ),
+      'except() of a derived table that finds nothing': exceptOf(() =>
+        untyped.from({ x: absent() }).select(({ x }: any) => ({ id: x.id })),
+      ),
+      'except() of a union of such queries': exceptOf(() => absent().union(absent)),
+      'except() of an intersect() with such a query': exceptOf(() => ids().intersect(absent)),
+      'except() of such a query under a name': (t) =>
+        t.id.in(
+          untyped
+            .cte('no', absent)
+            .from({ o: 'written' })
+            .select(({ o }: any) => ({ id: o.id }))
+            .except((d: any) => d.from('no')),
+        ),
+      'not(in()) of a query that the schema leaves empty': (t) => not(t.id.in(absent())),
+      'isNotNull() of a derived table that is joined': (t) =>
+        t.id.in(idOfRead(readLinked().where(({ q }: any) => q.id.isNotNull()))),
+      'not(isNull()) of a derived table that is joined': (t) =>
+        t.id.in(idOfRead(readLinked().where(({ q }: any) => not(q.id.isNull())))),
+      'every id in() of a derived table that is joined': (t) =>
+        t.id.in(idOfRead(readLinked().where(({ q }: any) => q.id.in(ids())))),
+      'not(in()) of nothing over a derived table that is joined': (t) =>
+        t.id.in(idOfRead(readLinked().where(({ q }: any) => not(q.id.in(absent()))))),
+      'a constant column of a derived table that is joined': (t) =>
+        t.id.in(idOfRead(readLinked().where(({ q }: any) => q.one.eq(1)))),
+      'isNotNull() of a derived table of a derived table that is joined': (t) =>
+        t.id.in(
+          idOfRead(
+            untyped
+              .from({ q: idOfRead(readWritten()) })
+              .leftJoin({ l: 'written_links' }, linksOfRead)
+              .where(({ q }: any) => q.id.isNotNull()),
+          ),
+        ),
+      'isNotNull() of a union read like a table that is joined': (t) =>
+        t.id.in(
+          idOfRead(
+            untyped
+              .from({ q: ids().union(ids) })
+              .leftJoin({ l: 'written_links' }, linksOfRead)
+              .where(({ q }: any) => q.id.isNotNull()),
+          ),
+        ),
+      'isNotNull() of a named query that is joined': (t) =>
+        t.id.in(
+          idOfRead(
+            untyped
+              .cte('every', ids)
+              .from({ q: 'every' })
+              .leftJoin({ l: 'written_links' }, linksOfRead)
+              .where(({ q }: any) => q.id.isNotNull()),
+          ),
+        ),
+      'a having() of a derived table that always holds': (t) =>
+        t.id.in(
+          idOfRead(
+            readWritten()
+              .groupBy(({ q }: any) => q.id)
+              .having(({ q }: any) => q.id.isNotNull()),
+          ),
+        ),
+      'the depth of a tree that is joined': (t) =>
+        t.id.in(
+          untyped
+            .recursiveCte('tree', {
+              start: (d: any) => idOf(d.from({ o: 'written' })),
+              next: (d: any) =>
+                d
+                  .from({ n: 'tree' })
+                  .where(({ n }: any) => n.id.eq(0))
+                  .select(({ n }: any) => ({ id: n.id })),
+              maxDepth: 2,
+            })
+            .from({ q: 'tree' })
+            .leftJoin({ l: 'written_links' }, linksOfRead)
+            .where(({ q }: any) => q.depth.lte(9))
+            .select(({ q }: any) => ({ id: q.id })),
+        ),
+      ...ofCombined,
+      ...ofRight,
+      'coalesce() of a countOf() of such a filter = 0': (t) => (coalesce as any)(links(t, byNone), 5).eq(0),
+      'countOf() of such a filter outside a list without 0': (t) => links(t, byNone).notIn([5]),
+      'not(in()) of a query with such a has()': (t) =>
+        not(t.id.in(idOf(untyped.from({ o: 'written' }).where(({ o }: any) => linked(o, (l) => l.id.isNull()))))),
+      'not(has()) with a filter that the schema leaves empty': (t) => not(linked(t, byNone)),
+      'has() of such a filter = false': (t) => linked(t, byNone).eq(false),
+      'countOf() of such a filter = 0': (t) => links(t, byNone).eq(0),
+      '0 = countOf() of such a filter': (t) => (constant(0) as any).eq(links(t, byNone)),
+      'countOf() of such a filter below 1': (t) => links(t, byNone).lt(1),
+      'countOf() of such a filter in [0]': (t) => links(t, byNone).in([0]),
+      'not(exists()) of a correlated query with such a has()': (t) =>
+        not(exists(idOf(untyped.from({ o: 'written' }).where(({ o }: any) => and(o.id.eq(t.id), linked(o, byNone)))))),
+      'not(exists()) of a correlated query with such a countOf() > 0': (t) =>
+        not(exists(idOf(untyped.from({ o: 'written' }).where(({ o }: any) => and(o.id.eq(t.id), links(o, byNone).gt(0)))))),
+      'in() of such a query = false': (t) => t.id.in(absent()).eq(false),
+      'not(exists()) of a query that the schema leaves empty': () => not(exists(absent())),
+      'not(exists()) of a correlated such query': (t) => not(exists(absentFor(t))),
+      'not(in()) of a correlated such query': (t) => not(t.id.in(idsOf(absentFor(t)))),
+      'a correlated count of such a query = 0': (t) =>
+        absentFor(t)
+          .select((_: any, fn: any) => ({ n: fn.count() }))
+          .asValue()
+          .eq(0),
+      'coalesce() of the value of such a correlated query': (t) => coalesce(idsOf(absentFor(t)).limit(1).asValue(), 1).eq(1),
+      'every id through a left join': (t) => t.id.in(idOf(withLinks())),
+      'every id through a left join, with a whereIf() for no value': (t) =>
+        t.id.in(idOf(withLinks().whereIf(undefined, ({ l }: any, label: string) => l.label.eq(label)))),
+      "every id through a left join, with contains('') of the joined table": (t) =>
+        t.id.in(idOf(withLinks().where(({ l }: any) => l.label.contains('')))),
+      'every id through a right join to the table': (t) =>
+        t.id.in(idOf(untyped.from({ l: 'written_links' }).rightJoin({ o: 'written' }, linksOf))),
+      'every id as max() of each group of one id': (t) =>
+        t.id.in(grouped().select(({ o }: any, fn: any) => ({ id: fn.max(o.id) }))),
+      'every id of a group by it, with a having() that always holds': (t) =>
+        t.id.in(idOf(grouped().having((_: any, fn: any) => fn.count().notIn([])))),
+      'every id in a coalesce()': (t) =>
+        t.id.in(untyped.from({ o: 'written' }).select(({ o }: any) => ({ id: coalesce(o.id, 0) }))),
+      'coalesce() of the id in every id': (t) => coalesce(t.id, 0).in(idOf(untyped.from({ o: 'written' }))),
+      'every id through a left join, read as a table': (t) =>
+        t.id.in(untyped.from({ s: idOf(withLinks()) }).select(({ s }: any) => ({ id: s.id }))),
+      'every id of a named query that is joined': (t) =>
+        t.id.in(
+          idOf(
+            untyped
+              .cte('every', (d: any) => d.from('written'))
+              .from({ o: 'every' })
+              .leftJoin({ l: 'written_links' }, linksOf),
+          ),
+        ),
+      'every id as the start of a tree': (t) =>
+        t.id.in(
+          untyped
+            .recursiveCte('tree', {
+              start: (d: any) => idOf(d.from({ o: 'written' }).leftJoin({ l: 'written_links' }, linksOf)),
+              next: (d: any) =>
+                d
+                  .from({ n: 'tree' })
+                  .where(({ n }: any) => n.id.eq(0))
+                  .select(({ n }: any) => ({ id: n.id })),
+              maxDepth: 2,
+            })
+            .from('tree')
+            .select((n: any) => ({ id: n.id })),
+        ),
+      // MySQL has no full join.
+      ...(mysql
+        ? {}
+        : {
+            'every id through a full join': (t) =>
+              t.id.in(idOf(untyped.from({ o: 'written' }).fullJoin({ l: 'written_links' }, linksOf))),
+          }),
       'id in every id, named by all()': (t) =>
         t.id.in(
           untyped.from({ o: 'written' }).select(({ o }: any) => ({
@@ -1550,6 +1928,59 @@ describe.each(drivers)('writes on %s', (driver) => {
 
     /** Each leaves out a row by its form, and which it chooses of three. */
     const SOME: Record<string, [(t: any) => unknown, number[]]> = {
+      'in() through a left join with a filter on the joined table': [
+        (t) => t.id.in(idOf(withLinks().where(({ l }: any) => l.label.eq('x')))),
+        [3],
+      ],
+      'a filter on the column of a derived table that is joined': [
+        (t) => t.id.in(idOfRead(readLinked().where(({ q }: any) => q.id.lt(2)))),
+        [1],
+      ],
+      'a filter on what can be NULL in a derived table that is joined': [
+        (t) => t.id.in(idOfRead(readLinked().where(({ q }: any) => q.prev.isNotNull()))),
+        [1],
+      ],
+      'a filter on the table joined to a derived one': [
+        (t) => t.id.in(idOfRead(readLinked().where(({ l }: any) => l.label.eq('x')))),
+        [3],
+      ],
+      'the rows of a derived table without a joined one': [
+        (t) => t.id.in(idOfRead(readLinked().where(({ l }: any) => l.id.isNull()))),
+        [1, 2],
+      ],
+      'or() of a filter on each side of a joined derived table': [
+        (t) => t.id.in(idOfRead(readLinked().where(({ q, l }: any) => or(q.id.eq(1), l.label.eq('x'))))),
+        [1, 3],
+      ],
+      'in() of the rows without a joined one': [(t) => t.id.in(idOf(withLinks().where(({ l }: any) => l.id.isNull()))), [1, 2]],
+      'in() with or() of a filter on each side of a left join': [
+        (t) => t.id.in(idOf(withLinks().where(({ o, l }: any) => or(o.id.eq(1), l.label.eq('x'))))),
+        [1, 3],
+      ],
+      'in() of the groups that have two rows': [
+        (t) => t.id.in(idOf(grouped().having((_: any, fn: any) => fn.count().gte(2)))),
+        [],
+      ],
+      'in() through a right join from the table': [
+        (t) => t.id.in(idOf(untyped.from({ o: 'written' }).rightJoin({ l: 'written_links' }, linksOf))),
+        [3],
+      ],
+      'in() through an inner join': [
+        (t) => t.id.in(idOf(untyped.from({ o: 'written' }).innerJoin({ l: 'written_links' }, linksOf))),
+        [3],
+      ],
+      'in() of another column through a left join': [(t) => t.id.in(withLinks().select(({ o }: any) => ({ x: o.prev }))), [1]],
+      'except() of an anti-join': [
+        exceptOf(() =>
+          untyped
+            .from({ n: 'written_nodes' })
+            .leftJoin({ m: 'written_nodes' }, ({ n, m }: any) => m.parent_id.eq(n.id))
+            .where(({ m }: any) => m.id.isNull())
+            .select(({ n }: any) => ({ id: n.id })),
+        ),
+        [1, 2],
+      ],
+      'except() of a filter on a column that can be NULL': [exceptOf(() => idsOf(inner((n) => n.parent_id.isNull()))), [1, 2]],
       'has()': [(t) => linked(t), [3]],
       'has() with a filter': [(t) => linked(t, (l) => l.label.eq('x')), [3]],
       'has() with a filter that finds none': [(t) => linked(t, (l) => l.label.eq('y')), []],
@@ -1567,6 +1998,55 @@ describe.each(drivers)('writes on %s', (driver) => {
       'not(has()) with a filter on what can be NULL': [(t) => not(linked(t, (l) => l.seen.isNull())), [1, 2]],
       'countOf() of a filter on what is never NULL': [(t) => links(t, (l) => l.id.isNotNull()).eq(0), [1, 2]],
       'countOf() in a comparison': [(t) => links(t).gt(0), [3]],
+      'countOf() of a filter that the schema leaves empty > 0': [(t) => links(t, byNone).gt(0), []],
+      'countOf() of such a filter outside a list with 0': [(t) => links(t, byNone).notIn([0, 5]), []],
+      'the latest row, asked for under the name of the query that is read': [
+        (t) =>
+          t.id.in(
+            idOfRead(
+              readWritten().where(({ q }: any) =>
+                not(
+                  exists(
+                    untyped
+                      .from({ w: 'written' })
+                      .where(({ w }: any) => w.id.gt(q.id))
+                      .select(({ w }: any) => ({ id: w.id })),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        [3],
+      ],
+      'the latest row of a joined query, asked for under its name': [
+        (t) =>
+          t.id.in(
+            idOfRead(
+              readLinked().where(({ q }: any) =>
+                not(
+                  exists(
+                    untyped
+                      .from({ w: 'written' })
+                      .where(({ w }: any) => w.id.gt(q.id))
+                      .select(({ w }: any) => ({ id: w.id })),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        [3],
+      ],
+      'an outer join under the name of the query that is read': [
+        (t) =>
+          t.id.in(
+            idOfRead(
+              readWritten()
+                .leftJoin({ w: 'written' }, ({ q, w }: any) => w.id.eq(q.prev))
+                .where(({ q, w }: any) => q.id.eq(w.id)),
+            ),
+          ),
+        [1],
+      ],
       'countOf() = 0': [(t) => links(t).eq(0), [1, 2]],
       'countOf() in a list': [(t) => links(t, (l) => l.label.eq('x')).in([1, 2]), [3]],
       'countOf() of a column': [(t) => t.id.gt(links(t)), [1, 2, 3]],

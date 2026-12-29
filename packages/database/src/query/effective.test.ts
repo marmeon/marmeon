@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { drivers } from '../__fixtures__/databases.ts';
 import type { Connections } from '../connections.ts';
 import { written, type WrittenTables } from './__fixtures__/written.ts';
@@ -107,11 +107,18 @@ function conditions(db: any, below: (count: number) => number, names: readonly s
       () => coalesce(t.active, true),
       () => condition(t, deep - 1),
     );
+  /** A query that finds nothing whatever the tables hold, by the schema: the key is never NULL. */
+  const absent = (deep: number) =>
+    db
+      .from({ [`e${deep}`]: 'written_nodes' })
+      .where((view: any) => view[`e${deep}`].id.isNull())
+      .select((view: any) => ({ x: view[`e${deep}`].id }));
   /** One query, or several put together in one of the four ways. */
   const query = (t: any, deep: number): any =>
     pick(
       () => single(t, deep),
       () => single(t, deep),
+      () => single(t, deep).except(() => absent(deep)),
       () => {
         let whole = single(t, deep);
 
@@ -137,8 +144,17 @@ function conditions(db: any, below: (count: number) => number, names: readonly s
     const name = names.length ? names[below(names.length)]! : undefined;
     const from = db.from({ [`n${deep}`]: name ?? 'written_nodes' });
     const own = (view: any) => view[`n${deep}`];
+    const joined = () => (view: any) => view[`m${deep}`];
+    const on = (view: any) => own(view).id.eq(view[`m${deep}`].id);
     const chosen = pick(
       () => from,
+      // A condition on what is joined, which can leave the row out.
+      () =>
+        from.leftJoin({ [`m${deep}`]: 'written_nodes' }, on).where((view: any) => {
+          const other = joined()(view);
+
+          return condition({ ...columns(other), id: other.id }, deep - 1);
+        }),
       () => from.fullJoin({ [`m${deep}`]: 'written_nodes' }, (view: any) => own(view).id.eq(view[`m${deep}`].id)),
       () => from.where((view: any) => own(view).id.eq(t.id)),
       () =>
@@ -162,6 +178,8 @@ function conditions(db: any, below: (count: number) => number, names: readonly s
     );
     const selected = pick(
       () => chosen.select((view: any) => ({ x: own(view).id })),
+      () => chosen.select((view: any) => ({ x: coalesce(own(view).id, 0) })),
+      () => chosen.groupBy((view: any) => own(view).id).select((view: any, fn: any) => ({ x: fn.max(own(view).id) })),
       () => chosen.select((_: any, fn: any) => ({ x: fn.count() })),
       () => chosen.having((_: any, fn: any) => fn.count().gt(below(2))).select((_: any, fn: any) => ({ x: fn.count() })),
       () => chosen.groupBy((view: any) => own(view).id).select((view: any) => ({ x: own(view).id })),
@@ -309,6 +327,8 @@ function conditions(db: any, below: (count: number) => number, names: readonly s
         ](),
       () => exists(query(t, deep)),
       () => not(exists(query(t, deep))),
+      () => t.id.in(query(t, deep)),
+      () => coalesce(t.id, 0).in(query(t, deep)),
       () => related(has, t, deep),
       () => not(related(has, t, deep)),
       () => related(countOf, t, deep)[compared()](below(3)),
@@ -534,6 +554,188 @@ describe('what a condition on queries put together is said to hold for', () => {
     });
 
     expect(holds).toBe('some');
+  });
+
+  /** How often the judge asks the schema while it judges `make`, which it has to do without asking again at every level. */
+  const asked = (make: (db: any, row: any) => any): number => {
+    const db: any = databaseOf<WrittenTables>(connections);
+    let count = 0;
+    const counting = (row: Row): Row => ({
+      ...row,
+      nullable: (column) => (count++, row.nullable(column)),
+      related: (table, of) => (count++, counting(row.related!(table, of))),
+    });
+
+    db.from('written').where((t: any) => {
+      const condition = make(db, t);
+      const id = nodeOf(t.id);
+
+      if (id?.kind !== 'column') throw new Error('no column');
+      truth(nodeOf(condition)!, counting(rowOf(connections.metadata(), 'written', id.source)));
+
+      return condition;
+    });
+
+    return count;
+  };
+
+  /** A query with a left join, whose rows the `where()` of its reader is judged with. */
+  const linked = (db: any, o: string, l: string) =>
+    db.from({ [o]: 'written' }).leftJoin({ [l]: 'written_links' }, (v: any) => v[l].written_id.eq(v[o].id));
+
+  const nested: Record<string, (condition: any) => any> = {
+    'as it stands': (c) => c,
+    'under not()': (c) => not(c),
+    'isNotNull()': (c) => c.isNotNull(),
+    '= true': (c) => c.eq(true),
+    'in coalesce()': (c) => coalesce(c, false),
+  };
+
+  it.each(Object.keys(nested))('judges in() over left joins, %s at every level, with work that grows with the depth', (form) => {
+    const work = (depth: number): number =>
+      asked((db, t) => {
+        const level = (k: number, v: any): any => {
+          // Nobody can tell what SQL holds for, so every level is gone through.
+          if (!k) return and(sql<boolean>`1 = 1`, v.id.eq(v.id));
+          const [o, l, q] = [`o${k}`, `l${k}`, `q${k}`];
+          const inner = linked(db, o, l)
+            .where((x: any) => level(k - 1, x[o]))
+            .select((x: any) => ({ id: x[o].id }));
+          const read = db
+            .from({ [q]: inner })
+            .where((x: any) => x[q].id.isNotNull())
+            .select((x: any) => ({ id: x[q].id }));
+
+          return nested[form]!(v.id.in(read));
+        };
+
+        return level(depth, t);
+      });
+
+    expect(work(12)).toBeLessThan(work(6) * 4 + 100);
+    expect(work(40)).toBeLessThan(500);
+  });
+
+  it.each(['alone', 'left-joined'])('judges in() over a union() that is read %s at every level with bounded work', (form) => {
+    const work = (depth: number): number =>
+      asked((db, t) => {
+        const level = (k: number, v: any): any => {
+          if (!k) return and(sql<boolean>`1 = 1`, v.id.eq(v.id));
+          const [o, p, l, q] = [`o${k}`, `p${k}`, `l${k}`, `q${k}`];
+          const side = (name: string) => db.from({ [name]: 'written' }).select((x: any) => ({ id: x[name].id }));
+          let read = db.from({ [q]: side(o).union(() => side(p)) });
+
+          if (form === 'left-joined') read = read.leftJoin({ [l]: 'written_links' }, (x: any) => x[l].written_id.eq(x[q].id));
+
+          return v.id.in(read.where((x: any) => level(k - 1, x[q])).select((x: any) => ({ id: x[q].id })));
+        };
+
+        return level(depth, t);
+      });
+
+    expect(work(12)).toBeLessThan(1000);
+    expect(work(24)).toBeLessThan(1000);
+  });
+
+  it('judges a chain of named queries, each reading the one before twice, with work that grows with its length', () => {
+    const work = (length: number): number =>
+      asked((db, t) => {
+        let chain = db.cte('c0', (d: any) =>
+          d
+            .from({ o0: 'written' })
+            .where(({ o0 }: any) => o0.prev.isNotNull())
+            .select(({ o0 }: any) => ({ id: o0.id })),
+        );
+
+        for (let at = 1; at <= length; at++)
+          chain = chain.cte(`c${at}`, (d: any) => {
+            const before = (x: any, time: number) =>
+              x[`o${at}`].id.in(
+                d
+                  .from({ [`s${at}_${time}`]: `c${at - 1}` })
+                  .where((y: any) => y[`s${at}_${time}`].id.gt(time))
+                  .select((y: any) => ({ id: y[`s${at}_${time}`].id })),
+              );
+
+            return linked(d, `o${at}`, `l${at}`)
+              .where((x: any) => and(before(x, 0), before(x, 1)))
+              .select((x: any) => ({ id: x[`o${at}`].id }));
+          });
+
+        return t.id.in(
+          chain
+            .from({ z: `c${length}` })
+            .where(({ z }: any) => z.id.gt(0))
+            .select(({ z }: any) => ({ id: z.id })),
+        );
+      });
+
+    expect(work(12)).toBeLessThan(work(6) * 4 + 100);
+    expect(work(40)).toBeLessThan(500);
+  });
+
+  it('judges named queries that each join the one before and ask it in() with bounded work', () => {
+    const work = (length: number): number =>
+      asked((db, t) => {
+        let chain = db.cte('c0', (d: any) => d.from({ o: 'written' }).select(({ o }: any) => ({ id: o.id })));
+
+        for (let at = 1; at <= length; at++)
+          chain = chain.cte(`c${at}`, (d: any) => {
+            const before = () => d.from({ [`s${at}`]: `c${at - 1}` }).select((y: any) => ({ id: y[`s${at}`].id }));
+
+            return d
+              .from({ [`a${at}`]: `c${at - 1}` })
+              .leftJoin({ [`b${at}`]: `c${at - 1}` }, (x: any) => x[`a${at}`].id.eq(x[`b${at}`].id))
+              .where((x: any) => x[`a${at}`].id.in(before()))
+              .select((x: any) => ({ id: x[`a${at}`].id }))
+              .distinct();
+          });
+
+        return t.id.in(chain.from({ z: `c${length}` }).select(({ z }: any) => ({ id: z.id })));
+      });
+
+    expect(work(14)).toBeLessThan(3000);
+    expect(work(40)).toBeLessThan(20_000);
+  });
+
+  // Every node it writes is frozen, so this counts what is written to judge the condition.
+  it('writes the sides of named unions only as far as it judges them', () => {
+    const work = (length: number): number => {
+      const db: any = databaseOf<WrittenTables>(connections);
+      let chain = db.cte('u0', (d: any) => d.from({ o: 'written' }).select(({ o }: any) => ({ id: o.id })));
+      let count = 0;
+
+      for (let at = 1; at <= length; at++)
+        chain = chain.cte(`u${at}`, (d: any) => {
+          const before = (name: string) => d.from({ [name]: `u${at - 1}` }).select((x: any) => ({ id: x[name].id }));
+
+          return before(`p${at}`).union(() => before(`q${at}`));
+        });
+      db.from('written').where((t: any) => {
+        const condition = t.id.in(
+          chain
+            .from({ q: `u${length}` })
+            .leftJoin({ l: 'written_links' }, ({ q, l }: any) => l.written_id.eq(q.id))
+            .where(({ q }: any) => q.id.isNotNull())
+            .select(({ q }: any) => ({ id: q.id })),
+        );
+        const id = nodeOf(t.id);
+
+        if (id?.kind !== 'column') throw new Error('no column');
+        const frozen = vi.spyOn(Object, 'freeze');
+
+        truth(nodeOf(condition)!, rowOf(connections.metadata(), 'written', id.source));
+        count = frozen.mock.calls.length;
+        frozen.mockRestore();
+
+        return condition;
+      });
+
+      return count;
+    };
+
+    expect(work(16)).toBeLessThan(work(8) * 4);
+    expect(work(40)).toBeLessThan(100_000);
   });
 
   it('is never looser than of the same condition written without them, and finds no row where it says none', async () => {
@@ -1181,18 +1383,37 @@ describe('judges each part once', () => {
 
     return select({ from, where: compare('eq', column(from, 'id'), param(1)) });
   };
+  /** Forty queries with a name, each of which left joins the one before to itself, asked for the ids of the last. */
+  const leftJoined = (): SelectNode => {
+    let named = cteNode('l0', select({ from: source('written', 'o', false), columns: [output('id', param(1) as never)] }));
+
+    for (let depth = 1; depth <= 40; depth++) {
+      const below = counted(named, 'query');
+      const [first, second] = [cteSource(below, 'a'), cteSource(below, 'b')];
+      const on = compare('eq', column(first, 'id'), column(second, 'id'));
+
+      named = cteNode(
+        `l${depth}`,
+        select({ from: first, joins: [join('left', second, on)], columns: [output('id', column(first, 'id'))] }),
+      );
+    }
+
+    const from = cteSource(named, 'x');
+
+    return select({ from, columns: [output('id', column(from, 'id'))] });
+  };
   /**
    * Forty queries with a name, each the one before put together with itself, and a condition on a column of the last. The column is the same
    * in every row, so that no walk of it ends at its first part.
    */
-  const unions = (selected: boolean): SelectNode => {
+  const unions = (selected: boolean, operator: 'union' | 'except' | 'intersect' = 'union'): SelectNode => {
     let named = cteNode('q0', select({ from: source('written', 'o', false), columns: [output('id', param(1) as never)] }));
 
     for (let depth = 1; depth <= 40; depth++) {
       const below = counted(named, 'query');
       const half = (alias: string) => select({ from: cteSource(below, alias) });
 
-      named = cteNode(`q${depth}`, select({ from: combined('union', half('a'), half('b')) }));
+      named = cteNode(`q${depth}`, select({ from: combined(operator, half('a'), half('b')) }));
     }
 
     const from = cteSource(named, 'x');
@@ -1281,6 +1502,18 @@ describe('judges each part once', () => {
     ['of the filter of a relation, for the related row', () => truth(...related())],
     ['of a column of queries with a name put together', () => truth(inQuery(column(table, 'id'), unions(true)), { ...row })],
     ['of the columns they give, where none is selected', () => truth(inQuery(column(table, 'id'), unions(false)), { ...row })],
+    [
+      'of whether except() over queries with a name finds none',
+      () => truth(existsNode(unions(true, 'except')), { ...row }, true),
+    ],
+    [
+      'of a list of what intersect() over queries with a name leaves, negated',
+      () => truth(inQuery(column(table, 'id'), unions(true, 'intersect')), { ...row }, true),
+    ],
+    [
+      'of a list of forty left joins over queries with a name',
+      () => truth(inQuery(column(table, 'id'), leftJoined()), { ...row }),
+    ],
     [
       'of the columns that queries with a name take by all() of two',
       () => truth(inQuery(column(table, 'id'), joined()), { ...row }),

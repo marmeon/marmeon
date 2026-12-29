@@ -12,6 +12,8 @@ import type { ColumnClass } from './operands.ts';
 export interface Dialect {
   readonly driver: Driver;
   quote(name: string): string;
+  /** Letters at which `lower()` ends a text, each with the one that stands for it in a search. */
+  readonly cutsAt: readonly (readonly [string, string])[];
   placeholder(position: number): string;
   /** How a time is bound. */
   time(at: Date): unknown;
@@ -215,6 +217,7 @@ export const DIALECTS: Record<Driver, Dialect> = {
   sqlite: {
     driver: 'sqlite',
     quote: quoted('"'),
+    cutsAt: [],
     keepsName: () => true,
     placeholder: () => '?',
     time: (at) => at.toISOString(),
@@ -245,6 +248,7 @@ export const DIALECTS: Record<Driver, Dialect> = {
   pgsql: {
     driver: 'pgsql',
     quote: quoted('"'),
+    cutsAt: [],
     keepsName: (name, encoding) => !pgMayCut(name, encoding),
     placeholder: (position) => `$${position}`,
     // Text, not a `Date`: `pg` writes one in the local zone of the process.
@@ -275,6 +279,12 @@ export const DIALECTS: Record<Driver, Dialect> = {
     driver: 'mysql',
     // Backticks quote in every `sql_mode`.
     quote: quoted('`'),
+    // Of all code points, these two are replaced before `lower()`, so that the text behind them is searched too. Held by
+    // reads.test.ts.
+    cutsAt: [
+      ['\u023a', '\u2c65'],
+      ['\u023e', '\u2c66'],
+    ],
     keepsName: () => true,
     placeholder: () => '?',
     time: (at) => new Date(at.getTime()),

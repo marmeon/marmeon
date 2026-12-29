@@ -17,9 +17,16 @@ type OneRow<T> = unknown extends T
     ? unknown
     : { readonly 'sql<…> names what one row holds, such as sql<{ id: number }>': never };
 
-/** Where a query starts. `Read` are the tables it reads, `Write` those it inserts into, updates and deletes from. */
-export interface QueryRoot<Read, Write> extends Reads<Read>, Writes<Write> {
+/** Where a query of a module starts. `Read` are the tables it reads, `Write` those it inserts into, updates and deletes from. */
+export interface ModuleRoot<Read, Write> extends Reads<Read>, Writes<Write> {
   readonly [WRITES]?: Write;
+}
+
+/**
+ * Where a query starts, with whole statements beside it. A module's database has none: nobody reads their text for the tables a module
+ * may touch.
+ */
+export interface QueryRoot<Read, Write> extends ModuleRoot<Read, Write> {
   /**
    * The rows of a whole statement in `sql`, as they come from a raw query. Nobody reads its text: not for secret columns, and not for
    * the tables a module may touch. See `docs/query-builder.md#your-own-sql`.
@@ -43,17 +50,19 @@ export type WritableTables<All, Owners, M extends string> = {
 
 /**
  * The default connection with the query builder of this entry point, typed by the app's tables: `constructor(db: Database)`. With
- * the name of a module it reads the module's own tables and those other modules expose, and writes only its own; the boundary is a type. A statement joins
- * an open transaction. See `docs/query-builder.md#getting-the-database`.
+ * the name of a module it reads the module's own tables and those other modules expose, writes only its own and sends no whole
+ * statement; the boundary is a type, the object is the same. A statement joins an open transaction. See
+ * `docs/query-builder.md#getting-the-database`.
  */
 export type Database<M extends keyof Modules & string = never> = [M] extends [never]
   ? QueryRoot<Tables, Tables>
-  : QueryRoot<ReadsOf<ModuleTables<Tables, TableOwners, ExposedTables, M>>, WritableTables<Tables, TableOwners, M>>;
+  : ModuleRoot<ReadsOf<ModuleTables<Tables, TableOwners, ExposedTables, M>>, WritableTables<Tables, TableOwners, M>>;
 export const Database = token<QueryRoot<Tables, Tables>>('@marmeon/database/query Database');
 
 /**
  * The query builder on another connection (`databaseOf(connections, 'reporting')`), on a transaction's handle (`databaseOf(trx)`) or on
- * the connection a class has already (`databaseOf(this.db)`). Without a name, or with `undefined`, `Connections` gives the `default`
+ * the connection a class has already (`databaseOf(this.db)`). A module's database of `@marmeon/database` keeps its boundary and gives
+ * no whole statements. Without a name, or with `undefined`, `Connections` gives the `default`
  * connection. It throws at once for a connection name that is not configured, and with a `TypeError` for a name that is no text,
  * a name beside a handle, a handle without Marmeon's plugins or with another one, and anything else. See
  * `docs/query-builder.md#getting-the-database`.
@@ -61,7 +70,7 @@ export const Database = token<QueryRoot<Tables, Tables>>('@marmeon/database/quer
 export function databaseOf<DB = Tables>(connections: Connections, name?: string): QueryRoot<ReadsOf<DB>, WritesOf<DB>>;
 export function databaseOf<All, Owners, Exposed, M extends string, Foreign>(
   database: ModuleDatabase<All, Owners, Exposed, M, Foreign>,
-): QueryRoot<ReadsOf<ModuleTables<All, Owners, Exposed, M>, All>, WritableTables<All, Owners, M>>;
+): ModuleRoot<ReadsOf<ModuleTables<All, Owners, Exposed, M>, All>, WritableTables<All, Owners, M>>;
 export function databaseOf<DB>(connection: Connection<DB> | Transaction<DB>): QueryRoot<ReadsOf<DB>, WritesOf<DB>>;
 export function databaseOf(given: unknown, name?: unknown): Reads<any> & Writes<any> {
   if (given instanceof Connections) {
@@ -86,5 +95,6 @@ export function databaseOf(given: unknown, name?: unknown): Reads<any> & Writes<
   return databaseOn(() => given);
 }
 
-const isHandle = (given: unknown): given is Connection<any> =>
+/** @internal A connection or the handle of a transaction. */
+export const isHandle = (given: unknown): given is Connection<any> =>
   typeof given === 'object' && given !== null && typeof (given as { getExecutor?: unknown }).getExecutor === 'function';

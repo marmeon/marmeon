@@ -113,15 +113,17 @@ export function checkNamed(secret: boolean, label: string, naming: Naming, posit
 
 const CHOSEN = {
   order:
-    'orderBy() takes an aggregate of rows that a reveal() chose or gave. The order of the rows then tells what a secret holds: select it, and sort in your code.',
+    'orderBy() takes an aggregate of rows that a reveal() chose or gave, or something of a source that an outer join leaves empty by what a reveal() says. The order of the rows then tells what a secret holds: select it, and sort in your code.',
   distinct:
-    'distinct() compares an aggregate of rows that a reveal() chose or gave. The rows that are left then tell what a secret holds: select it without distinct(), and compare in your code.',
+    'distinct() compares an aggregate of rows that a reveal() chose or gave, or something of a source that an outer join leaves empty by what a reveal() says. The rows that are left then tell what a secret holds: select it without distinct(), and compare in your code.',
+  group:
+    'groupBy() takes something of a source that an outer join leaves empty by what a reveal() says, in its on or in the query it joins. The groups then tell what a secret holds: select it, and group in your code.',
   set: 'union(), intersect() and except() compare every column of their queries, and one of these holds an aggregate of rows that a reveal() chose or gave, or what the on of an outer join with reveal() decides. The rows that are left then tell what a secret holds: put the rows together with unionAll(), and compare in your code.',
   recursion:
     'recursiveCte() compares every column with the rows before, and one of these holds an aggregate of rows that a reveal() chose or gave, or what the on of an outer join with reveal() decides. The rows that are left then tell what a secret holds: read the secret with a query of its own, by the keys the recursion gives.',
 } as const;
 
-/** Refuses what would sort or compare by an aggregate over rows that a `reveal()` chose. */
+/** Refuses what would sort, group or compare by what tells a secret: an aggregate, or what an outer join leaves empty by it. */
 export function refuseChosen(position: keyof typeof CHOSEN): never {
   throw new TypeError(withCode('D9', `${CHOSEN[position]} ${NOT_SENT}`));
 }

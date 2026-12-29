@@ -698,8 +698,8 @@ describe.each(drivers)('a secret column in every part of a tree, on %s', (driver
 
   const run = (query: SelectNode | WriteNode) =>
     query.kind === 'select'
-      ? runStatement(db, 'select', (metadata) => render(query, metadata))
-      : runStatement(db, 'write', (metadata) => renderWrite(query, metadata));
+      ? runStatement(db, 'select', (metadata) => render(query, metadata), { of: {} })
+      : runStatement(db, 'write', (metadata) => renderWrite(query, metadata), { of: {} });
 
   async function judge({ path, place, leaf, wrappers, query }: Tree): Promise<void> {
     const refusal = refusalOf({ place, leaf, wrappers });
@@ -807,7 +807,7 @@ describe.each(drivers)('a secret column in every part of a tree, on %s', (driver
     const read = select({ from: table, columns: [output('x', column(table, 'n'))] });
 
     log.length = 0;
-    await expect(run(sorted)).rejects.toThrow('[marmeon:D9] orderBy() takes an aggregate of rows that a reveal() chose or gave.');
+    await expect(run(sorted)).rejects.toThrow('[marmeon:D9] orderBy() takes an aggregate of rows that a reveal() chose or gave');
     await expect(run(read)).rejects.toThrow('[marmeon:D9]');
     expect(log).toEqual([]);
   });

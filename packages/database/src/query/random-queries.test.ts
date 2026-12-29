@@ -1,0 +1,216 @@
+// Small random statements, each compared with what `__fixtures__/random-model.ts` says of the same rows. The same numbers give the same
+// statements in every run. The cases on Postgres and MySQL run in `pnpm test:pgsql` and `pnpm test:mysql`, which set
+// MARMEON_TEST_PGSQL_URL and MARMEON_TEST_MYSQL_URL.
+//
+// A failure names its seed. One alone: MARMEON_TEST_RANDOM_SEED=1979 MARMEON_TEST_RANDOM_COUNT=1. Many: another first seed and a larger
+// count, on a server of your own.
+import { sql } from 'kysely';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { drivers } from '../__fixtures__/databases.ts';
+import type { Connections } from '../connections.ts';
+import { TABLES } from './__fixtures__/random-model.ts';
+import { joinedStatement, randomStatement } from './__fixtures__/random-queries.ts';
+import { repositoryDiffers } from './__fixtures__/random-repository.ts';
+import { comparerOf, seed } from './__fixtures__/random-run.ts';
+import { migrated } from './__fixtures__/written.ts';
+import { databaseOf } from './index.ts';
+
+const given = (name: string): number | undefined => {
+  const text = process.env[name];
+
+  if (!text) return undefined;
+  if (!/^[1-9]\d{0,8}$/.test(text)) throw new RangeError(`${name} is a whole number from 1 on, not ${text}.`);
+
+  return Number(text);
+};
+const FIRST = given('MARMEON_TEST_RANDOM_SEED');
+const COUNT = given('MARMEON_TEST_RANDOM_COUNT');
+/** Only the run that everybody has says that every form was built often enough. */
+const usual = FIRST === undefined && COUNT === undefined;
+const seeds = (count: number): number[] => Array.from({ length: COUNT ?? count }, (_, index) => (FIRST ?? 1) + index);
+const timeout = 120_000 + (COUNT ?? 0) * 20;
+
+/** In at least so many statements each was built, or made a difference: about half of what the usual run has. */
+const LEAST: Readonly<Record<number, readonly string[]>> = {
+  500: ['where decides', 'leftJoin decides', 'orderBy', 'compare', 'coalesce', 'rows'],
+  250: [
+    'innerJoin',
+    'groupBy',
+    'inQuery',
+    'exists',
+    'asValue',
+    'not',
+    'no rows',
+    'limit decides',
+    'query in from()',
+    'orderBy with nulls',
+    'in',
+    'constant',
+  ],
+  150: [
+    'rightJoin decides',
+    'count',
+    'having',
+    'distinct',
+    'offset',
+    'in() of a query is null',
+    'in() of a query is true',
+    'not is null',
+    'contains',
+    'isNull',
+    'isNotNull',
+  ],
+  80: [
+    'union',
+    'unionAll',
+    'intersect',
+    'except',
+    'update',
+    'delete',
+    'groupBy decides',
+    'has',
+    'rows in an order',
+    'max',
+    'min',
+    'and is null',
+    'notIn is null',
+  ],
+  40: [
+    'cte',
+    'recursiveCte',
+    'recursion',
+    'union decides',
+    'unionAll decides',
+    'distinct decides',
+    'update decides',
+    'delete decides',
+    'sum',
+    'or is null',
+    'has() is true',
+    'has() is false',
+  ],
+  15: [
+    'having decides',
+    'intersect decides',
+    'except decides',
+    'foreign keys decides',
+    'related',
+    'countOf',
+    'maxDepth',
+    'recursion of several steps',
+    'NULL in count() decides',
+  ],
+  5: ['many', 'one', 'where of a relation decides', 'soft deletes decides', 'NULL in max() decides', 'NULL in min() decides'],
+};
+/** Each form of {@link joinedStatement}. */
+const FORMS = [
+  'known key beside or() of an outer join',
+  'contradicting values in the on of an outer join',
+  'joins of queries, once for each row',
+  'named query with a join, counted for each row',
+  'list in the on of an outer join',
+  'joined queries of one table, once for each row',
+];
+/** Each form of the merged {@link joinedStatement}. */
+const MERGED = [
+  'condition outside a computed query with an outer join',
+  'exists() of a named query with an outer join',
+  'exists() of a named query without an outer join',
+];
+const HOLDERS = ['own', 'using', 'transaction', 'linked'];
+const CALLS = [
+  'find',
+  'exists',
+  'count',
+  'pluck',
+  'query',
+  'chunk',
+  'update',
+  'tryUpdate',
+  'delete',
+  'restore',
+  'forceDelete',
+  'query().withTrashed()',
+];
+
+/** Runs every seed, and shows the first few that differ. */
+async function each(numbers: readonly number[], differs: (seed: number) => Promise<string | undefined>): Promise<void> {
+  const failures: string[] = [];
+
+  for (const number of numbers) {
+    // A statement that cannot be built, and an error of the model, name their seed too.
+    const failure = await differs(number).catch((error: unknown) => (error instanceof Error ? error.stack : `${error}`));
+
+    if (failure) failures.push(`Seed ${number}\n${failure}`);
+    if (failures.length === 3) break;
+  }
+
+  expect(failures.join('\n\n')).toBe('');
+}
+
+describe.each(drivers)('random statements, on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+
+  beforeAll(async () => {
+    ({ connections, close } = await migrated(driver, 'random', 'random'));
+    await seed(databaseOf(connections));
+    // MySQL counts the rows of a table again when it likes, and takes another plan then: a seed would fail in one run and not in the next.
+    if (driver === 'mysql')
+      for (const table of Object.keys(TABLES)) {
+        await sql.raw(`alter table ${table} stats_auto_recalc = 0`).execute(connections.get());
+        await sql.raw(`analyze table ${table}`).execute(connections.get());
+      }
+  });
+  afterAll(() => close());
+
+  it('give what SQL says, and change the rows it says', { timeout }, async () => {
+    const { compare, counts, stop } = comparerOf(connections, driver);
+
+    try {
+      await each(seeds(2000), (number) => compare(randomStatement(number)));
+    } finally {
+      stop();
+    }
+
+    if (!usual) return;
+    const rare = Object.entries(LEAST).flatMap(([least, names]) =>
+      names
+        .filter((name) => (counts.get(name) ?? 0) < Number(least))
+        .map((name) => `${name}: ${counts.get(name) ?? 0} of ${least}`),
+    );
+    const refused = [...counts.keys()].filter((name) => name.startsWith('refused'));
+
+    expect(rare).toEqual([]);
+    expect(refused).toHaveLength(driver === 'mysql' ? 2 : 0);
+    expect(counts.get('fullJoin decides') ?? 0).toBeGreaterThanOrEqual(driver === 'mysql' ? 0 : 50);
+  });
+
+  it('give what SQL says of joins over an outer join and of queries inside queries', { timeout }, async () => {
+    const { compare, counts, stop } = comparerOf(connections, driver);
+
+    try {
+      await each(seeds(1500), (number) => compare(joinedStatement(number)));
+      await each(seeds(450), (number) => compare(joinedStatement(number, true)));
+    } finally {
+      stop();
+    }
+
+    if (!usual) return;
+    expect([...FORMS, ...MERGED].filter((form) => (counts.get(form) ?? 0) < 100)).toEqual([]);
+  });
+
+  it('keep to an overridden query(), whatever object of the repository is asked', { timeout }, async () => {
+    const counts = new Map<string, number>();
+    const counted = (what: string) => void counts.set(what, (counts.get(what) ?? 0) + 1);
+
+    await each(seeds(300), (number) => repositoryDiffers(connections, number, counted));
+    if (!usual) return;
+    const rare = CALLS.flatMap((call) => [
+      ...HOLDERS.filter((holder) => (counts.get(`${holder}: ${call}`) ?? 0) < 8).map((holder) => `${holder}: ${call}`),
+      ...((counts.get(`${call} beside a row that is left out`) ?? 0) < 30 ? [call] : []),
+    ]);
+
+    expect(rare).toEqual([]);
+  });
+});

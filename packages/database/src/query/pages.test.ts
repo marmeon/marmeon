@@ -10,7 +10,7 @@ import {
   type CursorValue,
 } from '../pagination.ts';
 import { kin, SECRET, type KinTables } from './__fixtures__/kin.ts';
-import { coalesce, exists, sql } from './builder.ts';
+import { and, coalesce, exists, sql } from './builder.ts';
 import { databaseOf } from './database.ts';
 import { cursorPaginate, paginate } from './pages.ts';
 import { all, countOf, has, related } from './relations.ts';
@@ -473,7 +473,7 @@ describe.each(drivers)('pages, on %s', (driver) => {
         const read: unknown[] = [];
 
         for (let page = 1; ; page++) {
-          const { data, meta } = await paginate(db(), query, { page, perPage: 9 });
+          const { data, meta } = await paginate(query, { page, perPage: 9 });
 
           expect(meta, name).toEqual({
             page,
@@ -512,13 +512,12 @@ describe.each(drivers)('pages, on %s', (driver) => {
         for (const page of [1, 9, 10]) {
           const request = { page, perPage: 7 };
 
-          expect(await paginate(db(), ours, request), `page ${page}`).toEqual(await pageInNumbers(kysely(), theirs, request));
+          expect(await paginate(ours, request), `page ${page}`).toEqual(await pageInNumbers(kysely(), theirs, request));
         }
     });
 
     it('counts without the order and the selection, where they decide nothing', async () => {
       await paginate(
-        db(),
         db()
           .from('cells')
           .where((c: any) => c.id.gt(3))
@@ -540,11 +539,11 @@ describe.each(drivers)('pages, on %s', (driver) => {
         .orderBy((c: any) => c.id);
 
       for (const perPage of [1, 50, 100, Number.MAX_SAFE_INTEGER])
-        expect(await paginate(db(), query, { page, per_page: perPage })).toEqual({
+        expect(await paginate(query, { page, per_page: perPage })).toEqual({
           data: [],
           meta: { page, perPage, total: 60, lastPage: Math.ceil(60 / perPage), from: null, to: null },
         });
-      expect((await paginate(db(), query, { perPage: Number.MAX_SAFE_INTEGER })).data).toHaveLength(60);
+      expect((await paginate(query, { perPage: Number.MAX_SAFE_INTEGER })).data).toHaveLength(60);
       expect(
         (await cursorPaginate(db().from('cells'), { column: 'id', perPage: Number.MAX_SAFE_INTEGER, encrypter } as any)).data,
       ).toHaveLength(60);
@@ -600,12 +599,24 @@ describe.each(drivers)('what a page takes and refuses, on %s', (driver) => {
     expect(
       (
         await paginate(
-          db(),
           query.orderBy((u) => u.id),
           { perPage: 1 },
         )
       ).meta.total,
     ).toBe(whole.length);
+  });
+
+  it('refuses a cursor column of a side that a secret leaves empty', async () => {
+    const query = untyped()
+      .from({ a: 'twin_users' })
+      .leftJoin({ b: 'twin_users' }, ({ a: one, b }: any) => and(b.id.eq(one.id), b.token.reveal().isNotNull()))
+      .select(({ a: one, b }: any) => ({ id: one.id, other: b.id }));
+
+    await refuses(
+      () => read(query, { column: 'other' }),
+      'or something of a source that an outer join leaves empty by what a reveal() says',
+    );
+    expect((await read(query)).data).toHaveLength(2);
   });
 
   it('leaves out an order the query has, and hidden values', async () => {
@@ -681,12 +692,11 @@ describe.each(drivers)('what a page takes and refuses, on %s', (driver) => {
             .select(({ k }, fn) => ({ id: k.user_id, n: fn.count() })),
           { column: 'n' },
         ),
-      'orderBy() takes an aggregate of rows that a reveal() chose or gave.',
+      'orderBy() takes an aggregate of rows that a reveal() chose or gave',
     );
     await refuses(
       () =>
         paginate(
-          db(),
           keys()
             .orderBy((k) => (k.token as any).reveal())
             .select((k) => ({ id: k.user_id })),
@@ -797,14 +807,11 @@ describe.each(drivers)('what a page takes and refuses, on %s', (driver) => {
     );
     await refuses(() => read(users(), { column: ['constructor'] }), 'orders by "constructor", but the query does not select it');
     await refuses(() => read(db().from({ u: 'twin_users' })), 'cursorPaginate() takes a query that knows what it selects');
-    await refuses(
-      () => paginate(db(), db().from({ u: 'twin_users' }) as any),
-      'paginate() takes a query that knows what it selects',
-    );
+    await refuses(() => paginate(db().from({ u: 'twin_users' }) as any), 'paginate() takes a query that knows what it selects');
     await refuses(() => read(undefined), 'cursorPaginate() takes a query, not undefined.');
     await refuses(() => read(connections.get<any>().selectFrom('twin_users').selectAll()), 'The two builders do not mix');
     await refuses(
-      () => paginate(db(), connections.get<any>().selectFrom('twin_users').selectAll() as any),
+      () => paginate(connections.get<any>().selectFrom('twin_users').selectAll() as any),
       'The two builders do not mix',
     );
   });
@@ -821,7 +828,7 @@ describe.each(drivers)('what a page takes and refuses, on %s', (driver) => {
       [users().forUpdate(), locks],
     ] as const) {
       await refuses(() => read(query), new TypeError(message('cursorPaginate')));
-      await refuses(() => paginate(db(), query), new TypeError(message('paginate')));
+      await refuses(() => paginate(query), new TypeError(message('paginate')));
     }
 
     // The way the message names.
@@ -833,7 +840,6 @@ describe.each(drivers)('what a page takes and refuses, on %s', (driver) => {
 
     expect(
       await paginate(
-        db(),
         db()
           .from({ q: five })
           .orderBy(({ q }) => q.id)
@@ -848,10 +854,10 @@ describe.each(drivers)('what a page takes and refuses, on %s', (driver) => {
 
   it('refuses page numbers and sizes that are none, and a direction that is none', async () => {
     for (const wrong of [0, -1, 1.5, NaN, Infinity, 2 ** 53, '2', null, {}, []]) {
-      await refuses(() => paginate(db(), users(), { page: wrong } as any), 'page must be a whole number ≥ 1');
+      await refuses(() => paginate(users(), { page: wrong } as any), 'page must be a whole number ≥ 1');
       if (wrong !== null)
-        await refuses(() => paginate(db(), users(), { per_page: wrong } as any), 'perPage must be a whole number ≥ 1');
-      await refuses(() => paginate(db(), users(), { perPage: wrong } as any), 'perPage must be a whole number ≥ 1');
+        await refuses(() => paginate(users(), { per_page: wrong } as any), 'perPage must be a whole number ≥ 1');
+      await refuses(() => paginate(users(), { perPage: wrong } as any), 'perPage must be a whole number ≥ 1');
       await refuses(() => read(users(), { perPage: wrong }), 'perPage must be a whole number ≥ 1');
       // As the function of the other builder refuses them.
       const theirs = () =>
@@ -945,27 +951,18 @@ describe.each(drivers)('what a page takes and refuses, on %s', (driver) => {
     ]);
   });
 
-  it('takes the database and the query of one connection', async () => {
-    const other = await freshConnections('sqlite', { managed: false });
+  it('says that it takes the query alone', async () => {
+    const taken = new TypeError(
+      'paginate() of `@marmeon/database/query` takes the query first: paginate(query, ctx.query). The query was not sent.',
+    );
 
-    try {
-      await refuses(
-        () => paginate(databaseOf(other.connections), users()),
-        new TypeError(
-          'paginate() got a query of another connection than its database: give it the database the query was built on. The query was not sent.',
-        ),
-      );
-      await refuses(
-        () => paginate(connections.get() as any, users()),
-        new TypeError(
-          'paginate() of `@marmeon/database/query` takes the `Database` of that entry point first: databaseOf(connection) makes one. The query was not sent.',
-        ),
-      );
-      await refuses(() => paginate(undefined as any, users()), 'takes the `Database` of that entry point first');
-      await refuses(() => paginate(users() as any, users()), 'A query cannot be used as a value');
-    } finally {
-      await other.close();
-    }
+    await refuses(() => paginate(db() as any, users() as any), taken);
+    await refuses(() => paginate(connections.get() as any, users() as any), taken);
+    await refuses(() => paginate(connections as any, users() as any), taken);
+    await refuses(() => paginate(undefined as any), 'paginate() takes a query');
+    await connections.transaction(async () => {
+      await refuses(() => paginate(connections.get() as any, users() as any), taken);
+    });
   });
 
   it('reads both statements in the transaction the query was built on', async () => {
@@ -979,26 +976,24 @@ describe.each(drivers)('what a page takes and refuses, on %s', (driver) => {
           const inside = databaseOf<KinTables>(trx as any);
 
           await inside.insertInto('kin_docs').values({ id: '019a0000-0000-7000-8000-0000000000c9', title: 'z' }).run();
-          for (const given of [inside, db()])
-            expect(
-              (
-                await paginate(
-                  given,
-                  inside.from('kin_docs').orderBy((d) => d.id),
-                  { perPage: 9 },
-                )
-              ).meta,
-            ).toMatchObject({
-              total: 3,
-              to: 3,
-            });
+          expect(
+            (
+              await paginate(
+                inside.from('kin_docs').orderBy((d) => d.id),
+                { perPage: 9 },
+              )
+            ).meta,
+          ).toMatchObject({
+            total: 3,
+            to: 3,
+          });
           expect((await cursorPaginate(inside.from('kin_docs'), { column: 'title', perPage: 9, encrypter })).data).toHaveLength(
             3,
           );
           throw undone;
         }),
     ).rejects.toBe(undone);
-    expect((await paginate(db(), db().from('kin_docs'))).meta.total).toBe(2);
+    expect((await paginate(db().from('kin_docs'))).meta.total).toBe(2);
   });
 
   it('checks the options of a cursor page before anything is sent', async () => {
@@ -1168,7 +1163,7 @@ describe.each(drivers)('what a page takes and refuses, on %s', (driver) => {
       const rest = await read(users(), { column: 'seen_at', perPage: 9, cursor: meta.nextCursor });
 
       expect([...data, ...rest.data]).toEqual(whole);
-      expect((await paginate(db(), users())).meta.total).toBe(5);
+      expect((await paginate(users())).meta.total).toBe(5);
       await expect(read(users(), { column: 'seen_at', cursor: await made('seen_at,id', [7.5, 'x']) })).rejects.toBeInstanceOf(
         InvalidCursorError,
       );

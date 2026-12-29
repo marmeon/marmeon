@@ -23,9 +23,10 @@ export async function* streamedRows(
   db: Kysely<any>,
   write: Writer,
   signal: AbortSignal | undefined,
+  of: object,
 ): AsyncGenerator<Record<string, unknown>, void, undefined> {
   signal?.throwIfAborted();
-  const chunks = streamStatement(db, write, 1, optional(signal));
+  const chunks = streamStatement(db, write, 1, { ...optional(signal), of });
   let closing: Promise<unknown> | undefined;
   // Behind a read that is under way, else at once.
   const close = () => (closing ??= Promise.resolve(chunks.return?.()));

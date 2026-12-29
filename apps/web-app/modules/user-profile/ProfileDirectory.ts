@@ -4,8 +4,7 @@ import type { RouteBinder } from '@marmeon/http';
 /**
  * The module's read model: people with their last sign-in and links. It opts into module boundaries
  * (`Database<'user-profile'>`): `users` belongs to auth, which exposes it for reading only;
- * `login_activity` and `profile_links` are this module's own tables. The boundary holds for the queries you build, not for a whole
- * statement in `sql`. Each read is one query — relations are eager-loaded (no N+1). Also a route binder:
+ * `login_activity` and `profile_links` are this module's own tables. Each read is one query — relations are eager-loaded (no N+1). Also a route binder:
  * `Route.bind('user', ProfileDirectory)`.
  */
 export class ProfileDirectory implements RouteBinder<Profile> {
@@ -146,7 +145,6 @@ export class ProfileDirectory implements RouteBinder<Profile> {
       }));
     const sorted = sort.endsWith('name') ? query.orderBy((user) => user.name, direction) : query;
     return paginate(
-      this.#db,
       sorted.orderBy((user) => user.id, direction),
       { page, per_page },
     );

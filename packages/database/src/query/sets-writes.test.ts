@@ -3,7 +3,7 @@ import { appOf, drivers, freshConnections } from '../__fixtures__/databases.ts';
 import type { Connections } from '../connections.ts';
 import { Migrator } from '../migrations/migrator.ts';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
-import { and, coalesce, exists, not, sql } from './builder.ts';
+import { and, coalesce, exists, not, or, sql } from './builder.ts';
 import { constant } from './constant.ts';
 import { databaseOf } from './database.ts';
 
@@ -580,6 +580,238 @@ describe.each(drivers)('a write with queries put together, on %s', (driver) => {
     await expect(db.deleteFrom('twin_posts').where(condition).run()).rejects.toThrow(EVERY_ROW);
     await expect(db.update('twin_posts').set({ title: 'x' }).where(condition).run()).rejects.toThrow(EVERY_ROW);
     expect(await stored()).toEqual(POSTS);
+  });
+
+  /** The posts by their ids and authors, and the users by their ids, in one query that a join reads. */
+  const both = (swapped = false) => {
+    const posts = () =>
+      db.from({ o: 'twin_posts' }).select(({ o }: any) => ({ id: o.id, p: o.user_id, v: o.views, kind: constant(1) }));
+    const authors = () =>
+      db.from({ u: 'twin_users' }).select(({ u }: any) => ({ id: u.id, p: u.id, v: constant(9), kind: constant(2) }));
+
+    return swapped ? authors().union(() => posts()) : posts().union(() => authors());
+  };
+  const joinedIds = (read: () => any, condition: (q: any) => unknown) =>
+    db
+      .from({ q: read() })
+      .leftJoin({ l: 'twin_users' }, ({ q, l }: any) => l.id.eq(q.id))
+      .where(({ q }: any) => condition(q))
+      .select(({ q }: any) => ({ id: q.id }));
+  const through = () => db.from({ r: both() }).select(({ r }: any) => ({ id: r.id, p: r.p, v: r.v, kind: r.kind }));
+
+  // SECURITY: what a side filters and which column it gives are judged together.
+  it.each<[string, (q: any) => unknown, () => any, number[]]>([
+    ['isNotNull() of what one side holds NULL in', (q) => q.p.isNotNull(), () => both(), [4]],
+    ['the same with the sides changed', (q) => q.p.isNotNull(), () => both(true), [4]],
+    ['a comparison that a side holds a constant in', (q) => q.v.gt(2), () => both(), [5]],
+    ['the same, read through another query', (q) => q.p.isNotNull(), through, [4]],
+  ])('allows a delete by a joined union where its filter leaves out rows: %s', async (_, condition, read, left) => {
+    await db
+      .deleteFrom('twin_posts')
+      .where((p: any) => p.id.in(joinedIds(read, condition)))
+      .run();
+
+    expect((await stored()).map(({ id }) => id)).toEqual(left);
+  });
+
+  /** The post whose key the row holds, asked through a derived table that names that row. */
+  const held = (q: any) =>
+    exists(
+      db
+        .from({
+          d: db
+            .from({ c: 'twin_posts' })
+            .where(({ c }: any) => c.id.eq(q.v))
+            .select(({ c }: any) => ({ id: c.id })),
+        })
+        .select(({ d }: any) => ({ id: d.id })),
+    );
+  const plainIds = (read: () => any, condition: (q: any) => unknown) =>
+    db
+      .from({ q: read() })
+      .where(({ q }: any) => condition(q))
+      .select(({ q }: any) => ({ id: q.id }));
+
+  // SECURITY: a filter in a derived table that names the row of the reader leaves out rows like any other.
+  it.each<[string, (q: any) => unknown, number[]]>([
+    ['exists()', held, [1, 3]],
+    ['not() of exists()', (q) => not(held(q)), [4, 5]],
+  ])('allows a delete by a union whose filter asks %s of a derived table that names the row', async (_, condition, left) => {
+    for (const read of [joinedIds, plainIds]) {
+      await db.deleteFrom('twin_posts').all().run();
+      await db.insertInto('twin_posts').values(POSTS).run();
+      await db
+        .deleteFrom('twin_posts')
+        .where((p: any) => p.id.in(read(both, condition)))
+        .run();
+      expect((await stored()).map(({ id }) => id)).toEqual(left);
+    }
+  });
+
+  it.each<[string, (q: any) => unknown]>([
+    ['nothing of it leaves out a row', (q) => q.kind.isNotNull()],
+    ['not() of it', (q) => not(q.kind.isNull())],
+  ])('refuses a delete by a joined union where %s', async (_, condition) => {
+    await expect(
+      db
+        .deleteFrom('twin_posts')
+        .where((p: any) => p.id.in(joinedIds(() => both(), condition)))
+        .run(),
+    ).rejects.toThrow(EVERY_ROW);
+    expect(await stored()).toEqual(POSTS);
+  });
+
+  // SECURITY: a full join inside the query keeps every row of its side, so what only leaves out the others is no filter.
+  it.runIf(driver !== 'mysql').each<[string, (q: any) => unknown]>([
+    ['isNotNull()', (q) => q.id.isNotNull()],
+    ['not(isNull())', (q) => not(q.id.isNull())],
+  ])('refuses a delete by %s of the side of a full join that is read and joined', async (_, condition) => {
+    const full = () =>
+      db
+        .from({ o: 'twin_posts' })
+        .fullJoin({ u: 'twin_users' }, ({ o, u }: any) => u.id.eq(o.user_id))
+        .select(({ o }: any) => ({ id: o.id }));
+
+    await expect(
+      db
+        .deleteFrom('twin_posts')
+        .where((p: any) => p.id.in(joinedIds(full, condition)))
+        .run(),
+    ).rejects.toThrow(EVERY_ROW);
+    expect(await stored()).toEqual(POSTS);
+  });
+
+  // SECURITY: the column is followed by its name in the query that is read, whatever the reader calls it.
+  it.runIf(driver !== 'mysql')('refuses a delete by the renamed side of a right join that is read and joined', async () => {
+    const right = () =>
+      db
+        .from({ u: 'twin_users' })
+        .rightJoin({ o: 'twin_posts' }, ({ o, u }: any) => u.id.eq(o.user_id))
+        .select(({ o }: any) => ({ id: o.id }));
+    const renamed = () =>
+      db
+        .from({ q: right() })
+        .leftJoin({ l: 'twin_users' }, ({ q, l }: any) => l.id.eq(q.id))
+        .where(({ q }: any) => q.id.isNotNull())
+        .select(({ q }: any) => ({ x: q.id }));
+
+    await expect(
+      db
+        .deleteFrom('twin_posts')
+        .where((p: any) => p.id.in(renamed()))
+        .run(),
+    ).rejects.toThrow(EVERY_ROW);
+    expect(await stored()).toEqual(POSTS);
+  });
+
+  // SECURITY: that every side of an intersect() gives every id does not say that what is left does.
+  it('refuses a delete by not() of in() whose own list leaves out what a joined intersect() holds', async () => {
+    const ids = () => db.from({ o: 'twin_posts' }).select(({ o }: any) => ({ id: o.id }));
+    const all = () =>
+      db
+        .from({ i: ids().intersect(ids) })
+        .leftJoin({ l: 'twin_users' }, ({ i, l }: any) => l.id.eq(i.id))
+        .select(({ i }: any) => ({ id: i.id }));
+    // Every id is in `all()`, so this list is empty and `not()` of it holds for every row.
+    const others = () =>
+      db
+        .from({ r: ids() })
+        .leftJoin({ m: 'twin_users' }, ({ r, m }: any) => m.id.eq(r.id))
+        .where(({ r }: any) => not(r.id.in(all())))
+        .select(({ r }: any) => ({ id: r.id }));
+
+    await expect(
+      db
+        .deleteFrom('twin_posts')
+        .where((p: any) => not(p.id.in(others())))
+        .run(),
+    ).rejects.toThrow(EVERY_ROW);
+    expect(await stored()).toEqual(POSTS);
+  });
+
+  // SECURITY: both queries read the table under one alias, and their columns are two all the same.
+  it('allows a delete whose filter compares a column with that of another query under the same alias', async () => {
+    const posts = () => db.from({ x: 'twin_posts' }).select(({ x }: any) => ({ id: x.id, user_id: x.user_id, views: x.views }));
+    const sameAuthor = (q: any) =>
+      db
+        .from({ r: posts() })
+        .where(({ r }: any) => r.user_id.eq(q.user_id))
+        .select(({ r }: any) => ({ id: r.id }));
+
+    await db
+      .deleteFrom('twin_posts')
+      .where((p: any) =>
+        p.id.in(
+          db
+            .from({ q: posts() })
+            .where(({ q }: any) => q.id.in(sameAuthor(q)))
+            .select(({ q }: any) => ({ id: q.id })),
+        ),
+      )
+      .run();
+
+    expect((await stored()).map(({ id }) => id)).toEqual([4]);
+  });
+
+  /** Each name is the one before, joined to itself and asked for in() of it: what the guard does doubles with every name. */
+  const asked = (length: number) => {
+    let chain = db.cte('c0', (d: any) => d.from({ o: 'twin_posts' }).select(({ o }: any) => ({ id: o.id })));
+
+    for (let at = 1; at <= length; at++)
+      chain = chain.cte(`c${at}`, (d: any) =>
+        d
+          .from({ [`a${at}`]: `c${at - 1}` })
+          .leftJoin({ [`b${at}`]: `c${at - 1}` }, (x: any) => x[`a${at}`].id.eq(x[`b${at}`].id))
+          .where((x: any) => x[`a${at}`].id.in(d.from({ [`s${at}`]: `c${at - 1}` }).select((y: any) => ({ id: y[`s${at}`].id }))))
+          .select((x: any) => ({ id: x[`a${at}`].id }))
+          .distinct(),
+      );
+
+    return chain.from({ z: `c${length}` }).select(({ z }: any) => ({ id: z.id }));
+  };
+
+  it.each<[string, (condition: any, p: any) => any]>([
+    ['as it is', (c) => c],
+    ['under not()', (c) => not(c)],
+    ['= false', (c) => c.eq(false)],
+    ['in coalesce()', (c) => coalesce(c, false)],
+    // What was not judged to the end stands for no filter, also beside one that is judged.
+    ['beside a key', (c, p) => and(p.id.eq(1), c)],
+  ])('refuses a condition that asks too many queries to be judged, and says so, %s', async (_, wrap) => {
+    const write = db.deleteFrom('twin_posts').where((p: any) => wrap(p.id.in(asked(14)), p));
+
+    await expect(write.run()).rejects.toThrow(/asks too many queries to be judged.*select the ids first/s);
+    await expect(write.run()).rejects.not.toThrow('all()');
+    expect(await stored()).toEqual(POSTS);
+  });
+
+  it.each<[string, (p: any) => unknown]>([
+    [
+      'a joined union of 130 queries',
+      (p) =>
+        p.id.in(
+          joinedIds(
+            () => Array.from({ length: 129 }).reduce((q: any) => q.union(() => both()), both()),
+            (q) => q.v.gt(2),
+          ),
+        ),
+    ],
+    [
+      'or() of 7 in() over a joined union of 20 queries',
+      (p) =>
+        or(
+          ...(Array.from({ length: 7 }, () =>
+            p.id.in(
+              joinedIds(
+                () => Array.from({ length: 19 }).reduce((q: any) => q.union(() => both()), both()),
+                (q) => q.v.gt(2),
+              ),
+            ),
+          ) as [any, ...any[]]),
+        ),
+    ],
+  ])('judges to the end what is only long: %s', async (_, condition) => {
+    await expect(db.deleteFrom('twin_posts').where(condition).run()).resolves.toBeGreaterThan(0);
   });
 
   /** What `in` gives of SQL: NULL where nobody can tell. */

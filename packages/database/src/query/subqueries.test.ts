@@ -550,8 +550,8 @@ describe.each(drivers)('a query inside another one, on %s', (driver) => {
       );
     });
 
-    const ORDERED = '[marmeon:D9] orderBy() takes an aggregate of rows that a reveal() chose or gave.';
-    const COMPARED = '[marmeon:D9] distinct() compares an aggregate of rows that a reveal() chose or gave.';
+    const ORDERED = '[marmeon:D9] orderBy() takes an aggregate of rows that a reveal() chose or gave';
+    const COMPARED = '[marmeon:D9] distinct() compares an aggregate of rows that a reveal() chose or gave';
     const readable = (name: string) => `[marmeon:D9] ${name} is a secret column`;
     const revealing = ({ u }: any) => u.token.reveal().eq('kept');
     /** The rows of each author, joined or chosen by a condition on the secret. */
