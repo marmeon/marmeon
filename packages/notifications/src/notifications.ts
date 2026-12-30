@@ -14,7 +14,7 @@ import type {
 } from './notification.ts';
 import { NotificationError, type NotificationRegistry, type RecipientRegistry } from './registry.ts';
 import type { NotificationStore } from './store.ts';
-import { toJson, validate } from './validate.ts';
+import { readData, storedData } from './validate.ts';
 
 /** When a notification is delivered (`send` only). */
 export interface SendOptions {
@@ -76,7 +76,7 @@ export interface PendingDelivery {
   readonly id: string;
   readonly notification: NotificationClass;
   readonly recipient: AnyRecipient;
-  /** The data — the output of the notification's `static schema`. */
+  /** The data — for the deliverer, the output of the notification's `static schema`. */
   readonly data: unknown;
 }
 
@@ -207,7 +207,7 @@ export class NotificationDeliverer {
   }
 }
 
-/** The data checked against the notification's schema — its output, ready for the channels (and as JSON for the queue). */
+/** The data as it is stored: JSON that the notification's schema reads. Never hand it to a channel; `readData` gives a channel its value. */
 export async function checkSend(
   registry: NotificationRegistry,
   recipients: RecipientRegistry,
@@ -235,13 +235,7 @@ export async function checkSend(
     }
   }
 
-  const value = await validate(
-    notification.schema,
-    data,
-    `${notification.name} (${notification.notification}) cannot be sent: its static schema rejects the data`,
-  );
-
-  return toJson(value, `The data of ${notification.name}`);
+  return storedData(notification.schema, data, `${notification.name} (${notification.notification})`);
 }
 
 /** The default `Notifications`: queues a job per recipient (`send`) or delivers in the calling scope (`sendNow`). */
@@ -273,7 +267,7 @@ export class NotificationSender implements Notifications {
   async send(recipient: Recipients, notification: unknown, data: unknown, options: SendOptions = {}): Promise<any> {
     const Class = notification as NotificationClass;
     const list = toList(recipient);
-    const json = await checkSend(this.#registry, this.#recipients, Class, list, data);
+    const stored = await checkSend(this.#registry, this.#recipients, Class, list, data);
     const ids: string[] = [];
 
     for (const one of list) {
@@ -281,7 +275,7 @@ export class NotificationSender implements Notifications {
         id: randomUUID(),
         notification: Class,
         recipient: { type: one.type, id: one.id },
-        data: json,
+        data: stored,
       };
 
       if (this.#app && sends.hasSubscribers)
@@ -296,20 +290,17 @@ export class NotificationSender implements Notifications {
   async sendNow(recipient: Recipients, notification: unknown, data: unknown): Promise<any> {
     const Class = notification as NotificationClass;
     const list = toList(recipient);
-    const json = await checkSend(this.#registry, this.#recipients, Class, list, data);
-    // Delivered from the data as the queue would carry it (JSON, checked again) — the same input as in a worker.
-    const value = await validate(Class.schema, json, `${Class.name} (${Class.notification})`);
+    const stored = await checkSend(this.#registry, this.#recipients, Class, list, data);
+    const deliveries: { recipient: AnyRecipient; data: unknown }[] = [];
+
+    // Read as a worker reads it, a value per recipient, all before the first delivery.
+    for (const { type, id } of list) deliveries.push({ recipient: { type, id }, data: await readData(Class, stored) });
     const ids: string[] = [];
 
-    for (const one of list) {
+    for (const delivery of deliveries) {
       const id = randomUUID();
 
-      await this.#deliverer().deliver(this.#container, {
-        id,
-        notification: Class,
-        recipient: { type: one.type, id: one.id },
-        data: value,
-      });
+      await this.#deliverer().deliver(this.#container, { id, notification: Class, ...delivery });
       ids.push(id);
     }
 
@@ -317,7 +308,7 @@ export class NotificationSender implements Notifications {
   }
 }
 
-/** Queues one notification's delivery — the `marmeon.notification` job (the provider wires it to @marmeon/queue). */
+/** Queues one notification's delivery — the `marmeon.notification` job (the provider wires it to @marmeon/queue). Its `pending.data` is the stored form. */
 export type QueueNotification = (pending: PendingDelivery, options: SendOptions) => Promise<void>;
 
 function toList(recipient: Recipients): readonly AnyRecipient[] {

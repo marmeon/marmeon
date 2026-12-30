@@ -3,7 +3,7 @@ import * as v from 'valibot';
 import type { Member } from './__fixtures__/app.ts';
 import { OrderShipped, Welcome } from './__fixtures__/app.ts';
 import type { Inbox } from './inbox.ts';
-import type { DatabaseInput, Notification, NotificationData } from './notification.ts';
+import type { DatabaseInput, Notification, NotificationData, NotificationInput } from './notification.ts';
 import type { Notifications } from './notifications.ts';
 import type { QueuedNotificationPayload, queuedNotificationSchema, SendQueuedNotification } from './job.ts';
 import type { JobPayload } from '@marmeon/queue';
@@ -80,6 +80,22 @@ class TeamNews {
   }
 }
 
+/** A schema that turns a string into a Date. */
+class Converted {
+  static readonly notification = 'shop.converted';
+  static readonly schema = v.object({
+    day: v.pipe(
+      v.string(),
+      v.isoDate(),
+      v.transform((day) => new Date(day)),
+    ),
+  });
+
+  via() {
+    return [] as const;
+  }
+}
+
 /** A Date in its data. */
 class Dated {
   static readonly notification = 'shop.dated';
@@ -121,6 +137,11 @@ export async function sends(): Promise<void> {
   await notifications.send(ada, TeamNews, {});
   // @ts-expect-error — a Date in the data (it is queued as JSON)
   await notifications.sendNow(ada, Dated, { at: new Date() });
+  // Fine: the schema's input is JSON, whatever its output is.
+  await notifications.send(ada, Converted, { day: '2026-10-07' });
+  await notifications.sendNow(ada, Converted, { day: '2026-10-07' });
+  // @ts-expect-error — the schema's output is not what it is sent with
+  await notifications.send(ada, Converted, { day: new Date() });
 }
 
 export async function reads(): Promise<void> {
@@ -168,3 +189,5 @@ type Expect<T extends true> = T;
 export type QueuedPayloadOutput = Expect<Equal<v.InferOutput<typeof queuedNotificationSchema>, QueuedNotificationPayload>>;
 export type QueuedPayloadInput = Expect<Equal<v.InferInput<typeof queuedNotificationSchema>, QueuedNotificationPayload>>;
 export type QueuedPayloadJob = Expect<Equal<JobPayload<typeof SendQueuedNotification>, QueuedNotificationPayload>>;
+export type ConvertedData = Expect<Equal<NotificationData<typeof Converted>, { day: Date }>>;
+export type ConvertedInput = Expect<Equal<NotificationInput<typeof Converted>, { day: string }>>;

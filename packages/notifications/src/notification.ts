@@ -69,9 +69,15 @@ export interface NotificationQueueOptions {
 export interface NotificationStatics {
   /** The notification's stable name — what the queue and the `notifications` table store, never the class name: `'auth.new-sign-in'`. */
   readonly notification: string;
-  /** The schema of its data (Standard Schema) — checked when it is sent and again before it is delivered. */
+  /**
+   * The schema of its data (Standard Schema). Its input is JSON; its output, which the channels get, may be anything (a `Date`).
+   * Checked when it is sent and again before it is delivered. See `docs/notifications.md#data-the-schema-changes`.
+   */
   readonly schema: StandardSchemaV1;
-  /** The schema of what `toDatabase()` returns — what the `notifications` table keeps and the inbox reads back. */
+  /**
+   * The schema of what `toDatabase()` returns — what the `notifications` table keeps and the inbox reads back. The inbox reads the
+   * stored output through it, so it has to read its own output back unchanged.
+   */
   readonly database?: StandardSchemaV1;
   /** Where its job runs (and its mail is queued). */
   readonly queue?: NotificationQueueOptions;
@@ -122,16 +128,25 @@ export type RecipientResolvers = { readonly [T in RecipientType]?: RecipientReso
 type SchemaInput<S> = S extends StandardSchemaV1 ? NonNullable<S['~standard']['types']>['input'] : never;
 type SchemaOutput<S> = S extends StandardSchemaV1 ? NonNullable<S['~standard']['types']>['output'] : never;
 
-/** What the `to…()` methods and `via()` get: the output of the notification's `static schema`. */
+/**
+ * What `via()` and the `to…()` methods get: the output of the notification's `static schema`, applied once to what was sent. For
+ * data that is not plain JSON, the output as its JSON reads back (`Infinity` becomes `null`).
+ */
 export type NotificationData<N extends { readonly schema: StandardSchemaV1 }> = SchemaOutput<N['schema']>;
 
-/** What a notification is sent with: the input of its `static schema`. */
+/**
+ * What a notification is sent with: the input of its `static schema`, as JSON. Data that is not plain JSON, or whose JSON form the
+ * schema rejects, may be refused with a `NotificationDataError`.
+ */
 export type NotificationInput<N extends { readonly schema: StandardSchemaV1 }> = SchemaInput<N['schema']>;
 
 /** What `toDatabase()` returns: the input of `static database` — `toDatabase(data): DatabaseInput<typeof MyNotification>`. */
 export type DatabaseInput<N extends { readonly database?: StandardSchemaV1 }> = SchemaInput<N['database']>;
 
-/** What the inbox reads back of a notification of this class: the output of `static database`. */
+/**
+ * What the inbox reads back of a notification of this class: the output of `static database`, which has to read its own output back
+ * unchanged.
+ */
 export type DatabaseData<N extends { readonly database?: StandardSchemaV1 }> = SchemaOutput<N['database']>;
 
 // --- Checks where a notification is sent (message-as-type) ---------------------------------------------------------
