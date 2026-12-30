@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { Logger, type StandardSchemaV1 } from '@marmeon/core';
 import { Queue } from '@marmeon/queue';
 import * as v from 'valibot';
@@ -503,6 +504,28 @@ describe('what the queue keeps of a notification', () => {
     expect(application.queue!.dispatched(SendQueuedNotification)[0]!.payload.data).toStrictEqual(one.stored);
     expect(await application.queue!.work()).toMatchObject({ failed: 0, released: 0 });
     expect(seen).toStrictEqual([one.stored, one.stored]);
+  });
+
+  it('shows no text of what toJSON() threw when the data cannot be stored', async () => {
+    const { Probe, seen } = probe(prefixed());
+    const application = await app('sqlite', { notifications: [Probe] });
+    const data = {
+      code: '7',
+      extra: {
+        toJSON() {
+          throw new Error('secret-41');
+        },
+      },
+    };
+    const error: unknown = await application.container
+      .make(Notifications)
+      .send(ada, Probe, data as never)
+      .catch((thrown: unknown) => thrown);
+
+    expect(error).toBeInstanceOf(NotificationDataError);
+    expect((error as Error).message).toContain('cannot be stored as JSON (Error).');
+    expect(inspect(error)).not.toContain('secret-41');
+    expect(seen).toEqual([]);
   });
 
   it('carries data that is not JSON where the schema leaves that out, else says why it cannot', async () => {

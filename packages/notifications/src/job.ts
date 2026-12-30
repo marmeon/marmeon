@@ -3,7 +3,7 @@ import type { JobContext } from '@marmeon/queue';
 import * as v from 'valibot';
 import { NotificationChannelError, type NotificationDeliverer } from './notifications.ts';
 import { NotificationError, NotificationRegistry } from './registry.ts';
-import { describeFields, NotificationDataError } from './validate.ts';
+import { describeFields, errorName, NotificationDataError } from './validate.ts';
 
 /** What a queued notification carries: its id, its name, the recipient as data and the data as JSON. */
 export interface QueuedNotificationPayload {
@@ -117,7 +117,5 @@ export async function heldReason(container: Container, payload: QueuedNotificati
 
 /** Why a delivery stops when the schema throws: the error's class only, as its text may quote the data. */
 function threwOnData(notification: string, error: unknown): string {
-  const name = error instanceof Error && /^[A-Za-z_$][\w$]*$/.test(error.name) ? error.name : 'an error';
-
-  return `The static schema of ${notification} threw on the data (${name}).`;
+  return `The static schema of ${notification} threw on the data (${errorName(error)}).`;
 }

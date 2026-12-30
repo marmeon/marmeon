@@ -41,6 +41,11 @@ export async function validate(schema: StandardSchemaV1, value: unknown, what: s
   return result.value;
 }
 
+/** What was thrown, without its text: the error's name if it looks like one. */
+export function errorName(error: unknown): string {
+  return error instanceof Error && /^[A-Za-z_$][\w$]*$/.test(error.name) ? error.name : 'an error';
+}
+
 /** The value as JSON makes it (what the queue keeps) — or an error saying why it cannot be. */
 export function toJson(value: unknown, what: string): unknown {
   let json: string | undefined;
@@ -48,7 +53,8 @@ export function toJson(value: unknown, what: string): unknown {
   try {
     json = JSON.stringify(value);
   } catch (error) {
-    throw new NotificationDataError(`${what} cannot be stored as JSON: ${(error as Error).message}`);
+    // Neither its text nor a `cause`: what a `toJSON()` or a getter threw may quote the data.
+    throw new NotificationDataError(`${what} cannot be stored as JSON (${errorName(error)}).`);
   }
 
   if (json === undefined) throw new NotificationDataError(`${what} cannot be stored as JSON (it is ${typeof value}).`);
