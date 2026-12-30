@@ -1,9 +1,10 @@
-import type { Resolver, Translator } from '@marmeon/core';
+import { isDeepStrictEqual } from 'node:util';
+import type { Logger, Resolver, StandardSchemaV1, Translator } from '@marmeon/core';
 import type { AnyRecipient, NotificationClass, NotificationInstance, NotificationMail } from './notification.ts';
 import { NotificationError, NotificationSetupError } from './registry.ts';
 import type { NotificationStore } from './store.ts';
-import { describeFields, NotificationDataError } from './validate.ts';
-import { withCode } from '@marmeon/core/internal';
+import { describeFields, errorName, NotificationDataError } from './validate.ts';
+import { guardedLog, withCode } from '@marmeon/core/internal';
 
 /**
  * One notification on its way to one recipient — what a channel gets. Built where the notification is delivered (a
@@ -85,12 +86,19 @@ export class NotificationChannels {
   }
 }
 
-/** The `database` channel: a row in `notifications` — what `toDatabase()` returned, as `static database` describes it. */
+/**
+ * The `database` channel: a row in `notifications` — what `toDatabase()` returned, as `static database` describes it. It reports,
+ * once per class, a synchronous schema that does not read its output back.
+ */
 export class DatabaseChannel implements NotificationChannel {
   readonly #store: NotificationStore;
+  readonly #logger: Logger;
+  readonly #reported: WeakSet<NotificationClass>;
 
-  constructor(store: NotificationStore) {
+  constructor(store: NotificationStore, logger: Logger, reported: WeakSet<NotificationClass>) {
     this.#store = store;
+    this.#logger = logger;
+    this.#reported = reported;
   }
 
   async deliver(delivery: Delivery): Promise<void> {
@@ -106,15 +114,83 @@ export class DatabaseChannel implements NotificationChannel {
         `${Class.name} (${delivery.type}) goes through the database channel and needs static database — the schema of what toDatabase() returns.`,
       );
     const value = await toDatabase.call(notification, delivery.data, delivery.record);
-    const result = await Class.database['~standard'].validate(value);
+    let asynchronous: boolean;
+    let result: Awaited<ReturnType<StandardSchemaV1['~standard']['validate']>>;
+
+    try {
+      const pending = Class.database['~standard'].validate(value);
+
+      asynchronous = pending instanceof Promise;
+      result = await pending;
+    } catch (error) {
+      // No `cause`: what the schema threw may quote the data.
+      throw new NotificationDataError(
+        `${Class.name} (${delivery.type}): static database threw on what toDatabase() returned (${errorName(error)}).`,
+      );
+    }
 
     if (result.issues)
       throw new NotificationDataError(
         `${Class.name} (${delivery.type}): toDatabase() returned what static database rejects (fields: ${describeFields(result.issues)}).`,
         result.issues,
       );
+    let json: string | undefined;
+
+    try {
+      json = JSON.stringify(result.value);
+    } catch (error) {
+      // As above: what a `toJSON()` or a getter threw may quote the data.
+      throw new NotificationDataError(
+        `${Class.name} (${delivery.type}): the output of static database cannot be stored as JSON (${errorName(error)}).`,
+      );
+    }
+
     // Only what the schema let through is stored (a field it does not know stays out).
     await this.#store.insert({ id: delivery.id, recipient: delivery.recipient, type: delivery.type, data: result.value });
+
+    // Only a schema that answers at once is asked again: `notificationData()` refuses the other kind, which may query a database.
+    // Inside the transaction on purpose: no I/O, and what it says about the class stays true after a rollback.
+    if (asynchronous || json === undefined || this.#reported.has(Class)) return;
+    const problem = rereadProblem(Class.database, json);
+
+    if (problem === undefined) return;
+    this.#reported.add(Class);
+    // A log sink that fails does not fail the delivery.
+    guardedLog(() =>
+      this.#logger.warn(
+        `${Class.name} (${delivery.type}): static database does not read its own output back unchanged: ${problem}. Change the data in toDatabase() and let static database only check it (docs/notifications.md#the-database-channel).`,
+      ),
+    );
+  }
+}
+
+/**
+ * What `notificationData()` would make of the row's JSON, if that is not the row. It compares JSON, so checks, a `Date` or a class
+ * instance with the same JSON are fine. A difference JSON does not show, such as a private field, is not found. Never throws.
+ */
+function rereadProblem(schema: StandardSchemaV1, json: string): string | undefined {
+  try {
+    const result = schema['~standard'].validate(JSON.parse(json));
+
+    if (result instanceof Promise) {
+      result.catch(() => {});
+
+      return 'it answers asynchronously on what the row keeps, so notificationData() throws';
+    }
+
+    if (result.issues)
+      return `it rejects what the row keeps (fields: ${describeFields(result.issues)}), so notificationData() returns undefined`;
+
+    try {
+      // Parsed again: the schema may have changed its input in place.
+      if (isDeepStrictEqual(JSON.parse(JSON.stringify(result.value)), JSON.parse(json))) return undefined;
+    } catch {
+      // A value without JSON is not the row's.
+    }
+
+    return 'it changes what the row keeps, so notificationData() returns other data than the row';
+  } catch (error) {
+    return `it throws on what the row keeps (${errorName(error)}), so notificationData() throws`;
   }
 }
 

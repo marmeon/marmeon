@@ -73,7 +73,8 @@ export class Inbox {
 
 /**
  * What a stored notification of class `N` holds — checked against `static database` (a row written before a deploy
- * changed it reads as `undefined`, not as something it is not):
+ * changed it reads as `undefined`, not as something it is not). The row holds the schema's output, so a schema that changes its
+ * own output gives `undefined` or data changed twice (`docs/notifications.md#the-database-channel`):
  *
  * ```ts
  * const signIn = notificationData(row, NewSignInNotification);   // DatabaseData<typeof NewSignInNotification> | undefined
@@ -85,10 +86,13 @@ export function notificationData<
   if (row.type !== notification.notification) return undefined;
   const result = notification.database['~standard'].validate(row.data);
 
-  if (result instanceof Promise)
+  if (result instanceof Promise) {
+    // The answer is dropped: its rejection must not end the process.
+    result.catch(() => {});
     throw new TypeError(
       `static database of ${notification.notification} validates asynchronously — notificationData() needs a synchronous schema.`,
     );
+  }
 
   return result.issues ? undefined : (result.value as DatabaseData<N>);
 }

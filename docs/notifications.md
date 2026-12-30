@@ -100,7 +100,8 @@ export class NoteSharedNotification implements Notification<'user'> {
   [data the schema changes](#data-the-schema-changes)).
 - **`via(recipient, data)`** returns the channels for this recipient, and may be `async`.
 - **A method per channel**: `toDatabase()` for `database`, `toMail()` for `mail` and `toChat()` for `chat`.
-- **`static database`** checks what the database channel stores. Only the fields it describes are kept.
+- **`static database`** checks what the database channel stores. Only the fields it describes are kept. Change data in
+  `toDatabase()`, not here (see [the database channel](#the-database-channel)).
 - **`static queue`** picks the queue, `connection`, `delay`, `tries` and `backoff` of the notification's job. A `delay` is seconds or a duration, from 0 to 2,147,483,647 seconds, or the start stops with Q6. A `backoff` is seconds or a duration, or a list of them: `[10, { minutes: 1 }]`; each entry is at most 2,147,483,647 seconds, or the start stops with Q6. Its mail goes to
   the same queue and connection, with the mail's own retries. Without `tries` the job tries three times, 10 seconds and then a
   minute apart. The job has 60 seconds; a delivery that needs longer is work for a job of its own with a `timeout`.
@@ -123,9 +124,9 @@ not describe. Each error says what is wrong.
 
 A schema may change its data: trim it, or turn a string into a `Date`. You send its input, and `via()` and the `to…()`
 methods get its output, typed as `NotificationData<typeof YourNotification>`. This is about `static schema` only:
-`static database` has to read its own output back unchanged, because the inbox reads the stored output through it. The
-change is applied once, and `send()`, `sendNow()` and the [notification fake](fakes.md#notifications) give the channels
-the same value. The output does not have to be JSON.
+`static database` has to read its own output back unchanged, because the inbox reads the stored output through it (see
+[the database channel](#the-database-channel)). The change is applied once, and `send()`, `sendNow()` and the
+[notification fake](fakes.md#notifications) give the channels the same value. The output does not have to be JSON.
 
 The queue keeps the checked data when the schema reads it back as the same value. That is so for a schema that only
 checks, trims or fills a default. When the schema does not, or that read fails, as with a prefix or a number made from a
@@ -253,6 +254,30 @@ fields of the data, never the values. A channel the app does not have fails at o
 `toDatabase(data, recipient)` returns what the row keeps, and `static database` checks it: a field the schema does not describe
 stays out. The [inbox](#the-inbox) reads the rows back, and `notificationData(row, NewSignInNotification)` gives a row's data
 typed, or `undefined` for a row of another kind or one a deploy changed.
+
+The row keeps the output of `static database`, and `notificationData()` reads that output through the same schema again. So
+let the schema only check, trim or fill defaults, and make every other change in `toDatabase()`. `r.number()`,
+`r.integer()` and `r.boolean()` are fine, too: they turn text into a value that they also take.
+
+```ts
+static readonly database = r.object({ code: r.string() });
+
+toDatabase(data: NotificationData<typeof InvoiceNotification>): DatabaseInput<typeof InvoiceNotification> {
+  return { code: `INV-${data.code}` };
+}
+```
+
+A schema that adds the prefix itself would read the row as `INV-INV-7`. One that takes only a string but stores something
+else, such as `r.string().transform(Number)`, would read it as `undefined`. The notification is delivered all the same, and
+the first such delivery of each class in a process logs a warning. When you move the change into `toDatabase()` and let the
+schema describe what the row holds, the rows written before read correctly too. A string that becomes a `Date` is fine as
+long as the schema also takes the full ISO time that the row keeps.
+
+Keep `static database` synchronous. `notificationData()` throws a `TypeError` for an asynchronous one, and the delivery does
+not check what such a schema reads back.
+
+If `static database` throws, the delivery fails with an error that names the thrown error's `name`, such as `TypeError`,
+never its text, which can quote the data. The same holds for an output that cannot be made JSON.
 
 ### The mail channel
 

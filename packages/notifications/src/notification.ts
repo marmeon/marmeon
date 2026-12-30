@@ -75,8 +75,9 @@ export interface NotificationStatics {
    */
   readonly schema: StandardSchemaV1;
   /**
-   * The schema of what `toDatabase()` returns — what the `notifications` table keeps and the inbox reads back. The inbox reads the
-   * stored output through it, so it has to read its own output back unchanged.
+   * The schema of what `toDatabase()` returns — what the `notifications` table keeps and the inbox reads back through it. Keep it
+   * synchronous, as `notificationData()` needs it. It has to read its own output back unchanged, so change data in `toDatabase()`;
+   * a delivery logs a warning otherwise. See `docs/notifications.md#the-database-channel`.
    */
   readonly database?: StandardSchemaV1;
   /** Where its job runs (and its mail is queued). */
@@ -145,7 +146,7 @@ export type DatabaseInput<N extends { readonly database?: StandardSchemaV1 }> = 
 
 /**
  * What the inbox reads back of a notification of this class: the output of `static database`, which has to read its own output back
- * unchanged.
+ * unchanged. See `docs/notifications.md#the-database-channel`.
  */
 export type DatabaseData<N extends { readonly database?: StandardSchemaV1 }> = SchemaOutput<N['database']>;
 
