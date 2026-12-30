@@ -1,3 +1,4 @@
+import { ServiceAttentionNotification } from '@fixtures/status-board';
 import { defineModule } from '@marmeon/core';
 import { DashboardConfig } from './config.ts';
 import routes from './routes.ts';
@@ -12,5 +13,7 @@ export default defineModule({
   config: [DashboardConfig],
   // Who may open the status board package's area.
   providers: [StatusAccessServiceProvider],
+  // The status board package's notification: a package's provider does not list notifications, the app does.
+  notifications: [ServiceAttentionNotification],
   routes,
 });

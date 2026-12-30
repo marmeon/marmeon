@@ -158,7 +158,7 @@ reads them, and are known once that package is installed.
 | a mail a provider offers in `static mailPreviews` | `preview` | Builds the mail from sample data for the development preview ([previews of a package](mail.md#previews-of-a-package)). |
 | an event that queued listeners listen to | `event`, `schema` | Its stable name and the schema of what is queued ([queued listeners](events.md#queued-listeners)). |
 
-The statics of notifications and queued listeners (`notification`, `database`, `queue` as a settings object, `listener`, and their own `schema`) are not part of the protocol: only a module registers those classes, and a package's provider does not list them. That holds for the listeners of a [guard's](authentication.md#events-of-a-guard) or a [guard slot's events](authentication.md#events-of-a-guard-slot) too: the app lists them in a module.
+The statics of notifications and queued listeners (`notification`, `database`, `queue` as a settings object, `listener`, and their own `schema`) are not part of the protocol: only a module registers those classes, and a package's provider does not list them. That holds for the listeners of a [guard's](authentication.md#events-of-a-guard) or a [guard slot's events](authentication.md#events-of-a-guard-slot) too: the app lists them in a module. The statics of a notification are still public API of `@marmeon/notifications`, which has the same version as `@marmeon/core` ([releases](releases.md#what-is-public-api)), so your package can export a notification that the app lists ([the mail channel](notifications.md#the-mail-channel)).
 
 ## The service provider
 
@@ -231,7 +231,10 @@ needs one there throws. The [configuration](configuration.md#configuration-and-t
 
 The app builds a package's classes through the container like its own. Their constructors list what they need, and the lists of
 what to inject come from the build: `marmeon package:build` writes them into the compiled files. Without it, the app derives them
-at start from the `.d.ts` files, for the classes that the package's entry and its other `exports` subpaths export.
+at start from the `.d.ts` files, for the classes that the package's entry and its other `exports` subpaths export. The app derives
+them only for packages with a [`"marmeon"` field](#the-marmeon-field), and for the classes of other packages that these inject.
+An installed package without the field needs `marmeon package:build`, or `static inject` on each of its classes that the container
+builds with constructor arguments, also one that only another of its classes injects.
 The app imports, when it starts, the module that each injected class comes from. A class that several subpaths of `exports`, `"."` included, export comes
 from the first of them in the order of `exports`, so list `"."` first when a subpath needs an optional or browser-only dependency.
 The app takes the file it imports for a subpath by Node's rules inside lists and conditions, not the `types` condition and not the surfaces.
@@ -280,7 +283,7 @@ it is built again, because the app's loader leaves `node_modules` alone.
 
 ## Mails
 
-A package that sends mail does not know the app's frame. A service of the package injects `MailLayout` of `@marmeon/mail` and passes
+A package that sends mail does not know the app's frame. A service or a notification of the package injects `MailLayout` of `@marmeon/mail` and passes
 it to the mail it constructs with `new`; the mail returns `layout.frame({ locale, preview, body })` from `content()`. The app's frame
 then surrounds the package's mails, and an app that binds none gets a plain one. See [Mails of a package](mail.md#mails-of-a-package). A body written in React ships compiled in `dist/`, with `@marmeon/mail`, `@marmeon/react`, `react` and `react-dom` as peers: [A body in React](mail.md#a-body-in-react). To show these mails on the development preview page, your provider lists them in `static mailPreviews`: [Previews of a package](mail.md#previews-of-a-package).
 

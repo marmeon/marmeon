@@ -1,4 +1,5 @@
 // Type guarantees of notifications — checked by `tsc` (pnpm build / typecheck), never run.
+import type { Mailable } from '@marmeon/mail';
 import * as v from 'valibot';
 import type { Member } from './__fixtures__/app.ts';
 import { OrderShipped, Welcome } from './__fixtures__/app.ts';
@@ -96,6 +97,21 @@ class Converted {
   }
 }
 
+declare const packageMail: Mailable;
+
+/** As a package writes it: the kinds of recipient are the app's, so `via()` asks for what the class needs. */
+class Packaged {
+  static readonly notification = 'package.notice';
+  static readonly schema = v.object({});
+  via(_recipient: { readonly email: string }) {
+    return ['mail'] as const;
+  }
+
+  toMail() {
+    return packageMail;
+  }
+}
+
 /** A Date in its data. */
 class Dated {
   static readonly notification = 'shop.dated';
@@ -112,6 +128,7 @@ export async function sends(): Promise<void> {
 
   await notifications.sendNow(ada, Welcome, { code: 'x' });
   await notifications.send({ type: 'team', id: 'core' }, TeamNews, {});
+  await notifications.send(ada, Packaged, {});
   void id;
   void ids;
 
@@ -135,6 +152,8 @@ export async function sends(): Promise<void> {
   await notifications.send(ada, Vague, {});
   // @ts-expect-error — a team's notification sent to a member
   await notifications.send(ada, TeamNews, {});
+  // @ts-expect-error — a package's notification that needs an email, sent to a team, which has none
+  await notifications.send({ type: 'team', id: 'core' }, Packaged, {});
   // @ts-expect-error — a Date in the data (it is queued as JSON)
   await notifications.sendNow(ada, Dated, { at: new Date() });
   // Fine: the schema's input is JSON, whatever its output is.

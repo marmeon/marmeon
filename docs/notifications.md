@@ -256,6 +256,55 @@ typed, or `undefined` for a row of another kind or one a deploy changed.
 notification's queue: composed now and sent by a mail job with its own retries, so a mail server that is down never repeats the
 row or another channel. The channel needs `@marmeon/mail` and a queue. The [mail](mail.md) page covers mails.
 
+A notification can also come from a package. The package exports the class, and your app lists it in a module's
+`notifications` and sends it like its own. To put its mail into your app's frame, the class injects `MailLayout` of
+`@marmeon/mail` and passes it with `t.locale` to its mail. This one reuses `InviteMail` of
+[Mails of a package](mail.md#mails-of-a-package):
+
+```ts title="src/InvitedNotification.ts"
+import type { Translator } from '@marmeon/core';
+import { MailLayout } from '@marmeon/mail';
+import { rules as r } from '@marmeon/validation';
+import { InviteMail } from './InviteMail.ts';
+
+export class InvitedNotification {
+  static readonly notification = 'invites.invited';
+  static readonly schema = r.object({});
+  static readonly inject = [MailLayout] as const;
+
+  readonly #layout: MailLayout;
+
+  constructor(layout: MailLayout) {
+    this.#layout = layout;
+  }
+
+  via(_recipient: { readonly email: string }) {
+    return ['mail'] as const;
+  }
+
+  toMail(recipient: { readonly email: string }, _data: object, t: Translator) {
+    return new InviteMail(this.#layout, recipient.email, t.locale);
+  }
+}
+```
+
+`static inject` names what the constructor needs, because an installed package without a `"marmeon"` field gets no list
+derived for it ([injected classes](package-development.md#injected-classes)).
+
+Your app lists it in a module:
+
+```ts
+import { InvitedNotification } from '@acme/invites';
+import { defineModule } from '@marmeon/core';
+
+export default defineModule({ name: 'team', notifications: [InvitedNotification] });
+```
+
+The class has no `implements Notification<'user'>`, because the kinds of recipient belong to the app. Type the recipient of
+`via()` by what the class needs: the compiler compares it with your app's recipient where you send the notification.
+`@marmeon/mail` is a peer dependency of the package. In an app where `MailLayout` is not bound, the class cannot be built
+and its delivery fails, even when `via()` names no `mail`.
+
 ### The live channel
 
 With `@marmeon/live` installed, `via()` may return `'live'`. Once the delivery committed, the recipient's open tabs hear a hint

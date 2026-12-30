@@ -69,6 +69,7 @@
     "@marmeon/core": "workspace:*",
     "@marmeon/http": "workspace:*",
     "@marmeon/i18n": "workspace:*",
+    "@marmeon/mail": "workspace:*",
     "@marmeon/queue": "workspace:*",
     "@marmeon/react": "workspace:*",
     "@marmeon/vite": "workspace:*",
@@ -80,6 +81,7 @@
     "@marmeon/core": "workspace:*",
     "@marmeon/http": "workspace:*",
     "@marmeon/i18n": "workspace:*",
+    "@marmeon/mail": "workspace:*",
     "@marmeon/queue": "workspace:*",
     "@marmeon/react": "workspace:*",
     "react": "^19.3.0"
