@@ -612,4 +612,33 @@ describe('the JSON of the row', () => {
 
     expect(rows).toEqual([{ exact: 1 }]);
   });
+
+  it('is made once: a toJSON() with a state is stored as it first answered', async () => {
+    let calls = 0;
+    const database = v.pipe(
+      v.any(),
+      v.transform((row: { sequence?: number }) =>
+        row.sequence === undefined
+          ? {
+              toJSON: () => {
+                calls++;
+                if (calls > 1) throw new TypeError(`cannot write ${secret}`);
+
+                return { sequence: calls };
+              },
+            }
+          : row,
+      ),
+    );
+    const { logger, warned } = lined();
+    const Counting = kind('shop.counting', database, () => ({}));
+    const application = await app([Counting], logger);
+
+    await sendNow(application, Counting);
+    const [row] = await stored(application);
+
+    expect(row!.data).toEqual({ sequence: 1 });
+    expect(calls).toBe(1);
+    expect(warned).toEqual([]);
+  });
 });

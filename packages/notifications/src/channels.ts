@@ -134,6 +134,7 @@ export class DatabaseChannel implements NotificationChannel {
         `${Class.name} (${delivery.type}): toDatabase() returned what static database rejects (fields: ${describeFields(result.issues)}).`,
         result.issues,
       );
+    // Made once, for the row and the second read: a `toJSON()` may answer differently the next time.
     let json: string | undefined;
 
     try {
@@ -146,7 +147,7 @@ export class DatabaseChannel implements NotificationChannel {
     }
 
     // Only what the schema let through is stored (a field it does not know stays out).
-    await this.#store.insert({ id: delivery.id, recipient: delivery.recipient, type: delivery.type, data: result.value });
+    await this.#store.insert({ id: delivery.id, recipient: delivery.recipient, type: delivery.type, json });
 
     // Only a schema that answers at once is asked again: `notificationData()` refuses the other kind, which may query a database.
     // Inside the transaction on purpose: no I/O, and what it says about the class stays true after a rollback.

@@ -127,12 +127,13 @@ export class NotificationStore {
     return this.#connection;
   }
 
-  async insert(row: {
-    readonly id: string;
-    readonly recipient: AnyRecipient;
-    readonly type: string;
-    readonly data: unknown;
-  }): Promise<void> {
+  /** Stores a row: its data, or the `json` a caller already made of it (`undefined` where there is none). */
+  async insert(
+    row: { readonly id: string; readonly recipient: AnyRecipient; readonly type: string } & (
+      | { readonly data: unknown }
+      | { readonly json: string | undefined }
+    ),
+  ): Promise<void> {
     checkType(row.recipient);
     const db = await this.#db();
 
@@ -143,7 +144,7 @@ export class NotificationStore {
         recipient_type: row.recipient.type,
         recipient_id: String(row.recipient.id),
         type: row.type,
-        data: JSON.stringify(row.data),
+        data: 'json' in row ? (row.json as string) : JSON.stringify(row.data),
         read_at: null,
         created_at: new Date(this.#clock.now()),
       })
