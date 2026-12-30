@@ -1,9 +1,9 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { Container, Key } from '@marmeon/core';
+import type { Container, Key, ServiceProviderClass } from '@marmeon/core';
 import { escapeHtml } from './html.ts';
-import { compose } from './mailer.ts';
+import { compose, MailError } from './mailer.ts';
 import type { Address, Mailable, MailMessage } from './message.ts';
 
 /** What a mail's `static preview()` gets: the container (a fresh scope) and the locale asked for (`?locale=de`). */
@@ -14,12 +14,30 @@ export interface MailPreviewContext {
 }
 
 /**
+ * Something the preview page can show: a mail class with `static preview()`, or an object with `preview()`. See
+ * `docs/mail.md#previews-of-a-package`.
+ */
+export interface MailPreview {
+  readonly preview: (context: MailPreviewContext) => Mailable | Promise<Mailable>;
+}
+
+/** What a provider declares in `static mailPreviews`. See `docs/mail.md#previews-of-a-package`. */
+export interface PackageMailPreviews {
+  /** The name in the package's `package.json` (`@acme/board`): it stands in the previews' names and URLs. */
+  readonly package: string;
+  /**
+   * By the name shown: an ASCII letter, then ASCII letters, digits, `-` and `_`. The preview page calls a loader when that preview is opened,
+   * in development only.
+   */
+  readonly mails: Readonly<Record<string, () => Promise<MailPreview>>>;
+}
+
+/**
  * A mail class with sample data — `static preview()` builds an instance (factory data: `make()`, never `create()`),
  * shown under `/_marmeon/mail/<module>/<Class>` in development. See `docs/mail.md#previews`.
  */
-export interface PreviewableMail {
+export interface PreviewableMail extends MailPreview {
   readonly name: string;
-  preview(context: MailPreviewContext): Mailable | Promise<Mailable>;
 }
 
 /** The previewable mails of an app: `modules/<module>/mail/*.ts`, every exported class with `static preview()` — by `<module>/<Class>`. */
@@ -48,56 +66,198 @@ export async function findMailPreviews(root: string): Promise<Map<string, Previe
   return found;
 }
 
+// The pattern of a package name in core's discovery.
+const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i;
+const PREVIEW_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
+const LOADER_EXAMPLE = "() => import('./InviteMail.ts').then((module) => module.InviteMail)";
+
+/** A preview a provider offers: who offered it (for messages) and what loads it. */
+interface PackagePreview {
+  readonly provider: string;
+  readonly load: () => Promise<MailPreview>;
+}
+
+/** The name a message gives a provider: a class can declare a `name` of its own, of any type, or one that throws. */
+function providerLabel(Provider: ServiceProviderClass): string {
+  try {
+    const name: unknown = Provider.name;
+
+    if (typeof name === 'string' && name !== '') return name;
+  } catch {
+    // Named like a provider without a name.
+  }
+
+  return 'a provider';
+}
+
+/**
+ * The previews of the providers' `static mailPreviews`, by `<package>/<Name>`, and what is wrong with the rest. No loader is called here;
+ * a record it cannot use is reported in `problems` instead of thrown.
+ */
+function packageMailPreviews(providers: readonly ServiceProviderClass[]): {
+  previews: ReadonlyMap<string, PackagePreview>;
+  problems: readonly string[];
+} {
+  const previews = new Map<string, PackagePreview>();
+  const twice = new Map<string, string[]>();
+  const problems: string[] = [];
+  // A subclass inherits the static: the same provider class or record object counts once.
+  const seen = new Set<unknown>();
+
+  for (const Provider of providers) {
+    if (seen.has(Provider)) continue;
+    seen.add(Provider);
+    const label = providerLabel(Provider);
+    const at = `static mailPreviews of ${label}`;
+
+    try {
+      const record = Provider.mailPreviews as unknown;
+
+      if (record === undefined) continue;
+
+      if (typeof record !== 'object' || record === null) {
+        problems.push(`${at} must be an object: { package: '@acme/board', mails: { InviteMail: ${LOADER_EXAMPLE} } }.`);
+        continue;
+      }
+
+      if (seen.has(record)) continue;
+      seen.add(record);
+
+      const { package: name, mails } = record as { package?: unknown; mails?: unknown };
+
+      if (typeof name !== 'string' || name.length > 214 || !PACKAGE_NAME.test(name)) {
+        problems.push(`${at}: package must be the name in its package.json, such as '@acme/board'.`);
+        continue;
+      }
+
+      const entries = typeof mails === 'object' && mails !== null && !Array.isArray(mails) ? Object.entries(mails) : [];
+
+      // A `Map` or an instance with methods has no own entries: it would offer nothing and say nothing.
+      if (entries.length === 0) {
+        problems.push(`${at}: mails must be an object of loaders by name, such as { InviteMail: ${LOADER_EXAMPLE} }.`);
+        continue;
+      }
+
+      for (const [mail, load] of entries) {
+        if (!PREVIEW_NAME.test(mail)) {
+          problems.push(
+            `${at}: the mail name ${JSON.stringify(mail)} must start with an ASCII letter and hold only ASCII letters, digits, "-" and "_".`,
+          );
+          continue;
+        }
+
+        if (typeof load !== 'function') {
+          problems.push(`${at}: "${mail}" must be a function that loads the mail, such as ${LOADER_EXAMPLE}.`);
+          continue;
+        }
+
+        const key = `${name}/${mail}`;
+        const owners = twice.get(key);
+        const first = previews.get(key);
+
+        if (owners) owners.push(label);
+        else if (first) {
+          previews.delete(key);
+          twice.set(key, [first.provider, label]);
+        } else previews.set(key, { provider: label, load: load as PackagePreview['load'] });
+      }
+    } catch {
+      problems.push(`${at} cannot be read: reading it threw. Make it a plain object: { package, mails }.`);
+    }
+  }
+
+  for (const [key, owners] of twice)
+    problems.push(`"${key}" is offered by ${owners.join(' and ')}. None of them is shown: give each preview a name of its own.`);
+
+  return { previews, problems };
+}
+
 const LOCALE = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8}){0,3}$/;
 
 /**
  * The preview pages — only ever registered with `NODE_ENV=development`. The HTML is shown in a sandboxed frame (no script
- * of a template runs), and a name finds one of the mails found under `modules/<module>/mail` — never a file path from the URL.
- * See `docs/mail.md#previews`.
+ * of a template runs), and a name finds one of the mails found under `modules/<module>/mail` or one a provider offers in
+ * `static mailPreviews` — never a file path from the URL. See `docs/mail.md#previews`.
  */
 export class MailPreviews {
   readonly #root: string;
   readonly #container: Container;
   readonly #from: Address;
+  readonly #providers: readonly ServiceProviderClass[];
   #found: Promise<Map<string, PreviewableMail>> | undefined;
+  #offered: ReturnType<typeof packageMailPreviews> | undefined;
 
-  constructor(root: string, container: Container, from: Address) {
+  constructor(root: string, container: Container, from: Address, providers: readonly ServiceProviderClass[]) {
     this.#root = root;
     this.#container = container;
     this.#from = from;
+    this.#providers = providers;
   }
 
-  /** Found on first use (`marmeon dev` restarts on a change). */
+  /** The app's own previews, found on first use (`marmeon dev` restarts on a change). */
   all(): Promise<Map<string, PreviewableMail>> {
     this.#found ??= findMailPreviews(this.#root);
 
     return this.#found;
   }
 
+  #packages(): ReturnType<typeof packageMailPreviews> {
+    this.#offered ??= packageMailPreviews(this.#providers);
+
+    return this.#offered;
+  }
+
   async index(): Promise<Response> {
-    const items = [...(await this.all()).keys()].map(
-      (name) => `<li><a href="/_marmeon/mail/${escapeHtml(name)}">${escapeHtml(name)}</a></li>`,
-    );
-    const body =
-      items.length > 0
-        ? `<ul>${items.join('')}</ul>`
-        : '<p>No mail has a <code>static preview()</code> yet (<code>modules/&lt;module&gt;/mail/*.ts</code>).</p>';
+    const link = (name: string, path: string) => `<li><a href="/_marmeon/mail/${escapeHtml(path)}">${escapeHtml(name)}</a></li>`;
+    const items = [...(await this.all()).keys()].map((name) => link(name, name));
+    const { previews, problems } = this.#packages();
+    const offered = [...previews.keys()].sort().map((key) => link(key, `packages/${key}`));
+    let body = items.length > 0 ? `<ul>${items.join('')}</ul>` : '';
+
+    if (items.length === 0 && offered.length === 0)
+      body = '<p>No mail has a <code>static preview()</code> yet (<code>modules/&lt;module&gt;/mail/*.ts</code>).</p>';
+    if (offered.length > 0) body += `<h2>Packages</h2><ul>${offered.join('')}</ul>`;
+    if (problems.length > 0)
+      body += `<h2>Problems</h2><ul>${problems.map((problem) => `<li>${escapeHtml(problem)}</li>`).join('')}</ul>`;
 
     return page('Mail previews', `<h1>Mail previews</h1>${body}`);
   }
 
+  /** One of the app's mails, by `<module>/<Class>`. */
   async show(name: string, url: URL): Promise<Response> {
     const Mail = (await this.all()).get(name);
 
-    if (!Mail)
-      return new Response('No such mail preview.', {
-        status: 404,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
-      });
+    return Mail ? this.#render(name, Mail, url) : notFound();
+  }
+
+  /** A mail a provider offers, by `<package>/<Name>`: its loader is called here and nowhere else. */
+  async showPackage(name: string, url: URL): Promise<Response> {
+    const offered = this.#packages().previews.get(name);
+
+    if (!offered) return notFound();
+    const subject = `The mail preview "${name}" of ${offered.provider}`;
+    let loaded: Partial<MailPreview> | undefined;
+
+    try {
+      loaded = await offered.load();
+    } catch (cause) {
+      throw new MailError(`${subject} cannot be loaded.`, { cause });
+    }
+
+    if (typeof loaded?.preview !== 'function') {
+      throw new MailError(
+        `${subject} has no preview(). Its loader must resolve to the mail class or an object with preview(), such as ${LOADER_EXAMPLE}.`,
+      );
+    }
+
+    return this.#render(name, loaded as MailPreview, url);
+  }
+
+  async #render(name: string, preview: MailPreview, url: URL): Promise<Response> {
     const wanted = url.searchParams.get('locale');
     const locale = wanted !== null && LOCALE.test(wanted) ? wanted : undefined;
     const scope = this.#container.createScope();
-    const message = await compose(await Mail.preview({ make: (key) => scope.make(key), locale }), this.#from);
+    const message = await compose(await preview.preview({ make: (key) => scope.make(key), locale }), this.#from);
 
     // The HTML alone, in a tab of its own: sandboxed by its CSP like the frame — no script of the template runs on this origin.
     if (url.searchParams.has('raw'))
@@ -119,6 +279,13 @@ export class MailPreviews {
         `<iframe sandbox title="${escapeHtml(message.subject)}" srcdoc="${escapeHtml(message.html)}"></iframe>`,
     );
   }
+}
+
+function notFound(): Response {
+  return new Response('No such mail preview.', {
+    status: 404,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
 }
 
 function header(name: string, message: MailMessage, locale: string | undefined): string {

@@ -23,7 +23,7 @@ import { MailError, Mailer, MailSetupError, TransportMailer, type MailQueue } fr
 import { importFetch, type FetchModule } from './drivers/api.ts';
 import { mailSentReporter } from './events.ts';
 import { MailLayout, plainMailLayout } from './layout.ts';
-import { MailPreviews } from './preview.ts';
+import { MailPreviews, type PackageMailPreviews } from './preview.ts';
 import { SendQueuedMail } from './queued.ts';
 import { PostmarkTransport } from './drivers/postmark.ts';
 import { ResendTransport } from './drivers/resend.ts';
@@ -41,7 +41,7 @@ export { MailDeliveryError, MailError, Mailer, MailSetupError } from './mailer.t
 export type { MailDeliveryReason, QueueMailOptions, SentMail } from './mailer.ts';
 export { calendarEvent } from './ics.ts';
 export type { CalendarEvent } from './ics.ts';
-export type { MailPreviewContext } from './preview.ts';
+export type { MailPreview, MailPreviewContext, PackageMailPreviews } from './preview.ts';
 export { MailTransport } from './transports.ts';
 export type { MailDriverContext, MailDriverFactory, MailReceipt, MailSendOptions } from './transports.ts';
 
@@ -52,6 +52,11 @@ declare module '@marmeon/core' {
      * name another provider brings stops the start. See `docs/drivers.md#mail-transports`.
      */
     readonly mailDrivers?: Readonly<Record<string, MailDriverFactory>>;
+    /**
+     * The mails this provider's package offers for the development preview (`/_marmeon/mail`). A loader is called
+     * in development only, when its preview is opened. See `docs/mail.md#previews-of-a-package`.
+     */
+    readonly mailPreviews?: PackageMailPreviews;
   }
 }
 
@@ -294,7 +299,7 @@ async function registerPreviews(app: Application): Promise<void> {
 
   if (!app.container.has(router.Router)) return;
   const config = app.container.make(MailConfig);
-  const previews = new MailPreviews(app.root, app.container, config.from);
+  const previews = new MailPreviews(app.root, app.container, config.from, app.providers);
 
   app.container.instance(MailPreviews, previews);
   const hosts = config.previewHosts;
@@ -311,6 +316,17 @@ async function registerPreviews(app: Application): Promise<void> {
       Route.get(
         '/_marmeon/mail/:module/:mail',
         devOnly(hosts, (ctx) => previews.show(`${ctx.params.module}/${ctx.params.mail}`, new URL(ctx.request.url))),
+      );
+      // Three and four segments, so an app module called `packages` (two) does not collide. The joined name is only looked up.
+      Route.get(
+        '/_marmeon/mail/packages/:package/:mail',
+        devOnly(hosts, (ctx) => previews.showPackage(`${ctx.params.package}/${ctx.params.mail}`, new URL(ctx.request.url))),
+      );
+      Route.get(
+        '/_marmeon/mail/packages/:scope/:package/:mail',
+        devOnly(hosts, (ctx) =>
+          previews.showPackage(`${ctx.params.scope}/${ctx.params.package}/${ctx.params.mail}`, new URL(ctx.request.url)),
+        ),
       );
     }),
   );

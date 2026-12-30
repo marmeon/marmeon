@@ -1,5 +1,5 @@
-import type { Translator } from '@marmeon/i18n';
-import type { MailLayout, Mailable } from '@marmeon/mail';
+import { Translators, type Translator } from '@marmeon/i18n';
+import { MailLayout, type Mailable, type MailPreviewContext } from '@marmeon/mail';
 import { toMjml } from '@marmeon/react/mail';
 import { OfficeSecurityBody } from './mail/OfficeSecurityBody.tsx';
 
@@ -34,6 +34,15 @@ export class OfficeSecurityMail implements Mailable {
     this.#notice = notice;
     this.#t = t;
     this.#layout = layout;
+  }
+
+  static preview({ make, locale }: MailPreviewContext): OfficeSecurityMail {
+    return new OfficeSecurityMail(
+      { name: 'Ada Lovelace', email: 'ada@example.com' },
+      { kind: 'twoFactorEnabled' },
+      make(Translators).for(locale),
+      make(MailLayout),
+    );
   }
 
   envelope() {

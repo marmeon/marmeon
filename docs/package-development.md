@@ -137,6 +137,7 @@ reads them, and are known once that package is installed.
 | `diskDrivers` | `Record<string, DiskDriverFactory>` | `@marmeon/storage` | [Drivers](drivers.md#bringing-a-driver) |
 | `cacheDrivers` | `Record<string, CacheDriverFactory>` | `@marmeon/cache` | [Drivers](drivers.md#bringing-a-driver) |
 | `mailDrivers` | `Record<string, MailDriverFactory>` | `@marmeon/mail` | [Drivers](drivers.md#bringing-a-driver) |
+| `mailPreviews` | `PackageMailPreviews` | `@marmeon/mail`, in development only | [Previews of a package](mail.md#previews-of-a-package) |
 | `fetchDrivers` | `Record<string, FetchDriverFactory>` | `@marmeon/fetch` | [Fetch transports](drivers.md#fetch-transports) |
 | `oauthProviders` | `Record<string, OAuthProviderFactory>` | `@marmeon/oauth` | [Social login](oauth.md#your-own-provider) |
 | `chatDrivers` | `Record<string, ChatDriverFactory>` | `@marmeon/chat-notifications` | [Chat drivers](drivers.md#chat-drivers) |
@@ -154,9 +155,10 @@ reads them, and are known once that package is installed.
 | a controller | `request` | The request schema that validates the route's input and types its context ([controllers](controllers.md)). |
 | a repository | `table`, `connection`, `routeKey`, `routeKeyPattern` | The table, the default connection, and the column and pattern a route parameter is bound by ([repositories](queries.md#defining-a-repository)). |
 | a job | `job`, `schema`, `tries`, `backoff`, `jitter`, `retryDelay`, `retryFor`, `maxExceptions`, `timeout`, `encrypted`, `middleware`, `queue`, `connection` | Its stable name, the schema of its payload, its retry, timeout, encryption and middleware settings, and the queue and connection its dispatches use ([the job class](queues.md#the-job-class)). A provider lists the class in `static [providerJobs]`. |
+| a mail a provider offers in `static mailPreviews` | `preview` | Builds the mail from sample data for the development preview ([previews of a package](mail.md#previews-of-a-package)). |
 | an event that queued listeners listen to | `event`, `schema` | Its stable name and the schema of what is queued ([queued listeners](events.md#queued-listeners)). |
 
-The statics of notifications and queued listeners (`notification`, `database`, `queue` as a settings object, `listener`, and their own `schema`) and the `preview` of a mail are not part of the protocol: only a module registers those classes, and a package's provider does not list them. That holds for the listeners of a [guard's](authentication.md#events-of-a-guard) or a [guard slot's events](authentication.md#events-of-a-guard-slot) too: the app lists them in a module.
+The statics of notifications and queued listeners (`notification`, `database`, `queue` as a settings object, `listener`, and their own `schema`) are not part of the protocol: only a module registers those classes, and a package's provider does not list them. That holds for the listeners of a [guard's](authentication.md#events-of-a-guard) or a [guard slot's events](authentication.md#events-of-a-guard-slot) too: the app lists them in a module.
 
 ## The service provider
 
@@ -280,7 +282,7 @@ it is built again, because the app's loader leaves `node_modules` alone.
 
 A package that sends mail does not know the app's frame. A service of the package injects `MailLayout` of `@marmeon/mail` and passes
 it to the mail it constructs with `new`; the mail returns `layout.frame({ locale, preview, body })` from `content()`. The app's frame
-then surrounds the package's mails, and an app that binds none gets a plain one. See [Mails of a package](mail.md#mails-of-a-package). A body written in React ships compiled in `dist/`, with `@marmeon/mail`, `@marmeon/react`, `react` and `react-dom` as peers: [A body in React](mail.md#a-body-in-react).
+then surrounds the package's mails, and an app that binds none gets a plain one. See [Mails of a package](mail.md#mails-of-a-package). A body written in React ships compiled in `dist/`, with `@marmeon/mail`, `@marmeon/react`, `react` and `react-dom` as peers: [A body in React](mail.md#a-body-in-react). To show these mails on the development preview page, your provider lists them in `static mailPreviews`: [Previews of a package](mail.md#previews-of-a-package).
 
 ## Drivers
 

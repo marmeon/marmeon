@@ -787,7 +787,7 @@ const frame = html`<iframe sandbox title="Preview" srcdoc="${body}"></iframe>`;
 
 An `html` template escapes the mail's HTML for the `srcdoc` attribute, and `sandbox` without values keeps scripts, forms and
 the page's origin away from it. A template with a mistake in it fails with an `MjmlError`. The preview under `/_marmeon/mail`
-shows only mail classes with a `static preview()`, not a stored template.
+shows only mails with a preview, not a stored template.
 
 The frame's document runs under the Content-Security-Policy of the page that holds it, because a `srcdoc` document inherits it, and
 `sandbox` does not change that. A mail brings its styles inline. A page with `styleSrc: ["'self'"]` and no `'unsafe-inline'` therefore shows the
@@ -795,9 +795,11 @@ preview without them. Name none of `styleSrc`, `styleSrcElem`, `styleSrcAttr` an
 
 ## Previews
 
-In development, `/_marmeon/mail` lists every mail that has a `static preview()`, and `/_marmeon/mail/<module>/<Class>` shows one:
+In development, `/_marmeon/mail` lists every mail of your modules that has a `static preview()` and the mails your packages offer.
+`/_marmeon/mail/<module>/<Class>` shows one of yours:
 its subject, sender, recipients and attachments above the HTML. `?locale=de` shows it in another language, `?text` the text
-version and `?raw` the HTML alone. A mail class takes part with a `static preview()`:
+version and `?raw` the HTML alone. A package's mail is under `/_marmeon/mail/packages/<package>/<Name>`
+([previews of a package](#previews-of-a-package)). A mail class of your app takes part with a `static preview()`:
 
 ```ts
 import { Factories } from '@marmeon/database';
@@ -864,6 +866,50 @@ write the values in the preview.
 The previews exist only with `NODE_ENV=development`, the rule of every development tool. They answer only `localhost`,
 `127.0.0.1`, `[::1]` and the host of `APP_URL`, so a page on another site cannot reach them through DNS rebinding. The mail's HTML
 is shown in a sandboxed frame, and no script of a template runs. The [devtools](devtools.md) link to them.
+
+### Previews of a package
+
+A package's mails are not in your `modules/` folder, so its provider offers them in `static mailPreviews`. The preview page then
+shows them next to your own, under `/_marmeon/mail/packages/<package>/<Name>`. A scoped package keeps its scope, as in
+`/_marmeon/mail/packages/@acme/board/InviteMail`.
+
+```ts title="src/BoardServiceProvider.ts"
+import type { PackageMailPreviews } from '@marmeon/mail';
+
+export class BoardServiceProvider {
+  static mailPreviews = {
+    package: '@acme/board',
+    mails: { InviteMail: () => import('./InviteMail.ts').then((module) => module.InviteMail) },
+  } satisfies PackageMailPreviews;
+}
+```
+
+The mail builds itself from sample data in a `static preview()`, here the `InviteMail` of [Mails of a package](#mails-of-a-package):
+
+```ts
+import { MailLayout, type Mailable, type MailPreviewContext } from '@marmeon/mail';
+
+export class InviteMail implements Mailable {
+  // …
+
+  static preview({ make, locale }: MailPreviewContext): InviteMail {
+    return new InviteMail(make(MailLayout), 'ada@example.com', locale ?? 'en');
+  }
+}
+```
+
+`package` is the name in your `package.json`, and the key in `mails` names the preview, not the class. A name in `mails` starts with
+an ASCII letter and holds only ASCII letters, digits, `-` and `_`. The app's frame surrounds the mail, because `make(MailLayout)` returns the app's binding.
+
+Marmeon calls the loader, and `preview()`, only when you open that preview in development. The mail's module can still load
+otherwise: a service that sends the mail imports the class, and its `static preview()` with it. The loader may resolve to
+any object with `preview()`. To keep sample data out of production, put such an object and its data in a file of their own, and let the
+loader import that file. Do not import it anywhere else, your provider included.
+
+A record in a wrong form, or a name that two providers of one package use, is listed under "Problems" on the preview page. A provider
+that has nothing but `static mailPreviews` still needs it to be an object with entries, or the start stops with `K9`
+([providers](providers.md#register-and-boot)). A loader that fails shows its error on its own preview page. A module of your app needs none of this: its mails are
+found by file.
 
 ## Observation
 

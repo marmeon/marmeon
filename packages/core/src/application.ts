@@ -297,7 +297,7 @@ export const DISCOVERY_SAID = 'MARMEON_DISCOVERY_SAID';
 
 /**
  * The statics a package's provider lists drivers in — each service package adds its own through declaration merging —
- * `checks`, what `marmeon check` runs, `migrations`, the migrations a package ships, and `publishes`, the files it lets an app copy in.
+ * `mailPreviews`, the mails a package offers for the development preview, `checks`, what `marmeon check` runs, `migrations`, the migrations a package ships, and `publishes`, the files it lets an app copy in.
  */
 const DRIVER_STATICS = [
   'queueDrivers',
@@ -305,6 +305,7 @@ const DRIVER_STATICS = [
   'diskDrivers',
   'cacheDrivers',
   'mailDrivers',
+  'mailPreviews',
   'fetchDrivers',
   'oauthProviders',
   'chatDrivers',
