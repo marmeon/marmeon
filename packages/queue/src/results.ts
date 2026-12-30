@@ -92,7 +92,8 @@ async function checkEncryptedResult(job: JobClass, json: unknown): Promise<unkno
     const outcome = await job.result!['~standard'].validate(json);
     const { issues } = outcome;
 
-    if (!issues) return (outcome as { value: unknown }).value;
+    // Awaited in here: a promise or a `then` that the answer carries would else reject after the guard, with its own text.
+    if (!issues) return await (outcome as { value: unknown }).value;
     // The issues quote the values: the message names the fields only.
     refused = new JobResultError(schemaMismatch(job.job, issues, 'result').message, issues);
   } catch (error) {

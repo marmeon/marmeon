@@ -106,11 +106,14 @@ export function schemaThrew(what: string, error: unknown): string {
   return `${what} threw (${thrownName(error)}). The error's text is left out: it can quote encrypted data.`;
 }
 
-/** The rejections of {@link checkEncrypted} for issues, as against a schema that threw: only those are final. */
-const mismatches = new WeakSet<object>();
+/** Every rejection {@link checkEncrypted} made: `true` for issues, `false` for a schema that threw. Only issues are final. */
+const refusals = new WeakMap<object, boolean>();
 
 /** @internal Whether {@link checkEncrypted} rejected with this because the schema reported issues. */
-export const isMismatch = (error: unknown): error is JobPayloadError => mismatches.has(error as object);
+export const isMismatch = (error: unknown): error is JobPayloadError => refusals.get(error as object) === true;
+
+/** @internal Whether {@link checkEncrypted} made this error, so that its text shows no value. */
+export const isRefusal = (error: unknown): error is JobPayloadError => refusals.has(error as object);
 
 /**
  * Runs a schema on encrypted data and gives the checked value; rejects with a {@link JobPayloadError} for issues (`mismatch` words
@@ -129,11 +132,13 @@ export async function checkEncrypted(
     const result = await schema['~standard'].validate(value);
     const { issues } = result;
 
-    if (!issues) return (result as { value: unknown }).value;
+    // Awaited in here: a promise or a `then` that the answer carries would else reject after the guard, with its own text.
+    if (!issues) return await (result as { value: unknown }).value;
     refused = new JobPayloadError(mismatch(issues), issues);
-    mismatches.add(refused);
+    refusals.set(refused, true);
   } catch (error) {
     refused = new JobPayloadError(schemaThrew(`The static schema of ${subject}`, error));
+    refusals.set(refused, false);
   }
 
   throw refused;
@@ -461,13 +466,16 @@ export class JobRunner {
     try {
       checked = await validatePayload(job, data, 'run', encrypted);
     } catch (error) {
+      // For an encrypted payload only an error that is known to show no value passes with its text.
+      const shown = !encrypted || isRefusal(error);
+
       // A newer release may have widened the schema (a new enum member): another worker may accept what this one rejects.
       return {
         kind: 'foreign',
-        reason: messageOf(error),
+        reason: shown ? messageOf(error) : schemaThrew(`The static schema of ${record.job}`, error),
         envelope: envelopeOf(record),
         record,
-        ...(error instanceof JobPayloadError && error.issues.length > 0 ? { issues: error.issues } : {}),
+        ...(shown && error instanceof JobPayloadError && error.issues.length > 0 ? { issues: error.issues } : {}),
       };
     }
 

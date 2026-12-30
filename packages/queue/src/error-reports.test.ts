@@ -265,6 +265,19 @@ const unreadable = [
     what: 'a path key whose toString() throws',
     answer: () => ({ issues: [{ message: 'x', path: [{ key: { toString: quoting } }] }] }),
   },
+  // What an async transform in a pipe that is not async gives.
+  { what: 'a value that is a promise that rejects', answer: () => ({ value: Promise.reject(new Error(SECRET)) }) },
+  {
+    what: 'a value with a then getter that throws',
+    answer: () => ({
+      value: {
+        // oxlint-disable-next-line unicorn/no-thenable -- the throwing `then` getter is what the test is about
+        get then(): never {
+          return quoting();
+        },
+      },
+    }),
+  },
 ];
 
 class AnswerJob {

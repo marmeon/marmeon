@@ -4452,6 +4452,29 @@ describe('a schema that throws', () => {
     );
   });
 
+  it('runs an encrypted job with what an async transform in a pipe that is not async gives', async () => {
+    const got: unknown[] = [];
+
+    class Later {
+      static readonly job = 'test.later';
+      static readonly schema = v.pipe(
+        v.object({ code: v.string() }),
+        v.transform(async (data) => ({ code: `INV-${data.code}` })),
+      );
+
+      static readonly encrypted = true;
+      handle(payload: unknown): void {
+        got.push(payload);
+      }
+    }
+    await using application = await app({ modules: [{ name: 'test', jobs: [Later] }] });
+
+    await application.container.make(Queue).dispatch(Later, { code: '7' });
+
+    expect(await run(application)).toMatchObject({ processed: 1, failed: 0, released: 0 });
+    expect(got).toStrictEqual([{ code: 'INV-7' }]);
+  });
+
   it.each([
     { name: 'undefined', message: undefined, says: 'undefined' },
     { name: 'an object', message: { code: 1 }, says: '[object Object]' },

@@ -15,7 +15,7 @@ import type { JobContext } from './job.ts';
 import { RECORD_OPTIONS, type Queue } from './queue.ts';
 import { JobEvent } from './events.ts';
 import { backoffSeconds, MAX_DELAY_SECONDS, QueueError, QueueSetupError, spanSeconds } from './registry.ts';
-import { checkEncrypted, isMismatch, schemaMismatch, TARGET_UNKNOWN, toJson } from './runner.ts';
+import { checkEncrypted, isMismatch, isRefusal, schemaMismatch, schemaThrew, TARGET_UNKNOWN, toJson } from './runner.ts';
 
 /** `auth.registered` — like a job's name. */
 const NAME = /^[a-z0-9]+(?:[.:_-][a-z0-9]+)*$/;
@@ -238,8 +238,9 @@ export class CallQueuedListener {
     try {
       await checkEncrypted(target.event.schema, data.payload, `the event ${data.event} (${data.listener})`);
     } catch (refused) {
-      // It rejects with its own error only, whose text shows no value.
-      return (refused as Error).message;
+      return isRefusal(refused)
+        ? refused.message
+        : schemaThrew(`The static schema of the event ${data.event} (${data.listener})`, refused);
     }
 
     return undefined;
