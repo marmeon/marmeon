@@ -139,8 +139,8 @@ too, so pass only what the notification needs. A value the schema makes itself, 
 for each delivery and each retry, so make it before you send.
 
 Data that is not plain JSON, such as `Infinity` or a class instance you send, cannot be kept as you sent it. The queue
-then keeps the JSON of the checked output if the schema reads that back with the same JSON, and the send may be refused
-otherwise. What that JSON does not hold, such as a private field, is lost, so send plain data.
+then keeps the JSON of the checked output if the schema reads that back with the same JSON, and otherwise the
+send throws a `NotificationDataError`. What that JSON does not hold, such as a private field, is lost, so send plain data.
 
 ## Recipients
 

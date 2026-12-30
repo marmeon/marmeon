@@ -276,6 +276,18 @@ const changing: readonly Case[] = [
     expected: 'Europe/Berlin',
     read: (data: Temporal.ZonedDateTime) => data.timeZoneId,
   },
+  {
+    // Its text is the same as that of 90 seconds.
+    name: 'a Temporal.Duration in units its text does not keep',
+    schema: () =>
+      v.pipe(
+        v.union([v.number(), v.string()]),
+        v.transform((time) => Temporal.Duration.from(typeof time === 'number' ? { milliseconds: time } : time)),
+      ),
+    input: () => 90_000,
+    expected: 90_000,
+    read: (data: Temporal.Duration) => data.milliseconds,
+  },
 ];
 
 describe('data a static schema changes', () => {

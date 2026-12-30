@@ -145,7 +145,7 @@ function isBareDate(value: unknown): value is Date {
   return value instanceof Date && Object.getPrototypeOf(value) === Date.prototype && Reflect.ownKeys(value).length === 0;
 }
 
-/** The string form of a value that says nothing else: a `URL` or a `Temporal` value, of no subclass and with no properties of its own. */
+/** All that a value says, as text: a `URL` or a `Temporal` value, of no subclass and with no properties of its own. */
 function textOf(value: unknown): string | undefined {
   if (typeof value !== 'object' || value === null || Reflect.ownKeys(value).length > 0) return undefined;
   const prototype: unknown = Object.getPrototypeOf(value);
@@ -157,8 +157,26 @@ function textOf(value: unknown): string | undefined {
       (name) => prototype === (temporal as Record<string, { prototype?: unknown }>)[name]?.prototype,
     );
 
-  return known ? String(value) : undefined;
+  if (!known) return undefined;
+
+  // The text of a duration carries small units over: 90000 milliseconds read as 90 seconds.
+  if ('Duration' in temporal && value instanceof Temporal.Duration) return durationUnits.map((unit) => value[unit]).join();
+
+  return String(value);
 }
+
+const durationUnits = [
+  'years',
+  'months',
+  'weeks',
+  'days',
+  'hours',
+  'minutes',
+  'seconds',
+  'milliseconds',
+  'microseconds',
+  'nanoseconds',
+] as const;
 
 /** An array of no subclass, without holes and with nothing but its members. */
 function isBareArray(value: unknown): value is unknown[] {
