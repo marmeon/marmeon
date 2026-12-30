@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import { tempDir } from '../../../../scripts/test/temp-dir.js';
+import { tempDir, workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 import { crewModules, type CrewTables, type Loose, seedCrews } from '../__fixtures__/crews.ts';
 import { drivers, freshConnections, silent } from '../__fixtures__/databases.ts';
 import { Connections, Migrator, RecordNotFoundError, sql } from '../index.ts';
@@ -30,7 +30,10 @@ describe.each(drivers.filter((driver) => driver !== 'sqlite'))('a write by id be
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver));
-    await new Migrator({ modules: crewModules(driver), root: '/' } as unknown as Application, connections).migrate();
+    await new Migrator(
+      { modules: crewModules(driver), root: workspaceTempDir('marmeon-query-locks-') } as unknown as Application,
+      connections,
+    ).migrate();
     await seedCrews(connections.get(), driver);
     north = new NorthSailors(connections) as unknown as Loose;
     await north.count!();
@@ -145,7 +148,10 @@ it('a write by id keeps another process from the row between its read and its en
   const refused: unknown[] = [];
 
   try {
-    await new Migrator({ modules: crewModules('sqlite'), root: '/' } as unknown as Application, connections).migrate();
+    await new Migrator(
+      { modules: crewModules('sqlite'), root: workspaceTempDir('marmeon-query-locks-') } as unknown as Application,
+      connections,
+    ).migrate();
     await seedCrews(connections.get(), 'sqlite');
     const north = new NorthSailors(connections) as unknown as Loose;
 
@@ -239,7 +245,10 @@ describe.each(drivers.filter((driver) => driver !== 'sqlite'))(
     beforeAll(async () => {
       ({ connections, close } = await freshConnections(driver));
       await new Migrator(
-        { modules: [...crewModules(driver), widenedModule], root: '/' } as unknown as Application,
+        {
+          modules: [...crewModules(driver), widenedModule],
+          root: workspaceTempDir('marmeon-query-locks-'),
+        } as unknown as Application,
         connections,
       ).migrate();
       await widen(connections, driver);

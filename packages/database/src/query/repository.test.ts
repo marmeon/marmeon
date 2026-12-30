@@ -169,7 +169,10 @@ describe.each(drivers)('a repository of the query builder on %s', (driver) => {
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver));
-    await new Migrator({ modules: crewModules(driver), root: '/' } as unknown as Application, connections).migrate();
+    await new Migrator(
+      { modules: crewModules(driver), root: workspaceTempDir('marmeon-query-repository-') } as unknown as Application,
+      connections,
+    ).migrate();
     await seedCrews(connections.get(), driver);
     await connections
       .get<any>()
@@ -2191,7 +2194,10 @@ describe.each(drivers)('a repository on a schema the migrations do not describe,
     const { connections, close } = await freshConnections(driver);
 
     try {
-      await new Migrator({ modules: crewModules(driver), root: '/' } as unknown as Application, connections).migrate();
+      await new Migrator(
+        { modules: crewModules(driver), root: workspaceTempDir('marmeon-query-repository-') } as unknown as Application,
+        connections,
+      ).migrate();
       await kyselySql.raw("insert into tariffs (code, label) values (1.5, 'a'), ('abc', 'b')").execute(connections.get());
       await expect(collected(new Tariffs(connections).chunk(1))).rejects.toThrow(
         'whose key "code" is not of the type the schema names for it',
@@ -2206,7 +2212,10 @@ describe.each(drivers)('a repository on a schema the migrations do not describe,
     const sent: string[] = [];
 
     try {
-      await new Migrator({ modules: crewModules(driver), root: '/' } as unknown as Application, connections).migrate();
+      await new Migrator(
+        { modules: crewModules(driver), root: workspaceTempDir('marmeon-query-repository-') } as unknown as Application,
+        connections,
+      ).migrate();
       await seedCrews(connections.get(), driver);
       connections.onQuery(({ sql: text }) => sent.push(text));
       expect(
@@ -2299,7 +2308,10 @@ describe.each(drivers)('a repository on a schema the migrations do not describe,
     const seen: unknown[] = [];
 
     try {
-      await new Migrator({ modules: crewModules(driver), root: '/' } as unknown as Application, connections).migrate();
+      await new Migrator(
+        { modules: crewModules(driver), root: workspaceTempDir('marmeon-query-repository-') } as unknown as Application,
+        connections,
+      ).migrate();
       // A float is compared in more digits than it gives: the 0.1 in the row is greater than the 0.1 that is read of it.
       await kyselySql.raw('drop table tolls').execute(connections.get());
       await kyselySql.raw('alter table tariffs modify code float not null').execute(connections.get());
@@ -2396,7 +2408,10 @@ describe.each(drivers)('a repository on a schema the migrations do not describe,
     const { connections, close } = await freshConnections(driver);
 
     try {
-      await new Migrator({ modules: crewModules(driver), root: '/' } as unknown as Application, connections).migrate();
+      await new Migrator(
+        { modules: crewModules(driver), root: workspaceTempDir('marmeon-query-repository-') } as unknown as Application,
+        connections,
+      ).migrate();
       await kyselySql
         .raw(`alter table ports drop ${driver === 'mysql' ? 'primary key' : 'constraint ports_pkey'}`)
         .execute(connections.get());
@@ -2467,7 +2482,10 @@ describe.each(drivers)('a write by id on a table whose key the database has wide
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver));
-    await new Migrator({ modules: [widenedModule], root: '/' } as unknown as Application, connections).migrate();
+    await new Migrator(
+      { modules: [widenedModule], root: workspaceTempDir('marmeon-query-repository-') } as unknown as Application,
+      connections,
+    ).migrate();
     await widen(connections, driver);
     await new Widened(connections).count();
   });

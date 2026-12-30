@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { crewModules, type CrewTables, seedCrews } from '../__fixtures__/crews.ts';
 import { drivers, freshConnections } from '../__fixtures__/databases.ts';
 import { Migrator, type Connections, type Transaction } from '../index.ts';
+import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 import { and, cursorPaginate, databaseOf, many, Repository, sql } from './index.ts';
 
 // The cases on Postgres and MySQL run in `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and
@@ -26,7 +27,10 @@ describe.each(drivers)('a part that was built on another handle, on %s', (driver
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver));
-    await new Migrator({ modules: crewModules(driver), root: '/' } as unknown as Application, connections).migrate();
+    await new Migrator(
+      { modules: crewModules(driver), root: workspaceTempDir('marmeon-query-transactions-') } as unknown as Application,
+      connections,
+    ).migrate();
     await seedCrews(connections.get(), driver);
     await repository().count();
     connections.onQuery(({ sql: text }) => {
