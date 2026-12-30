@@ -15,7 +15,7 @@ import type { JobContext } from './job.ts';
 import { RECORD_OPTIONS, type Queue } from './queue.ts';
 import { JobEvent } from './events.ts';
 import { backoffSeconds, MAX_DELAY_SECONDS, QueueError, QueueSetupError, spanSeconds } from './registry.ts';
-import { JobPayloadError, schemaMismatch, TARGET_UNKNOWN, toJson } from './runner.ts';
+import { checkEncrypted, isMismatch, schemaMismatch, TARGET_UNKNOWN, toJson } from './runner.ts';
 
 /** `auth.registered` — like a job's name. */
 const NAME = /^[a-z0-9]+(?:[.:_-][a-z0-9]+)*$/;
@@ -235,23 +235,31 @@ export class CallQueuedListener {
       return `No queued listener "${data.listener}" of the event "${data.event}" is registered in this app (a deploy in progress, or the listener's static listener was changed or removed).`;
     }
 
-    const result = await target.event.schema['~standard'].validate(data.payload);
+    try {
+      await checkEncrypted(target.event.schema, data.payload, `the event ${data.event} (${data.listener})`);
+    } catch (refused) {
+      // It rejects with its own error only, whose text shows no value.
+      return (refused as Error).message;
+    }
 
-    return result.issues ? schemaMismatch(`the event ${data.event} (${data.listener})`, result.issues).message : undefined;
+    return undefined;
   }
 
   async handle(data: QueuedListenerPayload, job: JobContext): Promise<void> {
     const target = this.#listeners.find(data.event, data.listener);
 
     if (!target) throw new QueueError(`No queued listener "${data.listener}" of the event "${data.event}" in this app.`);
-    const result = await target.event.schema['~standard'].validate(data.payload);
+    let payload: unknown;
 
-    // The worker held a payload the schema rejects before it got here; this is for one that changed in between.
-    if (result.issues)
-      return job.fail(
-        new JobPayloadError(schemaMismatch(`the event ${data.event} (${data.listener})`, result.issues).message, result.issues),
-      );
-    await this.#resolver.make(target.listener).handle(result.value);
+    try {
+      payload = await checkEncrypted(target.event.schema, data.payload, `the event ${data.event} (${data.listener})`);
+    } catch (refused) {
+      // The worker held a payload the schema rejects before it got here; this is for one that changed in between.
+      if (isMismatch(refused)) return job.fail(refused);
+      throw refused;
+    }
+
+    await this.#resolver.make(target.listener).handle(payload as never);
   }
 }
 
@@ -279,16 +287,13 @@ export class QueueListenerDispatcher implements ListenerQueue {
       );
     }
 
-    const result = await queueable.schema['~standard'].validate(event);
-
-    if (result.issues) {
-      throw new JobPayloadError(
-        `${queueable.name} cannot be queued for ${listener.name}: ${schemaMismatch('the event', result.issues).message}`,
-        result.issues,
-      );
-    }
-
-    const payload = toJson(CallQueuedListener, result.value);
+    const value = await checkEncrypted(
+      queueable.schema,
+      event,
+      `the event ${queueable.event} (${listener.listener})`,
+      (issues) => `${queueable.name} cannot be queued for ${listener.name}: ${schemaMismatch('the event', issues).message}`,
+    );
+    const payload = toJson(CallQueuedListener, value);
     const { queue, connection, delay, tries, backoff } = listener.queue;
     const options = {
       ...(queue === undefined ? {} : { queue }),

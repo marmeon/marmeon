@@ -1,11 +1,15 @@
+import { inspect } from 'node:util';
 import {
   Clock,
   createApplication,
   ErrorReports,
+  EventDispatcher,
+  listen,
   Logger,
   type Application,
   type ErrorReport,
   type ErrorReporter,
+  type StandardSchemaV1,
 } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider } from '@marmeon/database';
@@ -15,7 +19,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { migrate } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
 import { QueueFake } from './fake.ts';
-import { JobPayloadError } from './runner.ts';
+import { JobPayloadError, TARGET_UNKNOWN } from './runner.ts';
 import { Queue, QueueServiceProvider, type JobContext, type JobPayload } from './index.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -126,6 +130,173 @@ class DroppedJob {
   handle(): void {}
 }
 
+/** A schema that passes the value through at dispatch and calls `JSON.parse` on it at run: the parse error quotes the value. */
+const throwingSchema = () =>
+  v.pipe(
+    v.string(),
+    v.transform((text): unknown => (schemaMode === 'dispatch' ? text : JSON.parse(text))),
+  );
+
+class ThrowsJob {
+  static readonly job = 'test.throws';
+  static readonly schema = throwingSchema();
+  static readonly encrypted = true;
+  handle(): void {}
+}
+
+class DroppedThrowsJob {
+  static readonly job = 'test.dropped-throws';
+  static readonly schema = throwingSchema();
+  static get encrypted(): boolean {
+    return encryptedMode;
+  }
+
+  handle(): void {}
+}
+
+class PlainThrowsJob {
+  static readonly job = 'test.plain-throws';
+  static readonly schema = throwingSchema();
+  handle(): void {}
+}
+
+/** The schema throws an error of the queue's own class at run, with the value as its text. */
+class OwnClassThrowsJob {
+  static readonly job = 'test.own-class-throws';
+  static readonly schema = v.pipe(
+    v.string(),
+    v.transform((text) => {
+      if (schemaMode === 'run') throw new JobPayloadError(text);
+
+      return text;
+    }),
+  );
+
+  static readonly encrypted = true;
+  handle(): void {}
+}
+
+/** Its schema throws at dispatch with the value in an own property of the error. */
+class UrlJob {
+  static readonly job = 'test.url';
+  static readonly schema = v.pipe(
+    v.string(),
+    v.transform((href) => new URL(href)),
+  );
+
+  static readonly encrypted = true;
+  handle(): void {}
+}
+
+class OuterJob {
+  static readonly job = 'test.outer';
+  static readonly schema = v.object({});
+  static readonly tries = 1;
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle(): Promise<void> {
+    await this.#queue.dispatch(UrlJob, SECRET);
+  }
+}
+
+/** A framework hook (`TARGET_UNKNOWN`) that throws an error of the queue's own class with the value as its text. */
+const throwingHook = (): never => {
+  throw new JobPayloadError(SECRET);
+};
+
+class HookJob {
+  static readonly job = 'test.hook';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  static readonly [TARGET_UNKNOWN] = throwingHook;
+  handle(): void {}
+}
+
+class PlainHookJob {
+  static readonly job = 'test.plain-hook';
+  static readonly schema = v.object({});
+  static readonly [TARGET_UNKNOWN] = throwingHook;
+  handle(): void {}
+}
+
+/** Set: what the schema below answers with instead of the value. */
+let answer: (() => unknown) | undefined;
+
+const answering = {
+  '~standard': {
+    version: 1,
+    vendor: 'test',
+    validate: (value: unknown) => (answer ? answer() : { value }),
+  },
+} as never as StandardSchemaV1<string>;
+
+const quoting = (): never => {
+  throw new Error(SECRET);
+};
+
+/** Answers whose text shows only when they are read. */
+const unreadable = [
+  {
+    what: 'a getter on issues that throws',
+    answer: () => ({
+      get issues(): never {
+        return quoting();
+      },
+    }),
+  },
+  {
+    what: 'a getter on the path of an issue that throws',
+    answer: () => ({
+      issues: [
+        {
+          message: 'x',
+          get path(): never {
+            return quoting();
+          },
+        },
+      ],
+    }),
+  },
+  {
+    what: 'a path key whose toString() throws',
+    answer: () => ({ issues: [{ message: 'x', path: [{ key: { toString: quoting } }] }] }),
+  },
+];
+
+class AnswerJob {
+  static readonly job = 'test.answer';
+  static readonly schema = answering;
+  static readonly encrypted = true;
+  handle(): void {}
+}
+
+class AnswerResultJob {
+  static readonly job = 'test.answer-result';
+  static readonly schema = v.object({});
+  static readonly result = answering;
+  static readonly encrypted = true;
+  static readonly tries = 1;
+  handle(): string {
+    return 'x';
+  }
+}
+
+class Answered {
+  static readonly event = 'test.answered';
+  static readonly schema = answering as never as StandardSchemaV1<object>;
+  readonly #event = true;
+}
+
+class NoteAnswered {
+  static readonly listener = 'test.note-answered';
+  static readonly queue = {};
+  handle(): void {}
+}
+
 class Collecting implements ErrorReporter {
   static readonly inject = [Queue];
   readonly #queue: Queue;
@@ -150,7 +321,30 @@ async function boot(env: Record<string, string> = {}): Promise<Application & { c
       discover: false,
       providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider, ReportingProvider],
       modules: [
-        { name: 'test', jobs: [BrokenJob, GivesUpJob, AlertJob, FollowUpJob, SecretJob, MismatchJob, DroppedJob, PrefsJob] },
+        {
+          name: 'test',
+          jobs: [
+            BrokenJob,
+            GivesUpJob,
+            AlertJob,
+            FollowUpJob,
+            SecretJob,
+            MismatchJob,
+            DroppedJob,
+            PrefsJob,
+            ThrowsJob,
+            DroppedThrowsJob,
+            PlainThrowsJob,
+            OwnClassThrowsJob,
+            UrlJob,
+            OuterJob,
+            HookJob,
+            PlainHookJob,
+            AnswerJob,
+            AnswerResultJob,
+          ],
+          listeners: [listen(Answered, NoteAnswered)],
+        },
       ],
     },
     {
@@ -187,6 +381,7 @@ afterEach(() => {
   followUp = false;
   schemaMode = 'dispatch';
   encryptedMode = true;
+  answer = undefined;
 });
 
 describe('failed jobs and the error reporters', () => {
@@ -354,6 +549,153 @@ describe('failed jobs and the error reporters', () => {
     expect(failed.map((entry) => entry.job)).toContain('test.mismatch');
     for (const entry of failed) expect(entry.exception).not.toContain(SECRET);
     expect(JSON.stringify(reports)).not.toContain(SECRET);
+    expect(logged.join('\n')).not.toContain(SECRET);
+  });
+
+  it.each([
+    { name: 'an encrypted class', job: ThrowsJob, dropped: false },
+    { name: 'a stored encrypted record whose class no longer says encrypted', job: DroppedThrowsJob, dropped: true },
+  ])('names the class only of a schema that throws on the payload, while it is held and when it fails: $name', async (one) => {
+    expect(() => JSON.parse(SECRET)).toThrow(SECRET);
+    await using application = await boot();
+    await application.container.make(Queue).dispatch(one.job, SECRET);
+    if (one.dropped) encryptedMode = false;
+    schemaMode = 'run';
+    await work(application);
+    const message = `The static schema of ${one.job.job} threw (SyntaxError). The error's text is left out: it can quote encrypted data.`;
+
+    expect(logged.join('\n')).toContain(`Holding ${one.job.job}: ${message}`);
+    application.clock.travel({ hours: 7 });
+    await work(application);
+    const [failed] = await application.container.make(QueueConnections).failed().all();
+
+    expect(failed!.exception).toContain(`${message} No worker could run it within 6 hours.`);
+    expect(reports[0]!.error.message).toContain(message);
+    expect(failed!.exception).not.toContain(SECRET);
+    expect(logged.join('\n')).not.toContain(SECRET);
+    expect(reports[0]!.error.message).not.toContain(SECRET);
+  });
+
+  it("keeps an error's own properties out of the failed job of a job that dispatches an encrypted one", async () => {
+    let raw: unknown;
+
+    try {
+      new URL(SECRET);
+    } catch (error) {
+      raw = error;
+    }
+
+    expect(raw).toMatchObject({ input: SECRET });
+    await using application = await boot();
+    await application.container.make(Queue).dispatch(OuterJob, {});
+    await work(application);
+    const [failed] = await application.container.make(QueueConnections).failed().all();
+
+    expect(failed!.exception).toContain('The static schema of test.url threw (TypeError).');
+    expect(failed!.exception).not.toContain('"input"');
+    expect(failed!.exception).not.toContain(SECRET);
+    expect(logged.join('\n')).not.toContain(SECRET);
+  });
+
+  it('does not trust a JobPayloadError that the schema itself throws', async () => {
+    await using application = await boot();
+    await application.container.make(Queue).dispatch(OwnClassThrowsJob, SECRET);
+    schemaMode = 'run';
+    await work(application);
+    application.clock.travel({ hours: 7 });
+    await work(application);
+    const [failed] = await application.container.make(QueueConnections).failed().all();
+
+    expect(failed!.exception).toContain('The static schema of test.own-class-throws threw (JobPayloadError).');
+    expect(logged.join('\n')).toContain('threw (JobPayloadError)');
+    expect(failed!.exception).not.toContain(SECRET);
+    expect(logged.join('\n')).not.toContain(SECRET);
+  });
+
+  it.each([
+    { name: 'an encrypted job', job: HookJob, encrypted: true },
+    { name: 'a plain job', job: PlainHookJob, encrypted: false },
+  ])("shows the text of a hook's error only for a plain job: $name", async (one) => {
+    await using application = await boot();
+    await application.container.make(Queue).dispatch(one.job, {});
+    await work(application);
+    const lines = logged.join('\n');
+
+    if (one.encrypted) {
+      expect(lines).toContain('The check whether this worker can run test.hook threw (JobPayloadError).');
+      expect(lines).not.toContain(SECRET);
+    } else {
+      expect(lines).toContain(`Holding test.plain-hook: ${SECRET}`);
+    }
+  });
+
+  it('keeps the text for a job that is not encrypted', async () => {
+    await using application = await boot();
+    await application.container.make(Queue).dispatch(PlainThrowsJob, SECRET);
+    schemaMode = 'run';
+    await work(application);
+    expect(logged.join('\n')).toContain(SECRET);
+    application.clock.travel({ hours: 7 });
+    await work(application);
+    const [failed] = await application.container.make(QueueConnections).failed().all();
+
+    expect(failed!.exception).toContain('is not valid JSON');
+    expect(failed!.exception).toContain(SECRET);
+  });
+});
+
+describe.each(unreadable)('a schema answer on encrypted data with $what', (one) => {
+  const threw = 'threw (Error).';
+
+  async function failedText(application: Application): Promise<string> {
+    const [failed] = await application.container.make(QueueConnections).failed().all();
+
+    return failed!.exception;
+  }
+
+  it('holds the payload and fails it without the text', async () => {
+    await using application = await boot();
+    await application.container.make(Queue).dispatch(AnswerJob, SECRET);
+    answer = one.answer;
+    await work(application);
+    expect(logged.join('\n')).toContain(`The static schema of test.answer ${threw}`);
+    application.clock.travel({ hours: 7 });
+    await work(application);
+
+    expect(await failedText(application)).toContain(`The static schema of test.answer ${threw}`);
+    expect(await failedText(application)).not.toContain(SECRET);
+    expect(logged.join('\n')).not.toContain(SECRET);
+  });
+
+  it('refuses an event and holds a queued one without the text', async () => {
+    await using application = await boot();
+    const dispatch = () => application.container.createScope().make(EventDispatcher).dispatch(new Answered());
+    const message = `The static schema of the event test.answered (test.note-answered) ${threw}`;
+
+    answer = () => ({ value: SECRET });
+    await dispatch();
+    answer = one.answer;
+    const error = await dispatch().then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(JobPayloadError);
+    expect((error as Error).message).toContain(message);
+    expect(inspect(error, { showHidden: true })).not.toContain(SECRET);
+    await work(application);
+    expect(logged.join('\n')).toContain(`Holding marmeon.listener: ${message}`);
+    expect(logged.join('\n')).not.toContain(SECRET);
+  });
+
+  it('fails a result without the text', async () => {
+    await using application = await boot();
+    await application.container.make(Queue).dispatch(AnswerResultJob, {});
+    answer = one.answer;
+    await work(application);
+
+    expect(await failedText(application)).toContain(`The static result of test.answer-result ${threw}`);
+    expect(await failedText(application)).not.toContain(SECRET);
     expect(logged.join('\n')).not.toContain(SECRET);
   });
 });

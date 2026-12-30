@@ -3,7 +3,15 @@ import { isCompositionId } from './composition.ts';
 import type { QueueComposition, ResultWrite, StoredResult } from './driver.ts';
 import type { JobClass } from './job.ts';
 import { MAX_DELAY_SECONDS, QueueError, spanSeconds } from './registry.ts';
-import { describeIssues, isEncryptedJob, schemaMismatch, type PayloadCipher, type Prepared } from './runner.ts';
+import {
+  describeIssues,
+  isEncryptedJob,
+  messageOf,
+  schemaMismatch,
+  schemaThrew,
+  type PayloadCipher,
+  type Prepared,
+} from './runner.ts';
 import { longTimeout, sleep } from './timers.ts';
 
 /** The version of the envelope a stored result is wrapped in; written by this release. */
@@ -57,23 +65,42 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * The check a result passes before it is written and after it is read: the job's `static result`. `encrypted` is whether the value was
- * encrypted — as stored, or as the class declares it. @internal
+ * encrypted — as stored, or as the class declares it: then neither an issue's values nor a thrown error's text are shown. @internal
  */
 export async function validateResult(job: JobClass, json: unknown, encrypted: boolean = isEncryptedJob(job)): Promise<unknown> {
+  if (encrypted) return checkEncryptedResult(job, json);
   const outcome = await job.result!['~standard'].validate(json);
 
   if (outcome.issues) {
-    // The issues quote the values: for a result that is encrypted — as stored, or as the class declares it — the message names the fields only.
-    // A class may have dropped `static encrypted` since the result was written.
     throw new JobResultError(
-      encrypted
-        ? schemaMismatch(job.job, outcome.issues, 'result').message
-        : `The result of ${job.job} does not match its static result: ${describeIssues(outcome.issues)}`,
+      `The result of ${job.job} does not match its static result: ${describeIssues(outcome.issues)}`,
       outcome.issues,
     );
   }
 
   return outcome.value;
+}
+
+/**
+ * The same for a result that is encrypted — as stored, or as the class declares it (a class may have dropped `static encrypted` since
+ * the result was written). The answer is read inside the guard: a getter or a path key of it can throw with the value in its text.
+ */
+async function checkEncryptedResult(job: JobClass, json: unknown): Promise<unknown> {
+  let refused: QueueError;
+
+  try {
+    const outcome = await job.result!['~standard'].validate(json);
+    const { issues } = outcome;
+
+    if (!issues) return (outcome as { value: unknown }).value;
+    // The issues quote the values: the message names the fields only.
+    refused = new JobResultError(schemaMismatch(job.job, issues, 'result').message, issues);
+  } catch (error) {
+    // Not a `JobResultError`, which would end the retries: a check that lost its database keeps them.
+    refused = new QueueError(schemaThrew(`The static result of ${job.job}`, error));
+  }
+
+  throw refused;
 }
 
 /** The JSON a result is stored as: a {@link JobResultError} for a value that has none (a cycle, a BigInt, `undefined`). `quiet` keeps the engine's message, which quotes property paths, out of the error. @internal */
@@ -85,7 +112,7 @@ export function resultToJson(job: JobClass, returned: unknown, quiet: boolean): 
   } catch (error) {
     // The engine's message quotes property paths, which are data; an encrypted job keeps them out of errors and logs.
     throw new JobResultError(
-      `The result of ${job.job} cannot be stored as JSON${quiet ? ' (a cycle, a BigInt or a throwing toJSON())' : `: ${(error as Error).message}`}.`,
+      `The result of ${job.job} cannot be stored as JSON${quiet ? ' (a cycle, a BigInt or a throwing toJSON())' : `: ${messageOf(error)}`}.`,
     );
   }
 
@@ -139,7 +166,7 @@ export async function writeResult(
     try {
       ciphertext = await (await cipher()).encrypt(json, resultContext(job.job, record.uuid));
     } catch (error) {
-      throw new JobResultError(`The result of ${job.job} could not be encrypted: ${(error as Error).message}`);
+      throw new JobResultError(`The result of ${job.job} could not be encrypted: ${messageOf(error)}`);
     }
 
     value = JSON.stringify({ v: RESULT_VERSION, encrypted: true, data: ciphertext });

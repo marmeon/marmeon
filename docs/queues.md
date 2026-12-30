@@ -216,6 +216,17 @@ like any log entry. A schema's own error text quotes the value it rejected, so w
 schema, at dispatch or in a worker, the error, the retries, `failed_jobs`, the log line and the error reporters name the fields
 only (`fields: token`), never the values. The full issues stay on the error's non-enumerable `issues` property.
 
+The field names can include the keys of a record. A key stays when it looks like a field name: it starts with a letter, `_`
+or `$`, and has at most 32 letters, digits, `_` or `$`. So do not key a record by a secret.
+
+A schema can throw instead of reporting an issue, such as a `transform()` that calls `JSON.parse()`. The text of its error
+can quote the value. For an encrypted job the queue leaves out that error's text, stack and cause, and names its class. The
+message starts with `The static schema of auth.send-password-reset-link threw (SyntaxError).` The error for a payload that
+cannot be written as JSON leaves out that text too, and lists the possible causes. To find the mistake, run the schema on a
+payload of your own in a test. Or let the schema report: put a `custom()` before the `transform()`, and the error names its
+field. A job that is not encrypted keeps the text. The queue does not check what your `handle()`, or an `Encrypter` of your
+own, puts into an error: keep secrets out of it.
+
 ## Writing jobs
 
 ### Generating a job
@@ -1068,13 +1079,15 @@ A result is stored as JSON in an envelope with a version, `{"v":1,"data":…}`. 
 
 The queue does not retry such a job, because a retry would repeat the job's side effects and return the same value. The job's `failed()` runs, and `queue:failed` lists the job with the reason. The check runs inside the attempt, so the job's `timeout` and its claim cover it.
 
+A `static result` that throws is different: the attempt fails with an error and the job's `tries` apply.
+
 A job that a middleware kept from running (it never called `next()` and asked for nothing) writes no result and does not fail: `queue.result()` stays `undefined`.
 
 When a stored value no longer matches the schema, for example after a deploy changed it, `queue.result()` throws a `JobResultError` too.
 
 ### Encrypting a result
 
-A class with [`static encrypted`](#secrets-in-payloads) encrypts its result with the app's `APP_KEY`. The ciphertext is bound to the job's name, its id and the envelope's version, so nobody can move it to the result of another job or of another run of the same class. A result that cannot be decrypted under the context of the job you ask for reads as `undefined`. So does a plain result for an encrypted class, and `queue.result()` logs a warning without the value. When the result of an encrypted class does not match its schema, the error and the log name the fields only, as for a payload. The same holds after you remove `static encrypted` from a class, for a result stored encrypted before and for a job queued encrypted before. When it is no JSON, the error says so without quoting the value.
+A class with [`static encrypted`](#secrets-in-payloads) encrypts its result with the app's `APP_KEY`. The ciphertext is bound to the job's name, its id and the envelope's version, so nobody can move it to the result of another job or of another run of the same class. A result that cannot be decrypted under the context of the job you ask for reads as `undefined`. So does a plain result for an encrypted class, and `queue.result()` logs a warning without the value. When the result of an encrypted class does not match its schema, the error and the log name the fields only, as for a payload. When `static result` throws, they name the class of the error only. The same holds after you remove `static encrypted` from a class, for a result stored encrypted before and for a job queued encrypted before. When it is no JSON, the error says so without quoting the value.
 
 ### How long it is kept
 

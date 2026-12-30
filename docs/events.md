@@ -247,7 +247,7 @@ its `static listener` within its event. A job that names a listener this app doe
 takes its place: it waits like any job this worker does not know, and lands in the failed jobs after six hours. Renaming the
 string while jobs of it wait leaves them unrun, so keep it. A deploy that changes an event's schema holds the waiting jobs
 whose payload no longer matches in the same way: another worker may still accept them, and the error names the fields, never
-the values.
+the values. If the schema throws, the error names the class of what it threw and leaves out its text.
 
 ## An audit trail
 
