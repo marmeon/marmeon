@@ -228,6 +228,7 @@ export class NotePublished {
 - **`static schema`** reads the event object itself and describes JSON: ids, not records, dates or maps. The payload is checked
   against it when the listener is queued and again before it runs. A record carried in a job would be stale by then. The
   listener reads it again, as it is now. The job that carries the payload is encrypted with `APP_KEY`.
+  A schema that changes what it reads needs care, see [a payload the schema changes](#a-payload-the-schema-changes).
 - **`static listener`** on the listener is its stable name, like `'auth.send-email-verification'` (lowercase words, a `.` after
   the module). The queued job carries this name and a worker finds the listener by it within the event. Never the class name:
   renaming the class, or a minifier, must not break the jobs that wait. Two listeners of one event cannot share a name.
@@ -248,6 +249,31 @@ takes its place: it waits like any job this worker does not know, and lands in t
 string while jobs of it wait leaves them unrun, so keep it. A deploy that changes an event's schema holds the waiting jobs
 whose payload no longer matches in the same way: another worker may still accept them, and the error names the fields, never
 the values. If the schema throws, the error names the class of what it threw and leaves out its text.
+
+### A payload the schema changes
+
+A schema may change what it reads, such as a number from a string. The job keeps the checked payload when the schema reads it
+back as the same JSON. Then the listener gets exactly that.
+
+Otherwise the job takes the event's own values, as they were before the change, at the places the schema rejects or reads back
+differently. Where the schema rejects a whole record, as a union can, or still finds a difference after ten tries, it takes all
+the fields there that the payload names. Fields that the payload does not name never get into the job that way. If the schema
+then reads the job back as the checked payload, `handle()` gets the schema's output, applied once.
+
+Either way, the schema has to read its fields from JSON under the names they have in the payload. A schema that takes only a
+`Date` object, renames a required field or turns a record into its id cannot do that. The same is true of a list of records
+that the schema makes shorter or longer and whose records it changes. Give the event a getter instead, like `noteId` above, and let the schema read that.
+
+When the schema reads neither form back as the checked payload, the job keeps the checked payload. The worker applies the schema
+to it again. The listener then gets a value changed twice, or the job waits and fails after six hours if the schema rejects it.
+On the `sync` connection nothing waits: the dispatch throws, or `transaction()` does after the commit when you dispatch inside one.
+
+Make a random value or a time in the event, not in the schema.
+
+A schema does not keep a secret out of the job. A field that it hashes or masks may be in the encrypted job as the event has
+it. Hash or mask it in a getter of the event.
+
+A schema must not change the event: the listeners after it would get the changed one.
 
 ## An audit trail
 

@@ -172,7 +172,7 @@ a dispatch is recorded with the commit, and a rollback records nothing. That hol
 | `assertDispatchedTimes(Job, n, match, { queue, connection, delay })` | It was dispatched exactly `n` times. |
 | `assertNotDispatched(Job, match, { queue, connection, delay })`, `assertNothingDispatched()` | It was not dispatched, or nothing was, and no batch or flow queued it either (see below). |
 | `assertChained([JobA, [JobB, payload]])` | A chain of exactly these jobs was dispatched, in this order. |
-| `assertListenerQueued(Listener, match)` | A [queued listener](events.md#queued-listeners) was queued. |
+| `assertListenerQueued(Listener, match)` | A [queued listener](events.md#queued-listeners) was queued; `match` is a part of its checked payload, or a function over it. |
 | `assertListenerNotQueued(Listener, match)` | It was not. |
 | `assertBatched(match)` | A [batch](queues.md#batches) was dispatched; `match` is a function over the batch (see below) and narrows it when given. |
 | `assertBatchCount(n)`, `assertNothingBatched()` | Exactly `n` batches were dispatched, or none. |
