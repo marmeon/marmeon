@@ -899,7 +899,37 @@ describe('what the queue keeps of a notification', () => {
       what: 'a path key whose toString() throws',
       answer: () => ({ issues: [{ message: 'x', path: [{ key: { toString: quoting } }] }] }),
     },
+    // What an async transform in a pipe that is not async gives.
+    { what: 'a value that is a promise that rejects', answer: () => ({ value: Promise.reject(new Error('secret-41')) }) },
+    {
+      what: 'a value with a then getter that throws',
+      answer: () => ({
+        value: {
+          // oxlint-disable-next-line unicorn/no-thenable -- the throwing `then` getter is what the test is about
+          get then(): never {
+            return quoting();
+          },
+        },
+      }),
+    },
   ];
+
+  /** Collects what rejects with nobody listening while `run` runs: it would end a worker. */
+  async function unhandledIn(run: () => Promise<void>): Promise<unknown[]> {
+    const rejections: unknown[] = [];
+    const listener = (reason: unknown) => void rejections.push(reason);
+
+    process.on('unhandledRejection', listener);
+    try {
+      await run();
+      // The event fires after the microtasks of a turn: one macrotask later is enough.
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off('unhandledRejection', listener);
+    }
+
+    return rejections;
+  }
 
   const answering = (validate: (value: unknown) => unknown) =>
     ({ '~standard': { version: 1, vendor: 'test', validate } }) as never as StandardSchemaV1;
@@ -907,14 +937,24 @@ describe('what the queue keeps of a notification', () => {
   it.each(unreadable)('shows no text of a schema answer with $what when it is sent', async (one) => {
     const { Probe, seen } = probe(answering(() => one.answer()));
     const application = await app('sqlite', { notifications: [Probe] });
-    const error = await application.container
-      .make(Notifications)
-      .send(ada, Probe, {} as never)
-      .catch((thrown: unknown) => thrown);
+    const notifications = application.container.make(Notifications);
+    const rejections = await unhandledIn(async () => {
+      for (const send of [
+        () => notifications.send(ada, Probe, {} as never),
+        () => notifications.sendNow(ada, Probe, {} as never),
+      ]) {
+        const error = await send().then(
+          () => undefined,
+          (thrown: unknown) => thrown,
+        );
 
-    expect(error).toBeInstanceOf(NotificationDataError);
-    expect((error as Error).message).toContain('(the schema threw: Error)');
-    expect(inspect(error, { showHidden: true })).not.toContain('secret-41');
+        expect(error).toBeInstanceOf(NotificationDataError);
+        expect((error as Error).message).toContain('(the schema threw: Error)');
+        expect(inspect(error, { showHidden: true })).not.toContain('secret-41');
+      }
+    });
+
+    expect(rejections).toEqual([]);
     application.queue!.assertNothingDispatched();
     expect(seen).toEqual([]);
   });
@@ -927,17 +967,51 @@ describe('what the queue keeps of a notification', () => {
     const application = await app('sqlite', { notifications: [Probe], logger });
 
     await dispatchBefore(application, {});
-    for (let attempt = 0; attempt < 3; attempt++) {
-      await application.queue!.work();
-      application.clock.travel({ minutes: 10 });
-    }
+    const rejections = await unhandledIn(async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await application.queue!.work();
+        application.clock.travel({ minutes: 10 });
+      }
+    });
 
+    expect(rejections).toEqual([]);
     const [failed] = await application.queue!.failed();
 
     expect(failed!.exception).toContain('The static schema of shop.probe threw on the data (Error).');
     expect(failed!.exception).not.toContain('secret-41');
     expect(lines.join('\n')).not.toContain('secret-41');
     expect(seen).toEqual([]);
+  });
+
+  it.each(unreadable.slice(3))('holds a notification whose schema answers with $what', async (one) => {
+    const { lines, logger } = lined();
+    const { Probe, seen } = probe(answering(() => one.answer()));
+    const application = await app('sqlite', { notifications: [Probe], logger });
+
+    await dispatchBefore(application, {});
+    const rejections = await unhandledIn(async () => {
+      expect(await application.queue!.work()).toMatchObject({ failed: 0, released: 1 });
+    });
+
+    expect(rejections).toEqual([]);
+    expect(lines.join('\n')).toContain('The static schema of shop.probe threw on the data (Error).');
+    expect(lines.join('\n')).not.toContain('secret-41');
+    expect(seen).toEqual([]);
+  });
+
+  it('delivers what an async transform in a pipe that is not async gives', async () => {
+    const { Probe, seen } = probe(
+      v.pipe(
+        v.object({ code: v.string() }),
+        v.transform(async (data) => ({ code: `INV-${data.code}` })),
+      ),
+    );
+    const application = await app('sqlite', { notifications: [Probe] });
+
+    await application.container.make(Notifications).send(ada, Probe, { code: '7' } as never);
+
+    expect(await application.queue!.work()).toMatchObject({ failed: 0, released: 0 });
+    expect(seen).toStrictEqual([{ code: 'INV-7' }, { code: 'INV-7' }]);
   });
 
   it.each([

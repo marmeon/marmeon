@@ -41,7 +41,8 @@ export async function validate(schema: StandardSchemaV1, value: unknown, what: s
     const result = await schema['~standard'].validate(value);
     const { issues } = result;
 
-    if (!issues) return (result as { value: unknown }).value;
+    // Awaited in here: a promise or a `then` that the answer carries would else reject after the guard, with its own text.
+    if (!issues) return await (result as { value: unknown }).value;
     // The data is encrypted in the queue: the message names the fields, the issues (with the values) stay on `.issues`.
     refused = new NotificationDataError(`${what} (fields: ${describeFields(issues)}).`, issues);
   } catch (error) {
@@ -119,9 +120,11 @@ async function readBack(
     const result = await schema['~standard'].validate(structuredClone(json));
 
     if (result.issues) return undefined;
-    const asValue = sameValue(value, result.value);
+    // Awaited in here, so that a rejecting one is dropped with the trial and not left unhandled.
+    const read: unknown = await result.value;
+    const asValue = sameValue(value, read);
 
-    return { json, asValue, asJson: asValue || sameValue(json, toJson(result.value, 'The data read back')) };
+    return { json, asValue, asJson: asValue || sameValue(json, toJson(read, 'The data read back')) };
   } catch {
     // Only a trial: no JSON form, or a schema that throws on its own output, means "not the same". The error is dropped, as its text may quote values.
     return undefined;

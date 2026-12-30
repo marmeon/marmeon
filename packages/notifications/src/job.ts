@@ -71,7 +71,8 @@ export class SendQueuedNotification {
           issues,
         );
       } else {
-        data = (result as { value: unknown }).value;
+        // Awaited in here: a promise or a `then` that the answer carries would else reach the channels unchecked.
+        data = await (result as { value: unknown }).value;
       }
     } catch (error) {
       // No `cause`: what the schema threw may quote the data.
@@ -111,11 +112,15 @@ export async function heldReason(container: Container, payload: QueuedNotificati
   if (!notification)
     return `No notification "${payload.notification}" in this app — was it renamed or removed, or does a newer release send it?`;
   try {
-    const { issues } = await notification.schema['~standard'].validate(structuredClone(payload.data));
+    const result = await notification.schema['~standard'].validate(structuredClone(payload.data));
+    const { issues } = result;
 
-    return issues
-      ? `The data of ${payload.notification} does not match its static schema (fields: ${describeFields(issues)}).`
-      : undefined;
+    if (issues)
+      return `The data of ${payload.notification} does not match its static schema (fields: ${describeFields(issues)}).`;
+    // Awaited so that a value that rejects holds the job here.
+    await (result as { value: unknown }).value;
+
+    return undefined;
   } catch (error) {
     return threwOnData(payload.notification, error);
   }
