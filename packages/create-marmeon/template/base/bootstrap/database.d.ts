@@ -87,6 +87,14 @@ declare module '@marmeon/database' {
      * Owned by `system`.
      * Primary key: id.
      */
+    notification_delivery_proofs: {
+      id: string;
+      delivered_at: Timestamp;
+    };
+    /**
+     * Owned by `system`.
+     * Primary key: id.
+     */
     notifications: {
       id: string;
       recipient_type: string;
@@ -104,6 +112,7 @@ declare module '@marmeon/database' {
     job_results: 'uuid';
     jobs: 'id';
     live_hints: 'id';
+    notification_delivery_proofs: 'id';
     notifications: 'id';
   }
   interface TableOwners {
@@ -113,6 +122,7 @@ declare module '@marmeon/database' {
     job_results: 'system';
     jobs: 'system';
     live_hints: 'system';
+    notification_delivery_proofs: 'system';
     notifications: 'system';
   }
   interface ExposedTables {}

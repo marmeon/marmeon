@@ -1,6 +1,15 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { createApplication, Logger } from '@marmeon/core';
-import { Connections, DatabaseServiceProvider, InvalidCursorError, isUniqueViolation, sql } from '@marmeon/database';
+import { channels } from '@marmeon/core/diagnostics';
+import {
+  Connections,
+  DatabaseServiceProvider,
+  InvalidCursorError,
+  isUniqueViolation,
+  sql,
+  type Migration,
+} from '@marmeon/database';
+import { runMigration } from '@marmeon/database/internal';
 import { Encrypter } from '@marmeon/encryption';
 import { Queue } from '@marmeon/queue';
 import * as v from 'valibot';
@@ -22,7 +31,7 @@ import { NotificationChannels } from './channels.ts';
 import { NotificationFake } from './fake.ts';
 import { SendQueuedNotification } from './job.ts';
 import { NotificationDeliverer, Notifications } from './notifications.ts';
-import { PruneNotificationsCommand } from './commands.ts';
+import { NOTIFICATION_PROOFS_MIGRATION, PruneNotificationsCommand } from './commands.ts';
 import { NotificationServiceProvider } from './index.ts';
 import { backoffSeconds, NotificationSetupError } from './registry.ts';
 import { NotificationStore } from './store.ts';
@@ -58,6 +67,59 @@ async function rows(application: TestApp) {
   }>`select * from notifications order by created_at, id`.execute(application.connections.get());
 
   return result.rows;
+}
+
+/** The delivery proofs. */
+async function proofRows(application: TestApp) {
+  const result = await sql<{ id: string; delivered_at: string | Date }>`select * from notification_delivery_proofs`.execute(
+    application.connections.get(),
+  );
+
+  return result.rows;
+}
+
+/** A row, a step of the test's own, then a mail. */
+class Gated {
+  static readonly notification: string = 'shop.gated';
+  static readonly schema = v.object({ orderId: v.string() });
+  static readonly database = v.object({ orderId: v.string() });
+
+  via() {
+    return ['database', 'gate', 'mail'];
+  }
+
+  toDatabase(data: { orderId: string }) {
+    return { orderId: data.orderId };
+  }
+
+  toMail(member: { readonly id: number; readonly name: string; readonly email: string }, data: { orderId: string }) {
+    return new ShippedMail(member as never, data.orderId, 'en');
+  }
+}
+
+/** A mail and no row. */
+class MailOnly extends Gated {
+  static override readonly notification = 'shop.mail-only';
+
+  override via() {
+    return ['mail'];
+  }
+}
+
+/** Resolves once `check` passes; fails instead of waiting for ever. */
+const reached = (check: () => unknown) => vi.waitFor(check, { timeout: 10_000, interval: 20 });
+
+/** Waits until a statement on the app's database waits for a lock: the second of two runs has reached the first. */
+async function blocked(application: TestApp, driver: (typeof drivers)[number]) {
+  if (driver === 'sqlite') return; // One connection: the second transaction cannot begin before the first ended.
+  const query =
+    driver === 'pgsql'
+      ? sql<{ n: string | number }>`select count(*) as n from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'`
+      : sql<{ n: string | number }>`select count(*) as n from performance_schema.data_lock_waits w
+          join performance_schema.threads t on t.thread_id = w.requesting_thread_id where t.processlist_db = database()`;
+
+  await reached(async () => expect(Number((await query.execute(application.connections.get())).rows[0]!.n)).toBeGreaterThan(0));
 }
 
 const output = () => {
@@ -663,6 +725,283 @@ describe.each(drivers)('notifications on %s', (driver) => {
     });
   });
 
+  describe('delivery proofs', () => {
+    const pendingOf = <T>(notification: T, orderId: string) => ({
+      id: crypto.randomUUID(),
+      notification: notification as never,
+      recipient: ada,
+      data: { orderId },
+    });
+
+    const removals: [string, (application: TestApp, id: string) => Promise<unknown>][] = [
+      ['Inbox.delete', (application, id) => application.container.make(Inbox).delete(ada, id)],
+      ['Inbox.deleteAll', (application) => application.container.make(Inbox).deleteAll(ada)],
+      [
+        'notifications:prune',
+        async (application, id) => {
+          await application.container.make(Inbox).markRead(ada, id);
+          application.clock.travel({ days: 2 });
+          const command = new PruneNotificationsCommand(application.container.make(NotificationStore), application.clock);
+
+          return command.handle({ args: [], options: { days: '1' }, output: output().output } as never);
+        },
+      ],
+    ];
+
+    it.each(removals)('does not deliver a repeated job after its row is gone through %s', async (_label, remove) => {
+      const application = await app(driver);
+      const id = await application.container.make(Notifications).send(ada, OrderShipped, { orderId: 'p-1' });
+
+      expect(await application.queue!.work()).toMatchObject({ processed: 1, failed: 0 });
+      await remove(application, id);
+      expect(await rows(application)).toEqual([]);
+
+      await application.container
+        .make(Queue)
+        .dispatch(
+          SendQueuedNotification as never,
+          { id, notification: 'shop.order-shipped', recipient: ada, data: { orderId: 'p-1' } } as never,
+        );
+      expect(await application.queue!.work()).toMatchObject({ processed: 1, failed: 0, released: 0 });
+      expect(await rows(application)).toEqual([]);
+      application.mail.assertQueuedCount(ShippedMail, 1);
+    });
+
+    /** Two runs of one id at once: the first stops between its row and its mail until the second waits for it. */
+    async function race(fail: boolean) {
+      const application = await app(driver, { notifications: [Gated as never] });
+      const gate = Promise.withResolvers<void>();
+      let runs = 0;
+
+      application.container.make(NotificationChannels).add('gate', () => ({
+        deliver: async () => {
+          if (++runs > 1) return;
+          await gate.promise;
+          if (fail) throw new Error('the first run fails');
+        },
+      }));
+      const deliverer = application.container.make(NotificationDeliverer);
+      const pending = pendingOf(Gated, 'p-2');
+      const run = () => deliverer.deliver(application.container.createScope(), pending);
+      const first = Promise.allSettled([run()]);
+      let second: typeof first | undefined;
+
+      try {
+        await reached(() => expect(runs).toBe(1));
+        second = Promise.allSettled([run()]);
+        await blocked(application, driver);
+      } finally {
+        gate.resolve();
+      }
+
+      return { application, results: [(await first)[0]!, (await second!)[0]!] };
+    }
+
+    it('delivers once when two runs of one id overlap: the second waits and stops', async () => {
+      const { application, results } = await race(false);
+
+      expect(results).toEqual([
+        { status: 'fulfilled', value: 'delivered' },
+        { status: 'fulfilled', value: 'delivered-before' },
+      ]);
+      expect(await rows(application)).toHaveLength(1);
+      expect(await proofRows(application)).toHaveLength(1);
+      application.mail.assertQueuedCount(ShippedMail, 1);
+    });
+
+    it('lets the waiting run deliver when the first one fails and rolls back', async () => {
+      const { application, results } = await race(true);
+
+      expect(results).toEqual([
+        { status: 'rejected', reason: expect.objectContaining({ message: 'the first run fails' }) },
+        { status: 'fulfilled', value: 'delivered' },
+      ]);
+      expect(await rows(application)).toHaveLength(1);
+      expect(await proofRows(application)).toHaveLength(1);
+      application.mail.assertQueuedCount(ShippedMail, 1);
+    });
+
+    it('leaves neither row nor proof when a later channel throws — the next run delivers', async () => {
+      const application = await app(driver, { notifications: [Gated as never] });
+      let runs = 0;
+
+      application.container.make(NotificationChannels).add('gate', () => ({
+        deliver: async () => {
+          if (++runs === 1) throw new Error('channel down');
+        },
+      }));
+      const deliverer = application.container.make(NotificationDeliverer);
+      const pending = pendingOf(Gated, 'p-3');
+
+      await expect(deliverer.deliver(application.container.createScope(), pending)).rejects.toThrow('channel down');
+      expect(await rows(application)).toEqual([]);
+      expect(await proofRows(application)).toEqual([]);
+      expect(await deliverer.deliver(application.container.createScope(), pending)).toBe('delivered');
+      expect(await rows(application)).toHaveLength(1);
+      expect(await proofRows(application)).toHaveLength(1);
+    });
+
+    it('rolls the proof back with the transaction around sendNow', async () => {
+      const application = await app(driver);
+      let inside = 0;
+
+      await expect(
+        application.connections.transaction(async () => {
+          await application.container.make(Notifications).sendNow(alan, Welcome, { code: 'x' });
+          inside = (await proofRows(application)).length;
+          throw new Error('rollback');
+        }),
+      ).rejects.toThrow('rollback');
+      expect(inside).toBe(1);
+      expect(await rows(application)).toEqual([]);
+      expect(await proofRows(application)).toEqual([]);
+    });
+
+    it('gives a row without a proof (stored before the table) its proof when a run finds it', async () => {
+      const application = await app(driver);
+      const deliverer = application.container.make(NotificationDeliverer);
+      const pending = pendingOf(OrderShipped, 'p-5');
+
+      await application.container
+        .make(NotificationStore)
+        .insert({ id: pending.id, recipient: ada, type: 'shop.order-shipped', data: { orderId: 'p-5' } });
+      expect(await proofRows(application)).toEqual([]);
+      expect(await deliverer.deliver(application.container.createScope(), pending)).toBe('delivered-before');
+      expect(await proofRows(application)).toHaveLength(1);
+      expect(await application.container.make(Inbox).delete(ada, pending.id)).toBe(true);
+      expect(await deliverer.deliver(application.container.createScope(), pending)).toBe('delivered-before');
+      expect(await rows(application)).toEqual([]);
+      application.mail.assertNothingQueued();
+    });
+
+    it('delivers without the proofs table as before, and never names it in a statement', async () => {
+      const application = await app(driver, { proofs: false });
+      const statements: string[] = [];
+      const off = channels.subscribe(application, 'db.query', { start: (message) => void statements.push(message.sql) });
+      const deliverer = application.container.make(NotificationDeliverer);
+      const pending = pendingOf(OrderShipped, 'p-6');
+      const run = () => deliverer.deliver(application.container.createScope(), pending);
+
+      try {
+        expect(await run()).toBe('delivered');
+        expect(await run()).toBe('delivered-before');
+        await application.container.make(Inbox).delete(ada, pending.id);
+        expect(await run()).toBe('delivered');
+        application.mail.assertQueuedCount(ShippedMail, 2);
+        await application.container.make(Inbox).delete(ada, pending.id);
+        await application.connections.transaction(async () => {
+          expect(await run()).toBe('delivered');
+          await application.container
+            .make(NotificationStore)
+            .insert({ id: crypto.randomUUID(), recipient: ada, type: 'shop.welcome', data: { code: 'later' } });
+        });
+      } finally {
+        off();
+      }
+
+      expect(await rows(application)).toHaveLength(2);
+      expect(statements.filter((statement) => statement.includes('notifications')).length).toBeGreaterThan(0);
+      expect(statements.filter((statement) => statement.includes('notification_delivery_proofs'))).toEqual([]);
+    });
+
+    it('writes proofs once the migration ran, without a restart', async () => {
+      const application = await app(driver, { proofs: false });
+      const deliverer = application.container.make(NotificationDeliverer);
+
+      expect(await deliverer.deliver(application.container.createScope(), pendingOf(OrderShipped, 'p-7'))).toBe('delivered');
+      const { default: migration } = (await import(NOTIFICATION_PROOFS_MIGRATION.href)) as { default: Migration };
+
+      await runMigration(application.connections, migration);
+      const pending = pendingOf(OrderShipped, 'p-7b');
+
+      expect(await deliverer.deliver(application.container.createScope(), pending)).toBe('delivered');
+      expect((await proofRows(application)).map((row) => row.id)).toEqual([pending.id]);
+    });
+
+    it('writes no proof without the database channel — a repeated run sends again', async () => {
+      const application = await app(driver, { notifications: [MailOnly as never] });
+      const deliverer = application.container.make(NotificationDeliverer);
+      const pending = pendingOf(MailOnly, 'p-8');
+
+      expect(await deliverer.deliver(application.container.createScope(), pending)).toBe('delivered');
+      expect(await deliverer.deliver(application.container.createScope(), pending)).toBe('delivered');
+      application.mail.assertQueuedCount(ShippedMail, 2);
+      expect(await proofRows(application)).toEqual([]);
+    });
+
+    // Not on MySQL: a schema change commits the transaction there, so none can hold one.
+    it.skipIf(driver === 'mysql')('still stops a repeat while a transaction of this process holds a schema change', async () => {
+      const application = await app(driver);
+      const deliverer = application.container.make(NotificationDeliverer);
+      const pending = pendingOf(OrderShipped, 'p-10');
+      const run = () => deliverer.deliver(application.container.createScope(), pending);
+
+      expect(await run()).toBe('delivered');
+      await application.container.make(Inbox).delete(ada, pending.id);
+      const repeated = await application.connections.transaction(async () => {
+        // The connection's schema metadata is not fresh until this transaction ends.
+        await sql`create temporary table marmeon_test_hold (id integer)`.execute(application.connections.get());
+        expect(application.connections.metadata('default').fresh).toBe(false);
+        const outcome = await run();
+
+        await sql`drop table marmeon_test_hold`.execute(application.connections.get());
+
+        return outcome;
+      });
+
+      expect(repeated).toBe('delivered-before');
+      expect(await rows(application)).toEqual([]);
+      application.mail.assertQueuedCount(ShippedMail, 1);
+    });
+
+    it("claims the id in the first statement of the delivery's transaction", async () => {
+      const application = await app(driver);
+      const deliverer = application.container.make(NotificationDeliverer);
+      const deliver = (orderId: string) =>
+        deliverer.deliver(application.container.createScope(), pendingOf(OrderShipped, orderId));
+
+      // The first delivery reads the schema and, on MySQL, checks the tables' shape.
+      await deliver('p-11');
+      const statements: string[] = [];
+      const off = channels.subscribe(application, 'db.query', { start: (message) => void statements.push(message.sql) });
+
+      try {
+        expect(await deliver('p-11b')).toBe('delivered');
+      } finally {
+        off();
+      }
+
+      expect(statements.filter((statement) => !/^(begin|start transaction)/i.test(statement))[0]).toMatch(
+        /^insert into [`"]notification_delivery_proofs[`"]/,
+      );
+    });
+
+    it('writes no proof for an id that is no UUID', async () => {
+      const application = await app(driver);
+      const pending = { ...pendingOf(OrderShipped, 'p-12'), id: 'not-a-uuid' };
+      const run = application.container.make(NotificationDeliverer).deliver(application.container.createScope(), pending);
+
+      // Postgres' `uuid` column takes no such id; the others keep it as text.
+      if (driver === 'pgsql') await expect(run).rejects.toThrow(/invalid input syntax for type uuid: "not-a-uuid"/);
+      else expect(await run).toBe('delivered');
+      expect((await rows(application)).map((row) => row.id)).toEqual(driver === 'pgsql' ? [] : ['not-a-uuid']);
+      expect(await proofRows(application)).toEqual([]);
+    });
+
+    it('keeps the id and the time in a proof, and nothing else', async () => {
+      const application = await app(driver);
+
+      application.clock.freeze();
+      const id = await application.container.make(Notifications).sendNow(ada, OrderShipped, { orderId: 'p-9' });
+      const [proof, ...others] = await proofRows(application);
+
+      expect(others).toEqual([]);
+      expect(Object.keys(proof!).sort()).toEqual(['delivered_at', 'id']);
+      expect(proof!.id).toBe(id);
+      expect(new Date(proof!.delivered_at).getTime()).toBe(application.clock.now());
+    });
+  });
+
   describe('notifications:prune', () => {
     it('deletes read notifications older than --days, keeps recent and unread ones — unread too only with --unread-days', async () => {
       const application = await app(driver);
@@ -685,7 +1024,7 @@ describe.each(drivers)('notifications on %s', (driver) => {
       const first = output();
 
       expect(await command.handle({ args: [], options: { days: '30' }, output: first.output } as never)).toBe(0);
-      expect(first.lines).toEqual(['Pruned 1 notification.']);
+      expect(first.lines).toEqual(['Pruned 1 notification and 3 delivery proofs.']);
       expect((await rows(application)).map((row) => row.id).sort()).toEqual([oldUnread, lateRead, recentRead, unread].sort());
 
       const second = output();
@@ -717,6 +1056,93 @@ describe.each(drivers)('notifications on %s', (driver) => {
       }
 
       expect((await rows(application)).map((row) => row.id).sort()).toEqual([lateRead, recentRead, unread].sort());
+    });
+
+    const prune = async (application: TestApp, options: Record<string, string> = {}) => {
+      const command = new PruneNotificationsCommand(application.container.make(NotificationStore), application.clock);
+      const out = output();
+
+      expect(await command.handle({ args: [], options, output: out.output } as never)).toBe(0);
+
+      return out.lines;
+    };
+
+    it('deletes proofs older than --delivery-days (30) — --days and --unread-days never touch them', async () => {
+      const application = await app(driver);
+      const notifications = application.container.make(Notifications);
+      const old = await notifications.sendNow(ada, Welcome, { code: 'old' });
+
+      application.clock.travel({ days: 15 });
+      const young = await notifications.sendNow(ada, Welcome, { code: 'young' });
+      const ids = async () => (await proofRows(application)).map((row) => row.id).sort();
+
+      application.clock.travel({ days: 14 });
+      expect(await prune(application, { days: '0', 'unread-days': '0' })).toEqual([
+        'Pruned 2 notifications and 0 delivery proofs.',
+      ]);
+      expect(await ids()).toEqual([old, young].sort());
+      application.clock.travel({ days: 2 });
+      expect(await prune(application, { 'delivery-days': '60' })).toEqual(['Pruned 0 notifications and 0 delivery proofs.']);
+      expect(await ids()).toEqual([old, young].sort());
+      expect(await prune(application)).toEqual(['Pruned 0 notifications and 1 delivery proof.']);
+      expect(await ids()).toEqual([young]);
+    });
+
+    it('refuses a --delivery-days that is no number, before it deletes anything', async () => {
+      const application = await app(driver);
+      const id = await application.container.make(Notifications).sendNow(ada, Welcome, { code: 'x' });
+
+      application.clock.travel({ days: 40 });
+      for (const value of ['', '  ', 'x', '-1']) {
+        await expect(prune(application, { days: '0', 'unread-days': '0', 'delivery-days': value })).rejects.toMatchObject({
+          name: 'CommandArgumentsError',
+          message: expect.stringContaining('--delivery-days must be a number ≥ 0'),
+        });
+      }
+
+      expect((await rows(application)).map((row) => row.id)).toEqual([id]);
+      expect(await proofRows(application)).toHaveLength(1);
+    });
+
+    it('keeps everything for an age no database can store, and does not fail halfway', async () => {
+      const application = await app(driver);
+
+      await application.container.make(Notifications).sendNow(ada, Welcome, { code: 'x' });
+      application.clock.travel({ days: 40 });
+      for (const value of ['999999', '1000000000']) {
+        expect(await prune(application, { days: value, 'unread-days': value, 'delivery-days': value })).toEqual([
+          'Pruned 0 notifications and 0 delivery proofs.',
+        ]);
+      }
+
+      expect(await rows(application)).toHaveLength(1);
+      expect(await proofRows(application)).toHaveLength(1);
+    });
+
+    it('stops a repeat on day 29 after the row is pruned, and not once the proof is', async () => {
+      const application = await app(driver);
+      const deliverer = application.container.make(NotificationDeliverer);
+      const pending = { id: crypto.randomUUID(), notification: OrderShipped, recipient: ada, data: { orderId: 'p-13' } };
+      const run = () => deliverer.deliver(application.container.createScope(), pending);
+
+      expect(await run()).toBe('delivered');
+      await application.container.make(Inbox).markRead(ada, pending.id);
+      application.clock.travel({ days: 29 });
+      expect(await prune(application, { days: '0' })).toEqual(['Pruned 1 notification and 0 delivery proofs.']);
+      expect(await run()).toBe('delivered-before');
+      application.mail.assertQueuedCount(ShippedMail, 1);
+      application.clock.travel({ days: 2 });
+      expect(await prune(application)).toEqual(['Pruned 0 notifications and 1 delivery proof.']);
+      expect(await run()).toBe('delivered');
+      application.mail.assertQueuedCount(ShippedMail, 2);
+    });
+
+    it('prunes the notifications alone without the proofs table', async () => {
+      const application = await app(driver, { proofs: false });
+
+      await application.container.make(Notifications).sendNow(ada, Welcome, { code: 'x' });
+      application.clock.travel({ days: 40 });
+      expect(await prune(application, { 'unread-days': '30' })).toEqual(['Pruned 1 notification.']);
     });
   });
 });

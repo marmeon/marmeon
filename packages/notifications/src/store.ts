@@ -1,12 +1,22 @@
 import type { Clock } from '@marmeon/core';
 import { FirstUseCheck } from '@marmeon/core/internal';
-import { cursorPaginate, sql, type Connections, type CursorEncrypter, type CursorPaginated } from '@marmeon/database';
-import { requireDriver, requireMysqlTables, type MysqlTableShape } from '@marmeon/database/internal';
+import {
+  cursorPaginate,
+  isUniqueViolation,
+  sql,
+  type Connection,
+  type Connections,
+  type CursorEncrypter,
+  type CursorPaginated,
+} from '@marmeon/database';
+import { requireDriver, requireMysqlTables, tableHasColumn, type MysqlTableShape } from '@marmeon/database/internal';
 import type { AnyRecipient } from './notification.ts';
 import { NotificationError } from './registry.ts';
 
 /** The table `marmeon make:notifications-table` creates (the app owns the migration; this package types it itself). */
 export const NOTIFICATIONS_TABLE = 'notifications';
+/** The table of the delivery proofs, the second migration of `marmeon make:notifications-table`. */
+export const NOTIFICATION_PROOFS_TABLE = 'notification_delivery_proofs';
 /** The database drivers the store's SQL is written for. */
 export const NOTIFICATION_STORE_DRIVERS = ['sqlite', 'pgsql', 'mysql'] as const;
 /** What the database channel says of a connection on a driver the store has no SQL for. */
@@ -23,7 +33,11 @@ interface NotificationTable {
   read_at: string | Date | null;
   created_at: string | Date;
 }
-type Tables = { [NOTIFICATIONS_TABLE]: NotificationTable };
+interface NotificationProofTable {
+  id: string;
+  delivered_at: string | Date;
+}
+type Tables = { [NOTIFICATIONS_TABLE]: NotificationTable; [NOTIFICATION_PROOFS_TABLE]: NotificationProofTable };
 
 /**
  * The table as the migration of `marmeon make:notifications-table` creates it on MySQL. The store refuses a table that differs, on first use (D6):
@@ -49,6 +63,22 @@ export const NOTIFICATIONS_TABLE_SHAPES: readonly MysqlTableShape[] = [
       ['read_at'],
       ['created_at'],
     ],
+  },
+];
+
+/**
+ * The table of the delivery proofs as its migration creates it on MySQL. Apart from `NOTIFICATIONS_TABLE_SHAPES`: an app that
+ * has not migrated it has no table to check.
+ */
+export const NOTIFICATION_PROOFS_SHAPES: readonly MysqlTableShape[] = [
+  {
+    table: NOTIFICATION_PROOFS_TABLE,
+    columns: [
+      { name: 'id', type: 'char(36)', nullable: false, text: true },
+      { name: 'delivered_at', type: 'datetime(3)', nullable: false, text: false },
+    ],
+    unique: ['id'],
+    indexes: [['delivered_at']],
   },
 ];
 
@@ -82,6 +112,8 @@ export class NotificationStore {
   readonly #clock: Clock;
   /** MySQL: the check of the table's shape, kept once it passed. */
   readonly #tableChecked = new FirstUseCheck();
+  /** The same for the table of the delivery proofs, checked only where it exists. */
+  readonly #proofsChecked = new FirstUseCheck();
 
   /** @internal Built by the container. */
   constructor(connections: Connections, connection: string, clock: Clock) {
@@ -124,6 +156,59 @@ export class NotificationStore {
     const db = await this.#db();
 
     return (await db.selectFrom(NOTIFICATIONS_TABLE).select('id').where('id', '=', id).executeTakeFirst()) !== undefined;
+  }
+
+  /**
+   * Whether the connection has the table of the delivery proofs, judged by the schema as last read: an app that has not
+   * migrated it delivers without proofs. A table with one of its two columns counts as there, so it fails (on MySQL with
+   * D6) instead of passing for a missing one. A lookup that fails throws.
+   */
+  async keepsProofs(): Promise<boolean> {
+    const driver = this.#driver();
+    const columns = [];
+
+    for (const column of ['id', 'delivered_at'])
+      columns.push(await tableHasColumn(this.#connections, this.#connection, NOTIFICATION_PROOFS_TABLE, column));
+    // Also while the schema is changing (`keep: false`): taking that for "no table" would deliver a repeat again.
+    if (!columns.some(({ found }) => found)) return false;
+
+    if (driver === 'mysql') {
+      await this.#checkShape(
+        this.#proofsChecked,
+        this.#connections.get<Tables>(this.#connection),
+        NOTIFICATION_PROOFS_SHAPES,
+        columns.every(({ keep }) => keep),
+      );
+    }
+
+    return true;
+  }
+
+  /**
+   * Writes the proof that `id` is delivered, in the delivery's transaction. `false` when an earlier delivery committed one;
+   * a run that overlaps another waits for it here. Only where {@link keepsProofs} answered `true`.
+   */
+  async claim(id: string): Promise<boolean> {
+    // No id of ours has a proof, as none has a row.
+    if (!isNotificationId(id)) return true;
+    const db = await this.#db();
+    const insert = db.insertInto(NOTIFICATION_PROOFS_TABLE).values({ id, delivered_at: new Date(this.#clock.now()) });
+
+    // Not `onDuplicateKeyUpdate` on MySQL: the connection counts found rows, so the count would not tell the two cases apart.
+    if (this.#driver() === 'mysql') {
+      try {
+        await insert.execute();
+      } catch (error) {
+        if (isUniqueViolation(error)) return false;
+        throw error;
+      }
+
+      return true;
+    }
+
+    const result = await insert.onConflict((conflict) => conflict.column('id').doNothing()).executeTakeFirst();
+
+    return result.numInsertedOrUpdatedRows === 1n;
   }
 
   /** The recipient's notifications, newest first — only the unread ones with `unread: true`. */
@@ -291,30 +376,51 @@ export class NotificationStore {
     return Number(result.numDeletedRows);
   }
 
-  async #db() {
-    // Before the connection is opened: a driver the store has no SQL for gets none.
-    const driver = requireDriver(
+  /** Before the connection is opened: a driver the store has no SQL for gets none. */
+  #driver() {
+    return requireDriver(
       this.#connections.options(this.#connection).driver,
       NOTIFICATION_STORE_DRIVERS,
       NOTIFICATION_STORE_FEATURE,
     );
+  }
+
+  /** Deletes, in one statement, the proofs of deliveries before `before` — how many; `undefined` without their table. */
+  async pruneProofs(before: Date): Promise<number | undefined> {
+    if (!(await this.keepsProofs())) return undefined;
+    const db = await this.#db();
+    const result = await db.deleteFrom(NOTIFICATION_PROOFS_TABLE).where('delivered_at', '<', before).executeTakeFirst();
+
+    return Number(result.numDeletedRows);
+  }
+
+  async #db() {
+    const driver = this.#driver();
     const db = this.#connections.get<Tables>(this.#connection);
 
-    if (driver === 'mysql') {
-      // Before the first statement, until a check passed: on MySQL a recipient is the same recipient only in a table of the shape the migration creates.
-      await this.#tableChecked.run(
-        async () => ({
-          value: await requireMysqlTables(db, NOTIFICATIONS_TABLE_SHAPES, {
-            what: 'the database channel of notifications',
-            command: 'marmeon make:notifications-table',
-          }),
-          keep: true,
-        }),
-        () => this.#connections.inTransaction(this.#connection),
-      );
-    }
+    // Before the first statement: on MySQL a recipient is the same recipient only in a table of the shape the migration creates.
+    if (driver === 'mysql') await this.#checkShape(this.#tableChecked, db, NOTIFICATIONS_TABLE_SHAPES);
 
     return db;
+  }
+
+  /** MySQL: refuses a table that differs from `shapes` (D6), until a check passed. */
+  async #checkShape(
+    checked: FirstUseCheck,
+    db: Connection<Tables>,
+    shapes: readonly MysqlTableShape[],
+    keep = true,
+  ): Promise<void> {
+    await checked.run(
+      async () => ({
+        value: await requireMysqlTables(db, shapes, {
+          what: 'the database channel of notifications',
+          command: 'marmeon make:notifications-table',
+        }),
+        keep,
+      }),
+      () => this.#connections.inTransaction(this.#connection),
+    );
   }
 }
 

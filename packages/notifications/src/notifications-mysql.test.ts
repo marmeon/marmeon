@@ -3,7 +3,7 @@ import { TestClock } from '@marmeon/core/testing';
 import { Connections, sql } from '@marmeon/database';
 import { afterAll, describe, expect, it } from 'vitest';
 import { freshMysql, notificationsMigrator, silent } from './__fixtures__/app.ts';
-import { NOTIFICATIONS_TABLE_SHAPES, NotificationStore } from './store.ts';
+import { NOTIFICATION_PROOFS_SHAPES, NOTIFICATIONS_TABLE_SHAPES, NotificationStore } from './store.ts';
 import { NotificationError } from './registry.ts';
 
 // The cases that need a MySQL server: they run when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`). The contract of the store on every driver is in notifications.test.ts.
@@ -184,110 +184,177 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the notificati
     },
   );
 
-  it('is what the stub migration creates: the golden shape equals information_schema, exactly', { timeout: 60_000 }, async () => {
-    // The database's own default is not the binary collation: what the table has is what the Migrator gave it.
-    const { url } = await fresh({ collation: 'utf8mb4_0900_ai_ci' });
-    const db = connect(url).get<any>();
-    const [shape] = NOTIFICATIONS_TABLE_SHAPES;
-    const engine = await sql<{
-      engine: string;
-    }>`select engine as engine from information_schema.tables where table_schema = database() and table_name = 'notifications'`.execute(
-      db,
+  it('refuses a proofs table that differs, on first use', { timeout: 60_000 }, async () => {
+    const { url } = await fresh();
+    const connections = connect(url);
+
+    await sql`alter table notification_delivery_proofs modify id char(36) not null collate utf8mb4_0900_ai_ci`.execute(
+      connections.get<any>(),
     );
+    const store = new NotificationStore(connections, 'default', new TestClock());
 
-    expect(engine.rows).toEqual([{ engine: 'InnoDB' }]);
-    const columns = (
-      await sql<{
-        column_name: string;
-        column_type: string;
-        character_set_name: string | null;
-        collation_name: string | null;
-        is_nullable: string;
-        extra: string;
-        column_default: string | null;
-      }>`
-        select column_name as column_name, column_type as column_type, character_set_name as character_set_name, collation_name as collation_name, is_nullable as is_nullable, extra as extra, column_default as column_default
-        from information_schema.columns where table_schema = database() and table_name = 'notifications'`.execute(db)
-    ).rows;
-
-    expect(
-      columns
-        .map((row) => [
-          row.column_name,
-          row.column_type,
-          row.character_set_name,
-          row.collation_name,
-          row.is_nullable,
-          row.extra,
-          row.column_default,
-        ])
-        .sort(),
-    ).toEqual(
-      shape!.columns
-        .map((column) => [
-          column.name,
-          column.type,
-          column.text ? 'utf8mb4' : null,
-          column.text ? 'utf8mb4_0900_bin' : null,
-          column.nullable ? 'YES' : 'NO',
-          '',
-          column.default ?? null,
-        ])
-        .sort(),
-    );
-    const statistics = (
-      await sql<{
-        index_name: string;
-        non_unique: number | string;
-        seq_in_index: number | string;
-        column_name: string;
-        sub_part: number | null;
-      }>`
-      select index_name as index_name, non_unique as non_unique, seq_in_index as seq_in_index, column_name as column_name, sub_part as sub_part
-      from information_schema.statistics where table_schema = database() and table_name = 'notifications' order by index_name, seq_in_index`.execute(
-        db,
-      )
-    ).rows;
-    const indexes = new Map<string, string[]>();
-
-    for (const row of statistics) {
-      expect(row.sub_part).toBeNull();
-      // Only the primary key is unique.
-      expect(Number(row.non_unique) === 0, row.index_name).toBe(row.index_name === 'PRIMARY');
-      indexes.set(row.index_name, [...(indexes.get(row.index_name) ?? []), row.column_name]);
-    }
-
-    expect([...indexes].filter(([name]) => name === 'PRIMARY').map(([, parts]) => parts)).toEqual([[...shape!.unique]]);
-    expect(
-      [...indexes]
-        .filter(([name]) => name !== 'PRIMARY')
-        .map(([, parts]) => parts.join(','))
-        .sort(),
-    ).toEqual(
-      shape!.indexes
-        .map((index) =>
-          (Array.isArray(index) ? (index as readonly string[]) : (index as { columns: readonly string[] }).columns).join(','),
-        )
-        .sort(),
+    await expect(store.keepsProofs()).rejects.toThrow(
+      /^\[marmeon:D6\] The table notification_delivery_proofs has the column id with the collation "utf8mb4_0900_ai_ci"/,
     );
   });
 
-  it('runs its migration up and down through the Migrator', { timeout: 60_000 }, async () => {
+  it('delivers without proofs when the table is missing', { timeout: 60_000 }, async () => {
+    const { url } = await fresh({ proofs: false });
+    const store = new NotificationStore(connect(url), 'default', new TestClock());
+
+    expect(await store.keepsProofs()).toBe(false);
+    await store.insert({ id: crypto.randomUUID(), recipient: ada, type: 'shop.welcome', data: {} });
+    expect(await store.count(ada)).toBe(1);
+  });
+
+  it.each(['id', 'delivered_at'])(
+    'refuses a proofs table without %s instead of taking it for a missing one',
+    { timeout: 60_000 },
+    async (column) => {
+      const { url } = await fresh();
+      const connections = connect(url);
+
+      await sql`alter table notification_delivery_proofs drop column ${sql.id(column)}`.execute(connections.get<any>());
+      const store = new NotificationStore(connections, 'default', new TestClock());
+
+      await expect(store.keepsProofs()).rejects.toThrow(/^\[marmeon:D6\] The table notification_delivery_proofs /);
+    },
+  );
+
+  const loosen = (connections: Connections, table: string) =>
+    sql`alter table ${sql.id(table)} convert to character set utf8mb4 collate utf8mb4_0900_ai_ci`.execute(connections.get<any>());
+
+  it('checks the notifications table although the check of the proofs table passed', { timeout: 60_000 }, async () => {
+    const { url } = await fresh();
+    const connections = connect(url);
+    const store = new NotificationStore(connections, 'default', new TestClock());
+
+    expect(await store.keepsProofs()).toBe(true);
+    await loosen(connections, 'notifications');
+    await expect(store.count(ada)).rejects.toThrow(/^\[marmeon:D6\] The table notifications /);
+  });
+
+  it('checks the proofs table although the check of the notifications table passed', { timeout: 60_000 }, async () => {
+    const { url } = await fresh();
+    const connections = connect(url);
+    const store = new NotificationStore(connections, 'default', new TestClock());
+
+    expect(await store.count(ada)).toBe(0);
+    await loosen(connections, 'notification_delivery_proofs');
+    await expect(store.keepsProofs()).rejects.toThrow(/^\[marmeon:D6\] The table notification_delivery_proofs /);
+  });
+
+  it.each([...NOTIFICATIONS_TABLE_SHAPES, ...NOTIFICATION_PROOFS_SHAPES])(
+    '$table is what its stub migration creates: the golden shape equals information_schema, exactly',
+    { timeout: 60_000 },
+    async (shape) => {
+      // The database's own default is not the binary collation: what the table has is what the Migrator gave it.
+      const { url } = await fresh({ collation: 'utf8mb4_0900_ai_ci' });
+      const db = connect(url).get<any>();
+      const engine = await sql<{
+        engine: string;
+      }>`select engine as engine from information_schema.tables where table_schema = database() and table_name = ${shape.table}`.execute(
+        db,
+      );
+
+      expect(engine.rows).toEqual([{ engine: 'InnoDB' }]);
+      const columns = (
+        await sql<{
+          column_name: string;
+          column_type: string;
+          character_set_name: string | null;
+          collation_name: string | null;
+          is_nullable: string;
+          extra: string;
+          column_default: string | null;
+        }>`
+        select column_name as column_name, column_type as column_type, character_set_name as character_set_name, collation_name as collation_name, is_nullable as is_nullable, extra as extra, column_default as column_default
+        from information_schema.columns where table_schema = database() and table_name = ${shape.table}`.execute(db)
+      ).rows;
+
+      expect(
+        columns
+          .map((row) => [
+            row.column_name,
+            row.column_type,
+            row.character_set_name,
+            row.collation_name,
+            row.is_nullable,
+            row.extra,
+            row.column_default,
+          ])
+          .sort(),
+      ).toEqual(
+        shape.columns
+          .map((column) => [
+            column.name,
+            column.type,
+            column.text ? 'utf8mb4' : null,
+            column.text ? 'utf8mb4_0900_bin' : null,
+            column.nullable ? 'YES' : 'NO',
+            '',
+            column.default ?? null,
+          ])
+          .sort(),
+      );
+      const statistics = (
+        await sql<{
+          index_name: string;
+          non_unique: number | string;
+          seq_in_index: number | string;
+          column_name: string;
+          sub_part: number | null;
+        }>`
+      select index_name as index_name, non_unique as non_unique, seq_in_index as seq_in_index, column_name as column_name, sub_part as sub_part
+      from information_schema.statistics where table_schema = database() and table_name = ${shape.table} order by index_name, seq_in_index`.execute(
+          db,
+        )
+      ).rows;
+      const indexes = new Map<string, string[]>();
+
+      for (const row of statistics) {
+        expect(row.sub_part).toBeNull();
+        // Only the primary key is unique.
+        expect(Number(row.non_unique) === 0, row.index_name).toBe(row.index_name === 'PRIMARY');
+        indexes.set(row.index_name, [...(indexes.get(row.index_name) ?? []), row.column_name]);
+      }
+
+      expect([...indexes].filter(([name]) => name === 'PRIMARY').map(([, parts]) => parts)).toEqual([[...shape.unique]]);
+      expect(
+        [...indexes]
+          .filter(([name]) => name !== 'PRIMARY')
+          .map(([, parts]) => parts.join(','))
+          .sort(),
+      ).toEqual(
+        shape.indexes
+          .map((index) =>
+            (Array.isArray(index) ? (index as readonly string[]) : (index as { columns: readonly string[] }).columns).join(','),
+          )
+          .sort(),
+      );
+    },
+  );
+
+  it('runs its migrations up and down through the Migrator', { timeout: 60_000 }, async () => {
     const { url } = await fresh({ record: true });
     const connections = connect(url, true);
     const tables = async () =>
       (
         await sql<{
           name: string;
-        }>`select table_name as name from information_schema.tables where table_schema = database() and table_name = 'notifications'`.execute(
+        }>`select table_name as name from information_schema.tables where table_schema = database() and table_name like 'notification%' order by table_name`.execute(
           connections.get<any>(),
         )
       ).rows.map((row) => row.name);
+    const both = ['notification_delivery_proofs', 'notifications'];
 
+    expect(await tables()).toEqual(both);
+    // One batch: `migrate` ran both, one step each takes back the later one first.
+    expect((await notificationsMigrator(connections).rollback({ steps: 1 })).length).toBe(1);
     expect(await tables()).toEqual(['notifications']);
     expect((await notificationsMigrator(connections).rollback({ steps: 1 })).length).toBe(1);
     expect(await tables()).toEqual([]);
-    expect((await notificationsMigrator(connections).migrate()).length).toBe(1);
-    expect(await tables()).toEqual(['notifications']);
+    expect((await notificationsMigrator(connections).migrate()).length).toBe(2);
+    expect(await tables()).toEqual(both);
   });
 });

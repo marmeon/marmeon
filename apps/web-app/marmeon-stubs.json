@@ -36,6 +36,10 @@
         "modules/system/migrations/2026_10_03_094821_create_notifications_table.ts": {
           "sha256": "sha256:ebc144db0cb2414520c9b7fe885d91f095d367bb4d4744baee8c921c5913f47c",
           "stub": "stubs/migrations/0001_01_01_000000_create_notifications_table.ts"
+        },
+        "modules/system/migrations/2026_12_30_120000_create_notification_delivery_proofs_table.ts": {
+          "sha256": "sha256:7a1418d3fa4a6815cc6ffacdfc36e5eb551ee60d5824d29ead57c8cb7b49a89c",
+          "stub": "stubs/migrations/0001_01_01_000001_create_notification_delivery_proofs_table.ts"
         }
       },
       "package": "@marmeon/notifications",

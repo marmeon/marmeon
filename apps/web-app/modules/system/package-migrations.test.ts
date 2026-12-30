@@ -145,6 +145,44 @@ it.each(MAKE_COMMANDS)(
   },
 );
 
+// The delivery proofs are the second migration of @marmeon/notifications: an app that published only the first is asked for it.
+describe('the later migrations of @marmeon/notifications', () => {
+  it('names the delivery proofs as missing for an app that recorded the table of the inbox alone', async () => {
+    const root = tempDir('marmeon-notification-proofs-publish-');
+    const name = '@marmeon/notifications';
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { [name]: 'workspace:*' } }));
+    mkdirSync(join(root, 'node_modules/@marmeon'), { recursive: true });
+    symlinkSync(
+      realpathSync(join(fileURLToPath(new URL('../..', import.meta.url)), 'node_modules', name)),
+      join(root, 'node_modules', name),
+    );
+    const proofs = () =>
+      readdirSync(join(root, 'modules/system/migrations')).filter((file) =>
+        file.endsWith('_create_notification_delivery_proofs_table.ts'),
+      );
+
+    expect((await app.command('publish', { root, args: [name] })).code).toBe(0);
+    const manifestPath = join(root, 'marmeon-stubs.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      sets: Record<string, { files: Record<string, unknown> }>;
+    };
+    for (const path of Object.keys(manifest.sets[`${name}:stubs/migrations`]!.files)) {
+      if (path.endsWith('_create_notification_delivery_proofs_table.ts'))
+        delete manifest.sets[`${name}:stubs/migrations`]!.files[path];
+    }
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    for (const file of proofs()) unlinkSync(join(root, 'modules/system/migrations', file));
+
+    const checked = await app.command('publish', { root, args: [name], options: { check: true, module: 'system' } });
+    expect(checked.code).toBe(1);
+    expect(checked.lines).toEqual([
+      `✗ ${name} lacks 1: create_notification_delivery_proofs_table — marmeon publish ${name} writes it`,
+    ]);
+    expect((await app.command('publish', { root, args: [name], options: { module: 'system' } })).code).toBe(0);
+    expect(proofs()).toHaveLength(1);
+  });
+});
+
 // The priority column and the batch tables of the queue are a second and a third migration of @marmeon/queue. An app that published the
 // first one with `publish` sees the check ask for the others; an app that wrote its tables with `make:queue-table` records nothing, so the check has nothing to ask of it.
 describe('the later migrations of @marmeon/queue', () => {

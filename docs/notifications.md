@@ -7,8 +7,8 @@ by mail, in a list inside the app, live in their open tabs, and in a chat channe
 stable name, the schema of its data, the channels it takes and what it says on each. You send it to a recipient as data, a kind
 and an id, and a worker delivers it.
 
-A new app has the package and the table its database channel writes. Otherwise add both with [`marmeon add`](packages.md#introduction),
-which copies the table's migration too and so boots the app: the `.env` must be valid.
+A new app has the package and the tables its database channel writes. Otherwise add them with [`marmeon add`](packages.md#introduction),
+which copies the tables' migrations too and so boots the app: the `.env` must be valid.
 
 ```sh
 pnpm marmeon add notifications
@@ -200,9 +200,18 @@ export class NotifyAboutNewSignIn {
 
 A delivery, in a worker or by `sendNow()`, finds the recipient again, asks `via()`, picks the recipient's language and runs the
 channels in **one transaction** of the notifications' connection: the `database` row first, the other channels after it. The
-notification's id is the row's id. A job that runs again after a delivery that committed finds the row and stops, so nothing is
-delivered twice. Without the `database` channel, a repeated job can send again. On a queue other than the database's, a crash or a failed push
-right after the commit can lose a mail that waited for it. A `database` queue on the notifications' connection keeps the queued mail in the delivery's transaction.
+notification's id is the row's id. The delivery records that id in `notification_delivery_proofs` in the same transaction. A job
+that runs again after a delivery that committed finds it and stops, also when the notification was deleted since. In an app
+that has not migrated that table, such a job finds only the row, and delivers a deleted notification again.
+
+The record has limits. It protects the job that `send()` queues: an app's own job or listener that runs again and calls
+`send()` or `sendNow()` makes a new id and delivers again. `delivery.id` stays the same only over the attempts of that one job.
+Only a delivery with the `database` channel writes the record, and a job that runs again stops only if `via()` chooses
+`database` again. It covers only what is written on the notifications' connection. Another queue or an external channel needs
+its own protection, such as a `database` queue on that connection or an idempotency key at the receiver. On a queue other than
+the database's, a crash or a failed push right after the commit can lose a mail that waited for it. A `database` queue on the
+notifications' connection keeps the queued mail in the delivery's transaction. `notifications:prune` deletes the record after 30
+days by default ([The notifications table](#the-notifications-table)): a job that runs again later can deliver again.
 
 After a deploy, a job the worker cannot read does not fail: it waits, like any [job](queues.md#deploying-while-jobs-wait) this
 worker cannot run, for a worker that can. That is a notification the worker does not know, renamed or from a newer version
@@ -345,19 +354,32 @@ cursor, or one of another recipient's list, answers 400.
 
 ## The notifications table
 
-`make:notifications-table` writes the migration into the `system` module, or the module `--module` names. It is `marmeon publish
-@marmeon/notifications`: when your app has the migration already, it writes nothing and ends with exit code 0. The migration runs on
-`NOTIFICATIONS_CONNECTION`. The table is `notifications` and holds `id`, `recipient_type`, `recipient_id`, `type`, `data`, `read_at` and `created_at`.
+`make:notifications-table` writes two migrations into the `system` module, or the module `--module` names. It is `marmeon publish
+@marmeon/notifications`: when your app has both already, it writes nothing and ends with exit code 0. The migrations run on
+`NOTIFICATIONS_CONNECTION`. The table `notifications` holds `id`, `recipient_type`, `recipient_id`, `type`, `data`, `read_at` and `created_at`.
+
+The second table, `notification_delivery_proofs`, holds the record of each delivery through the `database`
+channel, its *delivery proof*: the notification's `id` and `delivered_at`.
+It holds nothing about the recipient or the content, so `deleteAll()` leaves it. An existing app gets it with
+`pnpm marmeon make:notifications-table` (or `marmeon publish @marmeon/notifications`) and `pnpm marmeon migrate`; then restart
+the workers. Without the table, deliveries work, and a repeated job delivers a deleted notification again. On a connection with
+`managed: false`, a running worker sees the table only after a restart, and on MySQL the role needs a privilege on it.
+Otherwise deliveries run without the record, and nothing reports it.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `NOTIFICATIONS_CONNECTION` | `default` | The database connection of the `notifications` table. |
+| `NOTIFICATIONS_CONNECTION` | `default` | The database connection of the `notifications` and `notification_delivery_proofs` tables. |
 
 Notifications are the app's own data. Unlike the cache, they join the app's transactions on their connection. A listener of the
 starter kit's `AccountDeleted` event can delete a user's notifications with `deleteAll()` inside the deletion's transaction.
 
 `notifications:prune` deletes, in one statement, the notifications read more than 30 days ago. `--days` changes the age, and
-unread ones go only with `--unread-days`. A blank `--days=` or `--unread-days=` is a wrong call (exit code 2), not 0 days. Schedule it:
+unread ones go only with `--unread-days`. A second statement deletes the delivery proofs older than 30 days, and
+`--delivery-days` changes that age; `--days` and `--unread-days` do not affect them. Keep it clearly longer than
+[`queue:prune-failed --hours`](queues.md#failed-jobs), a week by default: a proof ages from the delivery, a failed job from its
+failure, which comes later. Once the proof and the notification are gone, a job that runs again delivers again. This can happen
+in an app that never prunes failed jobs. A blank value of any of the three
+options is a wrong call (exit code 2), not 0 days. Schedule the command:
 
 ```ts title="modules/system/schedule.ts"
 import { defineSchedule } from '@marmeon/scheduler';
@@ -370,15 +392,17 @@ export const schedule = defineSchedule((s) => {
 ### MySQL
 
 Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); this is how the `database` channel and the inbox work on it. MariaDB is not supported ([D28](errors.md#server-error-codes)). A notification's
-`id` is the table's primary key, so a delivery that runs twice stores no second row: the second run finds the row and stops, and when two runs
-race, the second insert fails on the duplicate key and the job runs again. The inbox pages by `created_at` and `id`, so notifications that came in
+`id` is the table's primary key, so a delivery that runs twice stores no second row: the second run finds the delivery's record or the row and
+stops. When two runs race, the second waits for the first and stops, or delivers if the first rolls back. After a deadlock or a lock wait timeout the job runs
+again, and stops then if the other run committed. Without `notification_delivery_proofs`, the second insert fails on the duplicate key and the job runs again. The inbox pages by `created_at` and `id`, so notifications that came in
 the same millisecond keep one order from page to page.
 
 A recipient's `type` must be a string: MySQL compares a number with text as numbers, so the store refuses anything else with a `NotificationError`.
 
-The table must be exactly what the migration of `make:notifications-table` creates: the same columns and types, text columns that compare byte
+Each table must be exactly what its migration of `make:notifications-table` creates: the same columns and types, text columns that compare byte
 by byte (the recipients `Ab` and `ab` stay two recipients, and one never reads the other's notifications), one unique index on `id`, the same
-other indexes, no foreign keys, no triggers (a trigger is only visible to a role with the `TRIGGER` privilege on the table, see [MySQL](database.md#the-catalog-of-mysql)) and the InnoDB engine. On first use the store compares them and refuses a table that differs, before it
+other indexes, no foreign keys, no triggers (a trigger is only visible to a role with the `TRIGGER` privilege on the table, see [MySQL](database.md#the-catalog-of-mysql)) and the InnoDB engine. The record table has its one unique index on `id` and one index on `delivered_at`.
+On first use the store compares each table and refuses one that differs, before it
 writes anything, with error [D6](errors.md#server-error-codes) that names the first difference and the statement that fixes it.
 
 ## Testing

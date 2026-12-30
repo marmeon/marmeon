@@ -44,7 +44,7 @@ describe('marmeon schema:project (the schema projection of the migrations)', { t
     };
 
     expect(file.format).toBe(3);
-    expect(file.migrations).toHaveLength(5);
+    expect(file.migrations).toHaveLength(6);
     expect(Object.keys(file.tables)).toEqual([
       'jobs',
       'failed_jobs',
@@ -53,6 +53,7 @@ describe('marmeon schema:project (the schema projection of the migrations)', { t
       'job_batches',
       'job_batch_members',
       'job_results',
+      'notification_delivery_proofs',
     ]);
     expect(marmeon(dir, ['list']).stdout).not.toContain('schema:project');
   });

@@ -5,7 +5,9 @@ import type { NotificationStore, StoredNotification } from './store.ts';
 /**
  * A recipient's notifications of the `database` channel — **always bound to the recipient**: every method takes
  * whose notifications it reads or changes, and an id of somebody else's notification finds nothing. The recipient comes
- * from who is signed in — never from the request's input. See `docs/notifications.md#the-inbox`.
+ * from who is signed in — never from the request's input. Where the app has the table of delivery proofs, deleting a
+ * notification leaves its proof, and until that is pruned a job that runs again does not bring it back
+ * (`docs/notifications.md#sending-notifications`). See `docs/notifications.md#the-inbox`.
  */
 export class Inbox {
   readonly #store: NotificationStore;

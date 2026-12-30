@@ -177,6 +177,7 @@ describe('the framework tables of a new app and of the web app', () => {
         'job_batch_members',
         'job_results',
         'notifications',
+        'notification_delivery_proofs',
         'temporary_uploads',
       ]),
     );

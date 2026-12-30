@@ -269,9 +269,13 @@ describe('the bell and the list', () => {
 
   it('prunes what was read a month ago at night — unread ones stay', async () => {
     const { app, ada, adas } = await seeded();
+    const proofs = async () =>
+      (await sql<{ id: string }>`select id from notification_delivery_proofs`.execute(app.make(Connections).get())).rows;
     await app.make(Inbox).markRead(me(ada), adas[0]!);
+    expect((await proofs()).length).toBeGreaterThan(0);
     app.travel({ days: 31 });
     await app.schedule.runTask('notifications:prune --days=30');
     expect((await rows(app, ada)).map((row) => row.id)).toEqual([adas[1]]);
+    expect(await proofs()).toEqual([]);
   });
 });
