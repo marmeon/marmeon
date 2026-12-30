@@ -1,6 +1,6 @@
 // Type guarantees of `credentialWriter()` — checked by `tsc` (typecheck), never run.
 import type { Connection, ModuleDatabase, ModuleTables, Transaction } from '@marmeon/database';
-import { Repository, type Database, type QueryRoot } from '@marmeon/database/query';
+import { databaseOf, Repository, type Database, type QueryRoot } from '@marmeon/database/query';
 import { expectTypeOf } from 'vitest';
 import { credentialWriter, type CredentialWriter } from './credential-writer.ts';
 import type { PasswordHash } from './hashing.ts';
@@ -92,4 +92,6 @@ export function credentialWriterOfModule(
   credentialWriter(builder);
   // @ts-expect-error a module's database of the other builder gives no connection
   credentialWriter(kysely);
+  // @ts-expect-error nor does one of this builder: it sends no whole statement
+  credentialWriter(databaseOf(kysely));
 }

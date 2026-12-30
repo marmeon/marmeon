@@ -211,14 +211,16 @@ type UpdateOf<C> = C extends { readonly __update__: infer U } ? U : never;
  * What `equalsHash()` takes for the type inside `Secret<…>`: nothing for JSON, times, decimals and numbers. A UUID secret is a
  * string to the types and is refused when the query runs.
  */
-type HashOf<U> = true extends (U extends { readonly __select__: infer S; readonly __update__: infer W } ? IsJson<S, W> : never)
+type HashOf<U> = true extends (
+  U extends { readonly __select__: infer S; readonly __insert__: infer I; readonly __update__: infer W } ? IsJson<S, I, W> : never
+)
   ? never
   : [Extract<UpdateOf<U>, Date | number>] extends [never]
     ? ([Extract<SelectOf<U>, string>] extends [never] ? never : string) | Extract<SelectOf<U>, Uint8Array>
     : never;
 /** What `reveal()` gives for the type inside `Secret<…>`: what a column of that type is, marked. */
 type RevealedOf<U, N> = true extends (
-  U extends { readonly __select__: infer S; readonly __update__: infer W } ? IsJson<S, W> : never
+  U extends { readonly __select__: infer S; readonly __insert__: infer I; readonly __update__: infer W } ? IsJson<S, I, W> : never
 )
   ? RevealedJson<SelectOf<U> | N>
   : [Extract<UpdateOf<U>, Date>] extends [never]
@@ -230,44 +232,57 @@ export interface WithheldColumn {
   readonly [SECRET]: 'this column cannot be read';
 }
 
-/** Of the column types only `JsonColumn` is written as text and read as something else. */
-export type IsJson<S, U> = [U] extends [never]
+/**
+ * Of the column types only `JsonColumn` is written as text and read as something else. One that `JsonTypes` declares as text is told by its
+ * insert: a text column is plain `string`, and only `JsonColumn` says beside it that an insert takes a `string`. With a default, as
+ * `Generated<JsonColumn<'t.c'>>`, it cannot be told from `Generated<string>`, so a `set()` refuses to copy it into a JSON column
+ * and back: write ``sql<string>`${t.c}` `` there.
+ */
+export type IsJson<S, I, U> = [U] extends [never]
   ? false
   : [U] extends [string]
     ? [S] extends [string | null]
-      ? false
+      ? [I, string, string] extends [string, I, U]
+        ? true
+        : false
       : true
     : false;
 
 /** What the `null` of a nullable column becomes: the same kind of expression as the column beside it. */
 type NullOf<Whole, N> = true extends (
-  Whole extends { readonly __select__: infer S; readonly __update__: infer U } ? IsJson<S, U> : never
+  Whole extends { readonly __select__: infer S; readonly __insert__: infer I; readonly __update__: infer U }
+    ? IsJson<S, I, U>
+    : never
 )
   ? JsonExpr<SelectOf<Whole> | N>
   : Expr<SelectOf<Whole> | N, never>;
 
-// It distributes over `C` on purpose: only then does TypeScript see through it in a function that is generic over the table.
-type Column<C, N, Whole = C> =
-  C extends HeldRows<infer S>
-    ? RelatedValue<S | N>
-    : C extends HeldNull<infer S>
-      ? NullValue<S | N>
-      : C extends { readonly __select__: never; readonly __update__: infer U }
-        ? [U] extends [never]
-          ? WithheldColumn
-          : SecretColumn<RevealedOf<U, N>, HashOf<U>>
-        : C extends { readonly __select__: infer S; readonly __update__: infer U }
-          ? [Extract<U, Date>] extends [never]
-            ? [S] extends [null]
+// It distributes over `C` on purpose, and the distribution stands in front: only so does TypeScript see through it in a function
+// that is generic over the table, and refuse there what a column does not take.
+type Column<C, N, Whole = C> = C extends unknown
+  ? 0 extends 1 & C
+    ? Expr<any>
+    : C extends HeldRows<infer S>
+      ? RelatedValue<S | N>
+      : C extends HeldNull<infer S>
+        ? NullValue<S | N>
+        : C extends { readonly __select__: never; readonly __update__: infer U }
+          ? [U] extends [never]
+            ? WithheldColumn
+            : SecretColumn<RevealedOf<U, N>, HashOf<U>>
+          : C extends { readonly __select__: infer S; readonly __insert__: infer I; readonly __update__: infer U }
+            ? [Extract<U, Date>] extends [never]
+              ? [S] extends [null]
+                ? NullOf<Whole, N>
+                : IsJson<S, I, U> extends true
+                  ? JsonExpr<S | N>
+                  : Expr<S | N>
+              : Expr<S | N, Date>
+            : // The `null` of `Timestamp | null` must not hide the `Date` beside it.
+              [C] extends [null]
               ? NullOf<Whole, N>
-              : IsJson<S, U> extends true
-                ? JsonExpr<S | N>
-                : Expr<S | N>
-            : Expr<S | N, Date>
-          : // The `null` of `Timestamp | null` must not hide the `Date` beside it.
-            [C] extends [null]
-            ? NullOf<Whole, N>
-            : Expr<SelectOf<Whole> | N>;
+              : Expr<SelectOf<Whole> | N>
+  : never;
 /** The columns of a source; `N` is `null` where a join can leave the source out. */
 export type Columns<T, N = never, DB = unknown, Name = never> = { readonly [C in keyof T]-?: Column<T[C], N> } & {
   readonly [SOURCE]?: QuerySource<T, N, DB, Name>;
@@ -325,9 +340,9 @@ type DerivedPlain<T, E> = [Extract<E, JsonExpr<any>>] extends [never]
   ? [E extends Compared<any, infer A> ? Dates<A> : never] extends [never]
     ? T
     : Held<T, T | Date>
-  : Held<T, string>;
+  : Held<T, string, string>;
 /** A column that reads as `S`; `U`, what a table would take for it, tells a time, JSON and a secret apart. */
-type Held<S, U> = { readonly __select__: S; readonly __insert__: never; readonly __update__: U };
+type Held<S, U, I = never> = { readonly __select__: S; readonly __insert__: I; readonly __update__: U };
 /** Rows inside a row, of a query that is read like a table. */
 interface HeldRows<S> {
   readonly __select__: S;

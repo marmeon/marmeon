@@ -356,3 +356,68 @@ v.from({ t: 'keys' })
   .orderBy(({ u }) => u.active);
 // The types do not follow a secret through a comparison: refused when the query runs.
 v.from('keys').orderBy((t) => t.token.reveal().lt('T'));
+
+// A JSON column that `JsonTypes` declares as text is read as text, and is still JSON: the database compares and sorts none.
+declare module '../types.ts' {
+  interface JsonTypes {
+    'as_text.s': string;
+    'as_text.e': 'a' | 'b';
+  }
+}
+interface Texts {
+  id: Generated<number>;
+  name: string;
+  nick: string | null;
+  def: Generated<string>;
+  role: 'a' | 'b';
+  at: Timestamp;
+  ro: ColumnType<string, never, never>;
+  hand: ColumnType<string, string | undefined, string>;
+  secret: Secret<string>;
+  s: JsonColumn<'as_text.s'>;
+  e: JsonColumn<'as_text.e'> | null;
+  hidden: Secret<JsonColumn<'as_text.s'>>;
+}
+declare const texts: Reads<{ texts: Texts }>;
+const text = texts.from('texts');
+
+// @ts-expect-error JSON declared as text is not compared
+text.where((u) => u.s.eq('x'));
+// @ts-expect-error nor where it is nullable
+text.where((u) => u.e.eq('a'));
+// @ts-expect-error nor sorted
+text.orderBy((u) => u.s);
+// @ts-expect-error nor compared once a secret one is revealed
+text.where((u) => u.hidden.reveal().eq('x'));
+// @ts-expect-error nor by a hash
+text.where((u) => u.hidden.equalsHash('x'));
+// @ts-expect-error nor once a query gave it
+texts.from({ d: text.select((u) => ({ s: u.s })) }).where(({ d }) => d.s.eq('x'));
+
+text.where((u) => u.name.eq('x'));
+text.where((u) => u.nick.eq('x'));
+text.where((u) => u.def.eq('x'));
+text.where((u) => u.role.eq('a'));
+text.where((u) => u.at.gt(new Date()));
+text.where((u) => u.ro.eq('x'));
+text.where((u) => u.hand.eq('x'));
+text.where((u) => u.secret.equalsHash('x'));
+texts
+  .from({ d: text.select((u) => ({ n: u.name, s: u.s })) })
+  .where(({ d }) => d.n.eq('x'))
+  .select(({ d }) => ({ s: d.s }));
+text.select((u) => ({ s: u.s, e: u.e }));
+
+// In a function that is generic over the table, a column still refuses what it does not take.
+<K extends 'users' | 'posts'>(table: K) =>
+  // @ts-expect-error text for a number
+  db.from(table).where((t) => t.id.eq('x'));
+<K extends 'users' | 'posts'>(table: K) =>
+  // @ts-expect-error a list of text for a number
+  db.from(table).where((t) => t.id.in(['x']));
+<K extends 'users'>(table: K) =>
+  // @ts-expect-error a number for text
+  db.from(table).where((t) => t.name.eq(5));
+<K extends 'users'>(table: K) =>
+  // @ts-expect-error text for a boolean
+  db.from(table).where((t) => t.active.eq('x'));

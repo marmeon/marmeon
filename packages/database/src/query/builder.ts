@@ -50,7 +50,7 @@ import { render, renderSql } from './render.ts';
 import type { Combined as CombinedType, Selected as SelectedType } from './set-types.ts';
 import { wholeOf } from './sets.ts';
 import { templateTexts } from './sql.ts';
-import { runStatement, usableMetadata } from './statement.ts';
+import { runStatement } from './statement.ts';
 import { checkStreams, optional, streamedRows } from './stream.ts';
 import type { RepositoryQuery as RepositoryQueryType } from './repository-types.ts';
 import type {
@@ -580,7 +580,7 @@ class SelectQuery extends Unawaited implements Members<QueryType<unknown>>, Memb
 
     checkStreams(db);
 
-    return streamedRows(db, (metadata) => render(node, metadata), signal);
+    return streamedRows(db, (metadata) => render(node, metadata), signal, node);
   }
 
   async firstOrThrow(options?: unknown): Promise<Record<string, unknown>> {
@@ -597,7 +597,10 @@ class SelectQuery extends Unawaited implements Members<QueryType<unknown>>, Memb
   // Async, so a refusal is a rejection; the statement is started before the first `await`.
   async #run(node: SelectNode, method: string, options: unknown): Promise<Record<string, unknown>[]> {
     const signal = optional(signalOf(options, method));
-    const result = await runStatement(connectionOf(this)(), 'select', (metadata) => render(node, metadata), signal);
+    const result = await runStatement(connectionOf(this)(), 'select', (metadata) => render(node, metadata), {
+      ...signal,
+      of: node,
+    });
 
     return result.rows;
   }
@@ -650,7 +653,7 @@ class RepositoryQuery extends TableQuery implements Members<RepositoryQueryType<
 function repositoryQuery(connection: Connection, table: string): RepositoryQuery {
   const from = source(table, table, false);
 
-  return new RepositoryQuery(OWN, connection, select({ origin: () => usableMetadata(connection()), from, where: alive(from) }));
+  return new RepositoryQuery(OWN, connection, select({ origin: connection, from, where: alive(from) }));
 }
 
 /** What `union()` and its siblings give: its order and its limit are those of the whole. */
@@ -808,7 +811,7 @@ export class Root extends BuilderObject implements Members<Reads<unknown>> {
 
   from(given: unknown): TableQuery | FromQuery {
     // Asked when the text is written, as the connection of the query is.
-    const origin = () => usableMetadata(this.#connection());
+    const origin = this.#connection;
 
     const ctes = this.#ctes;
 
@@ -882,7 +885,7 @@ export class Root extends BuilderObject implements Members<Reads<unknown>> {
 
       return written;
     };
-    const { rows, numAffectedRows } = await runStatement(this.#connection(), 'write', write, signal);
+    const { rows, numAffectedRows } = await runStatement(this.#connection(), 'write', write, { ...signal, of: node });
 
     // SQLite counts no rows of a statement that returns them.
     return { rows, count: writes ? Number(numAffectedRows ?? rows.length) : 0 };

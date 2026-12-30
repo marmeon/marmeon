@@ -685,6 +685,11 @@ describe.each(drivers)('queries put together, on %s', (driver) => {
         `"x" is a constant() in one query of unionAll() that is no value of what the others hold (UUIDs): write it as one. ${NOT_SENT}`,
       );
       await refuses(beside('price', '1.234'), '(decimals with 2 digits after the point)');
+      // SQLite keeps fewer digits of a decimal than the others, and only it says so.
+      await refuses(
+        beside('price', '1.234'),
+        driver === 'sqlite' ? `write it as one. SQLite takes at most 15 digits. ${NOT_SENT}` : `write it as one. ${NOT_SENT}`,
+      );
       for (const [column, value] of [
         ['age', 1.5],
         ['age', 'x'],
@@ -896,7 +901,7 @@ describe.each(drivers)('queries put together, on %s', (driver) => {
             .select(({ q }: any) => ({ x: q.x }))
             .rows(),
         ).toHaveLength(found);
-        expect((await paginate(root, query as any)).meta.total).toBe(found);
+        expect((await paginate(query as any)).meta.total).toBe(found);
       }
     });
 
@@ -1162,7 +1167,6 @@ describe.each(drivers)('queries put together, on %s', (driver) => {
     });
 
     it('page through the whole, by number and by cursor', async () => {
-      const root = databaseOf(connections);
       const encrypter = testEncrypter();
       const events = () =>
         users()
@@ -1181,7 +1185,6 @@ describe.each(drivers)('queries put together, on %s', (driver) => {
 
       expect(whole).toHaveLength(8);
       const first = await paginate(
-        root,
         events()
           .orderBy((r) => r.at)
           .orderBy((r) => r.id),
@@ -1229,12 +1232,11 @@ describe.each(drivers)('queries put together, on %s', (driver) => {
       await expect(cursorPaginate(twice().limit(5), { column: 'id', perPage: 1, encrypter })).rejects.toThrow(
         'and this query has a limit',
       );
-      await expect(paginate(root, twice().offset(5))).rejects.toThrow('and this query has an offset');
+      await expect(paginate(twice().offset(5))).rejects.toThrow('and this query has an offset');
       // A limit of one query is a part of it.
       expect(
         (
           await paginate(
-            root,
             names().unionAll(() =>
               posts()
                 .orderBy((p) => p.id)

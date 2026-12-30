@@ -4,6 +4,7 @@ import { drivers, freshConnections, freshDatabase, silent } from './__fixtures__
 import { Connections } from './connections.ts';
 import { TransactionFinishedError, type Connection, type Transaction } from './index.ts';
 import { ambientConnectionKey, transactionConnectionKey } from './connection-key.ts';
+import { heldConnection } from './handle-guard.ts';
 
 /** The key of a handle: the tests also pass what is no transaction, to see it refused. */
 const keyOf = (handle: Connection<any>) => transactionConnectionKey(handle as Transaction<any>);
@@ -59,6 +60,48 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
 
           expect(new Set(keys).size).toBe(1);
         });
+    });
+  });
+
+  it('tells the connection of a handle while something runs on it, also of what was derived from it since', async () => {
+    await withConnections(async (connections) => {
+      const db = connections.get<any>();
+      const trx = await db.startTransaction().execute();
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const point = await trx.savepoint('a').execute();
+      const derived = [...(await derivations(trx)), point, point.withTables()];
+      const running = trx.getExecutor().provideConnection(() => promise);
+
+      try {
+        const told = derived.map((handle) => heldConnection(handle));
+
+        expect(told[0]).toBeDefined();
+        expect(new Set(told).size).toBe(1);
+      } finally {
+        resolve();
+        await running;
+        await trx.rollback().execute();
+      }
+
+      expect(heldConnection(trx)).toBeUndefined();
+    });
+  });
+
+  it('tells the connection of a handle that ran nothing yet, and takes none for the connection of the app', async () => {
+    await withConnections(async (connections) => {
+      const db = connections.get<any>();
+
+      const asked = vi.spyOn(db.getExecutor(), 'provideConnection');
+
+      expect(heldConnection(db)).toBeUndefined();
+      expect(asked).not.toHaveBeenCalled();
+      asked.mockRestore();
+      await db.connection().execute(async (one) => {
+        const own = heldConnection(one);
+
+        expect(own).toBeDefined();
+        await one.transaction().execute(async (trx) => expect(heldConnection(trx)).toBe(own));
+      });
     });
   });
 

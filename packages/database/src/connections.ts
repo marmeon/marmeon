@@ -1,3 +1,4 @@
+import { drivers } from './connection-key-state.ts';
 import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { Redactor, TransactionError, TransactionFinishedError, token, type Application, type Logger } from '@marmeon/core';
@@ -37,7 +38,7 @@ import {
   UncheckedDriver,
   withMarmeonDriver,
 } from './driver.ts';
-import { refuseAfterEnd } from './handle-guard.ts';
+import { refuseAfterEnd, tellsConnection } from './handle-guard.ts';
 import { InfrastructureDriver, type InfrastructureUsage } from './infrastructure.ts';
 import { onlyMigratorTables, registerInspection, registerMigrator } from './migrator-connection.ts';
 import { SchemaMetadata, type SchemaSource } from './metadata.ts';
@@ -470,6 +471,8 @@ export class Connections {
         metadata,
         ...(options.driver === 'sqlite' && options.database !== ':memory:' ? { file: this.#sqlitePath(options.database) } : {}),
       };
+      tellsConnection(db.getExecutor());
+      drivers.set(metadata, { driver, executor: db.getExecutor() });
       this.#instances.set(name, instance);
     }
 

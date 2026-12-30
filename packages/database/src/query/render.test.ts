@@ -1066,13 +1066,16 @@ describe('contains', () => {
     ],
     [
       'mysql',
-      "where ((locate(?, convert(`u`.`name` using utf8mb4) collate utf8mb4_0900_bin) > 0 or locate(?, convert(`u`.`name` using utf8mb4) collate utf8mb4_0900_bin) > 0) and lower(replace(convert(`u`.`name` using utf8mb4), ?, ?)) collate utf8mb4_0900_bin like ? escape '!')",
+      "where ((locate(?, convert(`u`.`name` using utf8mb4) collate utf8mb4_0900_bin) > 0 or locate(?, convert(`u`.`name` using utf8mb4) collate utf8mb4_0900_bin) > 0) and lower(replace(replace(replace(convert(`u`.`name` using utf8mb4), ?, ?), ?, ?), ?, ?)) collate utf8mb4_0900_bin like ? escape '!')",
     ],
   ] as const)('folds capitals before lower() on %s', (driver, text) => {
     const written = where(driver, (u) => contains(column(u, 'name'), 'é_%!'));
 
     expect(written.sql.endsWith(text)).toBe(true);
-    expect(written.parameters).toEqual(['é', 'É', 'É', 'é', '%é!_!%!!%']);
+    // On MySQL, two letters are replaced before `lower()` as well.
+    const cuts = driver === 'mysql' ? ['\u023a', '\u2c65', '\u023e', '\u2c66'] : [];
+
+    expect(written.parameters).toEqual(['é', 'É', 'É', 'é', ...cuts, '%é!_!%!!%']);
   });
 
   it('folds letter by letter', () => {

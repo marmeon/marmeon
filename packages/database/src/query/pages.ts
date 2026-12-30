@@ -14,52 +14,52 @@ import {
   type PageRequest,
   type Paginated,
 } from '../pagination.ts';
+import { Connections } from '../connections.ts';
 import type { SchemaMetadata } from '../metadata.ts';
-import { connectionOf, isQuery, refuseForeign, returned, Root, rootConnection, selecting } from './builder.ts';
+import { connectionOf, isQuery, refuseForeign, returned, Root, selecting } from './builder.ts';
+import { isHandle } from './database.ts';
 import { aggregate, derived, holdsAggregate, holdsSql, output, select, type SelectNode } from './nodes.ts';
 import { quotedName } from './names.ts';
 import { render, renderPage } from './render.ts';
 import { cursorOptionsOf } from './options.ts';
 import { cursorValueOf, placed, type SeekColumn } from './seek.ts';
-import { runStatement, usableMetadata } from './statement.ts';
+import { runStatement } from './statement.ts';
 import type { Expr, HashCondition, JsonExpr, NullValue, Revealed, SelectQuery, SqlExpr } from './types.ts';
-import type { QueryRoot } from './database.ts';
 
 /**
- * One page of the query, and how many rows it has in all: `paginate(db, query, ctx.query)`. Two statements, both where the query was
+ * One page of the query, and how many rows it has in all: `paginate(query, ctx.query)`. Two statements, both where the query was
  * built. A query with a limit, an offset or a lock is refused. See `docs/query-builder.md#pages`.
  */
 export async function paginate<Row, const Q = PageRequest>(
-  db: Pick<QueryRoot<any, any>, 'from'>,
   query: SelectQuery<Row, any>,
   request?: CheckPageRequest<Q>,
 ): Promise<Paginated<Row>> {
+  // The stable paginate() takes the database first: said here, before `request` is read as a page.
+  if (query instanceof Root || query instanceof Connections || isHandle(query))
+    throw new TypeError(
+      'paginate() of `@marmeon/database/query` takes the query first: paginate(query, ctx.query). The query was not sent.',
+    );
   const { page, perPage } = pageNumbers(request as PageRequest | undefined);
   const { node, handle } = listed(query, 'paginate()');
-
-  if (!(db instanceof Root)) {
-    refuseForeign(db);
-    throw new TypeError(
-      'paginate() of `@marmeon/database/query` takes the `Database` of that entry point first: databaseOf(connection) makes one. The query was not sent.',
-    );
-  }
-
-  if (usableMetadata(rootConnection(db)()) !== usableMetadata(handle))
-    throw new TypeError(
-      'paginate() got a query of another connection than its database: give it the database the query was built on. The query was not sent.',
-    );
   const offset = (page - 1) * perPage;
   // Beyond it no number is exact, and MySQL takes none: no table has that many rows.
   const reachable = Number.isSafeInteger(offset);
   const rowsOfPage = select({ ...node, limit: perPage, offset: reachable ? offset : 0 });
   const counting = countOf(node);
-  const { rows: counted } = await runStatement(handle, 'select', (metadata) => {
-    // First, so that a page that is refused sends no count.
-    render(rowsOfPage, metadata);
+  const { rows: counted } = await runStatement(
+    handle,
+    'select',
+    (metadata) => {
+      // First, so that a page that is refused sends no count.
+      render(rowsOfPage, metadata);
 
-    return render(counting, metadata);
-  });
-  const rows = reachable ? (await runStatement(handle, 'select', (metadata) => render(rowsOfPage, metadata))).rows : [];
+      return render(counting, metadata);
+    },
+    { of: node },
+  );
+  const rows = reachable
+    ? (await runStatement(handle, 'select', (metadata) => render(rowsOfPage, metadata), { of: node })).rows
+    : [];
 
   return { data: rows as Row[], meta: pageMeta(page, perPage, Number(counted[0]!.count), rows.length) };
 }
@@ -145,13 +145,18 @@ export async function cursorPaginate<Row, Sel>(
   let columns: readonly SeekColumn[] = [];
   let driver: SchemaMetadata['driver'] = 'sqlite';
   let sent: PageStatement | undefined;
-  const read = await runStatement(handle, 'select', (metadata) => {
-    sent = renderPage(wanted, { columns: names, direction, after }, metadata);
-    ({ columns } = sent);
-    ({ driver } = metadata);
+  const read = await runStatement(
+    handle,
+    'select',
+    (metadata) => {
+      sent = renderPage(wanted, { columns: names, direction, after }, metadata);
+      ({ columns } = sent);
+      ({ driver } = metadata);
 
-    return sent;
-  }).catch((error: unknown) => {
+      return sent;
+    },
+    { of: node },
+  ).catch((error: unknown) => {
     // A text the column's character set cannot hold is one no row has: the cursor was made up.
     throw sent && isUnheldText(error, sent, driver) ? new InvalidCursorError() : error;
   });
@@ -215,8 +220,8 @@ function valuesOf(row: Record<string, unknown>, columns: readonly SeekColumn[], 
   });
 }
 
-/** A query that can be read in pages, and the handle it runs on. */
-function listed(query: unknown, method: string): { node: SelectNode; handle: Kysely<any> } {
+/** @internal The tree and the handle of a query that may be listed, or a refusal in the name of `method`. */
+export function listed(query: unknown, method: string): { node: SelectNode; handle: Kysely<any> } {
   if (!isQuery(query)) {
     refuseForeign(query);
     throw new TypeError(`${method} takes a query, not ${returned(query)}.`);

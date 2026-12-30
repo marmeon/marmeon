@@ -42,7 +42,7 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
   };
   const insert = (id: number, name: string) => statement(`insert into things (id, name) values (${p(1)}, ${p(2)})`, [id, name]);
   const run = (on: Db, kind: StatementKind, write: Writer, signal?: AbortSignal) =>
-    runStatement(on, kind, write, signal ? { signal } : undefined);
+    runStatement(on, kind, write, { of: {}, ...(signal ? { signal } : {}) });
   const names = async () =>
     (await db.selectFrom('things').select('name').orderBy('id').execute()).map((row) => row.name as string);
   /** The statement waits for the schema: the next one that is sent loads it on its connection. */
@@ -141,6 +141,7 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
         db,
         statement(text, [], (row) => (seen.push(row.id), { key: Number(row.id) })),
         1,
+        { of: {} },
       ))
         rows.push(...chunk.rows);
 
@@ -163,7 +164,8 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
         const streamed: Row[] = [];
 
         prepared();
-        for await (const chunk of streamStatement(db, statement(text, [], same, ['name']), 1)) streamed.push(...chunk.rows);
+        for await (const chunk of streamStatement(db, statement(text, [], same, ['name']), 1, { of: {} }))
+          streamed.push(...chunk.rows);
         expect(streamed).toEqual([{ name: '[1,2]' }]);
       }
     });
@@ -183,7 +185,7 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
           const streamed: Row[] = [];
 
           prepared();
-          for await (const chunk of streamStatement(db, write, 1)) streamed.push(...chunk.rows);
+          for await (const chunk of streamStatement(db, write, 1, { of: {} })) streamed.push(...chunk.rows);
           expect(streamed).toEqual(all);
 
           return all;
@@ -222,7 +224,7 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
       prepared();
       const streamed: Row[] = [];
 
-      for await (const chunk of streamStatement(db, write(union, []), 1)) streamed.push(...chunk.rows);
+      for await (const chunk of streamStatement(db, write(union, []), 1, { of: {} })) streamed.push(...chunk.rows);
       expect(streamed).toEqual([{ price: 9.9999 }]);
       expect(await again(sentWith(union))).toEqual(converted);
 
@@ -278,7 +280,7 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
       prepared();
       const streamed: Row[] = [];
 
-      for await (const chunk of streamStatement(db, statement(text), 1)) streamed.push(...chunk.rows);
+      for await (const chunk of streamStatement(db, statement(text), 1, { of: {} })) streamed.push(...chunk.rows);
       expect(streamed).toEqual([row]);
     });
 
@@ -319,19 +321,24 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
 
     try {
       await other.transaction(async () => {
-        const result = runStatement(other.get(), 'select', (metadata) => {
-          seen.push(metadata.fresh);
+        const result = runStatement(
+          other.get(),
+          'select',
+          (metadata) => {
+            seen.push(metadata.fresh);
 
-          return {
-            sql: 'select id from things',
-            parameters: [],
-            decode: same,
-            decoded: new Set(),
-            tables: ['things'],
-            appText: false,
-            askedSecret: false,
-          };
-        });
+            return {
+              sql: 'select id from things',
+              parameters: [],
+              decode: same,
+              decoded: new Set(),
+              tables: ['things'],
+              appText: false,
+              askedSecret: false,
+            };
+          },
+          { of: {} },
+        );
         const atCall = seen.length;
 
         expect((await result).rows).toEqual([]);
@@ -429,7 +436,7 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
     if (deferred) stale();
 
     await expect(run(handle, 'write', insert(2, 'late'))).rejects.toBeInstanceOf(TransactionFinishedError);
-    await expect(streamStatement(handle, statement('select name from things'), 1).next()).rejects.toBeInstanceOf(
+    await expect(streamStatement(handle, statement('select name from things'), 1, { of: {} }).next()).rejects.toBeInstanceOf(
       TransactionFinishedError,
     );
     expect(await names()).toEqual(['in time']);
@@ -468,16 +475,16 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
 
     // Postgres has no cursor, so it has no stream.
     it.runIf(driver !== 'pgsql')('refuses a stream through the connection', async () => {
-      await expect(leaving(() => streamStatement(db, statement('select name from things'), 1).next())).rejects.toBeInstanceOf(
-        TransactionFinishedError,
-      );
+      await expect(
+        leaving(() => streamStatement(db, statement('select name from things'), 1, { of: {} }).next()),
+      ).rejects.toBeInstanceOf(TransactionFinishedError);
     });
 
     // Postgres has no cursor, so it has no stream.
     it.runIf(driver !== 'pgsql')('runs a stream through the handle inside the transaction', async () => {
       // The row is the transaction's own, so a stream that ran after its end could not pass for one inside it.
       const first = await leaving(
-        (trx) => streamStatement(trx, statement('select name from things'), 1).next(),
+        (trx) => streamStatement(trx, statement('select name from things'), 1, { of: {} }).next(),
         (trx) => trx.insertInto('things').values({ id: 1, name: 'there' }).execute(),
       );
 
@@ -506,6 +513,18 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
     expect(new Set(ids).size).toBe(2);
     expect(await names()).toEqual(['again']);
     expect(sent(`update things set name = ${p(1)}`)).toHaveLength(2);
+  });
+
+  it('a statement without a foreign part is sent before the call returns', async () => {
+    await db.transaction().execute(async (trx) => {
+      const spy = vi.spyOn(trx, 'executeQuery');
+      const first = runStatement(trx as Db, 'write', insert(1, 'first'), { of: {} });
+      const second = runStatement(trx as Db, 'write', insert(2, 'second'), { of: {} });
+
+      expect(spy).toHaveBeenCalledTimes(2);
+      await Promise.all([first, second]);
+    });
+    expect(await names()).toEqual(['first', 'second']);
   });
 
   it('keeps the order of statements that are not awaited, beside a Kysely query', async () => {
@@ -542,7 +561,7 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
         connections.transaction(async (trx) => {
           await db.insertInto('things').values({ id: 1, name: 'uncommitted' }).execute();
           stale();
-          const stream = streamStatement(trx as Db, statement('select name from things'), 1);
+          const stream = streamStatement(trx as Db, statement('select name from things'), 1, { of: {} });
 
           first = stream.next();
           first.catch(() => undefined);
@@ -558,7 +577,7 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
   );
 
   it.runIf(driver === 'pgsql')('refuses a stream, for which the dialect has no cursor', async () => {
-    await expect(streamStatement(db, statement('select name from things'), 1).next()).rejects.toThrow(
+    await expect(streamStatement(db, statement('select name from things'), 1, { of: {} }).next()).rejects.toThrow(
       '`cursor` is not present in your postgres dialect config',
     );
   });
@@ -570,7 +589,7 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
       if (deferred) stale();
       const signal = AbortSignal.abort(new Error('stopped by the caller'));
 
-      await expect(streamStatement(db, statement('select name from things'), 1, { signal }).next()).rejects.toThrow(
+      await expect(streamStatement(db, statement('select name from things'), 1, { of: {}, signal }).next()).rejects.toThrow(
         'stopped by the caller',
       );
       expect(log.filter((event) => event.sql.includes('things'))).toEqual([]);
@@ -656,7 +675,7 @@ describe.each(drivers)('a statement written on its connection, on %s', (driver) 
         await expect(run(handle, 'write', insert(1, 'unguarded'))).rejects.toThrow(
           'so `@marmeon/database/query` sends nothing on it',
         );
-        await expect(streamStatement(handle, statement('select name from things'), 1).next()).rejects.toThrow(
+        await expect(streamStatement(handle, statement('select name from things'), 1, { of: {} }).next()).rejects.toThrow(
           'so `@marmeon/database/query` sends nothing on it',
         );
       }
@@ -745,9 +764,9 @@ describe.each(drivers)('the secret mark of a statement written on its connection
 
     try {
       expect(connections.metadata().fresh).toBe(false);
-      await runStatement(connections.get(), kind, write);
+      await runStatement(connections.get(), kind, write, { of: {} });
       expect(connections.metadata().fresh).toBe(true);
-      await runStatement(connections.get(), kind, write);
+      await runStatement(connections.get(), kind, write, { of: {} });
     } finally {
       off();
       await connections.destroy();
@@ -776,8 +795,8 @@ describe.each(drivers)('a statement of a data step, on %s', (driver) => {
     const hooks = globalThis as { marmeonStatementProbe?: (db: Db) => Promise<void> };
 
     hooks.marmeonStatementProbe = async (db) => {
-      await runStatement(db, 'write', probe).catch((error: unknown) => refused.push(error));
-      await streamStatement(db, probe, 1)
+      await runStatement(db, 'write', probe, { of: {} }).catch((error: unknown) => refused.push(error));
+      await streamStatement(db, probe, 1, { of: {} })
         .next()
         .catch((error: unknown) => refused.push(error));
     };
@@ -886,7 +905,7 @@ describe.each(drivers)('a text written before the schema was replaced, on %s', (
   ])('is written again for a statement that waited, %s', async (_, stale) => {
     const release = await holdAll();
     const owner = {};
-    const result = runStatement(db, 'select', bySchema('select 1 as old_schema', 'select 2 as new_schema'));
+    const result = runStatement(db, 'select', bySchema('select 1 as old_schema', 'select 2 as new_schema'), { of: {} });
 
     connections.publish(emptyProjection);
     if (stale) connections.metadata().during(owner, migrated);
@@ -902,7 +921,9 @@ describe.each(drivers)('a text written before the schema was replaced, on %s', (
 
   it('sends nothing when the writer refuses under the new schema', async () => {
     const release = await holdAll();
-    const result = runStatement(db, 'select', bySchema('select 1 as old_schema', new TypeError('refused under this schema')));
+    const result = runStatement(db, 'select', bySchema('select 1 as old_schema', new TypeError('refused under this schema')), {
+      of: {},
+    });
 
     result.catch(() => undefined);
     connections.publish(emptyProjection);
@@ -924,7 +945,7 @@ describe.each(drivers)('a text written before the schema was replaced, on %s', (
   it.runIf(driver !== 'pgsql')('writes a stream that waited again, from the new schema', async () => {
     const release = await holdAll();
     // Read to its end: the log names a stream only then, and it holds its connection until it.
-    const rows = drained(streamStatement(db, bySchema('select 1 as old_schema', 'select 2 as new_schema'), 1));
+    const rows = drained(streamStatement(db, bySchema('select 1 as old_schema', 'select 2 as new_schema'), 1, { of: {} }));
 
     connections.publish(emptyProjection);
     await release();
@@ -937,7 +958,7 @@ describe.each(drivers)('a text written before the schema was replaced, on %s', (
   it.runIf(driver !== 'pgsql')('sends no stream when the writer refuses under the new schema', async () => {
     const release = await holdAll();
     const writer = bySchema('select 1 as old_schema', new TypeError('refused under this schema'));
-    const rows = drained(streamStatement(db, writer, 1));
+    const rows = drained(streamStatement(db, writer, 1, { of: {} }));
 
     rows.catch(() => undefined);
     connections.publish(emptyProjection);
@@ -951,7 +972,7 @@ describe.each(drivers)('a text written before the schema was replaced, on %s', (
   it.runIf(driver !== 'pgsql')('logs the text a stream ran with, when the schema is replaced as it starts', async () => {
     const metadata = connections.metadata();
     const columns = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(metadata) as object, 'columns')!.get!;
-    const rows = drained(streamStatement(db, bySchema('select 1 as old_schema', 'select 2 as new_schema'), 1));
+    const rows = drained(streamStatement(db, bySchema('select 1 as old_schema', 'select 2 as new_schema'), 1, { of: {} }));
     let replaced = false;
     // The first reading after the call is the check the statement passes on its connection, before the query log takes it.
     const spy = vi.spyOn(metadata, 'columns', 'get').mockImplementation(() => {
@@ -982,7 +1003,7 @@ describe.each(drivers)('a text written before the schema was replaced, on %s', (
 
     try {
       await connections.transaction(async () => {
-        const first = runStatement(db, 'write', bySchema("update users set name = 'first'", 'not written'));
+        const first = runStatement(db, 'write', bySchema("update users set name = 'first'", 'not written'), { of: {} });
         const second = sql`update users set name = 'second'`.execute(db);
 
         connections.metadata().during(owner, migrated);
@@ -999,7 +1020,7 @@ describe.each(drivers)('a text written before the schema was replaced, on %s', (
   it('waits for the schema when it was forgotten while the statement waited for its turn', async () => {
     await connections.transaction(async (trx) => {
       const first = sql`select 1`.execute(trx);
-      const result = runStatement(trx as Db, 'select', bySchema('select 1 as old_schema', 'select 2 as new_schema'));
+      const result = runStatement(trx as Db, 'select', bySchema('select 1 as old_schema', 'select 2 as new_schema'), { of: {} });
 
       // No app behind these connections: what is read again is a schema without `users`.
       connections.metadata().reload();
@@ -1013,7 +1034,9 @@ describe.each(drivers)('a text written before the schema was replaced, on %s', (
     await sql`insert into users (name, email) values ('start', 'a@example.com')`.execute(db);
     // Through the connection: each statement takes its place on it only after the call returned.
     await connections.transaction(async () => {
-      const first = runStatement(db, 'write', bySchema("update users set name = 'old'", "update users set name = 'first'"));
+      const first = runStatement(db, 'write', bySchema("update users set name = 'old'", "update users set name = 'first'"), {
+        of: {},
+      });
 
       connections.publish(emptyProjection);
       const second = sql`update users set name = 'second'`.execute(db);
@@ -1062,8 +1085,8 @@ describe.each(drivers)('a text written before a catalog change on its own connec
     return rows;
   };
   const sends = {
-    'a statement': async (on: Db) => (await runStatement(on, 'select', everything)).rows,
-    'a stream': (on: Db) => read(streamStatement(on, everything, 1)),
+    'a statement': async (on: Db) => (await runStatement(on, 'select', everything, { of: {} })).rows,
+    'a stream': (on: Db) => read(streamStatement(on, everything, 1, { of: {} })),
   };
   // Postgres has no cursor, so it has no stream.
   const kinds = (driver === 'pgsql' ? ['a statement'] : ['a statement', 'a stream']) as (keyof typeof sends)[];

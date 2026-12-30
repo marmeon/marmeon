@@ -4,10 +4,12 @@ import { drivers, freshConnections } from '../__fixtures__/databases.ts';
 import type { Connections } from '../connections.ts';
 import { coalesce, readsOn, sql } from './builder.ts';
 import { meet, typeOfConstant, type Part } from './columns.ts';
+import { databaseOf } from './database.ts';
 import { constant } from './constant.ts';
 import { many } from './relations.ts';
 import { DIALECTS } from './dialects.ts';
 import { NOT_SENT } from './guard.ts';
+import { Repository } from './repository.ts';
 import { merged, summedType, type ColumnClass, type ColumnType } from './operands.ts';
 
 // The cases on Postgres and MySQL run in `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and
@@ -449,7 +451,7 @@ describe.each(drivers)('one column of tables that another tool made, on %s', (dr
   it.runIf(driver === 'mysql')('refuses a long value of sql that queries put together would cut', async () => {
     const long = 'x'.repeat(20_000);
     const cells = () => db.from('cells');
-    const why = 'too long for `sql` in what queries put together select';
+    const why = 'here: it is longer than MySQL keeps in a query that is read again';
 
     await run('delete from cells');
     await run('insert into cells (id) values (1)');
@@ -526,6 +528,178 @@ describe.each(drivers)('one column of tables that another tool made, on %s', (dr
         .select(({ o }: any) => ({ id: o.id }))
         .rows(),
     ).toEqual([{ id: 1 }]);
+  });
+
+  // A long bound text stays whole in every select that keeps its rows, not only in queries put together.
+  const LONG = 'é'.repeat(70_000);
+  const long: Record<string, () => any> = {
+    'from() with a limit': () => db.from({ q: beside().limit(1) }).select(({ q }: any) => ({ x: q.x })),
+    'distinct()': () => beside().distinct(),
+    'a group': () =>
+      db
+        .from({ c: 'cells' })
+        .groupBy(({ c }: any) => c.id)
+        .select(({ c }: any, fn: any) => ({ x: fn.max(coalesce(c.exact, LONG)) })),
+    'a join and an order': () =>
+      db
+        .from({ c: 'cells' })
+        .innerJoin({ d: 'cells' }, ({ c, d }: any) => d.id.eq(c.id))
+        .orderBy(({ d }: any) => d.id)
+        .select(({ c }: any) => ({ x: coalesce(c.exact, LONG) })),
+    'asValue()': () =>
+      db.from('cells').select(() => ({
+        x: db
+          .from({ b: 'cells' })
+          .orderBy(({ b }: any) => b.id)
+          .select(({ b }: any) => ({ x: coalesce(b.exact, LONG) }))
+          .limit(1)
+          .asValue(),
+      })),
+    'many() with a limit': () => db.from('cells').select(() => ({ x: many(beside().limit(1)) })),
+  };
+  const beside = () => db.from({ b: 'cells' }).select(({ b }: any) => ({ x: coalesce(b.exact, LONG) }));
+
+  it.each(Object.keys(long))('gives a long value beside a column whole through %s', async (name) => {
+    await run('delete from cells');
+    await run('insert into cells (id) values (1)');
+    const [row] = (await long[name]!().rows()) as { x: string | readonly { x: string }[] }[];
+
+    expect(typeof row!.x === 'string' ? row!.x : row!.x[0]!.x).toBe(LONG);
+  });
+
+  it('finds a long value in the rows of a query that gives it beside a column', async () => {
+    await run('delete from cells');
+    await run('insert into cells (id) values (1)');
+    const read = () => db.from({ q: beside().limit(1) });
+    const found = await read()
+      .where(({ q }: any) => q.x.eq(LONG))
+      .select(({ q }: any) => ({ x: q.x }))
+      .rows();
+    const ids = await db
+      .from({ o: 'cells' })
+      .where(() =>
+        (
+          read()
+            .orderBy(({ q }: any) => q.x)
+            .select(({ q }: any) => ({ x: q.x }))
+            .limit(1)
+            .asValue() as any
+        ).eq(LONG),
+      )
+      .select(({ o }: any) => ({ id: o.id }))
+      .rows();
+
+    expect(found).toEqual([{ x: LONG }]);
+    expect(ids).toEqual([{ id: 1 }]);
+  });
+
+  it.runIf(driver === 'mysql')(
+    'refuses a long value of sql in what a nested query selects, unless it says its length',
+    async () => {
+      const why = 'here: it is longer than MySQL keeps in a query that is read again';
+      const of = (value: (c: any) => unknown) =>
+        db
+          .from({
+            q: db
+              .from('cells')
+              .select((c: any) => ({ x: value(c) }))
+              .limit(1),
+          })
+          .select(({ q }: any) => ({ x: q.x }));
+
+      await run('delete from cells');
+      await run('insert into cells (id) values (1)');
+      for (const value of [
+        () => sql`${LONG}`,
+        () => sql`${new Uint8Array(70_000)}`,
+        () => sql`cast(${LONG} as char)`,
+        () => sql`convert(${LONG} using utf8mb4)`,
+      ])
+        await expect(of(value).rows()).rejects.toThrow(why);
+      await expect(
+        db
+          .from('cells')
+          .select(() => ({ x: sql`${LONG}` }))
+          .distinct()
+          .rows(),
+      ).rejects.toThrow(why);
+      expect(await of(() => sql`cast(${LONG} as char(70000))`).rows()).toEqual([{ x: LONG }]);
+      expect(await of(() => sql`cast(${LONG} as binary(140000))`).rows()).toHaveLength(1);
+      expect(await of(() => sql`cast(${JSON.stringify({ a: LONG })} as json)`).rows()).toHaveLength(1);
+    },
+  );
+
+  it.runIf(driver === 'mysql')('keeps a long value whole with another collation of the connection', async () => {
+    await run('delete from cells');
+    await run('insert into cells (id) values (1)');
+    await (connections.get() as any).transaction().execute(async (trx: any) => {
+      await kyselySql.raw("set collation_connection = 'utf8mb4_unicode_ci'").execute(trx);
+      const rows = await (readsOn<any>(() => trx) as any)
+        .from({
+          q: db
+            .from('cells')
+            .select((c: any) => ({ x: coalesce(c.txt, LONG) }))
+            .limit(1),
+        })
+        .select(({ q }: any) => ({ x: q.x }))
+        .rows();
+
+      expect(rows).toEqual([{ x: LONG }]);
+      await kyselySql.raw("set collation_connection = 'utf8mb4_0900_ai_ci'").execute(trx);
+    });
+  });
+
+  it.runIf(driver === 'sqlite')('reads a document that is a whole number beyond 2^53 as Postgres does', async () => {
+    class Cells extends Repository<'cells', any> {
+      static table = 'cells' as const;
+    }
+    const root = databaseOf(connections) as any;
+    const read = () => db.from('cells').select((c: any) => ({ doc: c.doc }));
+    const found = JSON.parse('9007199254740993') as number;
+
+    await run('delete from cells');
+    await run('insert into cells (id, doc) values (1, 9007199254740993)');
+    expect(
+      await db
+        .from('cells')
+        .select((c: any) => ({ doc: c.doc }))
+        .rows(),
+    ).toEqual([{ doc: found }]);
+    expect((await db.from('cells').rows())[0].doc).toBe(found);
+    expect(
+      await db
+        .from({ s: read() })
+        .select(({ s }: any) => ({ doc: s.doc }))
+        .rows(),
+    ).toEqual([{ doc: found }]);
+    expect(await read().unionAll(read).rows()).toEqual([{ doc: found }, { doc: found }]);
+    expect(
+      await db
+        .from('cells')
+        .select(() => ({ all: many(db.from({ b: 'cells' }).select(({ b }: any) => ({ doc: b.doc }))) }))
+        .rows(),
+    ).toEqual([{ all: [{ doc: found }] }]);
+    expect(
+      await root
+        .update('cells')
+        .set({ txt: 'x' })
+        .where((c: any) => c.id.eq(1))
+        .returning((c: any) => ({ doc: c.doc }))
+        .rows(),
+    ).toEqual([{ doc: found }]);
+    expect((await (new Cells(connections) as any).find(1)).doc).toBe(found);
+  });
+
+  it.runIf(driver === 'mysql')('gives bit columns as bytes in many()', async () => {
+    await run('create table bits (id integer primary key, mask bit(16))');
+    await run("insert into bits values (1, b'0000000100000010')");
+
+    expect(
+      await db
+        .from('bits')
+        .select(() => ({ all: many(db.from({ b: 'bits' }).select(({ b }: any) => ({ mask: b.mask }))) }))
+        .rows(),
+    ).toEqual([{ all: [{ mask: Buffer.from([1, 2]) }] }]);
   });
 
   // A cast would give the value a collation of its own, which the column's then has to give way to, or the statement fails.

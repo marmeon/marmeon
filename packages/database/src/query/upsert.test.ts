@@ -80,6 +80,26 @@ describe.each(drivers)('insert or update on %s', (driver) => {
     (await people()).map((row) => columns.map((column) => row[column]));
 
   describe('the row that is there', () => {
+    // SQLite keeps all digits of a double, where the others round to those of the column. MySQL takes no query of this table here.
+    it.runIf(driver !== 'mysql')('gets a whole number where sql of a query gives a fraction', async () => {
+      await seed({ email: 'a', visits: 1 });
+      await byEmail({ email: 'a', visits: 0 }, () => ({
+        visits: untyped
+          .from({
+            q: untyped
+              .from({ u: 'upserted' })
+              .select(() => ({ x: sql`2.6` }))
+              .limit(1),
+          })
+          .orderBy(({ q }: any) => q.x)
+          .select(({ q }: any) => ({ x: q.x }))
+          .limit(1)
+          .asValue(),
+      })).run();
+
+      expect(await who('visits')).toEqual([[3]]);
+    });
+
     it('is changed, a new one is inserted, and both are counted', async () => {
       await seed({ email: 'a', visits: 1, name: 'A' });
       const written = await db

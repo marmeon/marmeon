@@ -1092,7 +1092,7 @@ describe.each(drivers)('a recursion over the notes, on %s', (driver) => {
       .from('tree')
       .orderBy((t) => t.id);
 
-    expect(await paginate(db as never, tree, { perPage: 3, page: 2 })).toMatchObject({ data: [{ id: 4 }], meta: { total: 4 } });
+    expect(await paginate(tree, { perPage: 3, page: 2 })).toMatchObject({ data: [{ id: 4 }], meta: { total: 4 } });
     const encrypter = testEncrypter();
     const page = await cursorPaginate(tree, { column: 'id', perPage: 3, encrypter });
 
@@ -1493,7 +1493,6 @@ describe.each(drivers)('how far a recursion goes, on %s', (driver) => {
     expect(await db.rows(sql<any>`select count(*) as n from ${ids()} as q`)).toEqual([{ n: LENGTH }]);
     expect(
       await paginate(
-        db,
         ids().orderBy((c: any) => c.id),
         { page: 500, perPage: 10 },
       ),

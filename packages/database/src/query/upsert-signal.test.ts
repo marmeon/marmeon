@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { sql as raw } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { drivers } from '../__fixtures__/databases.ts';
@@ -114,6 +115,43 @@ describe.each(drivers)('the signal of an insert or update, on %s', (driver) => {
     expect(failed!.error).toMatchObject({ errno: 1411 });
     expect(await visits()).toEqual([['a', 1]]);
   });
+
+  // SQLite has one connection, so what waits for it can be seen to wait.
+  it.runIf(driver === 'sqlite')(
+    'an insert of rows with different columns stops waiting for the connection when its signal fires',
+    async () => {
+      const stop = new AbortController();
+      const held = Promise.withResolvers<void>();
+      const begun = Promise.withResolvers<void>();
+      const other = connections
+        .get<any>()
+        .transaction()
+        .execute(async () => {
+          begun.resolve();
+          await held.promise;
+        });
+
+      await begun.promise;
+      const insert = db()
+        .insertInto('upserted')
+        .values([{ email: 'x' }, { email: 'y', name: 'n' }])
+        .run({ signal: stop.signal })
+        .then(
+          () => 'written',
+          (error: unknown) => error,
+        );
+
+      stop.abort(reason);
+      // While the other transaction is open. The bound only lets the test end where the insert still waits.
+      const answer = await Promise.race([insert, sleep(2000, 'still waiting')]);
+
+      held.resolve();
+      await other;
+      await insert;
+      expect(answer).toBe(reason);
+      expect(await visits()).toEqual([['a', 1]]);
+    },
+  );
 
   it.runIf(driver === 'sqlite')('tells an upsert of several statements only once it was taken back', async () => {
     await connections.transaction(async () => {

@@ -2153,9 +2153,9 @@ describe.each(drivers)('relations, on %s', (driver) => {
         chosen()
           .orderBy((_: any, fn: any) => fn.count())
           .select(count),
-        'orderBy() takes an aggregate of rows that a reveal() chose or gave.',
+        'orderBy() takes an aggregate of rows that a reveal() chose or gave',
       );
-      await refuses(chosen().select(count).distinct(), 'distinct() compares an aggregate of rows that a reveal() chose or gave.');
+      await refuses(chosen().select(count).distinct(), 'distinct() compares an aggregate of rows that a reveal() chose or gave');
       await refuses(
         untyped.from({ q: chosen().select(count) }).select(({ q }: any) => ({ n: q.n })),
         '[marmeon:D9] q.n is a secret column',

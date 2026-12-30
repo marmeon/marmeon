@@ -385,7 +385,7 @@ describe.each(drivers)('queries with a name, on %s', (driver) => {
       const root = counted();
       const list = () => root.from('counted').orderBy((c) => c.user_id);
 
-      expect(await paginate(writable, list(), { perPage: 2, page: 2 })).toMatchObject({
+      expect(await paginate(list(), { perPage: 2, page: 2 })).toMatchObject({
         data: [{ user_id: 99 }],
         meta: { total: 3, lastPage: 2 },
       });

@@ -28,7 +28,7 @@ import { source, type ColumnNode, type TableSource } from './nodes.ts';
 import { writeAsJson } from './operands.ts';
 import { signalOf } from './options.ts';
 import { renderWrite } from './render.ts';
-import { runStatement, usableMetadata, type Writer } from './statement.ts';
+import { refuseOthers, runStatement, usableMetadata, type Writer } from './statement.ts';
 import { optional } from './stream.ts';
 import type { Reads } from './types.ts';
 import { conflictError, EXCLUDED, inKeyOrder, onConflict, upsertDialectOf } from './upsert.ts';
@@ -415,7 +415,7 @@ async function sent(
   // Whether there are several does not depend on the order: they are where the rows name different columns. How many can change.
   let statements: readonly WriteNode[] = node.kind === 'insert' && !defaultWord ? sameColumns(node) : [node];
   const sendOne = async (on: typeof db, write: Writer) => {
-    const { rows, numAffectedRows } = await runStatement(on, 'write', write, optional(signal));
+    const { rows, numAffectedRows } = await runStatement(on, 'write', write, { ...optional(signal), of: node });
 
     // Every row of an upsert is written, or none.
     if (node.kind === 'insert' && node.conflict?.set && upsertDialectOf(metadata.driver).miscounts)
@@ -433,17 +433,48 @@ async function sent(
   };
 
   if (metadata.fresh) check(metadata);
+  // Before the wait for a connection: on SQLite the transaction of such a part holds the only one.
+  refuseOthers(db, node);
 
-  return atomically(db, async (inner) => {
-    const all = await sendOne(inner, check);
+  return untilStarted(signal, (start) =>
+    atomically(db, async (inner) => {
+      start();
+      const all = await sendOne(inner, check);
 
-    for (const one of statements.slice(1)) {
-      const { rows, count } = await sendOne(inner, (known) => renderWrite(one, known));
+      for (const one of statements.slice(1)) {
+        const { rows, count } = await sendOne(inner, (known) => renderWrite(one, known));
 
-      for (const row of rows) all.rows.push(row);
-      all.count += count;
-    }
+        for (const row of rows) all.rows.push(row);
+        all.count += count;
+      }
 
-    return all;
+      return all;
+    }),
+  );
+}
+
+/**
+ * SECURITY: ends the wait of a transaction for its connection when `signal` fires. `work` calls `start()` first thing in it, which
+ * then throws, so that nothing is written.
+ */
+async function untilStarted<T>(signal: AbortSignal | undefined, work: (start: () => void) => Promise<T>): Promise<T> {
+  if (!signal) return work(() => {});
+  const aborted = Promise.withResolvers<never>();
+  const stop = () => aborted.reject(signal.reason);
+
+  signal.addEventListener('abort', stop, { once: true });
+  // From `start()` on each statement listens itself.
+  const done = work(() => {
+    signal.throwIfAborted();
+    signal.removeEventListener('abort', stop);
   });
+
+  // The transaction still opens and rolls back when its turn comes, and nobody waits for it then.
+  done.catch(() => {});
+
+  try {
+    return await Promise.race([done, aborted.promise]);
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
 }

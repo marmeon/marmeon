@@ -12,6 +12,7 @@ import {
   type Source,
 } from './nodes.ts';
 import { NOT_SENT } from './guard.ts';
+import { mayNameColumn } from './sql.ts';
 
 /** What SQLite takes in one chain; the same everywhere, so that a query runs on every database or on none. */
 export const MOST_QUERIES = 500;
@@ -105,17 +106,43 @@ export function readsWhole(query: SelectNode): boolean {
   return found;
 }
 
-const setReaders = new WeakMap<SelectNode, boolean>();
+type Asked = (query: SelectNode) => boolean;
 
-/** Whether any part of the query, a query inside one of its conditions or values too, puts queries together. */
-export function readsSet(query: SelectNode): boolean {
-  let found = setReaders.get(query);
+/** Whether the query, or any that stands in it at any depth, is one that `holds`. */
+function anyQuery(query: SelectNode, holds: Asked, known: WeakMap<SelectNode, boolean>): boolean {
+  let found = known.get(query);
 
   if (found === undefined) {
     const { from, columns, joins, where, group, having, order } = query;
+    const inSource = (source: Source): boolean => {
+      if (source.kind === 'derived') return anyQuery(source.query, holds, known);
+      if (source.kind === 'combined') return chainOf(source).queries.some((one) => anyQuery(one, holds, known));
+      if (source.kind !== 'cte' || source.of.kind === 'self') return false;
+      const { query: start, recursion } = source.of;
+
+      return anyQuery(start, holds, known) || (!!recursion && anyQuery(recursion.next, holds, known));
+    };
+    const inExpression = (node: ExpressionNode | ParamNode | null | undefined): boolean => {
+      if (!node || node.kind === 'param') return false;
+      switch (node.kind) {
+        case 'select':
+          return anyQuery(node, holds, known);
+        case 'exists':
+        case 'related':
+        case 'count-of':
+        case 'has':
+        case 'rows':
+          return anyQuery(node.query, holds, known);
+        case 'in-query':
+          return inExpression(node.left) || anyQuery(node.query, holds, known);
+        default:
+          return below(node).some(inExpression);
+      }
+    };
 
     found =
-      [from, ...joins.map((joined) => joined.source)].some(sourceReadsSet) ||
+      holds(query) ||
+      [from, ...joins.map((joined) => joined.source)].some(inSource) ||
       [
         where,
         having,
@@ -123,35 +150,70 @@ export function readsSet(query: SelectNode): boolean {
         ...joins.map((joined) => joined.on),
         ...order.map(({ by }) => by),
         ...(columns === 'all' ? [] : columns.map(({ of }) => of)),
-      ].some(expressionReadsSet);
-    setReaders.set(query, found);
+      ].some(inExpression);
+    known.set(query, found);
   }
 
   return found;
 }
 
-function sourceReadsSet(source: Source): boolean {
-  if (source.kind === 'cte') return source.of.kind === 'self' || !!source.of.recursion || readsSet(source.of.query);
+const setReaders = new WeakMap<SelectNode, boolean>();
+const readsCombined: Asked = ({ from, joins }) =>
+  [from, ...joins.map((joined) => joined.source)].some(
+    (source) => source.kind === 'combined' || (source.kind === 'cte' && (source.of.kind === 'self' || !!source.of.recursion)),
+  );
 
-  return source.kind === 'combined' || (source.kind === 'derived' && readsSet(source.query));
+/** Whether any part of the query, a query inside one of its conditions or values too, puts queries together. */
+export const readsSet = (query: SelectNode): boolean => anyQuery(query, readsCombined, setReaders);
+
+const outerJoiners = new WeakMap<SelectNode, boolean>();
+const joinsSideways: Asked = ({ joins }) => joins.some(({ type }) => type !== 'inner');
+
+/** Whether any part of the query has a left, right or full join. */
+export const hasOuterJoin = (query: SelectNode): boolean => anyQuery(query, joinsSideways, outerJoiners);
+
+/** Calls `visit` with the query and with every one that stands in it, at any depth. */
+export function eachQuery(query: SelectNode, visit: (query: SelectNode) => void): void {
+  anyQuery(query, (one) => (visit(one), false), new WeakMap());
 }
 
-function expressionReadsSet(node: ExpressionNode | ParamNode | null | undefined): boolean {
-  if (!node || node.kind === 'param') return false;
-  switch (node.kind) {
-    case 'select':
-      return readsSet(node);
-    case 'exists':
-    case 'related':
-    case 'count-of':
-    case 'has':
-    case 'rows':
-      return readsSet(node.query);
-    case 'in-query':
-      return expressionReadsSet(node.left) || readsSet(node.query);
-    default:
-      return below(node).some(expressionReadsSet);
+/** Whether what the source reads like a table may have a row that a join of its own left partly empty. */
+function readsEmptied(source: Source): boolean {
+  if (source.kind === 'derived') return emptiable(source.query).length > 0;
+  if (source.kind === 'combined') return chainOf(source).queries.some((query) => emptiable(query).length > 0);
+
+  // The rows of a recursion are collected before they are read.
+  return source.kind === 'cte' && source.of.kind === 'named' && !source.of.recursion && emptiable(source.of.query).length > 0;
+}
+
+/** Whether the select reads the rows of a query of which an outer join can leave a part empty. */
+export const readsHoles = ({ from, joins }: SelectNode): boolean =>
+  readsEmptied(from) || joins.some(({ source }) => readsEmptied(source));
+
+/** By query: a chain of named queries, each reading the one before twice, would be walked twice as often with every name. */
+const emptiedSources = new WeakMap<SelectNode, readonly Source[]>();
+
+/** The sources of a select that an outer join can leave without a row: its own, or one of a query that it reads. */
+export function emptiable(select: SelectNode): readonly Source[] {
+  let found = emptiedSources.get(select);
+
+  if (!found) {
+    const { from, joins } = select;
+
+    found = [from, ...joins.map((joined) => joined.source)].filter((source, index) => {
+      const own = joins[index - 1]?.type;
+
+      return (
+        own === 'left' ||
+        own === 'full' ||
+        joins.slice(index).some(({ type }) => type === 'right' || type === 'full') ||
+        readsEmptied(source)
+      );
+    });
+    emptiedSources.set(select, found);
   }
+
+  return found;
 }
 
 /** Whether a query gives a part of the expression: as a value, or as what a condition asks. */
@@ -167,6 +229,149 @@ export function holdsQuery(node: ExpressionNode | ParamNode | null): boolean {
     default:
       return below(node).some((part) => holdsQuery(part ?? null));
   }
+}
+
+/**
+ * Whether what the query reads like a table is joined twice or more, with an outer join among them, through the queries in its
+ * `from` and those with a name, which MySQL may write into it.
+ */
+export function joinsOuter(query: SelectNode): boolean {
+  const { joins, outer } = joined(query);
+
+  return outer && joins > 1;
+}
+
+interface Joined {
+  readonly joins: number;
+  readonly outer: boolean;
+}
+
+/** By query, as for {@link emptiable}. */
+const joinsOf = new WeakMap<SelectNode, Joined>();
+
+function joined(node: SelectNode): Joined {
+  let found = joinsOf.get(node);
+
+  if (!found) {
+    let joins = node.joins.length;
+    let outer = node.joins.some(({ type }) => type !== 'inner');
+    const count = (query: SelectNode): void => {
+      const within = joined(query);
+
+      joins += within.joins;
+      outer ||= within.outer;
+    };
+
+    for (const source of [node.from, ...node.joins.map((one) => one.source)]) {
+      if (source.kind === 'derived') count(source.query);
+      if (source.kind === 'combined') chainOf(source).queries.forEach(count);
+      if (source.kind === 'cte' && source.of.kind === 'named' && !source.of.recursion) count(source.of.query);
+    }
+
+    // Past two the number decides nothing, and it doubles with every name of a chain.
+    found = { joins: Math.min(joins, 2), outer };
+    joinsOf.set(node, found);
+  }
+
+  return found;
+}
+
+/** Stands for a row that the app's SQL may name. */
+const SOMETHING = Symbol('a row that SQL of the app may name');
+
+type Name = Source | typeof SOMETHING;
+const outsides = new WeakMap<SelectNode, ReadonlySet<Name>>();
+
+/** Whether the query names a row that it does not read itself, at any depth. In doubt it does. */
+export const namesOutside = (query: SelectNode): boolean => outsideOf(query).size > 0;
+
+/**
+ * The sources that a part names, through the queries in it too. `aliases` are those whose columns SQL of the app may write as
+ * `alias.column`: what else it may name is not known.
+ */
+function collect(node: ExpressionNode | ParamNode | null | undefined, aliases: readonly string[], named: Set<Name>): void {
+  if (!node || node.kind === 'param') return;
+  const visit = (part: ExpressionNode | ParamNode | null | undefined): void => collect(part, aliases, named);
+  const add = (query: SelectNode): void => {
+    for (const one of outsideOf(query)) named.add(one);
+  };
+
+  switch (node.kind) {
+    case 'column':
+      named.add(node.source);
+      break;
+    case 'revealed':
+    case 'equals-hash':
+      visit(node.of);
+      break;
+    case 'alive':
+      named.add(node.of);
+      break;
+    case 'select':
+      add(node);
+      break;
+    case 'related':
+    case 'count-of':
+    case 'has':
+      named.add(node.of);
+      add(node.query);
+      break;
+    case 'exists':
+    case 'rows':
+      add(node.query);
+      break;
+    case 'in-query':
+      visit(node.left);
+      add(node.query);
+      break;
+    case 'sql':
+      if (mayNameColumn(node.texts.join(' ? '), aliases)) named.add(SOMETHING);
+      node.parts.forEach(visit);
+      break;
+    default:
+      below(node).forEach(visit);
+  }
+}
+
+/** Whether the part may name a column of one of the sources. In doubt it does. */
+export function namesOneOf(node: ExpressionNode, sources: ReadonlySet<Source>): boolean {
+  const named = new Set<Name>();
+
+  collect(node, [], named);
+
+  return [...named].some((one) => one === SOMETHING || sources.has(one));
+}
+
+function outsideOf(query: SelectNode): ReadonlySet<Name> {
+  const known = outsides.get(query);
+
+  if (known) return known;
+  const { from, columns, joins, where, group, having, order } = query;
+  const own = [from, ...joins.map((joined) => joined.source)];
+  const aliases = own.map((source) => source.alias);
+  const named = new Set<Name>();
+  const add = (given: Iterable<Name>): void => {
+    for (const one of given) named.add(one);
+  };
+  const visit = (node: ExpressionNode | ParamNode | null | undefined): void => collect(node, aliases, named);
+
+  for (const source of own) {
+    if (source.kind === 'derived') add(outsideOf(source.query));
+    if (source.kind === 'combined') for (const one of chainOf(source).queries) add(outsideOf(one));
+  }
+
+  [
+    where,
+    having,
+    ...group,
+    ...joins.map((joined) => joined.on),
+    ...order.map(({ by }) => by),
+    ...(columns === 'all' ? [] : columns.map(({ of }) => of)),
+  ].forEach(visit);
+  for (const source of own) named.delete(source);
+  outsides.set(query, named);
+
+  return named;
 }
 
 /** The names of the first query, where every other one gives the same ones. */

@@ -5,7 +5,9 @@ import type { Connections, QueryEvent } from '../connections.ts';
 import { authors } from './__fixtures__/authors.ts';
 import { databaseOf } from './database.ts';
 import type { TwinTables } from './__fixtures__/twins.ts';
-import { and, coalesce, exists, not, or, readsOn, sql } from './builder.ts';
+import { and, coalesce, exists, not, or, readsOn, selecting, sql } from './builder.ts';
+import { constant } from './constant.ts';
+import { render } from './render.ts';
 
 // The cases on Postgres and MySQL run in `pnpm test:pgsql` and `pnpm test:mysql`, which set MARMEON_TEST_PGSQL_URL and
 // MARMEON_TEST_MYSQL_URL.
@@ -194,6 +196,76 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
           .select((_: any, fn: any) => ({ n: fn.count() })),
         'JSON',
       );
+    });
+  });
+
+  // MySQL finds no grouped column in `having` that is not selected, where another one has its name or a query stands in between.
+  describe('a column in having()', () => {
+    it('is one of two grouped columns of one name, and neither is selected', async () => {
+      const rows = await posts()
+        .innerJoin({ u: 'twin_users' }, ({ p, u }) => u.id.eq(p.user_id))
+        .groupBy(({ p, u }) => [p.id, u.id])
+        .having(({ p, u }) => and(p.id.gt(2), u.id.gt(1)))
+        .select((_, fn) => ({ n: fn.count() }))
+        .rows();
+
+      expect(rows).toEqual([{ n: 1 }]);
+    });
+
+    it.each(['in()', 'exists()'])('is named by the query of %s', async (form) => {
+      const named = (id: any) => users().where(({ u }) => and(u.id.eq(id), u.id.lt(3)));
+      const rows = await posts()
+        .groupBy(({ p }) => p.user_id)
+        .having(({ p }) =>
+          form === 'in()'
+            ? p.user_id.in(named(p.user_id).select(({ u }) => ({ id: u.id })))
+            : exists(named(p.user_id).select(({ u }) => ({ id: u.id }))),
+        )
+        .orderBy((_, fn) => fn.count(), 'desc')
+        .select((_, fn) => ({ n: fn.count() }))
+        .rows();
+
+      expect(rows).toEqual([{ n: 2 }, { n: 1 }]);
+    });
+
+    it('is a column of the row outside that the outer select lists later', async () => {
+      const rows = await users()
+        .orderBy(({ u }) => u.id)
+        .select(({ u }) => ({
+          n: posts()
+            .groupBy(({ p }) => p.user_id)
+            .having(({ p }) => p.user_id.eq(u.id))
+            .orderBy(({ p }) => p.user_id)
+            .select((_, fn) => ({ n: fn.count() }))
+            .limit(1)
+            .asValue(),
+
+          id: u.id,
+        }))
+        .rows();
+
+      expect(rows).toEqual([
+        { n: 2, id: 1 },
+        { n: 1, id: 2 },
+        { n: null, id: 3 },
+        { n: null, id: 4 },
+      ]);
+    });
+
+    // The text is rendered and not sent.
+    it.runIf(driver === 'mysql')('is read as its least value, also in in() of a query of a constant', () => {
+      const query = posts()
+        .groupBy(({ p }) => p.user_id)
+        .having(({ p }) =>
+          p.user_id.in(
+            users()
+              .where(({ u }) => u.id.eq(p.user_id))
+              .select(() => ({ x: constant(1) })),
+          ),
+        )
+        .select((_, fn) => ({ n: fn.count() }));
+
+      expect(render(selecting(query as never, 'test'), connections.metadata()).sql).toContain('min(`p`.`user_id`)');
     });
   });
 

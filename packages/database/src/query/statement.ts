@@ -7,8 +7,10 @@ import {
   type QueryResult,
   type RootOperationNode,
 } from 'kysely';
+import { runsWith } from '../connection-key.ts';
 import type { DeferredQueries } from '../driver.ts';
 import type { SchemaMetadata } from '../metadata.ts';
+import { originsIn, type Origin } from './nodes.ts';
 import { UNWRITTEN } from '../placeholders.ts';
 import { RelationsPlugin } from '../relations.ts';
 import { metadataOf, SchemaResolver } from '../schema-resolver.ts';
@@ -71,6 +73,9 @@ const askingForSecrets = new WeakSet<CompiledQuery>();
 /** @internal — whether the statement was written with a value that was asked for by name. */
 export const asksForSecrets = (query: CompiledQuery): boolean => askingForSecrets.has(query);
 
+/** @internal — marks a statement that Kysely writes around a text of the query builder that asks for a value by name. */
+export const markAsked = (query: CompiledQuery): void => void askingForSecrets.add(query);
+
 /** By the query object, never by its text: only what {@link prepare} made is written on the connection. */
 const unwritten = new WeakMap<CompiledQuery, Statement>();
 /** Texts written before their connection was there, each with the view of the schema it was written from. */
@@ -132,6 +137,35 @@ export function unlessAborted<T>(sent: Promise<T>, signal: AbortSignal): Promise
   });
 }
 
+/** `of` is the tree that is written: where its parts were built decides whether the statement is sent at all. */
+interface StatementOptions {
+  signal?: AbortSignal;
+  of: object;
+}
+
+/** The handles of transactions that parts of a tree were built on, other than the one the statement is sent on. */
+function othersIn(of: object, db: Kysely<any>): Kysely<any>[] {
+  // A select is sent where it was built itself, so that one is not asked for its handle again.
+  const { origin: own } = of as { readonly origin?: Origin };
+  const handles = new Set([...originsIn(of)].filter((origin) => origin !== own).map((origin) => origin()));
+
+  return [...handles].filter((handle) => handle !== db && handle.isTransaction && handle.getExecutor() !== db.getExecutor());
+}
+
+/**
+ * SECURITY: throws where a part of the tree `of` was built in a transaction that a statement on `db` does not run in. It waits for nothing.
+ *
+ * @internal
+ */
+export function refuseOthers(db: Kysely<any>, of: object): void {
+  const others = othersIn(of, db);
+
+  if (others.length && !runsWith(db, usableMetadata(db), others))
+    throw new TypeError(
+      'A query built on the handle of a transaction is a part of a statement that runs outside of that transaction, where it would read other rows. Build both on the handle of the transaction, or use connections.transaction(), which every query joins. The query was not sent.',
+    );
+}
+
 /**
  * Sends a statement whose text `write` produces, on the connection `db` runs on. While the schema is known the text is
  * written at once, so statements that are not awaited keep their order; else it is written on the connection, after the
@@ -146,9 +180,12 @@ export async function runStatement(
   db: Kysely<any>,
   kind: StatementKind,
   write: Writer,
-  options?: { signal?: AbortSignal },
+  options: StatementOptions,
 ): Promise<QueryResult<Row>> {
-  const signal = options?.signal;
+  const { signal } = options;
+
+  // Nothing is awaited before the statement is sent, so statements that are not awaited keep their order.
+  refuseOthers(db, options.of);
   const query = prepare(db, kind, write, signal);
 
   if (!signal) return db.executeQuery<Row>(query);
@@ -170,9 +207,10 @@ export async function* streamStatement(
   db: Kysely<any>,
   write: Writer,
   chunkSize: number,
-  options?: { signal?: AbortSignal },
+  options: StatementOptions,
 ): AsyncIterableIterator<QueryResult<Row>> {
-  yield* db.getExecutor().stream<Row>(prepare(db, 'select', write, options?.signal), chunkSize);
+  refuseOthers(db, options.of);
+  yield* db.getExecutor().stream<Row>(prepare(db, 'select', write, options.signal), chunkSize);
 }
 
 /** A statement written again keeps its signal. */
@@ -220,7 +258,15 @@ export function withStatements(
       resolve: (query) => {
         const statement = unwritten.get(query) ?? early.get(query);
 
-        if (!statement) return resolver.resolve(query);
+        if (!statement) {
+          const resolved = resolver.resolve(query);
+
+          // SECURITY: another object, and the mark of a secret goes by the object.
+          if (askingForSecrets.has(query)) askingForSecrets.add(resolved);
+
+          return resolved;
+        }
+
         // `unlessAborted` rejects an aborted call at once, while its query may still wait for the schema: it is not sent then.
         statement.signal?.throwIfAborted();
 

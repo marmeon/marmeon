@@ -32,17 +32,19 @@ const picked = db
   .select(({ u, p }) => ({ id: u.id, title: p.title, at: u.at, old: u.id.gt(3) }));
 
 export async function pages() {
-  const page = await paginate(db, picked, { page: 1, perPage: 5 });
+  const page = await paginate(picked, { page: 1, perPage: 5 });
 
   assert<Equal<(typeof page)['data'], { id: number; title: string | null; at: string; old: boolean | null }[]>>();
-  await paginate(db, users, { page: 1 as number, per_page: 25 as 10 | 25 });
+  await paginate(users, { page: 1 as number, per_page: 25 as 10 | 25 });
+  await paginate(users);
+  // @ts-expect-error -- it takes the query first, and no database
   await paginate(db, users);
   // @ts-expect-error -- the parsed query of a route without a page
-  await paginate(db, users, { q: 'x' });
+  await paginate(users, { q: 'x' });
   // @ts-expect-error -- not a query yet
-  await paginate(db, db.from({ u: 'users' }));
+  await paginate(db.from({ u: 'users' }));
   // @ts-expect-error -- the page is no text
-  await paginate(db, users, { page: '1' });
+  await paginate(users, { page: '1' });
 
   const next = await cursorPaginate(picked, { column: ['at', 'title', 'old'], key: 'id', encrypter });
 

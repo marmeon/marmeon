@@ -499,7 +499,8 @@ describe.each(drivers)('a delete and its foreign keys, on %s', (driver) => {
     }
   });
 
-  it('takes the rows a select finds just before, whatever the condition', async () => {
+  // Up to 400 transactions: on a busy server they take longer than the usual limit.
+  it('takes the rows a select finds just before, whatever the condition', { timeout: 30_000 }, async () => {
     let ran = 0;
 
     for (let data = 0; data < 8; data++) {

@@ -21,6 +21,8 @@ import type {
 } from './types.ts';
 
 type InsertOf<C> = C extends { readonly __insert__: infer I } ? InsertOf<I> : C;
+/** As the column type says it: a plain `string` has none. */
+type DirectInsertOf<C> = C extends { readonly __insert__: infer I } ? I : never;
 type UpdatedOf<C> = C extends { readonly __update__: infer U } ? UpdatedOf<U> : C;
 /** A secret column reads as nothing; the type inside `Secret<…>` says what it holds. */
 type IsSecret<C> = [SelectOf<C>] extends [never] ? true : false;
@@ -30,15 +32,17 @@ type Inner<C> = C extends { readonly __update__: infer U } ? U : C;
  * What an expression has to give for a column that reads as `S` and takes `U`. A time and a JSON column ask for their marks. The other
  * way round a time also goes where text is taken: that is refused when the query runs.
  */
-type Computed<S, U> =
-  IsJson<S, Present<U>> extends true
+type Computed<S, I, U> =
+  IsJson<S, I, Present<U>> extends true
     ? JsonExpr<S> | SqlExpr<S>
     : [Extract<U, Date>] extends [never]
       ? Expr<S>
       : Expr<S, Date> | SqlExpr<S>;
 /** Only a secret column takes what `reveal()` gave. */
 type Expression<C> =
-  IsSecret<C> extends true ? Computed<SelectOf<Inner<C>>, UpdatedOf<C>> : Computed<SelectOf<C>, UpdatedOf<C>> & Unmarked;
+  IsSecret<C> extends true
+    ? Computed<SelectOf<Inner<C>>, DirectInsertOf<Inner<C>>, UpdatedOf<C>>
+    : Computed<SelectOf<C>, DirectInsertOf<C>, UpdatedOf<C>> & Unmarked;
 /** What `NewRow` and `RowUpdate` say for a secret column of a time or JSON: the type inside `Secret<…>` as it is. */
 type AsDeclared<C> = IsSecret<C> extends true ? Inner<C> : never;
 /** `undefined` leaves the column out. */
@@ -86,15 +90,17 @@ export interface InsertInto<DB, Name extends keyof DB> {
 export interface UpdateTable<DB, Name extends keyof DB> {
   /** A write is never awaited itself: with this signature `await` does not compile, and at run time it throws. */
   then(notAwaited: never): void;
-  // First: behind the other one, the names a column takes would be read as any text in a callback without a parameter.
   /**
    * The columns to change and their values, or a callback that computes them from the row as it was. A column given as `undefined` is
    * left as it is, and without any column with a value it throws a `TypeError`. See `docs/query-builder.md#writing`.
    */
-  set<V extends UpdateRow<DB[Name]>>(
-    values: (table: Columns<DB[Name], never, DB, Name>) => V & NoOther<V, DB[Name]>,
+  set<const A extends UpdateRow<DB[Name]> | ((table: Columns<DB[Name], never, DB, Name>) => UpdateRow<DB[Name]>)>(
+    // Told apart by what was inferred, not by a union of the two forms: a variable of one of several values is taken as values.
+    values: A &
+      (A extends (...given: never) => infer V
+        ? (table: Columns<DB[Name], never, DB, Name>) => NoOther<V, DB[Name]>
+        : NoOther<A, DB[Name]>),
   ): WriteQuery<DB, Name>;
-  set<V extends UpdateRow<DB[Name]>>(values: V & NoOther<V, DB[Name]>): WriteQuery<DB, Name>;
 }
 declare const UPSERT: unique symbol;
 

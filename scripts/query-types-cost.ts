@@ -139,7 +139,7 @@ const KINDS: readonly ((x: number, y: number, z: number, own: number) => readonl
   ],
   (x) => [
     `{ id: number; name: string }`,
-    `({ rows: async () => (await paginate(db, db.from('t${x}').orderBy((t) => t.id).select((t) => ({ id: t.id, name: t.name })), { page: 1 })).data })`,
+    `({ rows: async () => (await paginate(db.from('t${x}').orderBy((t) => t.id).select((t) => ({ id: t.id, name: t.name })), { page: 1 })).data })`,
   ],
   (x, y) => [
     `{ id: number; name: string; at: string | null; n: number | null }`,

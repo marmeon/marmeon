@@ -1,5 +1,8 @@
 import type { DatabaseConnection, QueryExecutor } from 'kysely';
 
+/** The option that asks a held connection for itself: see {@link tellsConnection}. One per process, as {@link GUARDS_KEY}. */
+const TELL = Symbol.for('marmeon.database.tellConnection');
+
 /** What the executors of one handle share. */
 interface Guard {
   /** Resolves when the callback that was given the handle has settled. */
@@ -115,6 +118,74 @@ export async function provideUnlessFinished<T>(
 /** The refusal of the handle `executor` belongs to, or `undefined` when it has none or its transaction is not over. */
 export function refusalOf(executor: object): Error | undefined {
   return guards.get(executor as QueryExecutor)?.refusal?.();
+}
+
+/**
+ * Makes every handle that Kysely makes of `executor` for one connection (a transaction, a `db.connection()`) tell its connection at once, to
+ * {@link heldConnection}. Whatever Kysely derives from such a handle keeps the provider made here, and tells it too.
+ *
+ * The first consumer that runs on the handle notes the connection. While none has run, nothing holds its queue, so the queue answers at once.
+ *
+ * @internal
+ */
+export function tellsConnection(executor: QueryExecutor): void {
+  const derive = executor.withConnectionProvider.bind(executor);
+
+  executor.withConnectionProvider = (provider) => {
+    let connection: DatabaseConnection | undefined;
+    const noting =
+      <T>(consumer: (connection: DatabaseConnection) => Promise<T>) =>
+      (given: DatabaseConnection): Promise<T> => {
+        connection = given;
+
+        return consumer(given);
+      };
+
+    return derive({
+      provideConnection: (consumer, options) => {
+        const tell = (options as { [TELL]?: (connection: DatabaseConnection) => void } | undefined)?.[TELL];
+
+        if (!tell) return provider.provideConnection(connection ? consumer : noting(consumer), options);
+        if (!connection) provider.provideConnection(noting(async () => {})).catch(() => {});
+        if (connection) tell(connection);
+
+        return Promise.resolve(undefined as never);
+      },
+    });
+  };
+}
+
+/**
+ * The connection of the handle of a transaction or of a `db.connection()`, asked without waiting for what runs on it: no statement is sent and
+ * nothing is queued. `undefined` for a handle that holds none, whose transaction has ended or is ending, or that no {@link tellsConnection}
+ * executor made. Throws the refusal of {@link refuseAfterEnd} where there is one.
+ *
+ * @internal
+ */
+export function heldConnection(handle: {
+  readonly isTransaction: boolean;
+  getExecutor(): QueryExecutor;
+}): DatabaseConnection | undefined {
+  const executor = handle.getExecutor();
+
+  // The executor of the app's connection itself would take one from the pool.
+  if (!handle.isTransaction && !guards.has(executor)) return undefined;
+  const refusal = refusalOf(executor);
+
+  if (refusal) throw refusal;
+  let held: DatabaseConnection | undefined;
+
+  // Kysely throws here for a transaction that has ended, and rejects for one that is ending. Its error stays here: a CommittedTransactionError
+  // that left the callback of another transaction would make Kysely take that one for committed, and leave it open.
+  try {
+    executor
+      .provideConnection(async () => {}, { [TELL]: (given: DatabaseConnection) => void (held = given) } as object)
+      .catch(() => {});
+  } catch {
+    return undefined;
+  }
+
+  return held;
 }
 
 function guardExecutor(executor: QueryExecutor, guard: Guard): QueryExecutor {

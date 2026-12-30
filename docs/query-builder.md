@@ -32,6 +32,7 @@ export class NoteDirectory {
     return this.#db
       .from('notes')
       .where((n) => n.user_id.eq(userId))
+      .where((n) => n.deleted_at.isNull())
       .orderBy((n) => n.updated_at, 'desc')
       .orderBy((n) => n.id)
       .limit(10)
@@ -53,8 +54,8 @@ import { Database as QueryDatabase } from '@marmeon/database/query';
 ```
 
 `Database<'notes'>` reads the tables of the `notes` module and the tables other modules expose, and writes only its own. A secret column of an exposed
-table cannot be read there. This is a boundary of types, like the [module boundaries](queries.md#module-boundaries) of the
-other builder. The connection is the same.
+table cannot be read there. It sends no [whole statement](#whole-statements) either. This is a boundary of types, like the
+[module boundaries](queries.md#module-boundaries) of the other builder. The object and the connection are the same as those of `Database`.
 
 Both use the default connection. A statement joins an open [transaction](transactions.md#transactions-you-control-yourself),
 so you do not pass a handle around.
@@ -87,6 +88,9 @@ export function salesOf(connections: Connections) {
 - anything that is no `Connections`, connection or transaction.
 
 A query on the handle of a finished `connections.transaction()` throws `TransactionFinishedError` and sends nothing.
+
+A query built from `Database` can stand in a query of any transaction and runs inside it. One built with
+`databaseOf(trx)` can only stand in a statement that runs in the same transaction. Anywhere else it is refused with a `TypeError`.
 
 ## Reading
 
@@ -132,8 +136,7 @@ A query sends nothing until you call `rows()`, `first()`, `firstOrThrow()` or [`
 Use `first()` when a row can be missing.
 
 `from()` and the joins add no filter. A table with `softDeletes()` also returns its deleted rows, so add the condition yourself.
-Only a [relation](#relations) leaves them out.
-
+A [relation](#relations) and `query()` of a [repository](#in-a-repository) leave them out.
 
 ```ts
 const live = db.from('notes').where((n) => n.deleted_at.isNull());
@@ -143,15 +146,30 @@ On a connection Marmeon manages, a table your migrations did not create with `sc
 raw SQL. Read it with [`withTables` of the other builder](queries.md#module-boundaries). A connection with `managed: false`
 reads its tables from the database.
 
-A method may return the query itself, without an annotation. A function that is generic over the table cannot, in a project that emits
-declarations. A helper that takes any finished query is typed by
-`SelectQuery<Row>`, where `Row` is the type of a row:
+A method may return the query itself, without an annotation. A function or a method that is generic over the table cannot, in a
+project that emits declarations: write its queries in the class that names the table. The types need `strict` in your
+`tsconfig.json`. A helper that takes any finished query is typed by `SelectQuery<Row>`, where `Row` is the type of a row:
 
 ```ts
 import type { SelectQuery } from '@marmeon/database/query';
 
 export const firstTwo = <R>(query: SelectQuery<R>) => query.limit(2).rows();
 ```
+
+A helper that adds a condition to a query over one table names the table. Write `DB` as a type that has it, because a `DB` of
+`any` takes no table with a [secret column](#secret-columns):
+
+```ts
+import type { Tables } from '@marmeon/database';
+import type { TableSelectQuery } from '@marmeon/database/query';
+
+export const notDeleted = <DB extends Pick<Tables, 'users'>, R, S>(query: TableSelectQuery<DB, 'users', R, S>) =>
+  query.where((u) => u.deleted_at.isNull());
+```
+
+In such a function the compiler does not know the type of a column, so it can refuse a value that fits, such as
+`u.name.eq('x')`. For a column that is never NULL, name its type:
+`const id: Expr<number> = u.id; return id.eq(1)` takes `1` and refuses `'x'`.
 
 ## Conditions
 
@@ -200,6 +218,8 @@ export const ownedBy = (owner: Expr<number>, userId: number): Condition => owner
 ```ts
 db.from('notes').where((n) => ownedBy(n.user_id, userId));
 ```
+
+A helper that compares a time takes `Expr<string | null, Date>`, which fits a time column with and without NULL.
 
 `contains(text)` finds the text anywhere in the value, in any letter case for letters with one lower case. Accents count. An
 empty text adds no condition. It takes at most 64 different letters outside ASCII that have a capital.
@@ -303,7 +323,8 @@ const titles = await db
 
 `coalesce(value, fallback)` gives the value, or the fallback where it is NULL. The fallback is a value or an expression of the same
 type. MySQL keeps 65 digits of a decimal, so a fallback or a [`constant()`](#combining-queries) with too many digits before the point
-is refused there with a `TypeError`:
+is refused there with a `TypeError`. For a decimal column with digits after the point, SQLite takes at most 15 digits, also of a
+whole number, and refuses more with a `TypeError`:
 
 ```ts
 import { coalesce } from '@marmeon/database/query';
@@ -339,13 +360,13 @@ const withoutNotes = await db
 
 | Call | Takes | Gives |
 | --- | --- | --- |
-| `exists(query)` | a query with a `select()`, or over one table | whether it finds a row |
+| `exists(query)` | a query with a `select()`, or a `from('table')` without an alias | whether it finds a row |
 | `n.user_id.in(query)` | a query of one column | whether the value is among them |
 | `query.asValue()` | a query of one column and at most one row | that value, or `null` |
-| `from({ s: query })`, `leftJoin({ s: query }, …)` | a query with a `select()`, or over one table | its columns, as `s.name` |
+| `from({ s: query })`, `leftJoin({ s: query }, …)` | a query with a `select()`, or a `from('table')` without an alias | its columns, as `s.name` |
 
 `asValue()` takes a query that cannot find a second row: an aggregate without `groupBy()`, or `limit(1)`. Another one is refused.
-`in()` and `asValue()` also take a query over one table without `select()`, if the table has one column that can be read.
+`in()` and `asValue()` also take a `from('table')` without an alias and without `select()`, if the table has one column that can be read.
 
 ```ts
 const rows = await db
@@ -449,7 +470,7 @@ UUID:
 - Whole numbers and floating-point numbers together are floating-point numbers. A whole number beyond 2^53 is rounded then.
 - Decimals with different digits after the point get the most of them: `1.5` beside `1.25` is `1.50`.
 - A `constant()` is taken as what the column holds. A text beside a decimal, a time or a UUID takes the form of that column. One that is none
-  is refused.
+  is refused, and on SQLite a decimal with more than 15 digits.
 - What [`sql`](#your-own-sql) gives goes beside text, as text, beside `constant(null)`, and beside what other `sql` gives, as the database
   takes it. Beside anything else it is refused, because nobody knows its type and some databases change the other values to fit it.
 - A column that is `constant(null)` in the first two queries cannot take `sql` or a type the builder does not know from a later one. Begin
@@ -697,8 +718,12 @@ db.from('notes')
   .offset(40);
 ```
 
+The builder takes from your migrations whether a column can hold NULL. Where `schema.raw()` took the NOT NULL away, MySQL and
+SQLite put NULL first going up, also with `{ nulls: 'last' }`, and last going down, also with `{ nulls: 'first' }`.
+
 `limit()` and `offset()` take a whole number from 0. Only an order that leaves no two rows equal is stable, and without one
-pages can repeat or skip rows. End it in the primary key, and with joins in the primary key of every table in the query. For pages
+pages can repeat or skip rows. End it in the primary key, and with joins in the primary key of every table in the query, except
+one that a [secret may leave empty](#secret-columns). For pages
 with totals or cursors, use [`paginate()` and `cursorPaginate()`](#pages).
 
 ## Pages
@@ -718,7 +743,7 @@ const query = db
   .where((n) => n.user_id.eq(userId))
   .select((n) => ({ id: n.id, title: n.title, updated_at: n.updated_at }));
 
-const page = await paginate(db, query.orderBy((n) => n.title).orderBy((n) => n.id), ctx.query);
+const page = await paginate(query.orderBy((n) => n.title).orderBy((n) => n.id), ctx.query);
 
 const more = await cursorPaginate(query, { column: 'updated_at', direction: 'desc', cursor: ctx.query.cursor, encrypter });
 ```
@@ -726,8 +751,8 @@ const more = await cursorPaginate(query, { column: 'updated_at', direction: 'des
 `pageQuery()` comes from this entry point too, and is the same function as that of `@marmeon/database`.
 
 `paginate()` counts what the query gives: the groups of a grouped query, the distinct rows of a `distinct()` one. Both statements
-run where the query was built, so a query of `databaseOf(trx)` is counted and read in that transaction. The database you pass has to be
-one of the same connection. A page far beyond the last one is empty.
+run where the query was built, so a query of `databaseOf(trx)` is counted and read in that transaction. A page far beyond the last
+one is empty.
 
 `cursorPaginate()` orders by the values that your `select()` gives under the names in `column` and `key`, and leaves out an
 `orderBy()` of the query. They can be columns, aggregates and computed values. Every row comes once over all pages, also with
@@ -759,7 +784,6 @@ that query [like a table](#subqueries):
 const newest = db.from('notes').orderBy((n) => n.id, 'desc').limit(100).select((n) => ({ id: n.id, title: n.title }));
 
 const page = await paginate(
-  db,
   db.from({ n: newest }).orderBy(({ n }) => n.id).select(({ n }) => ({ id: n.id, title: n.title })),
   ctx.query,
 );
@@ -808,6 +832,10 @@ in it, Postgres fails. A query takes one lock.
 
 SQLite has no row locks. The query runs there without one, and gives rows that `skipLocked` would leave out: a transaction that
 writes holds the whole database. MySQL locks every row it looks at, not only those it gives, so a condition needs an index.
+
+> [!WARNING]
+> To hand one free row to each worker, read it with `forUpdate({ skipLocked: true })` and update it by its id, in one transaction.
+> A condition in the update alone can give two workers the same row on Postgres.
 
 > [!WARNING]
 > On MySQL, `forShare()` locks only the index that it reads, with or without a join, so another transaction can still change a column
@@ -922,7 +950,8 @@ The rest is a `TypeError` before anything is sent. Nobody knows what `sql` gives
   NULL. MySQL does the same for `0`, where Postgres and SQLite store `0`.
 
 A statement takes a limited number of values: 65,535 on Postgres and MySQL, 32,766 on SQLite. An insert, update or delete beyond
-that is refused. For many rows, use [`insertMany()`](queries.md#repositories) of a repository, which writes them in parts.
+that is refused. For many rows, use [`insertMany()`](queries.md#repositories) of a repository, which writes them in parts. A read
+has the same limit: `in()` with more values than one statement takes fails with the error of the driver.
 
 ### Which rows
 
@@ -944,15 +973,23 @@ condition. These count as no condition:
 - what always holds: `contains('')`, `notIn([])`, a column that equals itself, `isNotNull()` of a column that is never NULL;
 - what names no column of the row: `sql` without one, a comparison of two [`constant()`](#combining-queries) values, or an `exists()`
   whose query has no condition that names the row;
-- `in()` with a query that gives that same column of the whole table;
+- `in()` with a query that gives that same column of the whole table, also through a left, right or full join that keeps all of its
+  rows, a group by that column, or `coalesce()`;
 - `in()` with a named or nested query whose `except()` compares more than the column you read, where its left side gives that whole column:
   what differs in another column is not taken away;
 - `has()` of a relation that every row has, because its foreign key is `NOT NULL` and neither a filter nor soft deletes leave out
   a row;
-- `not(has(…))` or `countOf()` with a filter that never holds, such as `in([])` or `isNull()` of a column that is never NULL;
+- `not(has(…))`, or `countOf()` compared with `0`, with a filter that can never find a row, such as `in([])` or `isNull()` of a
+  column that is never NULL;
+- `not()` of an `in()` or `exists()`, and `in()` with an `except()`, where the query to leave out can never find a row by your schema:
+  one with `isNull()` of a column that is never NULL, also inside `and()` and `not()`;
 - an `and()` of only such parts, an `or()` with one such part, and the `not()` of what never holds.
 
 A `not()` is judged part by part, so `not(and(a, b))` is refused where `not(a)` or `not(b)` would be refused alone.
+
+The builder also stops where a condition asks for far more queries than it holds, and then refuses it. Named queries, each of which
+reads the one before twice or asks it again with `in()`, do that. Ask fewer queries in the condition, or select the ids first and
+compare them with `in()`. Select them in the same transaction as the write, because rows can change before it.
 
 `contains('')` and an empty list are written without their column, so they name none. That is so also inside `sql` or as a side of a
 comparison: ``sql`${n.title.contains('')}` `` names no column of the row.
@@ -965,10 +1002,12 @@ A condition that never holds, such as `in([])`, is fine. It writes no row and gi
 >
 > - `or(n.views.lt(5), n.views.gte(5))`, ``sql`${n.id} is not null` `` and a list that holds every id;
 > - a query or a relation that finds the row itself, or the row its `NOT NULL` key points to, such as `n.user_id.in()` with the id of
->   every user;
-> - a `not(exists())` whose query finds nothing;
+>   every user, or `n.id.in()` with an inner join from `notes` to `users`;
+> - a `not(exists())`, a `not(in(…))` or an `except()` whose query finds nothing, in your data or by its own condition, and an
+>   `except()` of the same query;
 > - `not(has())` of a relation that no row has;
-> - a comparison that every value passes, such as a count that is at least `0`;
+> - a query to leave out that never finds a row for a reason the builder does not see, such as `n.id.isNull().in([true])`;
+> - a comparison that every value passes, such as a count that is at least `0`, or a `limit()` that no table reaches;
 > - `sql` around an `or()` with a part that names no column of the row, such as ``sql`${or(n.id.eq(1), sql`1 = 1`)}` ``.
 >
 > In a query or a relation of the condition, a `whereIf()` with a missing value,
@@ -1166,7 +1205,9 @@ statement: if the insert fails, a statement that you sent beside it is taken bac
 
 On SQLite, a time is stored in UTC with milliseconds, also when an expression gives it. On SQLite and MySQL, a UUID is stored in lower
 case. So they [compare and sort](#database-differences) as one form. A number that `sql` computes for a decimal or whole-number column
-is rounded to the digits of the column, as the other databases do. On SQLite, a text that `sql` gives there is stored as it is.
+is rounded to the digits of the column, as the other databases do. SQLite computes in floating point, so a value in the middle can
+go the other way: ``sql`1.005` `` in a column with two digits is `1.00` there and `1.01` elsewhere. On SQLite, a text that `sql`
+gives there is stored as it is. So is a result beyond the range or the length of the column, which the others refuse.
 
 Without `onConflict()`, `run()` throws the driver's error for a value that a unique index holds already. `isUniqueViolation()` of `@marmeon/database`
 [tells it](queries.md#errors). For a [`Result`](errors.md#results), use `tryInsert()` or `tryUpdate()` of a
@@ -1186,14 +1227,15 @@ const long = await db
   .rows();
 ```
 
-Each `${…}` is a column, an expression, a query with a `select()` or over one table, another `sql` piece, or a value. A value is always sent as a parameter, so text from
+Each `${…}` is a column, an expression, a query with a `select()` or a `from('table')` without an alias, another `sql` piece, or a
+value. A value is always sent as a parameter, so text from
 a request cannot become SQL. The type in `sql<string>` is your word: nothing checks it. The row holds what the driver gives, so
 a condition in `sql` is `1` or `0` on SQLite and MySQL.
 
 The text itself goes into the query as you wrote it. The builder reads it for one thing only: a piece has to stay a piece. It refuses:
 
-- quotes, a comment or a bracket that is still open where a `${…}` or the end comes, so `'${name}'` is refused: leave out the quotes;
-- a bracket that closes one the piece did not open;
+- quotes or a comment that is still open where a `${…}` or the end comes, so `'${name}'` is refused: leave out the quotes;
+- a bracket that is still open at the end, or that closes one the piece did not open;
 - a semicolon, a backslash before a quote, and a `/*!` comment on MySQL;
 - the parameters of the database written by hand: `$1` and dollar quotes, `?` on SQLite and MySQL, and `:name`, `@name` and `#` on
   SQLite.
@@ -1209,7 +1251,9 @@ In `groupBy()` and `orderBy()`, SQL that is only a whole number is refused, beca
 column. This catches a mistake and is no guarantee.
 
 A value inside your own `sql` is compared as the database reads it. On SQLite, text beside a computed number is never equal and
-always counts as larger, so cast it: ``sql`cast(${total} as numeric)` ``.
+always counts as larger, so cast it: ``sql`cast(${total} as numeric)` ``. MySQL compares text with a number or a boolean as numbers,
+so ``sql`${n.title} = ${value}` `` with the number `0` holds for nearly every title. Check that a value from a request is text before
+you put it there, or use `eq()`.
 
 A list is no value. Use `in()`, or write one `${…}` for each entry. On Postgres, a value that nothing gives a type needs a
 cast, such as `cast(${id} as integer)`.
@@ -1227,6 +1271,9 @@ const found = await db.rows(sql<{ user_id: number; notes: number }>`
 
 const pinned = await db.run(sql`update notes set pinned = ${true} where user_id = ${userId}`);
 ```
+
+`Database<'notes'>` has none of the three, and neither does `databaseOf()` of a `Database<'notes'>` of `@marmeon/database`: nobody
+reads the text of a statement for the tables a module may touch. A class of a module that sends one asks for `Database` too.
 
 - `rows()` gives every row, and `first()` gives the first one or `undefined`. `first()` reads all of them, so write `limit 1`.
 - The type in `db.rows(sql<…>)` names one row, so it is an object.
@@ -1279,8 +1326,8 @@ The methods that take and return rows are the same: `find()`, `firstWhere()`, `i
 | `this.chunk(size, query?)` | every row in batches, by primary key |
 
 `this.query()` stays `this.query()` when you move a class, and `this.db.selectFrom()` becomes `this.db.from()`.
-`this.query()` takes no join and no `groupBy()`: [Moving a class](#moving-a-class) shows what to write. Only `query()` leaves
-soft-deleted rows out: `this.db.from('notes')` has them all.
+`this.query()` takes no join and no `groupBy()`: [Moving a class](#moving-a-class) shows what to write. `query()` and
+[relations](#relations) leave soft-deleted rows out: `this.db.from('notes')` has them all.
 
 This class has no member that gives you Kysely's builder. Write what this builder has no method for as a
 [whole statement](#whole-statements): `this.db.run(sql…)` and `this.db.rows(sql…)`. A class that needs Kysely keeps its import.
@@ -1305,16 +1352,25 @@ answer as for a row that is not there. The `Repository` of `@marmeon/database` n
   `union()` or one of its siblings, a start on `cte()` or `recursiveCte()`, or a query of another table, every method that reads a
   row, or changes one by its key, throws a `TypeError` and sends nothing. The inserts do not ask `query()`. Put a limit or a join where
   you call `query()`.
-- Such a write first reads the row and locks it, then writes, in one transaction. On SQLite, the transaction locks the file. A
-  condition on another table, such as `has(n, 'team')`, is checked when the row is read, and the rows of that table are not locked.
+- Such a write first reads the row and locks it, then writes, in one transaction. The conditions of `query()` stand in the write
+  again, so a row that another transaction took out of them meanwhile stays as it is. On SQLite, the transaction locks the file.
+  On MySQL, a condition that reads the repository's own table locks all of its rows until the transaction ends.
+- A condition can ask for rows of another table, such as `has(n, 'team')`. Postgres does not lock them. On MySQL, a write by key
+  and `relation()` lock them in share mode until the transaction ends. Two transactions that each write a row of one team, and
+  then write that team, deadlock there. Lock the team first, with [`forUpdate()`](#locking-rows), in both.
+- On MySQL, a `sql` condition in `query()` whose text reads the repository's own table fails every write by key with "You can't
+  specify target table". Reads work. Write such a condition with the builder.
+- On MySQL, `relation()` sends an update of the row `id` that changes nothing. The update triggers of its table fire.
+- Where your own migration gave the primary key more columns than your types say, a write of a class with its own `query()` that
+  would change two rows of the repository throws a `TypeError` and changes none.
 - Inside any transaction, also one of `connections.transaction()`, run these writes one after the other, as
   [the other calls that need a savepoint](transactions.md#savepoints-beside-each-other).
 - An order in `query()` would be lost in [`union()` and its siblings](#combining-queries), so they refuse `this.query()` then. Read it
   like a table: `this.db.from({ r: this.query() })`.
 - What you insert is not checked: `insert()`, `insertMany()` and `insertMissing()` write any row. `update()` may move a row out of the
   repository, and gives it back as it is stored.
-- `relation(id, …)` looks for the row `id` among the rows of the repository. The related rows are not narrowed by a repository of
-  their own.
+- `relation(id, …)` looks for the row `id` among the rows of the repository, and asks again once it holds the row. The
+  related rows are not narrowed by a repository of their own.
 - Your own `this.db` queries are not narrowed.
 
 `using()` builds a new repository from the class. `transaction()` does the same on a repository that you bound to a connection with
@@ -1328,7 +1384,8 @@ inside `query()`.
 - The writes by id, `tryUpdate()` and `relation()` keep to the conditions of the object you call them on.
 - In the callback of `transaction((repository) => …)`, the methods of `repository` that read or change a row, `chunk()` included,
   keep to the conditions of both objects. Where the two differ, they may find no row. The same holds in an overridden `update()` or
-  `insert()` that `tryUpdate()` or `tryInsert()` calls.
+  `insert()` that `tryUpdate()` or `tryInsert()` calls. The writes by id in that `update()` also keep to the conditions that the
+  object had when you called `tryUpdate()`.
 - `repository.query()` keeps only to its own conditions. It can give rows that your object leaves out, also through `paginate()`.
 
 ### Batches
@@ -1386,7 +1443,8 @@ A query that reads, compares, sorts or groups by a secret column without `reveal
 before it is sent. That holds in every such position, also when a cast or data from outside names the column. `orderBy()`, `groupBy()`, `distinct()` and the functions
 `count`, `sum`, `min` and `max` take neither `reveal()` nor `equalsHash()`, because an order, a group or a comparison of the rows tells
 what a secret holds. A query that another one reads like a table can select what `equalsHash()` gave, and outside it is a
-plain condition: whoever asks holds the hash.
+plain condition: whoever asks holds the hash. Once the query that asks is read with `from()` or by its name,
+you can also order, group and `distinct()` by the answer.
 
 [`union()`, `intersect()` and `except()`](#combining-queries) compare the rows of their queries, so none of these can select what
 `reveal()` or `equalsHash()` gave. Nor can they select an aggregate over rows that `reveal()` chose, or a `countOf()` or `has()` that uses
@@ -1398,6 +1456,15 @@ or in a query read like a table. You can select such an aggregate, but `orderBy(
 refuse it, and a query that reads it like a table cannot name it. Select the counts and sort them in your code. An aggregate that you write in the text of
 `sql` is not seen. Nor is a plain column of a row that `reveal()` chose marked, not even where the join makes it equal to the secret.
 
+An outer join tells about a secret as well, where a `reveal()` stands in its `on` or chose the rows of the query it joins: which rows
+have a partner is then what the secret says. You can select the columns of the side that may be empty, but `orderBy()`, `groupBy()`,
+`distinct()` and a cursor refuse whatever names it, with error D9, except a name written in the text of your own `sql`, which nobody
+reads. A `reveal()` that the joined query only selects decides no partner.
+
+You can still sort by the side that keeps all of its rows, and by the sources of inner joins. The warning below names the limit for
+rows without an order. `union()`, `intersect()` and `except()` refuse every column of such a query, also those of the side that keeps all
+of its rows. A query that reads it like a table can name none of them. `unionAll()` takes them.
+
 A [relation](#relations) never holds a secret. `related()`, `many()` and `one()` take neither `reveal()` nor `equalsHash()`: not in what
 they select, and not in a condition, an order or a query inside them. Read the column with a query of its own. `countOf()` and `has()` take
 both, and with `reveal()` the number and the answer tell about the secret. You can select them and use them in `where()`, but not in
@@ -1407,8 +1474,8 @@ name them.
 A query that another one reads like a table keeps its secrets: what `reveal()` gave inside is a secret column outside, and needs
 `reveal()` again. The types cannot carry that through a comparison, such as `token.reveal().eq(…)`, or through `sql` around a
 revealed column, so such a column cannot be read from another query: that is refused when the query runs. Select the column itself
-with `reveal()` inside, ask with `reveal()` again outside, and compare or compute there. In the same way, `reveal()` in the `on` of
-an outer join inside such a query marks all its columns, also plain ones, so keep it out of that `on`.
+with `reveal()` inside, ask with `reveal()` again outside, and compare or compute there. In the same way, a `reveal()` that says which rows of
+an outer join have a partner marks all columns of such a query, also plain ones. Keep it out of the `on` and of the query that is joined.
 
 The same goes for a [named query](#naming-a-query): its secrets are secret again for everyone who reads the name, and a query without `select()`
 leaves them out. A name can be read from several places, so a query that used `reveal()` or `equalsHash()` anywhere is refused where the name stands in
@@ -1419,7 +1486,7 @@ stand in the `where()` of `start` and `next`.
 > [!WARNING]
 > Rows without `orderBy()`, and rows that tie in one, may come back in the order of a secret column that has an index. Only an
 > order that leaves no two rows equal hides it: end it in the primary key, and with joins in the primary key of every table in
-> the query.
+> the query. Leave out a side that a secret may leave empty, which no order can name.
 
 The column that `values()`, `set()` or `doUpdate()` writes to needs no `reveal()`. A secret of `excluded` does, and it goes
 only into a secret column: `doUpdate((_, excluded) => ({ token_hash: excluded.token_hash.reveal() }))`. Pass them only fields that
@@ -1467,6 +1534,11 @@ The databases do not compare everything alike:
   found in any letter case and comes in lower case. On SQLite, a time comes in UTC, and a stored text that is no time equals itself.
   On a MySQL connection with `managed: false`, text is compared letter for letter. As with `eq`, a time finer than a millisecond is
   compared as the database keeps it, so two rows can look the same.
+- On a SQLite connection with `managed: false`, a column with `collate nocase` or `rtrim` is compared by it in the same places.
+- On a connection with `managed: false`, a boolean column that holds another number than `0` or `1` reads as `true`, and
+  `eq(true)` does not find it.
+- On a Postgres connection with `managed: false`, a `char(n)` column loses the spaces at its end in a [tree](#trees). `eq` finds it
+  either way.
 - On Postgres, a `citext` column of a table that is not managed here is compared letter for letter once it stands beside a `constant()`
   or `constant(null)`.
 - On a MySQL connection with `managed: false`, `unionAll()` converts text too, and an order of the whole follows `utf8mb4_0900_bin`.
@@ -1475,14 +1547,29 @@ The databases do not compare everything alike:
   of a query itself use an index as they do on their own.
 - On MySQL, a query on the side of a join that may have no row is read the same way, where it selects a `constant()` or another computed
   value: the `on` is not carried into it. So is such a query inside a [named query](#naming-a-query), on whatever side that is read.
-- On MySQL, `in()` of a query, `exists()` and `has()` are not turned into a join of MySQL, which gets the rows wrong, in three places:
-  in the `on` of a left, right or full join, where their query puts queries together at any depth, and in `in()` with a query on its left.
-  An `exists()` then runs its query for each row.
-- On MySQL, a value in [`sql`](#your-own-sql) that queries put together, or a [named query](#naming-a-query), select takes at most 16383
-  characters of text or 65535 bytes. MySQL would cut a longer one, so it is refused.
+- On MySQL, a condition on a side of an outer join that may have no row is often checked row by row. Check such a query with your
+  own data. An `or()` over that side reads every row of the join, and an `or()` over the other side alone keeps its indexes.
+  Comparisons of two columns keep their index. A check row by row can also make the query that holds it run once for each row
+  outside.
+- On MySQL, the query of `in()`, `exists()` or `has()` can run once for each row outside. That is so in the `on` of a left, right or
+  full join, and of an inner join that a right or full join follows. It is also so where the query puts queries together, in `in()`
+  with a query on its left, and in a statement with an outer join where the query checks a value row by row.
+- On MySQL, some joins use no hash join: those of a query inside another one that joins twice or more, with an outer join. So do
+  the joins in a list that the `on` of an outer join asks for with `in()`, and those in a [named query](#naming-a-query) that
+  selects columns only, where the statement has an outer join. Give the columns they join on an index: without one, MySQL compares
+  every pair of rows.
+- On MySQL, a query that another one reads like a table, and that has an outer join inside, does not get the conditions from
+  outside. Where MySQL computes such a query on its own, as with `distinct()`, `union()` or `groupBy()`, it reads all of it
+  before a condition outside applies. A [named query](#naming-a-query) that selects columns only is merged instead. Put the
+  condition inside where that matters.
+- On MySQL, a value in [`sql`](#your-own-sql) takes at most 16383 characters of text or 65535 bytes in what these select: a query
+  inside another one, the queries of `union()` and its siblings, and one with `distinct()`, `groupBy()`, or a join and an order. A
+  longer one is refused. `constant()` and `coalesce()` take any length, and so does ``cast(${text} as char(100000))``, where you say
+  the length.
 - In a [tree](#trees), text is compared letter for letter on every database, whatever the collation of its column, except where `start` gives `sql` and
   `next` gives `sql` or `constant(null)`: that compares by its own collation. On MySQL, a text there takes at
-  most 1048576 characters. A longer one is an error of the database and is never cut. A value in `sql` has the limit of queries put together.
+  most 1048576 characters. A longer one is an error of the database and is never cut. A value in `sql` has the limit of a query
+  inside another one.
 - On MySQL, a [named query](#naming-a-query) is computed in full before it is read where it selects a computed value, has `distinct()`,
   `groupBy()`, `limit()` or `offset()`, or reads another named one. Each query that reads it copies its rows, and those of a [tree](#trees). Put a condition into
   it where you can, because one outside is not carried into it.
@@ -1497,7 +1584,6 @@ The databases do not compare everything alike:
 - On a MySQL connection with `managed: false`, text in a collation that ignores spaces at its end is sorted by its first 1024
   bytes. `cursorPaginate()` can leave out rows whose texts differ only after them.
 - On MySQL, `contains` also finds `İ` and the Kelvin sign for `i` and `k`.
-- MySQL 8.4 cuts a text off at U+023A or U+023E before `contains` searches it, so what follows is not found there.
 
 ## Moving a query
 
@@ -1532,7 +1618,7 @@ The table shows how you write each part. You import `all()`, `or()`, `not()`, `e
 | `whereHas('profile_links')`, `whereDoesntHave(…)` | `where((u) => has(u, 'profile_links'))`, `not(has(…))` |
 | `withRelation(…)` | `many(query)` or `one(query)` |
 | `` sql`…`.execute(db) `` | `` db.rows(sql`…`) ``, or `` db.run(sql`…`) `` for a write |
-| `paginate(db, query, …)`, `cursorPaginate(query, …)` | the same names of this entry point |
+| `paginate(db, query, …)`, `cursorPaginate(query, …)` | `paginate(query, …)`, `cursorPaginate(query, …)` of this entry point |
 | `union(query)`, `unionAll(query)`, `intersect(query)`, `except(query)` | `union(() => query)` and so on, with the same names in both |
 | `db.with('recent', (db) => query)` | [`db.cte('recent', (db) => query)`](#naming-a-query) |
 | `db.withRecursive('tree', …)` with a `union` | [`db.recursiveCte('tree', { start, next })`](#trees) |
@@ -1660,12 +1746,13 @@ this.db
   .rows();
 ```
 
-This form refuses a [lock](#locking-rows). For a join that locks, start with `this.db.from({ n: 'notes' })`, and write the condition on
-`deleted_at` and those of an overridden `query()` yourself.
+This form refuses a [lock](#locking-rows), and it gives no [relations](#relations) and no [secret columns](#secret-columns). For a
+join that needs one of them, start with `this.db.from({ n: 'notes' })`, and write the condition on `deleted_at` and those of an
+overridden `query()` yourself.
 
-A class that asks for `Database` moves in the same way. `Database<'notes'>` of this entry point sees the same tables. It also
-takes [whole statements](#whole-statements), which reach every table. With `Database<'notes'>` of `@marmeon/database`,
-``sql`…`.execute(db)`` does not compile. Other classes can stay on Kysely's builder. [One transaction](#both-kinds-together)
+A class that asks for `Database` moves in the same way. `Database<'notes'>` of this entry point sees the same tables, and it takes
+no [whole statement](#whole-statements), as ``sql`…`.execute(db)`` does not compile with `Database<'notes'>` of
+`@marmeon/database`. Other classes can stay on Kysely's builder. [One transaction](#both-kinds-together)
 holds the writes of both.
 
 ### Moving one query
@@ -1692,7 +1779,7 @@ export class NoteRepository extends Repository<'notes'> {
 
 The condition on `deleted_at` stands there because the table has `softDeletes()`. Repeat the conditions of an overridden
 `query()` there too. In a class that holds a `Database<'notes'>` of `@marmeon/database`, `databaseOf()` keeps the boundary of the
-module for the queries you build.
+module, so it sends no [whole statement](#whole-statements).
 
 ### What you write with `sql`
 
@@ -1711,6 +1798,7 @@ module for the queries you build.
 
 ### What is different
 
+- `paginate()` takes the query first and no `db`.
 - NULL comes last going up and first going down [on every database](#order-and-pages). Kysely's builder leaves that to the
   database. SQLite and MySQL do the opposite. To keep their order, pass `{ nulls: 'first' }`, or `{ nulls: 'last' }` for `'desc'`.
 - The builder refuses a value that does not fit its column before it sends the query, such as text for a number or a time without
