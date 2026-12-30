@@ -1,4 +1,5 @@
 import type { StandardIssue as Issue, StandardSchemaV1 } from '@marmeon/core';
+import { thrownName } from '@marmeon/core/internal';
 import type { NotificationClass } from './notification.ts';
 
 /**
@@ -33,17 +34,22 @@ export class NotificationDataError extends Error {
 
 /** Validates against a schema — its output, or a {@link NotificationDataError} saying `what`. */
 export async function validate(schema: StandardSchemaV1, value: unknown, what: string): Promise<unknown> {
-  const result = await schema['~standard'].validate(value);
+  let refused: NotificationDataError;
 
-  // The data is encrypted in the queue: the message names the fields, the issues (with the values) stay on `.issues`.
-  if (result.issues) throw new NotificationDataError(`${what} (fields: ${describeFields(result.issues)}).`, result.issues);
+  // The answer is read inside too: a getter or a path key of it can throw with the data in its text.
+  try {
+    const result = await schema['~standard'].validate(value);
+    const { issues } = result;
 
-  return result.value;
-}
+    if (!issues) return (result as { value: unknown }).value;
+    // The data is encrypted in the queue: the message names the fields, the issues (with the values) stay on `.issues`.
+    refused = new NotificationDataError(`${what} (fields: ${describeFields(issues)}).`, issues);
+  } catch (error) {
+    // No `cause`: what the schema threw may quote the data.
+    refused = new NotificationDataError(`${what} (the schema threw: ${thrownName(error)}).`);
+  }
 
-/** What was thrown, without its text: the error's name if it looks like one. */
-export function errorName(error: unknown): string {
-  return error instanceof Error && /^[A-Za-z_$][\w$]*$/.test(error.name) ? error.name : 'an error';
+  throw refused;
 }
 
 /** The value as JSON makes it (what the queue keeps) — or an error saying why it cannot be. */
@@ -54,7 +60,7 @@ export function toJson(value: unknown, what: string): unknown {
     json = JSON.stringify(value);
   } catch (error) {
     // Neither its text nor a `cause`: what a `toJSON()` or a getter threw may quote the data.
-    throw new NotificationDataError(`${what} cannot be stored as JSON (${errorName(error)}).`);
+    throw new NotificationDataError(`${what} cannot be stored as JSON (${thrownName(error)}).`);
   }
 
   if (json === undefined) throw new NotificationDataError(`${what} cannot be stored as JSON (it is ${typeof value}).`);

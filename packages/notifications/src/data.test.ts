@@ -1,6 +1,6 @@
 import { inspect } from 'node:util';
 import { Logger, type StandardSchemaV1 } from '@marmeon/core';
-import { Queue } from '@marmeon/queue';
+import { JobRegistry, Queue } from '@marmeon/queue';
 import * as v from 'valibot';
 import { afterEach, describe, expect, it } from 'vitest';
 import { notificationApp, type TestApp } from './__fixtures__/app.ts';
@@ -513,7 +513,8 @@ describe('what the queue keeps of a notification', () => {
       code: '7',
       extra: {
         toJSON() {
-          throw new Error('secret-41');
+          // A name is assignable, so it can carry data as well as a text.
+          throw Object.assign(new Error('secret-41'), { name: 'secret41' });
         },
       },
     };
@@ -525,6 +526,7 @@ describe('what the queue keeps of a notification', () => {
     expect(error).toBeInstanceOf(NotificationDataError);
     expect((error as Error).message).toContain('cannot be stored as JSON (Error).');
     expect(inspect(error)).not.toContain('secret-41');
+    expect(inspect(error)).not.toContain('secret41');
     expect(seen).toEqual([]);
   });
 
@@ -752,9 +754,20 @@ describe('what the queue keeps of a notification', () => {
   });
 
   it.each([
-    { name: 'an error whose name is no identifier', thrown: () => Object.assign(new Error('x'), { name: 'secret-41 !' }) },
-    { name: 'a string', thrown: () => 'secret-41' },
-  ])('names no class where the schema throws $name', async (one) => {
+    {
+      name: 'an error whose name is no identifier',
+      thrown: () => Object.assign(new Error('x'), { name: 'secret-41 !' }),
+      secret: 'secret-41',
+      named: '(Error)',
+    },
+    {
+      name: 'an error whose name is an identifier',
+      thrown: () => Object.assign(new Error('x'), { name: 'secret41' }),
+      secret: 'secret41',
+      named: '(Error)',
+    },
+    { name: 'a string', thrown: () => 'secret-41', secret: 'secret-41', named: '(an error)' },
+  ])('names no text of its own where the schema throws $name', async (one) => {
     const { lines, logger } = lined();
     const { Probe } = probe(
       v.pipe(
@@ -773,9 +786,158 @@ describe('what the queue keeps of a notification', () => {
     expect(await application.queue!.work()).toMatchObject({ failed: 1 });
     const [failed] = await application.queue!.failed();
 
-    expect(failed!.exception).toContain('threw on the data (an error).');
+    expect(failed!.exception).toContain(`threw on the data ${one.named}.`);
+    expect(failed!.exception).not.toContain(one.secret);
+    expect(lines.join('\n')).toContain(`threw on the data ${one.named}.`);
+    expect(lines.join('\n')).not.toContain(one.secret);
+  });
+
+  const urls = () =>
+    v.pipe(
+      v.string(),
+      v.transform((href) => new URL(href)),
+    );
+
+  /** The raw error keeps the value in a property of its own, so its absence says something. */
+  function expectUrlErrorCarries(value: string): void {
+    let raw: unknown;
+
+    try {
+      new URL(value);
+    } catch (error) {
+      raw = error;
+    }
+
+    expect(inspect(raw)).toContain(value);
+  }
+
+  it.each(['send', 'sendNow', 'NotificationFake.send'] as const)(
+    'shows no text of a schema that throws on the data as it is sent: %s',
+    async (how) => {
+      expectUrlErrorCarries('secret-41');
+      const { Probe, seen } = probe(urls());
+      const application = await app('sqlite', { notifications: [Probe] });
+      const notifications = application.container.make(Notifications);
+      const fake = new NotificationFake(application.container);
+      const send = {
+        send: () => notifications.send(ada, Probe, 'secret-41' as never),
+        sendNow: () => notifications.sendNow(ada, Probe, 'secret-41' as never),
+        'NotificationFake.send': () => fake.send(ada, Probe, 'secret-41'),
+      }[how];
+
+      const error = await send().then(
+        () => undefined,
+        (thrown: unknown) => thrown,
+      );
+
+      expect(error).toBeInstanceOf(NotificationDataError);
+      expect((error as Error).message).toContain('(the schema threw: TypeError)');
+      expect((error as Error).cause).toBeUndefined();
+      expect(inspect(error, { showHidden: true })).not.toContain('secret-41');
+      application.queue!.assertNothingDispatched();
+      fake.assertNothingSent();
+      expect(seen).toEqual([]);
+    },
+  );
+
+  it('keeps the text of a throwing schema out of the failed job that sends the notification', async () => {
+    expectUrlErrorCarries('secret-41');
+    const { lines, logger } = lined();
+    const { Probe, seen } = probe(urls());
+    const application = await app('sqlite', { notifications: [Probe], logger });
+
+    class SendsProbe {
+      static readonly job = 'shop.sends-probe';
+      static readonly schema = v.object({});
+      static readonly tries = 1;
+
+      async handle(): Promise<void> {
+        await application.container.make(Notifications).send(ada, Probe, 'secret-41' as never);
+      }
+    }
+    application.container.make(JobRegistry).add([SendsProbe], 'test');
+    await application.container.make(Queue).dispatch(SendsProbe, {});
+
+    expect(await application.queue!.work()).toMatchObject({ failed: 1 });
+    const [failed] = await application.queue!.failed();
+
+    expect(failed!.exception).toContain('(the schema threw: TypeError)');
+    expect(failed!.exception).not.toContain('secret-41');
+    expect(lines.join('\n')).toContain('(the schema threw: TypeError)');
+    expect(lines.join('\n')).not.toContain('secret-41');
+    expect(seen).toEqual([]);
+  });
+
+  const quoting = (): never => {
+    throw new Error('secret-41');
+  };
+
+  /** Answers of a schema whose text shows only when they are read. */
+  const unreadable = [
+    {
+      what: 'a getter on issues that throws',
+      answer: () => ({
+        get issues(): never {
+          return quoting();
+        },
+      }),
+    },
+    {
+      what: 'a getter on the path of an issue that throws',
+      answer: () => ({
+        issues: [
+          {
+            message: 'x',
+            get path(): never {
+              return quoting();
+            },
+          },
+        ],
+      }),
+    },
+    {
+      what: 'a path key whose toString() throws',
+      answer: () => ({ issues: [{ message: 'x', path: [{ key: { toString: quoting } }] }] }),
+    },
+  ];
+
+  const answering = (validate: (value: unknown) => unknown) =>
+    ({ '~standard': { version: 1, vendor: 'test', validate } }) as never as StandardSchemaV1;
+
+  it.each(unreadable)('shows no text of a schema answer with $what when it is sent', async (one) => {
+    const { Probe, seen } = probe(answering(() => one.answer()));
+    const application = await app('sqlite', { notifications: [Probe] });
+    const error = await application.container
+      .make(Notifications)
+      .send(ada, Probe, {} as never)
+      .catch((thrown: unknown) => thrown);
+
+    expect(error).toBeInstanceOf(NotificationDataError);
+    expect((error as Error).message).toContain('(the schema threw: Error)');
+    expect(inspect(error, { showHidden: true })).not.toContain('secret-41');
+    application.queue!.assertNothingDispatched();
+    expect(seen).toEqual([]);
+  });
+
+  it.each(unreadable)('shows no text of a schema answer with $what when it is delivered', async (one) => {
+    const { lines, logger } = lined();
+    let reads = 0;
+    // The check before the job runs passes; the delivery's read gets the answer.
+    const { Probe, seen } = probe(answering((value) => (++reads % 2 === 0 ? one.answer() : { value })));
+    const application = await app('sqlite', { notifications: [Probe], logger });
+
+    await dispatchBefore(application, {});
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await application.queue!.work();
+      application.clock.travel({ minutes: 10 });
+    }
+
+    const [failed] = await application.queue!.failed();
+
+    expect(failed!.exception).toContain('The static schema of shop.probe threw on the data (Error).');
     expect(failed!.exception).not.toContain('secret-41');
     expect(lines.join('\n')).not.toContain('secret-41');
+    expect(seen).toEqual([]);
   });
 
   it.each([

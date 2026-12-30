@@ -1,9 +1,10 @@
 import type { Container, Duration, Resolver, StandardSchemaV1 } from '@marmeon/core';
+import { thrownName } from '@marmeon/core/internal';
 import type { JobContext } from '@marmeon/queue';
 import * as v from 'valibot';
 import { NotificationChannelError, type NotificationDeliverer } from './notifications.ts';
 import { NotificationError, NotificationRegistry } from './registry.ts';
-import { describeFields, errorName, NotificationDataError } from './validate.ts';
+import { describeFields, NotificationDataError } from './validate.ts';
 
 /** What a queued notification carries: its id, its name, the recipient as data and the data as JSON. */
 export interface QueuedNotificationPayload {
@@ -56,30 +57,35 @@ export class SendQueuedNotification {
     if (!notification)
       throw new NotificationError(`No notification "${payload.notification}" in this app — was it renamed or removed?`);
     // A copy, here and in `heldReason`: a schema may change its input in place, and both read the same payload.
-    let result: Awaited<ReturnType<(typeof notification.schema)['~standard']['validate']>>;
+    let data: unknown;
+    let refused: NotificationDataError | undefined;
 
+    // The answer is read inside too: a getter or a path key of it can throw with the data in its text.
     try {
-      result = await notification.schema['~standard'].validate(structuredClone(payload.data));
+      const result = await notification.schema['~standard'].validate(structuredClone(payload.data));
+      const { issues } = result;
+
+      if (issues) {
+        refused = new NotificationDataError(
+          `The data of ${payload.notification} does not match its static schema (fields: ${describeFields(issues)}).`,
+          issues,
+        );
+      } else {
+        data = (result as { value: unknown }).value;
+      }
     } catch (error) {
       // No `cause`: what the schema threw may quote the data.
       throw new NotificationDataError(threwOnData(payload.notification, error));
     }
 
-    if (result.issues) {
-      return job.fail(
-        new NotificationDataError(
-          `The data of ${payload.notification} does not match its static schema (fields: ${describeFields(result.issues)}).`,
-          result.issues,
-        ),
-      );
-    }
+    if (refused) return job.fail(refused);
 
     try {
       const outcome = await this.#deliverer.deliver(this.#resolver, {
         id: payload.id,
         notification,
         recipient: payload.recipient,
-        data: result.value,
+        data,
       });
 
       if (outcome === 'gone')
@@ -105,10 +111,10 @@ export async function heldReason(container: Container, payload: QueuedNotificati
   if (!notification)
     return `No notification "${payload.notification}" in this app — was it renamed or removed, or does a newer release send it?`;
   try {
-    const result = await notification.schema['~standard'].validate(structuredClone(payload.data));
+    const { issues } = await notification.schema['~standard'].validate(structuredClone(payload.data));
 
-    return result.issues
-      ? `The data of ${payload.notification} does not match its static schema (fields: ${describeFields(result.issues)}).`
+    return issues
+      ? `The data of ${payload.notification} does not match its static schema (fields: ${describeFields(issues)}).`
       : undefined;
   } catch (error) {
     return threwOnData(payload.notification, error);
@@ -117,5 +123,5 @@ export async function heldReason(container: Container, payload: QueuedNotificati
 
 /** Why a delivery stops when the schema throws: the error's class only, as its text may quote the data. */
 function threwOnData(notification: string, error: unknown): string {
-  return `The static schema of ${notification} threw on the data (${errorName(error)}).`;
+  return `The static schema of ${notification} threw on the data (${thrownName(error)}).`;
 }

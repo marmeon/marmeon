@@ -142,6 +142,10 @@ Data that is not plain JSON, such as `Infinity` or a class instance you send, ca
 then keeps the JSON of the checked output if the schema reads that back with the same JSON, and otherwise the
 send throws a `NotificationDataError`. What that JSON does not hold, such as a private field, is lost, so send plain data.
 
+`static schema` can throw instead of reporting an issue. The error of the send, the log and the failed job then name the class of
+what it threw. They leave out its text, because that text can quote the data. See
+[secrets in payloads](queues.md#secrets-in-payloads).
+
 ## Recipients
 
 A kind of recipient is declared once, and the module that owns it says how a delivery finds it again. A worker never gets a
