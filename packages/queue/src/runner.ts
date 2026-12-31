@@ -6,8 +6,9 @@ import {
   type Container,
   type Duration,
   type StandardIssue,
+  type StandardSchemaV1,
 } from '@marmeon/core';
-import { messageBase, runWithJob, trace, withCode, withoutCode } from '@marmeon/core/internal';
+import { messageBase, runWithJob, thrownName, trace, withCode, withoutCode } from '@marmeon/core/internal';
 import { channels, type QueueJobMessage } from '@marmeon/core/diagnostics';
 import type { JobRecord, ResultWrite, UniqueRecord } from './driver.ts';
 import type { Batch, ChildOutcome, JobClass, JobContext, JobMiddleware, JobMiddlewareContext, PendingJob } from './job.ts';
@@ -100,6 +101,63 @@ export function isEncryptedJob(job: unknown): boolean {
   );
 }
 
+/** What is said of a schema that threw on encrypted data: whose schema and the class of the error. Its text, stack and own properties can quote the data. */
+export function schemaThrew(what: string, error: unknown): string {
+  return `${what} threw (${thrownName(error)}). The error's text is left out: it can quote encrypted data.`;
+}
+
+/** Every rejection {@link checkEncrypted} made: `true` for issues, `false` for a schema that threw. Only issues are final. */
+const refusals = new WeakMap<object, boolean>();
+
+/** @internal Whether {@link checkEncrypted} rejected with this because the schema reported issues. */
+export const isMismatch = (error: unknown): error is JobPayloadError => refusals.get(error as object) === true;
+
+/** @internal Whether {@link checkEncrypted} made this error, so that its text shows no value. */
+export const isRefusal = (error: unknown): error is JobPayloadError => refusals.has(error as object);
+
+/**
+ * Runs a schema on encrypted data and gives the checked value; rejects with a {@link JobPayloadError} for issues (`mismatch` words
+ * them) and for a throw, then without the thrown error's text or a `cause`. The answer is read in here too: a getter or a path key of
+ * it can throw with the value in its text.
+ */
+export async function checkEncrypted(
+  schema: StandardSchemaV1,
+  value: unknown,
+  subject: string,
+  mismatch: (issues: readonly StandardIssue[]) => string = (issues) => schemaMismatch(subject, issues).message,
+): Promise<unknown> {
+  let refused: JobPayloadError;
+
+  try {
+    const result = await schema['~standard'].validate(value);
+    const { issues } = result;
+
+    // Awaited in here: a promise or a `then` that the answer carries would else reject after the guard, with its own text.
+    if (!issues) return await (result as { value: unknown }).value;
+    refused = new JobPayloadError(mismatch(issues), issues);
+    refusals.set(refused, true);
+  } catch (error) {
+    refused = new JobPayloadError(schemaThrew(`The static schema of ${subject}`, error));
+    refusals.set(refused, false);
+  }
+
+  throw refused;
+}
+
+/**
+ * The text of what was thrown, always a string: it need not be an error (a string, `null`, an object with no string form), and an
+ * error's `message` need not be a string. @internal
+ */
+export function messageOf(error: unknown): string {
+  try {
+    const text: unknown = error instanceof Error ? error.message : error;
+
+    return typeof text === 'string' ? text : String(text);
+  } catch {
+    return thrownName(error);
+  }
+}
+
 /** Validates a payload against a job's schema; the schema's output, or a {@link JobPayloadError}. */
 export async function validatePayload(
   job: JobClass,
@@ -107,19 +165,18 @@ export async function validatePayload(
   when: 'dispatch' | 'run',
   encrypted: boolean = isEncryptedJob(job),
 ): Promise<unknown> {
+  // The issues quote the values, and the message reaches retries, `failed_jobs` and reporters (a dispatch often runs inside another
+  // job): for an encrypted payload — as stored, or as the class declares it — the message names the fields only.
+  if (encrypted) return checkEncrypted(job.schema, payload, job.job);
   const result = await job.schema['~standard'].validate(payload);
 
   if (result.issues) {
-    // The issues quote the values, and the message reaches retries, `failed_jobs` and reporters (a dispatch often runs inside
-    // another job): for an encrypted payload — as stored, or as the class declares it — the message names the fields only.
-    const detail = encrypted ? undefined : describeIssues(result.issues);
+    const detail = describeIssues(result.issues);
 
     throw new JobPayloadError(
-      detail === undefined
-        ? schemaMismatch(job.job, result.issues).message
-        : when === 'dispatch'
-          ? `The payload of ${job.job} does not match its schema: ${detail}`
-          : `The payload no longer matches the schema of ${job.job}: ${detail}`,
+      when === 'dispatch'
+        ? `The payload of ${job.job} does not match its schema: ${detail}`
+        : `The payload no longer matches the schema of ${job.job}: ${detail}`,
       result.issues,
     );
   }
@@ -134,7 +191,12 @@ export function toJson(job: JobClass, payload: unknown): unknown {
   try {
     json = JSON.stringify(payload);
   } catch (error) {
-    throw new JobPayloadError(`The payload of ${job.job} cannot be stored as JSON: ${(error as Error).message}`);
+    // What a `toJSON()` or a getter threw, and the property names of a cycle, are data.
+    throw new JobPayloadError(
+      isEncryptedJob(job)
+        ? `The payload of ${job.job} cannot be stored as JSON (a cycle, a BigInt or a throwing toJSON()).`
+        : `The payload of ${job.job} cannot be stored as JSON: ${messageOf(error)}`,
+    );
   }
 
   if (json === undefined)
@@ -373,11 +435,12 @@ export class JobRunner {
           () => undefined,
         );
 
+        // The text is the Encrypter's own, which must not quote the plaintext; a missing key or provider has no other clue.
         if (DecryptError === undefined || !(error instanceof DecryptError))
           return {
             kind: 'poison',
             record,
-            reason: `The encrypted payload of ${record.job} could not be read: ${(error as Error).message}`,
+            reason: `The encrypted payload of ${record.job} could not be read: ${messageOf(error)}`,
           };
 
         return {
@@ -396,24 +459,41 @@ export class JobRunner {
       }
     }
 
+    // `isEncryptedJob(job)` is defensive: a plain record for an encrypted class is poisoned above.
+    const encrypted = isEncryptedJob(job) || record.encrypted === true;
+    let checked: unknown;
+
     try {
-      // `isEncryptedJob(job)` is defensive: a plain record for an encrypted class is poisoned above.
-      const payload = await validatePayload(job, data, 'run', isEncryptedJob(job) || record.encrypted === true);
-      const unknown = await (
-        job as { [TARGET_UNKNOWN]?: (container: Container, payload: unknown) => string | undefined | Promise<string | undefined> }
-      )[TARGET_UNKNOWN]?.(this.#container, payload);
-
-      if (unknown) return { kind: 'foreign', reason: unknown, envelope: envelopeOf(record), record };
-
-      return { kind: 'ready', record, job, payload };
+      checked = await validatePayload(job, data, 'run', encrypted);
     } catch (error) {
+      // For an encrypted payload only an error that is known to show no value passes with its text.
+      const shown = !encrypted || isRefusal(error);
+
       // A newer release may have widened the schema (a new enum member): another worker may accept what this one rejects.
       return {
         kind: 'foreign',
-        reason: (error as Error).message,
+        reason: shown ? messageOf(error) : schemaThrew(`The static schema of ${record.job}`, error),
         envelope: envelopeOf(record),
         record,
-        ...(error instanceof JobPayloadError && error.issues.length > 0 ? { issues: error.issues } : {}),
+        ...(shown && error instanceof JobPayloadError && error.issues.length > 0 ? { issues: error.issues } : {}),
+      };
+    }
+
+    try {
+      const unknown = await (
+        job as { [TARGET_UNKNOWN]?: (container: Container, payload: unknown) => string | undefined | Promise<string | undefined> }
+      )[TARGET_UNKNOWN]?.(this.#container, checked);
+
+      if (unknown) return { kind: 'foreign', reason: unknown, envelope: envelopeOf(record), record };
+
+      return { kind: 'ready', record, job, payload: checked };
+    } catch (error) {
+      // The hook runs schemas on the payload too: for an encrypted job even a JobPayloadError from it is replaced.
+      return {
+        kind: 'foreign',
+        reason: encrypted ? schemaThrew(`The check whether this worker can run ${record.job}`, error) : messageOf(error),
+        envelope: envelopeOf(record),
+        record,
       };
     }
   }

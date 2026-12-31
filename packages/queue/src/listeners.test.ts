@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
+import { inspect } from 'node:util';
 import {
   Clock,
   createApplication,
@@ -9,6 +10,7 @@ import {
   type Application,
   type EventPayload,
   type ModuleDefinition,
+  type StandardSchemaV1,
 } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider, sql } from '@marmeon/database';
@@ -22,6 +24,7 @@ import { QueueFake } from './fake.ts';
 import { Queue, QueueServiceProvider } from './index.ts';
 import { RECORD_OPTIONS } from './queue.ts';
 import { QueueSetupError } from './registry.ts';
+import { JobPayloadError } from './runner.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // Queued listeners: `static queue` on a listener class — the dispatcher queues a `marmeon.listener` job with the
@@ -443,6 +446,164 @@ describe('queued listeners', () => {
     await expect(fails([listen(OrderShipped, StillAfterCommit as never)])).rejects.toThrow(
       '[marmeon:Q4] StillAfterCommit (static queue): afterCommit is always on: queued listeners join the transaction — remove it.',
     );
+  });
+});
+
+describe('an event schema that throws', () => {
+  const secret = 'payload-secret-77';
+
+  /** How the schema of the event below behaves: from `reads` on it counts, so that a test can fail a later read only. */
+  let behaviour: 'pass' | 'parse' | 'every second read' = 'pass';
+  let reads = 0;
+
+  class CodeEntered {
+    static readonly event = 'shop.code-entered';
+    static readonly schema = v.pipe(
+      v.object({ code: v.string() }),
+      v.transform((data): { code: string } => {
+        if (behaviour === 'parse') JSON.parse(data.code);
+        if (behaviour === 'every second read' && ++reads % 2 === 0) throw new TypeError(`cannot read ${data.code}`);
+
+        return data;
+      }),
+    );
+
+    readonly #event = true;
+    readonly code: string;
+    constructor(code: string) {
+      this.code = code;
+    }
+  }
+
+  const ran: unknown[] = [];
+
+  class UseCode {
+    static readonly listener = 'shop.use-code';
+    static readonly queue = { tries: 2, backoff: [0] };
+    handle(payload: unknown): void {
+      ran.push(payload);
+    }
+  }
+
+  async function setup() {
+    behaviour = 'pass';
+    reads = 0;
+    ran.length = 0;
+    const lines: string[] = [];
+    const push = (message: string, context?: unknown) => void lines.push(`${message} ${JSON.stringify(context ?? {})}`);
+    const logger: Logger = { debug() {}, info() {}, warn: push, error: push, child: () => logger };
+    const application = await app({ listeners: [listen(CodeEntered, UseCode)], logger });
+    const work = () =>
+      application.container
+        .make(QueueConnections)
+        .worker('database', 10)
+        .run({ queues: ['default'], stopWhenEmpty: true });
+
+    return {
+      application,
+      lines,
+      work,
+      dispatch: () => application.container.createScope().make(EventDispatcher).dispatch(new CodeEntered(secret)),
+      failed: () => application.container.make(QueueConnections).failed().all(),
+      [Symbol.asyncDispose]: () => application[Symbol.asyncDispose](),
+    };
+  }
+
+  it("holds a payload until it fails, and shows the event and the error's class only", async () => {
+    expect(() => JSON.parse(secret)).toThrow(secret);
+    await using ctx = await setup();
+
+    await ctx.dispatch();
+    behaviour = 'parse';
+    expect(await ctx.work()).toMatchObject({ failed: 0, released: 1 });
+    const message = 'The static schema of the event shop.code-entered (shop.use-code) threw (SyntaxError).';
+
+    expect(ctx.lines.join('\n')).toContain(`Holding marmeon.listener: ${message}`);
+    ctx.application.clock.travel({ hours: 7 });
+    expect(await ctx.work()).toMatchObject({ failed: 1 });
+    const [failed] = await ctx.failed();
+
+    expect(failed!.exception).toContain(message);
+    expect(failed!.exception).not.toContain(secret);
+    expect(ctx.lines.join('\n')).not.toContain(secret);
+    expect(ran).toEqual([]);
+  });
+
+  it('shows no value when the schema throws only at the delivery', async () => {
+    await using ctx = await setup();
+
+    await ctx.dispatch();
+    behaviour = 'every second read';
+    await ctx.work();
+    const [failed] = await ctx.failed();
+    const message = 'The static schema of the event shop.code-entered (shop.use-code) threw (TypeError).';
+
+    expect(failed!.exception).toContain(message);
+    expect(failed!.exception).not.toContain(secret);
+    // The first attempt's warning, before the retry.
+    expect(ctx.lines.filter((line) => line.includes(message)).length).toBeGreaterThan(1);
+    expect(ctx.lines.join('\n')).not.toContain(secret);
+    expect(ran).toEqual([]);
+  });
+
+  it('logs nothing of an answer of the schema that is a bare string', async () => {
+    let bare = false;
+
+    class BareAnswer {
+      static readonly event = 'shop.bare-answer';
+      static readonly schema = {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate: (value: { code: string }) => (bare ? value.code : { value: { code: value.code } }),
+        },
+      } as never as StandardSchemaV1<{ code: string }>;
+
+      readonly #event = true;
+      readonly code: string = secret;
+    }
+    const got: unknown[] = [];
+
+    class UseAnswer {
+      static readonly listener = 'shop.use-answer';
+      static readonly queue = {};
+      handle(payload: unknown): void {
+        got.push(payload);
+      }
+    }
+    const lines: string[] = [];
+    const push = (message: string, context?: unknown) => void lines.push(`${message} ${JSON.stringify(context ?? {})}`);
+    const logger: Logger = { debug: push, info: push, warn: push, error: push, child: () => logger };
+
+    await using application = await app({ listeners: [listen(BareAnswer, UseAnswer)], logger });
+
+    await application.container.createScope().make(EventDispatcher).dispatch(new BareAnswer());
+    bare = true;
+    const result = await application.container.make(QueueConnections).worker('database', 10).run({ stopWhenEmpty: true });
+
+    // The answer has neither issues nor a value, so the listener runs with none.
+    expect(result).toMatchObject({ processed: 1, released: 0 });
+    expect(got).toEqual([undefined]);
+    expect(lines.join('\n')).not.toContain(secret);
+  });
+
+  it('refuses the event in the dispatching code, without the text of the error', async () => {
+    expect(() => JSON.parse(secret)).toThrow(secret);
+    await using ctx = await setup();
+
+    behaviour = 'parse';
+    const error = await ctx.dispatch().then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(JobPayloadError);
+    expect((error as Error).message).toContain(
+      'The static schema of the event shop.code-entered (shop.use-code) threw (SyntaxError).',
+    );
+    expect((error as Error).cause).toBeUndefined();
+    expect(inspect(error, { showHidden: true })).not.toContain(secret);
+    expect(await jobRows(ctx.application)).toEqual([]);
   });
 });
 

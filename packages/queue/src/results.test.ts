@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { getEventListeners } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { Clock, createApplication, Logger, type ServiceProviderClass } from '@marmeon/core';
@@ -181,6 +182,23 @@ class NoJsonJob {
   }
 }
 
+/** Its result has a `toJSON()` that throws no error. */
+class ThrowsNullJsonJob {
+  static readonly job = 'test.throws-null-json';
+  static readonly schema = v.object({});
+  static readonly result = v.unknown();
+  static readonly tries = 3;
+  handle(): never {
+    calls.push('throws-null-json');
+
+    return {
+      toJSON() {
+        throw null;
+      },
+    } as never;
+  }
+}
+
 /** Its result schema is asked asynchronously and answers only once the attempt is aborted: the check lives inside the attempt's timeout. */
 let attemptSignal: AbortSignal | undefined;
 
@@ -323,7 +341,59 @@ class DiscardedLateRefusedJob {
   }
 }
 
+/** Its `static result` throws with the value in an own property of the error. */
+class SecretThrowsJob {
+  static readonly job = 'test.secret-throws';
+  static readonly schema = v.object({});
+  static readonly result = v.pipe(
+    v.string(),
+    v.transform((href) => new URL(href)),
+  );
+
+  static readonly encrypted = true;
+  static readonly tries = 2;
+  static readonly backoff = 0;
+  handle(): string {
+    calls.push('secret-throws');
+
+    return SECRET;
+  }
+}
+
+/** The same, not encrypted. */
+class UrlResultJob {
+  static readonly job = 'test.url-result';
+  static readonly schema = v.object({});
+  static readonly result = v.pipe(
+    v.string(),
+    v.transform((href) => new URL(href)),
+  );
+
+  handle(): string {
+    return SECRET;
+  }
+}
+
+const OWN_ERROR = new Error('the check lost its database');
+
+class OwnErrorResultJob {
+  static readonly job = 'test.own-error-result';
+  static readonly schema = v.object({});
+  static readonly result = v.pipe(
+    v.any(),
+    v.transform((): never => {
+      throw OWN_ERROR;
+    }),
+  );
+
+  handle(): void {}
+}
+
 const JOBS = [
+  SecretThrowsJob,
+  UrlResultJob,
+  OwnErrorResultJob,
+  ThrowsNullJsonJob,
   UnsealedJob,
   DiscardedLateRefusedJob,
   DiscardedLateJob,
@@ -691,6 +761,92 @@ describe.each(kinds)('job results on the %s queue', (kind) => {
     });
   });
 
+  describe('whose static result throws', () => {
+    const thrownText = 'The static result of test.secret-throws threw (TypeError).';
+
+    it('names the class only when the class is encrypted, and still retries', async () => {
+      calls.length = 0;
+      await using ctx = await setup();
+      await ctx.queue.dispatch(SecretThrowsJob, {});
+      await ctx.work();
+      expect(calls).toEqual(['secret-throws', 'secret-throws']);
+      const [entry] = await ctx.under.failed.all();
+      const lines = ctx.lines.map((line) => line.message).join('\n');
+
+      expect(entry!.exception).toContain(thrownText);
+      expect(entry!.exception).not.toContain(SECRET);
+      expect(entry!.exception).not.toContain('"input"');
+      expect(lines).toContain(thrownText);
+      expect(lines).not.toContain(SECRET);
+    });
+
+    it.each([
+      { name: 'an encrypted class', job: SecretThrowsJob },
+      { name: 'a stored encrypted result of a class that is no longer encrypted', job: UrlResultJob },
+    ])('names the class only when the stored result is read: $name', async (one) => {
+      let raw: unknown;
+
+      try {
+        new URL(SECRET);
+      } catch (error) {
+        raw = error;
+      }
+
+      expect(raw).toMatchObject({ input: SECRET });
+      await using ctx = await setup();
+      const id = crypto.randomUUID();
+      const cipher = await ctx.connections.cipher();
+      const value = JSON.stringify({
+        v: 1,
+        encrypted: true,
+        data: await cipher.encrypt(JSON.stringify(SECRET), resultContext(one.job.job, id)),
+      });
+      const write = { id, job: one.job.job, value, expiresAt: ctx.under.clock.now() + 60_000 };
+
+      await plant(ctx.under.driver, write);
+      const fake = new QueueFake(ctx.application.container);
+      const composition = MemoryQueueDriver.prototype.composition;
+      const spy = vi.spyOn(MemoryQueueDriver.prototype, 'composition').mockImplementation(async function (
+        this: MemoryQueueDriver,
+      ) {
+        const store = await composition.call(this);
+
+        return { ...store, result: async () => write };
+      });
+      const reads = [() => ctx.queue.result(one.job, id), () => fake.result(one.job, id)];
+
+      try {
+        for (const read of reads) {
+          const error = await read().then(
+            () => undefined,
+            (thrown: unknown) => thrown,
+          );
+
+          expect(error).toBeInstanceOf(QueueError);
+          expect(error).not.toBeInstanceOf(JobResultError);
+          expect((error as Error).message).toContain(`The static result of ${one.job.job} threw (TypeError).`);
+          expect((error as Error).cause).toBeUndefined();
+          expect(inspect(error, { showHidden: true })).not.toContain(SECRET);
+        }
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('keeps the error itself for a class that is not encrypted', async () => {
+      await using ctx = await setup();
+      const id = crypto.randomUUID();
+
+      await plant(ctx.under.driver, {
+        id,
+        job: 'test.own-error-result',
+        value: JSON.stringify({ v: 1, data: null }),
+        expiresAt: ctx.under.clock.now() + 60_000,
+      });
+      await expect(ctx.queue.result(OwnErrorResultJob, id)).rejects.toBe(OWN_ERROR);
+    });
+  });
+
   describe('that break a rule', () => {
     it('fails a result of more than 64 KiB for good, with its reason, after one attempt', async () => {
       calls.length = 0;
@@ -721,6 +877,19 @@ describe.each(kinds)('job results on the %s queue', (kind) => {
 
       expect(entry!.exception).toContain('does not match its static result: n:');
       expect(await (await storeOf(ctx.under.driver)).result(id)).toBeUndefined();
+    });
+
+    it('fails for good a result whose toJSON() throws null', async () => {
+      calls.length = 0;
+      await using ctx = await setup();
+      await ctx.queue.dispatch(ThrowsNullJsonJob, {});
+
+      expect(await ctx.work()).toMatchObject({ failed: 1, released: 0 });
+      expect(calls).toEqual(['throws-null-json']);
+      const [entry] = await ctx.under.failed.all();
+
+      expect(entry!.exception).toContain('JobResultError');
+      expect(entry!.exception).toContain('The result of test.throws-null-json cannot be stored as JSON: null.');
     });
 
     it('fails a value that is no JSON for good', async () => {
@@ -1636,6 +1805,17 @@ describe('writeResult', () => {
 
     expect((await writeResult(prepared(BigJob as never), exact, noCipher, 0)).value).toHaveLength(MAX_RESULT_BYTES);
     await expect(writeResult(prepared(BigJob as never), `${exact}x`, noCipher, 0)).rejects.toBeInstanceOf(JobResultError);
+  });
+
+  it('keeps the text of an Encrypter that rejects with a string', async () => {
+    const cipher = async () => ({
+      encrypt: () => Promise.reject('the key store is down'),
+      decrypt: async (payload: string) => payload,
+    });
+
+    await expect(writeResult(prepared(SecretJob), { url: 'u' }, cipher, 0)).rejects.toThrow(
+      'The result of test.secret-report could not be encrypted: the key store is down',
+    );
   });
 
   it('turns an encryption that fails into a JobResultError', async () => {

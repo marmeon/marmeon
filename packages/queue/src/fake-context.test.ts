@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { AssertionError } from 'node:assert';
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
@@ -64,6 +65,25 @@ class NoResultJob {
   static readonly job = 'test.no-result';
   static readonly schema = v.object({});
   handle(): void {}
+}
+
+/** Encrypted, and its schema and its `static result` throw with the value in an own property of the error. */
+class ThrowingSecretJob {
+  static readonly job = 'test.throwing-secret';
+  static readonly schema = v.pipe(
+    v.string(),
+    v.transform((href) => new URL(href)),
+  );
+
+  static readonly result = v.pipe(
+    v.string(),
+    v.transform((href) => new URL(href)),
+  );
+
+  static readonly encrypted = true;
+  handle(): string {
+    return '';
+  }
 }
 
 /** A job in the shape the framework runs: `handle(payload, job)`. */
@@ -618,5 +638,45 @@ describe('fakeJobContext() as a member of a batch or a parent of a flow', () => 
     expect(() => fakeJobContext({ results_: [] } as never)).toThrow(
       'it takes id, name, attempt, tries, queue, connection, batch, children, results.',
     );
+  });
+});
+
+describe('fakeJobContext() and a schema that throws on encrypted data', () => {
+  const value = 'payload-secret-77';
+
+  it.each([
+    {
+      name: 'job.batch.add()',
+      says: 'The static schema of test.throwing-secret threw (TypeError).',
+      call: (job: FakeJobContext) => job.batch!.add([[ThrowingSecretJob, value as never]]),
+    },
+    {
+      name: 'job.childResults()',
+      says: 'The static result of test.throwing-secret threw (TypeError).',
+      call: (job: FakeJobContext) => job.childResults(ThrowingSecretJob),
+    },
+  ])('shows no value in the error of $name', async (one) => {
+    let raw: unknown;
+
+    try {
+      new URL(value);
+    } catch (error) {
+      raw = error;
+    }
+
+    expect(raw).toMatchObject({ input: value });
+    const job = fakeJobContext({
+      batch: { id: '0b9a39ae-1c8b-4c4f-9a21-3f3f8a0d9a11' },
+      results: [[ThrowingSecretJob, value as never]],
+    });
+    const error = await one.call(job).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect((error as Error).message).toContain(one.says);
+    expect((error as Error).cause).toBeUndefined();
+    expect(inspect(error, { showHidden: true })).not.toContain(value);
+    expect(job.added).toEqual([]);
   });
 });

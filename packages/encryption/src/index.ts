@@ -18,6 +18,10 @@ export { hashLinkToken, linkToken, type LinkToken } from './link-token.ts';
  *
  * `context` is required and binds a payload to its use: a value encrypted for the cookie `session` does not decrypt as the
  * cookie `remember` (additional authenticated data). The empty string is refused with a `TypeError`. See `docs/encryption.md#encrypting-and-decrypting`.
+ *
+ * The queue logs and stores the text of what `encrypt()` throws. What `decrypt()` throws other than a `DecryptError` is logged and
+ * stored by its text too, and `queue.result()` rethrows it whole. So an implementation never quotes the plaintext in an error: not
+ * in its text, its cause or its own properties.
  */
 export interface Encrypter {
   encrypt(plaintext: string, context: string): Promise<string>;

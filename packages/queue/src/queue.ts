@@ -90,6 +90,7 @@ import {
   priorityOf,
   RECORD_VERSION,
   toJson,
+  messageOf,
   validatePayload,
   type JobRunner,
   type PayloadCipher,
@@ -1793,9 +1794,19 @@ export async function prepareRecord(
   const requestId = currentRequest()?.requestId ?? currentJob()?.requestId;
   // Queued by a reporter, or by a job that a reporter queued: its failure is never reported (see JobRecord.fromReporter).
   const fromReporter = startedByReporter() || currentJob()?.fromReporter === true;
-  const data = isEncryptedJob(job)
-    ? await (await deps.cipher()).encrypt(JSON.stringify(json), cipherContext(job.job, version, uuid))
-    : json;
+  let data: unknown = json;
+
+  if (isEncryptedJob(job)) {
+    const cipher = await deps.cipher();
+
+    try {
+      data = await cipher.encrypt(JSON.stringify(json), cipherContext(job.job, version, uuid));
+    } catch (error) {
+      // The text only: the error's own properties (an HTTP client's request body) can carry the plaintext into the caller's failed job.
+      throw new QueueError(`The payload of ${job.job} could not be encrypted: ${messageOf(error)}`);
+    }
+  }
+
   const record: JobRecord = {
     v: version,
     uuid,

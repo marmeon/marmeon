@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { Clock, createApplication, Logger, type Application } from '@marmeon/core';
 import { runWithRequest } from '@marmeon/core/internal';
 import { channels, type QueueDispatchMessage, type QueueJobMessage } from '@marmeon/core/diagnostics';
@@ -66,13 +67,28 @@ class BrokenJob {
   }
 }
 
+/** Which read of `ThrowingJob`'s schema throws: the first (at dispatch) or the second (before the job runs). */
+let throwsAt = 0;
+let schemaReads = 0;
+
+class ThrowingJob {
+  static readonly job = 'test.throwing';
+  static readonly schema = v.pipe(
+    v.string(),
+    v.transform((text): unknown => (++schemaReads === throwsAt ? JSON.parse(text) : text)),
+  );
+
+  static readonly encrypted = true;
+  handle() {}
+}
+
 async function boot(): Promise<Application> {
   const application = await createApplication(
     {
       root: tempDir('marmeon-queue-diagnostics-'),
       discover: false,
       providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider],
-      modules: [{ name: 'test', jobs: [StatsJob, BrokenJob, FanOutJob, TruthyJob, SecretStatsJob] }],
+      modules: [{ name: 'test', jobs: [StatsJob, BrokenJob, FanOutJob, TruthyJob, SecretStatsJob, ThrowingJob] }],
     },
     {
       env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY, NODE_ENV: 'test' },
@@ -379,6 +395,41 @@ describe('the queue.dispatch subscriber and a call that is no job', () => {
       expect(withOne?.message).toBe(without?.message);
     } finally {
       off();
+    }
+  });
+});
+
+describe('the channels and a schema that throws on an encrypted payload', () => {
+  it('carries no text of the error on queue.dispatch and queue.job', async () => {
+    const value = 'payload-secret-77';
+
+    expect(() => JSON.parse(value)).toThrow(value);
+    await using application = await boot();
+    const queue = application.container.make(Queue);
+    const errors: unknown[] = [];
+    // OTel's exception event and devtools read this field only.
+    const offDispatch = channels.subscribe(application, 'queue.dispatch', { end: (message) => void errors.push(message.error) });
+    const offJob = channels.subscribe(application, 'queue.job', { end: (message) => void errors.push(message.error) });
+
+    try {
+      schemaReads = 0;
+      throwsAt = 1;
+      await queue.dispatch(ThrowingJob, value).catch(() => {});
+      expect(errors).toHaveLength(1);
+      schemaReads = 0;
+      throwsAt = 2;
+      await queue.dispatch(ThrowingJob, value);
+      errors.splice(1, 1);
+      await work(application);
+    } finally {
+      offDispatch();
+      offJob();
+    }
+
+    expect(errors).toHaveLength(2);
+    for (const error of errors) {
+      expect((error as Error).message).toContain('The static schema of test.throwing threw (SyntaxError).');
+      expect(inspect(error, { showHidden: true })).not.toContain(value);
     }
   });
 });

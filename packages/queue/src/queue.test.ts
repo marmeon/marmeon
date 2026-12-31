@@ -1,4 +1,5 @@
 import { AssertionError } from 'node:assert';
+import { inspect } from 'node:util';
 import { Writable } from 'node:stream';
 import { readdirSync, readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -4325,5 +4326,225 @@ describe('a key that names the lock of another job', () => {
   it('passes a job with no longer sibling and a key that starts like a longer name', async () => {
     await using application = await app({ cache: true, env, modules: [{ name: 'test', jobs: [Reports, Alone] }] });
     expect(await application.container.make(Queue).dispatch(Reports, {}, { unique: 'daily:7' })).toEqual(expect.any(String));
+  });
+});
+
+describe('a schema that throws', () => {
+  const SECRET = 'thrown-text-31';
+
+  function lined(): { lines: string[]; logger: Logger } {
+    const lines: string[] = [];
+    const push = (message: string) => void lines.push(message);
+    const logger: Logger = { ...silent, warn: push, error: push, child: () => logger };
+
+    return { lines, logger };
+  }
+
+  /** A job whose schema passes its first `good` reads and calls `refuse` on the value from then on. */
+  function throwing(encrypted: boolean, refuse: (value: string) => never, good: number = 1) {
+    let reads = 0;
+
+    class Throwing {
+      static readonly job = 'test.throwing';
+      static readonly schema = v.pipe(
+        v.string(),
+        v.transform((value) => (++reads <= good ? value : refuse(value))),
+      );
+
+      static readonly encrypted = encrypted;
+      handle(): void {}
+    }
+
+    return Throwing;
+  }
+
+  const run = (application: Application) =>
+    application.container
+      .make(QueueConnections)
+      .worker('database', 10)
+      .run({ queues: ['default'], stopWhenEmpty: true });
+
+  it.each([
+    { name: 'a string, encrypted', encrypted: true, thrown: SECRET, says: 'threw (an error)' },
+    { name: 'null, encrypted', encrypted: true, thrown: null, says: 'threw (an error)' },
+    { name: 'a string, plain', encrypted: false, thrown: SECRET, says: SECRET },
+    { name: 'null, plain', encrypted: false, thrown: null, says: 'null' },
+    { name: 'an object without a text, plain', encrypted: false, thrown: Object.create(null) as unknown, says: 'an error' },
+  ])('holds a job whose schema throws no error: $name', async (one) => {
+    const { lines, logger } = lined();
+    const Job = throwing(one.encrypted, () => {
+      throw one.thrown;
+    });
+
+    await using application = await app({ modules: [{ name: 'test', jobs: [Job] }], logger });
+
+    await application.container.make(Queue).dispatch(Job, 'x');
+
+    expect(await run(application)).toMatchObject({ released: 1, failed: 0 });
+    expect(lines.join('\n')).toContain('Holding test.throwing: ');
+    expect(lines.join('\n')).toContain(one.says);
+    expect(lines.join('\n')).not.toContain('undefined');
+    if (one.encrypted) expect(lines.join('\n')).not.toContain(SECRET);
+  });
+
+  it('keeps the own properties of what an Encrypter threw at a dispatch out of the failed job that dispatches', async () => {
+    class Sealed {
+      static readonly job = 'test.sealed';
+      static readonly schema = v.object({});
+      static readonly encrypted = true;
+      handle(): void {}
+    }
+
+    class Sends {
+      static readonly job = 'test.sends';
+      static readonly schema = v.object({});
+      static readonly tries = 1;
+
+      async handle(): Promise<void> {
+        await application.container.make(Queue).dispatch(Sealed, {});
+      }
+    }
+    const application = await app({ modules: [{ name: 'test', jobs: [Sealed, Sends] }] });
+
+    await using _ = application;
+    const spy = vi.spyOn(application.container.make(QueueConnections), 'cipher').mockResolvedValue({
+      encrypt: () => Promise.reject(Object.assign(new Error('the key service said no'), { config: { data: SECRET } })),
+      decrypt: async (payload: string) => payload,
+    });
+
+    onTestFinished(() => spy.mockRestore());
+    await application.container.make(Queue).dispatch(Sends, {});
+
+    expect(await run(application)).toMatchObject({ failed: 1 });
+    const [failed] = await application.container.make(QueueConnections).failed().all();
+
+    expect(failed!.exception).toContain('The payload of test.sealed could not be encrypted: the key service said no');
+    expect(failed!.exception).not.toContain(SECRET);
+    expect(failed!.exception).not.toContain('"config"');
+  });
+
+  it('keeps a text that an Encrypter threw as a string in the reason of a payload that could not be read', async () => {
+    const Job = throwing(true, () => {
+      throw new Error('never read');
+    });
+
+    await using application = await app({ modules: [{ name: 'test', jobs: [Job] }] });
+    const driver = new MemoryQueueDriver({ clock: application.container.make(Clock) });
+    const failed = new MemoryFailedJobStore();
+    const runner = new JobRunner(application.container, application.container.make(JobRegistry), async () => ({
+      encrypt: async (plaintext: string) => plaintext,
+      decrypt: () => Promise.reject('the key store is down'),
+    }));
+    const reading = new Worker({
+      driver,
+      connection: 'memory',
+      runner,
+      failed,
+      clock: application.container.make(Clock),
+      logger: silent,
+    });
+
+    await push(application, driver, 'test.throwing', 'AAAA', { encrypted: true });
+
+    expect(await reading.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ failed: 1 });
+    expect((await failed.all())[0]!.exception).toContain(
+      'The encrypted payload of test.throwing could not be read: the key store is down',
+    );
+  });
+
+  it('runs an encrypted job with what an async transform in a pipe that is not async gives', async () => {
+    const got: unknown[] = [];
+
+    class Later {
+      static readonly job = 'test.later';
+      static readonly schema = v.pipe(
+        v.object({ code: v.string() }),
+        v.transform(async (data) => ({ code: `INV-${data.code}` })),
+      );
+
+      static readonly encrypted = true;
+      handle(payload: unknown): void {
+        got.push(payload);
+      }
+    }
+    await using application = await app({ modules: [{ name: 'test', jobs: [Later] }] });
+
+    await application.container.make(Queue).dispatch(Later, { code: '7' });
+
+    expect(await run(application)).toMatchObject({ processed: 1, failed: 0, released: 0 });
+    expect(got).toStrictEqual([{ code: 'INV-7' }]);
+  });
+
+  it.each([
+    { name: 'undefined', message: undefined, says: 'undefined' },
+    { name: 'an object', message: { code: 1 }, says: '[object Object]' },
+  ])('fails after six hours a job whose schema throws an error with a message that is $name', async (one) => {
+    const Job = throwing(false, () => {
+      throw Object.assign(new Error('x'), { message: one.message });
+    });
+
+    await using application = await app({ modules: [{ name: 'test', jobs: [Job] }] });
+
+    await application.container.make(Queue).dispatch(Job, 'x');
+    expect(await run(application)).toMatchObject({ released: 1, failed: 0 });
+    application.clock.travel({ hours: 7 });
+
+    expect(await run(application)).toMatchObject({ failed: 1 });
+    const [failed] = await application.container.make(QueueConnections).failed().all();
+
+    expect(failed!.exception).toContain(`${one.says} No worker could run it within 6 hours.`);
+  });
+
+  it.each([
+    { name: 'an encrypted job', encrypted: true },
+    { name: 'a plain job', encrypted: false },
+  ])('shows the text of what toJSON() threw only for a plain job: $name', async ({ encrypted }) => {
+    class Unwritable {
+      static readonly job = 'test.unwritable';
+      static readonly schema = v.any();
+      static readonly encrypted = encrypted;
+      handle(): void {}
+    }
+    await using application = await app({ modules: [{ name: 'test', jobs: [Unwritable] }] });
+    const error = await application.container
+      .make(Queue)
+      .dispatch(Unwritable, {
+        toJSON(): never {
+          throw new Error(SECRET);
+        },
+      })
+      .then(
+        () => undefined,
+        (thrown: unknown) => thrown,
+      );
+
+    expect(error).toBeInstanceOf(JobPayloadError);
+    expect((error as Error).cause).toBeUndefined();
+    if (encrypted) {
+      expect((error as Error).message).toContain(
+        'The payload of test.unwritable cannot be stored as JSON (a cycle, a BigInt or a throwing toJSON()).',
+      );
+      expect(inspect(error, { showHidden: true })).not.toContain(SECRET);
+    } else {
+      expect((error as Error).message).toContain(`cannot be stored as JSON: ${SECRET}`);
+    }
+  });
+
+  it.each([
+    { name: 'a dispatch', send: (queue: Queue, Job: JobClass) => queue.dispatch(Job, SECRET as never) },
+    { name: 'a batch', send: (queue: Queue, Job: JobClass) => queue.batch([[Job, SECRET as never]]) },
+  ])('throws the class only on the sync connection: $name', async (one) => {
+    expect(() => JSON.parse(SECRET)).toThrow(SECRET);
+    const Job = throwing(true, (value) => JSON.parse(value) as never);
+
+    await using application = await app({ env: { QUEUE_DRIVER: 'sync' }, modules: [{ name: 'test', jobs: [Job] }] });
+    const error = await one.send(application.container.make(Queue), Job).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(QueueError);
+    expect((error as Error).message).toContain('The static schema of test.throwing threw (SyntaxError).');
+    expect(inspect(error, { showHidden: true })).not.toContain(SECRET);
   });
 });
