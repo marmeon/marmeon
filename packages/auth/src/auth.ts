@@ -1243,6 +1243,18 @@ export class Auth {
 
     // A session id (and CSRF token) handed out before sign-in must not survive it: session fixation.
     this.#session.regenerate();
+    // The cookie before the fields: a jar that refuses it throws here, and the new sign-in is nowhere in the session.
+    if (token !== undefined && expiresAt !== undefined) {
+      // Bound: a failed save expires it. A sign-in by the remember-me cookie sets its rotated cookie in `#fromRememberCookie`, unbound —
+      // it is the only one that keeps working.
+      const { secure, sameSite } = this.#sessionConfig;
+
+      this.#session.bindCookie(this.#rememberCookie, { secure, sameSite });
+      this.#setCookie(token, expiresAt);
+      if (made !== undefined) made.token = token;
+    }
+
+    this.#forgetUser();
     this.#change(
       'signedIn',
       () => ({
@@ -1257,16 +1269,6 @@ export class Auth {
       !viaRemember,
     );
     this.#verified = credentials;
-    if (token !== undefined && expiresAt !== undefined) {
-      // Bound: a failed save expires it. A sign-in by the remember-me cookie sets its rotated cookie in `#fromRememberCookie`, unbound —
-      // it is the only one that keeps working.
-      const { secure, sameSite } = this.#sessionConfig;
-
-      this.#session.bindCookie(this.#rememberCookie, { secure, sameSite });
-      this.#setCookie(token, expiresAt);
-      if (made !== undefined) made.token = token;
-    }
-
     this.#user = Promise.resolve(user);
     // Another person may sit at this browser now: pages kept from before the sign-in must not come back.
     // (A remember-me sign-in continues the same person's session — no reload for that.)
@@ -1300,6 +1302,7 @@ export class Auth {
     const previous = this.#ownSignIn();
 
     this.#session.regenerate();
+    this.#forgetUser();
     this.#change('held', () => ({
       pending: {
         id: idOf(credentials.user),
@@ -1312,7 +1315,6 @@ export class Auth {
         factors,
       },
     }));
-    this.#forgetUser();
     // Pages of the person before may still be in the browser; the next person is at the keyboard (as at sign-in).
     this.#history.clear();
     // Everything above ran before the first await: the session is held back whatever the store does.

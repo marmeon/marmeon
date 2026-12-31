@@ -1,6 +1,6 @@
 import type { Session } from '@marmeon/session';
 import { APP_GUARD_NAMES } from './guard-names.ts';
-import { changeSignIn, SIGN_IN_FIELDS, type SignInFields } from './session-keys.ts';
+import { changeSignIn, SIGN_IN_FIELDS, type SignInChange, type SignInFields } from './session-keys.ts';
 
 declare const session: Session;
 
@@ -41,3 +41,16 @@ changeSignIn(session, 'signedIn', APP_GUARD_NAMES, () => ({ ...written, confirme
 changeSignIn(session, 'takenBack', APP_GUARD_NAMES, () => ({}));
 // @ts-expect-error `id` is forgotten at `takenBack`
 changeSignIn(session, 'takenBack', APP_GUARD_NAMES, () => ({ id: 1 }));
+
+changeSignIn(session, 'dated', APP_GUARD_NAMES, () => ({ signedInAt: 1 }));
+// @ts-expect-error `twoFactorAt` is kept at `dated`
+changeSignIn(session, 'dated', APP_GUARD_NAMES, () => ({ signedInAt: 1, twoFactorAt: 1 }));
+
+// A change that is not known yet needs what any of them would write.
+declare const either: 'signedIn' | 'held';
+declare const anyChange: SignInChange;
+
+// @ts-expect-error `signedIn` and `held` write fields
+changeSignIn(session, either, APP_GUARD_NAMES, () => ({}));
+// @ts-expect-error some changes write fields
+changeSignIn(session, anyChange, APP_GUARD_NAMES, () => ({}));

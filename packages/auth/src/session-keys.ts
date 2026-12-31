@@ -88,8 +88,9 @@ export interface AuthSessionKeys {
 type FieldRule = 'write' | 'write-or-forget' | 'forget' | 'keep';
 
 /**
- * `signedIn`: a sign-in, a restore by the remember-me cookie included. `held`: a right password that waits for its second factor.
- * `takenBack`: the sign-in this request just made is undone. `dated`: a session from before `signedInAt` was kept gets one.
+ * `signedIn`: a sign-in, a restore by the remember-me cookie included. `held`: a sign-in that waits for its second factor.
+ * `takenBack`: the sign-in this request just made is undone. `dated`: a session without `signedInAt` (from before it was kept, or
+ * made by `actingAs()`) gets one.
  */
 export type SignInChange = 'signedIn' | 'held' | 'takenBack' | 'dated';
 
@@ -107,7 +108,7 @@ export const SIGN_IN_FIELDS = {
   // A proof belongs to the account signed in when it was given: a caller with a new one writes it once the sign-in stands. At `dated`
   // it would predate the sign-in time written now, and the clock skew would let one from just before count.
   confirmedAt: { signedIn: 'forget', held: 'forget', takenBack: 'forget', dated: 'forget' },
-  // A restore writes these two, every other sign-in forgets those of the session before. At `dated` the token's end still bounds it.
+  // A restore writes `viaRemember` and `rememberUntil`, every other sign-in forgets those of the session before. At `dated` the token's end still bounds it.
   viaRemember: { signedIn: 'write-or-forget', held: 'forget', takenBack: 'forget', dated: 'keep' },
   signedInAt: { signedIn: 'write', held: 'forget', takenBack: 'forget', dated: 'write' },
   rememberUntil: { signedIn: 'write-or-forget', held: 'forget', takenBack: 'forget', dated: 'keep' },
@@ -123,7 +124,7 @@ export const SIGN_IN_FIELDS = {
 } as const satisfies SignInFields;
 
 type FieldsWith<C extends SignInChange, R extends FieldRule> = {
-  [F in keyof AuthSessionKeys]: (typeof SIGN_IN_FIELDS)[F][C] extends R ? F : never;
+  [F in keyof AuthSessionKeys]: [Extract<(typeof SIGN_IN_FIELDS)[F][C], R>] extends [never] ? never : F;
 }[keyof AuthSessionKeys];
 
 /** The values a change needs: every field it writes, and none it forgets or keeps. */
@@ -171,8 +172,9 @@ export function writeAuth<K extends keyof AuthSessionKeys>(
 }
 
 /**
- * Applies `change` to the sign-in fields of the guard `names`, as {@link SIGN_IN_FIELDS} says. It forgets before it asks `values`, so a
- * value that cannot be computed leaves nobody signed in; `session.regenerate()` is the caller's. `completes` is that of {@link writeAuth}.
+ * Applies `change` to the sign-in fields of the guard `names`, as {@link SIGN_IN_FIELDS} says. It forgets before it asks `values`, so at
+ * `signedIn` and `held` a value that cannot be computed leaves nobody signed in; `session.regenerate()` is the caller's. `completes` is
+ * that of {@link writeAuth}.
  */
 export function changeSignIn<C extends SignInChange>(
   session: Session,

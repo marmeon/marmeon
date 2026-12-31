@@ -23,6 +23,7 @@ import {
   UserProvider,
   type AuthUser,
 } from './index.ts';
+import { SessionFingerprints } from './fingerprint.ts';
 import { DatabaseSignIns } from './sign-ins.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
@@ -70,8 +71,56 @@ const NAMES: Record<Who, GuardNames> = { app: APP_GUARD_NAMES, office: guardName
 const SIGN_INS: Record<Who, string> = { app: 'sign_ins', office: 'office_sign_ins' };
 const USERS = { app, office };
 
+/** Actions that ask `user()` before and after one change, in one request; `elsewhere` changes the account's session key. */
+async function ask(
+  auth: Auth,
+  user: AuthUser,
+  action: string,
+  elsewhere: () => void,
+): Promise<Record<string, unknown> | undefined> {
+  const id = async () => (await auth.user())?.id ?? null;
+
+  switch (action) {
+    case 'held-and-ask': {
+      const before = await id();
+      const done = await auth.attempt('ada@example.com', 'secret');
+
+      return { before, held: !done.ok && done.error.kind, after: await id() };
+    }
+
+    case 'ended-and-ask': {
+      const before = await id();
+
+      elsewhere();
+
+      return { before, rotated: await auth.updateSessionKey(), after: await id() };
+    }
+
+    case 'sign-in-and-rotate':
+      await auth.signIn(user);
+
+      return { rotated: await auth.updateSessionKey() };
+    case 'unbound-and-ask': {
+      const before = await id();
+
+      vi.spyOn(SessionFingerprints.prototype, 'of').mockImplementation(() => {
+        throw new Error('no fingerprint');
+      });
+      const threw = await auth.signIn(user).then(
+        () => undefined,
+        (error: Error) => error.message,
+      );
+
+      return { before, threw, after: await id() };
+    }
+
+    default:
+      return undefined;
+  }
+}
+
 /** One action of a guard's `Auth`, named by the request: both guards run the same ones. A throw is answered, so the session is saved. */
-async function act(auth: Auth, user: AuthUser, ctx: HttpContext): Promise<Record<string, unknown>> {
+async function act(auth: Auth, user: AuthUser, ctx: HttpContext, elsewhere: () => void): Promise<Record<string, unknown>> {
   const body = (await ctx.input()) as { remember?: boolean; answers?: boolean[] };
 
   try {
@@ -97,7 +146,7 @@ async function act(auth: Auth, user: AuthUser, ctx: HttpContext): Promise<Record
 
         return { ok: true };
       default:
-        return { error: 'unknown' };
+        return (await ask(auth, user, ctx.request.headers.get('x-action')!, elsewhere)) ?? { error: 'unknown' };
     }
   } catch (error) {
     return { threw: (error as Error).message };
@@ -112,7 +161,7 @@ class AppAct extends Controller {
   }
 
   handle(ctx: HttpContext) {
-    return act(this.#auth, app.rows.get(1)!.user, ctx);
+    return act(this.#auth, app.rows.get(1)!.user, ctx, () => void (app.rows.get(1)!.key = 'another-key'));
   }
 }
 
@@ -125,7 +174,9 @@ class OfficeAct extends Controller {
   }
 
   handle(ctx: HttpContext) {
-    return act(this.#auth as never as Auth, office.rows.get(1)!.user as never, ctx);
+    const elsewhere = () => void (office.rows.get(1)!.key = 'another-key');
+
+    return act(this.#auth as never as Auth, office.rows.get(1)!.user as never, ctx, elsewhere);
   }
 }
 
@@ -272,7 +323,7 @@ async function boot() {
     return rows[0]!.id;
   };
 
-  return { send, jar, stored, edit, rowId, store };
+  return { send, jar, stored, edit, rowId, store, db };
 }
 
 type Booted = Awaited<ReturnType<typeof boot>>;
@@ -572,6 +623,70 @@ describe.each(['app', 'office'] as const)('what a change of the sign-in of the %
       pending: { ...waiting(stateOf(before, names).password), remember: true },
       ...W,
     });
+    expectRestUntouched(after, before, who);
+  });
+
+  it('user() knows nobody in the request whose sign-in is held', async () => {
+    const booted = await boot();
+
+    await filled(booted, who);
+    factorAnswers = [TOTP];
+    expect(await booted.send(who, 'held-and-ask')).toEqual({ before: 1, held: 'two-factor-required', after: null });
+  });
+
+  it('user() knows nobody in the request whose updateSessionKey() finds the session over', async () => {
+    const booted = await boot();
+
+    await filled(booted, who);
+    expect(await booted.send(who, 'ended-and-ask')).toEqual({ before: 1, rotated: false, after: null });
+  });
+
+  it('updateSessionKey() works in the request that signed in', async () => {
+    const booted = await boot();
+
+    expect(await booted.send(who, 'sign-in-and-rotate')).toEqual({ rotated: true });
+  });
+
+  /** A remember-me token the cookie jar refuses to queue. */
+  const refuseToken = () => vi.spyOn(DatabaseSignIns.prototype, 'issueToken').mockResolvedValue(null as never);
+
+  it('a remember-me cookie the jar refuses leaves the former sign-in as it was, and no new row', async () => {
+    const booted = await boot();
+    const before = await filled(booted, who);
+    const row = await booted.rowId(who);
+
+    refuseToken();
+    expect(await booted.send(who, 'attempt', { remember: true })).toEqual({ threw: expect.any(String) });
+    const after = await booted.stored();
+
+    expect(stateOf(after, names)).toStrictEqual(stateOf(before, names));
+    expect(await booted.rowId(who)).toBe(row);
+    expectRestUntouched(after, before, who);
+  });
+
+  it('a remember-me cookie the jar refuses leaves a guest without any sign-in field', async () => {
+    const booted = await boot();
+
+    expect(await booted.send(otherOf(who), 'attempt')).toEqual({ ok: true });
+    const before = await booted.stored();
+
+    refuseToken();
+    expect(await booted.send(who, 'attempt', { remember: true })).toEqual({ threw: expect.any(String) });
+    const after = await booted.stored();
+
+    expect(stateOf(after, names)).toStrictEqual({});
+    expect(await booted.db.selectFrom(SIGN_INS[who]).select('id').execute()).toEqual([]);
+    expectRestUntouched(after, before, who);
+  });
+
+  it('a sign-in whose fingerprint cannot be computed leaves nobody, in the session and in the request', async () => {
+    const booted = await boot();
+    const before = await filled(booted, who);
+
+    expect(await booted.send(who, 'unbound-and-ask')).toEqual({ before: 1, threw: 'no fingerprint', after: null });
+    const after = await booted.stored();
+
+    expect(stateOf(after, names)).toStrictEqual(W);
     expectRestUntouched(after, before, who);
   });
 
