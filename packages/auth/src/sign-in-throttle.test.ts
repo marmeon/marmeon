@@ -19,7 +19,7 @@ import {
   type AuthUser,
   type PasswordHash,
 } from './index.ts';
-import { guardNames } from './guard-names.ts';
+import { APP_GUARD_NAMES, guardNames } from './guard-names.ts';
 import { SignInThrottle } from './sign-in-throttle.ts';
 import type { Clock, Logger } from '@marmeon/core';
 import { openRoutes } from './test-helpers/open-routes.ts';
@@ -621,6 +621,77 @@ describe('SignInThrottle', () => {
   describe('device cookies', () => {
     const issue = (throttle: SignInThrottle, id = 1, sessionKey: string | null = 'key-one') =>
       throttle.issueDevice(credentials(id, sessionKey))!;
+
+    it.each([
+      {
+        guard: 'app',
+        names: APP_GUARD_NAMES,
+        // Computed outside this code. A changed value ends what apps have signed: a new format, never an update of the literal.
+        proof: {
+          old: 'gxC0hupKGKlTNHO5MEqseYoXstOJ_xFtRaI30QhdcE4',
+          new: 'mfMoSOwI4pHFtt8s6YuPhb4gr66ixDpxR56Xdo1xTBQ',
+        },
+        deviceKey: {
+          old: 'f1c23de5f3ce79cb3ca39664101bedaf04de1d311fa322ab0833dd91d3e73600',
+          new: '2aac1bcf11231e4478fa871e7072bace8bb7612cc4bbe28c98b191aa69735a0e',
+        },
+      },
+      {
+        guard: 'office',
+        names: guardNames('office'),
+        proof: {
+          old: 'Mq1Dhp_OuWPEgD2WqNCsfX135wGM8kVAwVWdszwEuzI',
+          new: '_PoM9HXBDbhLwXztBPdY-lqWdYJQu7tcumVSwOmD6J8',
+        },
+        deviceKey: {
+          old: 'c26c75e25d2a03015cc1c73205cc036ceb5e3ab58c6729acbf4fd27d73110f6a',
+          new: '8325c60d4d7272647880c1789f2c97db821d3f73f59e02433f9eb57cb2503fb7',
+        },
+      },
+    ])('are signed as they always were, under APP_KEY and a previous one ($guard guard)', ({ names, proof, deviceKey }) => {
+      const [OLD, NEW, OTHER] = [7, 9, 5].map((fill) => new Uint8Array(32).fill(fill)) as [
+        Uint8Array<ArrayBuffer>,
+        Uint8Array<ArrayBuffer>,
+        Uint8Array<ArrayBuffer>,
+      ];
+      const fixed = { now: () => 1_800_000_000_000 } as Clock;
+      const under = (key: Uint8Array<ArrayBuffer>, previousKeys: Uint8Array<ArrayBuffer>[] = []) =>
+        new SignInThrottle(fake().limiter, { key, previousKeys }, config, session, fixed, logger, names);
+      const account = credentials(7, 'k'.repeat(43));
+      // ["7","AAECAwQFBgcICQoLDA0ODw",1800000000]
+      const payload = 'WyI3IiwiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EdyIsMTgwMDAwMDAwMF0';
+      const old = under(OLD);
+      const rotated = under(NEW, [OTHER, OLD]);
+      const renewed = under(NEW);
+      const cookie = [payload, proof.old].join('.');
+
+      expect(old.deviceNonce(cookie, account)).toBe('AAECAwQFBgcICQoLDA0ODw');
+      expect(rotated.deviceNonce(cookie, account), 'rotated accepts the OLD value').toBe('AAECAwQFBgcICQoLDA0ODw');
+      expect(rotated.deviceNonce([payload, proof.new].join('.'), account), 'rotated accepts the NEW value').toBe(
+        'AAECAwQFBgcICQoLDA0ODw',
+      );
+      expect(renewed.deviceNonce(cookie, account), 'NEW alone refuses the OLD value').toBeUndefined();
+      expect(renewed.deviceNonce([payload, proof.new].join('.'), account)).toBe('AAECAwQFBgcICQoLDA0ODw');
+
+      // An issued cookie holds a random nonce: its proof is checked against the literal derived key.
+      for (const [throttle, hex] of [
+        [old, deviceKey.old],
+        [rotated, deviceKey.new],
+      ] as const) {
+        const [issued, mac] = throttle.issueDevice(account)!.value.split('.') as [string, string];
+
+        expect(JSON.parse(Buffer.from(issued, 'base64url').toString())).toEqual([
+          '7',
+          expect.stringMatching(/^[\w-]{22}$/),
+          1_800_000_000,
+        ]);
+        expect(mac, 'the current key signs').toBe(
+          createHmac('sha256', Buffer.from(hex, 'hex'))
+            .update(`marmeon-auth-device-v1:${JSON.stringify([issued, account.sessionKey])}`)
+            .digest('base64url'),
+        );
+      }
+    });
 
     it('are accepted for exactly the account and session key they were issued for', () => {
       const throttle = make(fake().limiter);

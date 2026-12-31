@@ -191,6 +191,52 @@ describe('UrlSigner', () => {
     expect(fixture.hasValidSignature(`${withExpiry}&expires=1900000001`)).toBe(false);
   });
 
+  it('signs with APP_KEY and verifies a link of a previous key, byte for byte', () => {
+    const fixed = new TestClock();
+
+    fixed.freeze(1_800_000_000_000);
+    const [OLD, NEW, OTHER] = [7, 9, 5].map((fill) => Buffer.alloc(32, fill)) as [Buffer, Buffer, Buffer];
+    const under = (key: Buffer, previousKeys: Buffer[] = []) =>
+      new UrlSigner(router, { key, previousKeys } as unknown as EncryptionConfig, fixed);
+    const rotated = under(NEW, [OTHER, OLD]);
+    const renewed = under(NEW);
+    // Computed outside this code. A changed value ends what apps have signed: a new format, never an update of the literal.
+    const oldExpiring =
+      '/email/verify/7/abc?ref=mail&expires=1900000000&signature=94b1b886e19ca3c1f3405f5b5e6d67dfba7df886bd0a2e87bc4b5a46b2137593';
+    const oldForever = '/email/verify/7/abc?signature=9922f45ba375c7653f06ff1747985ef21ecde5d0af26ae74f075748dc3e59bbb';
+    const newExpiring =
+      '/email/verify/7/abc?ref=mail&expires=1900000000&signature=89a2dbad5cf101f856fbab3fa6bf682316c36abbcfb6b5fe37fa3aafdee7157c';
+    const newForever = '/email/verify/7/abc?signature=bef786833c63b9b14b79c307d917ee9bb1151a6dc9184a80d9476d0d36a3e7a7';
+    const expiring = (signer: UrlSigner) =>
+      signer.signedRoute('verify', { id: 7, hash: 'abc', ref: 'mail' }, { expiresIn: 100_000_000 });
+    const forever = (signer: UrlSigner) => signer.foreverSignedRoute('verify', { id: 7, hash: 'abc' });
+
+    expect(expiring(rotated), 'rotated makes the NEW value').toBe(newExpiring);
+    expect(forever(rotated), 'rotated makes the NEW value').toBe(newForever);
+    expect(expiring(renewed)).toBe(newExpiring);
+    expect(forever(renewed)).toBe(newForever);
+    expect(rotated.hasValidSignature(oldExpiring), 'rotated accepts the OLD value').toBe(true);
+    expect(rotated.hasValidSignature(oldForever, { forever: true }), 'rotated accepts the OLD value').toBe(true);
+    expect(rotated.hasValidSignature(newExpiring), 'rotated accepts the NEW value').toBe(true);
+    expect(rotated.hasValidSignature(newForever, { forever: true }), 'rotated accepts the NEW value').toBe(true);
+    expect(renewed.hasValidSignature(oldExpiring), 'NEW alone refuses the OLD value').toBe(false);
+    expect(renewed.hasValidSignature(oldForever, { forever: true }), 'NEW alone refuses the OLD value').toBe(false);
+  });
+
+  it('encodes the query it signs the one way, under APP_KEY and a previous key', () => {
+    const fixed = new TestClock();
+
+    fixed.freeze(1_800_000_000_000);
+    const [OLD, NEW] = [7, 9].map((fill) => Buffer.alloc(32, fill)) as [Buffer, Buffer];
+    const rotated = new UrlSigner(router, { key: NEW, previousKeys: [OLD] } as unknown as EncryptionConfig, fixed);
+    const link = '/email/verify/7/abc?ref=a+b%2Bc%40%C3%BC%7E*&expires=1900000000&signature=';
+    const oldLink = `${link}eb82888ed0d7f080665432d472afa65e5667ea2d80a3097ab8d93cd67f51bc20`;
+    const newLink = `${link}f6bce5436c364fdad6059c2821d401f43fe335ba81423f34a15e80c658e7671a`;
+
+    expect(rotated.signedRoute('verify', { id: 7, hash: 'abc', ref: 'a b+c@ü~*' }, { expiresIn: 100_000_000 })).toBe(newLink);
+    expect(rotated.hasValidSignature(oldLink), 'rotated accepts the OLD value').toBe(true);
+  });
+
   it('signs a path without a route name: query and expiry signed, path as given', () => {
     clock.freeze();
     const url = signer(KEY).signedPath('/_marmeon/storage/local/exports/7%20a.json', {

@@ -607,6 +607,9 @@ of that directory and checks that the code still reads it, or refuses it once it
 fixture nobody tests cannot sit there. The directory is append-only from the first release that ships a fixture: a new version adds a
 fixture and leaves the old ones, but a fixture that no release has shipped yet may still change or go.
 Only a version that was once supported gets a fixture; data without the mark is a negative case written inside the test.
+A signature under a key derived from `APP_KEY` (signed URLs, live and upload tokens, session fingerprints, reset seals,
+device cookies) has no fixture file of its own, so its known values stand as literals in its package's tests, under the current and a previous
+key (the session epoch: the current key only); changing such a literal is a change of format.
 "api label" asks for `breaking` (or `hardening`, for a security hardening) when a pull request changes, renames or deletes a file under `formats/` that a release ships: any
 `vMAJOR.MINOR.PATCH` tag (no pre-release) contains it, or the last release commit of the base does, which counts before its tag exists.
 A new file and a file no release contains are free. When the check finds no release tag (no tags, a shallow checkout) every file

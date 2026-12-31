@@ -93,6 +93,33 @@ describe('live tokens — the answer that declares a channel signs it for its se
     expect(rotated.sign(ADA, 'users.1')).not.toBe(old.sign(ADA, 'users.1'));
   });
 
+  it('writes the tokens and account scopes it always wrote, under APP_KEY and a previous key', () => {
+    const [OLD, NEW, OTHER] = [7, 9, 5].map((fill) => new Uint8Array(32).fill(fill)) as [Uint8Array, Uint8Array, Uint8Array];
+    const old = new LiveTokens(liveKeys(OLD));
+    const rotated = new LiveTokens(liveKeys(NEW, [OTHER, OLD]));
+    const renewed = new LiveTokens(liveKeys(NEW));
+    // Computed outside this code. A changed value ends what apps have signed: a new format, never an update of the literal.
+    const oldToken = 'v618B2m3zB5c9l43gBaNXSf_-tpUmYejz1v2Fe_PJLo';
+    const newToken = 'x-wsLrFJ9v7E3f8GTshN4MsvLYB_aiHWqNJ0La0bHBE';
+    const oldScope = 'a:iayBi9vUIKIZcP-cV3sZvS6m7taqo5pdAWRAEK791h0';
+    const newScope = 'a:-TecK692eb_HoL3TqvSz7UtcoshY6U2SGHnyedTbhLE';
+
+    expect(old.sign(ADA, 'users.1')).toBe(oldToken);
+    expect(rotated.sign(ADA, 'users.1'), 'rotated makes the NEW value').toBe(newToken);
+    expect(rotated.verify(ADA, 'users.1', oldToken), 'rotated accepts the OLD value').toBe(true);
+    expect(rotated.verify(ADA, 'users.1', newToken), 'rotated accepts the NEW value').toBe(true);
+    expect(renewed.verify(ADA, 'users.1', oldToken), 'NEW alone refuses the OLD value').toBe(false);
+
+    expect(old.accountScope('account-scope-of-ada-1')).toBe(oldScope);
+    expect(rotated.accountScope('account-scope-of-ada-1'), 'rotated makes the NEW value').toBe(newScope);
+    const scopes = rotated.accountScopes('account-scope-of-ada-1');
+
+    expect(scopes).toHaveLength(3);
+    expect(scopes[0]).toBe(newScope);
+    expect(scopes[2], 'rotated reaches the OLD scope').toBe(oldScope);
+    expect(renewed.accountScopes('account-scope-of-ada-1')).toEqual([newScope]);
+  });
+
   it('signs nothing without a session', () => {
     expect(() => tokens.for(() => undefined).sign('users.1')).toThrow(/this request has none/);
     // A read-only request (a guest's island) cannot start a session: no token — the subscription is left out, no error.
