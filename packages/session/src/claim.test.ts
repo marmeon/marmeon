@@ -236,6 +236,7 @@ describe.each(storeKinds)('session.claim() on the %s store', (kind) => {
     await store.destroy(key);
 
     expect(await session.claim('flow')).toEqual({ outcome: 'none' });
+    expect((await session.settle()).outcome).toBe('not-written');
     expect(await store.read(key)).toBeUndefined();
   });
 
@@ -307,8 +308,75 @@ describe('session.claim() on a store that fails or does not let it write', () =>
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await current.close();
   });
+
+  /** A request whose claim failed — its write threw, or met a conflict in every round; its later writes go through. */
+  async function failedClaim(failure: 'throws' | 'unwritable') {
+    const { id, key } = await seeded(current.store);
+    let failing = true;
+    const flaky = wrapped(current.store, {
+      write: async (...args) => {
+        if (!failing) return current.store.write(...args);
+        if (failure === 'throws') throw new Error('store down');
+
+        return 'conflict';
+      },
+    });
+    const session = await load(flaky, id);
+
+    // No pauses between the rounds: the 64 of them take no time.
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    if (failure === 'throws') await expect(session.claim('flow')).rejects.toThrow('store down');
+    else expect(await session.claim('flow')).toEqual({ outcome: 'unwritable' });
+    failing = false;
+
+    return { id, key, session };
+  }
+
+  it.each(['throws', 'unwritable'] as const)(
+    'keeps a new value another request stores after a claim that failed (%s)',
+    async (failure) => {
+      const { id, key, session } = await failedClaim(failure);
+      const other = await load(current.store, id);
+
+      other.put('flow', { state: 'new' });
+      await other.settle();
+      session.put('mine', 1);
+      await session.settle();
+
+      expect(await storedData(current.store, key)).toEqual({ kept: 'yes', mine: 1, flow: { state: 'new' } });
+    },
+  );
+
+  it.each(['throws', 'unwritable'] as const)(
+    'removes the value at settle() after a claim that failed (%s) with no other write: nobody is handed it',
+    async (failure) => {
+      const { id, key, session } = await failedClaim(failure);
+
+      await session.settle();
+
+      expect(await storedData(current.store, key)).toEqual({ kept: 'yes' });
+      expect(await (await load(current.store, id)).claim('flow')).toEqual({ outcome: 'none' });
+    },
+  );
+
+  it.each(['throws', 'unwritable'] as const)(
+    'leaves the value stored after a claim that failed (%s) when another request saved something else: a later one can claim it',
+    async (failure) => {
+      const { id, key, session } = await failedClaim(failure);
+      const other = await load(current.store, id);
+
+      other.put('theirs', 2);
+      await other.settle();
+      session.put('mine', 1);
+      await session.settle();
+
+      expect(await storedData(current.store, key)).toEqual({ flow: FLOW, kept: 'yes', mine: 1, theirs: 2 });
+      expect(await (await load(current.store, id)).claim('flow')).toEqual({ outcome: 'claimed', value: FLOW });
+    },
+  );
 
   it("throws the store's error and hands out nothing", async () => {
     const { id } = await seeded(current.store);

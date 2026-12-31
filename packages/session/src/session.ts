@@ -365,8 +365,9 @@ export class Session {
    * requests that loaded the value, at most one is handed it (a value the store never had is handed out without a write). A request
    * that loaded the value and gives the session a new id saves its own copy there. `pull()` changes only this request's copy until
    * the session is saved, so two requests can both be handed the value. A throw of the store, the codec
-   * or a `block()` lock passes through, and the value is not handed out. Once `settle()` has begun it is `unwritable`. What other
-   * requests stored meanwhile is not merged into this request's data here: `settle()` does that.
+   * or a `block()` lock passes through, and the value is not handed out. After a throw or `unwritable` it can still be stored, and a
+   * later request can claim it. Once `settle()` has begun it is `unwritable`. What other requests stored meanwhile is not merged into
+   * this request's data here: `settle()` does that. Await one claim before the next: of two at once, one may find nothing.
    * @internal
    */
   async claim(key: string): Promise<SessionClaim> {
@@ -386,6 +387,12 @@ export class Session {
     const lifetime = this.#config.lifetimeMinutes * 60;
     const deadline = performance.now() + (this.#lease ? BLOCKED_WRITE_BACK_MS : WRITE_BACK_CEILING_MS);
     let current = { data: loaded, version: this.#version! };
+    // The key leaves the loaded payload too, before anything can fail: the merge of `settle()` then keeps what is stored under it —
+    // a new value of another request — instead of removing it. Nothing else is merged before `settle()`: merged earlier, another
+    // request's flash data would be aged away with this one's, and objects the route holds would be replaced.
+    const { [key]: _taken, ...base } = loaded;
+
+    this.#base = sealPayload(base);
 
     for (let attempt = 1; ; attempt++) {
       await this.#assertLease();
@@ -398,7 +405,6 @@ export class Session {
       if (result === 'written') {
         // After a lost race the version stays the loaded one: `settle()` meets the conflict and merges.
         if (attempt === 1) this.#version = current.version + 1;
-        this.#dropFromBase(key);
 
         return { outcome: 'claimed', value };
       }
@@ -410,25 +416,10 @@ export class Session {
       if (stored.kind === 'gone') return { outcome: 'none' };
       if (stored.kind === 'unreadable') return { outcome: 'unwritable' };
       // Taken by another request, or replaced by a new value: that one is not this request's to remove.
-      if (!Object.hasOwn(stored.data, key) || !isDeepStrictEqual(stored.data[key], loaded[key])) {
-        this.#dropFromBase(key);
-
-        return { outcome: 'none' };
-      }
+      if (!Object.hasOwn(stored.data, key) || !isDeepStrictEqual(stored.data[key], loaded[key])) return { outcome: 'none' };
 
       current = stored;
     }
-  }
-
-  /**
-   * `claim()` took `key` out of this request's data, so it leaves the loaded payload too: the merge of `settle()` then keeps what is
-   * stored under it — a new value of another request — instead of removing it. Nothing else is merged before `settle()`: merged
-   * earlier, another request's flash data would be aged away with this one's, and objects the route holds would be replaced.
-   */
-  #dropFromBase(key: string): void {
-    const { [key]: _claimed, ...base } = this.#baseData();
-
-    this.#base = sealPayload(base);
   }
 
   forget(...keys: string[]): void {
