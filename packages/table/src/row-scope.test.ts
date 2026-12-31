@@ -321,3 +321,9 @@ describe.each(drivers)('a table holds its rows to one scope (%s)', (driver) => {
     });
   });
 });
+
+describe('rows.ts', () => {
+  it('exports no class: openTable is the only value that makes one, and the rest are small helpers', async () => {
+    expect(Object.keys(await import('./rows.ts')).sort()).toEqual(['fileColumnsOf', 'forbidden', 'keyNameOf', 'openTable']);
+  });
+});

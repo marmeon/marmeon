@@ -9,14 +9,6 @@ import {
   type CursorEncrypter,
   type SelectQuery,
 } from '@marmeon/database';
-import {
-  driverOf,
-  leaveOutSelections,
-  rowBoundsOf,
-  selectedExpression,
-  selectionsOf,
-  unknownDriver,
-} from '@marmeon/database/internal';
 import { SystemClock, type Clock, type Translator } from '@marmeon/core';
 import { json, RedirectResult, type JsonResult } from '@marmeon/http';
 import { ACTION_HEADER, isConflictResult, isJsonResult, isRedirectResult, PAGE_HEADER } from '@marmeon/http/internal';
@@ -35,22 +27,20 @@ import { fillPath, isResponse, matchParams, withoutLocale } from '@marmeon/route
 import * as v from 'valibot';
 import type { TableActionResult, TableColumn, TableData, TableExportEntry, TableFilter } from './client/index.ts';
 import { csvLine, CSV_BOM, isCsvDelimiter } from './csv.ts';
-import { isSchema, normalizeOptions } from './helpers.ts';
-import type {
-  ActionInputSource,
-  AnyBulkAction,
-  AnyColumn,
-  AnyFilter,
-  AnyRowAction,
-  KeyType,
-  AnyExport,
-  DataTable,
-  TableDefinition,
-  TableExportInfo,
-  TableProps,
-  TableVisibility,
-} from './define.ts';
-import { isText, parseState, queryKeys, stateQuery, TableQueryError, type TableState } from './state.ts';
+import { isSchema } from './helpers.ts';
+import type { ActionInputSource, KeyType, AnyExport, DataTable, TableDefinition, TableExportInfo, TableProps } from './define.ts';
+import {
+  fileColumnsOf,
+  forbidden,
+  keyNameOf,
+  openTable,
+  type OpenTable,
+  type RelationMetadata,
+  type Row,
+  type RowServices,
+  type TableView,
+} from './rows.ts';
+import { isText, queryKeys, stateQuery } from './state.ts';
 
 /** The request context a table's query needs. */
 export type ContextOfTable<T> = T extends DataTable<any, infer Ctx> ? Ctx : never;
@@ -100,41 +90,6 @@ export function endpointOf(route: RouteDefinition): { readonly definition: Table
   return found;
 }
 
-/** What one request may see of a table. */
-interface View {
-  /** The columns of the page the request may see — not the ones only the files have. */
-  readonly columns: readonly (readonly [string, AnyColumn])[];
-  /** Every column the request may see, the `exportOnly()` ones too (the page's first, then the file-only ones, each in the definition's order) — what a file draws its columns from. */
-  readonly fileColumns: readonly (readonly [string, AnyColumn])[];
-  readonly filters: readonly (readonly [string, AnyFilter])[];
-  readonly actions: readonly (readonly [string, AnyRowAction])[];
-  readonly bulk: readonly (readonly [string, AnyBulkAction])[];
-  readonly exports: readonly (readonly [string, AnyExport])[];
-  /** A column's label for this request: its text, or its function asked once with the request's translator; `null` without one. */
-  readonly label: (column: AnyColumn) => string | null;
-  /** The options a select or `has` filter allows for this request — computed once, on first ask; `undefined` for a filter without options. */
-  readonly options: (name: string) => Promise<ResolvedOptions | undefined>;
-}
-
-/** A filter's options for one request: as they are shown, and the values the URL may carry. */
-interface ResolvedOptions {
-  readonly values: readonly string[];
-  readonly labels: readonly string[];
-  readonly allowed: ReadonlySet<string>;
-}
-
-/** What `DataTables` reads of the schema's metadata to check a relation filter: the relations and the columns (without the secret ones) of each table. */
-export interface RelationMetadata {
-  readonly fresh: boolean;
-  readonly relations: { get(table: string): ReadonlyMap<string, { readonly table: string }> | undefined };
-  readonly columns: { get(table: string): readonly string[] | undefined };
-}
-
-/** The related-table column each `has` filter of a definition compares with, qualified (`profile_links.label`) — once the definition was checked against the schema. */
-const CHECKED = new WeakMap<TableDefinition, ReadonlyMap<string, string>>();
-
-type Row = Record<string, unknown>;
-
 const RowKey = v.union([
   v.pipe(v.number(), v.safeInteger()),
   v.pipe(v.string(), v.minLength(1), v.maxLength(200), v.check(isText, 'No NUL character or half of a surrogate pair.')),
@@ -151,14 +106,15 @@ const ActionBody = v.object({ key: RowKey, input: v.optional(v.unknown()) });
  * export visibility by policy) → **the state**, strictly parsed and checked against what is visible (a hidden column cannot be sorted,
  * searched or filtered by: 400) → **the projection** (only the visible columns and the key are selected) → the props (only those,
  * picked by name). Every endpoint starts again at the top — nothing the browser sends is trusted: an action's row is looked up in the
- * base query, its policy asked again.
+ * base query, its policy asked again. `rows.ts` holds that order up to the query: `authorize`, then the view, then a key or the
+ * checked state.
  */
 export class DataTables {
   readonly #db: Connection<any>;
   readonly #gate: () => Gate;
   readonly #resolve: ClassResolver;
   readonly #encrypter: () => CursorEncrypter;
-  readonly #metadata: (() => RelationMetadata) | undefined;
+  readonly #services: RowServices;
   readonly #translator: () => Translator | undefined;
   readonly #clock: () => Clock;
 
@@ -176,9 +132,9 @@ export class DataTables {
     this.#gate = gate;
     this.#resolve = resolve;
     this.#encrypter = encrypter;
-    this.#metadata = metadata;
     this.#translator = translator;
     this.#clock = clock;
+    this.#services = { db, gate, resolve, metadata, translator };
   }
 
   /**
@@ -190,15 +146,13 @@ export class DataTables {
     const context = ctx as unknown as HttpContext;
     const routes = this.#attached(definition, context);
 
-    await this.#authorizeTable(definition, context);
-    await this.#verify(definition, context);
-    assertQuerySchema(definition, context);
-    const view = await this.#view(definition, context);
-    const state = parseState(definition, new URL(context.request.url).searchParams);
+    const opened = await openTable(this.#services, definition, context);
 
-    await checkState(definition, state, view);
-    const filtered = this.#filtered(definition, context, state, view);
-    const projected = project(definition, filtered, view.columns);
+    await opened.verify();
+    assertQuerySchema(definition, context);
+    const view = await opened.view();
+    const matched = await view.matching(new URL(context.request.url).searchParams);
+    const { state } = matched;
     const keyName = keyNameOf(definition);
     let rows: Row[];
     let page: TableData['page'];
@@ -206,7 +160,7 @@ export class DataTables {
     if (definition.cursor) {
       const sort = state.sort!;
       const result = await cursorPaginate(
-        this.#db.selectFrom(projected.as('table_rows')).selectAll() as SelectQuery<any, any, Row>,
+        this.#db.selectFrom(matched.rows().as('table_rows')).selectAll() as SelectQuery<any, any, Row>,
         {
           column: sort.column,
           key: keyName,
@@ -222,7 +176,7 @@ export class DataTables {
       rows = result.data;
       page = { type: 'cursor', perPage: state.perPage, perPageOptions: definition.perPage, nextCursor: result.meta.nextCursor };
     } else {
-      const result = await paginate(this.#db, ordered(definition, projected, state, driverOf(this.#db)), {
+      const result = await paginate(this.#db, matched.inOrder(), {
         page: state.page,
         perPage: state.perPage,
       });
@@ -231,7 +185,7 @@ export class DataTables {
       page = { type: 'offset', perPageOptions: definition.perPage, ...result.meta };
     }
 
-    const picked = rows.map((row) => pick(row, view, keyName));
+    const picked = rows.map((row) => view.pick(row));
     const can = await this.#abilities(view.actions, picked);
     const keys = queryKeys(definition);
     const query = stateQuery(definition, state);
@@ -288,8 +242,10 @@ export class DataTables {
     const context = ctx as unknown as HttpContext;
     const routes = this.#attached(definition, context);
 
+    let opened: OpenTable;
+
     try {
-      await this.#authorizeTable(definition, context);
+      opened = await openTable(this.#services, definition, context);
     } catch (error) {
       if (error instanceof HttpError && (error.status === 403 || error.status === 404))
         return [] as unknown as TableProps<T>['exports'];
@@ -299,9 +255,9 @@ export class DataTables {
     const urls = this.#endpoints(definition, context, routes);
     const entries: TableExportEntry[] = [];
 
-    // One after another, as `#view()` does: a policy that queries must not open a connection per export at once.
+    // One after another, as `view()` does: a policy that queries must not open a connection per export at once.
     for (const [name, entry] of Object.entries(definition.exports)) {
-      if ((await this.#visible(entry.visibility, context)) && (await this.#namesAny(definition, entry, context)))
+      if ((await opened.visible(entry.visibility)) && (await this.#namesAny(opened, definition, entry)))
         entries.push({ name, format: 'csv', url: urls.export(name, {}), max: entry.limit });
     }
 
@@ -313,24 +269,23 @@ export class DataTables {
    * @internal
    */
   async runAction(definition: TableDefinition, name: string, ctx: HttpContext): Promise<unknown> {
-    await this.#authorizeTable(definition, ctx);
+    const opened = await openTable(this.#services, definition, ctx);
     const entry = Object.hasOwn(definition.actions, name) ? definition.actions[name]! : undefined;
 
     if (!entry) throw new HttpError(404);
-    if (!(await this.#visible(entry.visibility, ctx))) throw forbidden(); // a hidden action: refused when called directly too
+    if (!(await opened.visible(entry.visibility))) throw forbidden(); // a hidden action: refused when called directly too
     const body = await parseBody(ActionBody, ctx);
     const input = await this.#input(entry.inputSource, body.input, ctx);
-    const view = await this.#view(definition, ctx);
+    const view = await opened.view();
     // Parsed by the key's type first: a key that is none (text for an integer key) is no row — it never reaches the database.
     const key = parseKey(definition.keyType, body.key);
 
     if (key === undefined) throw new HttpError(404);
-    const keyName = keyNameOf(definition);
-    const found = await this.#rowWithKey(definition, ctx, view, key).executeTakeFirst();
+    const found = await view.rowWithKey(key).executeTakeFirst();
 
     // Not a row of this table for this user — another tenant's, gone, made up: the same 404 either way.
     if (!found) throw new HttpError(404);
-    const row = pick(found as Row, view, keyName);
+    const row = view.pick(found);
 
     if (entry.authorization) {
       const allowed = await this.#gate().allows(
@@ -359,17 +314,17 @@ export class DataTables {
    * @internal
    */
   async runBulk(definition: TableDefinition, name: string, ctx: HttpContext): Promise<unknown> {
-    await this.#authorizeTable(definition, ctx);
-    await this.#verify(definition, ctx);
+    const opened = await openTable(this.#services, definition, ctx);
+
+    await opened.verify();
     const entry = Object.hasOwn(definition.bulk, name) ? definition.bulk[name]! : undefined;
 
     if (!entry) throw new HttpError(404);
-    if (!(await this.#visible(entry.visibility, ctx))) throw forbidden(); // a hidden bulk action: refused when called directly too
+    if (!(await opened.visible(entry.visibility))) throw forbidden(); // a hidden bulk action: refused when called directly too
     const body = await parseBody(bulkBody(entry.limit), ctx);
     // Before any row is read: values the schema refuses never reach the database, whichever rows were chosen.
     const input = await this.#input(entry.inputSource, body.input, ctx);
-    const view = await this.#view(definition, ctx);
-    const keyName = keyNameOf(definition);
+    const view = await opened.view();
     let rows: Row[];
     let missing = 0;
 
@@ -377,18 +332,16 @@ export class DataTables {
       const keys = [...new Set(body.keys.map(String))];
       // Keys that do not parse by the key's type are no rows of the table: counted as missing, never sent to the database.
       const usable = [...new Set(keys.map((key) => parseKey(definition.keyType, key)).filter((key) => key !== undefined))];
-      const found = usable.length === 0 ? [] : await this.#rowsWithKeys(definition, ctx, view, usable).execute();
+      const found = usable.length === 0 ? [] : await view.rowsWithKeys(usable).execute();
 
-      rows = (found as Row[]).map((row) => pick(row, view, keyName));
+      rows = found.map((row) => view.pick(row));
       missing = keys.length - rows.length;
     } else {
       // A form without JavaScript sends `all=1` and posts to the bulk URL with the table's query; an action sends `{ all: true, query }`.
-      const state = parseState(definition, body.query ? Object.entries(body.query) : new URL(ctx.request.url).searchParams);
-
-      await checkState(definition, state, view);
-      const filtered = this.#filtered(definition, ctx, state, view);
+      const matched = await view.matching(body.query ? Object.entries(body.query) : new URL(ctx.request.url).searchParams);
       // At most max + 1: one more than allowed says "too many" without counting them all.
-      const found = await ordered(definition, project(definition, filtered, view.columns), state, driverOf(this.#db))
+      const found = await matched
+        .inOrder()
         .limit(entry.limit + 1)
         .execute();
 
@@ -398,7 +351,7 @@ export class DataTables {
         });
       }
 
-      rows = (found as Row[]).map((row) => pick(row, view, keyName));
+      rows = found.map((row) => view.pick(row));
     }
 
     let allowed = rows;
@@ -462,29 +415,25 @@ export class DataTables {
   async export(definition: TableDefinition, name: string, ctx: HttpContext): Promise<Response> {
     // Before every refusal of its own: a CDN that keeps one user's 403 would answer another user's export with it.
     ctx.cookies.markNeverStored();
-    await this.#authorizeTable(definition, ctx);
-    await this.#verify(definition, ctx);
+    const opened = await openTable(this.#services, definition, ctx);
+
+    await opened.verify();
     const entry = Object.hasOwn(definition.exports, name) ? definition.exports[name]! : undefined;
 
     if (!entry) throw new HttpError(404);
-    if (!(await this.#visible(entry.visibility, ctx))) throw forbidden(); // the export's own authorization
-    const view = await this.#view(definition, ctx);
+    if (!(await opened.visible(entry.visibility))) throw forbidden(); // the export's own authorization
+    const view = await opened.view();
     const fileColumns = fileColumnsOf(entry, view.fileColumns);
 
     // An export whose named columns are all hidden from this user is refused first: before the URL's state (whose options may query)
     // and before the count and the record.
     if (entry.chosen !== undefined && fileColumns.length === 0) throw forbidden();
-    const state = parseState(definition, new URL(ctx.request.url).searchParams);
-
-    await checkState(definition, state, view);
-    // The file's columns: those of its definition (or all) that this request may see; the sort column too when the file has none of it —
-    // the keyset needs it — selected and never written.
+    const matched = await view.matching(new URL(ctx.request.url).searchParams);
+    const { state } = matched;
+    // The file's columns: those of its definition (or all) that this request may see; the query selects the sort column too when the
+    // file has none of it (the keyset needs it), and it is never written.
     const names = fileColumns.map(([alias]) => alias);
-    const selecting =
-      state.sort && !names.includes(state.sort.column)
-        ? [...fileColumns, [state.sort.column, definition.columns[state.sort.column]!] as const]
-        : fileColumns;
-    const exported = project(definition, this.#filtered(definition, ctx, state, view, selecting), selecting);
+    const exported = matched.rows(names);
     // Before the count and the record: an answer that is no delimiter fails the export with nothing written down.
     const delimiter = await this.#delimiter(entry, ctx);
     const filename = await this.#filename(definition, name, entry, ctx);
@@ -578,27 +527,10 @@ export class DataTables {
 
   // --- the parts ----------------------------------------------------------------------------------------------------------
 
-  async #authorizeTable(definition: TableDefinition, ctx: HttpContext): Promise<void> {
-    if (definition.authorize && (await definition.authorize(ctx, this.#resolve)) !== true) throw forbidden();
-  }
-
-  async #visible(visibility: TableVisibility | undefined, ctx: HttpContext): Promise<boolean> {
-    if (!visibility) return true;
-    if (visibility.kind === 'policy')
-      return this.#gate().allows(visibility.policy as PolicyClass<any>, visibility.ability as never);
-    try {
-      return (await visibility.check(ctx, this.#resolve)) === true;
-    } catch (error) {
-      // `can(…)` throws its denial: hidden, not an error page.
-      if (error instanceof HttpError && (error.status === 403 || error.status === 404)) return false;
-      throw error;
-    }
-  }
-
   /** Whether the export has a column this request may see — one that names its columns and none of them is visible is refused. Asks the columns' visibility only, no query. */
-  async #namesAny(definition: TableDefinition, entry: AnyExport, ctx: HttpContext): Promise<boolean> {
+  async #namesAny(opened: OpenTable, definition: TableDefinition, entry: AnyExport): Promise<boolean> {
     if (entry.chosen === undefined) return true;
-    for (const name of entry.chosen) if (await this.#visible(definition.columns[name]!.visibility, ctx)) return true;
+    for (const name of entry.chosen) if (await opened.visible(definition.columns[name]!.visibility)) return true;
 
     return false;
   }
@@ -635,265 +567,8 @@ export class DataTables {
     return `${cleanStem(chosen ?? '') || `${definition.name}-${day}`}.csv`;
   }
 
-  /** What this request may see — each visibility asked once. */
-  async #view(definition: TableDefinition, ctx: HttpContext): Promise<View> {
-    const answers = new Map<TableVisibility, Promise<boolean>>();
-    const ask = (visibility: TableVisibility | undefined) => {
-      if (!visibility) return Promise.resolve(true);
-      let answer = answers.get(visibility);
-
-      if (!answer) answers.set(visibility, (answer = this.#visible(visibility, ctx)));
-
-      return answer;
-    };
-    const keep = async <E extends { readonly visibility: TableVisibility | undefined }>(record: Readonly<Record<string, E>>) => {
-      const out: (readonly [string, E])[] = [];
-
-      // One after another: a policy that queries must not open a connection per entry at once.
-      for (const [name, entry] of Object.entries(record)) if (await ask(entry.visibility)) out.push([name, entry]);
-
-      return out;
-    };
-    const seen = await keep(definition.columns);
-    const columns = seen.filter(([, col]) => !col.isExportOnly);
-    const fileColumns = [...columns, ...seen.filter(([, col]) => col.isExportOnly)];
-    // A filter reads its column: on a column this request may not see it is hidden too — whatever its own visibility says (a filter
-    // on a hidden column would answer, by its counts, what the column hides).
-    const shown = new Set(fileColumns.map(([, col]) => col));
-    const hidden = Object.values(definition.columns).filter((col) => !shown.has(col));
-    // (`has` reads a related row's column, not one of the table's.)
-    const filters = (await keep(definition.filters)).filter(
-      ([, filter]) => filter.type === 'has' || !hidden.some((col) => sameColumn(col.ref, filter.ref)),
-    );
-    const options = new Map<string, Promise<ResolvedOptions | undefined>>();
-    // A label function asks the translator at its first use, after the locale middleware ran; once per column.
-    const labels = new Map<AnyColumn, string | null>();
-    const label = (col: AnyColumn): string | null => {
-      if (typeof col.text !== 'function') return col.text;
-      if (!labels.has(col)) {
-        const translator = this.#translator();
-
-        labels.set(
-          col,
-          col.text((key, params) => translator?.text(key, params) ?? key),
-        );
-      }
-
-      return labels.get(col)!;
-    };
-
-    return {
-      label,
-      columns,
-      fileColumns,
-      filters,
-      options: (name) => {
-        let found = options.get(name);
-
-        if (!found) options.set(name, (found = this.#optionsOf(definition, name, ctx)));
-
-        return found;
-      },
-      actions: await keep(definition.actions),
-      bulk: await keep(definition.bulk),
-      exports: (await keep(definition.exports)).filter(
-        ([, entry]) => entry.chosen === undefined || fileColumnsOf(entry, fileColumns).length > 0,
-      ),
-    };
-  }
-
-  /**
-   * Checks the table's `has` filters against the schema, once per definition: the relation must belong to a table of the base query
-   * and the column to the related table (a secret column is none). A misdeclared filter is a developer error on the table's first
-   * request, whatever the URL carries.
-   */
-  async #verify(definition: TableDefinition, ctx: HttpContext): Promise<void> {
-    if (CHECKED.has(definition)) return;
-    const filters = Object.entries(definition.filters).filter(([, entry]) => entry.type === 'has');
-    const qualified = new Map<string, string>();
-
-    if (filters.length > 0) {
-      const metadata = this.#metadata?.();
-
-      if (!metadata)
-        throw new Error(
-          `Table "${definition.name}": filter.has() needs the schema's metadata, which this DataTables was built without.`,
-        );
-      if (!metadata.fresh) await sql`select 1`.execute(this.#db);
-      const node = (definition.query(this.#db, ctx, this.#resolve) as unknown as { toOperationNode(): any }).toOperationNode();
-      const tables = [...(node.from?.froms ?? []), ...(node.joins ?? []).map((join: any) => join.table)].flatMap(
-        (item: any): string[] => {
-          const table = item?.table ?? item?.node?.table;
-
-          return typeof table?.identifier?.name === 'string' ? [table.identifier.name] : [];
-        },
-      );
-
-      for (const [name, entry] of filters) {
-        const where = `Table "${definition.name}": the filter '${name}' (filter.has('${entry.ref}'))`;
-        const found = tables.flatMap((table) => metadata.relations.get(table)?.get(entry.ref) ?? []);
-
-        if (found.length !== 1) {
-          throw new Error(
-            `${where} needs ${found.length === 0 ? `a relation '${entry.ref}' of ${tables.join(', ') || 'the query'}, which has none` : `exactly one table of the query with a relation '${entry.ref}', but ${found.length} have it`}.`,
-          );
-        }
-
-        const related = found[0]!.table;
-        const column = entry.column ?? 'id';
-
-        if (!metadata.columns.get(related)?.includes(column)) {
-          throw new Error(
-            `${where} compares with ${related}.${column}, which is no column of ${related} (or a secret one) — name one: filter.has('${entry.ref}', options, { column: … }).`,
-          );
-        }
-
-        qualified.set(name, `${related}.${column}`);
-      }
-    }
-
-    CHECKED.set(definition, qualified);
-  }
-
-  /** The options of one filter for this request: a function is called here, with the request's `ctx`, and its list checked. */
-  async #optionsOf(definition: TableDefinition, name: string, ctx: HttpContext): Promise<ResolvedOptions | undefined> {
-    const entry = Object.hasOwn(definition.filters, name) ? definition.filters[name] : undefined;
-
-    if (!entry || entry.type === 'dateRange') return undefined;
-    // Rebuilt from the named fields, whichever way they came: nothing else an option carries reaches the props.
-    const { values, labels } = entry.source
-      ? normalizeOptions(
-          `Table "${definition.name}": the options of the filter '${name}'`,
-          await entry.source(this.#resolve, ctx),
-        )
-      : { values: [...entry.options], labels: [...entry.labels] };
-
-    return { values, labels, allowed: new Set(values) };
-  }
-
-  /** The base query — without the values it selects for a column this request may not see (`withCount(…)` of a hidden column) or does not use. */
-  #base(definition: TableDefinition, ctx: HttpContext, used: View['columns']): SelectQuery<any, any, any> {
-    const query = definition.query(this.#db, ctx, this.#resolve);
-    const { selected, secret } = selectionsOf(query);
-    const asked = Object.entries(definition.columns).find(([, col]) => secret.has(col.ref));
-
-    if (asked) {
-      throw new Error(
-        `Table "${definition.name}": the column '${asked[0]}' reads ${asked[1].ref}, a secret column its query asks for with secret() — a table never shows one.`,
-      );
-    }
-
-    // Under its own name: the projection cannot rename a value the query selects (SQL has no alias of an alias in one select).
-    const renamed = Object.entries(definition.columns).find(([alias, col]) => selected.has(col.ref) && alias !== col.ref);
-
-    if (renamed) {
-      const [alias, { ref }] = renamed;
-
-      throw new Error(
-        `Table "${definition.name}": the column '${alias}' reads ${ref}, a value its query selects — name the column ${ref}: ${ref}: column('${ref}').`,
-      );
-    }
-
-    const shown = new Set(used.map(([, col]) => col));
-    const hidden = new Set(
-      Object.values(definition.columns).flatMap((col) => (selected.has(col.ref) && !shown.has(col) ? [col.ref] : [])),
-    );
-
-    return leaveOutSelections(query, hidden);
-  }
-
-  /** The row with this (parsed) key in the base query. */
-  #rowWithKey(definition: TableDefinition, ctx: HttpContext, view: View, key: string | number) {
-    return project(definition, this.#narrowable(definition, ctx, view), view.columns)
-      .where(definition.key, '=', key)
-      .limit(1);
-  }
-
-  /** The rows with these (parsed) keys in the base query. */
-  #rowsWithKeys(definition: TableDefinition, ctx: HttpContext, view: View, keys: readonly (string | number)[]) {
-    return project(definition, this.#narrowable(definition, ctx, view), view.columns).where(definition.key, 'in', keys);
-  }
-
-  /** The base query, for a caller that adds a condition of its own. */
-  #narrowable(definition: TableDefinition, ctx: HttpContext, view: View): SelectQuery<any, any, any> {
-    const query = this.#base(definition, ctx, view.columns);
-
-    assertNarrowable(definition, query);
-
-    return query;
-  }
-
-  /** The base query with the state's filters and search — on visible columns and filters only (checked before). */
-  #filtered(
-    definition: TableDefinition,
-    ctx: HttpContext,
-    state: TableState,
-    view: View,
-    used: View['columns'] = view.columns,
-  ): SelectQuery<any, any, any> {
-    const base = this.#base(definition, ctx, used);
-    let query = base;
-    const selected = selectedBy(query);
-
-    for (const [name, value] of Object.entries(state.filters)) {
-      const entry = definition.filters[name]!;
-
-      if (entry.type === 'has') {
-        // A bound value on the related table's column, and only ever one more AND on the base query: the filter narrows, never widens.
-        // The column is qualified with the related table: an unqualified name the related table lacks would resolve to the outer row's.
-        const column = CHECKED.get(definition)?.get(name);
-
-        if (column === undefined)
-          throw new Error(`Table "${definition.name}": the filter '${name}' was not checked against the schema.`);
-        query = query.whereHas(entry.ref as never, ((related: any) => related.where(column, '=', value)) as never);
-        continue;
-      }
-
-      if (selected.has(entry.ref)) {
-        throw new Error(
-          `Table "${definition.name}": the filter '${name}' reads ${entry.ref}, a value its query selects — a filter runs in the query's WHERE, which cannot see it. Or select from the query as a derived table, db.selectFrom(query.as('rows')), whose columns can be filtered by.`,
-        );
-      }
-
-      if (entry.type === 'select') {
-        query = query.where(entry.ref, '=', value);
-      } else {
-        const [from = '', to = ''] = value.split('..');
-
-        if (from) query = query.where(entry.ref, '>=', from);
-        if (to) query = query.where(entry.ref, '<', nextDay(to));
-      }
-    }
-
-    const searched = view.columns.filter(([, col]) => col.isSearchable);
-
-    if (state.search && searched.length > 0) {
-      const value = searched.find(([, col]) => selected.has(col.ref));
-
-      if (value) {
-        throw new Error(
-          `Table "${definition.name}": the column '${value[0]}' is a value its query selects — it can be shown and sorted by, not searched: the search runs in the query's WHERE, which cannot see it. Or select from the query as a derived table, db.selectFrom(query.as('rows')), whose columns can be searched.`,
-        );
-      }
-
-      // Cast to text: a number column is searched as its digits (Postgres has no `lower(integer)`). `!` escapes, not a backslash:
-      // a backslash is MySQL's own escape in text, so a one-character `escape` of it is no portable literal.
-      const pattern = `%${state.search.toLowerCase().replace(/[!%_]/g, (c) => `!${c}`)}%`;
-      const text = textType(driverOf(this.#db));
-
-      query = query.where((eb) =>
-        eb.or(searched.map(([, col]) => sql<boolean>`lower(cast(${sql.ref(col.ref)} as ${text})) like ${pattern} escape '!'`)),
-      );
-    }
-
-    // Only when a filter or the search added a condition: without one, a cursor page or a file reads exactly the base query's rows.
-    if (query !== base) assertNarrowable(definition, base);
-
-    return query;
-  }
-
   /** Each row's `can`: per row action, whether its policy allows it for that row — one projection per policy (`gate.withAbilities`). */
-  async #abilities(actions: View['actions'], rows: readonly Row[]): Promise<Record<string, boolean>[]> {
+  async #abilities(actions: TableView['actions'], rows: readonly Row[]): Promise<Record<string, boolean>[]> {
     const can: Record<string, boolean>[] = rows.map(() => ({}));
     const byPolicy = new Map<PolicyClass, { abilities: Set<string>; names: [string, string][] }>();
 
@@ -957,20 +632,6 @@ export class DataTables {
         return `${url('export', 'tableExport', name)}${search ? `?${search}` : ''}`;
       },
     };
-  }
-}
-
-/** The type a search casts a value to: MySQL has no `cast(… as text)`. */
-function textType(driver: 'sqlite' | 'pgsql' | 'mysql' | undefined) {
-  switch (driver) {
-    case 'mysql':
-      return sql.raw('char');
-    case 'sqlite':
-    case 'pgsql':
-    case undefined:
-      return sql.raw('text');
-    default:
-      return unknownDriver(driver);
   }
 }
 
@@ -1062,137 +723,6 @@ function cleanStem(stem: string): string {
   return trim(cut);
 }
 
-function forbidden(): HttpError {
-  return new HttpError(403, 'This action is unauthorized.', {}, { key: 'marmeon.errors.unauthorized' });
-}
-
-/** The name the key has in a row: `users.id` → `id`. */
-export function keyNameOf(definition: TableDefinition): string {
-  return definition.key.slice(definition.key.lastIndexOf('.') + 1);
-}
-
-/**
- * The query with the columns `used` (the visible ones, by name) and the key selected — nothing else: a hidden column never reaches the SQL. A value the
- * base query selects itself (`withCount(…, { as })`) is in its rows already, under its name ({@link DataTables.#base} left out the hidden ones).
- */
-function project(
-  definition: TableDefinition,
-  query: SelectQuery<any, any, any>,
-  used: View['columns'],
-): SelectQuery<any, any, Row> {
-  const keyName = keyNameOf(definition);
-  const keyCovered = used.some(
-    ([alias, col]) => alias === keyName && (col.ref === definition.key || col.ref.endsWith(`.${keyName}`) || col.ref === keyName),
-  );
-  const selected = selectedBy(query);
-  const columns = used.filter(([, col]) => !selected.has(col.ref));
-
-  return query.select((eb) => [
-    ...columns.map(([alias, col]) => eb.ref(col.ref).as(alias)),
-    ...(keyCovered ? [] : [eb.ref(definition.key).as(keyName)]),
-  ]);
-}
-
-function selectedBy(query: SelectQuery<any, any, any>): ReadonlySet<string> {
-  return selectionsOf(query).selected;
-}
-
-/**
- * The columns a file holds: the ones its definition names, or all the request sees (the page's and the `exportOnly()` ones), in either
- * case only those the request may see — `seen` holds nothing else, so a named column that is hidden for the user is not in the file.
- */
-function fileColumnsOf(entry: AnyExport, seen: View['columns']): View['columns'] {
-  if (entry.chosen === undefined) return seen;
-  const visible = new Map(seen);
-
-  return entry.chosen.flatMap((name) => (visible.has(name) ? [[name, visible.get(name)!] as const] : []));
-}
-
-/**
- * Ordered by the state's sort (NULLs last, either way — the same on SQLite and Postgres), then by the key. On MySQL, a value the base query
- * computes under a name (`withCount(…, { as })`) is ordered by its own expression: MySQL may read a column of that name instead of the name
- * inside the test for NULL that stands for `NULLS LAST`, and refuses the statement otherwise. The rows come in the same order.
- *
- * For a caller that sets a limit of its own (an offset page, "all matching"): a query with its own limit is refused, not overwritten.
- */
-function ordered(
-  definition: TableDefinition,
-  query: SelectQuery<any, any, Row>,
-  state: TableState,
-  driver: 'sqlite' | 'pgsql' | 'mysql' | undefined,
-): SelectQuery<any, any, Row> {
-  refuseBounds(definition, rowBoundsOf(query).limits);
-  const direction = state.sort?.direction ?? 'asc';
-  let out = query;
-
-  if (state.sort) {
-    const ref = definition.columns[state.sort.column]!.ref;
-    const computed = driver === 'mysql' && selectionsOf(query).selected.has(ref) ? selectedExpression(query, ref) : undefined;
-
-    out = out.orderBy(
-      (eb) => computed ?? eb.ref(ref),
-      (order) => (direction === 'asc' ? order.asc() : order.desc()).nullsLast(),
-    );
-  }
-
-  return out.orderBy((eb) => eb.ref(definition.key), direction);
-}
-
-/** Refuses a query that a condition added to it would not narrow: it would run before the query's limit, or past a part of it. */
-function assertNarrowable(definition: TableDefinition, query: SelectQuery<any, any, any>): void {
-  const { limits, shapes } = rowBoundsOf(query);
-
-  refuseBounds(definition, [...shapes, ...limits]);
-}
-
-function refuseBounds(definition: TableDefinition, parts: readonly string[]): void {
-  if (parts.length > 0) {
-    throw new Error(
-      `Table "${definition.name}": its query has ${parts.join(' and ')}, and the table's filters, keys and pages would run before or instead of it: rows the query leaves out would show and could be acted on. Select from it as a derived table, db.selectFrom(query.as('rows')), and name the key and the columns 'rows.<column>'.`,
-    );
-  }
-}
-
-/** Only the visible columns and the key, by name — whatever else a row carries (a select of the base query) stays on the server. */
-function pick(row: Row, view: View, keyName: string): Row {
-  const out: Row = {};
-
-  for (const [alias] of view.columns) out[alias] = row[alias];
-  out[keyName] = row[keyName];
-
-  return out;
-}
-
-/** Whether two references name the same column: equal, or the same name where one of them leaves the table out. */
-function sameColumn(a: string, b: string): boolean {
-  if (a === b) return true;
-  if (a.includes('.') && b.includes('.')) return false;
-
-  return a.slice(a.lastIndexOf('.') + 1) === b.slice(b.lastIndexOf('.') + 1);
-}
-
-/** The state may use only what is visible: a hidden column cannot be sorted by, a hidden filter not used, a filter value only from the request's options (400). */
-async function checkState(definition: TableDefinition, state: TableState, view: View): Promise<void> {
-  const keys = queryKeys(definition);
-  const visible = new Set(view.columns.map(([alias]) => alias));
-
-  if (state.sort && !visible.has(state.sort.column))
-    throw new HttpError(400, `${keys.sort}: the table "${definition.name}" does not sort by that.`);
-  const filters = new Set(view.filters.map(([name]) => name));
-
-  for (const name of Object.keys(state.filters))
-    if (!filters.has(name)) throw new HttpError(400, `${keys.filter(name)}: the table "${definition.name}" has no such filter.`);
-  if (state.search && !view.columns.some(([, col]) => col.isSearchable))
-    throw new HttpError(400, `${keys.search}: the table "${definition.name}" has no such field.`);
-  // Last, because options computed for the request may ask the database: only a value this request's list holds goes on (the
-  // message names the key, never the value).
-  for (const [name, value] of Object.entries(state.filters)) {
-    const options = await view.options(name);
-
-    if (options && !options.allowed.has(value)) throw new TableQueryError(`${keys.filter(name)}: one of its options.`);
-  }
-}
-
 /** The page's route must parse the table's state (its query schema): the browser gets the state from the page object. */
 function assertQuerySchema(definition: TableDefinition, ctx: HttpContext): void {
   const query = (ctx as { query?: unknown }).query;
@@ -1204,15 +734,6 @@ function assertQuerySchema(definition: TableDefinition, ctx: HttpContext): void 
         `defineRequest({ query: ${definition.name}Table.query }) or r.query({ ...${definition.name}Table.query.entries, … }) (the table's constant in place of ${definition.name}Table).`,
     );
   }
-}
-
-/** The day after `YYYY-MM-DD`. */
-function nextDay(day: string): string {
-  const date = new Date(`${day}T00:00:00Z`);
-
-  date.setUTCDate(date.getUTCDate() + 1);
-
-  return date.toISOString().slice(0, 10);
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
