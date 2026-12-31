@@ -475,6 +475,7 @@ Otherwise deliveries run without the record, and nothing reports it.
 
 Notifications are the app's own data. Unlike the cache, they join the app's transactions on their connection. A listener of the
 starter kit's `AccountDeleted` event can delete a user's notifications with `deleteAll()` inside the deletion's transaction.
+Where you choose ids yourself, do that: a new account with the same id reads what is left ([when an id is used again](authentication.md#when-an-id-is-used-again)).
 
 `notifications:prune` deletes, in one statement, the notifications read more than 30 days ago. `--days` changes the age, and
 unread ones go only with `--unread-days`. A second statement deletes the delivery proofs older than 30 days, and

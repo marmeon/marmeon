@@ -310,7 +310,7 @@ export class AccountSessions {
   /**
    * Ends what belongs to an account whose row is deleted: its sign-ins (remember-me tokens with them), API tokens, password-reset links
    * (the address in both forms), pending change of address, second factors, recovery codes and passkeys at once, what other packages keep under the id (the linked provider accounts of `@marmeon/oauth`; a hook that throws reaches the caller, and inside a transaction rolls the delete back, and inside a transaction each hook runs again after the commit, where a failure is logged and a link a new account with the same id makes in the moment before that run is removed too: it can only take access away, and linking again works), its stored sessions, live streams and the counters keyed by its id (sign-ins, password checks, second-factor codes, passkey confirmation) once the transaction commits (with a second pass over what a request stored meanwhile).
-   * Call it inside the transaction that deletes the row, right after the delete. Answers `exists`, with nothing written, while
+   * Call it inside the transaction that deletes the row, right after the delete. It also clears a chosen id in the transaction that creates the new account, before the insert (`docs/authentication.md#when-an-id-is-used-again`). Answers `exists`, with nothing written, while
    * `UserProvider.findById()` still finds the id (use `end()` for an account that stays). Throws a `TypeError` for an argument that is
    * not an id and an address (`email: null` for none), and error A6 before writing anything when a store lacks a method it needs; a
    * failure of the stored sessions or live streams after the commit is logged, not thrown. See `docs/authentication.md#after-an-account-is-deleted`.

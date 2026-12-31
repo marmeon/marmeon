@@ -352,6 +352,30 @@ describe.each(drivers)(
       expect(await store.find('github', 'gh-7')).toBeUndefined();
     });
 
+    it('does not sign the new account in through an old link when forget() runs in the transaction that creates it', async () => {
+      const create = async () => {
+        users.accounts.set(7, { id: 7, email: 'new7@example.com', key: null });
+        await sql`insert into users (id) values (7)`.execute(connections().get());
+      };
+
+      await add(7);
+      await remove(7);
+      await create();
+      expect(await signInWithProvider(), 'without forget() the old link opens the new account').toEqual({
+        outcome: 'signed-in',
+        signedInAs: 7,
+      });
+      await remove(7);
+
+      await connections().transaction(async () => {
+        expect((await accounts().forget({ id: 7, email: null })).ok).toBe(true);
+        await create();
+      });
+
+      expect(await signInWithProvider()).toEqual({ outcome: 'email-required', signedInAs: null });
+      expect(await linked(7)).toBe(0);
+    });
+
     it('keeps the links of an account that is still there, and answers exists', async () => {
       await add(7);
       const outcome = await accounts().forget({ id: 7, email: null });
