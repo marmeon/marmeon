@@ -3,7 +3,7 @@ import { crc32 } from 'node:zlib';
 import { Clock, ContainerError, durationToSeconds, type Duration } from '@marmeon/core';
 import { Connections, secretEquals, type Generated, type JsonColumn, type Secret } from '@marmeon/database';
 import { mysqlTransaction, onMysql } from './mysql.ts';
-import { CUSTOM_TABLE_MIGRATION, KIT_MIGRATION, StoreTableCheck, storeDatabase } from './store-drivers.ts';
+import { CUSTOM_TABLE_MIGRATION, KIT_MIGRATION, StoreTableCheck, retryStatement, storeDatabase } from './store-drivers.ts';
 import { AuthConfig } from './config.ts';
 import type { AuthUserId, IdOf } from './user.ts';
 import { assertTableName } from './table-names.ts';
@@ -327,11 +327,10 @@ export class DatabaseAccessTokens extends AccessTokenStore {
   }
 
   async revoke(userId: AuthUserId, id: AccessTokenId): Promise<boolean> {
-    const result = await this.#withoutCheck()
-      .deleteFrom(this.#table)
-      .where('id', '=', id)
-      .where('user_id', '=', userId)
-      .executeTakeFirst();
+    const db = this.#withoutCheck();
+    const result = await retryStatement(this.#connections, () =>
+      db.deleteFrom(this.#table).where('id', '=', id).where('user_id', '=', userId).executeTakeFirst(),
+    );
 
     return result.numDeletedRows > 0n;
   }
@@ -341,7 +340,8 @@ export class DatabaseAccessTokens extends AccessTokenStore {
 
     // MySQL: one `delete … where user_id = ?` can scan the table when the account owns most of it, and then locks the tokens of other accounts until the commit. The covering read
     // stays on the index of `user_id` that the kit's foreign key gives the table; the deletes go by id, in the id order of the read. Only database statements run, so the
-    // transaction may run again after a deadlock where this call owns it.
+    // transaction may run again after a deadlock where this call owns it. It takes the index entry before the row, `revoke()`, `prune()` and `revokeEveryone()` the row before the
+    // entry, so they can deadlock over one row: those run again too (`retryStatement`).
     if (onMysql(this.#connections))
       return mysqlTransaction(this.#connections, async () => {
         const ids = (
@@ -365,15 +365,18 @@ export class DatabaseAccessTokens extends AccessTokenStore {
   }
 
   async revokeEveryone(): Promise<number> {
-    return Number((await this.#withoutCheck().deleteFrom(this.#table).executeTakeFirst()).numDeletedRows);
+    const db = this.#withoutCheck();
+    const result = await retryStatement(this.#connections, () => db.deleteFrom(this.#table).executeTakeFirst());
+
+    return Number(result.numDeletedRows);
   }
 
   async prune(graceSeconds = 0): Promise<number> {
-    const result = await this.#withoutCheck()
-      .deleteFrom(this.#table)
-      .where('expires_at', 'is not', null)
-      .where('expires_at', '<=', new Date(this.#clock.now() - graceSeconds * 1000))
-      .executeTakeFirst();
+    const db = this.#withoutCheck();
+    const limit = new Date(this.#clock.now() - graceSeconds * 1000);
+    const result = await retryStatement(this.#connections, () =>
+      db.deleteFrom(this.#table).where('expires_at', 'is not', null).where('expires_at', '<=', limit).executeTakeFirst(),
+    );
 
     return Number(result.numDeletedRows);
   }
