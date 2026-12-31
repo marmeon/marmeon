@@ -105,10 +105,11 @@ through on SQLite: `.groupBy(['users.id', 'users.uuid'])`. In a query with a joi
 as `teams.name`.
 
 The parts of a set operation match by position, and the table adds its columns to the first part only. To read a set operation
-directly, let the first part select nothing. Let every other part select the key and all columns by name, in the order of
-`columns`, without `selectAll()`. The key needs a `column()` of its own. The table refuses such a query when a column is hidden
-for the user, or when an export holds fewer columns. An offset page over a set operation needs a derived table. On MySQL, so does
-a bulk action over all matching rows.
+directly, let the first part select nothing. Let every other part select the key and all columns under their names in `columns`,
+in that order (`'users.created_at as joined'`), without `selectAll()`. The key needs a `column()` of its own. The table refuses
+such a query when a column is hidden for the user, and when a page or an export holds fewer columns than the parts select. A
+table with an `exportOnly()` column therefore needs a derived table. So does an offset page over a set operation and, on MySQL, a
+bulk action over all matching rows.
 
 The table does not see a bound written as raw SQL with `modifyEnd()` or `modifyFront()`, nor an aggregate selected without
 `groupBy()`.
