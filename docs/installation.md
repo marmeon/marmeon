@@ -22,7 +22,7 @@ recent Node versions provide for that. An older Node stops the creator before it
 which Node, TypeScript and library versions Marmeon supports and how that changes.
 
 You also need a package manager. Marmeon is built and tested with **pnpm 12**, and a new app pins the exact version in its
-`package.json` (`"packageManager": "pnpm@12.9.1"`). npm works as well, with `--npm`.
+`package.json` (`"packageManager": "pnpm@12.30.1"`). npm works as well, with `--npm`.
 
 Marmeon runs on Linux and macOS; on Windows, use WSL 2 ([operating systems](releases.md#operating-systems)).
 

@@ -13,7 +13,7 @@ import { gunzipSync } from 'node:zlib';
 export const TEMPLATE = fileURLToPath(new URL('../template/', import.meta.url));
 
 /** The pnpm a new app pins (`packageManager`) — the one the framework is tested with (a test keeps it equal to the repository's). */
-export const PNPM_VERSION = '12.9.1';
+export const PNPM_VERSION = '12.30.1';
 
 /**
  * Files a published tarball must not carry under their own name: npm turns `.gitignore` into `.npmignore` when it packs, and a

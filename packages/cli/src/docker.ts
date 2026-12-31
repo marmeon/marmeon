@@ -5,7 +5,7 @@
  */
 
 /** The pnpm the framework is tested with — pinned in a Dockerfile when the app names none (`packageManager`). */
-export const TESTED_PNPM = '12.9.1';
+export const TESTED_PNPM = '12.30.1';
 
 /** The base image of every stage: Debian with glibc — native addons (oxc, rolldown, lightningcss) work as on a dev machine. */
 export const NODE_IMAGE = 'node:26-slim';
