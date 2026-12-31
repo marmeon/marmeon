@@ -186,6 +186,11 @@ export async function validatePayload(
 
 /** The payload as the queue stores it: JSON — what a worker will see is checked now, at dispatch. */
 export function toJson(job: JobClass, payload: unknown): unknown {
+  return JSON.parse(toJsonText(job, payload));
+}
+
+/** The text of {@link toJson}; a `JobPayloadError` for a payload without a JSON form. */
+export function toJsonText(job: JobClass, payload: unknown): string {
   let json: string | undefined;
 
   try {
@@ -202,7 +207,7 @@ export function toJson(job: JobClass, payload: unknown): unknown {
   if (json === undefined)
     throw new JobPayloadError(`The payload of ${job.job} cannot be stored as JSON (it is ${typeof payload}).`);
 
-  return JSON.parse(json);
+  return json;
 }
 
 /** Seconds of a delay given as seconds or as a duration, at most 2147483647. */

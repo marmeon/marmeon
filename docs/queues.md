@@ -264,7 +264,7 @@ belongs to the framework, stop the app at the start.
 | Static | Default | What it does |
 | --- | --- | --- |
 | `job` | required | The stable name the queue stores, at most 255 characters (a longer name stops the start with a `Q4` error). Never derived from the class name, so renaming the class breaks no waiting job. |
-| `schema` | required | The payload's schema. Checked at the dispatch and again before `handle()` runs. |
+| `schema` | required | The payload's schema. Checked at the dispatch and again before `handle()` runs. See [a payload the schema changes](#a-payload-the-schema-changes). |
 | `tries` | `1` | Attempts in all. `1` means no retry. |
 | `backoff` | `0` | The wait before the next attempt: one value, or one per retry, such as `[10, { minutes: 1 }, 300]`. A number is seconds, at most 2,147,483,647. The last repeats. |
 | `jitter` | none | Takes off up to this share of each wait after a failed attempt, at random: `0.2` waits 80 to 100 percent. A number above `0` and up to `1`. See [Backoff](#backoff). |
@@ -295,6 +295,20 @@ A `handle()` whose payload type differs from the schema's output is a compile er
 `tries` and `backoff` are stored with each job at its dispatch. A job that waits through a deploy keeps the policy it was
 dispatched with, even when a worker of the new version does not know the class yet. `jitter`, `retryDelay`, `retryFor` and `maxExceptions` are not stored: the
 worker reads them from its own class.
+
+### A payload the schema changes
+
+A schema may change its payload, such as a number from a string. The queue stores the payload as you dispatched it, and `handle()` gets the schema's output. The schema runs again for each attempt, in the worker, so make a random value, a time or anything of the request, such as its user or tenant, before you dispatch.
+
+Return the change from the schema, and leave its input alone. `r.object()` and `r.array()` do that: they build a new value. A schema you write yourself, or one of another library that passes its input through, can change that input in place. Then the queue stores the changed input, except for an addition that it can take out again:
+
+- What stays the same when the schema runs again is stored as changed, such as `payload.at ??= Date.now()`. Every attempt gets that value.
+- What the schema adds around a text or a list, the same on each run, such as a prefix or a new last member, is stored without it. So is a value that the payload did not have and that grows on each run, such as a counter. The worker adds it once, with the worker's own values.
+- Any other change that the schema makes on each run is stored as changed, and the worker applies it again: a number it converts, a text it hashes, a list it shortens, a random value. Then the additions beside it are stored too, and the worker repeats them. The same is true of a list that it adds to and whose other members it changes or reorders.
+
+When the schema rejects its own change, the job waits and fails after six hours. On the `sync` connection the dispatch throws, or `transaction()` does after the commit when you dispatch inside one. A change that JSON cannot write at all, such as a `BigInt` or a cycle, is refused at the dispatch.
+
+A schema does not keep a secret out of the queue. When it returns a masked value, the payload is still stored as you dispatched it. Mask the value before the dispatch, or [encrypt the payload](#secrets-in-payloads).
 
 ## Dispatching jobs
 

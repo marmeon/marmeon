@@ -50,6 +50,7 @@ import type {
   PendingJob,
   UniqueDispatchOptions,
 } from './job.ts';
+import { storedPayloadOf } from './job-payload.ts';
 import {
   batchGateOf,
   checkBatch,
@@ -89,7 +90,7 @@ import {
   nextInChain,
   priorityOf,
   RECORD_VERSION,
-  toJson,
+  toJsonText,
   messageOf,
   validatePayload,
   type JobRunner,
@@ -1780,9 +1781,11 @@ export async function prepareRecord(
   }
 
   // What a worker will see: the JSON of the payload — checked now, so a Date or a class instance fails here, not there.
-  const json = toJson(job, payload);
+  const sent = toJsonText(job, payload);
+  const json: unknown = JSON.parse(sent);
 
   await validatePayload(job, json, 'dispatch');
+  const kept = await storedPayloadOf(job, sent, json);
   const priority = priorityOf(extra.priority);
   const uuid = extra.uuid ?? crypto.randomUUID();
 
@@ -1794,13 +1797,13 @@ export async function prepareRecord(
   const requestId = currentRequest()?.requestId ?? currentJob()?.requestId;
   // Queued by a reporter, or by a job that a reporter queued: its failure is never reported (see JobRecord.fromReporter).
   const fromReporter = startedByReporter() || currentJob()?.fromReporter === true;
-  let data: unknown = json;
+  let data: unknown = kept;
 
   if (isEncryptedJob(job)) {
     const cipher = await deps.cipher();
 
     try {
-      data = await cipher.encrypt(JSON.stringify(json), cipherContext(job.job, version, uuid));
+      data = await cipher.encrypt(JSON.stringify(kept), cipherContext(job.job, version, uuid));
     } catch (error) {
       // The text only: the error's own properties (an HTTP client's request body) can carry the plaintext into the caller's failed job.
       throw new QueueError(`The payload of ${job.job} could not be encrypted: ${messageOf(error)}`);

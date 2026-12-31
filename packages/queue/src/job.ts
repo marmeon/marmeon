@@ -147,7 +147,10 @@ export type SchemaOutput<S> = S extends StandardSchemaV1 ? NonNullable<S['~stand
 export interface JobStatics {
   /** The job's stable name — what the queue stores, never the class name: `'auth.send-welcome-mail'`. */
   readonly job: string;
-  /** The payload's schema (Standard Schema — `r.object()` of @marmeon/validation) — checked when the job is dispatched *and* before it runs. */
+  /**
+   * The payload's schema (Standard Schema — `r.object()` of @marmeon/validation) — checked when the job is dispatched *and* before it runs.
+   * It returns its changes and leaves its input alone, see `docs/queues.md#a-payload-the-schema-changes`.
+   */
   readonly schema: StandardSchemaV1;
   /** The queue this job's dispatches use when they name none, like `'mail'` (a `queue` option of the dispatch wins; default none: the connection's default queue; a later job of a `chain()` runs on the queue of the first). Not the settings object of a queued listener. See `docs/queues.md#the-job-class`. */
   readonly queue?: string;
