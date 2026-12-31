@@ -14,8 +14,9 @@ import {
 import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from '../guard-context.ts';
-import { formMayChangeIntended } from '../intended.ts';
+import { rememberFormPage } from '../intended.ts';
 import { APP_MIDDLEWARE_GUARD, type MiddlewareGuard } from '../middleware.ts';
+import { returnsToReferer } from '../referer-page.ts';
 import { markSessionProof, RequestGuard } from '../request-guard.ts';
 import { idOf, type Authenticated } from '../user.ts';
 import { FACTOR_CHANGE_MAX_AGE_SECONDS, secondFactorProvenWithin } from './proof.ts';
@@ -25,6 +26,12 @@ const VARY = addVary(undefined, EXPECTS_JSON_VARY);
 export interface ConfirmedSecondFactorOptions<V extends string = string> {
   /** Named route of the page that asks this session for its second factor (a form calling `TwoFactor.stepUp()`). */
   readonly verify: CheckRouteName<V>;
+  /**
+   * A form's request — POST, PUT, PATCH, DELETE — comes back, after the factor, to the page of this site it was sent from (its
+   * `Referer`) instead of the fallback. Default `false`; anything but `true` or `false` throws a `TypeError`. See
+   * `docs/authentication.md#back-to-a-forms-page`.
+   */
+  readonly returnToReferer?: boolean;
 }
 
 /**
@@ -32,7 +39,7 @@ export interface ConfirmedSecondFactorOptions<V extends string = string> {
  * in front of every route that changes the account's factors, beside `confirmedPassword()`. An account without a factor passes —
  * its first factor needs only the password — so the setup page stays reachable; use `twoFactor()` to require a factor. A stale
  * session is sent to `verify`; a visit comes back afterwards, a form's request goes to the fallback of the controller that
- * finishes the step; JSON clients get 403 with `{ error: 'two_factor_unverified' }`.
+ * finishes the step, or to the form's page with `returnToReferer`; JSON clients get 403 with `{ error: 'two_factor_unverified' }`.
  *
  * The methods that change factors refuse the same sessions by themselves; this middleware makes the route say so instead of
  * answering 500. See `docs/two-factor-authentication.md#changing-the-factors`.
@@ -47,8 +54,9 @@ export function confirmedSecondFactor<const V extends RouteNameInput = never>(
 export function confirmedSecondFactorFor(
   whose: MiddlewareGuard,
   loginRoute: string | undefined,
-  options: { readonly verify: string },
+  options: { readonly verify: string; readonly returnToReferer?: boolean },
 ): MiddlewareClass<Authenticated, {}> {
+  const returnToReferer = returnsToReferer('confirmedSecondFactor', options.returnToReferer);
   const Confirmed = class {
     // Written out: the generated list cannot name a package guard's context.
     static readonly inject = [whose.context, Session, Router, RequestGuard] as const;
@@ -78,7 +86,7 @@ export function confirmedSecondFactorFor(
         // of its own and must never fall back to the app's `auth.login`: a browser gets the 401 page.
         if (loginRoute === undefined) throw new HttpError(401, undefined, VARY);
 
-        return this.#redirect(ctx, loginRoute);
+        return this.#redirect(ctx, loginRoute, returnToReferer);
       }
 
       if ((await this.#guard.factors().factors(idOf(user))).length === 0) return next();
@@ -92,18 +100,26 @@ export function confirmedSecondFactorFor(
       )
         return next();
       if (ctx.expectsJson()) return Response.json({ error: 'two_factor_unverified' }, { status: 403, headers: VARY });
-      // An older wish must not steer where this form's step-up ends. Not in `#redirect()`: a guest is still on the way to theirs.
-      if (formMayChangeIntended(ctx.request, this.#session)) this.#session.forget(this.#guard.names.session.intended);
 
-      return this.#redirect(ctx, options.verify);
+      return this.#redirect(ctx, options.verify, true);
     }
 
-    #redirect(ctx: HttpContext<Authenticated>, route: string): Response {
-      // Only a visit is remembered, to come back to after the factor: not a prefetch, not a form post, not a read-only island request.
+    /** `formDecides`: whether a turned-away form changes the wished page. */
+    #redirect(ctx: HttpContext<Authenticated>, route: string, formDecides: boolean): Response {
+      // A visit is remembered as itself, to come back to after the factor: not a prefetch and not a read-only island request. A form is
+      // decided below.
       if (ctx.request.method === 'GET' && this.#session.started && !this.#session.readOnly && !isPrefetch(ctx.request)) {
         const url = new URL(ctx.request.url);
 
         this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
+      }
+      // A guest is still on the way to their page: without the option their form leaves it.
+      else if (formDecides) {
+        rememberFormPage(ctx.request, this.#session, this.#router, {
+          key: this.#guard.names.session.intended,
+          answer: route,
+          returnToReferer,
+        });
       }
 
       return ownResponse(new Response(null, { status: 302, headers: { location: urlFor(this.#router, route), ...VARY } }));

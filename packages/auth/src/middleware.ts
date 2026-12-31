@@ -16,8 +16,8 @@ import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from './guard-context.ts';
 import { authenticatedByToken, Gate } from './gate.ts';
-import { formMayChangeIntended } from './intended.ts';
-import { refererPage } from './referer-page.ts';
+import { formMayChangeIntended, rememberFormPage } from './intended.ts';
+import { returnsToReferer } from './referer-page.ts';
 import { refuse } from './guard-stamp.ts';
 import { markNamingMiddleware, markPackageUser, markSessionProof, markTokenMiddleware, RequestGuard } from './request-guard.ts';
 import { AccessTokenStore, isGuardToken, tokenCan, type WithToken } from './tokens.ts';
@@ -218,10 +218,7 @@ export function confirmedPasswordFor(
 
   if (maxAgeSeconds !== undefined && !(Number.isFinite(maxAgeSeconds) && maxAgeSeconds > 0))
     throw new TypeError('confirmedPassword({ maxAge }) takes a Duration above zero.');
-  // An untyped `'yes'` must not switch the option on silently.
-  if (options.returnToReferer !== undefined && typeof options.returnToReferer !== 'boolean')
-    throw new TypeError('confirmedPassword({ returnToReferer }) takes true or false.');
-  const returnToReferer = options.returnToReferer === true;
+  const returnToReferer = returnsToReferer('confirmedPassword', options.returnToReferer);
 
   // An untyped `'yes'` must not silently pick an order.
   if (options.afterAuthorize !== undefined && typeof options.afterAuthorize !== 'boolean')
@@ -240,18 +237,6 @@ export function confirmedPasswordFor(
       this.#session = session;
       this.#router = router;
       this.#request = request;
-    }
-
-    /** Whether the router answers the page with the confirmation route, however its path is spelled (`/%63onfirm`, an optional parameter). */
-    #isConfirmPage(page: string): boolean {
-      try {
-        const claim = this.#router.claimedBy(decodeURI(page.split('?', 1)[0]!));
-
-        return claim?.by === 'route' && claim.route.routeName === confirmRoute;
-      } catch {
-        // A path that cannot be decoded cannot be judged: it is not kept as the way back.
-        return true;
-      }
     }
 
     async handle(ctx: HttpContext<Authenticated>, next: Next<{}>): Promise<Response> {
@@ -276,14 +261,12 @@ export function confirmedPasswordFor(
           const url = new URL(ctx.request.url);
 
           this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
-        } else if (!keepsWish && formMayChangeIntended(ctx.request, this.#session)) {
-          const key = this.#guard.names.session.intended;
-          const page = returnToReferer ? refererPage(ctx.request) : undefined;
-
-          // An older wish (an abandoned GET, which a link on another site can plant) must not steer where this form's confirmation
-          // ends. The confirmation page itself is no page to return to: a form sent from it would send the user back to it.
-          if (page === undefined || this.#isConfirmPage(page)) this.#session.forget(key);
-          else this.#session.put(key, page);
+        } else if (!keepsWish) {
+          rememberFormPage(ctx.request, this.#session, this.#router, {
+            key: this.#guard.names.session.intended,
+            answer: confirmRoute,
+            returnToReferer,
+          });
         }
 
         return ownResponse(

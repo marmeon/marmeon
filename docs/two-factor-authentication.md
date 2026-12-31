@@ -223,7 +223,8 @@ Both checks need a transaction of their own, so `confirm()` throws
 
 Put `confirmedSecondFactor({ verify })` from `@marmeon/auth/two-factor` beside `confirmedPassword()` on the routes that call these
 methods, so that a stale session is sent to the page that asks for the factor again instead of seeing an error
-(a `GET` comes back afterwards, a form's request ends on the fallback of your verify controller):
+(a `GET` comes back afterwards, a form's request ends on the fallback of your verify controller,
+or on the form's page with [`returnToReferer: true`](authentication.md#back-to-a-forms-page)):
 
 ```ts
 const factors = sudo.middleware(confirmedSecondFactor({ verify: 'auth.two-factor.verify' }));
@@ -287,9 +288,12 @@ it runs is your decision, route by route. It refuses by default; each of these i
 
 A `GET` that is sent away comes back to its page (`redirect().intended()`) after `verify`. After `setup` it does so only if
 the controller that finishes the setup calls `redirect().intended()`; the starter's `ConfirmTwoFactorController` does not.
-A signed-in user's form is not remembered: it ends on the fallback of the controller that finishes the step, and on the way to
-`setup` or `verify` it drops a page remembered earlier, as in [sudo mode](authentication.md#back-to-a-forms-page). A guest's
-form changes nothing, so the sign-in still follows a page remembered earlier. A session proves its factor by
+Without `returnToReferer`, a signed-in user's form is not remembered: it ends on the fallback of the controller that finishes the step,
+and on the way to `setup` or `verify` it drops a page remembered earlier, as in [sudo mode](authentication.md#back-to-a-forms-page). With
+`returnToReferer: true` it comes back to [the page it was sent from](authentication.md#back-to-a-forms-page), after `setup` under
+the same condition as a `GET`. A `setup` page behind `confirmedPassword()` is remembered itself when it asks for the password, and
+it replaces the page remembered before. A guest's form changes nothing without the option,
+so the sign-in still follows a page remembered earlier. A session proves its factor by
 passing the code step of the sign-in, by turning the factor on, or by `stepUp()` below; a remember-me sign-in of an account with
 a factor counts as proven at the time its cookie was made (after a code, and kept when the cookie rotates), so an old cookie
 (older than `maxAge`, 24 hours by default) sends the session to `verify` too. That holds when `AUTH_SESSION_MAX_HOURS` ends a
@@ -428,7 +432,7 @@ Everything is apart from the app's factors, and from the factors of another guar
 | Encrypted secret and recovery code hashes | Bound to the guard as well as to the account: a row copied between the guard's table and the app's table, or another guard's, does not decrypt and matches no code. The app's own secrets and codes are read as before. |
 | Events | The guard's own classes (`OfficeGuard.events.TwoFactorEnabled`, `OfficeGuard.events.RecoveryCodeUsed`, …), never the app's: a listener of the app would mail the app's user with the same id. See [events of a guard](authentication.md#events-of-a-guard). |
 
-The middleware `OfficeGuard.twoFactor({ setup, verify, maxAge? })` and `OfficeGuard.confirmedSecondFactor({ verify })` act like
+The middleware `OfficeGuard.twoFactor({ setup, verify, maxAge?, returnToReferer? })` and `OfficeGuard.confirmedSecondFactor({ verify, returnToReferer? })` act like
 [`twoFactor()` and `confirmedSecondFactor()`](#requiring-it), with the guard's proof. They need the guard's own `authenticate()` before them, which
 sends a browser request without a user to the guard's login page, never the app's, and answers a JSON request without one with 401.
 They take no `loginRoute`, because the redirect is `authenticate()`'s.

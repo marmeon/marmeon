@@ -134,17 +134,19 @@ export default defineRoutes((Route) => {
   // Private registration: a new address is pending until the link sent to it is clicked — the same answer for every
   // address; a few requests a minute per user (each one sends a mail somewhere). With AUTH_PRIVATE_REGISTRATION=false it changes at once.
   confirmed
-    .middleware(confirmedPassword())
-    .middleware(confirmedSecondFactor({ verify: 'auth.two-factor.verify' }))
+    .middleware(confirmedPassword({ returnToReferer: true }))
+    .middleware(confirmedSecondFactor({ verify: 'auth.two-factor.verify', returnToReferer: true }))
     .middleware(throttle('auth.email-change'))
     .put('/settings/email', UpdateEmailController)
     .name('auth.email.update');
   // API tokens: as good as a session — sudo mode for all of it.
-  const sudo = confirmed.middleware(confirmedPassword());
+  const sudo = confirmed.middleware(confirmedPassword({ returnToReferer: true }));
   // Changing the factors takes a factor proven within 15 minutes as well, where the account has one: the password alone, with a session
   // that is older than that, must not add a factor of its own or take one away. An account without a factor passes — its first one needs
   // only the password — which keeps the setup page reachable. Confirming a setup is left out, like the sudo mode.
-  const factors = sudo.middleware(confirmedSecondFactor({ verify: 'auth.two-factor.verify' }));
+  // A form comes back to its page after the password and after the factor (`returnToReferer` on both): the token list and the security
+  // page ask for no factor themselves, and neither step's fallback is one of them.
+  const factors = sudo.middleware(confirmedSecondFactor({ verify: 'auth.two-factor.verify', returnToReferer: true }));
   // An account owns a factor, a passkey or a token only once its address is confirmed — in every registration mode: whoever signed up with
   // somebody else's address must not attach a way in of their own before the owner got the link. Adding a factor needs it; the rest does not.
   const confirmedFactors = factors.middleware(verified());

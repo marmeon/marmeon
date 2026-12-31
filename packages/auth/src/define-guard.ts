@@ -226,11 +226,24 @@ export interface GuardTwoFactorOptions<S extends string = string, V extends stri
   readonly verify: CheckRouteName<V>;
   /** How long a proven second factor counts, a {@link Duration} above zero (a number is seconds). Default: 24 hours. */
   readonly maxAge?: Duration;
+  /**
+   * A form's request — POST, PUT, PATCH, DELETE — comes back, after the factor, to the page of this site it was sent from (its
+   * `Referer`) instead of the fallback. Default `false`; anything but `true` or `false` throws a `TypeError`. See
+   * `docs/authentication.md#back-to-a-forms-page`. After `setup` only if the controller that finishes it calls
+   * `redirect().intended()`.
+   */
+  readonly returnToReferer?: boolean;
 }
 
 export interface GuardConfirmedSecondFactorOptions<V extends string = string> {
   /** Named route of the page that asks this session for its second factor. */
   readonly verify: CheckRouteName<V>;
+  /**
+   * A form's request — POST, PUT, PATCH, DELETE — comes back, after the factor, to the page of this site it was sent from (its
+   * `Referer`) instead of the fallback. Default `false`; anything but `true` or `false` throws a `TypeError`. See
+   * `docs/authentication.md#back-to-a-forms-page`.
+   */
+  readonly returnToReferer?: boolean;
 }
 
 /** What the type `TwoFactor` has, for the users of a guard: `U` instead of the app's user. */

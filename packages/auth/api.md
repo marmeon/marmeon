@@ -509,6 +509,7 @@ export interface GuardConfirmedPasswordOptions<N extends string = string> {
 // GuardConfirmedSecondFactorOptions
 export interface GuardConfirmedSecondFactorOptions<V extends string = string> {
     readonly verify: CheckRouteName<V>;
+    readonly returnToReferer?: boolean;
 }
 // GuardDefinition
 export interface GuardDefinition<U> {
@@ -617,6 +618,7 @@ export interface GuardTwoFactorOptions<S extends string = string, V extends stri
     readonly setup: CheckRouteName<S>;
     readonly verify: CheckRouteName<V>;
     readonly maxAge?: Duration;
+    readonly returnToReferer?: boolean;
 }
 // HashConfig
 export declare const HashConfig: import("@marmeon/core").ConfigDefinition<{
@@ -2154,6 +2156,7 @@ export interface GuardConfirmedPasswordOptions<N extends string = string> {
 // GuardConfirmedSecondFactorOptions
 export interface GuardConfirmedSecondFactorOptions<V extends string = string> {
     readonly verify: CheckRouteName<V>;
+    readonly returnToReferer?: boolean;
 }
 // GuardDefinition
 export interface GuardDefinition<U> {
@@ -2284,6 +2287,7 @@ export interface GuardTwoFactorOptions<S extends string = string, V extends stri
     readonly setup: CheckRouteName<S>;
     readonly verify: CheckRouteName<V>;
     readonly maxAge?: Duration;
+    readonly returnToReferer?: boolean;
 }
 // IdOf
 export type IdOf<U> = U extends {
@@ -2724,6 +2728,7 @@ export type ConfirmError = {
 // ConfirmedSecondFactorOptions
 export interface ConfirmedSecondFactorOptions<V extends string = string> {
     readonly verify: CheckRouteName<V>;
+    readonly returnToReferer?: boolean;
 }
 // QrPath
 export interface QrPath {
@@ -2768,6 +2773,7 @@ export interface TwoFactorMiddlewareOptions<S extends string = string, V extends
     readonly setup: CheckRouteName<S>;
     readonly verify: CheckRouteName<V>;
     readonly maxAge?: Duration;
+    readonly returnToReferer?: boolean;
     readonly loginRoute?: CheckRouteName<L>;
 }
 // confirmedSecondFactor

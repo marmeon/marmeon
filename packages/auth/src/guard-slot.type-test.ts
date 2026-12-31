@@ -86,6 +86,12 @@ export function twoFactorMiddleware() {
   expectTypeOf(StaffSlot.confirmedSecondFactor({ verify: 'b' })).toEqualTypeOf<
     MiddlewareClass<{ readonly user: EditorUser }, {}>
   >();
+  StaffSlot.twoFactor({ setup: 'a', verify: 'b', returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  StaffSlot.twoFactor({ setup: 'a', verify: 'b', returnToReferer: 'yes' });
+  StaffSlot.confirmedSecondFactor({ verify: 'b', returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  StaffSlot.confirmedSecondFactor({ verify: 'b', returnToReferer: 'yes' });
   // @ts-expect-error a slot made without `twoFactor: true` has no two-factor middleware
   EditorSlot.twoFactor({ setup: 'a', verify: 'b' });
   // @ts-expect-error nor a second-factor confirmation

@@ -1055,7 +1055,7 @@ describe('binding a slot', () => {
   });
 });
 
-describe("a slot's confirmedPassword({ returnToReferer })", () => {
+describe("a slot's returnToReferer", () => {
   it.each([
     ['office', 'office-as', guardNames('office').session.intended],
     ['web', 'app-as', APP_GUARD_NAMES.session.intended],
@@ -1088,6 +1088,82 @@ describe("a slot's confirmedPassword({ returnToReferer })", () => {
       expect(wished).toBe('/s/page?tab=2');
     },
   );
+
+  it.each([
+    ['office', 'office-as', guardNames('office').session.intended],
+    ['web', 'app-as', APP_GUARD_NAMES.session.intended],
+  ] as const)('keeps the option of twoFactor() for the guard the slot is bound to (%s)', async (target, act, key) => {
+    mode = target;
+    current = policies();
+    const { did } = await running({
+      routes: routeList(
+        current,
+        (Route) =>
+          void Route.middleware(EditorSlot.authenticate(EDITOR))
+            .middleware(EditorSlot.twoFactor({ ...FACTOR, returnToReferer: true }))
+            .post('/s/two-form', () => 'form'),
+      ),
+    });
+    // A user without a factor.
+    const browser = await did(act);
+    const form = await browser.call('/s/two-form', {
+      'x-act': 'form',
+      accept: 'text/html',
+      referer: 'http://localhost/s/page?tab=2',
+    });
+
+    expect(form.headers.get('location')).toBe('/editor-setup');
+    let wished: unknown;
+
+    await browser.edit((data) => void (wished = data[key]));
+    expect(wished).toBe('/s/page?tab=2');
+  });
+
+  it.each([
+    ['office', guardNames('office').session],
+    ['web', APP_GUARD_NAMES.session],
+  ] as const)('keeps the option of confirmedSecondFactor() for the guard the slot is bound to (%s)', async (target, names) => {
+    mode = target;
+    current = policies();
+    const { browser } = await running({
+      routes: routeList(
+        current,
+        (Route) =>
+          void Route.middleware(EditorSlot.authenticate(EDITOR))
+            .middleware(EditorSlot.confirmedSecondFactor({ verify: 'editor.verify', returnToReferer: true }))
+            .post('/s/confirmed-form', () => 'form'),
+      ),
+    });
+    const who = target === 'office' ? 'office' : 'app';
+    const b = browser();
+
+    expect(await b.act(`${who}-login`)).toEqual({ ok: true });
+    const { secret } = await b.act(`${who}-begin`);
+
+    expect(await b.act(`${who}-code`, { code: twoFactorCode(secret) })).toEqual({ ok: true });
+    // The proof is too old for a change of factors.
+    await b.edit((data) => void delete data[names.twoFactorAt]);
+    const form = await b.call('/s/confirmed-form', {
+      'x-act': 'form',
+      accept: 'text/html',
+      referer: 'http://localhost/s/page?tab=2',
+    });
+
+    expect(form.headers.get('location')).toBe('/editor-verify');
+    let wished: unknown;
+
+    await b.edit((data) => void (wished = data[names.intended]));
+    expect(wished).toBe('/s/page?tab=2');
+  });
+
+  it('refuses a returnToReferer of the second-factor middleware that is no boolean', () => {
+    expect(() => EditorSlot.twoFactor({ ...FACTOR, returnToReferer: 'yes' } as never)).toThrow(
+      new TypeError("Guard slot 'editor'.twoFactor({ returnToReferer }) takes true or false."),
+    );
+    expect(() => EditorSlot.confirmedSecondFactor({ verify: 'editor.verify', returnToReferer: 'yes' } as never)).toThrow(
+      new TypeError("Guard slot 'editor'.confirmedSecondFactor({ returnToReferer }) takes true or false."),
+    );
+  });
 
   it('refuses a returnToReferer that is no boolean', () => {
     expect(() => EditorSlot.confirmedPassword({ ...EDITOR, returnToReferer: 'yes' } as never)).toThrow(

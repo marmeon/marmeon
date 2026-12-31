@@ -46,8 +46,18 @@ const factorGuard = (factors: unknown[]) => ({
 });
 
 const FACTOR_MIDDLEWARE = [
-  ['twoFactor', twoFactor({ setup: 'app.setup', verify: 'app.verify' }), factorGuard([])],
-  ['confirmedSecondFactor', confirmedSecondFactor({ verify: 'app.verify' }), factorGuard([{}])],
+  [
+    'twoFactor',
+    twoFactor({ setup: 'app.setup', verify: 'app.verify' }),
+    twoFactor({ setup: 'app.setup', verify: 'app.verify', returnToReferer: true }),
+    factorGuard([]),
+  ],
+  [
+    'confirmedSecondFactor',
+    confirmedSecondFactor({ verify: 'app.verify' }),
+    confirmedSecondFactor({ verify: 'app.verify', returnToReferer: true }),
+    factorGuard([{}]),
+  ],
 ] as const;
 
 const UNTOUCHABLE = [
@@ -84,7 +94,7 @@ describe('a turned-away form and the session', () => {
     }
   });
 
-  describe.each(FACTOR_MIDDLEWARE)('%s()', (_name, middleware, guard) => {
+  describe.each(FACTOR_MIDDLEWARE)('%s()', (_name, middleware, back, guard) => {
     it('forgets the wish in a session that was started and may change', async () => {
       const { response, put, forget } = await post(middleware, guard, { started: true, readOnly: false }, referer);
 
@@ -93,12 +103,22 @@ describe('a turned-away form and the session', () => {
       expect(put).not.toHaveBeenCalled();
     });
 
-    it.each(UNTOUCHABLE)('leaves a session that is %s alone', async (_state, session) => {
-      const { response, put, forget } = await post(middleware, guard, session, referer);
+    it('writes the page of a same-origin Referer with returnToReferer', async () => {
+      const { response, put, forget } = await post(back, guard, { started: true, readOnly: false }, referer);
 
       expect(response.status).toBe(302);
-      expect(put).not.toHaveBeenCalled();
+      expect(put).toHaveBeenCalledWith(KEY, '/r/page');
       expect(forget).not.toHaveBeenCalled();
+    });
+
+    it.each(UNTOUCHABLE)('leaves a session that is %s alone', async (_state, session) => {
+      for (const either of [middleware, back]) {
+        const { response, put, forget } = await post(either, guard, session, referer);
+
+        expect(response.status).toBe(302);
+        expect(put).not.toHaveBeenCalled();
+        expect(forget).not.toHaveBeenCalled();
+      }
     });
   });
 });

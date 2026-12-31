@@ -26,3 +26,10 @@ export function refererPage(request: Request): string | undefined {
     return undefined;
   }
 }
+
+/** `returnToReferer` as `call` was given it. An untyped `'yes'` must not switch the option on silently. @internal */
+export function returnsToReferer(call: string, value: unknown): boolean {
+  if (value !== undefined && typeof value !== 'boolean') throw new TypeError(`${call}({ returnToReferer }) takes true or false.`);
+
+  return value === true;
+}

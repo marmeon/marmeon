@@ -739,19 +739,33 @@ export default defineRoutes((Route) => {
 ```
 
 The user lands on the sign-ins page again and presses the button once more: the action itself is not repeated for them. A page that
-sends its form by itself on load must not post to such a route: after the confirmation it loads again and sends the form while the
-window is open. The option works for every guard of [a package](#guards-of-a-package) too (`OfficeGuard.confirmedPassword({ confirmRoute, returnToReferer })`).
+sends its form by itself on load must not post to such a route: after the step it loads again and sends the form while the
+window is open. The option works for every guard of [a package](#guards-of-a-package) too (`OfficeGuard.confirmedPassword({ confirmRoute, returnToReferer })`,
+and the guard's `twoFactor()` and `confirmedSecondFactor()`).
+
+`confirmedSecondFactor()` and `twoFactor()` take the option too:
+
+| Middleware | After which step | Never the way back |
+| --- | --- | --- |
+| `confirmedPassword({ returnToReferer: true })` | The confirmation. | The page of `confirmRoute`. |
+| `confirmedSecondFactor({ verify, returnToReferer: true })` | The proof of the factor. | The page of `verify`. |
+| `twoFactor({ setup, verify, returnToReferer: true })` | The proof, or the setup if [your controller follows it](two-factor-authentication.md#requiring-it). | The page it redirects to: `setup` or `verify`, not both. |
+
+Where the second-factor middleware itself turns away a guest, that page is the login page.
+
+Each middleware of a route reads its own option, and the one that turns the form away decides. A form behind two of them can be
+turned away twice: the user sends it once more after each step.
 
 - It applies to `POST`, `PUT`, `PATCH` and `DELETE` from a browser. A `GET` still comes back to its own address. A `HEAD`
-  request remembers nothing and a JSON client still gets the 423, and both leave a page remembered earlier in place: a
-  confirmation that follows ends on that page. A `fetch()` of your own without `Accept: application/json` counts as a form.
+  request remembers nothing and a JSON client still gets the 423 or 403, and both leave a page remembered earlier in place: the
+  step that follows ends on that page. A `fetch()` of your own without `Accept: application/json` counts as a form.
 - A page counts as this site when its `Referer` is an `http` or `https` address with the same scheme, host and port as the request, its
   path and query together are at most 2048 characters (a longer one counts as no page, so the fallback applies), and, where the browser sends
   `Sec-Fetch-Site`, that header says `same-origin`. A page whose query holds a raw backslash counts as no page either. Behind a proxy, set `SERVER_TRUSTED_PROXIES` so that the app sees the public
   address ([trusted proxies](deployment.md#trusted-proxies)); otherwise the origins differ and the fallback applies.
-- A form sent from the confirmation page itself (the path of `confirmRoute`, whatever its query) counts as no page, so the user does not
-  come back to the confirmation.
-- Without such a `Referer`, the confirmation goes to the fallback, as without the option, and a page remembered earlier is
+- A form sent from the page that answers it (the third column, whatever its query) counts as no page, so the user does not
+  come back to the step they just finished.
+- Without such a `Referer`, the step ends on the fallback, as without the option, and a page remembered earlier is
   dropped.
 - The `Referrer-Policy` of your pages decides what the browser sends. The default, `strict-origin-when-cross-origin`, sends the
   page. `no-referrer` sends nothing, so the fallback applies. `origin` and `strict-origin` send only the site, so the user comes
@@ -1998,8 +2012,9 @@ The modes differ in one place. In the first, `EditorSlot.confirmedPassword()` ne
 with error A9 otherwise. In the second it is the app's `confirmedPassword()`, whose prerequisites stand without `authenticate()` on purpose.
 Used before `authenticate()`, it finds no sign-in time to count from, so the request fails with 423 or a redirect, and with `afterAuthorize` it does so at once, ahead of the bindings and checks.
 
-A slot forwards `authenticate()`, `guest()` and `confirmedPassword()` (with its `afterAuthorize` option, which a non-boolean value refuses at the call), and with `twoFactor: true` also `twoFactor()` and
-`confirmedSecondFactor()`, and nothing else. `throttle()`, `PasswordBroker` and `AccountSessions` stay with the guard: a package that
+A slot forwards `authenticate()`, `guest()` and `confirmedPassword()` (with its `afterAuthorize` option), and with `twoFactor: true` also `twoFactor()` and
+`confirmedSecondFactor()`, and nothing else. `returnToReferer` (on `confirmedPassword()`, `twoFactor()` and `confirmedSecondFactor()`) and
+`afterAuthorize` refuse a value that is no boolean at the call. `throttle()`, `PasswordBroker` and `AccountSessions` stay with the guard: a package that
 runs in both modes takes them from the guard in the first mode and from the app in the second.
 
 A slot nobody bound has no default. The gate, `EditorSlot.Auth` and the slot's middleware all refuse it with error
