@@ -233,7 +233,7 @@ factors.post('/settings/two-factor/disable', DisableTwoFactorController).name('a
 
 `twoFactor()`, `confirmedSecondFactor()` and `requireRecentProof()` accept a proof dated up to 60 seconds ahead of the server's clock, so servers whose clocks differ a little agree ([sudo mode](authentication.md#sudo-mode)); anything further ahead counts as not proven.
 
-JSON clients get `403 {"error":"two_factor_unverified"}`. Unlike `twoFactor()`, it lets an account without a factor through, so the
+JSON clients get `403 {"error":"two_factor_unverified"}`. Their refused write drops a page remembered earlier and [remembers none](authentication.md#a-json-clients-write). Unlike `twoFactor()`, it lets an account without a factor through, so the
 setup page stays reachable. An app with its own routes for these methods has to put them behind it; without it the methods throw.
 
 ## Turning it off
@@ -291,7 +291,8 @@ the controller that finishes the setup calls `redirect().intended()`; the starte
 Without `returnToReferer`, a signed-in user's form is not remembered: it ends on the fallback of the controller that finishes the step,
 and on the way to `setup` or `verify` it drops a page remembered earlier, as in [sudo mode](authentication.md#back-to-a-forms-page). With
 `returnToReferer: true` it comes back to [the page it was sent from](authentication.md#back-to-a-forms-page), after `setup` under
-the same condition as a `GET`. A `setup` page behind `confirmedPassword()` is remembered itself when it asks for the password, and
+the same condition as a `GET`. A JSON client's refused write of a signed-in user drops a page remembered earlier too, and
+[remembers none](authentication.md#a-json-clients-write), with the option as well. A `setup` page behind `confirmedPassword()` is remembered itself when it asks for the password, and
 it replaces the page remembered before. A guest's form changes nothing unless the middleware that turns it away has the option,
 so the sign-in still follows a page remembered earlier. A session proves its factor by
 passing the code step of the sign-in, by turning the factor on, or by `stepUp()` below; a remember-me sign-in of an account with

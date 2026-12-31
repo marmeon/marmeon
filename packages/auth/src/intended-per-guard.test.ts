@@ -3,7 +3,7 @@ import { createApplication, defineModule, Logger, type Container, type ServicePr
 import { DatabaseServiceProvider, Migrator } from '@marmeon/database';
 import { Encrypter, EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http';
-import { PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
+import { PAGE_HEADER, PROTOCOL_VERSION, VALIDATE_HEADER } from '@marmeon/http/protocol';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionServiceProvider, SessionStore, sessionKey } from '@marmeon/session';
 import { isSessionIdentityKey } from '@marmeon/session/internal';
@@ -554,7 +554,14 @@ async function boot(env: Record<string, string> = {}) {
       wentTo(await call(method, path, {}, headers));
     const formResponse = (method: string, path: string, headers: Record<string, string> = {}) => call(method, path, {}, headers);
 
-    return { visit, signInTo, post, send, wishes, forget, form, formResponse, call };
+    /** The id of the browser's session and what it keeps under `key`. */
+    const stored = async (key: string) => {
+      const { key: id, data } = await storage();
+
+      return { id, value: data[key] };
+    };
+
+    return { visit, signInTo, post, send, wishes, forget, stored, form, formResponse, call };
   };
 
   return { browser };
@@ -887,7 +894,16 @@ async function lookedAt(b: Browser, path: string, to: string, expected: Record<s
   }
 }
 
-describe("a form's request that is turned away, and the page wished for earlier", () => {
+/** What a JSON client gets for `method` on `path`. */
+async function refused(b: Browser, method: string, path: string, headers: Record<string, string> = {}) {
+  const response = await b.formResponse(method, path, { accept: 'application/json', ...headers });
+
+  return { status: response.status, body: await response.json() };
+}
+
+const LOCKED = { status: 423, body: { message: 'Password confirmation required.' } };
+
+describe('a write that is turned away, and the page wished for earlier', () => {
   it.each(['app', 'office'] as const)(
     'drops the page of an abandoned GET without returnToReferer, and the confirmation takes its fallback (%s)',
     async (who) => {
@@ -929,17 +945,59 @@ describe("a form's request that is turned away, and the page wished for earlier"
     }
   });
 
-  it.each(['app', 'office'] as const)('leaves the page alone for a JSON client (%s)', async (who) => {
+  it.each(['app', 'office'] as const)(
+    'drops the page for a refused JSON write, with returnToReferer and without it, and the confirmation takes its fallback (%s)',
+    async (who) => {
+      const b = await signedIn(who);
+      const writes = [
+        ['POST', 'sudo-plain'],
+        ['POST', 'sudo-form'],
+        ['PUT', 'sudo-form'],
+        ['PATCH', 'sudo-form'],
+        ['DELETE', 'sudo-form'],
+      ] as const;
+
+      await otherWish(b, who);
+      for (const [method, path] of writes) {
+        expect(await b.visit(`/r/${who}-sudo?from=link`)).toBe(confirmPage[who]);
+        expect(await b.wishes()).toEqual(wished(who, `/r/${who}-sudo?from=link`));
+        expect(await refused(b, method, `/r/${who}-${path}`, { referer: `${base}/r/${who}-page` })).toEqual(LOCKED);
+        expect(await b.wishes(), `${method} ${path}`).toEqual(wished(who, undefined));
+      }
+
+      expect(await b.form('POST', `/r/${who}-confirm`)).toBe('/fallback');
+    },
+  );
+
+  it.each(['app', 'office'] as const)('leaves the page alone for a JSON GET, a HEAD and a live validation (%s)', async (who) => {
     const b = await signedIn(who);
 
     await otherWish(b, who);
-    expect(await b.visit(`/r/${who}-sudo`)).toBe(confirmPage[who]);
-    expect(await b.wishes()).toEqual(wished(who, `/r/${who}-sudo`));
-    const response = await b.formResponse('POST', `/r/${who}-sudo-plain`, { accept: 'application/json' });
+    expect(await b.visit(`/r/${who}-sudo?from=link`)).toBe(confirmPage[who]);
+    const expected = wished(who, `/r/${who}-sudo?from=link`);
 
-    expect(response.status).toBe(423);
-    expect(await b.wishes()).toEqual(wished(who, `/r/${who}-sudo`));
-    expect(await b.form('POST', `/r/${who}-confirm`)).toBe(`/r/${who}-sudo`);
+    expect(await b.wishes()).toEqual(expected);
+    expect(await refused(b, 'GET', `/r/${who}-sudo-back`)).toEqual(LOCKED);
+    expect(await b.wishes()).toEqual(expected);
+    const head = await b.formResponse('HEAD', `/r/${who}-sudo-back`, { accept: 'application/json' });
+
+    expect(head.status).toBe(423);
+    expect(await b.wishes()).toEqual(expected);
+    // The client's own live validation: without the protocol's version the request is turned away before routing.
+    const validation = { [VALIDATE_HEADER]: 'name', [PAGE_HEADER]: PROTOCOL_VERSION };
+
+    expect(await refused(b, 'POST', `/r/${who}-sudo-plain`, validation)).toEqual(LOCKED);
+    expect(await b.wishes()).toEqual(expected);
+    expect(await b.form('POST', `/r/${who}-confirm`)).toBe(`/r/${who}-sudo?from=link`);
+  });
+
+  it.each(['app', 'office'] as const)('follows the page that is loaded again after the refusal (%s)', async (who) => {
+    const b = await signedIn(who);
+
+    expect(await b.visit(`/r/${who}-sudo?from=link`)).toBe(confirmPage[who]);
+    expect(await refused(b, 'POST', `/r/${who}-sudo-plain`)).toEqual(LOCKED);
+    expect(await b.visit(`/r/${who}-sudo?from=reload`)).toBe(confirmPage[who]);
+    expect(await b.form('POST', `/r/${who}-confirm`)).toBe(`/r/${who}-sudo?from=reload`);
   });
 
   it.each(['app', 'office'] as const)('drops the page when twoFactor() sends a form to set up a factor (%s)', async (who) => {
@@ -970,16 +1028,18 @@ describe("a form's request that is turned away, and the page wished for earlier"
     );
   });
 
-  it.each(['app', 'office'] as const)('leaves the page alone when a JSON client is refused for its factor (%s)', async (who) => {
-    const b = await signedIn(who);
+  it.each(['app', 'office'] as const)(
+    'drops the page when twoFactor() refuses a JSON write of an account without a factor (%s)',
+    async (who) => {
+      const b = await signedIn(who);
 
-    await otherWish(b, who);
-    expect(await b.visit(`/r/${who}-factor`)).toBe(`/${who}-setup`);
-    const response = await b.formResponse('POST', `/r/${who}-factor`, { accept: 'application/json' });
-
-    expect(response.status).toBe(403);
-    expect(await b.wishes()).toEqual(wished(who, `/r/${who}-factor`));
-  });
+      await otherWish(b, who);
+      expect(await b.visit(`/r/${who}-factor`)).toBe(`/${who}-setup`);
+      expect(await b.wishes()).toEqual(wished(who, `/r/${who}-factor`));
+      expect(await refused(b, 'POST', `/r/${who}-factor`)).toEqual({ status: 403, body: { error: 'two_factor_required' } });
+      expect(await b.wishes()).toEqual(wished(who, undefined));
+    },
+  );
 
   it.each(['app', 'office'] as const)(
     'keeps the page of a guest whose form is turned away, and the sign-in follows it (%s)',
@@ -1055,20 +1115,6 @@ describe("a form's request that is turned away, and the page wished for earlier"
     }
   });
 
-  it.each(['app', 'office'] as const)(
-    'leaves the page alone when confirmedSecondFactor() refuses a JSON client (%s)',
-    async (who) => {
-      const b = await unproven(who);
-
-      await otherWish(b, who);
-      expect(await b.visit(`/r/${who}-confirmed?from=link`)).toBe(`/${who}-verify`);
-      const response = await b.formResponse('POST', `/r/${who}-confirmed`, { accept: 'application/json' });
-
-      expect(response.status).toBe(403);
-      expect(await b.wishes()).toEqual(wished(who, `/r/${who}-confirmed?from=link`));
-    },
-  );
-
   it.each(['app', 'office'] as const)('follows a page opened after the form and before the confirmation (%s)', async (who) => {
     const b = await signedIn(who);
 
@@ -1090,6 +1136,63 @@ describe("a form's request that is turned away, and the page wished for earlier"
       expect(await b.signInTo('app')).toBe('/r/app-page');
     },
   );
+
+  const UNAUTHENTICATED = { status: 401, body: { message: 'Unauthenticated.' } };
+
+  it.each([
+    ['/r/app-guest-sudo', LOCKED],
+    ['/r/app-guest-back', LOCKED],
+    ['/r/app-guest-after', LOCKED],
+    ['/r/app-factor-open', UNAUTHENTICATED],
+    ['/r/app-factor-open-back', UNAUTHENTICATED],
+    ['/r/app-confirmed-open', UNAUTHENTICATED],
+    ['/r/app-confirmed-open-back', UNAUTHENTICATED],
+  ])('keeps the page of a guest whose JSON write is refused, and the sign-in follows it (%s)', async (path, answer) => {
+    const { browser } = await boot();
+    const b = browser();
+
+    expect(await b.visit('/r/app-page')).toBe(LOGIN.app);
+    expect(await refused(b, 'POST', path, { referer: `${base}/r/app-form-page` })).toEqual(answer);
+    expect((await b.wishes()).app).toBe('/r/app-page');
+    expect(await b.signInTo('app')).toBe('/r/app-page');
+  });
+
+  it("drops the page for a signed-in account's JSON write behind confirmedPassword() without authenticate()", async () => {
+    const b = await signedIn('app');
+
+    await otherWish(b, 'app');
+    for (const path of ['/r/app-guest-sudo', '/r/app-guest-back', '/r/app-guest-after']) {
+      expect(await b.visit('/r/app-sudo?from=link')).toBe(confirmPage.app);
+      expect(await b.wishes()).toEqual(wished('app', '/r/app-sudo?from=link'));
+      expect(await refused(b, 'POST', path, { referer: `${base}/r/app-form-page` })).toEqual(LOCKED);
+      expect(await b.wishes(), path).toEqual(wished('app', undefined));
+    }
+  });
+
+  it('drops the page for a JSON write of a browser that only its remember-me cookie signs in, on that request', async () => {
+    const { browser } = await boot();
+    const b = browser();
+
+    expect(await b.post('/app/remember')).toEqual({ ok: true });
+    await b.forget(NAMES.app.session.confirmedAt);
+    await otherWish(b, 'app');
+    expect(await b.visit('/r/app-sudo?from=link')).toBe(confirmPage.app);
+    await b.forget(NAMES.app.session.id);
+    const before = await b.stored(NAMES.app.session.id);
+
+    expect(before.value).toBeUndefined();
+    expect(await b.wishes()).toEqual(wished('app', '/r/app-sudo?from=link'));
+    const response = await b.formResponse('POST', '/r/app-guest-sudo', { accept: 'application/json' });
+
+    expect({ status: response.status, body: await response.json() }).toEqual(LOCKED);
+    expect(response.headers.getSetCookie().join()).toContain('marmeon_session=');
+    const after = await b.stored(NAMES.app.session.id);
+
+    expect(after.value).toBeDefined();
+    expect(after.id).not.toBe(before.id);
+    expect(await b.wishes()).toEqual(wished('app', undefined));
+    expect(await b.form('POST', '/r/app-confirm')).toBe('/fallback');
+  });
 });
 
 describe("returnToReferer behind the second factor: back to the form's page", () => {
@@ -1185,22 +1288,32 @@ describe("returnToReferer behind the second factor: back to the form's page", ()
     expect(await stepUp(b, who, recoveryCode)).toBe('/fallback');
   });
 
-  it.each(both)('leaves the older page alone for a JSON client, a prefetch and a HEAD (%s)', async (who) => {
+  it.each(cases)(
+    'drops the older page when %s() refuses a JSON write, with the option and without it (%s)',
+    async (_name, who, path) => {
+      const b = await unproven(who);
+      const answer = { status: 403, body: { error: 'two_factor_unverified' } };
+
+      await otherWish(b, who);
+      for (const suffix of ['', '-form']) {
+        expect(await b.visit(`/r/${who}-confirmed?from=link`)).toBe(`/${who}-verify`);
+        expect(await b.wishes()).toEqual(wished(who, `/r/${who}-confirmed?from=link`));
+        expect(await refused(b, 'POST', `/r/${who}-${path}${suffix}`, { referer: `${base}/r/${who}-page` })).toEqual(answer);
+        expect(await b.wishes(), `${path}${suffix}`).toEqual(wished(who, undefined));
+      }
+
+      expect(await b.visit(`/r/${who}-confirmed?from=link`)).toBe(`/${who}-verify`);
+      expect(await refused(b, 'GET', `/r/${who}-${path}`)).toEqual(answer);
+      expect(await b.wishes()).toEqual(wished(who, `/r/${who}-confirmed?from=link`));
+    },
+  );
+
+  it.each(both)('leaves the older page alone for a prefetch and a HEAD (%s)', async (who) => {
     const b = await unproven(who);
 
     await otherWish(b, who);
     expect(await b.visit(`/r/${who}-confirmed?from=link`)).toBe(`/${who}-verify`);
     const expected = wished(who, `/r/${who}-confirmed?from=link`);
-
-    for (const path of ['factor', 'confirmed']) {
-      const response = await b.formResponse('POST', `/r/${who}-${path}-form`, {
-        accept: 'application/json',
-        referer: `${base}/r/${who}-page`,
-      });
-
-      expect(response.status).toBe(403);
-      expect(await b.wishes()).toEqual(expected);
-    }
 
     await lookedAt(b, `/r/${who}-factor-back`, `/${who}-verify`, expected);
     // A visit is remembered as itself, whatever it was sent from.

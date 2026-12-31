@@ -7,14 +7,24 @@ import { RequestGuard } from './guard-stamp.ts';
 import { refererPage } from './referer-page.ts';
 import { guardsThatActed } from './session-keys.ts';
 
-const FORM_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /**
- * Whether a turned-away `request` is a form's and may change the page `session` remembers. Ask `expectsJson()` first. No `Sec-Fetch-*`
+ * Whether a turned-away `request` is a write, a form's or a JSON client's, that may change the page `session` remembers. No `Sec-Fetch-*`
  * is read: the client's own forms are a `fetch` like any other, and a request that cannot be told apart must not keep an old page. @internal
  */
-export function formMayChangeIntended(request: Request, session: Session): boolean {
-  return FORM_METHODS.has(request.method) && session.started && !session.readOnly;
+export function writeMayChangeIntended(request: Request, session: Session): boolean {
+  return WRITE_METHODS.has(request.method) && session.started && !session.readOnly;
+}
+
+/**
+ * Drops the page `key` remembers when a signed-in account's JSON write is refused: the app may link to the confirmation next, and an
+ * older wish (an abandoned GET, which a link on another site can plant) must not steer where that ends. It never remembers a page, not
+ * with `returnToReferer` either: nobody is redirected, and a write that a page sends by itself must not choose the way back. Not for a
+ * guest, who is still on the way to their page. @internal
+ */
+export function dropIntendedForJson(request: Request, session: Session, key: string): void {
+  if (writeMayChangeIntended(request, session)) session.forget(key);
 }
 
 /** Whether the router answers `page` with the route `name`, however its path is spelled (`/%63onfirm`, an optional parameter). */
@@ -39,7 +49,7 @@ export function rememberFormPage(
   router: Router,
   { key, answer, returnToReferer }: { readonly key: string; readonly answer: string; readonly returnToReferer: boolean },
 ): void {
-  if (!formMayChangeIntended(request, session)) return;
+  if (!writeMayChangeIntended(request, session)) return;
   const page = returnToReferer ? refererPage(request) : undefined;
 
   // An older wish (an abandoned GET, which a link on another site can plant) must not steer where this form's step ends. The page
