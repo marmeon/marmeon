@@ -386,6 +386,25 @@ describe('an async transform() in a live validation', () => {
     expect(await app.silentLookup()).toEqual(silent('n.z,n.t,b'));
   });
 
+  it('hides a date and time from the object around it where a skipped .when() and a later one repeat the field', async () => {
+    const app = endpoint(
+      r
+        .object({
+          n: r
+            .object({ a: look(), z: r.timeZone(), at: r.localDateTime({ field: 'z' }) })
+            .when((data) => data.a === true, { at: r.string() })
+            .when(() => true, { at: r.string() }),
+          b: r.string(),
+        })
+        .when((data) => !String(data.n.at).endsWith('Z'), { b: r.string().min(5) }),
+      { body: (a) => ({ n: { a, z: 'UTC', at: '2026-10-07T14:30' }, b: 'x' }), fields: 'n.a,n.z,n.at,b' },
+    );
+
+    expect((await app.submit('taken')).status).toBe(200);
+    expect((await app.submit('free')).status).toBe(200);
+    expect(await app.silentLookup()).toEqual(silent('n.a,n.z,n.at,b'));
+  });
+
   it('reports a real error beside a .when() value that was not computed, inside a union, as the submit does', async () => {
     const app = endpoint(
       r.object({

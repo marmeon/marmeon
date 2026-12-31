@@ -564,6 +564,11 @@ function afterObject(
     for (const { field, zone } of zoned) {
       const failed = (key: string) => unknown.has(key) || dataset.issues?.some((issue) => issue.path?.[0]?.key === key) === true;
 
+      if (unknown.has(field)) {
+        unconverted.push(field); // a later block may have written the text over the hidden field
+        continue;
+      }
+
       if (failed(field) || typeof output[field] !== 'string') continue; // not valid yet, or left out
       const zoneNotComputed =
         unknown.has(zone) || dataset.issues?.some((issue) => issue.path?.[0]?.key === zone && NOT_RUN.has(issue)) === true;
