@@ -2,10 +2,13 @@ import { durationToSeconds, token, type Container, type Key, type Resolver, type
 import { withoutCode } from '@marmeon/core/internal';
 import type { ClassResolver, HttpContext, MiddlewareClass, Next, RouteNameInput } from '@marmeon/router';
 import { Auth } from './auth.ts';
+import { AuthConfig } from './config.ts';
 import {
+  effectiveSettings,
   Guard,
   guardRegistry,
   GuardRegistry,
+  type EffectiveGuardSettings,
   type GuardAuth,
   type GuardAuthenticateOptions,
   type GuardConfirmedPasswordOptions,
@@ -26,13 +29,18 @@ import { twoFactor } from './two-factor/middleware.ts';
 
 /**
  * What every guard slot has: the places a package that serves users of its own, or the app's, asks for "the users of this package". Its
- * policies, `Auth` and route middleware follow the binding the package makes at boot. Made by {@link defineGuardSlot}.
+ * policies, `Auth`, `Settings` and route middleware follow the binding the package makes at boot. Made by {@link defineGuardSlot}.
  */
 export interface GuardSlotBase<U extends { readonly id: string | number }> {
   /** The slot's name: it names no session key, cookie or table, but it is the `slot` of a queued payload and a part of the queued events' names (`slot.editor.auth.signed-in`), so two slots of one name collide when both have a queued listener of the same event. */
   readonly name: string;
   /** Who is signed in as one of the bound guard's users, per request. Resolving it before `bind()` is error A8. */
   readonly Auth: Token<GuardAuth<U>>;
+  /**
+   * The bound guard's settings, the app's `AUTH_*` values when bound to `'web'`: a frozen copy that needs no request. Read it from `boot()` on;
+   * before `bind()`, or for a guard no provider registered, it is error A8. See `docs/authentication.md#using-the-apps-users-instead`.
+   */
+  readonly Settings: Token<EffectiveGuardSettings>;
   /** `authenticate()` of the bound guard: the app's `authenticate()` when bound to `'web'`. `loginRoute` is the page of the mode the package runs in. */
   authenticate<const N extends RouteNameInput>(options: GuardAuthenticateOptions<N>): MiddlewareClass<{}, { readonly user: U }>;
   /** `guest()` of the bound guard: the app's `guest()` when bound to `'web'`. */
@@ -93,9 +101,14 @@ export function slotBindings(container: Container): SlotBindings {
   return bindings;
 }
 
+const notBound = (name: string): GuardSlotError =>
+  new GuardSlotError(
+    `The guard slot '${name}' is not bound: the package that defines it binds it in its provider's register() or boot(), with the slot's bind() to the guard of its own or to 'web'.`,
+  );
+
 /**
- * The guard `slot` is bound to, `'web'` for the app's. The one place a slot is resolved: the gate, the route's stamp and the slot's
- * middleware all ask here. A slot nobody bound, or bound to a guard no provider registered, is error A8 and never the app's users.
+ * The guard `slot` is bound to, `'web'` for the app's. The one place a slot is resolved: the gate, the route's stamp, the slot's
+ * `Auth` and `Settings` and its middleware all ask here. A slot nobody bound, or bound to a guard no provider registered, is error A8 and never the app's users.
  *
  * @internal
  */
@@ -103,10 +116,7 @@ export function slotTarget(slot: object, resolve: ClassResolver): 'web' | Guard 
   const name = SLOTS.get(slot) ?? 'unknown';
   const target = resolve(SlotBindings).target(slot);
 
-  if (target === undefined)
-    throw new GuardSlotError(
-      `The guard slot '${name}' is not bound: the package that defines it binds it in its provider's register(), with the slot's bind() to the guard of its own or to 'web'.`,
-    );
+  if (target === undefined) throw notBound(name);
   if (target !== 'web' && !resolve(GuardRegistry).all().includes(target)) {
     throw new GuardSlotError(
       `The guard slot '${name}' is bound to the guard '${target.name}', but no provider registered that guard: call the guard's register() in the package's provider.`,
@@ -327,8 +337,24 @@ function slotMiddleware(slot: object, name: string, kind: Kind, given: unknown):
 }
 
 /**
+ * The key of a slot's service. The container builds a class nobody bound, so until the slot is bound, making it is error A8 and not a
+ * missing binding. A class of its own per service: one key for two services would let one binding replace the other.
+ */
+function slotKey<T>(name: string, member: 'Auth' | 'Settings'): Token<T> {
+  const Unbound = class {
+    constructor() {
+      throw notBound(name);
+    }
+  };
+
+  Object.defineProperty(Unbound, 'name', { value: `GuardSlot:${name}.${member}` });
+
+  return Unbound as unknown as Token<T>;
+}
+
+/**
  * Defines a guard slot: the place where a package that serves users of its own, or the app's, asks for "the users of this package".
- * Policies name it (`static guard = EditorSlot`), controllers inject `EditorSlot.Auth` and routes use `EditorSlot.authenticate()`;
+ * Policies name it (`static guard = EditorSlot`), controllers inject `EditorSlot.Auth` and `EditorSlot.Settings`, and routes use `EditorSlot.authenticate()`;
  * the package binds it at boot, to a guard of its own or to `'web'`. `{ twoFactor: true }` adds `twoFactor()` and
  * `confirmedSecondFactor()` and limits the slot to guards defined with `twoFactor`. Throws error A8 for a name a guard may not have.
  * See `docs/authentication.md#using-the-apps-users-instead`.
@@ -364,23 +390,14 @@ export function defineGuardSlot<U extends { readonly id: string | number }>(
   }
 
   const twoFactor = options?.twoFactor === true;
-  // A class nobody bound is built by the container on `make`: until the slot is bound, making its `Auth` is error A8, not a missing binding.
-  const Unbound = class {
-    constructor() {
-      throw new GuardSlotError(
-        `The guard slot '${name}' is not bound: the package that defines it binds it in its provider's register(), with the slot's bind() to the guard of its own or to 'web'.`,
-      );
-    }
-  };
-
-  Object.defineProperty(Unbound, 'name', { value: `GuardSlot:${name}.Auth` });
   const eventSet = slotEventSet(name);
   const slot = {
     name,
     events: eventSet.events,
-    Auth: Unbound as unknown as Token<GuardAuth<U>>,
+    Auth: slotKey<GuardAuth<U>>(name, 'Auth'),
+    Settings: slotKey<EffectiveGuardSettings>(name, 'Settings'),
     bind(container: Container, target: unknown) {
-      // The binding is the container's, app-wide, while `Auth` would be bound on the scope only: a request could not bind it.
+      // The binding is the container's, app-wide, while `Auth` and `Settings` would be bound on the scope only: a request could not bind it.
       if (container.isScope)
         throw new GuardSlotError(
           `The guard slot '${name}' is bound in the app's container, in the provider's register() or boot(), never in a request's scope.`,
@@ -401,10 +418,18 @@ export function defineGuardSlot<U extends { readonly id: string | number }>(
 
       bindings.bind(slot, name, target);
       // Through `slotTarget()` on every resolution, like the gate and the middleware: a guard nobody registered is error A8 here too.
+      const targetIn = (scope: Resolver): 'web' | Guard => slotTarget(slot, (key) => scope.make(key as Key) as never);
+
       container.scoped(slot.Auth as unknown as Token<unknown>, (scope) => {
-        const bound = slotTarget(slot, (key) => scope.make(key as Key) as never);
+        const bound = targetIn(scope);
 
         return scope.make(bound === 'web' ? Auth : bound.Auth);
+      });
+      // Not `scoped`: a singleton, a job and a command read it as well. The app's values are read each time; a guard's are those its services hold, fixed at their first use.
+      container.bind(slot.Settings, (c) => {
+        const bound = targetIn(c);
+
+        return bound === 'web' ? effectiveSettings(c.make(AuthConfig)) : c.make(bound.Settings);
       });
     },
     authenticate: (given: unknown) => slotMiddleware(slot, name, 'authenticate', given),

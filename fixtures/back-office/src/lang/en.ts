@@ -20,6 +20,9 @@ const en = {
     greeting: 'Welcome, {name}.',
     own: 'You are signed in with your account of the back office.',
     app: 'You are signed in with your account of the app.',
+    lasts: 'A sign-in lasts at most {hours, plural, one {# hour} other {# hours}}.',
+    remembered:
+      'If you chose “Keep me signed in”, this browser can sign you in again after that, until {days, plural, one {# day} other {# days}} after your sign-in.',
     publish: 'Publish',
     readOnly: 'You can look, not publish.',
     sessions: 'Your sign-ins',

@@ -28,6 +28,7 @@ import {
   type AuthUser,
 } from './index.ts';
 import { AUTH_SESSION_KEYS } from './auth.ts';
+import { AuthConfig } from './config.ts';
 import { APP_GUARD_NAMES, guardNames } from './guard-names.ts';
 import { twoFactorCode } from './testing.ts';
 import { RequestGuard, routeGuardOf, stampRoutes } from './request-guard.ts';
@@ -735,7 +736,7 @@ describe('the same code with the slot bound to the app', () => {
 });
 
 describe('a slot nobody bound', () => {
-  it("answers the gate, the slot's Auth and a request that uses it with A8, never with the app's user", async () => {
+  it("answers the gate, the slot's Auth and Settings and a request that uses it with A8, never with the app's user", async () => {
     mode = 'none';
     current = policies();
     const routes = openRoutes((Route) => {
@@ -751,6 +752,9 @@ describe('a slot nobody bound', () => {
     expect(current.seen.built, 'the policy was never built').toBe(0);
     expect(() => application.container.make(EditorSlot.Auth)).toThrow(/A8.*editor/s);
     expect(() => application.container.createScope().make(EditorSlot.Auth)).toThrow(/A8.*editor/s);
+    // The app's `AuthConfig` is bound here: an unbound slot still answers with none of it.
+    expect(() => application.container.make(EditorSlot.Settings)).toThrow(/A8.*editor/s);
+    expect(() => application.container.createScope().make(EditorSlot.Settings)).toThrow(/A8.*editor/s);
   });
 
   it('stops the start with A8 and the path when a route uses it', async () => {
@@ -867,6 +871,8 @@ describe('a slot nobody bound', () => {
     const both = await did('app-login', 'office-login');
 
     expect(await json(await both.call('/s/who'))).toEqual({ name: 'Office Ada' });
+    // The office guard's value; the app's is 5.
+    expect(application.container.make(EditorSlot.Settings).loginAttemptsPerMinute).toBe(60);
   });
 
   it('is A8 for a guard no provider registered, found by the start check and by a policy, before the boot is over', () => {
@@ -940,6 +946,7 @@ describe('binding a slot', () => {
 
     expect(() => slot.bind(scope, 'web')).toThrow(/A8.*'scoped'.*never in a request's scope/s);
     expect(scope.has(SlotBindings)).toBe(false);
+    expect(scope.has(slot.Settings)).toBe(false);
   });
 
   it('lets two unrelated slots share a name: the binding is by the slot, not by its name', () => {
@@ -1008,6 +1015,7 @@ describe('binding a slot', () => {
     const { application, did } = await running({ routes: openRoutes((Route) => (pages(Route), void Route.get('/public', Ask))) });
 
     expect(() => application.container.createScope().make(EditorSlot.Auth)).toThrow(/A8.*'editor'.*'ghost'/s);
+    expect(() => application.container.make(EditorSlot.Settings)).toThrow(/A8.*'editor'.*'ghost'/s);
     const browser = await did('app-login');
 
     expect((await json(await browser.call('/public'))).error).toMatch(/A8.*'editor'.*'ghost'/s);
@@ -1554,5 +1562,209 @@ describe('the events of a slot', () => {
     log.length = 0;
     await enroll('office');
     expect(log.filter((line) => line.includes('TwoFactorEnabled'))).toEqual(['office TwoFactorEnabled 1']);
+  });
+});
+
+describe("a slot's Settings", () => {
+  // Neither the framework's defaults nor what the guards of these tests set.
+  const appConfig = (changes: Record<string, unknown> = {}) =>
+    ({
+      rememberDays: 20,
+      remember: true,
+      sessionMaxSeconds: 12 * 3600,
+      rememberCookie: 'marmeon_remember',
+      passwordTimeoutSeconds: 600,
+      loginAttemptsPerMinute: 7,
+      accountSignInsPerDay: 70,
+      deviceCookieDays: 40,
+      resetMinutes: 45,
+      resetThrottleSeconds: 30,
+      appName: 'Shop',
+      twoFactorIssuer: undefined,
+      tokenPrefix: 'mar_',
+      privateRegistration: false,
+      ...changes,
+    }) as unknown as AuthConfig;
+  const APP_SETTINGS = {
+    rememberDays: 20,
+    sessionMaxHours: 12,
+    passwordTimeoutSeconds: 600,
+    loginAttemptsPerMinute: 7,
+    accountSignInsPerDay: 70,
+    deviceCookieDays: 40,
+    resetMinutes: 45,
+    resetThrottleSeconds: 30,
+    twoFactorIssuer: 'Shop',
+  };
+  const fresh = () => {
+    const container = new Container();
+
+    container.instance(AuthConfig, appConfig());
+
+    return {
+      container,
+      own: defineGuard('own', { users: OfficeUsers, tablePrefix: 'own_', settings: { resetMinutes: 15, sessionMaxHours: 8 } }),
+      slot: defineGuardSlot<EditorUser>('package'),
+    };
+  };
+  const thrown = (run: () => unknown): Error => {
+    try {
+      run();
+    } catch (error) {
+      return error as Error;
+    }
+
+    throw new Error('nothing was thrown');
+  };
+
+  it("are the bound guard's: its own over the app's", () => {
+    const { container, own, slot } = fresh();
+
+    own.register(container);
+    slot.bind(container, own);
+    const settings = container.make(slot.Settings);
+
+    expect(settings).toMatchObject({ resetMinutes: 15, sessionMaxHours: 8, loginAttemptsPerMinute: 7 });
+    expect(settings).toEqual(container.make(own.Settings));
+  });
+
+  it("are the app's when bound to 'web', with the package's guard registered beside it", () => {
+    const { container, own, slot } = fresh();
+
+    own.register(container);
+    slot.bind(container, 'web');
+    const settings = container.make(slot.Settings);
+
+    expect(settings).toEqual(APP_SETTINGS);
+    expect(Object.keys(settings).sort()).toEqual(Object.keys(APP_SETTINGS).sort());
+  });
+
+  it.each(['web', 'guard'] as const)("are frozen, and the app's configuration stays as it is (%s)", (to) => {
+    const { container, own, slot } = fresh();
+
+    own.register(container);
+    slot.bind(container, to === 'web' ? 'web' : own);
+    const settings = container.make(slot.Settings) as { loginAttemptsPerMinute: number };
+
+    expect(() => {
+      settings.loginAttemptsPerMinute = 9999;
+    }).toThrow(TypeError);
+    expect(container.make(AuthConfig).loginAttemptsPerMinute).toBe(7);
+  });
+
+  it.each(['web', 'guard'] as const)(
+    'resolve without a request: in the root container, in a scope and in a singleton (%s)',
+    (to) => {
+      const { container, own, slot } = fresh();
+
+      own.register(container);
+      slot.bind(container, to === 'web' ? 'web' : own);
+      const resetMinutes = to === 'web' ? 45 : 15;
+
+      class Reader {
+        static readonly inject = [slot.Settings] as const;
+        readonly settings: { readonly resetMinutes: number };
+
+        constructor(settings: { readonly resetMinutes: number }) {
+          this.settings = settings;
+        }
+      }
+
+      container.singleton(Reader);
+      expect(container.make(slot.Settings).resetMinutes).toBe(resetMinutes);
+      expect(container.createScope().make(slot.Settings).resetMinutes).toBe(resetMinutes);
+      expect(container.make(Reader).settings.resetMinutes).toBe(resetMinutes);
+    },
+  );
+
+  it("read the app's configuration on every resolution when bound to 'web'", () => {
+    const { container, slot } = fresh();
+
+    slot.bind(container, 'web');
+    const scope = container.createScope();
+
+    expect(scope.make(slot.Settings).resetMinutes).toBe(45);
+    container.instance(AuthConfig, appConfig({ resetMinutes: 50 }));
+    expect(container.make(slot.Settings).resetMinutes).toBe(50);
+    expect(scope.make(slot.Settings).resetMinutes).toBe(50);
+    scope.instance(AuthConfig, appConfig({ resetMinutes: 55 }));
+    expect(scope.make(slot.Settings).resetMinutes).toBe(55);
+    expect(container.make(slot.Settings).resetMinutes).toBe(50);
+  });
+
+  it('stay what the services of the bound guard hold when the app binds its configuration anew', () => {
+    const { container, own, slot } = fresh();
+
+    own.register(container);
+    slot.bind(container, own);
+    expect(container.make(slot.Settings).loginAttemptsPerMinute).toBe(7);
+    container.instance(AuthConfig, appConfig({ loginAttemptsPerMinute: 9 }));
+    expect(container.make(slot.Settings).loginAttemptsPerMinute).toBe(7);
+    expect(container.make(slot.Settings)).toEqual(container.make(own.Settings));
+  });
+
+  it('follow the binding of each container', () => {
+    const { container, own, slot } = fresh();
+    const other = new Container();
+
+    own.register(container);
+    slot.bind(container, own);
+    other.instance(AuthConfig, appConfig());
+    slot.bind(other, 'web');
+
+    expect(container.make(slot.Settings).resetMinutes).toBe(15);
+    expect(other.make(slot.Settings).resetMinutes).toBe(45);
+  });
+
+  it('are A8 before the slot is bound, with the text of its Auth, and answer once it is', () => {
+    const { container, own, slot } = fresh();
+
+    own.register(container);
+    const scope = container.createScope();
+
+    expect(() => container.make(slot.Settings)).toThrow(GuardSlotError);
+    const error = thrown(() => scope.make(slot.Settings));
+
+    expect(error).toBeInstanceOf(GuardSlotError);
+    expect(error.message).toMatch(/^\[marmeon:A8\] The guard slot 'package' is not bound/);
+    expect(error.message).toBe(thrown(() => scope.make(slot.Auth)).message);
+    slot.bind(container, 'web');
+    expect(scope.make(slot.Settings).resetMinutes).toBe(45);
+  });
+
+  it('are A8 for a guard no provider registered, and answer once one did', () => {
+    const { container, own, slot } = fresh();
+
+    slot.bind(container, own);
+    const error = thrown(() => container.make(slot.Settings));
+
+    expect(error.message).toMatch(/A8.*slot.*guard 'own'/s);
+    expect(error.message).not.toMatch(/K1/);
+    own.register(container);
+    expect(container.make(slot.Settings).resetMinutes).toBe(15);
+  });
+
+  it("never fall back to the app's for a guard whose settings are refused", () => {
+    const { container, slot } = fresh();
+    const bad = defineGuard('bad', { users: OfficeUsers, tablePrefix: 'bad_', settings: () => ({ resetMinutes: 5000 }) });
+
+    bad.register(container);
+    slot.bind(container, bad);
+
+    expect(() => container.make(slot.Settings)).toThrow(/\[marmeon:A8\].*resetMinutes/s);
+  });
+
+  it("have a key of their own beside the slot's Auth", () => {
+    const first = defineGuardSlot<EditorUser>('same');
+    const second = defineGuardSlot<EditorUser>('same');
+    const keys = [first.Auth, first.Settings, second.Auth, second.Settings];
+
+    expect(new Set<unknown>(keys).size).toBe(4);
+    expect(keys.map((key) => (key as unknown as { readonly name: string }).name)).toEqual([
+      'GuardSlot:same.Auth',
+      'GuardSlot:same.Settings',
+      'GuardSlot:same.Auth',
+      'GuardSlot:same.Settings',
+    ]);
   });
 });

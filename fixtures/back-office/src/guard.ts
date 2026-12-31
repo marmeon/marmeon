@@ -47,3 +47,6 @@ export const OfficeAccessTokens = OfficeGuard.AccessTokens;
  * routes exist in the mode `own` only, and it demands nothing of an editor who has no factor.
  */
 export const EditorSlot = defineGuardSlot<EditorUser>('editor');
+/** The settings of the mode the back office runs in: the guard's, or the app's. */
+export type EditorSettings = EffectiveGuardSettings;
+export const EditorSettings = EditorSlot.Settings;

@@ -2,7 +2,7 @@
 import type { Container, Token } from '@marmeon/core';
 import type { MiddlewareClass } from '@marmeon/router';
 import { expectTypeOf } from 'vitest';
-import { defineGuard, type GuardAuth } from './define-guard.ts';
+import { defineGuard, type EffectiveGuardSettings, type GuardAuth } from './define-guard.ts';
 import { defineGuardSlot } from './guard-slot.ts';
 import { TwoFactor } from './two-factor/two-factor.ts';
 import { can, Gate, type PolicyUser } from './index.ts';
@@ -123,6 +123,29 @@ export async function slotTypes(gate: Gate) {
   // A static that holds two slots, or a slot and a guard, has no one user type: no ability fits.
   expectTypeOf<PolicyUser<{ readonly guard: typeof EditorSlot | typeof StaffSlot }>>().toEqualTypeOf<never>();
   expectTypeOf<PolicyUser<{ readonly guard: typeof EditorSlot | typeof OfficeGuard }>>().toEqualTypeOf<never>();
+}
+
+export function slotSettings(container: Container) {
+  expectTypeOf(EditorSlot.Settings).toEqualTypeOf<Token<EffectiveGuardSettings>>();
+  expectTypeOf(StaffSlot.Settings).toEqualTypeOf<Token<EffectiveGuardSettings>>();
+  const settings = container.make(EditorSlot.Settings);
+
+  expectTypeOf(settings).toEqualTypeOf<EffectiveGuardSettings>();
+  // @ts-expect-error the settings are read-only
+  settings.resetMinutes = 1;
+  // @ts-expect-error a setting of the app alone is no setting of a guard
+  void settings.tokenPrefix;
+
+  class NeedsAuth {
+    static readonly inject = [EditorSlot.Settings] as const;
+    readonly auth: GuardAuth<EditorUser>;
+    constructor(auth: GuardAuth<EditorUser>) {
+      this.auth = auth;
+    }
+  }
+
+  // @ts-expect-error the slot's `Settings` are not its `Auth`
+  container.make(NeedsAuth);
 }
 
 export const routes = openRoutes((Route) => {

@@ -3,7 +3,7 @@ import { Head, Link, useTranslation } from '@marmeon/react';
 import type { ShowOverviewController } from '../ShowOverviewController.ts';
 
 /** The back office's page: a greeting, what the editor may do, and the pages of the own mode when there are any. */
-export default function Overview({ name, users, canPublish }: PageProps<ShowOverviewController>) {
+export default function Overview({ name, users, sessionMaxHours, rememberDays, canPublish }: PageProps<ShowOverviewController>) {
   const t = useTranslation('office');
 
   return (
@@ -12,6 +12,8 @@ export default function Overview({ name, users, canPublish }: PageProps<ShowOver
       <h1>{t('overview.title')}</h1>
       <p>{t('overview.greeting', { name })}</p>
       <p>{users === 'own' ? t('overview.own') : t('overview.app')}</p>
+      <p>{t('overview.lasts', { hours: sessionMaxHours })}</p>
+      {rememberDays !== undefined && <p>{t('overview.remembered', { days: rememberDays })}</p>}
       {canPublish ? <button type="button">{t('overview.publish')}</button> : <p>{t('overview.readOnly')}</p>}
       {users === 'own' && (
         <>

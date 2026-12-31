@@ -18,7 +18,7 @@ The package writes its policy, its overview and its routes once. A guard slot ma
 The guard is defined once, and the slot beside it names "the editors, whoever they are":
 
 ```ts title="src/guard.ts"
-import { defineGuard, defineGuardSlot, type GuardAccessTokens, type GuardAccountSessions, type GuardAuth, type GuardPasskeys, type GuardTwoFactor } from '@marmeon/auth';
+import { defineGuard, defineGuardSlot, type EffectiveGuardSettings, type GuardAccessTokens, type GuardAccountSessions, type GuardAuth, type GuardPasskeys, type GuardTwoFactor } from '@marmeon/auth';
 import { Passkeys } from '@marmeon/auth/passkeys';
 import { TwoFactor } from '@marmeon/auth/two-factor';
 import { OfficeUserRepository } from './OfficeUserRepository.ts';
@@ -44,6 +44,8 @@ export type OfficeAccountSessions = GuardAccountSessions<OfficeUser>;
 export const OfficeAccountSessions = OfficeGuard.AccountSessions;
 export type OfficeTwoFactor = GuardTwoFactor<OfficeUser>;
 export const OfficeTwoFactor = OfficeGuard.TwoFactor;
+export type OfficeSettings = EffectiveGuardSettings;
+export const OfficeSettings = OfficeGuard.Settings;
 export type OfficePasskeys = GuardPasskeys<OfficeUser, Passkeys>;
 export const OfficePasskeys = OfficeGuard.Passkeys;
 export type OfficeAccessTokens = GuardAccessTokens<OfficeUser>;
@@ -56,9 +58,12 @@ export const OfficeAccessTokens = OfficeGuard.AccessTokens;
  * routes exist in the mode `own` only, and it demands nothing of an editor who has no factor.
  */
 export const EditorSlot = defineGuardSlot<EditorUser>('editor');
+/** The settings of the mode the back office runs in: the guard's, or the app's. */
+export type EditorSettings = EffectiveGuardSettings;
+export const EditorSettings = EditorSlot.Settings;
 ```
 
-The guard has `twoFactor: TwoFactor` and `passkeys: Passkeys`, so its editors can use an authenticator app, recovery codes and passkeys on tables of the guard's own ([two factors and passkeys](#two-factors-and-passkeys) below). `GuardTwoFactor<OfficeUser>` and `GuardPasskeys<OfficeUser, Passkeys>` name the guard's services for a controller. The slot has no `twoFactor` option. With it the slot would forward `EditorSlot.twoFactor()`, which sends every editor without a factor to set one up, and neither mode forces that. `confirmedSecondFactor()` demands nothing of an editor who has no factor, and the package uses the guard's own because those routes exist in the mode `own` only. An editor who has a factor is asked for it at the guard's sign-in in the mode `own`, and a customer who has one at the app's sign-in in the mode `app`, where the slot is bound to `'web'`. A package that wants to demand a factor defines its slot with `defineGuardSlot<EditorUser>('editor', { twoFactor: true })` ([guard slots](authentication.md#using-the-apps-users-instead)).
+The guard has `twoFactor: TwoFactor` and `passkeys: Passkeys`, so its editors can use an authenticator app, recovery codes and passkeys on tables of the guard's own ([two factors and passkeys](#two-factors-and-passkeys) below). `GuardTwoFactor<OfficeUser>` and `GuardPasskeys<OfficeUser, Passkeys>` name the guard's services for a controller. The slot has no `twoFactor` option. With it the slot would forward `EditorSlot.twoFactor()`, which sends every editor without a factor to set one up, and neither mode forces that. `confirmedSecondFactor()` demands nothing of an editor who has no factor, and the package uses the guard's own because those routes exist in the mode `own` only. An editor who has a factor is asked for it at the guard's sign-in in the mode `own`, and a customer who has one at the app's sign-in in the mode `app`, where the slot is bound to `'web'`. A package that wants to demand a factor defines its slot with `defineGuardSlot<EditorUser>('editor', { twoFactor: true })` ([guard slots](authentication.md#using-the-apps-users-instead)). The overview shows how long a sign-in lasts from `EditorSettings`: 8 hours in the mode `own`, and the app's `AUTH_SESSION_MAX_HOURS` in the mode `app`. Where `rememberDays` reaches further than that limit, the overview adds that “Keep me signed in” can sign the browser in again, up to `rememberDays` days after the sign-in. The guard sets `rememberDays` to 0, so the mode `own` never shows it.
 
 The class `OfficeUserRepository` implements `UserProvider` on the table `office_users`: it takes `Connections`, reads the password hash and the session key with `secret()` next to the user, and leaves the writes of the hash and the key to `credentialWriter()` with `{ table: 'office_users' }` ([for your own user provider](authentication.md#for-your-own-user-provider)). A package names its user type, `credentialWriter<OfficeUser>(db, { table: 'office_users' })`, because the writer is otherwise typed by the app's user. It never reads the app's `users`.
 

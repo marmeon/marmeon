@@ -80,7 +80,9 @@ describe('the back office with users of its own', () => {
     it('signs the editor in with the id of the back office and shows the overview', async () => {
       const editor = browser();
       await editorSignsIn(editor, eve).assertRedirect('/office').assertAuthenticated(eve, { guard: OfficeGuard });
-      expect(await propsOf(editor, '/office')).toMatchObject({ name: 'Eve Editor', users: 'own', canPublish: true });
+      const props = await propsOf(editor, '/office');
+      expect(props).toMatchObject({ name: 'Eve Editor', users: 'own', canPublish: true, sessionMaxHours: 8 });
+      expect(props).not.toHaveProperty('rememberDays');
     });
 
     it('refuses a customer’s credentials at the back office, and an editor’s at the app, with the answer of an unknown address', async () => {
