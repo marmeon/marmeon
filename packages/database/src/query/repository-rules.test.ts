@@ -153,7 +153,7 @@ describe.each(drivers)('unique() and exists() with a repository of the query bui
 
   it.each([
     ['nothing', () => undefined, 'The callback of r.…exists() has to return the query it was given. It returned nothing.'],
-    ['a promise', async () => 1, 'It returned a promise'],
+    ['a promise', async () => 1, 'The where of exists() returned a Promise'],
     ['another query', () => users.query(), 'returns another query than the one it was given'],
     ['true', () => true, 'It returned boolean'],
     ['a limit', (query: any) => query.limit(0), 'and it has limit()'],

@@ -53,9 +53,69 @@ export function typeMessage(key: TextKey): Message {
  */
 export type RuleMessage = string | Message;
 
-/** A message of the app: a translation key the request's translator knows, or a text — or a message function as it is. */
+/**
+ * A message of the app: a translation key the request's translator knows, or a text — or a message function, whose answer stays as it is.
+ * A promise it returns has its rejection taken.
+ */
 export function ownMessage(text: RuleMessage): Message {
-  return typeof text === 'function' ? text : translatable(text, undefined, text);
+  if (typeof text !== 'function') return translatable(text, undefined, text);
+
+  return (issue) => {
+    const own = text(issue);
+
+    takeRejection(own);
+
+    return own;
+  };
+}
+
+/** A promise, of another realm (`node:vm`) too. Not every object with a `then`: a lazy query is a value, and calling its `then` runs it. */
+function isPromise(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+
+  try {
+    return value instanceof Promise || Object.prototype.toString.call(value) === '[object Promise]';
+  } catch {
+    return false; // a proxy's trap or a `Symbol.toStringTag` getter that throws
+  }
+}
+
+/**
+ * Whether `value` is a promise; its rejection is taken. SECURITY: for a promise of an app's function that nobody awaits. Its rejection would
+ * end the process and print the error, whose text may quote the value. The handler goes on through `Promise.prototype.then`, since a promise's own `then`
+ * may be replaced. A class that keeps the real request in an inner promise behind its own `then` cannot be reached.
+ */
+export function takeRejection(value: unknown): boolean {
+  if (!isPromise(value)) return false;
+  const promise = value as object;
+  const own = Object.getOwnPropertyDescriptor(promise, 'constructor');
+  let shadowed = false;
+
+  // `then` builds its answer with the `constructor`: a subclass's would run again and start its work a second time.
+  try {
+    Object.defineProperty(promise, 'constructor', { value: Promise, configurable: true });
+    shadowed = true;
+  } catch {
+    // Frozen.
+  }
+
+  try {
+    Promise.prototype.then.call(promise, undefined, () => {});
+  } catch {
+    // Only calls itself a promise.
+  } finally {
+    if (shadowed) {
+      if (own) Object.defineProperty(promise, 'constructor', own);
+      else delete (promise as { constructor?: unknown }).constructor;
+    }
+  }
+
+  return true;
+}
+
+/** Whether `await` would wait for `value`; a promise's rejection is taken. `then` is read, never called; a getter's error goes to the caller. */
+function isAwaitable(value: unknown): boolean {
+  return takeRejection(value) || typeof (value as { then?: unknown } | null | undefined)?.then === 'function';
 }
 
 /** `message`, and the issue says its rule is not live — a live validation drops it even if the rule ran. */
@@ -171,7 +231,7 @@ export function valueEngine(test: (value: unknown) => RuleMessage | undefined | 
       v.rawCheck(({ dataset, addIssue }) => {
         const answer = test(dataset.value);
 
-        if (typeof (answer as { then?: unknown } | undefined)?.then === 'function') {
+        if (isAwaitable(answer)) {
           throw new TypeError(
             'An r.value() check returned a Promise — it is synchronous: check the value, or add an async .custom() after it.',
           );
@@ -363,11 +423,19 @@ function afterObject(
   const fields = input as Record<string, unknown>;
   const output = dataset.value as Record<string, unknown>;
   const holds = (condition: (data: any) => boolean): boolean => {
+    let answer: unknown;
+
     try {
-      return condition(output) === true;
+      answer = condition(output);
     } catch {
       return false; // a condition over a field that is not valid: it does not hold
     }
+
+    // Taken for "does not hold", it would switch the block's required fields off in silence.
+    if (isAwaitable(answer))
+      throw new TypeError('The condition of .when() returned a Promise — it is synchronous: return true or false from the data.');
+
+    return answer === true;
   };
   const take = (results: { key: string; result: Dataset }[]): void => {
     for (const { key, result } of results) {
@@ -386,8 +454,7 @@ function afterObject(
       }
     }
   };
-  const start = (entries: Readonly<Record<string, Engine>>) =>
-    Object.entries(entries).map(([key, schema]) => ({ key, result: (schema as Schema)['~run']({ value: fields[key] }, config) }));
+  const run = (key: string, schema: Engine) => (schema as Schema)['~run']({ value: fields[key] }, config);
   const finish = (): Dataset => {
     for (const { field, zone } of zoned) {
       const failed = (key: string) => dataset.issues?.some((issue) => issue.path?.[0]?.key === key) === true;
@@ -417,7 +484,7 @@ function afterObject(
 
   if (!async) {
     for (const { condition, entries } of whens) {
-      if (holds(condition)) take(start(entries) as { key: string; result: Dataset }[]);
+      if (holds(condition)) take(Object.entries(entries).map(([key, schema]) => ({ key, result: run(key, schema) })));
     }
 
     return finish();
@@ -425,8 +492,9 @@ function afterObject(
 
   return (async () => {
     for (const { condition, entries } of whens) {
+      // Each field starts inside its own async function: one that throws at once must not leave the promises of the others without a handler.
       if (holds(condition))
-        take(await Promise.all(start(entries).map(async ({ key, result }) => ({ key, result: await result }))));
+        take(await Promise.all(Object.entries(entries).map(async ([key, schema]) => ({ key, result: await run(key, schema) }))));
     }
 
     return finish();
@@ -531,7 +599,20 @@ export function checkAsync(test: (value: any) => Promise<boolean>, describe: Mes
 }
 
 export function transform(convert: (value: any) => unknown, async: boolean): Engine {
-  return (async ? v.transformAsync(async (value) => convert(value)) : v.transform(convert)) as unknown as Engine;
+  if (async) return v.transformAsync(async (value) => convert(value)) as unknown as Engine;
+
+  return v.transform((value) => {
+    const converted = convert(value);
+
+    // A check after it would judge the promise, not the value.
+    if (isAwaitable(converted)) {
+      throw new TypeError(
+        'A .transform() function returned a Promise — write it as an async function (async (value) => …), then the rule validates asynchronously.',
+      );
+    }
+
+    return converted;
+  }) as unknown as Engine;
 }
 
 /** A string cleaned by the app's `convert` — a program error (`TypeError`) when it answers anything else. */
@@ -539,10 +620,15 @@ export function normalize(convert: (value: string) => string): Engine {
   return v.transform((value: string) => {
     const cleaned: unknown = convert(value);
 
-    if (typeof cleaned !== 'string')
-      throw new TypeError(
-        `normalize() takes a function that returns a string, got ${cleaned === null ? 'null' : typeof cleaned}.`,
-      );
+    if (typeof cleaned !== 'string') {
+      const got = takeRejection(cleaned)
+        ? 'a Promise — a function that waits belongs in transform(), written as async'
+        : cleaned === null
+          ? 'null'
+          : typeof cleaned;
+
+      throw new TypeError(`normalize() takes a function that returns a string, got ${got}.`);
+    }
 
     return cleaned;
   }) as unknown as Engine;
@@ -671,11 +757,27 @@ export function customCheck(
     if (answer === false) addIssue({ message: own(describe), ...fieldPath });
     else if (typeof answer === 'string') addIssue({ message: own(ownMessage(answer)), ...fieldPath });
     else if (typeof answer === 'object' && answer !== null) {
-      // Whatever is not an issue with a message (a client's data may have made it) counts as the check's own message at the value.
-      for (const issue of Array.isArray(answer) ? (answer as readonly unknown[]) : [answer]) {
+      // `Array.from` visits the holes of a list, so each gets the check's message.
+      const list = Array.isArray(answer) ? Array.from(answer as readonly unknown[]) : [answer];
+
+      // Every answer that is a promise first, then each answer is read once, and all of them before the first issue: a message function
+      // that throws leaves no promise behind. A getter that throws may: the `message` and `path` not read yet are not covered.
+      for (const issue of list) takeRejection(issue);
+      const issues = list.map((issue) => {
         const { path, message } = (typeof issue === 'object' && issue !== null ? issue : {}) as Partial<
           CheckIssue<readonly PathSegment[]>
         >;
+
+        takeRejection(message);
+        takeRejection(path);
+        // As many segments as `pathItems` reads: more would cost each issue the whole path.
+        if (Array.isArray(path)) for (const segment of path.slice(0, MAX_PATH)) takeRejection(segment);
+
+        return { path, message };
+      });
+
+      // Whatever is not an issue with a message (a client's data may have made it) counts as the check's own message at the value.
+      for (const { path, message } of issues) {
         const usable = typeof message === 'string' || typeof message === 'function';
         const items = usable ? pathItems(value, path) : [];
 
@@ -692,7 +794,7 @@ export function customCheck(
   return v.rawCheck(({ dataset, addIssue }) => {
     const answer = test(dataset.value);
 
-    if (typeof (answer as { then?: unknown } | undefined)?.then === 'function') {
+    if (isAwaitable(answer)) {
       // Never skipped in silence (a Promise is no answer): an async check has to say so.
       throw new TypeError(
         'A .custom() check returned a Promise — write it as an async function (async (value) => …), then the rule validates asynchronously.',

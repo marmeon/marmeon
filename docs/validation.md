@@ -249,10 +249,10 @@ r.object({ kind: r.in(['person', 'company']), name: r.string().required() })
 - **`confirmed(field, confirmation)`** compares the confirmation, by default `<field>_confirmation`, with the field as typed. It
   reports on the confirmation, "The password confirmation does not match.", once the field itself is valid. A form that gets both
   wrong shows the password's problem first. `password()` of `@marmeon/auth` is the rule for a new password.
-- **`when(condition, fields)`** checks the fields while the condition holds for the fields the object always has and those of the
-  `.when()`s before it, in the order they are written, and leaves them out otherwise. A block's fields are checked alongside the
-  other fields, not after them. A field of an earlier `.when()` that is invalid is not in what a later condition reads. To make a field depend on a
-  conditional one, chain the blocks:
+- **`when(condition, fields)`** checks the fields while the condition holds for the fields the object always has and those of the `.when()`s before it, in the order they
+  are written, and leaves them out otherwise. The condition is synchronous: one that returns a promise, or any object with a `then` method, is a `TypeError`. A block's
+  fields are checked alongside the other fields, not after them. A field of an earlier `.when()` that is invalid is not in what a later condition reads. To make a field
+  depend on a conditional one, chain the blocks:
 
   ```ts
   r.object({ kind: r.in(['press', 'guest']) })
@@ -452,9 +452,10 @@ code: r.string().required().custom(async (code, { request }) => (await request!.
 ```
 
 An `async` check makes the rule async, and like the database rules it does not run in a live validation unless the rule says
-`.live()`. A check that returns a promise without being an `async` function is an error, never skipped in silence: a promise taken
-for a valid answer would let everything through. A rule without an async part stays synchronous. An object with a `validate`
-method works as the check too.
+`.live()`. A check that returns a promise without being an `async` function is an error, never skipped in silence: a promise
+taken for a valid answer would let everything through. A `transform()` that is not `async` refuses such an answer too, as it
+refuses any object with a `then` method. A rule without an async part stays synchronous. An object with a `validate` method
+works as the check too.
 
 A check can also report an error inside its value. It answers `{ path, message }`, or a list of them, and the form shows each
 message at the full path below the field. Take a field `body` that holds a tree, where one mark is unknown:
@@ -510,8 +511,15 @@ when the schema is defined. Only `trim()`, `lowercase()` and another `normalize(
 characters; a check that ran before it would have judged the lookalike and let the other text through. Write `r.string().normalize(clean).email()`. A NUL character is refused
 after `normalize()` just as `r.string()` refuses it in front.
 
-`transform()` is still the way to change the type, or to wait for something (`async`), such as splitting a string into a list. It ends the string's own checks: the rule it returns is a
-plain rule of the new output, so `required()`, `max()` and `trim()` are gone after it, and the checks that follow are `custom()` checks of your own.
+`transform()` is still the way to change the type, or to wait for something (`async`), such as splitting a string into a list. A function that waits must be declared
+`async`. Without `async`, a function that returns a promise, or any object with a `then` method, is a `TypeError`, a mistake in the app, because a check after it would
+judge the promise and not the value. Around a function that is not yours, such as a memoised lookup, write `transform(async (id) => lookup(id))`.
+
+Await a promise inside the result as well: `transform(async (ids) => Promise.all(ids.map(find)))`. Rules do not look inside a result. When another field is invalid, a later check
+refuses the value, or the validation is a live one, your code never gets the result, so nothing waits for a promise you left in it. If that promise rejects, Node.js ends the process.
+
+`transform()` ends the string's own checks: the rule it returns is a plain rule of the new output,
+so `required()`, `max()` and `trim()` are gone after it, and the checks that follow are `custom()` checks of your own.
 
 ## Uploads
 
