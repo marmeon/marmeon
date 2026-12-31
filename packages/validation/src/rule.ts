@@ -22,6 +22,8 @@ export interface RuleStep {
   readonly async: boolean;
   /** It depends on the validation's request or on whether it is live: never built once for all. */
   readonly contextual: boolean;
+  /** An async `transform()`: a live validation leaves it and every step after it out, unless the rule says `.live()`. */
+  readonly looksUp?: boolean;
   /** It only cleans the text (`trim()`, `lowercase()`, `normalize()`): `normalize()` may still follow it, never a check. */
   readonly cleans?: boolean;
   /** What it adds to the rule's JSON Schema — or the name it leaves there when a schema cannot say what it checks. */
@@ -149,6 +151,8 @@ export class Rule<Output = unknown, Input = Output>
   /**
    * What the valid value becomes: `r.string().transform((tags) => tags.split(' '))`. An async function makes the rule async.
    * One that returns a promise (or any object with a `then` method) without being declared `async` is a `TypeError` when it runs.
+   * An `async` one does not run in a live validation, nor does any step after it, unless the rule says `.live()`; a synchronous
+   * one does.
    * Await a promise inside the result here too: a value that is refused never reaches your code, and a rejection in it ends the process.
    * See `docs/validation.md#cleaning-a-string-before-its-checks`.
    */
@@ -163,11 +167,13 @@ export class Rule<Output = unknown, Input = Output>
         {
           build: () => engine.transform(convert, async),
           async,
-          contextual: false,
+          contextual: async,
+          looksUp: async,
           json: (draft) => draft.converts('transform'),
         },
       ],
       async: definition.async || async,
+      contextual: definition.contextual || async,
     });
   }
 
@@ -210,7 +216,7 @@ export class Rule<Output = unknown, Input = Output>
   }
 
   /**
-   * Runs this rule's database and async checks in a live validation too — for values whose being taken is no secret (a team's
+   * Runs this rule's database rules, async checks and async `transform()`s in a live validation too — for values whose being taken is no secret (a team's
    * slug in its own settings). Never for anything that tells whether an account exists. A rule of one value only: on an
    * object, a list or a union it throws — it would open every rule inside, the account's address too; put it on the field.
    */
@@ -271,7 +277,24 @@ export const LIVE_ON_CONTAINER =
   ".live() goes on the field whose being taken is no secret — r.object({ slug: r.string().unique(Teams, 'slug').live() }) — never on an object, a list or a union: it would open every rule inside.";
 
 function build(definition: RuleDefinition, context: BuildContext): Engine {
-  const items = definition.steps.map((step) => step.build(context)).filter((item): item is Engine => item !== undefined);
+  const items: Engine[] = [];
+  let own = context;
+
+  for (const step of definition.steps) {
+    if (step.looksUp && !context.liveOptIn) {
+      // SECURITY: a check after it, or a rule around it, would tell what the lookup found — while the value is being typed.
+      if (context.live) {
+        items.push(engine.notRun());
+        break;
+      }
+
+      own = { ...context, judgesLookup: true };
+    }
+
+    const item = step.build(own);
+
+    if (item !== undefined) items.push(item);
+  }
 
   return engine.pipeEngine(definition.base(context, definition.sizes), items, definition.async);
 }
@@ -402,7 +425,9 @@ function customStep(
       if (async && context.live && !context.liveOptIn) return undefined;
       const answer = (value: unknown) => test(value, { request: context.request });
 
-      return engine.customCheck(answer, describe, async, async && !context.liveOptIn, field);
+      const offline = (async || context.judgesLookup === true) && !context.liveOptIn;
+
+      return engine.customCheck(answer, describe, async, offline, field);
     },
   };
 }
@@ -1037,7 +1062,7 @@ export class ObjectRule<S extends Shape, When extends Shape = {}> extends Rule<
 
   /**
    * `confirmation` (default `<field>_confirmation`) repeats `field` — reported on the confirmation field (where a form shows
-   * it) once `field` itself is valid.
+   * it) once `field` itself is valid. In a live validation, a field whose async `transform()` did not run is compared too.
    */
   confirmed(field: keyof S & string, confirmation: string = `${field}_confirmation`): this {
     const parts = objectParts(this);

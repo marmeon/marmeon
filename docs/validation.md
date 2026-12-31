@@ -247,8 +247,9 @@ r.object({ kind: r.in(['person', 'company']), name: r.string().required() })
 ```
 
 - **`confirmed(field, confirmation)`** compares the confirmation, by default `<field>_confirmation`, with the field as typed. It
-  reports on the confirmation, "The password confirmation does not match.", once the field itself is valid. A form that gets both
-  wrong shows the password's problem first. `password()` of `@marmeon/auth` is the rule for a new password.
+  reports on the confirmation, "The password confirmation does not match.", once the field itself is valid. In a
+  [live validation](#never-in-a-live-validation), you also get it for a field whose `async` `transform()` did not run. A form that
+  gets both wrong shows the password's problem first. `password()` of `@marmeon/auth` is the rule for a new password.
 - **`when(condition, fields)`** checks the fields while the condition holds for the fields the object always has and those of the `.when()`s before it, in the order they
   are written, and leaves them out otherwise. The condition is synchronous: one that returns a promise, or any object with a `then` method, is a `TypeError`. A block's
   fields are checked alongside the other fields, not after them. A field of an earlier `.when()` that is invalid is not in what a later condition reads. To make a field
@@ -381,7 +382,7 @@ folder_id: r.integer().exists(FolderRepository, 'id', {
   see the snapshot of its first read. Check ownership again with a locking read in `handle()`.
 - **In a list, the size comes first.** `r.array(…).min()`, `.max()` and `.between()` (and `r.list()`'s) check the number of items before
   the first item is looked at, so a list that is too long is refused without one query. The items of a list whose rules are
-  asynchronous, database rules and `async` `custom()` rules, are checked eight at a time per list, not all at once. Without a `max()`, a list
+  asynchronous, database rules, `async` `custom()` rules and `async` `transform()`s, are checked eight at a time per list, not all at once. Without a `max()`, a list
   is as long as the request body allows: give such a list one.
 - **The repository comes from the request.** The router hands every schema the request's scope, so the rule needs no factory.
   Outside a request, in a configuration or a job's payload, a database rule says so instead of guessing.
@@ -390,8 +391,27 @@ folder_id: r.integer().exists(FolderRepository, 'id', {
 
 A live validation answers while a field is being typed. A `unique` rule there would tell anyone who types an address whether it
 has an account: in the background, without a submit, and without a rate limit that ever notices, since the limit of live
-validations is generous enough for typing. So database rules and `async` `custom()` rules do not run in a live validation. A free
-and a taken value get the same answer there, and only the submit tells, where the request's own rules and limits apply.
+validations is generous enough for typing. So database rules, `async` `custom()` rules and `async` `transform()`s do not run in
+a live validation. After an `async` `transform()`, the rest of the field's rule does not run either, because it would judge a value
+that is not there. A free and a taken value get the same answer there, and only the submit tells, where the request's own rules and
+limits apply.
+
+Around such a value, more waits for the submit:
+
+- Every `custom()` and `transform()` of an object or list around the field waits, whether it reads the value or not.
+- A `.when()` waits when its condition reads the value, or an object of an earlier `.when()` that holds it. The fields of such a
+  block count as not there yet, so a later `.when()` whose condition reads one of them waits too.
+- A union stops at an option whose only problem is such a value, and asks no later one.
+- `r.localDateTime({ field })` is not converted when its date or its zone is such a value.
+
+The rules before the `transform()`, the other fields and the other `.when()` blocks still answer. If the function asks nothing
+secret, such as an async library that builds a slug, put `.live()` on the field. That opens every rule of the field, `unique()`,
+`exists()` and `async` `custom()` included. You cannot opt in an `async` `transform()` of an object, a list or a union.
+
+A synchronous `transform()` or `custom()` runs live, unless it follows an `async` `transform()`. So never let it ask whether an
+account exists, for example in a list in memory or through a synchronous database driver.
+
+The rules of a request's `query` run on every request, a live validation included. Never look up something secret there.
 
 `.live()` opts a rule in, for a value whose being taken is no secret, such as a slug among one user's own notes. Never use it for
 anything that tells whether an account exists. It goes on the field. On an object or a list it is a compile error. On a union it compiles, because a union is typed as any rule,
@@ -511,8 +531,8 @@ when the schema is defined. Only `trim()`, `lowercase()` and another `normalize(
 characters; a check that ran before it would have judged the lookalike and let the other text through. Write `r.string().normalize(clean).email()`. A NUL character is refused
 after `normalize()` just as `r.string()` refuses it in front.
 
-`transform()` is still the way to change the type, or to wait for something (`async`), such as splitting a string into a list. A function that waits must be declared
-`async`. Without `async`, a function that returns a promise, or any object with a `then` method, is a `TypeError`, a mistake in the app, because a check after it would
+`transform()` is still the way to change the type, or to wait for something (`async`), such as splitting a string into a list. An `async` one does not run in a
+[live validation](#never-in-a-live-validation) unless the rule says `.live()`. A function that waits must be declared `async`. Without `async`, a function that returns a promise, or any object with a `then` method, is a `TypeError`, a mistake in the app, because a check after it would
 judge the promise and not the value. Around a function that is not yours, such as a memoised lookup, write `transform(async (id) => lookup(id))`.
 
 Await a promise inside the result as well: `transform(async (ids) => Promise.all(ids.map(find)))`. Rules do not look inside a result. When another field is invalid, a later check
@@ -734,8 +754,12 @@ What you give up, and what to watch:
   would. Checks that tell whether a record exists belong in `rules`, as `unique`, `exists` or an async `custom()`, or in `handle()`.
 - **A query schema** must still accept an empty query and take strings. The compiler names the field that does not.
 - `r.object()` takes rules only. Mix nothing in: wrap the whole object in one library.
-- A rule of ours inside another library's schema runs without the request. A database rule there throws, on submit too, and an
-  async `custom()` that runs in a live validation has its error dropped. Put the whole object into `rules` instead.
+- A rule of ours inside another library's schema runs without the request. A database rule there throws, on submit too, and in a
+  live validation the error of an async `custom()` is dropped. With `live: true`, an `async` `transform()` of ours runs there.
+  Only the error of a `custom()` that follows it on the same rule is dropped, with no `optional()`, `nullable()` or `default()`
+  between them. Everything else that depends on the result still answers: a check after such a modifier, a check after an `async`
+  `custom()` on a rule without such a `transform()`, the list, union or object around the field, a `.when()`, and a function
+  that throws. So such a form must not look up accounts. Put the whole object into `rules` instead.
 
 ### Coming from Valibot
 

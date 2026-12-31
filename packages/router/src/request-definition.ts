@@ -252,9 +252,10 @@ interface Translation extends TextKey {
 }
 
 /**
- * On an issue of a rule that does not run in a live validation (`unique`, `exists`, async rules without `.live()`): a live
- * validation drops it even when the rule ran — the schema was called without the request's {@link ValidationContext}, say
- * inside another library's schema. Set by @marmeon/validation; a symbol: never serialized, never shown.
+ * On an issue of a rule that does not run in a live validation (`unique`, `exists`, async `custom()`s and `transform()`s
+ * without `.live()`, and the checks after such a `transform()` on the same rule, before a modifier): a live validation drops
+ * it even when the rule ran — the schema was called without the request's {@link ValidationContext}, say inside another
+ * library's schema. Set by @marmeon/validation; a symbol: never serialized, never shown.
  */
 export const NOT_LIVE = Symbol.for('marmeon.validation.notLive');
 

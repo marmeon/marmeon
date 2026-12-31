@@ -15,12 +15,14 @@ export interface Engine {
 export interface BuildContext {
   /** The request's, when the router validates (`libraryOptions.marmeon`) — none for a config, a job or a schema on its own. */
   readonly request: ValidationContext | undefined;
-  /** A live validation: rules that are not live (`unique`, `exists`, async rules) do not run. */
+  /** A live validation: rules that are not live (`unique`, `exists`, async `custom()`s and `transform()`s) do not run. */
   readonly live: boolean;
   /** `.live()` on this rule or one around it: its rules run in a live validation too. */
   readonly liveOptIn: boolean;
   /** The rule is a direct field of an object that converts it once the field named by its zone is valid (`r.localDateTime({ field })`). */
   readonly zoneSibling?: boolean;
+  /** An async `transform()` without `.live()` ran before this step: what a check finds is not live. */
+  readonly judgesLookup?: boolean;
 }
 
 /** A message for the engine: called with the issue it describes (`translatable()` leaves its key there). */
@@ -125,6 +127,68 @@ export function notLive(message: Message): Message {
 
     return message(issue);
   };
+}
+
+// The issues that stand for a transform that did not run. SECURITY: not told by NOT_LIVE, which a failed `unique()` carries on a
+// submit too — a union must take that one for a refusal.
+const NOT_RUN = new WeakSet<object>();
+
+/** In the place of an async `transform()` a live validation leaves out, and of what follows it: an issue the router drops. */
+export function notRun(): Engine {
+  const describe = notLive(message('custom'));
+
+  return v.rawCheck(({ addIssue }) => {
+    addIssue({
+      message: (issue: object) => {
+        NOT_RUN.add(issue);
+
+        return describe(issue);
+      },
+    } as never);
+  }) as unknown as Engine;
+}
+
+// What a `.when()` block wrote: the app's own object, maybe (a constant its transform() returned, shared between requests).
+const FROM_BLOCK = new WeakSet<object>();
+
+// What reading a hidden value throws, told by identity from an error of the app's condition.
+const NOT_COMPUTED = new Error('The value was not computed in this live validation.');
+
+/** Reading `holder[key]` throws from now on. */
+function hide(holder: object, key: PropertyKey): void {
+  Object.defineProperty(holder, key, {
+    configurable: true,
+    enumerable: true,
+    get() {
+      throw NOT_COMPUTED;
+    },
+  });
+}
+
+/**
+ * The value `issue` stands for is not there: reading it in `output` throws, so a condition over it does not hold. SECURITY:
+ * the raw value left in its place would answer a condition, differently from what the lookup would have. The walk goes only
+ * into containers the engine built: a getter must never land on an app's object. A block's value may have replaced the one
+ * the issue's path leads into, so the walk hides that value as a whole.
+ */
+function hideNotRun(output: object, issue: any): void {
+  if (!NOT_RUN.has(issue)) return;
+  const path: readonly { key: PropertyKey }[] = issue.path ?? [];
+  let holder = output;
+
+  for (const [index, { key }] of path.entries()) {
+    // Never a plain read: a getter may be there already.
+    const next: unknown = Object.getOwnPropertyDescriptor(holder, key)?.value;
+
+    if (index < path.length - 1 && typeof next === 'object' && next !== null && !FROM_BLOCK.has(next)) {
+      holder = next;
+      continue;
+    }
+
+    hide(holder, key);
+
+    return;
+  }
 }
 
 /** How the rules validate: the first problem of a field only — what a form shows next to the field. */
@@ -337,9 +401,31 @@ export function arrayEngine(item: Engine, async: boolean, sizes: readonly SizeGa
 }
 
 export function unionEngine(options: readonly Engine[], async: boolean): Engine {
-  return (async
-    ? v.unionAsync(options as Schema[], typeMessage('union'))
-    : v.union(options as Schema[], typeMessage('union'))) as unknown as Engine;
+  if (!async) return v.union(options as Schema[], typeMessage('union')) as unknown as Engine;
+  // An option whose only problems are values that were not computed decides the union, as a valid one would: no later option is
+  // asked. It passes for typed there, and gets its issues back afterwards.
+  const union: Schema = v.unionAsync(
+    (options as readonly Schema[]).map((option) => ({
+      ...option,
+      async '~run'(dataset: Dataset, config: unknown) {
+        const result: Dataset = await option['~run'](dataset, config);
+
+        return result.issues?.every((issue) => NOT_RUN.has(issue))
+          ? { value: result.value, typed: true, notRun: result.issues }
+          : result;
+      },
+    })),
+    typeMessage('union'),
+  );
+
+  return {
+    ...union,
+    async '~run'(dataset: Dataset, config: unknown) {
+      const { notRun: left, ...decided } = await union['~run'](dataset, config);
+
+      return left ? { ...decided, issues: left } : decided;
+    },
+  } as unknown as Engine;
 }
 
 /** A comma-separated list (`a@x.io, b@x.io`) or a list — each item checked by `item`. */
@@ -378,7 +464,7 @@ export interface Confirmation {
 
 /**
  * An object of fields: keys the shape does not name are left out. Conditional fields (`when`) are checked when their condition
- * holds for the fields the object always has and those of the `when`s before it, confirmations (`confirmed`) once their field is valid — both alongside the other fields'
+ * holds for the fields the object always has and those of the `when`s before it, confirmations (`confirmed`) once their field is valid (in a live validation, a field whose async `transform()` did not run is compared too) — both alongside the other fields'
  * problems, not after them.
  */
 export function objectEngine(
@@ -422,12 +508,22 @@ function afterObject(
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return dataset; // the type's issue is there already
   const fields = input as Record<string, unknown>;
   const output = dataset.value as Record<string, unknown>;
-  const holds = (condition: (data: any) => boolean): boolean => {
+  // The fields of the blocks whose condition read a value that was not computed: whether they apply is not known.
+  const unknown = new Set<string>();
+  const holds = ({ condition, entries }: ConditionalFields): boolean => {
     let answer: unknown;
 
     try {
       answer = condition(output);
-    } catch {
+    } catch (error) {
+      if (error === NOT_COMPUTED) {
+        for (const key of Object.keys(entries)) {
+          // SECURITY: or a later condition would read the block's fields as left out, which the lookup may contradict.
+          hide(output, key);
+          unknown.add(key);
+        }
+      }
+
       return false; // a condition over a field that is not valid: it does not hold
     }
 
@@ -446,20 +542,43 @@ function afterObject(
           if (issue.path) issue.path.unshift(item);
           else issue.path = [item];
           (dataset.issues ??= []).push(issue);
+          // SECURITY: never below the block's own key. What is there is the object's own rule's, which an app may hold.
+          if (NOT_RUN.has(issue)) hide(output, key);
         }
 
-        dataset.typed = false;
+        // A value that was only not computed is no wrong type: a union around the object still takes its other issues.
+        if (result.issues.some((issue) => !NOT_RUN.has(issue))) dataset.typed = false;
       } else if (result.value !== undefined) {
-        output[key] = result.value; // at once: the condition of the next block reads it
+        if (typeof result.value === 'object' && result.value !== null) FROM_BLOCK.add(result.value);
+        // At once: the condition of the next block reads it. Defined, not assigned: a block may repeat a hidden field.
+        Object.defineProperty(output, key, { value: result.value, writable: true, enumerable: true, configurable: true });
       }
     }
   };
+
+  if (whens.length > 0) for (const issue of dataset.issues ?? []) hideNotRun(output, issue);
   const run = (key: string, schema: Engine) => (schema as Schema)['~run']({ value: fields[key] }, config);
   const finish = (): Dataset => {
-    for (const { field, zone } of zoned) {
-      const failed = (key: string) => dataset.issues?.some((issue) => issue.path?.[0]?.key === key) === true;
+    const unconverted: string[] = [];
 
-      if (failed(field) || failed(zone) || typeof output[field] !== 'string') continue; // not valid yet, or left out
+    for (const { field, zone } of zoned) {
+      const failed = (key: string) => unknown.has(key) || dataset.issues?.some((issue) => issue.path?.[0]?.key === key) === true;
+
+      if (unknown.has(field)) {
+        unconverted.push(field); // a later block may have written the text over the hidden field
+        continue;
+      }
+
+      if (failed(field) || typeof output[field] !== 'string') continue; // not valid yet, or left out
+      const zoneNotComputed =
+        unknown.has(zone) || dataset.issues?.some((issue) => issue.path?.[0]?.key === zone && NOT_RUN.has(issue)) === true;
+
+      if (zoneNotComputed) {
+        unconverted.push(field);
+        continue;
+      }
+
+      if (failed(zone)) continue;
       const zoneValue = output[zone];
 
       if (zoneValue === undefined || zoneValue === null) {
@@ -474,8 +593,13 @@ function afterObject(
       else addIssue(dataset, input, field, message('local_date_time'), 'local_date_time'); // a time beyond years 1–9999 in that zone
     }
 
+    // Or an object around would read the text as sent, which no submit hands it. After the loop: a date may be another one's zone.
+    for (const field of unconverted) hide(output, field);
+
     for (const { field, confirmation } of confirmations) {
-      if (dataset.issues?.some((issue) => issue.path?.[0]?.key === field)) continue; // the field itself is not valid yet
+      // The field itself is not valid yet. One that was only not computed is still compared: confirmed() reads what was sent.
+      if (unknown.has(field)) continue; // a skipped block repeats it: whether it is valid is not known
+      if (dataset.issues?.some((issue) => issue.path?.[0]?.key === field && !NOT_RUN.has(issue))) continue;
       if (fields[confirmation] !== fields[field]) addIssue(dataset, input, confirmation, message('confirmed'));
     }
 
@@ -483,18 +607,20 @@ function afterObject(
   };
 
   if (!async) {
-    for (const { condition, entries } of whens) {
-      if (holds(condition)) take(Object.entries(entries).map(([key, schema]) => ({ key, result: run(key, schema) })));
+    for (const when of whens) {
+      if (holds(when)) take(Object.entries(when.entries).map(([key, schema]) => ({ key, result: run(key, schema) })));
     }
 
     return finish();
   }
 
   return (async () => {
-    for (const { condition, entries } of whens) {
+    for (const when of whens) {
       // Each field starts inside its own async function: one that throws at once must not leave the promises of the others without a handler.
-      if (holds(condition))
-        take(await Promise.all(Object.entries(entries).map(async ([key, schema]) => ({ key, result: await run(key, schema) }))));
+      if (holds(when))
+        take(
+          await Promise.all(Object.entries(when.entries).map(async ([key, schema]) => ({ key, result: await run(key, schema) }))),
+        );
     }
 
     return finish();
