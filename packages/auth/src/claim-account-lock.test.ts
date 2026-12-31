@@ -138,7 +138,7 @@ describe.skipIf(targets.length === 0)('the account row while a factor is stored'
 
     // The server's default is stricter than the claim needs: on Postgres the outermost claim still runs at READ COMMITTED.
     it.runIf(driver === 'pgsql')(
-      'runs the outermost claim at read committed although the server default is repeatable read, and joins an open transaction as a savepoint',
+      'runs the outermost claim at read committed although the server default is repeatable read',
       async () => {
         const url = new URL(freshUrl);
 
@@ -156,11 +156,6 @@ describe.skipIf(targets.length === 0)('the account row while a factor is stored'
 
           expect(await strict.transaction(level), 'the control: the server default').toBe('repeatable read');
           expect(await claimTransaction(strict, level)).toBe('read committed');
-          const joined = await strict.transaction(() =>
-            claimTransaction(strict, async () => ({ level: await level(), depth: strict.inTransaction() })),
-          );
-
-          expect(joined).toEqual({ level: 'repeatable read', depth: true });
         } finally {
           await strict.destroy();
         }

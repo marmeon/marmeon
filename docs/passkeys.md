@@ -240,6 +240,7 @@ away; put those routes behind `confirmedSecondFactor()` (see [Changing the facto
 device changed the password, `AccountSessions.end()` ran), nothing is stored and it returns `{ kind: 'signed-out' }`; send the user to the sign-in.
 It checks again after the commit (when the session ended by then, it takes out what it stored and returns `{ kind: 'signed-out' }`), and reads
 the account's factors: when either fails with an error, it takes out what it stored and you get that error. When taking it out fails as well, it can stay; you still get the error of the check, and an error is logged with the account's id.
+`register()` throws [inside a transaction of yours](authentication.md#inside-a-transaction-of-your-own).
 
 Both the registration and the list are behind `confirmedPassword()` ("sudo mode"), and **`register()` asks for the password again in the
 same form for every passkey, not only the first**. A passkey outlives a password change and a password reset, and it works without the password.
