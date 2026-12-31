@@ -274,7 +274,8 @@ schema describe what the row holds, the rows written before read correctly too. 
 long as the schema also takes the full ISO time that the row keeps.
 
 Keep `static database` synchronous. `notificationData()` throws a `TypeError` for an asynchronous one, also when only its value
-is a promise, and the delivery does not check what such a schema reads back.
+is a promise, as another library's schema can give. The delivery does not check what such a schema reads back. A `transform()`
+of `r` that returns a promise without `async` fails the delivery (see [validation](validation.md#cleaning-a-string-before-its-checks)).
 
 If `static database` throws, the delivery fails with an error that names the class of what it threw, such as `TypeError`,
 never its text, which can quote the data. The same holds for an output that cannot be made JSON.

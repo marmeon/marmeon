@@ -4,8 +4,8 @@ import type { AnyRecipient, NotificationClass, NotificationInstance, Notificatio
 import { valueOf } from './inbox.ts';
 import { NotificationError, NotificationSetupError } from './registry.ts';
 import type { NotificationStore } from './store.ts';
-import { describeFields, errorName, NotificationDataError } from './validate.ts';
-import { guardedLog, withCode } from '@marmeon/core/internal';
+import { describeFields, NotificationDataError } from './validate.ts';
+import { guardedLog, thrownName, withCode } from '@marmeon/core/internal';
 
 /**
  * One notification on its way to one recipient — what a channel gets. Built where the notification is delivered (a
@@ -124,7 +124,7 @@ export class DatabaseChannel implements NotificationChannel {
       const result = await pending;
 
       issues = result.issues;
-      // The value itself can be a promise although the schema answered at once, from a transform() that returns one.
+      // The value itself can be a promise although the schema answered at once: another library's transform() may return one.
       const made = valueOf(result);
 
       asynchronous = pending instanceof Promise || made instanceof Promise;
@@ -132,7 +132,7 @@ export class DatabaseChannel implements NotificationChannel {
     } catch (error) {
       // No `cause`: what the schema threw may quote the data.
       throw new NotificationDataError(
-        `${Class.name} (${delivery.type}): static database threw on what toDatabase() returned (${errorName(error)}).`,
+        `${Class.name} (${delivery.type}): static database threw on what toDatabase() returned (${thrownName(error)}).`,
       );
     }
 
@@ -149,7 +149,7 @@ export class DatabaseChannel implements NotificationChannel {
     } catch (error) {
       // As above: what a `toJSON()` or a getter threw may quote the data.
       throw new NotificationDataError(
-        `${Class.name} (${delivery.type}): the output of static database cannot be stored as JSON (${errorName(error)}).`,
+        `${Class.name} (${delivery.type}): the output of static database cannot be stored as JSON (${thrownName(error)}).`,
       );
     }
 
@@ -195,7 +195,7 @@ function rereadProblem(schema: StandardSchemaV1, json: string): string | undefin
 
     return 'it changes what the row keeps, so notificationData() returns other data than the row';
   } catch (error) {
-    return `it throws on what the row keeps (${errorName(error)}), so notificationData() throws`;
+    return `it throws on what the row keeps (${thrownName(error)}), so notificationData() throws`;
   }
 }
 
