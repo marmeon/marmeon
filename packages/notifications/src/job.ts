@@ -3,13 +3,17 @@ import type { JobContext } from '@marmeon/queue';
 import * as v from 'valibot';
 import { NotificationChannelError, type NotificationDeliverer } from './notifications.ts';
 import { NotificationError, NotificationRegistry } from './registry.ts';
-import { describeFields, NotificationDataError } from './validate.ts';
+import { describeFields, errorName, NotificationDataError } from './validate.ts';
 
 /** What a queued notification carries: its id, its name, the recipient as data and the data as JSON. */
 export interface QueuedNotificationPayload {
   id: string;
   notification: string;
   recipient: { type: string; id: string | number };
+  /**
+   * JSON that the notification's `static schema` reads: its checked output where the schema reads that back unchanged, else the data
+   * as sent, or, for data that is not plain JSON, the JSON of the checked output.
+   */
   data: unknown;
 }
 
@@ -23,9 +27,9 @@ export const queuedNotificationSchema = v.object({
 
 /**
  * The framework job behind `notifications.send()`: one notification for one recipient. **Encrypted** — a
- * notification's data is the app's and may say more than IDs. A notification this worker has no name for, or whose data its
- * schema rejects, waits for a worker that does (a rolling deploy) like any job it cannot read; a recipient that is gone
- * discards the job, and a retry after a committed delivery finds its row and stops.
+ * notification's data is the app's and may say more than IDs. The channels get the schema applied once to the stored data. A
+ * notification this worker has no name for, or whose data its schema rejects, waits for a worker that does (a rolling deploy) like
+ * any job it cannot read; a recipient that is gone discards the job, and a retry after a committed delivery finds its row and stops.
  */
 export class SendQueuedNotification {
   static readonly job = 'marmeon.notification';
@@ -51,7 +55,15 @@ export class SendQueuedNotification {
     // The worker held such a job before it got here (the provider attaches `heldReason` as the queue's hook); this is for a registry that changed in between.
     if (!notification)
       throw new NotificationError(`No notification "${payload.notification}" in this app — was it renamed or removed?`);
-    const result = await notification.schema['~standard'].validate(payload.data);
+    // A copy, here and in `heldReason`: a schema may change its input in place, and both read the same payload.
+    let result: Awaited<ReturnType<(typeof notification.schema)['~standard']['validate']>>;
+
+    try {
+      result = await notification.schema['~standard'].validate(structuredClone(payload.data));
+    } catch (error) {
+      // No `cause`: what the schema threw may quote the data.
+      throw new NotificationDataError(threwOnData(payload.notification, error));
+    }
 
     if (result.issues) {
       return job.fail(
@@ -92,9 +104,18 @@ export async function heldReason(container: Container, payload: QueuedNotificati
 
   if (!notification)
     return `No notification "${payload.notification}" in this app — was it renamed or removed, or does a newer release send it?`;
-  const result = await notification.schema['~standard'].validate(payload.data);
+  try {
+    const result = await notification.schema['~standard'].validate(structuredClone(payload.data));
 
-  return result.issues
-    ? `The data of ${payload.notification} does not match its static schema (fields: ${describeFields(result.issues)}).`
-    : undefined;
+    return result.issues
+      ? `The data of ${payload.notification} does not match its static schema (fields: ${describeFields(result.issues)}).`
+      : undefined;
+  } catch (error) {
+    return threwOnData(payload.notification, error);
+  }
+}
+
+/** Why a delivery stops when the schema throws: the error's class only, as its text may quote the data. */
+function threwOnData(notification: string, error: unknown): string {
+  return `The static schema of ${notification} threw on the data (${errorName(error)}).`;
 }

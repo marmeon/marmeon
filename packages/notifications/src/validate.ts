@@ -1,4 +1,5 @@
 import type { StandardIssue as Issue, StandardSchemaV1 } from '@marmeon/core';
+import type { NotificationClass } from './notification.ts';
 
 /**
  * The fields of issues as one line, without the values their text quotes — for data that is encrypted in the queue.
@@ -40,6 +41,11 @@ export async function validate(schema: StandardSchemaV1, value: unknown, what: s
   return result.value;
 }
 
+/** What was thrown, without its text: the error's name if it looks like one. */
+export function errorName(error: unknown): string {
+  return error instanceof Error && /^[A-Za-z_$][\w$]*$/.test(error.name) ? error.name : 'an error';
+}
+
 /** The value as JSON makes it (what the queue keeps) — or an error saying why it cannot be. */
 export function toJson(value: unknown, what: string): unknown {
   let json: string | undefined;
@@ -47,10 +53,170 @@ export function toJson(value: unknown, what: string): unknown {
   try {
     json = JSON.stringify(value);
   } catch (error) {
-    throw new NotificationDataError(`${what} cannot be stored as JSON: ${(error as Error).message}`);
+    // Neither its text nor a `cause`: what a `toJSON()` or a getter threw may quote the data.
+    throw new NotificationDataError(`${what} cannot be stored as JSON (${errorName(error)}).`);
   }
 
   if (json === undefined) throw new NotificationDataError(`${what} cannot be stored as JSON (it is ${typeof value}).`);
 
   return JSON.parse(json);
+}
+
+/**
+ * What the queue keeps of a notification's data, always JSON its schema reads. In this order: the checked value where the schema
+ * reads it back as the same value; else the data as sent where its JSON holds all of it; else the checked value's JSON where the
+ * schema reads that back with the same JSON. `label` names the notification in errors.
+ */
+export async function storedData(schema: StandardSchemaV1, data: unknown, label: string): Promise<unknown> {
+  let sent: unknown;
+  let plain = false;
+  let unstorable: unknown;
+
+  // Before the schema runs, which may change its input in place. The error waits: data that is not JSON can still have a checked form that is.
+  try {
+    sent = toJson(data, `The data of ${label}`);
+    plain = sameValue(data, sent);
+  } catch (error) {
+    unstorable = error;
+  }
+
+  const value = await validate(schema, data, `${label} cannot be sent: its static schema rejects the data`);
+  const read = await readBack(schema, value);
+
+  if (read?.asValue) return read.json;
+
+  if (plain) {
+    await validate(
+      schema,
+      structuredClone(sent),
+      `${label} cannot be sent: its static schema rejects the data as the queue keeps it, in JSON`,
+    );
+
+    return sent;
+  }
+
+  if (read?.asJson) return read.json;
+  if (unstorable) throw unstorable;
+
+  throw new NotificationDataError(
+    `${label} cannot be sent: the data is not plain JSON, and its static schema does not read it back the same from JSON. Send plain objects, arrays, strings, finite numbers, booleans and null, and make values such as a time or a random ID before the send.`,
+  );
+}
+
+/** The JSON of a checked value and how the schema reads it back: as that value, or at least with the same JSON. */
+async function readBack(
+  schema: StandardSchemaV1,
+  value: unknown,
+): Promise<{ readonly json: unknown; readonly asValue: boolean; readonly asJson: boolean } | undefined> {
+  try {
+    const json = toJson(value, 'The checked data');
+    const result = await schema['~standard'].validate(structuredClone(json));
+
+    if (result.issues) return undefined;
+    const asValue = sameValue(value, result.value);
+
+    return { json, asValue, asJson: asValue || sameValue(json, toJson(result.value, 'The data read back')) };
+  } catch {
+    // Only a trial: no JSON form, or a schema that throws on its own output, means "not the same". The error is dropped, as its text may quote values.
+    return undefined;
+  }
+}
+
+/**
+ * Whether two values are provably the same: primitives, `Date`s, `URL`s, `Temporal` values, arrays and plain objects without
+ * anything JSON or this comparison would not see. `isDeepStrictEqual` does not do here: it cannot see private fields, so two instances that differ only there are equal to it.
+ */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (isBareDate(a) && isBareDate(b)) return a.getTime() === b.getTime();
+  const text = textOf(a);
+
+  if (text !== undefined) return text === textOf(b) && Object.getPrototypeOf(a) === Object.getPrototypeOf(b);
+
+  if (isBareArray(a) && isBareArray(b)) {
+    return a.length === b.length && a.every((member, index) => sameValue(member, b[index]));
+  }
+
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+
+    return [...keys].every((key) => sameValue(ownValue(a, key), ownValue(b, key)));
+  }
+
+  return false;
+}
+
+/** A `Date` of no subclass, with no properties of its own. */
+function isBareDate(value: unknown): value is Date {
+  return value instanceof Date && Object.getPrototypeOf(value) === Date.prototype && Reflect.ownKeys(value).length === 0;
+}
+
+/** All that a value says, as text: a `URL` or a `Temporal` value, of no subclass and with no properties of its own. */
+function textOf(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null || Reflect.ownKeys(value).length > 0) return undefined;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  // A runtime may lack the global.
+  const temporal: object = (globalThis as { Temporal?: object }).Temporal ?? {};
+  const known =
+    prototype === URL.prototype ||
+    Object.getOwnPropertyNames(temporal).some(
+      (name) => prototype === (temporal as Record<string, { prototype?: unknown }>)[name]?.prototype,
+    );
+
+  if (!known) return undefined;
+
+  // The text of a duration carries small units over: 90000 milliseconds read as 90 seconds.
+  if ('Duration' in temporal && value instanceof Temporal.Duration) return durationUnits.map((unit) => value[unit]).join();
+
+  return String(value);
+}
+
+const durationUnits = [
+  'years',
+  'months',
+  'weeks',
+  'days',
+  'hours',
+  'minutes',
+  'seconds',
+  'milliseconds',
+  'microseconds',
+  'nanoseconds',
+] as const;
+
+/** An array of no subclass, without holes and with nothing but its members. */
+function isBareArray(value: unknown): value is unknown[] {
+  return (
+    Array.isArray(value) &&
+    Object.getPrototypeOf(value) === Array.prototype &&
+    // Its members and `length`.
+    Reflect.ownKeys(value).length === value.length + 1 &&
+    Array.from({ length: value.length }, (_, index) => index).every((index) => isDataProperty(value, index))
+  );
+}
+
+/** A plain object whose properties are all enumerable values under string keys. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  const prototype = Object.getPrototypeOf(value);
+
+  return (
+    (prototype === Object.prototype || prototype === null) &&
+    Reflect.ownKeys(value).every((key) => typeof key === 'string' && isDataProperty(value, key))
+  );
+}
+
+function isDataProperty(object: object, key: PropertyKey): boolean {
+  const property = Object.getOwnPropertyDescriptor(object, key);
+
+  return property !== undefined && property.enumerable === true && 'value' in property;
+}
+
+function ownValue(object: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(object, key) ? object[key] : undefined;
+}
+
+/** The read a delivery does: the stored data through the notification's `static schema`, a fresh value each call. */
+export function readData(notification: NotificationClass, stored: unknown): Promise<unknown> {
+  return validate(notification.schema, structuredClone(stored), `${notification.name} (${notification.notification})`);
 }

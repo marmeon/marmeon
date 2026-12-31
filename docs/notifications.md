@@ -96,7 +96,8 @@ export class NoteSharedNotification implements Notification<'user'> {
 - **`static notification`** is the stable name that the queue and the table store. Never the class name: renaming the class must
   not break what waits in the queue or lies in the table.
 - **`static schema`** describes the data a notification is sent with, as JSON: ids, not records. The data is checked when it is
-  sent and again before it is delivered.
+  sent and again before it is delivered. The channels get the schema's output (see
+  [data the schema changes](#data-the-schema-changes)).
 - **`via(recipient, data)`** returns the channels for this recipient, and may be `async`.
 - **A method per channel**: `toDatabase()` for `database`, `toMail()` for `mail` and `toChat()` for `chat`.
 - **`static database`** checks what the database channel stores. Only the fields it describes are kept.
@@ -117,6 +118,29 @@ export default defineModule({ name: 'notes', routes, notifications: [NoteSharedN
 sent, the compiler checks the rest: a kind of recipient the app does not have, an id of the wrong type, data the schema does not
 take, a channel the app does not have or a channel without its method, and a field of `toDatabase()` that `static database` does
 not describe. Each error says what is wrong.
+
+### Data the schema changes
+
+A schema may change its data: trim it, or turn a string into a `Date`. You send its input, and `via()` and the `to…()`
+methods get its output, typed as `NotificationData<typeof YourNotification>`. This is about `static schema` only:
+`static database` has to read its own output back unchanged, because the inbox reads the stored output through it. The
+change is applied once, and `send()`, `sendNow()` and the [notification fake](fakes.md#notifications) give the channels
+the same value. The output does not have to be JSON.
+
+The queue keeps the checked data when the schema reads it back as the same value. That is so for a schema that only
+checks, trims or fills a default. When the schema does not, or that read fails, as with a prefix or a number made from a
+string, the queue keeps the data as you sent it, encrypted like every notification, and the schema is applied at the
+delivery. A class instance the schema makes counts as not read back, because two instances cannot be shown to be the
+same (a `Date`, a `URL` and a `Temporal` value can). A check that fails only in the second read, such as a database rule
+that loses its connection, has the same effect.
+
+Two things follow when the queue keeps the data as you sent it. Fields the schema does not describe are kept in the job
+too, so pass only what the notification needs. A value the schema makes itself, such as a random default, is made again
+for each delivery and each retry, so make it before you send.
+
+Data that is not plain JSON, such as `Infinity` or a class instance you send, cannot be kept as you sent it. The queue
+then keeps the JSON of the checked output if the schema reads that back with the same JSON, and otherwise the
+send throws a `NotificationDataError`. What that JSON does not hold, such as a private field, is lost, so send plain data.
 
 ## Recipients
 

@@ -14,7 +14,7 @@ import {
   type SendOptions,
 } from './notifications.ts';
 import { NotificationRegistry, RecipientRegistry } from './registry.ts';
-import { validate } from './validate.ts';
+import { readData } from './validate.ts';
 import { importQueueInternal } from './optional.ts';
 
 /** The real queue's own check of a delay — its message and its limit —, skipped where @marmeon/queue is not installed (the fake needs it for nothing else). */
@@ -159,26 +159,29 @@ export class NotificationFake implements Notifications {
     options: SendOptions,
   ): Promise<any> {
     const list = (Array.isArray(recipient) ? recipient : [recipient]) as readonly AnyRecipient[];
-    const json = await checkSend(
+    const stored = await checkSend(
       this.#container.make(NotificationRegistry),
       this.#container.make(RecipientRegistry),
       notification,
       list,
       data,
     );
-    const value = await validate(notification.schema, json, `${notification.name} (${notification.notification})`);
 
     if (!now) await checkDelay(options.delay ?? undefined);
     const transaction = inTransaction();
-    const entries = list.map((one) => ({
-      notification,
-      recipient: { type: one.type, id: one.id },
-      data: value as never,
-      id: randomUUID(),
-      now,
-      options,
-      inTransaction: transaction,
-    }));
+    const entries: SentNotification[] = [];
+
+    for (const one of list) {
+      entries.push({
+        notification,
+        recipient: { type: one.type, id: one.id },
+        data: (await readData(notification, stored)) as never,
+        id: randomUUID(),
+        now,
+        options,
+        inTransaction: transaction,
+      });
+    }
 
     // Like the real thing: a notification sent in a transaction exists with its commit, and not after a rollback.
     afterCommit(() => {
@@ -193,7 +196,7 @@ export class NotificationFake implements Notifications {
       for (const entry of entries)
         await trace(
           sends,
-          sendMessage(app, { id: entry.id, notification, recipient: entry.recipient, data: json }, !now),
+          sendMessage(app, { id: entry.id, notification, recipient: entry.recipient, data: stored }, !now),
           async () => undefined,
         );
     }
