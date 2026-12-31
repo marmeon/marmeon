@@ -428,14 +428,14 @@ means `SERVER_TRUSTED_PROXIES` and its `X-Forwarded-Proto`. A proxy may set the 
   [authentication](authentication.md#changing-the-password) page explains how.
 - **A sign-in tells nothing.** An unknown address and a wrong password get the same answer in the same time. The
   [authentication](authentication.md#signing-in) page explains how.
-- **Validation never tells whether a record exists while a field is typed.** In the rules of a request's body, the `unique` and
+- **Validation never tells whether a record exists while a field is typed.** In the rules of a request's body and `query`, the `unique` and
   `exists` rules, an async `custom()`, and an async `transform()` with every check after it do not run in a live validation
   unless the rule says `.live()`, which a rule that asks about accounts must never do. Without `.live()`, a free and a taken
   address get the same answer there, and only a submit tells, behind its rate limit. A synchronous function of yours runs live,
-  unless it follows an async `transform()`. So do the rules of a request's `query`. Look up nothing secret in either. A schema
-  of another library runs live only when its request says `live: true`, which a form that asks about accounts must never say
-  either. The unique index stays the truth: `failOnDuplicate()` turns its conflict into a 422. The
-  [validation](validation.md#database-rules-and-why-they-never-run-live) page explains why.
+  unless it follows an async `transform()`, so look up nothing secret in it. A `query` tells on every ordinary request, so what
+  it looks up is as public as the route. A schema of another library runs live only when its request says `live: true`, which a
+  form that asks about accounts must never say either. The unique index stays the truth: `failOnDuplicate()` turns its conflict
+  into a 422. The [validation](validation.md#database-rules-and-why-they-never-run-live) page explains why.
 - **Mail goes out encrypted or not at all.** SMTP uses TLS from the first byte, or requires STARTTLS, so a server without it, or
   someone who strips the offer, never sees the credentials or a reset link. `MAIL_REQUIRE_TLS=false` turns the requirement off, for
   a local relay only. The [mail](mail.md#smtp-and-tls) page has the settings.

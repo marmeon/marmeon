@@ -184,7 +184,8 @@ below applies too: an invalid value of such a field falls back without a redirec
 (`?srot=name`) or its value is invalid (`?sort=nmae`). The message names the keys, never the values, and shows braces, apostrophes and control characters of a key as `\uXXXX` escapes.
 
 - It covers every method, and a request an interceptor answers, such as an upload target. The 400 comes before the body is
-  validated.
+  validated. A [live validation](validation.md#never-in-a-live-validation) answers it only for
+  what it can judge there.
 - `__proto__` counts as a refused key.
 - The `signature` and `expires` of a [signed URL](urls.md#signed-urls) never count when the schema does not take a field of that
   name, so a signed link passes. The one miss is a field of that name without a default that is not among the top-level

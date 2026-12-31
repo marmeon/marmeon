@@ -23,6 +23,8 @@ export interface BuildContext {
   readonly zoneSibling?: boolean;
   /** An async `transform()` without `.live()` ran before this step: what a check finds is not live. */
   readonly judgesLookup?: boolean;
+  /** A live validation of a query: every step it leaves out leaves an issue, so the router knows that the query was not checked in full. */
+  readonly marksLeftOut?: boolean;
 }
 
 /** A message for the engine: called with the issue it describes (`translatable()` leaves its key there). */
@@ -206,7 +208,9 @@ export function validate(
   options: StandardOptions | undefined,
 ): StandardResult<unknown> | Promise<StandardResult<unknown>> {
   const request = requestOf(options);
-  const schema: Schema = build({ request, live: request?.live === true, liveOptIn: false });
+  const live = (options?.libraryOptions?.marmeon as { live?: unknown } | null | undefined)?.live === true;
+  // Only the router's query says live without a request.
+  const schema: Schema = build({ request, live, liveOptIn: false, marksLeftOut: live && request === undefined });
 
   if (async) return v.safeParseAsync(schema, value, CONFIG).then(standardResult);
 

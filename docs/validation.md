@@ -411,7 +411,15 @@ secret, such as an async library that builds a slug, put `.live()` on the field.
 A synchronous `transform()` or `custom()` runs live, unless it follows an `async` `transform()`. So never let it ask whether an
 account exists, for example in a list in memory or through a synchronous database driver.
 
-The rules of a request's `query` run on every request, a live validation included. Never look up something secret there.
+A live validation checks the request's `query` only when `onInvalid` is [`'reject'`](requests.md#how-a-query-is-parsed) and the
+URL has a key. An `async` `custom()` or `transform()` of the query is left out there, with every check after the `transform()`,
+unless its rule says `.live()`. What the rules that run refuse answers 400, as on a submit. When they refuse nothing but a rule
+was left out, the answer is a 204, even for an unknown key, and the body is not checked. A query schema of
+[another library](#other-libraries) gets the same 204 unless the request says `live: true`. The submit then tells.
+
+The route's bindings, its checks and `authorize` run in a live validation as on a submit, so their 404 and 403 show there too. A
+`throttle()` on the route does not count these answers. An ordinary request runs every rule of the `query`, so what they look up
+is as public as the route.
 
 `.live()` opts a rule in, for a value whose being taken is no secret, such as a slug among one user's own notes. Never use it for
 anything that tells whether an account exists. It goes on the field. On an object or a list it is a compile error. On a union it compiles, because a union is typed as any rule,
@@ -464,8 +472,8 @@ A draft with a taken slug passes, as the index lets it; a live page with a taken
 ### `custom()`
 
 `custom(check, message?)` runs a check of your own. It gets the value so far and `{ request }`, which holds the request's
-`resolve`, its `ctx` and whether it is live, and is `undefined` outside a request. It answers `false` for its message, a message of
-its own, or nothing for a valid value:
+`resolve`, its `ctx` and whether it is live, and is `undefined` outside a request and in a request's `query`. It answers `false`
+for its message, a message of its own, or nothing for a valid value:
 
 ```ts
 code: r.string().required().custom(async (code, { request }) => (await request!.resolve(Invites).valid(code)) || 'invites.validation.unknown'),
@@ -752,6 +760,10 @@ What you give up, and what to watch:
   would answer while the field is typed. So the router answers 204 without running the schema. `defineRequest({ schema, live:
   true })` runs it live, all of it, on every check of a field: only for a schema none of whose checks tells more than a submit
   would. Checks that tell whether a record exists belong in `rules`, as `unique`, `exists` or an async `custom()`, or in `handle()`.
+  A `query` schema of another library is left out the same way: with `onInvalid: 'reject'` and a key in the URL, the answer is a
+  204 and the body is not checked. `live: true` runs it too, and then an `async` rule of ours inside such a `query` runs.
+  Whether the body is checked tells its result, because an `async` `custom()` that fails ends the live validation with the 204.
+  So such a `query` must not look up anything secret.
 - **A query schema** must still accept an empty query and take strings. The compiler names the field that does not.
 - `r.object()` takes rules only. Mix nothing in: wrap the whole object in one library.
 - A rule of ours inside another library's schema runs without the request. A database rule there throws, on submit too, and in a

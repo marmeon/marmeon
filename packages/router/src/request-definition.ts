@@ -36,7 +36,8 @@ export interface QueryOptions {
    * schema does not take a field of that name. The one miss: a field of
    * that name with no default that is not among the `properties` of the schema's JSON Schema (it publishes none, its
    * converter throws or answers async, or the object sits deeper than one `anyOf`/`allOf`/`oneOf`): its invalid value
-   * passes. Needs a `query` schema.
+   * passes. Needs a `query` schema. In a live validation only the rules that run there answer the 400
+   * (docs/validation.md#never-in-a-live-validation).
    * See docs/requests.md#how-a-query-is-parsed.
    */
   readonly onInvalid?: 'fallback' | 'redirect' | 'reject';
@@ -64,8 +65,9 @@ export interface RequestDefinition<TSchema extends StandardSchemaV1 = any, TCtx 
   /** Names of the fields in messages (`{attribute}`) — see {@link ValidationLabels}. */
   readonly attributes?: Readonly<Record<string, string>> | undefined;
   /**
-   * `true`: a live validation runs a body schema of **another library** too (Zod, ArkType …). Fail-closed without it: such a
-   * schema answers 204 live without running, because the router cannot keep its database checks out (a `refine` that asks
+   * `true`: a live validation runs a schema of **another library** too (Zod, ArkType …): the body's, and the query's where it
+   * judges the query (`onInvalid: 'reject'` and a key in the URL). Fail-closed without it: a live validation that reaches such
+   * a schema answers 204 without running it, because the router cannot keep its database checks out (a `refine` that asks
    * whether an address is taken would tell anyone typing one). Only for a schema none of whose checks tells more than a submit.
    */
   readonly live?: boolean | undefined;
@@ -87,7 +89,8 @@ export interface ValidationLabels {
 
 /**
  * What `validateRequest` hands a schema as `libraryOptions.marmeon` (Standard Schema 1.1) — what `rules` of
- * @marmeon/validation read; every other library ignores it.
+ * @marmeon/validation read; every other library ignores it. A query of `rules` gets `{ live: true }` alone, and only in a
+ * live validation.
  */
 export interface ValidationContext {
   /** Builds classes from the request's container scope — how `unique`/`exists` get their repository. */
@@ -255,7 +258,8 @@ interface Translation extends TextKey {
  * On an issue of a rule that does not run in a live validation (`unique`, `exists`, async `custom()`s and `transform()`s
  * without `.live()`, and the checks after such a `transform()` on the same rule, before a modifier): a live validation drops
  * it even when the rule ran — the schema was called without the request's {@link ValidationContext}, say inside another
- * library's schema. Set by @marmeon/validation; a symbol: never serialized, never shown.
+ * library's schema. In a query it also stands for a rule that was left out, and ends the live validation. Set by
+ * @marmeon/validation; a symbol: never serialized, never shown.
  */
 export const NOT_LIVE = Symbol.for('marmeon.validation.notLive');
 
@@ -459,7 +463,7 @@ export class ValidationError extends HttpError {
 export interface ValidatedRequest {
   /** The validated body — only when the request has a `schema` (and this is no live validation: see `only`). */
   readonly body?: unknown;
-  /** The parsed query — only when the request has a `query` schema. */
+  /** The parsed query — only when the request has a `query` schema and this is no live validation. */
   readonly query?: ParsedQuery;
 }
 
@@ -630,6 +634,8 @@ function invalidQuery(keys: readonly string[]): HttpError {
 /**
  * Runs a request definition: authorize (403), then parse the query (invalid fields fall back; with `onInvalid: 'reject'`
  * a dropped key answers 400), then validate the body (422). Body and query never mix: `schema` sees `ctx.input()`, which is the body alone.
+ * A live validation (`only`) returns neither: it judges the query only under `'reject'`, and ends before the body when a rule
+ * of the query was left out. See docs/validation.md#never-in-a-live-validation.
  */
 export async function validateRequest(
   definition: RequestDefinition,
@@ -638,21 +644,23 @@ export async function validateRequest(
   { only, hooks = [], authorized = false }: ValidateOptions = {},
 ): Promise<ValidatedRequest> {
   if (!authorized) await authorizeRequest(definition, ctx, resolve);
-  const query = definition.query ? await parseQuery(definition.query, ctx.query) : undefined;
+  if (only) {
+    // Before the query is judged: the text of the 400 must not depend on it.
+    if (!definition.schema) throw nothingToValidate();
+    if (!(await queryPassesLive(definition, ctx))) return {};
+  }
+
+  const query = definition.query && !only ? await parseQuery(definition.query, ctx.query) : undefined;
 
   if (query) await refuseQuery(definition, ctx, query);
 
-  if (!definition.schema) {
-    if (only) throw nothingToValidate();
-
-    return query ? { query } : {};
-  }
+  if (!definition.schema) return query ? { query } : {};
 
   const schema = (await buildSchema(definition, ctx, resolve))!;
 
   // A live validation runs `rules` (which keep their database checks out), another library's schema only when the request
   // opts in. Fail-closed: the router cannot see which of its checks ask the database, so it answers as for a valid field.
-  if (only && !definition.live && !runsLive(schema)) return query ? { query } : {};
+  if (only && !definition.live && !runsLive(schema)) return {};
   const input = await ctx.input();
 
   for (const hook of hooks) await hook(input, { ctx, schema, resolve });
@@ -669,7 +677,7 @@ export async function validateRequest(
 
     if (issues.length > 0) throw ValidationError.fromIssues(issues, {}, labels);
 
-    return query ? { query } : {};
+    return {};
   }
 
   if (result.issues) throw ValidationError.fromIssues(result.issues, input, labels);
@@ -683,6 +691,22 @@ const LIVE_VENDOR = 'marmeon';
 /** Whether a live validation runs `schema` by itself: `rules` of @marmeon/validation, which decide per rule. */
 function runsLive(schema: StandardSchemaV1): boolean {
   return schema['~standard'].vendor === LIVE_VENDOR;
+}
+
+/**
+ * Whether a live validation goes on to the body: only `onInvalid: 'reject'` lets the query decide. Throws its 400 for what the
+ * rules that run there refuse.
+ * SECURITY: false when a rule, or another library's whole schema, was left out. What follows may rely on a query that passed,
+ * and an answer that differs would tell what the lookup found.
+ */
+async function queryPassesLive(definition: RequestDefinition, ctx: HttpContext): Promise<boolean> {
+  if (!definition.query || definition.queryOptions?.onInvalid !== 'reject' || ctx.query.size === 0) return true;
+  if (!definition.live && !runsLive(definition.query)) return false;
+  const { query, judged } = await readQuery(definition.query, ctx.query, true);
+
+  await refuseQuery(definition, ctx, query);
+
+  return judged;
 }
 
 /** A live validation of a route that validates no body (no `schema`, a GET, a closure): a mistake of the client. */
@@ -730,11 +754,27 @@ export function queryInput(search: URLSearchParams): Record<string, string | str
  * Throws only for a schema that is not total — one an empty query fails (the types refuse it: `CheckQuery`).
  */
 export async function parseQuery(schema: StandardSchemaV1, search: URLSearchParams): Promise<ParsedQuery> {
-  const validate = async (value: unknown) => schema['~standard'].validate(value);
-  const empty = await validate({});
+  return (await readQuery(schema, search, false)).query;
+}
 
-  if (empty.issues) throw notTotal(empty.issues);
-  const defaults = asRecord(empty.value);
+/** `judged`: whether every rule of the query ran. False only in a live validation. */
+async function readQuery(
+  schema: StandardSchemaV1,
+  search: URLSearchParams,
+  live: boolean,
+): Promise<{ readonly query: ParsedQuery; readonly judged: boolean }> {
+  const options = live && runsLive(schema) ? { libraryOptions: { marmeon: { live: true } } } : undefined;
+  const validate = async (value: unknown) =>
+    options ? schema['~standard'].validate(value, options) : schema['~standard'].validate(value);
+  // What counts against the query. On an ordinary request every issue does: a failed async `custom()` carries the mark too.
+  const told = (issues: readonly StandardIssue[]) =>
+    live ? issues.filter((issue) => !(issue as { [NOT_LIVE]?: boolean })[NOT_LIVE]) : issues;
+  const empty = await validate({});
+  const missing = told(empty.issues ?? []);
+
+  // An empty list of issues refuses too: only a list that lost all it had to the mark stands for rules left out.
+  if (empty.issues && (missing.length > 0 || empty.issues.length === 0)) throw notTotal(missing);
+  const defaults = empty.issues ? {} : asRecord(empty.value);
 
   const input: Record<string, unknown> = queryInput(search);
   const keys = Object.keys(input);
@@ -750,7 +790,13 @@ export async function parseQuery(schema: StandardSchemaV1, search: URLSearchPara
       break;
     }
 
-    const failing = [...new Set(result.issues.map(topKey))].filter(
+    const issues = told(result.issues);
+
+    // Only rules that were left out: nothing to drop or to retry, and the query is not known to pass.
+    if (issues.length === 0 && result.issues.length > 0)
+      return { query: { value: defaults, canonical: {}, defaults, dropped: [...dropped] }, judged: false };
+
+    const failing = [...new Set(issues.map(topKey))].filter(
       (key): key is string => key !== undefined && Object.hasOwn(input, key),
     );
 
@@ -775,7 +821,7 @@ export async function parseQuery(schema: StandardSchemaV1, search: URLSearchPara
     else if (!sameValue(value[key], defaults[key])) canonical[key] = value[key];
   }
 
-  return { value, canonical, defaults, dropped: [...dropped] };
+  return { query: { value, canonical, defaults, dropped: [...dropped] }, judged: !empty.issues };
 }
 
 function topKey(issue: StandardIssue): string | undefined {
