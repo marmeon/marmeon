@@ -237,7 +237,7 @@ function ownOptions(name: string, kind: Kind, given: unknown): Readonly<Record<s
         : maxAge;
   }
 
-  if (kind === 'confirmedPassword' || kind === 'twoFactor' || kind === 'confirmedSecondFactor') {
+  if (kind !== 'guest') {
     const returnToReferer = (given as Record<string, unknown>).returnToReferer;
 
     if (returnToReferer !== undefined) {

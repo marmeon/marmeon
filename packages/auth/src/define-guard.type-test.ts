@@ -113,6 +113,12 @@ defineGuard('office', { users: OfficeUsers });
 defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', settings: { rememberDay: 1 } });
 
 export function guardMiddlewareTypes() {
+  authenticate({ returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  authenticate({ returnToReferer: 'yes' });
+  OfficeGuard.authenticate({ loginRoute: 'office.login', returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  OfficeGuard.authenticate({ loginRoute: 'office.login', returnToReferer: 'yes' });
   confirmedPassword({ returnToReferer: true });
   // @ts-expect-error the option is a boolean
   confirmedPassword({ returnToReferer: 'yes' });

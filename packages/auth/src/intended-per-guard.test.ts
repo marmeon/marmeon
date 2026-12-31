@@ -398,6 +398,13 @@ const routes = openRoutes((Route) => {
     .middleware(appBack)
     .middleware(appConfirmedBack)
     .post('/r/app-stack-form', () => 'stack');
+  const appGuestBack = Route.middleware(authenticate({ returnToReferer: true }));
+  const officeGuestBack = Route.middleware(OfficeGuard.authenticate({ ...OFFICE, returnToReferer: true }));
+
+  appGuestBack.post('/r/app-guest-form', () => 'app form');
+  appGuestBack.get('/r/app-guest-back', () => 'app back');
+  officeGuestBack.post('/r/office-guest-form', () => 'office form');
+  officeGuestBack.get('/r/office-guest-back', () => 'office back');
   Route.middleware(confirmedPassword({ afterAuthorize: true }) as never)
     .authorize(() => true)
     .post('/r/app-guest-after', () => 'open');
@@ -1226,5 +1233,107 @@ describe("returnToReferer behind the second factor: back to the form's page", ()
     expect(await b.form('POST', '/r/app-stack-form', headers)).toBe('/app-verify');
     expect(await stepUp(b, 'app', recoveryCode)).toBe('/r/app-page');
     expect((await b.formResponse('POST', '/r/app-stack-form', headers)).status).toBe(200);
+  });
+});
+
+describe("authenticate({ returnToReferer }): back to a guest's form", () => {
+  const both = ['app', 'office'] as const;
+  const unusable = (who: Who): Record<string, string>[] => [
+    { referer: 'https://evil.example/r/x' },
+    { referer: `${base}/r/${who}-page`, 'sec-fetch-site': 'cross-site' },
+    {},
+  ];
+
+  async function guestBrowser() {
+    const { browser } = await boot();
+
+    return browser();
+  }
+
+  it.each(both)("comes back to the page of a guest's form after the sign-in (%s)", async (who) => {
+    const b = await guestBrowser();
+
+    const response = await b.formResponse('POST', `/r/${who}-guest-form`, { referer: `${base}/open?topic=2` });
+
+    expect(response.headers.get('location')).toBe(LOGIN[who]);
+    // A browser without a cookie gets a session only when something is written.
+    expect(response.headers.getSetCookie().join()).toContain('marmeon_session=');
+    expect(await b.wishes()).toEqual({ app: undefined, office: undefined, [who]: '/open?topic=2' });
+    expect(await b.signInTo(who)).toBe('/open?topic=2');
+  });
+
+  it.each(both)("comes back after a sign-in that ends on the form's own request (%s)", async (who) => {
+    const b = await guestBrowser();
+
+    expect(await b.send(who, 'login')).toEqual({ ok: true });
+    (who === 'app' ? app : office).rows.get(1)!.key = 'ended-elsewhere';
+    expect(await b.form('POST', `/r/${who}-guest-form`, { referer: `${base}/open?topic=2` })).toBe(LOGIN[who]);
+    expect(await b.wishes()).toEqual({ app: undefined, office: undefined, [who]: '/open?topic=2' });
+    expect(await b.signInTo(who)).toBe('/open?topic=2');
+  });
+
+  it.each(both)('lets the form replace the page kept earlier (%s)', async (who) => {
+    const b = await guestBrowser();
+
+    await otherWish(b, who);
+    expect(await b.visit(`/r/${who}-page`)).toBe(LOGIN[who]);
+    expect(await b.wishes()).toEqual(wished(who, `/r/${who}-page`));
+    expect(await b.form('POST', `/r/${who}-guest-form`, { referer: `${base}/open?topic=2` })).toBe(LOGIN[who]);
+    expect(await b.wishes()).toEqual(wished(who, '/open?topic=2'));
+    expect(await b.signInTo(who)).toBe('/open?topic=2');
+  });
+
+  it.each(both)('drops it without a usable Referer (%s)', async (who) => {
+    for (const headers of unusable(who)) {
+      const b = await guestBrowser();
+
+      await otherWish(b, who);
+      expect(await b.visit(`/r/${who}-page`)).toBe(LOGIN[who]);
+      expect(await b.wishes()).toEqual(wished(who, `/r/${who}-page`));
+      expect(await b.form('POST', `/r/${who}-guest-form`, headers)).toBe(LOGIN[who]);
+      expect(await b.wishes(), JSON.stringify(headers)).toEqual(wished(who, undefined));
+      expect(await b.signInTo(who)).toBe(`/${who}-home`);
+    }
+  });
+
+  it.each(both)('never comes back to the login page (%s)', async (who) => {
+    const b = await guestBrowser();
+
+    await otherWish(b, who);
+    for (const login of [`${LOGIN[who]}?x=1`, LOGIN[who].replace('login', '%6Cogin')]) {
+      expect(await b.visit(`/r/${who}-page`)).toBe(LOGIN[who]);
+      expect(await b.wishes()).toEqual(wished(who, `/r/${who}-page`));
+      expect(await b.form('POST', `/r/${who}-guest-form`, { referer: `${base}${login}` })).toBe(LOGIN[who]);
+      expect(await b.wishes(), login).toEqual(wished(who, undefined));
+    }
+  });
+
+  it.each(both)('leaves the page kept earlier alone for a JSON client, a prefetch and a HEAD (%s)', async (who) => {
+    const b = await guestBrowser();
+
+    await otherWish(b, who);
+    expect(await b.visit(`/r/${who}-page`)).toBe(LOGIN[who]);
+    const expected = wished(who, `/r/${who}-page`);
+    const response = await b.formResponse('POST', `/r/${who}-guest-form`, {
+      accept: 'application/json',
+      referer: `${base}/open`,
+    });
+
+    expect(response.status).toBe(401);
+    expect(await b.wishes()).toEqual(expected);
+    await lookedAt(b, `/r/${who}-guest-back`, LOGIN[who], expected);
+    // A visit is remembered as itself, whatever it was sent from.
+    expect(await b.form('GET', `/r/${who}-guest-back`, { referer: `${base}/open` })).toBe(LOGIN[who]);
+    expect(await b.wishes()).toEqual(wished(who, `/r/${who}-guest-back`));
+  });
+
+  it.each(both)('remembers nothing for a signed-in user (%s)', async (who) => {
+    const b = await guestBrowser();
+
+    expect(await b.send(who, 'login')).toEqual({ ok: true });
+    const response = await b.formResponse('POST', `/r/${who}-guest-form`, { referer: `${base}/open` });
+
+    expect(response.status).toBe(200);
+    expect(await b.wishes()).toEqual({ app: undefined, office: undefined });
   });
 });

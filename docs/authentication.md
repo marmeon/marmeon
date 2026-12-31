@@ -188,7 +188,8 @@ back there. Each guard keeps its own page. `intended()` follows the page of the 
 the page of the guard whose `authenticate()` or `guest()` stands on the route, and on a route with neither, the app's. A request
 in which two guards completed one follows none. Give the sign-in routes of a [package's guard](#guards-of-a-package) the guard's `guest()`, as the
 back office does. A prefetch, a guest's form that `authenticate()` turns away and a request that only reads are not
-remembered, and they leave the page kept before them in place. A download is a poor page to come back to:
+remembered, and they leave the page kept before them in place. For the form, `returnToReferer: true`
+[changes that](#a-guests-form). A download is a poor page to come back to:
 [a download behind sudo mode](#a-download-behind-sudo-mode) shows the page to put in front of it. A client that expects JSON gets
 `401 {"message":"Unauthenticated."}` instead of the redirect.
 
@@ -739,17 +740,18 @@ export default defineRoutes((Route) => {
 ```
 
 The user lands on the sign-ins page again and presses the button once more: the action itself is not repeated for them. A page that
-sends its form by itself on load must not post to such a route: after the step it loads again and sends the form while the
-window is open. The option works for every guard of [a package](#guards-of-a-package) too (`OfficeGuard.confirmedPassword({ confirmRoute, returnToReferer })`,
-and the guard's `twoFactor()` and `confirmedSecondFactor()`).
+sends its form by itself on load must not post to such a route: after the step it loads again and sends the form, which now
+passes. The option works for every guard of [a package](#guards-of-a-package) too (`OfficeGuard.confirmedPassword({ confirmRoute, returnToReferer })`,
+and the guard's `authenticate()`, `twoFactor()` and `confirmedSecondFactor()`).
 
-`confirmedSecondFactor()` and `twoFactor()` take the option too:
+`authenticate()`, `confirmedSecondFactor()` and `twoFactor()` take the option too:
 
 | Middleware | After which step | Never the way back |
 | --- | --- | --- |
 | `confirmedPassword({ returnToReferer: true })` | The confirmation. | The page of `confirmRoute`. |
 | `confirmedSecondFactor({ verify, returnToReferer: true })` | The proof of the factor. | The page of `verify`. |
 | `twoFactor({ setup, verify, returnToReferer: true })` | The proof, or the setup if [your controller follows it](two-factor-authentication.md#requiring-it). | The page it redirects to: `setup` or `verify`, not both. |
+| `authenticate({ returnToReferer: true })` | The sign-in. | The page of `loginRoute`. |
 
 Where the second-factor middleware itself turns away a guest, that page is the login page.
 
@@ -757,7 +759,7 @@ Each middleware of a route reads its own option, and the one that turns the form
 turned away twice: the user sends it once more after each step.
 
 - It applies to `POST`, `PUT`, `PATCH` and `DELETE` from a browser. A `GET` still comes back to its own address. A `HEAD`
-  request remembers nothing and a JSON client still gets the 423 or 403, and both leave a page remembered earlier in place: the
+  request remembers nothing and a JSON client still gets the 401, 403 or 423, and both leave a page remembered earlier in place: the
   step that follows ends on that page. A `fetch()` of your own without `Accept: application/json` counts as a form.
 - A page counts as this site when its `Referer` is an `http` or `https` address with the same scheme, host and port as the request, its
   path and query together are at most 2048 characters (a longer one counts as no page, so the fallback applies), and, where the browser sends
@@ -765,13 +767,48 @@ turned away twice: the user sends it once more after each step.
   address ([trusted proxies](deployment.md#trusted-proxies)); otherwise the origins differ and the fallback applies.
 - A form sent from the page that answers it (the third column, whatever its query) counts as no page, so the user does not
   come back to the step they just finished.
-- Without such a `Referer`, the step ends on the fallback, as without the option, and a page remembered earlier is
-  dropped.
+- Without such a `Referer`, the step ends on the fallback, and a page remembered earlier is dropped.
+- The user comes back with a `GET`. A page that exists only as the answer to a `POST` has no such address, so they would see a 404:
+  redirect after the `POST` instead of rendering the page there.
 - The `Referrer-Policy` of your pages decides what the browser sends. The default, `strict-origin-when-cross-origin`, sends the
   page. `no-referrer` sends nothing, so the fallback applies. `origin` and `strict-origin` send only the site, so the user comes
   back to `/`.
 - The path and query of the page stay in the session, as a visited page's do. A page with a secret in its address must not hold such a
   form; see [sending a guest from an open page](#sending-a-guest-from-an-open-page-to-sign-in-and-back) for the same rule.
+
+#### A guest's form
+
+A session can end while a form is open, and a page anyone may open can hold a form that needs an account. `authenticate()` sends
+such a form to the login page, and without the option the sign-in ends on your home page, or on a page kept earlier.
+`authenticate({ returnToReferer: true })` remembers the page the form was sent from:
+
+```ts title="modules/support/routes.ts"
+import { authenticate, verified } from '@marmeon/auth';
+import { defineRoutes, everyone } from '@marmeon/http';
+import { SendSupportMessageController } from './controllers/SendSupportMessageController.ts';
+import { ShowContactController } from './controllers/ShowContactController.ts';
+
+export default defineRoutes((Route) => {
+  Route.authorize(everyone).get('/help/contact', ShowContactController).name('support.contact');
+  Route.middleware(authenticate({ returnToReferer: true }))
+    .middleware(verified())
+    .authorize(everyone)
+    .post('/help/contact', SendSupportMessageController)
+    .name('support.contact.send');
+});
+```
+
+Give the form's route its own `authenticate()`, outside a group that already has one: two of them on one route stop the start
+([listed twice](middleware.md#listed-twice)).
+
+- The request is gone: after the sign-in the user fills in the form and sends it again.
+- The form decides, so a page kept from an earlier visit is dropped, also when the browser names no page.
+- Whoever signs in next lands on that page. Leave the option off the route that signs out: somebody who presses "Sign out" after
+  the session ended would hand their page to the next person at that computer.
+- The page's address goes into the session of a guest, also for a page that `authenticate()` never sees. Do not use the option for
+  a form on a page with a secret in its address
+  ([the same rule](#sending-a-guest-from-an-open-page-to-sign-in-and-back)).
+- A user who registers instead ends where your registration controller sends them, as after a visit.
 
 ### How password checks are counted
 
@@ -1844,7 +1881,7 @@ export default defineRoutes((Route) => {
 });
 ```
 
-- `OfficeGuard.authenticate({ loginRoute })` lets only the guard's signed-in users pass, like [`authenticate()`](#protecting-routes) does for
+- `OfficeGuard.authenticate({ loginRoute, returnToReferer })` lets only the guard's signed-in users pass, like [`authenticate()`](#protecting-routes) does for
   the app's: guests get 401 (JSON clients) or are sent to the login page and brought back afterwards. `ctx.user` is the guard's user. Someone
   who is signed in to the app only is a guest here.
 - `OfficeGuard.guest({ homeRoute })` is for the login page: the guard's signed-in users are sent home, the app's are guests.
@@ -2013,8 +2050,8 @@ with error A9 otherwise. In the second it is the app's `confirmedPassword()`, wh
 Used before `authenticate()`, it finds no sign-in time to count from, so the request fails with 423 or a redirect, and with `afterAuthorize` it does so at once, ahead of the bindings and checks.
 
 A slot forwards `authenticate()`, `guest()` and `confirmedPassword()` (with its `afterAuthorize` option), and with `twoFactor: true` also `twoFactor()` and
-`confirmedSecondFactor()`, and nothing else. `returnToReferer` (on `confirmedPassword()`, `twoFactor()` and `confirmedSecondFactor()`) and
-`afterAuthorize` refuse a value that is no boolean at the call. `throttle()`, `PasswordBroker` and `AccountSessions` stay with the guard: a package that
+`confirmedSecondFactor()`, and nothing else. `returnToReferer` (on `authenticate()`, `confirmedPassword()`, `twoFactor()` and
+`confirmedSecondFactor()`) and `afterAuthorize` refuse a value that is no boolean at the call. `throttle()`, `PasswordBroker` and `AccountSessions` stay with the guard: a package that
 runs in both modes takes them from the guard in the first mode and from the app in the second.
 
 A slot nobody bound has no default. The gate, `EditorSlot.Auth` and the slot's middleware all refuse it with error

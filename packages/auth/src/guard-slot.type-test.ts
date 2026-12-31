@@ -103,6 +103,9 @@ export async function slotTypes(gate: Gate) {
   expectTypeOf(EditorSlot.authenticate({ loginRoute: 'editor.login' })).toEqualTypeOf<
     MiddlewareClass<{}, { readonly user: EditorUser }>
   >();
+  EditorSlot.authenticate({ loginRoute: 'editor.login', returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  EditorSlot.authenticate({ loginRoute: 'editor.login', returnToReferer: 'yes' });
   expectTypeOf(EditorSlot.confirmedPassword({ confirmRoute: 'editor.confirm' })).toEqualTypeOf<
     MiddlewareClass<{ readonly user: EditorUser }, {}>
   >();

@@ -1,3 +1,4 @@
+import { cookieNames } from '@marmeon/auth/testing';
 import { createTestApp, type TestApp } from '@marmeon/testing';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
@@ -95,5 +96,42 @@ describe('a message to the support with screenshots — a list of files (r.array
     for (let index = 0; index < 11; index++) await as.upload(ROUTE, 'screenshots', png(`${index}.png`), { locale: 'en' });
     await send(as, []).assertRedirect();
     await send(as, []).assertStatus(429);
+  });
+});
+
+describe('a message sent by somebody who is not signed in', () => {
+  const contact = '/en/help/contact?topic=export';
+  const form = { message: 'The export button does nothing.' };
+
+  it('brings a guest back to the contact page after the sign-in', async () => {
+    app = await createTestApp(application, { database: 'refresh', csrf: true });
+    const { session } = cookieNames(app);
+    const ada = await app.factory(UserFactory).create();
+    const browser = { accept: 'text/html', 'sec-fetch-site': 'same-origin' };
+    const refused = await app
+      .post('/en/help/contact', { form, headers: { ...browser, referer: `http://localhost${contact}` } })
+      .assertRedirect('/login');
+
+    await app
+      .withCookie(session, refused.cookie(session)!)
+      .post('/login', { form: { email: ada.email, password: 'password' }, headers: browser })
+      .assertRedirect(contact);
+  });
+
+  it('refuses the same form from another site before anything is remembered', async () => {
+    app = await createTestApp(application, { database: 'refresh', csrf: true });
+    const refused = await app
+      .post('/en/help/contact', {
+        form,
+        headers: {
+          accept: 'text/html',
+          'sec-fetch-site': 'cross-site',
+          origin: 'https://evil.example',
+          referer: `http://localhost${contact}`,
+        },
+      })
+      .assertForbidden();
+
+    expect(refused.cookie(cookieNames(app).session)).toBeUndefined();
   });
 });

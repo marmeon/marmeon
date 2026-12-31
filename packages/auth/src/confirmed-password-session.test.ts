@@ -1,7 +1,7 @@
 import type { HttpContext } from '@marmeon/router';
 import { describe, expect, it, vi } from 'vitest';
 import { APP_GUARD_NAMES } from './guard-names.ts';
-import { confirmedPassword, type ConfirmedPasswordOptions } from './middleware.ts';
+import { authenticate, confirmedPassword, type ConfirmedPasswordOptions } from './middleware.ts';
 import { confirmedSecondFactor, twoFactor } from './two-factor/index.ts';
 
 const KEY = APP_GUARD_NAMES.session.intended;
@@ -19,7 +19,7 @@ async function post(middleware: unknown, guard: object, session: Session, header
     { names: APP_GUARD_NAMES, ...guard },
     { ...session, get: () => undefined, put, forget },
     { findByName: () => ({ path: '/confirm' }), claimedBy: () => undefined, unprefixedLocale: undefined, locales: undefined },
-    { requireApp() {}, requireGuard() {} },
+    { requireApp() {}, requireGuard() {}, claim() {} },
   );
   const request = new Request('http://localhost/r/form', { method: 'POST', headers });
   const response = await instance.handle(
@@ -92,6 +92,27 @@ describe('a turned-away form and the session', () => {
         expect(forget).not.toHaveBeenCalled();
       }
     }
+  });
+
+  describe('authenticate({ returnToReferer }) for a guest', () => {
+    const nobody = { auth: () => ({ user: async () => undefined }) };
+    const back = authenticate({ returnToReferer: true });
+
+    it('writes the page of a same-origin Referer', async () => {
+      const { response, put, forget } = await post(back, nobody, { started: true, readOnly: false }, referer);
+
+      expect(response.status).toBe(302);
+      expect(put).toHaveBeenCalledWith(KEY, '/r/page');
+      expect(forget).not.toHaveBeenCalled();
+    });
+
+    it.each(UNTOUCHABLE)('leaves a session that is %s alone', async (_state, session) => {
+      const { response, put, forget } = await post(back, nobody, session, referer);
+
+      expect(response.status).toBe(302);
+      expect(put).not.toHaveBeenCalled();
+      expect(forget).not.toHaveBeenCalled();
+    });
   });
 
   describe.each(FACTOR_MIDDLEWARE)('%s()', (_name, middleware, back, guard) => {

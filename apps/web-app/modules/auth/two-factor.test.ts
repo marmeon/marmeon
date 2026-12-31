@@ -422,6 +422,21 @@ describe('two-factor authentication', () => {
         .assertRedirect('/settings/tokens');
     });
 
+    it('brings the form for a new address back to its page after the password', async () => {
+      const { cookie } = await passwordOnly();
+      app.travel({ minutes: 16 });
+      // The query tells the form's page from the confirmation's own fallback, the security page without one.
+      const page = '/settings/security?from=email';
+      await app
+        .withCookie(SESSION, cookie)
+        .put('/settings/email', { headers: { referer: `http://localhost${page}` } })
+        .assertRedirect('/confirm-password');
+      await app
+        .withCookie(SESSION, cookie)
+        .post('/confirm-password', { form: { password: 'password' } })
+        .assertRedirect(page);
+    });
+
     it('ends on the fallback when the form came from another origin', async () => {
       const { as } = await passwordOnly();
       await as()

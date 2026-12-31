@@ -1156,6 +1156,42 @@ describe("a slot's returnToReferer", () => {
     expect(wished).toBe('/s/page?tab=2');
   });
 
+  it.each([
+    ['office', guardNames('office').session.intended],
+    ['web', APP_GUARD_NAMES.session.intended],
+  ] as const)('keeps the option of authenticate() for the guard the slot is bound to (%s)', async (target, key) => {
+    mode = target;
+    current = policies();
+    const { did } = await running({
+      routes: routeList(
+        current,
+        (Route) =>
+          void Route.middleware(EditorSlot.authenticate({ ...EDITOR, returnToReferer: true })).post(
+            '/s/guest-form',
+            () => 'form',
+          ),
+      ),
+    });
+    const guest = await did();
+    const form = await guest.call('/s/guest-form', {
+      'x-act': 'form',
+      accept: 'text/html',
+      referer: 'http://localhost/s/page?tab=2',
+    });
+
+    expect(form.headers.get('location')).toBe('/editor-login');
+    let wished: unknown;
+
+    await guest.edit((data) => void (wished = data[key]));
+    expect(wished).toBe('/s/page?tab=2');
+  });
+
+  it('refuses a returnToReferer of authenticate() that is no boolean', () => {
+    expect(() => EditorSlot.authenticate({ ...EDITOR, returnToReferer: 'yes' } as never)).toThrow(
+      new TypeError("Guard slot 'editor'.authenticate({ returnToReferer }) takes true or false."),
+    );
+  });
+
   it('refuses a returnToReferer of the second-factor middleware that is no boolean', () => {
     expect(() => EditorSlot.twoFactor({ ...FACTOR, returnToReferer: 'yes' } as never)).toThrow(
       new TypeError("Guard slot 'editor'.twoFactor({ returnToReferer }) takes true or false."),

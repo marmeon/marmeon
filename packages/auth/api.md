@@ -200,6 +200,7 @@ export type AuthUserId = AuthUser extends {
 // AuthenticateOptions
 export interface AuthenticateOptions<N extends string = string> {
     readonly loginRoute?: CheckRouteName<N>;
+    readonly returnToReferer?: boolean;
 }
 // Authenticated
 export interface Authenticated {
@@ -498,6 +499,7 @@ export type GuardAuth<U> = Omit<Auth, 'attempt' | 'signIn' | 'user' | 'id'> & {
 // GuardAuthenticateOptions
 export interface GuardAuthenticateOptions<N extends string = string> {
     readonly loginRoute: CheckRouteName<N>;
+    readonly returnToReferer?: boolean;
 }
 // GuardConfirmedPasswordOptions
 export interface GuardConfirmedPasswordOptions<N extends string = string> {
@@ -2145,6 +2147,7 @@ export type GuardAuth<U> = Omit<Auth, 'attempt' | 'signIn' | 'user' | 'id'> & {
 // GuardAuthenticateOptions
 export interface GuardAuthenticateOptions<N extends string = string> {
     readonly loginRoute: CheckRouteName<N>;
+    readonly returnToReferer?: boolean;
 }
 // GuardConfirmedPasswordOptions
 export interface GuardConfirmedPasswordOptions<N extends string = string> {

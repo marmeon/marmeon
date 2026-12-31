@@ -193,6 +193,12 @@ export type GuardPasswordBroker<U> = Omit<
 export interface GuardAuthenticateOptions<N extends string = string> {
   /** Named route of the guard's login page, where browsers are sent. Required: the app's `auth.login` is the app's page. */
   readonly loginRoute: CheckRouteName<N>;
+  /**
+   * A guest's form — POST, PUT, PATCH, DELETE — comes back, after the sign-in, to the page of this site it was sent from (its
+   * `Referer`); a page kept earlier is dropped. Default `false`: the form remembers nothing and leaves that page. Anything but `true`
+   * or `false` throws a `TypeError`. Not for the sign-out route. See `docs/authentication.md#a-guests-form`.
+   */
+  readonly returnToReferer?: boolean;
 }
 
 export interface GuardGuestOptions<N extends string = string> {
@@ -743,7 +749,7 @@ export class Guard {
   }
 
   authenticate(options: GuardAuthenticateOptions): MiddlewareClass<{}, { readonly user: unknown }> {
-    return authenticateFor(this.#acting, this.#route('authenticate', 'loginRoute', options?.loginRoute, true)) as never;
+    return authenticateFor(this.#acting, this.#route('authenticate', 'loginRoute', options?.loginRoute, true), options) as never;
   }
 
   guest(options: GuardGuestOptions): MiddlewareClass<{}, {}> {

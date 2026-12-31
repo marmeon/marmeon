@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { confirmedPassword } from './middleware.ts';
+import { authenticate, confirmedPassword } from './middleware.ts';
 import { confirmedSecondFactor, twoFactor } from './two-factor/index.ts';
 
 describe('confirmedPassword() options', () => {
@@ -39,6 +39,7 @@ describe('confirmedPassword() options', () => {
 });
 
 describe.each([
+  ['authenticate', (returnToReferer: never) => authenticate({ returnToReferer })],
   ['twoFactor', (returnToReferer: never) => twoFactor({ setup: 'a', verify: 'b', returnToReferer })],
   ['confirmedSecondFactor', (returnToReferer: never) => confirmedSecondFactor({ verify: 'b', returnToReferer })],
 ])('%s() options', (name, make) => {

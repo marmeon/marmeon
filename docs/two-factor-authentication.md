@@ -292,7 +292,7 @@ Without `returnToReferer`, a signed-in user's form is not remembered: it ends on
 and on the way to `setup` or `verify` it drops a page remembered earlier, as in [sudo mode](authentication.md#back-to-a-forms-page). With
 `returnToReferer: true` it comes back to [the page it was sent from](authentication.md#back-to-a-forms-page), after `setup` under
 the same condition as a `GET`. A `setup` page behind `confirmedPassword()` is remembered itself when it asks for the password, and
-it replaces the page remembered before. A guest's form changes nothing without the option,
+it replaces the page remembered before. A guest's form changes nothing unless the middleware that turns it away has the option,
 so the sign-in still follows a page remembered earlier. A session proves its factor by
 passing the code step of the sign-in, by turning the factor on, or by `stepUp()` below; a remember-me sign-in of an account with
 a factor counts as proven at the time its cookie was made (after a code, and kept when the cookie rotates), so an old cookie
