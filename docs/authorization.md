@@ -881,7 +881,8 @@ the app's users and sees the API token's user behind `authenticate('api')`, like
 
 Middleware that asks a policy as soon as it runs (an admin flag for the shared props, say) belongs on the route tree of your app, in a
 group, and not in the global middleware. The global list runs on every route, the routes of a [package guard](authentication.md#protecting-the-routes)
-included, and a policy of your app judges your app's users, not the guard's.
+included, and a policy of your app judges your app's users, not the guard's. On a route behind `authenticate('api')`, the
+middleware also belongs after it, see [Policies and API tokens](#policies-and-api-tokens).
 
 The router knows the guard of a route before its first middleware runs, so the gate does not guess. On a route that belongs to a guard, a policy of another guard
 gets no answer but no, as [the first rule](#policies-of-a-guard) says. A global middleware that takes the no and goes on (`allows()`, a projection) does not take down the login
@@ -973,6 +974,11 @@ On a route behind `authenticate('api')`, the token guard tells the request's gat
 their policies about the token's user, as they ask about the session's user on a page. The token's abilities are checked on top:
 `abilities(...)` refuses a token that lacks one before any policy runs, and a policy allows only what the user may do anyway.
 
+A policy that a middleware asks before `authenticate('api')` in the route's list answers no, even when the request carries a
+session, because the request does not act for anyone yet. Put a middleware that asks policies after `authenticate('api')`. If
+another middleware calls `authenticate('api')` inside its own `handle()`, or is a class that extends it, the route's list does
+not show it. A policy asked before that judges the session's user, and a token of another user then fails with [A9](errors.md#server-error-codes).
+
 ```ts title="modules/notes/api-routes.ts"
 import { abilities, authenticate } from '@marmeon/auth';
 import { defineRoutes } from '@marmeon/http';
@@ -1018,7 +1024,7 @@ The author's token with `notes:write` updates the note. Another user's token get
 `notes:write` gets 403 before the policy is asked. An ability only says what kind of action a token may do, never on whose
 record: the policy says that.
 
-A route behind `OfficeGuard.authenticateToken()` asks policies the same way: a policy of `OfficeGuard` judges the token's user, even when the request also carries the session of another user of the guard. A policy of the app, or of another guard, answers no, and so does a policy of `OfficeGuard` that a middleware asks before `authenticateToken()` in the route's list. If another middleware calls `authenticateToken()` inside its own `handle()` after such a policy judged the session's user, the call fails with [A9](errors.md#server-error-codes).
+A route behind `OfficeGuard.authenticateToken()` asks policies the same way: a policy of `OfficeGuard` judges the token's user, even when the request also carries the session of another user of the guard. A policy of the app, or of another guard, answers no, and so does a policy of `OfficeGuard` that a middleware asks before `authenticateToken()` in the route's list. If another middleware calls `authenticateToken()` inside its own `handle()`, or is a class that extends it, after such a policy judged the session's user, the request fails with [A9](errors.md#server-error-codes).
 
 > [!WARNING]
 > A route behind `authenticate('api')` without `abilities()` lets every token of the user act with all of the user's rights: the

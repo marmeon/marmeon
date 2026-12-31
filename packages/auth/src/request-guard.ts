@@ -29,13 +29,13 @@ export function markNamingMiddleware(Class: object, guard: (resolve: ClassResolv
   NAMING.set(Class, guard);
 }
 
-/** The token middleware of a package guard (`authenticateToken()`), by class, with the guard's name. */
+/** The token middleware of a guard, by class, with the guard's name: a package guard's `authenticateToken()`, the app's `authenticate('api')` as `api`. */
 const TOKEN_MIDDLEWARE = new WeakMap<object, string>();
 
 /** The session proofs (`confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()`), by class: the package guard whose session they read, `undefined` for the app's. */
 const SESSION_PROOFS = new WeakMap<object, (resolve: ClassResolver) => string | undefined>();
 
-/** Marks `Class` as the `authenticateToken()` of the package guard `guard`: its route is a token route from the start, before any middleware runs. @internal */
+/** Marks `Class` as the token middleware of `guard` (`api` for the app's): its route is a token route from the start, before any middleware runs. @internal */
 export function markTokenMiddleware(Class: object, guard: string): void {
   TOKEN_MIDDLEWARE.set(Class, guard);
 }
@@ -185,9 +185,12 @@ export function stampRoutes(router: Router, start: ClassResolver = NO_RESOLVER):
     if (found === undefined) return;
     if ('conflict' in found) return refuse(found.conflict);
     resolve(RequestGuard).stamp(found.guard);
-    // Before the first middleware: a policy of the guard that runs ahead of `authenticateToken()` has no token user yet and must say no.
-    if (pipeline.some((middleware) => TOKEN_MIDDLEWARE.get(middleware) === found.guard))
-      resolve(RequestGuard).tokenRoute(found.guard);
+    // Before the first middleware: a policy of the guard that runs ahead of the token middleware has no token user yet and must say no.
+    // Not compared with `found.guard`, which a slot bound to the app may have named `web`: a token middleware also names its guard, and two
+    // incompatible guards are refused above.
+    const token = pipeline.find((middleware) => TOKEN_MIDDLEWARE.has(middleware));
+
+    if (token !== undefined) resolve(RequestGuard).tokenRoute(TOKEN_MIDDLEWARE.get(token)!);
   });
   router.checkPipelines((_route, pipeline) => {
     let found: RouteGuard | undefined;

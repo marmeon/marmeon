@@ -17,7 +17,7 @@ import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http
 import { Router, type RouteDefinitions } from '@marmeon/router';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionServiceProvider } from '@marmeon/session';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { drivers, freshMysqlDatabase, freshPgsqlDatabase, type AuthDriver } from './__fixtures__/databases.ts';
 import { AccountSessions } from './account-sessions.ts';
@@ -464,6 +464,102 @@ class AsksThenCallsToken {
   }
 }
 
+/** What `AsksAcrossCallsToken` was answered. */
+const answers: boolean[] = [];
+/** What it calls when its question has the answer, and when the token middleware goes on. */
+const hooks = { answered: () => {}, next: () => {} };
+
+/** A promise and what resolves it. */
+function gated() {
+  let open!: () => void;
+  const passed = new Promise<void>((resolve) => (open = resolve));
+
+  return { open, passed };
+}
+
+/** Holds the office's lookup of user `id` until `passed`; restored when the test ends. */
+function holdLookup(id: number, passed: Promise<void>) {
+  const findById = office.findById.bind(office);
+  const lookup = vi.spyOn(office, 'findById').mockImplementation(async (asked) => {
+    if (Number(asked) === id) await passed;
+
+    return findById(asked);
+  });
+
+  onTestFinished(() => lookup.mockRestore());
+  answers.length = 0;
+  Object.assign(hooks, { answered: () => {}, next: () => {} });
+
+  return lookup;
+}
+
+/** Asks the guard's policy without awaiting it, then calls the guard's `authenticateToken()`: the answer is on its way while the token is read. */
+class AsksAcrossCallsToken {
+  static readonly inject = [Gate, ...TokenMiddleware.inject] as const;
+  readonly #gate: Gate;
+  readonly #inner: Handles;
+  constructor(gate: Gate, ...args: never[]) {
+    this.#gate = gate;
+    this.#inner = new TokenMiddleware(...args);
+  }
+
+  async handle(ctx: HttpContext, next: (extension?: never) => Promise<Response>) {
+    const may = this.#gate.allows(OfficePolicy, 'create');
+
+    void may.then(() => hooks.answered());
+    const response = await this.#inner.handle(ctx, async (extension) => {
+      hooks.next();
+
+      return next(extension);
+    });
+
+    answers.push(await may);
+
+    return response;
+  }
+}
+
+/** Calls the guard's `authenticateToken()` and, when that answers 401 or fails, goes on with the browser's session. */
+class FallsBackToSession {
+  static readonly inject = [Gate, ...TokenMiddleware.inject] as const;
+  readonly #gate: Gate;
+  readonly #inner: Handles;
+  constructor(gate: Gate, ...args: never[]) {
+    this.#gate = gate;
+    this.#inner = new TokenMiddleware(...args);
+  }
+
+  async handle(ctx: HttpContext, next: (extension?: never) => Promise<Response>) {
+    const response = await this.#inner.handle(ctx, next).catch(() => undefined);
+
+    if (response !== undefined && response.status !== 401) return response;
+
+    return Response.json({ allowed: await this.#gate.allows(OfficePolicy, 'create') });
+  }
+}
+
+/** Calls the guard's `authenticateToken()` twice at once, the second time without a token, and asks the policy when that one answered 401. */
+class CallsTokenTwice {
+  static readonly inject = [Gate, ...TokenMiddleware.inject] as const;
+  readonly #gate: Gate;
+  readonly #inner: Handles;
+  constructor(gate: Gate, ...args: never[]) {
+    this.#gate = gate;
+    this.#inner = new TokenMiddleware(...args);
+  }
+
+  async handle(ctx: HttpContext, next: (extension?: never) => Promise<Response>) {
+    const reading = this.#inner.handle(ctx, next);
+    const refused = await this.#inner.handle({ ...ctx, request: new Request(ctx.request.url) } as HttpContext, next);
+
+    expect(refused.status).toBe(401);
+    answers.push(await this.#gate.allows(OfficePolicy, 'create'));
+    hooks.answered();
+
+    return reading;
+  }
+}
+
 /** A middleware ahead of the token middleware that asks the guard's policy, as a global or group middleware may. */
 class AsksPolicy {
   static readonly inject = [Gate] as const;
@@ -526,6 +622,9 @@ const webRoutes = openRoutes((Route) => {
   byOffice.authorize(can(OfficePolicy, 'create')).get('/office/session-page', seen);
   // The guard's token middleware called by another one, after a policy of the guard judged the session's user.
   Route.middleware(AsksThenCallsToken as never).get('/office/asked-inside', seen as never);
+  Route.middleware(AsksAcrossCallsToken as never).get('/office/asked-across', seen as never);
+  Route.middleware(FallsBackToSession as never).get('/office/session-fallback', seen as never);
+  Route.middleware(CallsTokenTwice as never).get('/office/twice', seen as never);
   // A policy of the guard asked before the token middleware has no token user yet.
   Route.middleware(AsksPolicy as never)
     .middleware(OfficeGuard.authenticateToken())
@@ -859,6 +958,99 @@ describe.each(drivers)('the token middleware of a package guard on %s', (driver)
       /\[marmeon:A9\].*authenticateToken\(\) of the guard 'office' runs after a policy of 'office' judged the session's user/s,
     );
     expect(calls.n).toBe(0);
+  });
+
+  it("answers no to a question of the guard's policy that is answered while the token is being read", async () => {
+    const { kernel, bob, officeTokens } = await start();
+    const cookie = await officeSession(kernel, 'ada@example.com');
+    const reading = gated();
+    const answered = gated();
+    const lookup = holdLookup(1, reading.passed);
+    const tokens = officeTokens as unknown as AccessTokenStore;
+    const find = tokens.find.bind(tokens);
+    const spy = vi.spyOn(tokens, 'find').mockImplementation(async (plainText) => {
+      reading.open();
+      await answered.passed;
+
+      return find(plainText);
+    });
+
+    onTestFinished(() => spy.mockRestore());
+    hooks.answered = answered.open;
+    const response = await kernel.request('/office/asked-across', {
+      headers: { cookie, accept: 'application/json', authorization: `Bearer ${bob.plainText}` },
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ id: 2 });
+    expect(lookup).toHaveBeenCalledWith(1);
+    // The policy allows user 1, the session's, and refuses user 2, the token's.
+    expect(answers).toEqual([false]);
+  });
+
+  it("answers a question of the guard's policy still in flight for the token's user once the token has switched", async () => {
+    const { kernel, mine } = await start();
+    const cookie = await officeSession(kernel, 'bob@example.com');
+    const passedOn = gated();
+    const lookup = holdLookup(2, passedOn.passed);
+
+    hooks.next = passedOn.open;
+    const response = await kernel.request('/office/asked-across', {
+      headers: { cookie, accept: 'application/json', authorization: `Bearer ${mine.plainText}` },
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ id: 1 });
+    expect(lookup).toHaveBeenCalledWith(2);
+    // The policy refuses user 2, the session's, and allows user 1, the token's.
+    expect(answers).toEqual([true]);
+  });
+
+  it("judges the session's user for a wrapper that goes on with the session after the token middleware's 401", async () => {
+    const { kernel } = await start();
+    const cookie = await officeSession(kernel, 'ada@example.com');
+    const response = await kernel.request('/office/session-fallback', { headers: { cookie, accept: 'application/json' } });
+
+    expect(await response.json()).toEqual({ allowed: true });
+  });
+
+  it('answers no for a wrapper that goes on with the session after the lookup of the token failed', async () => {
+    const { kernel, mine, officeTokens } = await start();
+    const cookie = await officeSession(kernel, 'ada@example.com');
+    const spy = vi.spyOn(officeTokens as unknown as AccessTokenStore, 'find').mockRejectedValue(new Error('The store is down.'));
+
+    onTestFinished(() => spy.mockRestore());
+    const response = await kernel.request('/office/session-fallback', {
+      headers: { cookie, accept: 'application/json', authorization: `Bearer ${mine.plainText}` },
+    });
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(await response.json()).toEqual({ allowed: false });
+  });
+
+  it("fails with A9 when a policy judged the session's user while one of two token attempts was still reading", async () => {
+    const { kernel, bob, errors, officeTokens } = await start();
+    const cookie = await officeSession(kernel, 'ada@example.com');
+    const answered = gated();
+    const tokens = officeTokens as unknown as AccessTokenStore;
+    const find = tokens.find.bind(tokens);
+    const spy = vi.spyOn(tokens, 'find').mockImplementation(async (plainText) => {
+      await answered.passed;
+
+      return find(plainText);
+    });
+
+    onTestFinished(() => spy.mockRestore());
+    answers.length = 0;
+    hooks.answered = answered.open;
+    const response = await kernel.request('/office/twice', {
+      headers: { cookie, accept: 'application/json', authorization: `Bearer ${bob.plainText}` },
+    });
+
+    expect(answers).toEqual([true]);
+    expect(response.status).toBe(500);
+    expect(calls.n).toBe(0);
+    expect(errors.join('\n')).toMatch(/\[marmeon:A9\].*authenticateToken\(\) of the guard 'office' runs after a policy/s);
   });
 
   it("takes a token with a guard key of a store of the app's own for the app's: its abilities() work, the guard's refuse it", async () => {
