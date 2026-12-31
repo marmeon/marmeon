@@ -116,7 +116,7 @@ no build has it.
 
 **`http://localhost:3000/_marmeon/devtools`** shows everything recorded — the bar links there: requests with their queries, props' sizes and what they set
 off in the worker, the queue (with failed jobs and `marmeon queue:retry <id>` to copy), the schedule with the lock warning
-(`CACHE_DRIVER=file` locks only on this machine), a live tail, and the mail previews (`/_marmeon/mail`). Signing in, up or
+(`CACHE_DRIVER=file` locks only on this machine), a live tail, and the mail previews (`/_marmeon/mail`, with those of the back office package among them). Signing in, up or
 out as a visit answers `409 reload` — the protocol's full reload, shown as such, not as an error.
 
 `modules/system/devtools.test.ts` shows what a registration records — the request, its queries (the insert into `users`

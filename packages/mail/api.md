@@ -149,6 +149,10 @@ export interface MailMessage {
     readonly attachments: readonly Attachment[];
     readonly headers: Readonly<Record<string, string>>;
 }
+// MailPreview
+export interface MailPreview {
+    readonly preview: (context: MailPreviewContext) => Mailable | Promise<Mailable>;
+}
 // MailPreviewContext
 export interface MailPreviewContext {
     make<T>(key: Key<T>): T;
@@ -247,6 +251,11 @@ export declare class Mjml extends Html {
 export declare class MjmlError extends Error {
     name: string;
 }
+// PackageMailPreviews
+export interface PackageMailPreviews {
+    readonly package: string;
+    readonly mails: Readonly<Record<string, () => Promise<MailPreview>>>;
+}
 // QueueMailOptions
 export interface QueueMailOptions {
     readonly queue?: string;
@@ -279,6 +288,7 @@ export { raw } from '@marmeon/core';
 // @marmeon/core.ServiceProviderClass
 interface ServiceProviderClass {
     readonly mailDrivers?: Readonly<Record<string, MailDriverFactory>>;
+    readonly mailPreviews?: PackageMailPreviews;
 }
 ```
 

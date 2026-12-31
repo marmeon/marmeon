@@ -3,6 +3,7 @@ import { PasskeyConfig } from '@marmeon/auth/passkeys';
 import type { Container, ServiceProvider } from '@marmeon/core';
 import { contentSecurityPolicy, defineRoutes, everyone, NONCE, Router } from '@marmeon/http';
 import { Connections, SchemaRequirements } from '@marmeon/database';
+import type { PackageMailPreviews } from '@marmeon/mail';
 import { BackOfficeConfig } from './BackOfficeConfig.ts';
 import { OfficeBeginTwoFactorController } from './OfficeBeginTwoFactorController.ts';
 import { ConfirmController } from './ConfirmController.ts';
@@ -53,6 +54,10 @@ export class BackOfficeServiceProvider implements ServiceProvider {
   // The guard's passkeys use the app's relying party, which an app that has not registered the passkey provider has not bound: the check happens at boot, so a later provider counts too.
   static config = [BackOfficeConfig, PasskeyConfig];
   static migrations = { from: new URL('../stubs/migrations', import.meta.url), module: 'back-office' };
+  static mailPreviews = {
+    package: '@fixtures/back-office',
+    mails: { OfficeSecurityMail: () => import('./OfficeSecurityMail.ts').then((module) => module.OfficeSecurityMail) },
+  } satisfies PackageMailPreviews;
 
   register(container: Container): void {
     const { users, path } = container.make(BackOfficeConfig);
