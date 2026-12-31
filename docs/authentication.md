@@ -743,8 +743,8 @@ sends its form by itself on load must not post to such a route: after the confir
 window is open. The option works for every guard of [a package](#guards-of-a-package) too (`OfficeGuard.confirmedPassword({ confirmRoute, returnToReferer })`).
 
 - It applies to `POST`, `PUT`, `PATCH` and `DELETE` from a browser. A `GET` still comes back to its own address. A `HEAD`
-  request remembers nothing and a JSON client still gets the 423, and both leave a page remembered earlier in place. A `fetch()`
-  of your own without `Accept: application/json` counts as a form.
+  request remembers nothing and a JSON client still gets the 423, and both leave a page remembered earlier in place: a
+  confirmation that follows ends on that page. A `fetch()` of your own without `Accept: application/json` counts as a form.
 - A page counts as this site when its `Referer` is an `http` or `https` address with the same scheme, host and port as the request, its
   path and query together are at most 2048 characters (a longer one counts as no page, so the fallback applies), and, where the browser sends
   `Sec-Fetch-Site`, that header says `same-origin`. A page whose query holds a raw backslash counts as no page either. Behind a proxy, set `SERVER_TRUSTED_PROXIES` so that the app sees the public
