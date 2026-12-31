@@ -1,18 +1,23 @@
-import { Logger } from '@marmeon/core';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { join } from 'node:path';
+import { Logger, type Application } from '@marmeon/core';
+import { Connections, Migrator, Repository, sql, type Connection, type ConnectionOptions } from '@marmeon/database';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import {
   ansi,
   BOUNDED,
   drivers,
   endpoint,
+  freshDatabase,
   GROUPED,
   ProtectedTable,
   ROLE_UNIONS,
+  silent,
   tableApp,
   type TableTestApp,
   type TestDriver,
 } from './__fixtures__/app.ts';
-import type { DataTable } from './define.ts';
+import { column, defineTable, filter, type DataTable } from './define.ts';
 
 // The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
 
@@ -403,6 +408,7 @@ describe.each(drivers)('a grouped base query (%s)', (driver) => {
       ] as const,
       [`an unqualified column of two froms, ${path}`, GROUPED.twoFroms, 'having()', path, { 'filter[role]': 'admin' }] as const,
       [`a primary key named in part, ${path}`, GROUPED.partOfKey, 'having()', path, { 'filter[note]': 'a' }] as const,
+      [`a with() under a table's name, ${path}`, GROUPED.cte, 'having()', path, { 'filter[name]': 'Team two' }] as const,
     ]),
     // Postgres and MySQL (`ONLY_FULL_GROUP_BY`) refuse an undetermined key themselves; SQLite reads any row of the group.
     ...(driver === 'sqlite'
@@ -461,6 +467,20 @@ describe.each(drivers)('a grouped base query (%s)', (driver) => {
       body: { done: 1, missing: 1 },
     });
     expect(await post(GROUPED.byName, 'action', ADA, 1, { key: 'Team two' })).toMatchObject({ status: 200, ids: [2] });
+  });
+
+  // Postgres refuses the statement, and MySQL does with the key as a bound parameter (a literal in its place it accepts).
+  it.runIf(driver !== 'sqlite')('leaves a key the group does not determine to the server to refuse', async () => {
+    await app(driver);
+
+    for (const [kind, body] of [
+      ['action', { key: 2 }],
+      ['bulk', { keys: [2] }],
+    ] as const) {
+      expect(await post(GROUPED.keyInGroup, kind, ADA, 1, body)).toMatchObject({ status: 500, ids: [] });
+      expect(open!.recorder.batches).toEqual([]);
+      expect(open!.recorder.deactivated).toEqual([]);
+    }
   });
 
   // The server's own rule proves the key; SQLite has none, and the table cannot tell which table `id` names.
@@ -553,5 +573,181 @@ describe.each(drivers)("a raw OR in the base query's where() (%s)", (driver) => 
     await app(driver);
     expect((await pageRead(table, ADA, 1, { search: 'gr' })).status).toBe(200);
     expect(rowsRead().filter((sql) => / and \(lower\(.* or lower\(.*\)/.test(sql)).length).toBeGreaterThan(0);
+  });
+});
+
+/** A table over `query`, opened without an application: the repository's fixtures, with the columns and filters given. */
+const openOn = async (connections: Connections, definition: object) => {
+  const { openTable } = await import('./rows.ts');
+  const table = defineTable({ name: 'cold', ...definition } as never) as DataTable;
+  const opened = await openTable(
+    {
+      db: connections.get(),
+      gate: () => ({ allows: async () => true }) as never,
+      resolve: (() => undefined) as never,
+      metadata: () => connections.metadata(),
+      translator: () => undefined,
+    },
+    table.definition,
+    {} as never,
+  );
+
+  return opened.view();
+};
+
+/** The columns of the repository fixtures' `users` table that the tests here name. */
+interface UserTables {
+  users: { id: number; name: string; email: string; deleted_at: Date | null };
+}
+
+class UserRepository extends Repository<'users', UserTables> {
+  static table = 'users' as const;
+}
+
+describe.each(drivers)('a base query on migrated tables (%s)', (driver) => {
+  const fixtures = (name: string) => new URL(`../../database/src/__fixtures__/migrations/${name}/`, import.meta.url);
+  const modules = [
+    { name: 'auth', migrations: fixtures('auth') },
+    { name: 'blog', migrations: fixtures('relations') },
+  ];
+  const root = workspaceTempDir('marmeon-table-cold-');
+  // An app that is only its modules and its root: where a process finds the migrations it takes its schema from.
+  const application = { modules, root, container: { has: () => false } } as unknown as Application;
+  const processes: Connections[] = [];
+  let options: ConnectionOptions;
+  let drop: () => Promise<void>;
+  let grace: number;
+  let ada: number;
+
+  /** The connections of a process that has run no statement: its metadata is not fresh. */
+  const process_ = () => {
+    const connections = new Connections({ connections: { default: options }, root, logger: silent, app: application });
+
+    processes.push(connections);
+
+    return connections;
+  };
+
+  beforeAll(async () => {
+    if (driver === 'sqlite') {
+      // A file: every process of the tests opens the same database.
+      options = { driver: 'sqlite', database: join(tempDir('marmeon-table-cold-db-'), 'app.sqlite') };
+      drop = async () => {};
+    } else {
+      const database = await freshDatabase(driver);
+
+      options = { driver, url: database.env.DB_URL!, poolMax: 3 };
+      drop = database.drop;
+    }
+
+    const connections = process_();
+
+    await new Migrator(application, connections).migrate();
+    const db = connections.get() as Connection<any>;
+
+    await db
+      .insertInto('users')
+      .values([
+        { name: 'Ada', email: 'ada@example.com' },
+        { name: 'Grace', email: 'grace@example.com', deleted_at: new Date() },
+      ])
+      .execute();
+    const rows = await db.selectFrom('users').select(['id', 'name']).execute();
+
+    ada = rows.find((row) => row.name === 'Ada')!.id;
+    grace = rows.find((row) => row.name === 'Grace')!.id;
+    await db
+      .insertInto('tags')
+      .values([{ slug: 'a' }, { slug: 'b' }])
+      .execute();
+  });
+
+  afterAll(async () => {
+    await Promise.all(processes.map((connections) => connections.destroy()));
+    await drop();
+  });
+
+  const users = (connections: Connections) => ({
+    query: () => new UserRepository(connections).query().where(sql<boolean>`users.name = ${'Ada'} or users.name = ${'Grace'}`),
+    key: 'users.id',
+    columns: { name: column('users.name' as never) },
+    filters: { name: filter.select('users.name' as never, ['Ada', 'Grace']) },
+  });
+
+  it.each([
+    [
+      'by its key',
+      async (connections: Connections) => (await (await openOn(connections, users(connections))).rowWithKey(grace)).execute(),
+    ],
+    [
+      'by chosen keys',
+      async (connections: Connections) => (await (await openOn(connections, users(connections))).rowsWithKeys([grace])).execute(),
+    ],
+    [
+      'with a filter',
+      async (connections: Connections) =>
+        (await (await (await openOn(connections, users(connections))).matching([['filter[name]', 'Grace']])).rows()).execute(),
+    ],
+  ])('leaves a soft-deleted row out %s, as the first statement of a process', async (_how, read) => {
+    expect(await read(process_())).toEqual([]);
+  });
+
+  it('reads the row that is not deleted by its key, as the first statement of a process', async () => {
+    const connections = process_();
+    const query = await (await openOn(connections, users(connections))).rowWithKey(ada);
+
+    expect(await query.execute()).toEqual([{ id: ada, name: 'Ada' }]);
+  });
+
+  it('answers the first request over a set operation with selectAll() as the later ones', async () => {
+    const connections = process_();
+    const tags = {
+      query: (db: Connection<any>) =>
+        db
+          .selectFrom('tags')
+          .where('tags.slug', '=', 'a')
+          .union(db.selectFrom('tags').selectAll().where('tags.slug', '=', 'b')),
+      key: 'tags.id',
+      columns: { id: column('tags.id' as never), slug: column('tags.slug' as never) },
+    };
+    const read = async () => {
+      const rows = await (await (await openOn(connections, tags)).matching([])).rows();
+
+      return (await rows.execute()).map((row) => (row as { slug: string }).slug).sort();
+    };
+
+    expect(connections.metadata().fresh).toBe(false);
+    expect(await read()).toEqual(['a', 'b']);
+    expect(await read()).toEqual(['a', 'b']);
+  });
+
+  it('answers a filter on a value of a set operation with the way out of a set operation', async () => {
+    const part = (db: Connection<any>) => db.selectFrom('tags').select((eb) => [eb.fn('upper', ['tags.slug']).as('label')]);
+    const view = await openOn(process_(), {
+      query: (db: Connection<any>) => part(db).union(part(db)),
+      key: 'label',
+      columns: { label: column('label' as never) },
+      filters: { label: filter.select('label' as never, ['A']) },
+    });
+    const matched = await view.matching([['filter[label]', 'A']]);
+
+    await expect(matched.rows()).rejects.toThrow('Let every part select all columns itself');
+  });
+
+  it('does not take a table of another schema for the one whose primary key it knows', async () => {
+    const view = await openOn(process_(), {
+      query: (db: Connection<any>) =>
+        db
+          .withSchema('other')
+          .selectFrom('tags')
+          .groupBy('tags.id')
+          .having((eb) => eb(eb.fn.countAll(), '<', 3)),
+      key: 'tags.id',
+      columns: { id: column('tags.id' as never) },
+      filters: { slug: filter.select('tags.slug' as never, ['a']) },
+    });
+    const matched = await view.matching([['filter[slug]', 'a']]);
+
+    await expect(matched.rows()).rejects.toThrow('may differ within a group');
   });
 });

@@ -362,8 +362,15 @@ export type { MatchingRows, OpenTable, TableView };
 // --- the query ------------------------------------------------------------------------------------------------------------
 
 /** The base query — without the values it selects for a column this request may not see (`withCount(…)` of a hidden column) or does not use. */
-function baseQuery({ services, definition, ctx }: Scope, used: Columns): SelectQuery<any, any, any> {
-  const query = definition.query(services.db, ctx, services.resolve);
+async function baseQuery({ services, definition, ctx }: Scope, used: Columns): Promise<SelectQuery<any, any, any>> {
+  let query = definition.query(services.db, ctx, services.resolve);
+
+  // `selectAll()` is spelled out only with the schema loaded: without it a part of a set operation names nothing to compare.
+  if (services.metadata?.()?.fresh === false && partNamesOf(query).some((names) => names.includes(undefined))) {
+    await schemaOf(services);
+    query = definition.query(services.db, ctx, services.resolve);
+  }
+
   const { selected, secret } = selectionsOf(query);
   const asked = Object.entries(definition.columns).find(([, col]) => secret.has(col.ref));
 
@@ -394,7 +401,7 @@ function baseQuery({ services, definition, ctx }: Scope, used: Columns): SelectQ
 
 /** The base query, for a caller that adds a condition of its own. */
 async function narrowableQuery(scope: Scope, used: Columns): Promise<SelectQuery<any, any, any>> {
-  const query = baseQuery(scope, used);
+  const query = await baseQuery(scope, used);
 
   assertNarrowable(scope.definition, query);
   await assertGroupNarrowable(scope, query, []);
@@ -410,7 +417,7 @@ async function filteredQuery(
   used: Columns,
 ): Promise<SelectQuery<any, any, any>> {
   const { services, definition } = scope;
-  const base = baseQuery(scope, used);
+  const base = await baseQuery(scope, used);
   // What a condition is added to: the base query's own `where()` stays one operand.
   const whole = groupWhere(base);
   let query = whole;
@@ -433,6 +440,8 @@ async function filteredQuery(
     }
 
     if (selected.has(entry.ref)) {
+      // Over a set operation the advice below does not work: the narrowing check speaks first.
+      assertNarrowable(definition, base);
       throw new Error(
         `Table "${definition.name}": the filter '${name}' reads ${entry.ref}, a value its query selects — a filter runs in the query's WHERE, which cannot see it. Or select from the query as a derived table, ${DERIVED}, with every column the table uses: those can be filtered by.`,
       );
@@ -456,6 +465,7 @@ async function filteredQuery(
     const value = searched.find(([, col]) => selected.has(col.ref));
 
     if (value) {
+      assertNarrowable(definition, base);
       throw new Error(
         `Table "${definition.name}": the column '${value[0]}' is a value its query selects — it can be shown and sorted by, not searched: the search runs in the query's WHERE, which cannot see it. Or select from the query as a derived table, ${DERIVED}, with every column the table uses: those can be searched.`,
       );
@@ -599,11 +609,14 @@ function derivedAdvice(set: boolean): string {
 }
 
 /** The tables of a query's `from` and joins, each with the name the query gives it. */
-function tablesOf(node: any): { table: string; as: string }[] {
+function tablesOf(node: any): { table: string; schema: string | undefined; as: string }[] {
   return [...(node.from?.froms ?? []), ...(node.joins ?? []).map((join: any) => join.table)].flatMap((item: any) => {
-    const table: unknown = (item?.table ?? item?.node?.table)?.identifier?.name;
+    const named = item?.table ?? item?.node?.table;
+    const table: unknown = named?.identifier?.name;
 
-    return typeof table === 'string' ? [{ table, as: (item.alias?.name ?? table) as string }] : [];
+    return typeof table === 'string'
+      ? [{ table, schema: named.schema?.name as string | undefined, as: (item.alias?.name ?? table) as string }]
+      : [];
   });
 }
 
@@ -621,8 +634,9 @@ async function schemaOf({ db, metadata }: RowServices): Promise<RelationMetadata
  * the whole primary key of its table: then a group holds one value of it.
  *
  * - With `having()`, a filter or the search reads safe columns only: a condition runs first and would change what a group counts.
- * - The key is safe on SQLite and an unknown driver, which answer for any row of a group. Postgres and MySQL refuse such a query
- *   themselves (MySQL by `ONLY_FULL_GROUP_BY`, which every session is set up and checked with: `SQL_MODE` in mysql-lease.ts).
+ * - The key is checked on SQLite and an unknown driver, which answer for any row of a group. Postgres and MySQL refuse a key the
+ *   group does not determine themselves: it reaches them as a bound parameter (MySQL accepts a literal in its place). MySQL does so
+ *   by `ONLY_FULL_GROUP_BY`, which every session is set up and checked with (`SQL_MODE` in mysql-lease.ts).
  */
 async function assertGroupNarrowable(
   { services, definition }: Scope,
@@ -651,9 +665,9 @@ async function assertGroupNarrowable(
 
   if (unnamed.length === 0) return;
   const schema = await schemaOf(services);
-  // A `with()` of a table's name is not that table.
+  // A `with()` of a table's name is not that table, and neither is a table of another schema.
   const ctes = new Set((node.with?.expressions ?? []).map((cte: any) => cte.name.table.table.identifier.name));
-  const tables = tablesOf(node).filter(({ table }) => !ctes.has(table));
+  const tables = tablesOf(node).filter(({ table, schema }) => schema === undefined && !ctes.has(table));
   const pinned = (name: string | undefined) => {
     const table = tables.find((item) => item.as === name)?.table;
     const primary = table === undefined ? undefined : schema?.primaryKeys.get(table);
@@ -668,7 +682,9 @@ async function assertGroupNarrowable(
     ? `${node.groupBy ? 'groupBy()' : 'having() without groupBy()'}, which does not give one row per '${column}': a key, a filter or the search would pick rows inside a group. Add the key to groupBy() when each group has one value of it; in a query with a join, the key, the columns and groupBy() name their table.`
     : `having(), and a filter or the search reads ${column}, which may differ within a group: it would run before having() and change what the group counts. Add it to groupBy() when each group has one value of it.`;
 
-  throw new Error(`Table "${definition.name}": its query has ${why} Or else: ${derivedAdvice(false)}`);
+  throw new Error(
+    `Table "${definition.name}": its query has ${why} Or else: ${derivedAdvice(false)} A grouped query can hand on only grouped columns and aggregates.`,
+  );
 }
 
 /** Refuses a set operation whose parts do not name the same columns in the same order: they match by position. */

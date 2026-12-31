@@ -46,7 +46,8 @@ export type TestDriver = (typeof drivers)[number];
 export const ansi = (sql: string): string => sql.replaceAll('`', '"');
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
-const silent: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent } as unknown as Logger;
+
+export const silent: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent } as unknown as Logger;
 
 export interface TestUser {
   id: number;
@@ -999,6 +1000,26 @@ export const GROUPED = {
   byRole: bounded('grouped-role', (db, ctx) => teamMembers(db, ctx).groupBy('members.role'), {
     filters: { name: filter.select('members.name', ['Ada', 'Alan', 'Grace', 'Edsger']) },
   }),
+  // Grouped by another column than the key, under `having()`.
+  keyInGroup: bounded(
+    'grouped-key-in-group',
+    (db, ctx) =>
+      teamMembers(db, ctx)
+        .groupBy('members.team_id')
+        .having((eb) => eb(eb.fn.countAll(), '>', 0)),
+    { columns: { team: column('members.team_id').sortable() }, filters: {}, defaultSort: 'team' },
+  ),
+  // A `with()` under the name of a table: `teams.id` is a column of its rows, not the table's primary key.
+  cte: grouped(
+    'grouped-cte',
+    (db) =>
+      db
+        .with('teams', (inner) => inner.selectFrom('members').select(['members.team_id as id', 'members.name']))
+        .selectFrom('teams')
+        .groupBy('teams.id')
+        .having((eb) => eb(eb.fn.countAll(), '<', 3)),
+    { filters: { name: filter.select('teams.name', ['Team one', 'Team two']) } },
+  ),
   // Grouped by a column that is no primary key: the key is on its own table, and yet not one row per group.
   perTeam: bounded(
     'grouped-per-team',
@@ -1530,7 +1551,7 @@ export interface TableTestApp {
 }
 
 /** A fresh database per app: SQLite in memory, or a new Postgres or MySQL database (dropped by `close()`). */
-async function freshDatabase(
+export async function freshDatabase(
   driver: TestDriver,
 ): Promise<{ env: Record<string, string>; drop: () => Promise<void>; url?: string }> {
   if (driver === 'sqlite')

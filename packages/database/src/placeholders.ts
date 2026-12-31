@@ -1,9 +1,10 @@
 import {
   AliasNode,
+  AndNode,
   IdentifierNode,
   TableNode,
+  FunctionNode,
   type ColumnNode,
-  type FunctionNode,
   type OperationNode,
   type SelectQueryNode,
 } from 'kysely';
@@ -86,4 +87,28 @@ export function sourcesOf(node: SelectQueryNode): Source[] {
   const items = [...(node.from?.froms ?? []), ...(node.joins ?? []).map((join) => join.table)];
 
   return items.flatMap((item) => sourceOf(item) ?? []);
+}
+
+/**
+ * The operands of a WHERE's top-level AND chain: the soft-delete and `withTrashed()` placeholders apart from the other conditions.
+ * Whatever brackets the conditions leaves the marks outside, where `SchemaResolver` finds them.
+ */
+export function splitMarks(where: OperationNode): { marks: OperationNode[]; rest: OperationNode[] } {
+  const marks: OperationNode[] = [];
+  const rest: OperationNode[] = [];
+  const flatten = (operand: OperationNode): void => {
+    if (AndNode.is(operand)) {
+      flatten(operand.left);
+      flatten(operand.right);
+    } else if (
+      FunctionNode.is(operand) &&
+      (operand.func === SOFT_DELETE_FILTER || operand.func === WITH_TRASHED || operand.func === SOFT_DELETE)
+    )
+      marks.push(operand);
+    else rest.push(operand);
+  };
+
+  flatten(where);
+
+  return { marks, rest };
 }

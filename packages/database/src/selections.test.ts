@@ -1,6 +1,8 @@
 import { DummyDriver, Kysely, sql, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { secret, type Secret } from './index.ts';
+import { SOFT_DELETE_FILTER } from './placeholders.ts';
+import { softDeleteFilter } from './schema-resolver.ts';
 import { groupWhere, leaveOutSelections, partNamesOf, rowBoundsOf, selectedExpression, selectionsOf } from './selections.ts';
 
 interface Tables {
@@ -171,5 +173,33 @@ describe('leaveOutSelections', () => {
     const query = base();
 
     expect(leaveOutSelections(query, new Set())).toBe(query);
+  });
+});
+
+describe('groupWhere beside a soft-delete filter', () => {
+  it('keeps the filter next to the parentheses, where the resolver looks for it', () => {
+    const query = db
+      .selectFrom('accounts')
+      .select('id')
+      .where(softDeleteFilter('accounts'))
+      .where(sql<boolean>`id = 2 or id = 3`);
+    const { sql: text } = groupWhere(query).where('id', '=', 1).compile();
+
+    expect(text).toContain(`${SOFT_DELETE_FILTER}(`);
+    expect(text).toMatch(/where __marmeon_unresolved_soft_delete_filter__\([^)]*\) and \(id = 2 or id = 3\) and "id" = \?$/);
+  });
+
+  it('leaves a query with nothing but the filter as it is', () => {
+    const query = db.selectFrom('accounts').select('id').where(softDeleteFilter('accounts'));
+
+    expect(groupWhere(query)).toBe(query);
+  });
+});
+
+describe('partNamesOf over nested set operations', () => {
+  it('lists the parts inside a part too', () => {
+    const part = (column: 'id' | 'email') => db.selectFrom('accounts').select(column);
+
+    expect(partNamesOf(part('id').union(part('email').union(part('id') as never)))).toEqual([['id'], ['email'], ['id']]);
   });
 });

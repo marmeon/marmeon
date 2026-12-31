@@ -97,15 +97,18 @@ In the table below, a condition is a filter, the search, a row action or the cho
 | on SQLite, a `groupBy()` or `having()` that does not give one row per key | every condition |
 
 A column has one value in a group when `groupBy()` names it, or names the whole primary key of its table. Postgres and MySQL
-refuse a key without that guarantee themselves. A `has` filter counts as a condition on the column its relation matches on.
+refuse a row action or a chosen key without that guarantee themselves. The key reaches them as a bound parameter; MySQL accepts
+a literal in its place. A `has` filter counts as a condition on the column its relation matches on.
 
 Add the column to `groupBy()` when each group has one value of it. This is also how a key that is not the primary key gets
 through on SQLite: `.groupBy(['users.id', 'users.uuid'])`. In a query with a join, the column and the key name their table, such
 as `teams.name`.
 
-The parts of a set operation match by position. So every part selects all columns itself, under the same names in the same order,
-and the key needs a `column()` of its own. An offset page over a set operation needs a derived table. On MySQL, so does a bulk
-action over all matching rows.
+The parts of a set operation match by position, and the table adds its columns to the first part only. To read a set operation
+directly, let the first part select nothing. Let every other part select the key and all columns by name, in the order of
+`columns`, without `selectAll()`. The key needs a `column()` of its own. The table refuses such a query when a column is hidden
+for the user, or when an export holds fewer columns. An offset page over a set operation needs a derived table. On MySQL, so does
+a bulk action over all matching rows.
 
 The table does not see a bound written as raw SQL with `modifyEnd()` or `modifyFront()`, nor an aggregate selected without
 `groupBy()`.
@@ -124,7 +127,7 @@ columns: { name: column('rows.name').sortable().searchable() },
 ```
 
 - Select every column that the table and its filters use inside the derived table.
-- Over a set operation, let each part select them, then use `db.selectFrom(query.as('rows'))`.
+- Over a set operation, let every part select all of them under the same names, then use `db.selectFrom(query.as('rows'))`.
 - Over a grouped query, the derived table can hold only grouped columns and aggregates.
 - [`filter.has()`](#filtering-by-a-relation) needs a table with relations, so it does not work on a derived table.
 
