@@ -40,12 +40,15 @@ import {
 import { Hasher } from './hashing.ts';
 import { missingMiddleware, RequestGuard } from './guard-stamp.ts';
 import {
+  changeSignIn,
   PENDING_ENDS_KEY,
   readAuth,
   writeAuth,
   type AuthSessionKeys,
   type PendingSecondFactor,
   type PendingSignInEnd,
+  type SignInChange,
+  type SignInValues,
 } from './session-keys.ts';
 import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import type { GuardNames } from './guard-names.ts';
@@ -288,6 +291,16 @@ export class Auth {
 
   #write<K extends keyof AuthSessionKeys>(key: K, value: AuthSessionKeys[K], completes = true): void {
     writeAuth(this.#session, key, value, this.#guard.names, completes);
+  }
+
+  #change<C extends SignInChange>(change: C, values: () => SignInValues<C>, completes = true): void {
+    changeSignIn(this.#session, change, this.#guard.names, values, completes);
+  }
+
+  /** This request knows nobody any more. */
+  #forgetUser(): void {
+    this.#user = Promise.resolve(undefined);
+    this.#verified = undefined;
   }
 
   /** Dispatches what the guard makes of `event`: the app's own event for the app, the guard's own class for a package guard. */
@@ -583,8 +596,7 @@ export class Auth {
       // The row first: a sign-out whose session write is refused still ends it, and the session's sign-in is refused at the next request.
       await this.#endSignIn(signIn);
       // Before anything that can throw (a session that is saved already refuses the writes below): this request knows nobody any more.
-      this.#user = Promise.resolve(undefined);
-      this.#verified = undefined;
+      this.#forgetUser();
       // A token that could not be removed must not sign this browser in again: its cookie goes and so does its row (which ends the token).
       if (this.#cookies.get(this.#rememberCookie) !== undefined) this.#cookies.delete(this.#rememberCookie);
       // Signed out whatever the stores do: a failing store must not keep the user signed in.
@@ -994,8 +1006,7 @@ export class Auth {
     } finally {
       // Signed out whatever the stores do: a failing store must not keep the user signed in.
       this.#invalidate();
-      this.#user = Promise.resolve(undefined);
-      this.#verified = undefined;
+      this.#forgetUser();
       // A token that could not be removed must not sign this browser in again: its cookie goes and so does its row (which ends the token).
       if (this.#cookies.get(this.#rememberCookie) !== undefined) this.#cookies.delete(this.#rememberCookie);
       await this.#endSignIn(signIn);
@@ -1161,20 +1172,8 @@ export class Auth {
     credentials: Credentials,
     signedIn: { readonly token: string | undefined; readonly signIn: string },
   ): Promise<void> {
-    this.#session.forget(
-      this.#keys.id,
-      this.#keys.password,
-      this.#keys.confirmedAt,
-      this.#keys.viaRemember,
-      this.#keys.twoFactorAt,
-      this.#keys.signedInAt,
-      this.#keys.rememberUntil,
-      this.#keys.signIn,
-      this.#keys.throttleKey,
-      this.#keys.typedPassword,
-    );
-    this.#user = Promise.resolve(undefined);
-    this.#verified = undefined;
+    this.#change('takenBack', () => ({}));
+    this.#forgetUser();
     this.#cookies.delete(this.#rememberCookie);
     // An ending the store refuses is noted, and a later request of this browser tries it again.
     await this.#endSignIn({ userId: idOf(credentials.user) as AuthUserId, id: signedIn.signIn });
@@ -1244,20 +1243,20 @@ export class Auth {
 
     // A session id (and CSRF token) handed out before sign-in must not survive it: session fixation.
     this.#session.regenerate();
-    this.#session.forget(this.#keys.pending);
-    this.#session.forget(this.#keys.twoFactorAt);
-    // A confirmation belongs to the account that was signed in when it was typed; whoever types now (`attempt()`, or the factor of an `attempt()`) sets it again.
-    this.#session.forget(this.#keys.confirmedAt);
-    // A new sign-in counts its password checks anew, and has typed no password until `attempt()` says so.
-    this.#session.forget(this.#keys.typedPassword);
-    this.#write('throttleKey', randomBytes(16).toString('base64url'));
-    this.#write('id', idOf(user), !viaRemember);
-    this.#anchor(credentials); // from what the caller read just now: the rule at `#verified` holds
-    this.#write('signedInAt', this.#now());
-    if (viaRemember) this.#write('viaRemember', true);
-    else this.#session.forget(this.#keys.viaRemember);
-    if (viaRemember && rememberUntil !== undefined) this.#write('rememberUntil', rememberUntil);
-    else this.#session.forget(this.#keys.rememberUntil);
+    this.#change(
+      'signedIn',
+      () => ({
+        throttleKey: randomBytes(16).toString('base64url'),
+        id: idOf(user),
+        password: this.#guard.fingerprints.of(credentials), // what the caller read just now: the rule at `#verified` holds
+        signedInAt: this.#now(),
+        viaRemember: viaRemember ? true : undefined,
+        rememberUntil: viaRemember ? rememberUntil : undefined,
+        signIn,
+      }),
+      !viaRemember,
+    );
+    this.#verified = credentials;
     if (token !== undefined && expiresAt !== undefined) {
       // Bound: a failed save expires it. A sign-in by the remember-me cookie sets its rotated cookie in `#fromRememberCookie`, unbound —
       // it is the only one that keeps working.
@@ -1268,7 +1267,6 @@ export class Auth {
       if (made !== undefined) made.token = token;
     }
 
-    this.#write('signIn', signIn);
     this.#user = Promise.resolve(user);
     // Another person may sit at this browser now: pages kept from before the sign-in must not come back.
     // (A remember-me sign-in continues the same person's session — no reload for that.)
@@ -1302,33 +1300,19 @@ export class Auth {
     const previous = this.#ownSignIn();
 
     this.#session.regenerate();
-    for (const key of [
-      this.#keys.id,
-      this.#keys.password,
-      this.#keys.confirmedAt,
-      this.#keys.viaRemember,
-      this.#keys.twoFactorAt,
-      this.#keys.signedInAt,
-      this.#keys.rememberUntil,
-      this.#keys.signIn,
-      this.#keys.throttleKey,
-      this.#keys.typedPassword,
-    ] as const) {
-      this.#session.forget(key);
-    }
-
-    this.#write('pending', {
-      id: idOf(credentials.user),
-      fingerprint: this.#guard.fingerprints.of(credentials),
-      remember,
-      via,
-      ...(via === 'attempt' ? { typedAt: this.#now() } : {}),
-      until: this.#now() + PENDING_SECONDS,
-      failures: 0,
-      factors,
-    });
-    this.#user = Promise.resolve(undefined);
-    this.#verified = undefined;
+    this.#change('held', () => ({
+      pending: {
+        id: idOf(credentials.user),
+        fingerprint: this.#guard.fingerprints.of(credentials),
+        remember,
+        via,
+        ...(via === 'attempt' ? { typedAt: this.#now() } : {}),
+        until: this.#now() + PENDING_SECONDS,
+        failures: 0,
+        factors,
+      },
+    }));
+    this.#forgetUser();
     // Pages of the person before may still be in the browser; the next person is at the keyboard (as at sign-in).
     this.#history.clear();
     // Everything above ran before the first await: the session is held back whatever the store does.
@@ -1386,10 +1370,8 @@ export class Auth {
     }
 
     // A session from before the lifetime was kept: its clock starts now, so a deploy signs nobody out.
-    // A confirmation it holds is dated outside that sign-in, so it goes (the clock skew would otherwise let one just before count).
     if (signedInAt === undefined && !this.#session.readOnly) {
-      this.#session.forget(this.#keys.confirmedAt, this.#keys.typedPassword);
-      this.#write('signedInAt', this.#now());
+      this.#change('dated', () => ({ signedInAt: this.#now() }));
     }
 
     // Invariant: the row in the store is the authority over a sign-in. A session whose row is gone — ended from another device, by
