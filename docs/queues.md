@@ -227,9 +227,10 @@ payload of your own in a test. Or let the schema report: put a `custom()` before
 field. A job that is not encrypted keeps the text. The queue does not check what your `handle()`, or an `Encrypter` of your
 own, puts into an error: keep secrets out of it.
 
-The queue catches only what the schema waits for. Write a `transform()` that returns a promise as an `async` function, and with
-another library use its async schema. Otherwise the promise stays in the checked data. When it rejects, Node.js ends the
-process and prints the text of the error.
+The queue catches only what the schema waits for. A `transform()` of Marmeon's rules that returns a promise must be an `async`
+function: without `async` it throws a `TypeError`. Await a promise inside the result yourself, and with another library use its
+async schema. Otherwise the promise stays in the checked data. When it rejects, Node.js ends the process and prints the text of
+the error.
 
 ## Writing jobs
 

@@ -30,7 +30,8 @@ export const queuedNotificationSchema = v.object({
  * The framework job behind `notifications.send()`: one notification for one recipient. **Encrypted** — a
  * notification's data is the app's and may say more than IDs. The channels get the schema applied once to the stored data. A
  * notification this worker has no name for, or whose data its schema rejects, waits for a worker that does (a rolling deploy) like
- * any job it cannot read; a recipient that is gone discards the job, and a retry after a committed delivery finds its row and stops.
+ * any job it cannot read; a recipient that is gone discards the job, and a retry after a committed delivery finds its proof, or its
+ * row, and stops, if `via()` chooses `database` again.
  */
 export class SendQueuedNotification {
   static readonly job = 'marmeon.notification';
