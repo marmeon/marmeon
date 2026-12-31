@@ -84,6 +84,53 @@ export interface AuthSessionKeys {
   typedPassword: boolean;
 }
 
+/** What a sign-in state change does with a field. `write-or-forget`: the caller says which, by a value or `undefined`. */
+type FieldRule = 'write' | 'write-or-forget' | 'forget' | 'keep';
+
+/**
+ * `signedIn`: a sign-in, a restore by the remember-me cookie included. `held`: a right password that waits for its second factor.
+ * `takenBack`: the sign-in this request just made is undone. `dated`: a session from before `signedInAt` was kept gets one.
+ */
+export type SignInChange = 'signedIn' | 'held' | 'takenBack' | 'dated';
+
+/** A rule for every field of {@link AuthSessionKeys} at every {@link SignInChange}. */
+export type SignInFields = { readonly [F in keyof AuthSessionKeys]: Readonly<Record<SignInChange, FieldRule>> };
+
+/**
+ * What each {@link SignInChange} does with each sign-in field of one guard: `write` a new value, `forget` it or `keep` it. A sign-out
+ * is not in it, because `session.invalidate()` empties the session of every guard; `webauthn` and `intended` are not either, because no
+ * change touches them.
+ */
+export const SIGN_IN_FIELDS = {
+  id: { signedIn: 'write', held: 'forget', takenBack: 'forget', dated: 'keep' },
+  password: { signedIn: 'write', held: 'forget', takenBack: 'forget', dated: 'keep' },
+  // A proof belongs to the account signed in when it was given: a caller with a new one writes it once the sign-in stands. At `dated`
+  // it would predate the sign-in time written now, and the clock skew would let one from just before count.
+  confirmedAt: { signedIn: 'forget', held: 'forget', takenBack: 'forget', dated: 'forget' },
+  // A restore writes these two, every other sign-in forgets those of the session before. At `dated` the token's end still bounds it.
+  viaRemember: { signedIn: 'write-or-forget', held: 'forget', takenBack: 'forget', dated: 'keep' },
+  signedInAt: { signedIn: 'write', held: 'forget', takenBack: 'forget', dated: 'write' },
+  rememberUntil: { signedIn: 'write-or-forget', held: 'forget', takenBack: 'forget', dated: 'keep' },
+  // At `takenBack`, the sign-in has forgotten an older wait already: what is there is the wait this request wrote when it held.
+  pending: { signedIn: 'forget', held: 'write', takenBack: 'keep', dated: 'keep' },
+  // A proof, as above. At `dated` it is checked against the clock only, never against `signedInAt`: `actingAs()` sets it without one.
+  twoFactorAt: { signedIn: 'forget', held: 'forget', takenBack: 'forget', dated: 'keep' },
+  signIn: { signedIn: 'write', held: 'forget', takenBack: 'forget', dated: 'keep' },
+  // At `dated`, a running count of password checks must not start over.
+  throttleKey: { signedIn: 'write', held: 'forget', takenBack: 'forget', dated: 'keep' },
+  // A proof, as `confirmedAt`.
+  typedPassword: { signedIn: 'forget', held: 'forget', takenBack: 'forget', dated: 'forget' },
+} as const satisfies SignInFields;
+
+type FieldsWith<C extends SignInChange, R extends FieldRule> = {
+  [F in keyof AuthSessionKeys]: (typeof SIGN_IN_FIELDS)[F][C] extends R ? F : never;
+}[keyof AuthSessionKeys];
+
+/** The values a change needs: every field it writes, and none it forgets or keeps. */
+export type SignInValues<C extends SignInChange> = { readonly [F in FieldsWith<C, 'write'>]: AuthSessionKeys[F] } & {
+  readonly [F in FieldsWith<C, 'write-or-forget'>]: AuthSessionKeys[F] | undefined;
+} & { readonly [F in FieldsWith<C, 'forget' | 'keep'>]?: never };
+
 /**
  * Reads a sign-in key — the app guard's, or `names`' (a package guard's). The value came from the session store, so it is `unknown`:
  * every reader checks the type it needs.
@@ -120,5 +167,30 @@ export function writeAuth<K extends keyof AuthSessionKeys>(
 
     acted.add(names?.name ?? 'web');
     ACTED.set(session, acted);
+  }
+}
+
+/**
+ * Applies `change` to the sign-in fields of the guard `names`, as {@link SIGN_IN_FIELDS} says. It forgets before it asks `values`, so a
+ * value that cannot be computed leaves nobody signed in; `session.regenerate()` is the caller's. `completes` is that of {@link writeAuth}.
+ */
+export function changeSignIn<C extends SignInChange>(
+  session: Session,
+  change: C,
+  names: Pick<GuardNames, 'session' | 'name'>,
+  values: () => SignInValues<C>,
+  completes = true,
+): void {
+  const fields = Object.keys(SIGN_IN_FIELDS) as (keyof AuthSessionKeys)[];
+
+  session.forget(...fields.filter((field) => SIGN_IN_FIELDS[field][change] !== 'keep').map((field) => names.session[field]));
+  const given = values() as Partial<AuthSessionKeys>;
+
+  for (const field of fields) {
+    const rule: FieldRule = SIGN_IN_FIELDS[field][change];
+    const value = given[field];
+
+    if ((rule === 'write' || rule === 'write-or-forget') && value !== undefined)
+      writeAuth<keyof AuthSessionKeys>(session, field, value, names, completes);
   }
 }
