@@ -2275,12 +2275,15 @@ From 0.3 there is no automatic way to the tables of the starter kit and to `sign
 `EmailChange.request()`, `TwoFactor.begin()`, `TwoFactor.confirm()`, `TwoFactor.regenerateRecoveryCodes()`, `Passkeys.register()` and
 [`SocialAccounts.link()`](oauth.md#linking-and-unlinking) store something for the signed-in account. On every driver, they throw inside
 `connections.transaction()` or a repository's `transaction()`, on any connection. They throw before they check a password, count an attempt
-or take a challenge. Inside your transaction, their check after the commit would run before your commit, and a session that ends in between
-would keep what was stored.
+or take a challenge. Their check that the session still stands holds only in a transaction of their own. Inside yours it could read an
+older snapshot, and the second check, which all of them but `EmailChange.request()` make after the commit, would run before your commit: a
+session that ends in between would keep what was stored.
 
-Call them before your transaction or after it, or from [`afterCommit()`](transactions.md#after-the-commit). A listener runs in the
-transaction of the code that dispatches its event, so the same holds for it. `EmailChange.confirm()` takes no claim and joins your
-transaction. A transaction that you begin with Kysely's `db.transaction()` is not seen, and the call does not join it. In a test,
+Call them before your transaction or after it, or from [`afterCommit()`](transactions.md#after-the-commit). `afterCommit()` does not hand
+back what its callback returns, so handle the `Result`, and show or keep the recovery codes, inside the callback. A listener that runs
+during the dispatch is in the transaction of the code that dispatches, so the same holds for it. `EmailChange.confirm()` takes no claim
+and joins your transaction. A transaction that you begin with Kysely's `db.transaction()` is not seen, and the call does not join it; on
+SQLite the call then [waits forever](transactions.md#transactions-you-control-yourself). In a test,
 `database: 'refresh'` does not count as a transaction of yours ([how the database is reset](database-testing.md#how-the-database-is-reset)).
 
 ### MySQL
