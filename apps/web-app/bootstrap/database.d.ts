@@ -216,6 +216,14 @@ declare module '@marmeon/database' {
       last_login_at: Timestamp;
     };
     /**
+     * Owned by `system`.
+     * Primary key: id.
+     */
+    notification_delivery_proofs: {
+      id: string;
+      delivered_at: Timestamp;
+    };
+    /**
      * Owned by `notifications`.
      * Primary key: user_id.
      * Foreign key: user_id -> users.id (on delete cascade).
@@ -679,6 +687,7 @@ declare module '@marmeon/database' {
     lab_survey_questions: 'id';
     live_hints: 'id';
     login_activity: 'user_id';
+    notification_delivery_proofs: 'id';
     notification_opt_outs: 'user_id';
     notifications: 'id';
     office_passkeys: 'id';
@@ -719,6 +728,7 @@ declare module '@marmeon/database' {
     lab_survey_questions: 'lab';
     live_hints: 'system';
     login_activity: 'user-profile';
+    notification_delivery_proofs: 'system';
     notification_opt_outs: 'notifications';
     notifications: 'system';
     office_passkeys: 'back-office';

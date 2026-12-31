@@ -5,7 +5,7 @@ import { SchemaRequirements } from '@marmeon/database';
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
 import { Members, silent, Welcome } from './__fixtures__/app.ts';
-import { NOTIFICATIONS_MIGRATION } from './commands.ts';
+import { NOTIFICATION_PROOFS_MIGRATION, NOTIFICATIONS_MIGRATION } from './commands.ts';
 import { NotificationServiceProvider } from './index.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -54,17 +54,35 @@ describe('the notifications table', () => {
 });
 
 describe('the migrations in the apps', () => {
-  it('the notifications table of the web app, the blank app and the starter comes from the stub', () => {
-    const repo = new URL('../../../', import.meta.url);
-    const filesOf = (dir: string) => readdirSync(new URL(dir, repo)).filter((file) => /notifications_table/.test(file));
+  const repo = new URL('../../../', import.meta.url);
+  const same = (dir: string, pattern: RegExp, file: string, stub: URL) => {
+    expect(
+      readdirSync(new URL(dir, repo)).filter((name) => pattern.test(name)),
+      dir,
+    ).toEqual([file]);
+    expect(readFileSync(new URL(dir + file, repo), 'utf8'), dir).toBe(readFileSync(stub, 'utf8'));
+  };
 
+  it('the notifications table of the web app, the blank app and the starter comes from the stub', () => {
     for (const [dir, file] of [
       ['apps/web-app/modules/system/migrations/', '2026_10_03_094821_create_notifications_table.ts'],
       ['apps/blank-app/modules/system/migrations/', '2026_11_08_124605_create_notifications_table.ts'],
       ['packages/create-marmeon/template/base/modules/system/migrations/', '2026_11_08_124605_create_notifications_table.ts'],
-    ] as const) {
-      expect(filesOf(dir), dir).toEqual([file]);
-      expect(readFileSync(new URL(dir + file, repo), 'utf8'), dir).toBe(readFileSync(NOTIFICATIONS_MIGRATION, 'utf8'));
-    }
+    ] as const)
+      same(dir, /notifications_table/, file, NOTIFICATIONS_MIGRATION);
+  });
+
+  it('the delivery proofs table of the web app, the blank app and the starter comes from the stub', () => {
+    for (const dir of [
+      'apps/web-app/modules/system/migrations/',
+      'apps/blank-app/modules/system/migrations/',
+      'packages/create-marmeon/template/base/modules/system/migrations/',
+    ])
+      same(
+        dir,
+        /notification_delivery_proofs/,
+        '2026_12_30_120000_create_notification_delivery_proofs_table.ts',
+        NOTIFICATION_PROOFS_MIGRATION,
+      );
   });
 });

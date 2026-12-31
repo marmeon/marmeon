@@ -64,7 +64,7 @@ describe('database in an app', { timeout: 120_000 }, () => {
       warnings: [],
     });
     expect(document.server).toMatch(/^SQLite \d/);
-    expect(document.tables).toContainEqual({ name: 'migrations', schema: null, columns: 5, rows: 5 });
+    expect(document.tables).toContainEqual({ name: 'migrations', schema: null, columns: 5, rows: 6 });
     for (const table of document.tables) expect(Object.keys(table).sort()).toEqual(['columns', 'name', 'rows', 'schema']);
     expect(Object.keys(document).sort()).toEqual([
       'connection',

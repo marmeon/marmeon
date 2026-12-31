@@ -12,7 +12,7 @@ import { Queue, QueueServiceProvider } from '@marmeon/queue';
 import { QUEUE_MIGRATION } from '@marmeon/queue/internal';
 import { QueueFake } from '@marmeon/queue/testing';
 import * as v from 'valibot';
-import { NOTIFICATIONS_MIGRATION } from '../commands.ts';
+import { NOTIFICATION_PROOFS_MIGRATION, NOTIFICATIONS_MIGRATION } from '../commands.ts';
 import { NotificationServiceProvider } from '../index.ts';
 import type { DatabaseInput, Notification, NotificationData, RecipientResolver } from '../notification.ts';
 import { tempDir, workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
@@ -141,8 +141,11 @@ export interface TestApp extends Application {
 }
 
 /** A fresh database per app: SQLite in memory, or a new Postgres database (dropped by `close()`). */
-async function freshDatabase(driver: TestDriver): Promise<{ env: Record<string, string>; drop: () => Promise<void> }> {
-  if (driver === 'mysql') return mysqlDatabase();
+async function freshDatabase(
+  driver: TestDriver,
+  proofs: boolean,
+): Promise<{ env: Record<string, string>; drop: () => Promise<void> }> {
+  if (driver === 'mysql') return mysqlDatabase(proofs);
   if (driver === 'sqlite')
     return { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' }, drop: async () => {} };
   const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
@@ -163,8 +166,8 @@ async function freshDatabase(driver: TestDriver): Promise<{ env: Record<string, 
 }
 
 /** An app on `DB_DRIVER=mysql` on a fresh MySQL database: the store, the inbox and the transactions of the app all run on it. */
-async function mysqlDatabase(): Promise<{ env: Record<string, string>; drop: () => Promise<void> }> {
-  const fresh = await freshMysql();
+async function mysqlDatabase(proofs: boolean): Promise<{ env: Record<string, string>; drop: () => Promise<void> }> {
+  const fresh = await freshMysql({ proofs });
 
   return {
     // The database of the test has no `jobs` table (the queue's stub migration is not run on it): the tests that need a database queue are for the other drivers.
@@ -173,12 +176,16 @@ async function mysqlDatabase(): Promise<{ env: Record<string, string>; drop: () 
   };
 }
 
-/** The `Migrator` of an app whose only module is the notifications stub migration, on `connections` (a managed MySQL connection). */
-export function notificationsMigrator(connections: Connections): Migrator {
+/**
+ * The `Migrator` of an app whose only module is the notifications stub migrations, on `connections` (a managed MySQL connection).
+ * `proofs: false` is an app that has not migrated the delivery proofs.
+ */
+export function notificationsMigrator(connections: Connections, { proofs = true }: { proofs?: boolean } = {}): Migrator {
   const directory = workspaceTempDir('marmeon-notifications-mysql-migrations-');
 
   mkdirSync(directory, { recursive: true });
-  symlinkSync(fileURLToPath(NOTIFICATIONS_MIGRATION), join(directory, basename(NOTIFICATIONS_MIGRATION.pathname)));
+  for (const file of proofs ? [NOTIFICATIONS_MIGRATION, NOTIFICATION_PROOFS_MIGRATION] : [NOTIFICATIONS_MIGRATION])
+    symlinkSync(fileURLToPath(file), join(directory, basename(file.pathname)));
   const config = {
     driver: 'database',
     connection: 'default',
@@ -195,13 +202,14 @@ export function notificationsMigrator(connections: Connections): Migrator {
 }
 
 /**
- * A fresh MySQL database with `notifications`, made the way an app makes it: through the `Migrator` (MySQL commits at a schema change, so the
+ * A fresh MySQL database with `notifications` and, unless `proofs: false`, the delivery proofs, made the way an app makes it: through the `Migrator` (MySQL commits at a schema change, so the
  * migration cannot run in the transaction `runMigration` opens). Without `record` the migrator's own tables go, as the app opens the database unmanaged.
  */
 export async function freshMysql({
   collation = 'utf8mb4_0900_bin',
   record = false,
-}: { collation?: string; record?: boolean } = {}): Promise<{ url: string; drop: () => Promise<void> }> {
+  proofs = true,
+}: { collation?: string; record?: boolean; proofs?: boolean } = {}): Promise<{ url: string; drop: () => Promise<void> }> {
   const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_notifications_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
   const admin = new Connections({
     connections: { default: { driver: 'mysql', url: MYSQL_URL!, poolMax: 1, managed: false } },
@@ -230,12 +238,12 @@ export async function freshMysql({
   });
 
   try {
-    await notificationsMigrator(connections).migrate();
+    await notificationsMigrator(connections, { proofs }).migrate();
     if (!record) {
       for (const { table_name } of (
         await sql<{
           table_name: string;
-        }>`select table_name as table_name from information_schema.tables where table_schema = database() and table_name <> 'notifications'`.execute(
+        }>`select table_name as table_name from information_schema.tables where table_schema = database() and table_name not in ('notifications', 'notification_delivery_proofs')`.execute(
           connections.get<any>(),
         )
       ).rows) {
@@ -255,7 +263,7 @@ export async function freshMysql({
 
 /**
  * An app with notifications, mail (faked), a queue (faked unless `queue: 'database'`) and the members resolver, migrated:
- * `notifications`, `jobs` (MySQL has no `jobs` table here, and `queue: 'database'` is refused).
+ * `notifications`, `notification_delivery_proofs` (not with `proofs: false`), `jobs` (MySQL has no `jobs` table here, and `queue: 'database'` is refused).
  */
 export async function notificationApp(
   driver: TestDriver,
@@ -264,11 +272,13 @@ export async function notificationApp(
     recipients?: ModuleDefinition['recipients'];
     queue?: 'fake' | 'database';
     logger?: Logger;
+    proofs?: boolean;
   } = {},
 ): Promise<TestApp> {
   if (driver === 'mysql' && options.queue === 'database')
     throw new Error('notificationApp: MySQL has no jobs table in this fixture, so a database queue cannot run on it.');
-  const database = await freshDatabase(driver);
+  const proofs = options.proofs ?? true;
+  const database = await freshDatabase(driver, proofs);
   const clock = new TestClock();
   const mail = new MailFake();
   let queue: QueueFake | undefined;
@@ -307,7 +317,7 @@ export async function notificationApp(
   const connections = application.container.make(Connections);
 
   if (driver !== 'mysql')
-    for (const file of [NOTIFICATIONS_MIGRATION, QUEUE_MIGRATION])
+    for (const file of [NOTIFICATIONS_MIGRATION, ...(proofs ? [NOTIFICATION_PROOFS_MIGRATION] : []), QUEUE_MIGRATION])
       await runMigration(connections, ((await import(file.href)) as { default: Migration }).default);
 
   return Object.assign(application, {

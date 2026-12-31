@@ -554,7 +554,8 @@ type ViaOf<N> = InstanceOf<N> extends {
 marmeon make:notifications-table [--module=system]
 --module (string, short m)
 // notifications:prune
-marmeon notifications:prune [--days=30] [--unread-days=N]
+marmeon notifications:prune [--days=30] [--unread-days=N] [--delivery-days=30]
 --days (string)
+--delivery-days (string)
 --unread-days (string)
 ```

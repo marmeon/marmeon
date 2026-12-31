@@ -70,8 +70,9 @@ declare module '@marmeon/core' {
 }
 
 /**
- * The connection the `notifications` table belongs on — for the migration `marmeon make:notifications-table` writes
- * (`connection` in `defineMigration`): `NOTIFICATIONS_CONNECTION`, where the database channel and the Inbox look.
+ * The connection the tables of notifications belong on (`notifications` and the delivery proofs) — for the migrations
+ * `marmeon make:notifications-table` writes (`connection` in `defineMigration`): `NOTIFICATIONS_CONNECTION`, where the
+ * database channel and the Inbox look.
  */
 export function notificationsTableConnection(container: Resolver): string {
   return container.make(NotificationConfig).connection;
@@ -89,7 +90,7 @@ type I18nModule = typeof import('@marmeon/i18n');
 export class NotificationServiceProvider implements ServiceProvider {
   static config = [NotificationConfig];
   static commands: readonly CommandClass[] = [PruneNotificationsCommand, MakeNotificationsTableCommand];
-  /** The migrations for the notifications table, which `marmeon publish` and the `make:*-table` command copy into the app. */
+  /** The migrations for the tables of notifications, which `marmeon publish` and the `make:*-table` command copy into the app. */
   static migrations = { from: new URL('../stubs/migrations', import.meta.url), module: 'system' } satisfies ProviderMigrations;
 
   #queue: QueueModule | undefined;

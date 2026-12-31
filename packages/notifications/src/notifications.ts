@@ -68,7 +68,7 @@ export class NotificationChannelError extends NotificationError {
   override name = 'NotificationChannelError';
 }
 
-/** What happened to a delivery: done, the recipient is gone, or it was done before (the `notifications` row exists). */
+/** What happened to a delivery: done, the recipient is gone, or it was done before (its proof or its `notifications` row exists). */
 export type DeliveryOutcome = 'delivered' | 'gone' | 'delivered-before';
 
 /** One notification for one recipient, ready to deliver. */
@@ -111,8 +111,12 @@ export function sendMessage(app: Application, pending: PendingDelivery, queued: 
  * 2. `via(record, data)` — the channels, each known to the app;
  * 3. the recipient's language (`locale()` of the resolver) — mails are composed in it;
  * 4. in **one transaction** of the notifications' connection: the `database` channel first, then the others in the
- *    order `via()` gave them. A row with the notification's id already there means an earlier attempt committed
- *    (at-least-once): nothing is delivered twice.
+ *    order `via()` gave them. With the `database` channel the delivery first records its id in the table of the delivery
+ *    proofs, where the app has it. A proof or a row with that id means an earlier attempt committed (at-least-once):
+ *    nothing is delivered again.
+ *
+ * This covers the attempts of one job, which share its id: another `send()` or `sendNow()` makes a new one. A later
+ * attempt looks only if `via()` chooses `database` again.
  */
 export class NotificationDeliverer {
   readonly #deps: DelivererDependencies;
@@ -177,7 +181,7 @@ export class NotificationDeliverer {
     }
 
     if (names.length === 0) return 'delivered';
-    // The database channel first: its row is how a later attempt knows this one went through.
+    // The database channel first: the delivery's proof and row come before anything another channel does.
     const ordered = names.includes('database') ? ['database', ...names.filter((name) => name !== 'database')] : names;
     const channels = ordered.map((name) => registry.make(name, container));
     const translator = this.#deps.translator(resolver.locale?.(record as never), container);
@@ -195,9 +199,16 @@ export class NotificationDeliverer {
       container,
     };
 
+    const database = ordered[0] === 'database';
+    const proofs = database && (await store.keepsProofs());
+
     return connections.transaction(
       async () => {
-        if (ordered[0] === 'database' && (await store.exists(id))) return 'delivered-before';
+        // The claim is the first statement: a run of the same id waits for it, and on MySQL a plain read before it would
+        // fix the transaction's snapshot.
+        if (proofs && !(await store.claim(id))) return 'delivered-before';
+        // A row without a proof counts too; the claim just made then commits and becomes its proof.
+        if (database && (await store.exists(id))) return 'delivered-before';
         for (const channel of channels) await channel.deliver(delivery);
 
         return 'delivered';

@@ -628,7 +628,7 @@ collation such as `utf8mb4_0900_ai_ci`, the default of MySQL 8, two values that 
 both in, and a lookup through it misses one; the collation of the column counts, not that of the connection), and views.
 
 The role must see every table. MySQL shows a role only the tables it has a privilege on, and a table it does not show does not exist
-as far as Marmeon can tell. That has five consequences:
+as far as Marmeon can tell. That has six consequences:
 
 - A migration's check after it ran counts the table as missing and fails the migration (on MySQL the steps that ran stay: every
   `create` and `alter` commits at once, so nothing is rolled back).
@@ -640,6 +640,8 @@ as far as Marmeon can tell. That has five consequences:
 - A role that sees `migrations` and not `migration_interruption` cannot say whether a migration has not finished, so every query of a
   managed connection fails with error D32. Grant it `select` on both ([a migration that stopped halfway](migrations.md#a-migration-that-stopped-halfway)).
 - When an earlier migration's table is the one the role does not see, `migrate` stops before it runs anything, with error D3.
+- On a connection with `managed: false`, a role that does not see `notification_delivery_proofs` delivers notifications without
+  [delivery proofs](notifications.md#the-notifications-table), and nothing reports it.
 
 The check of the tables of the cache, sessions, queue, live updates, notifications and uploads refuses a trigger on them (see the MySQL sections of [the cache](cache.md#mysql), [uploads](storage.md#mysql) and [notifications](notifications.md#mysql)), but MySQL shows a trigger only to a role with the `TRIGGER` privilege on the table. Marmeon does not ask for that privilege, since it would let the app create triggers, so for a role without it the check finds none.
 
