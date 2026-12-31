@@ -54,7 +54,7 @@ import type {
   PendingJob,
   UniqueDispatchOptions,
 } from './job.ts';
-import { CallQueuedListener, QueuedListeners } from './listeners.ts';
+import { CallQueuedListener, checkedPayload, QueuedListeners, type QueuedListenerPayload } from './listeners.ts';
 import { refuseDelayedExpiry, storedUnique, uniqueLock, uniqueRecord, type UniqueDispatch } from './locks.ts';
 import {
   assertPriority,
@@ -753,7 +753,7 @@ export class QueueFake implements Queue {
   }
 
   /**
-   * @internal The queued runs of a queued listener (`static queue`) — each with the event's payload as queued. The dispatch
+   * @internal The queued runs of a queued listener (`static queue`) — each with the checked payload. The dispatch
    * happens with the commit of the transaction around it (the default `afterCommit`).
    */
   listenerQueued<P>(
@@ -768,7 +768,7 @@ export class QueueFake implements Queue {
 
           return this.#owner.#container.make(QueuedListeners).find(event, name)?.listener === listener;
         })
-        .map((entry) => ({ payload: (entry.payload as { payload: P }).payload, dispatched: entry }))
+        .map((entry) => ({ payload: checkedPayload(entry.payload as QueuedListenerPayload) as P, dispatched: entry }))
         .filter(({ payload }) => matches({ payload } as DispatchedJob, match as never))
     );
   }

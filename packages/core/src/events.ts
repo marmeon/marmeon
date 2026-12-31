@@ -51,7 +51,10 @@ export interface QueuedListenerOptions {
 export interface QueueableEvent {
   /** The event's stable name — what the queue stores, never the class name: `'auth.registered'`. */
   readonly event: string;
-  /** What is queued of the event: validated against the event object itself, stored as JSON, validated again before the listener runs. */
+  /**
+   * What is queued of the event: checked against the event object itself, stored as JSON and read through the schema again
+   * before the listener runs. It must not change the event. See docs/events.md#a-payload-the-schema-changes.
+   */
   readonly schema: StandardSchemaV1;
 }
 

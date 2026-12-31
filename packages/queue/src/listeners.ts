@@ -12,6 +12,7 @@ import type {
 import { isQueuedListener, withCode } from '@marmeon/core/internal';
 import * as v from 'valibot';
 import type { JobContext } from './job.ts';
+import { storedPayload } from './listener-payload.ts';
 import { RECORD_OPTIONS, type Queue } from './queue.ts';
 import { JobEvent } from './events.ts';
 import { backoffSeconds, MAX_DELAY_SECONDS, QueueError, QueueSetupError, spanSeconds } from './registry.ts';
@@ -196,10 +197,22 @@ function checkListenerOptions(listener: QueuedListenerClass): void {
   }
 }
 
+/** By the payload object a job was dispatched with, where that stores something else than the checked payload. */
+const checkedPayloads = new WeakMap<object, unknown>();
+
+/** @internal The checked payload of a dispatched job, for the `QueueFake`. */
+export function checkedPayload(job: QueuedListenerPayload): unknown {
+  return checkedPayloads.has(job) ? checkedPayloads.get(job) : job.payload;
+}
+
 /** What the framework job behind a queued listener carries: the event's name, the listener's name and the event's payload as it was queued. */
 export interface QueuedListenerPayload {
   event: string;
   listener: string;
+  /**
+   * JSON: the checked payload where the schema reads that back unchanged, else with the event's values from before the schema
+   * for named fields it rejects or changes, else the checked payload, which the schema may reject or change again.
+   */
   payload: unknown;
 }
 
@@ -236,7 +249,8 @@ export class CallQueuedListener {
     }
 
     try {
-      await checkEncrypted(target.event.schema, data.payload, `the event ${data.event} (${data.listener})`);
+      // A copy: a schema may change its input in place, and `handle()` reads the same payload after it.
+      await checkEncrypted(target.event.schema, structuredClone(data.payload), `the event ${data.event} (${data.listener})`);
     } catch (refused) {
       return isRefusal(refused)
         ? refused.message
@@ -294,7 +308,11 @@ export class QueueListenerDispatcher implements ListenerQueue {
       `the event ${queueable.event} (${listener.listener})`,
       (issues) => `${queueable.name} cannot be queued for ${listener.name}: ${schemaMismatch('the event', issues).message}`,
     );
-    const payload = toJson(CallQueuedListener, value);
+    const checked = toJson(CallQueuedListener, value);
+    const stored = await storedPayload(queueable.schema, event, checked);
+    const job = { event: queueable.event, listener: listener.listener, payload: stored };
+
+    if (stored !== checked) checkedPayloads.set(job, checked);
     const { queue, connection, delay, tries, backoff } = listener.queue;
     const options = {
       ...(queue === undefined ? {} : { queue }),
@@ -308,10 +326,6 @@ export class QueueListenerDispatcher implements ListenerQueue {
     };
 
     // The normal dispatch path: in a transaction, part of it — atomic with a database queue.
-    await this.#queue().dispatch(
-      CallQueuedListener as never,
-      { event: queueable.event, listener: listener.listener, payload } as never,
-      options,
-    );
+    await this.#queue().dispatch(CallQueuedListener as never, job as never, options);
   }
 }

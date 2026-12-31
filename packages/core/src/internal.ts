@@ -41,6 +41,7 @@ export {
 export { canonicalTimeZone, isTimeZone } from './time-zone.ts';
 export { readBoundedText } from './bounded-body.ts';
 export { retryAfterSeconds } from './retry-after.ts';
+export { sameValue, trialRead } from './read-back.ts';
 export { startedByReporter } from './error-reports.ts';
 export { guardedLog, guardedWarn } from './log-guard.ts';
 export { isQueuedListener } from './events.ts';
