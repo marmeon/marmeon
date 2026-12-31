@@ -4,7 +4,6 @@ import {
   addVary,
   EXPECTS_JSON_VARY,
   HttpError,
-  ownResponse,
   Router,
   type CheckRouteName,
   type HttpContext,
@@ -19,6 +18,7 @@ import { rememberFormPage } from '../intended.ts';
 import { APP_MIDDLEWARE_GUARD, type MiddlewareGuard } from '../middleware.ts';
 import { returnsToReferer } from '../referer-page.ts';
 import { markSessionProof, RequestGuard } from '../request-guard.ts';
+import { turnAway } from '../turn-away.ts';
 import { idOf, type Authenticated } from '../user.ts';
 import { secondFactorProvenWithin } from './proof.ts';
 
@@ -142,7 +142,7 @@ export function twoFactorFor(
         });
       }
 
-      return ownResponse(new Response(null, { status: 302, headers: { location: urlFor(this.#router, route), ...VARY } }));
+      return turnAway(ctx.request, urlFor(this.#router, route), VARY);
     }
   };
 

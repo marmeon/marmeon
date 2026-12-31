@@ -87,7 +87,7 @@ describe('a turned-away form and the session', () => {
       for (const headers of [referer, { referer: 'https://evil.example/x' }]) {
         const { response, put, forget } = await run(session, headers, options);
 
-        expect(response.status).toBe(302);
+        expect(response.status).toBe(303);
         expect(put).not.toHaveBeenCalled();
         expect(forget).not.toHaveBeenCalled();
       }
@@ -101,7 +101,7 @@ describe('a turned-away form and the session', () => {
     it('writes the page of a same-origin Referer', async () => {
       const { response, put, forget } = await post(back, nobody, { started: true, readOnly: false }, referer);
 
-      expect(response.status).toBe(302);
+      expect(response.status).toBe(303);
       expect(put).toHaveBeenCalledWith(KEY, '/r/page');
       expect(forget).not.toHaveBeenCalled();
     });
@@ -109,7 +109,7 @@ describe('a turned-away form and the session', () => {
     it.each(UNTOUCHABLE)('leaves a session that is %s alone', async (_state, session) => {
       const { response, put, forget } = await post(back, nobody, session, referer);
 
-      expect(response.status).toBe(302);
+      expect(response.status).toBe(303);
       expect(put).not.toHaveBeenCalled();
       expect(forget).not.toHaveBeenCalled();
     });
@@ -119,7 +119,7 @@ describe('a turned-away form and the session', () => {
     it('forgets the wish in a session that was started and may change', async () => {
       const { response, put, forget } = await post(middleware, guard, { started: true, readOnly: false }, referer);
 
-      expect(response.status).toBe(302);
+      expect(response.status).toBe(303);
       expect(forget).toHaveBeenCalledWith(KEY);
       expect(put).not.toHaveBeenCalled();
     });
@@ -127,7 +127,7 @@ describe('a turned-away form and the session', () => {
     it('writes the page of a same-origin Referer with returnToReferer', async () => {
       const { response, put, forget } = await post(back, guard, { started: true, readOnly: false }, referer);
 
-      expect(response.status).toBe(302);
+      expect(response.status).toBe(303);
       expect(put).toHaveBeenCalledWith(KEY, '/r/page');
       expect(forget).not.toHaveBeenCalled();
     });
@@ -136,7 +136,7 @@ describe('a turned-away form and the session', () => {
       for (const either of [middleware, back]) {
         const { response, put, forget } = await post(either, guard, session, referer);
 
-        expect(response.status).toBe(302);
+        expect(response.status).toBe(303);
         expect(put).not.toHaveBeenCalled();
         expect(forget).not.toHaveBeenCalled();
       }

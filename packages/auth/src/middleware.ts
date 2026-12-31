@@ -3,7 +3,6 @@ import { isPrefetch } from '@marmeon/http';
 import {
   addVary,
   EXPECTS_JSON_VARY,
-  ownResponse,
   Router,
   type CheckRouteName,
   type HttpContext,
@@ -21,6 +20,7 @@ import { returnsToReferer } from './referer-page.ts';
 import { refuse } from './guard-stamp.ts';
 import { markNamingMiddleware, markPackageUser, markSessionProof, markTokenMiddleware, RequestGuard } from './request-guard.ts';
 import { AccessTokenStore, isGuardToken, tokenCan, type WithToken } from './tokens.ts';
+import { turnAway } from './turn-away.ts';
 import { UserProvider, type Authenticated } from './user.ts';
 
 // These answers are chosen by `expectsJson`: a shared cache must not hand one variant to the other client.
@@ -129,7 +129,7 @@ export function authenticateFor(
         });
       }
 
-      return ownResponse(new Response(null, { status: 302, headers: { location: urlFor(this.#router, loginRoute), ...VARY } }));
+      return turnAway(ctx.request, urlFor(this.#router, loginRoute), VARY);
     }
   };
 
@@ -175,12 +175,12 @@ export function guestFor(whose: MiddlewareGuard, home: string, isPath: boolean):
       this.#request = request;
     }
 
-    async handle(_ctx: HttpContext, next: Next<{}>): Promise<Response> {
+    async handle(ctx: HttpContext, next: Next<{}>): Promise<Response> {
       if (whose.name !== undefined) this.#request.claim(whose.name, 'guest()');
       if (!(await this.#guard.auth().check())) return next();
       const location = isPath ? home : urlFor(this.#router, home);
 
-      return ownResponse(new Response(null, { status: 302, headers: { location } }));
+      return turnAway(ctx.request, location);
     }
   };
 
@@ -288,9 +288,7 @@ export function confirmedPasswordFor(
           });
         }
 
-        return ownResponse(
-          new Response(null, { status: 302, headers: { location: urlFor(this.#router, confirmRoute), ...VARY } }),
-        );
+        return turnAway(ctx.request, urlFor(this.#router, confirmRoute), VARY);
       };
 
       // The router answers it after the route's bindings and checks, or `false`: then it is answered at once. Only for a signed-in

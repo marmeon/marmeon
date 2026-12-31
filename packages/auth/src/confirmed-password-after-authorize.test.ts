@@ -383,7 +383,7 @@ describe('confirmedPassword({ afterAuthorize: true })', () => {
     const ada = await lapsed('app', 'ada@example.com');
     const asked = await ada.call('POST', '/forms/1', { referer: 'http://localhost/form-page?tab=2' });
 
-    expect(asked.status).toBe(302);
+    expect(asked.status).toBe(303);
     expect(location(asked)).toBe('/confirm-password');
     expect(await ada.wish('app')).toBe('/form-page?tab=2');
     expect(handled).toBe(0);

@@ -389,6 +389,9 @@ describe('requests of one session at a time', () => {
   // The block of `/office/passkeys/sign-in` and `office.passkeys.challenge` is defence in depth: the one-time challenge already refuses the second answer, so
   // no test here claims it. The routes below change what the session proved or what the editor owns, and each is proven by its own pair of parallel requests.
   const statuses = (responses: { status: number }[]) => responses.map((response) => response.status).toSorted();
+  // Both are redirected: the one that passed goes on, the other finds its session replaced and is sent to sign in.
+  const destinations = (responses: { headers: Headers }[]) =>
+    responses.map((response) => response.headers.get('location')).toSorted();
 
   it('proves a code once at the step-up page: the same code in parallel passes once', async () => {
     const { editor, secret } = await stale();
@@ -401,7 +404,7 @@ describe('requests of one session at a time', () => {
         }),
       ),
     );
-    expect(statuses(responses)).toEqual([302, 303]);
+    expect(destinations(responses)).toEqual(['/office/login', '/office/security']);
   });
 
   it('proves a passkey answer once at the step-up page', async () => {
@@ -409,8 +412,8 @@ describe('requests of one session at a time', () => {
     const options = await editor.post('/office/two-factor-verify/passkey/options', { json: {} }).assertOk();
     const response = authenticator.authenticate(options.json() as never);
     expect(
-      statuses(await Promise.all([1, 2].map(() => editor.post('/office/two-factor-verify/passkey', { json: { response } })))),
-    ).toEqual([302, 303]);
+      destinations(await Promise.all([1, 2].map(() => editor.post('/office/two-factor-verify/passkey', { json: { response } })))),
+    ).toEqual(['/office/login', '/office/security']);
   });
 
   it('opens the sudo window with one passkey answer once', async () => {
@@ -421,8 +424,8 @@ describe('requests of one session at a time', () => {
     const options = await editor.post('/office/confirm-password/passkey/options', { json: {} }).assertOk();
     const response = authenticator.authenticate(options.json() as never);
     expect(
-      statuses(await Promise.all([1, 2].map(() => editor.post('/office/confirm-password/passkey', { json: { response } })))),
-    ).toEqual([302, 303]);
+      destinations(await Promise.all([1, 2].map(() => editor.post('/office/confirm-password/passkey', { json: { response } })))),
+    ).toEqual(['/office/login', '/office/secure']);
   });
 
   it('adds one passkey for one registration, however often it is posted at once', async () => {
@@ -433,7 +436,7 @@ describe('requests of one session at a time', () => {
     const responses = await Promise.all(
       [1, 2].map(() => editor.post('/office/security/passkeys', { json: { response, name: 'Laptop', password: 'password' } })),
     );
-    expect(statuses(responses)).toEqual([200, 302]);
+    expect(statuses(responses)).toEqual([200, 303]);
     expect(await app.make(Connections).get<any>().selectFrom('office_passkeys').select('id').execute()).toHaveLength(1);
   });
 
@@ -450,7 +453,7 @@ describe('requests of one session at a time', () => {
     const responses = await Promise.all(
       ids.map((id) => editor.post(`/office/security/passkeys/${id}/remove`, { json: { password: 'password' } })),
     );
-    expect(statuses(responses)).toEqual([200, 302]);
+    expect(statuses(responses)).toEqual([200, 303]);
     expect(await db.selectFrom('office_passkeys').select('id').execute()).toHaveLength(1);
     expect(await db.selectFrom('office_two_factor_recovery_codes').select('id').execute()).toHaveLength(10);
   });
