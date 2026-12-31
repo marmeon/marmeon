@@ -675,6 +675,18 @@ describe.each(['app', 'office'] as const)('what a change of the sign-in of the %
     expectRestUntouched(after, before, who);
   });
 
+  it('a remember-me cookie the jar refuses ends a former sign-in with remember-me at the next request', async () => {
+    const booted = await boot();
+    const before = await filled(booted, who, { remember: true });
+
+    refuseToken();
+    expect(await booted.send(who, 'remember-and-ask')).toEqual({ before: 1, threw: JAR_REFUSES, after: 1 });
+    expect(stateOf(await booted.stored(), names)).toStrictEqual(stateOf(before, names));
+    // The token of the device went first, and its row with it.
+    expect(await booted.db.selectFrom(SIGN_INS[who]).select('id').execute()).toEqual([]);
+    expect(await booted.send(who, 'who')).toEqual({ id: null });
+  });
+
   it('a remember-me cookie the jar refuses leaves a guest without any sign-in field', async () => {
     const booted = await boot();
 

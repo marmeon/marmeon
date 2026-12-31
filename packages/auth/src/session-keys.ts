@@ -173,7 +173,7 @@ export function writeAuth<K extends keyof AuthSessionKeys>(
 
 /**
  * Applies `change` to the sign-in fields of the guard `names`, as {@link SIGN_IN_FIELDS} says. It forgets before it asks `values`, so at
- * `signedIn` and `held` a value that cannot be computed leaves nobody signed in; `session.regenerate()` is the caller's. `completes` is
+ * `signedIn` and `held` a value that cannot be computed leaves no sign-in in the session; `session.regenerate()` is the caller's. `completes` is
  * that of {@link writeAuth}.
  */
 export function changeSignIn<C extends SignInChange>(
