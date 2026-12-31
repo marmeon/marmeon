@@ -945,6 +945,77 @@ export const BOUNDED = {
   ),
 } as const;
 
+/** Teams with their members, one row per team — the base of the grouped shapes. */
+const teamsWithMembers = (db: Connection<any>) =>
+  db.selectFrom('teams').innerJoin('members', 'members.team_id', 'teams.id').groupBy('teams.id');
+
+/** `having()` on the number of members: only the teams with fewer than three. */
+const smallTeams = (db: Connection<any>) => teamsWithMembers(db).having((eb) => eb(eb.fn.count('members.id'), '<', 3));
+
+const teamColumns = { id: column('teams.id').sortable(), name: column('teams.name').sortable().searchable() };
+
+const teamFilters = {
+  role: filter.select('members.role', ['admin', 'member']),
+  name: filter.select('teams.name', ['Team one', 'Team two']),
+  owns: filter.has('members', ['admin'], { column: 'role' }),
+};
+
+const grouped = (name: string, query: (db: Connection<any>, ctx: TeamContext) => unknown, overrides = {}) =>
+  bounded(name, query, { key: 'teams.id', columns: teamColumns, filters: teamFilters, ...overrides });
+
+/** Grouped base queries: a condition is harmless only where it keeps or drops whole groups. */
+export const GROUPED = {
+  having: grouped('grouped-having', smallTeams),
+  plain: grouped('grouped-plain', teamsWithMembers),
+  // A searched column of the joined table: only SQLite reads such a query, from any row of the group.
+  searchJoined: grouped('grouped-search', smallTeams, {
+    columns: { ...teamColumns, member: column('members.name').searchable() },
+  }),
+  // A `has` filter whose relation belongs to the joined table, over a join where it differs within a group.
+  hasJoined: grouped(
+    'grouped-has',
+    (db) =>
+      db
+        .selectFrom('teams')
+        .innerJoin('members', (join) => join.on('members.id', '>', 0))
+        .groupBy('teams.id')
+        .having((eb) => eb(eb.fn.count('members.id'), '<', 5)),
+    { filters: { team: filter.has('team', ['Team one'], { column: 'name' }) } },
+  ),
+  // Grouped by another column than the key.
+  byRole: bounded('grouped-role', (db, ctx) => teamMembers(db, ctx).groupBy('members.role'), {
+    filters: { name: filter.select('members.name', ['Ada', 'Alan', 'Grace', 'Edsger']) },
+  }),
+  // `having()` without `groupBy()`: all rows are one group.
+  ungrouped: bounded('grouped-none', (db, ctx) => teamMembers(db, ctx).having((eb) => eb(eb.fn.countAll(), '>', 0))),
+} as const;
+
+/** A `union()` of the admins and the members, both selecting the key and the e-mail as values. */
+const roleUnion = (name: string, columns: Record<string, unknown>) =>
+  bounded(
+    name,
+    (db, ctx) => {
+      const part = (role: string) =>
+        teamMembers(db, ctx).where('members.role', '=', role).select(['members.id as id', 'members.email as email']);
+
+      return part('admin').union(part('member'));
+    },
+    { key: 'id', columns, pagination: { perPage: 10, cursor: true } },
+  );
+
+const roleColumns = {
+  id: column('id' as never).sortable(),
+  email: column('email' as never).visible(MemberPolicy, 'viewEmails'),
+};
+
+/** Set operations whose other parts do not follow what the table changes in the first one. */
+export const ROLE_UNIONS = {
+  // For a user who may not see e-mails, one value goes and `name` comes: the other part's e-mail lands under `name`.
+  added: roleUnion('union-added', { ...roleColumns, name: column('members.name') }),
+  // Nothing to add: only the hidden value goes.
+  leftOut: roleUnion('union-left-out', roleColumns),
+} as const;
+
 /** The page of one bounded table. */
 function boundedPage(table: DataTable) {
   const request = defineRequest({ query: table.query });
@@ -1219,7 +1290,11 @@ const PAGE_PATHS: Readonly<Record<string, string>> = {
   probed: '/probed',
   'admin-only': '/admin-only',
   protected: '/protected',
-  ...Object.fromEntries(Object.values(BOUNDED).map(({ definition }) => [definition.name, `/${definition.name}`])),
+  ...Object.fromEntries(
+    [BOUNDED, GROUPED, ROLE_UNIONS]
+      .flatMap((tables) => Object.values(tables))
+      .map(({ definition }) => [definition.name, `/${definition.name}`]),
+  ),
 };
 
 /** The URL of an endpoint of `table` in the app, for the page the table is attached to: `endpoint(MembersTable, 'action', 'deactivate')`. */
@@ -1275,7 +1350,8 @@ const routes = openRoutes((Route) => {
     .attach(MembersTable.endpoints());
   team.get('/admin-only', AdminOnlyPage).attach(AdminOnlyTable.endpoints());
   team.get('/protected', ProtectedPage).attach(ProtectedTable.endpoints());
-  for (const table of Object.values(BOUNDED)) team.get(`/${table.definition.name}`, boundedPage(table)).attach(table.endpoints());
+  for (const table of [BOUNDED, GROUPED, ROLE_UNIONS].flatMap((tables) => Object.values(tables)))
+    team.get(`/${table.definition.name}`, boundedPage(table)).attach(table.endpoints());
   team
     .middleware(traced('registrar'))
     .get('/probed', StubPage)

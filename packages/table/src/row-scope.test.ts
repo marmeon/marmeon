@@ -5,7 +5,9 @@ import {
   BOUNDED,
   drivers,
   endpoint,
+  GROUPED,
   ProtectedTable,
+  ROLE_UNIONS,
   tableApp,
   type TableTestApp,
   type TestDriver,
@@ -123,7 +125,23 @@ const sameEverywhere = (read: Awaited<ReturnType<typeof everyPath>>, ids: readon
   expect(read.bulk).toEqual({ status: 200, ids });
 };
 
-const rowsRead = () => open!.queries.map((query) => ansi(query.sql)).filter((sql) => sql.includes('from "members"'));
+/** One call of one path. */
+function call(
+  table: DataTable,
+  path: 'page' | 'file' | 'all matching' | 'keys' | 'action',
+  query: Readonly<Record<string, string>>,
+  key: number,
+  user: number = ADA,
+): Promise<{ status: number }> {
+  if (path === 'page') return pageRead(table, user, 1, query);
+  if (path === 'file') return csvRead(table, user, 1, query);
+  if (path === 'all matching') return bulkAll(table, user, 1, query);
+
+  return post(table, path === 'keys' ? 'bulk' : 'action', user, 1, path === 'keys' ? { keys: [key] } : { key });
+}
+
+const rowsRead = () =>
+  open!.queries.map((query) => ansi(query.sql)).filter((sql) => sql.includes('from "members"') || sql.includes('from "teams"'));
 
 /** Nothing of the table's rows was read, no handler ran, nothing was recorded. */
 const nothingDone = () => {
@@ -141,6 +159,33 @@ const everyPathRefuses = async (status: number, user: number, query: Readonly<Re
   expect(read).toEqual({ page: { status, ids: [] }, csv: { status, ids: [] }, bulk: { status, ids: [] } });
   nothingDone();
 };
+
+/** A refusal is a 500 whose log names the part, before any row is read. */
+async function refused(part: string, call: () => Promise<{ status: number }>) {
+  const logged = vi.spyOn(open!.application.container.make(Logger), 'error');
+
+  open!.queries.length = 0;
+  open!.recorder.batches.length = 0;
+  open!.recorder.deactivated.length = 0;
+  open!.recorder.exports.length = 0;
+  expect((await call()).status).toBe(500);
+  expect(JSON.stringify(logged.mock.calls)).toContain(part);
+  nothingDone();
+  logged.mockRestore();
+}
+
+const filtered = { 'filter[role]': 'member' };
+
+/** Every call that adds a condition to the query. */
+const narrowing = (table: DataTable, query: Readonly<Record<string, string>> = filtered) => [
+  () => pageRead(table, ADA, 1, query),
+  () => csvRead(table, ADA, 1, query),
+  () => bulkAll(table, ADA, 1, query),
+];
+const byKey = (table: DataTable) => [
+  () => post(table, 'bulk', ADA, 1, { keys: [4] }),
+  () => post(table, 'action', ADA, 1, { key: 4 }),
+];
 
 describe.each(drivers)('a table holds its rows to one scope (%s)', (driver) => {
   describe('the same rows on the page, in the file and for "all matching"', () => {
@@ -225,40 +270,15 @@ describe.each(drivers)('a table holds its rows to one scope (%s)', (driver) => {
   });
 
   describe('a base query the table cannot narrow', () => {
-    /** A refusal is a 500 whose log names the part, before any row is read. */
-    async function refused(part: string, call: () => Promise<{ status: number }>) {
-      const logged = vi.spyOn(open!.application.container.make(Logger), 'error');
-
-      open!.queries.length = 0;
-      open!.recorder.batches.length = 0;
-      open!.recorder.deactivated.length = 0;
-      open!.recorder.exports.length = 0;
-      expect((await call()).status).toBe(500);
-      expect(JSON.stringify(logged.mock.calls)).toContain(`its query has ${part}`);
-      nothingDone();
-      logged.mockRestore();
-    }
-
-    const filtered = { 'filter[role]': 'member' };
-
-    /** Every call that adds a condition to the query. */
-    const narrowing = (table: DataTable, query: Readonly<Record<string, string>> = filtered) => [
-      () => pageRead(table, ADA, 1, query),
-      () => csvRead(table, ADA, 1, query),
-      () => bulkAll(table, ADA, 1, query),
-    ];
-    const byKey = (table: DataTable) => [
-      () => post(table, 'bulk', ADA, 1, { keys: [4] }),
-      () => post(table, 'action', ADA, 1, { key: 4 }),
-    ];
-
     it.each([
       // The search term matches one member the base query leaves out.
       ['limit', 'limit()', [1, 2], 'grace'],
       ['offset', 'limit() and offset()', [3, 4], 'ada'],
     ] as const)(
       'refuses an offset page, "all matching", keys and filters over %s(), and gives a plain export its rows',
-      async (shape, part, rows, term) => {
+      async (shape, bound, rows, term) => {
+        const part = `its query has ${bound}`;
+
         await app(driver);
         const table = BOUNDED[shape];
 
@@ -274,9 +294,9 @@ describe.each(drivers)('a table holds its rows to one scope (%s)', (driver) => {
     it('gives a cursor page over limit() its rows, and refuses it a filter', async () => {
       await app(driver);
       expect(await pageRead(BOUNDED.cursor, ADA, 1)).toEqual({ status: 200, ids: [1, 2] });
-      await refused('limit()', () => pageRead(BOUNDED.cursor, ADA, 1, filtered));
+      await refused('its query has limit()', () => pageRead(BOUNDED.cursor, ADA, 1, filtered));
       // "All matching" sets its own limit, whatever the page pages by.
-      await refused('limit()', () => bulkAll(BOUNDED.cursor, ADA, 1));
+      await refused('its query has limit()', () => bulkAll(BOUNDED.cursor, ADA, 1));
     });
 
     // Only Postgres has `distinct on`.
@@ -287,14 +307,25 @@ describe.each(drivers)('a table holds its rows to one scope (%s)', (driver) => {
 
     it('refuses keys and filters over distinctOn()', async () => {
       await app(driver);
-      for (const call of byKey(BOUNDED.distinctOn)) await refused('distinctOn()', call);
-      for (const call of narrowing(BOUNDED.distinctOn)) await refused('distinctOn()', call);
+      for (const call of byKey(BOUNDED.distinctOn)) await refused('its query has distinctOn()', call);
+      for (const call of narrowing(BOUNDED.distinctOn)) await refused('its query has distinctOn()', call);
     });
 
     it('refuses keys and filters over union()', async () => {
       await app(driver);
-      for (const call of byKey(BOUNDED.union)) await refused('union()', call);
-      for (const call of narrowing(BOUNDED.union)) await refused('union()', call);
+      for (const call of byKey(BOUNDED.union)) await refused('its query has union()', call);
+      for (const call of narrowing(BOUNDED.union)) await refused('its query has union()', call);
+    });
+
+    it('gives the unfiltered file over union() its rows', async () => {
+      await app(driver);
+      expect(await csvRead(BOUNDED.union, ADA, 1)).toEqual({ status: 200, ids: [1, 2, 3, 4] });
+    });
+
+    // MySQL takes no expression in the order of a union, and sorting by a value the query selects is one there.
+    it.runIf(driver !== 'mysql')('gives "all matching" over union() its rows', async () => {
+      await app(driver);
+      expect(await bulkAll(BOUNDED.union, ADA, 1)).toEqual({ status: 200, ids: [1, 2, 3, 4] });
     });
 
     it('holds every read to the rows of a bounded query taken as a derived table', async () => {
@@ -325,5 +356,88 @@ describe.each(drivers)('a table holds its rows to one scope (%s)', (driver) => {
 describe('rows.ts', () => {
   it('exports no class: openTable is the only value that makes one, and the rest are small helpers', async () => {
     expect(Object.keys(await import('./rows.ts')).sort()).toEqual(['fileColumnsOf', 'forbidden', 'keyNameOf', 'openTable']);
+  });
+
+  it('selects no column by name that the request may not see', async () => {
+    const { openTable } = await import('./rows.ts');
+    // Every policy says no, `viewEmails` among them. No query runs, so there is no database.
+    const opened = await openTable(
+      {
+        db: {} as never,
+        gate: () => ({ allows: async () => false }) as never,
+        resolve: (() => undefined) as never,
+        metadata: undefined,
+        translator: () => undefined,
+      },
+      ProtectedTable.definition,
+      { user: { id: ALAN } } as never,
+    );
+    const matched = await (await opened.view()).matching([]);
+
+    expect(() => matched.rows(['email'])).toThrow(`Table "protected": the column 'email' is not visible to this request.`);
+  });
+});
+
+describe.each(drivers)('a grouped base query (%s)', (driver) => {
+  // [the call, the table, what the refusal says, the call]
+  it.each([
+    ...(['page', 'file', 'all matching'] as const).flatMap((path) => [
+      [`a filter on a joined column, ${path}`, GROUPED.having, 'having()', path, { 'filter[role]': 'admin' }] as const,
+      [`a search over a joined column, ${path}`, GROUPED.searchJoined, 'having()', path, { search: 'ada' }] as const,
+      [`a has filter of a joined table, ${path}`, GROUPED.hasJoined, 'having()', path, { 'filter[team]': 'Team one' }] as const,
+      [
+        `an own filter, grouped by another column, ${path}`,
+        GROUPED.byRole,
+        'groupBy()',
+        path,
+        { 'filter[name]': 'Grace' },
+      ] as const,
+      [`a filter after having() alone, ${path}`, GROUPED.ungrouped, 'having()', path, { 'filter[role]': 'member' }] as const,
+    ]),
+    ['a chosen key, grouped by another column', GROUPED.byRole, 'groupBy()', 'keys', {}] as const,
+    ['a row action, grouped by another column', GROUPED.byRole, 'groupBy()', 'action', {}] as const,
+  ])('refuses %s', async (_call, table, part, path, query) => {
+    await app(driver);
+    await refused(part, () => call(table, path, query, 3));
+  });
+
+  it.each([
+    ['no filter', GROUPED.having, {}, [2]],
+    ['a filter on an own column, over having()', GROUPED.having, { 'filter[name]': 'Team one' }, []],
+    ['a filter on an own column that keeps the group', GROUPED.having, { 'filter[name]': 'Team two' }, [2]],
+    ['a search over an own column, over having()', GROUPED.having, { search: 'two' }, [2]],
+    ['a has filter of the own table, over having()', GROUPED.having, { 'filter[owns]': 'admin' }, [2]],
+    ['a filter on a joined column without having()', GROUPED.plain, { 'filter[role]': 'member' }, [1]],
+  ] as const)('reads %s', async (_case, table, query, ids) => {
+    await app(driver);
+    sameEverywhere(await everyPath(table, ADA, 1, query), ids);
+  });
+
+  it('looks a key up among the groups having() keeps', async () => {
+    await app(driver);
+    expect(await post(GROUPED.having, 'bulk', ADA, 1, { keys: [1, 2] })).toMatchObject({
+      status: 200,
+      ids: [2],
+      body: { done: 1, missing: 1 },
+    });
+    expect(await post(GROUPED.having, 'action', ADA, 1, { key: 2 })).toMatchObject({ status: 200, ids: [2] });
+    expect(await post(GROUPED.having, 'action', ADA, 1, { key: 1 })).toMatchObject({ status: 404, ids: [] });
+  });
+});
+
+describe.each(drivers)('a set operation whose other parts do not follow (%s)', (driver) => {
+  it.each(
+    (
+      [
+        ['a column the table adds', ROLE_UNIONS.added, ALAN],
+        ['a column the table adds, for who sees every value', ROLE_UNIONS.added, ADA],
+        ['a hidden value the table leaves out', ROLE_UNIONS.leftOut, ALAN],
+      ] as const
+    ).flatMap(([what, table, user]) =>
+      (['page', 'file', 'all matching'] as const).map((path) => [what, path, table, user] as const),
+    ),
+  )('refuses %s: %s', async (_what, path, table, user) => {
+    await app(driver);
+    await refused('the other parts of its set operation', () => call(table, path, {}, 1, user));
   });
 });

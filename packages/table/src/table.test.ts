@@ -264,7 +264,7 @@ describe.each(drivers)('@marmeon/table on %s', (driver) => {
       await expect(
         tables.resolve(searched, on(searched, { request: new Request('http://localhost/teams/1/teams?search=x') })),
       ).rejects.toThrow(
-        `Table "teams": the column 'size' is a value its query selects — it can be shown and sorted by, not searched: the search runs in the query's WHERE, which cannot see it. Or select from the query as a derived table, db.selectFrom(query.as('rows')), whose columns can be searched.`,
+        `Table "teams": the column 'size' is a value its query selects — it can be shown and sorted by, not searched: the search runs in the query's WHERE, which cannot see it. Or select from the query as a derived table, db.selectFrom(query.select([…]).as('rows')), with every column the table uses: those can be searched.`,
       );
       const filtered = defineTable({
         name: 'teams',
@@ -277,7 +277,7 @@ describe.each(drivers)('@marmeon/table on %s', (driver) => {
       await expect(
         tables.resolve(filtered, on(filtered, { request: new Request('http://localhost/teams/1/teams?filter%5Bsize%5D=1') })),
       ).rejects.toThrow(
-        `Table "teams": the filter 'size' reads size, a value its query selects — a filter runs in the query's WHERE, which cannot see it. Or select from the query as a derived table, db.selectFrom(query.as('rows')), whose columns can be filtered by.`,
+        `Table "teams": the filter 'size' reads size, a value its query selects — a filter runs in the query's WHERE, which cannot see it. Or select from the query as a derived table, db.selectFrom(query.select([…]).as('rows')), with every column the table uses: those can be filtered by.`,
       );
     });
 

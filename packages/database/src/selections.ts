@@ -51,7 +51,8 @@ export function selectedExpression(query: SelectQuery<any, any, any>, name: stri
 /**
  * The parts of a query that a condition or a limit added from outside does not respect: `limits` are its own `limit()`, `offset()` and
  * `fetch()`, which a second limit replaces; `shapes` are `distinctOn()` and the set operations, which a `where()` runs before or past.
- * `distinct()` and `groupBy()` are neither: a condition added to them narrows the same rows.
+ * `distinct()` is neither: a condition added to it narrows the same rows. `groupBy()` is not listed either; whether a condition
+ * narrows a grouped query depends on the columns it reads.
  */
 export function rowBoundsOf(query: SelectQuery<any, any, any>): {
   readonly limits: readonly string[];

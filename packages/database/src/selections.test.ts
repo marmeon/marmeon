@@ -62,7 +62,7 @@ describe('rowBoundsOf', () => {
     expect(rowBoundsOf(accounts().exceptAll(accounts()))).toEqual({ limits: [], shapes: ['exceptAll()'] });
   });
 
-  it('finds nothing in a query whose rows a condition narrows: where(), orderBy(), groupBy(), distinct()', () => {
+  it('finds no bound in where(), orderBy(), groupBy() or distinct()', () => {
     const plain = accounts().where('id', '>', 1).orderBy('id').groupBy('id').distinct();
 
     expect(rowBoundsOf(plain)).toEqual({ limits: [], shapes: [] });

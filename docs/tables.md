@@ -88,8 +88,24 @@ call, with an error that names the part, instead of showing or changing rows you
 - An offset page and a bulk action over all matching rows set a limit of their own. They are refused when the query has
   `limit()`, `offset()` or `fetch()`.
 
-A cursor page and an export without a filter or a search still read such a query. To use all of the table with it, select from it
-as a derived table, and name the key and the columns after that table:
+A grouped query is narrowed safely only when a condition keeps or drops whole groups:
+
+- With `groupBy()` that does not include the table's key, or with `having()` and no `groupBy()`, filters, the search, row actions
+  and chosen rows are refused.
+- With `groupBy()` on the key and `having()`, a filter or the search on a column of another table than the key's is refused, and
+  so is a `has` filter on another table's relation. Such a condition runs before `having()` and changes what each group counts.
+  Row actions, chosen rows and conditions on the key's table work.
+- With `groupBy()` on the key and no `having()`, nothing is refused.
+
+Without a filter or a search, a cursor page and an export still read a query with `limit()`, `offset()` or `fetch()`. A query with
+`distinctOn()` is also read by an offset page and a bulk action over all matching rows. A set operation is read only when the table
+has nothing to change in it: every part already selects the key and all columns under their names, and the request may see every
+value it selects. An offset page over a set operation needs the derived table in any case, and on MySQL so does a bulk action over
+all matching rows.
+
+The table does not see a bound written as raw SQL with `modifyEnd()` or `modifyFront()`, nor an aggregate selected without
+`groupBy()`. The way out for these, and for every refusal above, is to select from the query as a derived table and to name the key
+and the columns after that table:
 
 ```ts
 query: (db: Database<'members'>, ctx: TableContext<Authenticated>) => {
@@ -102,8 +118,7 @@ columns: { name: column('rows.name').sortable().searchable() },
 ```
 
 Select every column that the table and its filters use inside the derived table. [`filter.has()`](#filtering-by-a-relation)
-needs a table with relations, so it does not work on a derived table. A filter on a joined table's column runs before a
-`groupBy()` and its `having()`. The table does not refuse this, so put such a query into a derived table too.
+needs a table with relations, so it does not work on a derived table.
 
 The base query gets the connection, the request's context and the request's `resolve`, the same one the table's checks get. A
 service of the container, such as the `Clock` or a class that knows the tenant, is therefore one call away, and the page and every
