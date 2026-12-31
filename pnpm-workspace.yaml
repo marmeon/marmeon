@@ -18,8 +18,8 @@ allowBuilds: {}
 trustPolicyExclude:
   - chokidar@4.0.3
 # js-beautify 2.0.3 (through mjml) and mjml-cli require glob 13 and minimatch 10, which have open advisories fixed only in
-# glob 14.0.6 and minimatch 11.0.8. Both run only in the command-line programs of js-beautify and mjml; the repository
+# glob 15.0.14 and minimatch 11.0.25. Both run only in the command-line programs of js-beautify and mjml; the repository
 # installs the fixed majors. An app resolves mjml's own ranges, see docs/mail.md.
 overrides:
-  glob@13: ^14.0.9
-  minimatch@10: ^11.0.10
+  glob@13: ^15.0.14
+  minimatch@10: ^11.0.25
