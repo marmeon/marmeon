@@ -927,6 +927,19 @@ export const BOUNDED = {
       filters: { role: filter.select('rows.role' as never, ['admin', 'member']) },
     },
   ),
+  // Read as `(a and b) or c` by SQL, so a condition added without parentheses would bind to `c` alone.
+  rawOr: bounded(
+    'bounded-raw-or',
+    (db, ctx) =>
+      db.selectFrom('members').where(sql<boolean>`members.team_id = ${ctx.team} and members.id < ${4} or members.id = ${9}`),
+    {
+      columns: {
+        id: column('members.id').sortable(),
+        name: column('members.name').sortable().searchable(),
+        email: column('members.email').searchable(),
+      },
+    },
+  ),
   /** A join made unique with `distinct()`: an ordinary base query, whose export is limited too. */
   distinct: bounded(
     'bounded-distinct',
@@ -986,6 +999,118 @@ export const GROUPED = {
   byRole: bounded('grouped-role', (db, ctx) => teamMembers(db, ctx).groupBy('members.role'), {
     filters: { name: filter.select('members.name', ['Ada', 'Alan', 'Grace', 'Edsger']) },
   }),
+  // Grouped by a column that is no primary key: the key is on its own table, and yet not one row per group.
+  perTeam: bounded(
+    'grouped-per-team',
+    (db) =>
+      db
+        .selectFrom('members')
+        .groupBy('members.team_id')
+        .having((eb) => eb(eb.fn.countAll(), '<', 3)),
+    {
+      key: 'members.team_id',
+      columns: { id: column('members.team_id').sortable() },
+      filters: { role: filter.select('members.role', ['admin', 'member']) },
+    },
+  ),
+  // A key that is not the grouped column, though the group determines it.
+  byName: grouped('grouped-by-name', smallTeams, { key: { column: 'teams.name', type: 'string' } }),
+  aliased: grouped(
+    'grouped-aliased',
+    (db) =>
+      db
+        .selectFrom('teams as t')
+        .innerJoin('members', 'members.team_id', 't.id')
+        .groupBy('t.id')
+        .having((eb) => eb(eb.fn.count('members.id'), '<', 3)),
+    {
+      key: 't.id',
+      columns: { id: column('t.id' as never).sortable(), name: column('t.name' as never).sortable() },
+      filters: {
+        name: filter.select('t.name' as never, ['Team one', 'Team two']),
+        owns: filter.has('members', ['admin'], { column: 'role' }),
+      },
+    },
+  ),
+  // The key and a filtered column without a table, in a query with a join.
+  unqualified: grouped(
+    'grouped-unqualified',
+    (db) =>
+      db
+        .selectFrom('teams')
+        .innerJoin(
+          db.selectFrom('members').select(['members.team_id as member_team', 'members.role']).as('m'),
+          'm.member_team',
+          'teams.id',
+        )
+        .groupBy('teams.id')
+        .having((eb) => eb(eb.fn.count('m.member_team'), '<', 3)),
+    {
+      key: 'id',
+      columns: { id: column('id' as never).sortable(), name: column('teams.name').sortable() },
+      filters: { role: filter.select('role' as never, ['admin', 'member']) },
+    },
+  ),
+  twoFroms: grouped(
+    'grouped-two-froms',
+    (db) =>
+      db
+        .selectFrom(['teams', 'members'])
+        .whereRef('members.team_id', '=', 'teams.id')
+        .groupBy('teams.id')
+        .having((eb) => eb(eb.fn.count('members.id'), '<', 3)),
+    { filters: { name: filter.select('teams.name', ['Team one', 'Team two']), role: filter.select('role' as never, ['admin']) } },
+  ),
+  // `member_tags` has the primary key `(team_id, tag)`: one of the two names no row, both do.
+  partOfKey: bounded(
+    'grouped-part-of-key',
+    (db) =>
+      db
+        .selectFrom('member_tags')
+        .groupBy('member_tags.team_id')
+        .having((eb) => eb(eb.fn.countAll(), '<', 3)),
+    {
+      key: 'member_tags.team_id',
+      columns: { id: column('member_tags.team_id' as never).sortable() },
+      filters: { note: filter.select('member_tags.note' as never, ['a', 'b']) },
+    },
+  ),
+  wholeKey: bounded(
+    'grouped-whole-key',
+    (db) =>
+      db
+        .selectFrom('member_tags')
+        .groupBy(['member_tags.team_id', 'member_tags.tag'])
+        .having((eb) => eb(eb.fn.countAll(), '<', 3)),
+    {
+      key: { column: 'member_tags.tag', type: 'string' },
+      columns: { id: column('member_tags.team_id' as never).sortable(), tag: column('member_tags.tag' as never) },
+      filters: { note: filter.select('member_tags.note' as never, ['a', 'b']) },
+    },
+  ),
+  // A to-one join whose primary key is grouped by too.
+  toOne: bounded(
+    'grouped-to-one',
+    (db, ctx) =>
+      teamMembers(db, ctx)
+        .innerJoin('teams', 'teams.id', 'members.team_id')
+        .groupBy(['members.id', 'teams.id'])
+        .having((eb) => eb(eb.fn.countAll(), '>', 0)),
+    { filters: { team: filter.select('teams.name', ['Team one', 'Team two']) } },
+  ),
+  // MySQL alone takes a `having()` that reads single rows without `groupBy()` — on a column the statement selects.
+  rowHaving: bounded(
+    'grouped-row-having',
+    (db, ctx) => teamMembers(db, ctx).having('members.role' as never, '=', 'member' as never),
+    {
+      columns: {
+        id: column('members.id').sortable(),
+        name: column('members.name').sortable(),
+        role: column('members.role'),
+      },
+      filters: { name: filter.select('members.name', ['Ada', 'Alan', 'Grace']) },
+    },
+  ),
   // `having()` without `groupBy()`: all rows are one group.
   ungrouped: bounded('grouped-none', (db, ctx) => teamMembers(db, ctx).having((eb) => eb(eb.fn.countAll(), '>', 0))),
 } as const;
@@ -1012,6 +1137,15 @@ const roleColumns = {
 export const ROLE_UNIONS = {
   // For a user who may not see e-mails, one value goes and `name` comes: the other part's e-mail lands under `name`.
   added: roleUnion('union-added', { ...roleColumns, name: column('members.name') }),
+  // The table gives the first part its names, which are the other part's: nothing is changed by position.
+  firstSelectsNothing: bounded(
+    'union-first-selects-nothing',
+    (db, ctx) => teamMembers(db, ctx).union(teamMembers(db, ctx).select(['members.id', 'members.name'])),
+    {
+      columns: { id: column('members.id').sortable(), name: column('members.name') },
+      pagination: { perPage: 10, cursor: true },
+    },
+  ),
   // Nothing to add: only the hidden value goes.
   leftOut: roleUnion('union-left-out', roleColumns),
 } as const;
@@ -1604,6 +1738,12 @@ export async function tableApp(
         table.string('formula');
       }),
   });
+  // A composite primary key, for the grouped shapes: by hand, the schema builder declares one column.
+  for (const statement of [
+    sql`create table member_tags (team_id integer not null, tag varchar(20) not null, note varchar(20) not null, primary key (team_id, tag))`,
+    sql`insert into member_tags (team_id, tag, note) values (1, 'x', 'a'), (1, 'y', 'b'), (1, 'z', 'b'), (2, 'x', 'a')`,
+  ])
+    await statement.execute(connections.get());
   const queries: QueryEvent[] = [];
 
   connections.onQuery((query) => void queries.push(query));

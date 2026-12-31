@@ -374,28 +374,60 @@ describe('rows.ts', () => {
     );
     const matched = await (await opened.view()).matching([]);
 
-    expect(() => matched.rows(['email'])).toThrow(`Table "protected": the column 'email' is not visible to this request.`);
+    await expect(async () => matched.rows(['email'])).rejects.toThrow(
+      `Table "protected": the column 'email' is not visible to this request.`,
+    );
   });
 });
 
 describe.each(drivers)('a grouped base query (%s)', (driver) => {
-  // [the call, the table, what the refusal says, the call]
+  // [the call, the table, what the refusal says, the path, the query]
   it.each([
     ...(['page', 'file', 'all matching'] as const).flatMap((path) => [
       [`a filter on a joined column, ${path}`, GROUPED.having, 'having()', path, { 'filter[role]': 'admin' }] as const,
       [`a search over a joined column, ${path}`, GROUPED.searchJoined, 'having()', path, { search: 'ada' }] as const,
       [`a has filter of a joined table, ${path}`, GROUPED.hasJoined, 'having()', path, { 'filter[team]': 'Team one' }] as const,
       [
-        `an own filter, grouped by another column, ${path}`,
-        GROUPED.byRole,
-        'groupBy()',
+        `a filter on the key's table, not grouped by its primary key, ${path}`,
+        GROUPED.perTeam,
+        'having()',
         path,
-        { 'filter[name]': 'Grace' },
+        { 'filter[role]': 'admin' },
       ] as const,
-      [`a filter after having() alone, ${path}`, GROUPED.ungrouped, 'having()', path, { 'filter[role]': 'member' }] as const,
+      [
+        `an unqualified joined column, ${path}`,
+        GROUPED.unqualified,
+        driver === 'sqlite' ? 'groupBy()' : 'having()',
+        path,
+        { 'filter[role]': 'admin' },
+      ] as const,
+      [`an unqualified column of two froms, ${path}`, GROUPED.twoFroms, 'having()', path, { 'filter[role]': 'admin' }] as const,
+      [`a primary key named in part, ${path}`, GROUPED.partOfKey, 'having()', path, { 'filter[note]': 'a' }] as const,
     ]),
-    ['a chosen key, grouped by another column', GROUPED.byRole, 'groupBy()', 'keys', {}] as const,
-    ['a row action, grouped by another column', GROUPED.byRole, 'groupBy()', 'action', {}] as const,
+    // Postgres and MySQL (`ONLY_FULL_GROUP_BY`) refuse an undetermined key themselves; SQLite reads any row of the group.
+    ...(driver === 'sqlite'
+      ? [
+          ...(['page', 'file', 'all matching'] as const).flatMap((path) => [
+            [
+              `an own filter, grouped by another column, ${path}`,
+              GROUPED.byRole,
+              'groupBy()',
+              path,
+              { 'filter[name]': 'Grace' },
+            ] as const,
+            [
+              `a filter after having() alone, ${path}`,
+              GROUPED.ungrouped,
+              'having()',
+              path,
+              { 'filter[role]': 'member' },
+            ] as const,
+          ]),
+          ['a chosen key, grouped by another column', GROUPED.byRole, 'groupBy()', 'keys', {}] as const,
+          ['a row action, grouped by another column', GROUPED.byRole, 'groupBy()', 'action', {}] as const,
+          ['a chosen key that names no table', GROUPED.unqualified, 'groupBy()', 'keys', {}] as const,
+        ]
+      : []),
   ])('refuses %s', async (_call, table, part, path, query) => {
     await app(driver);
     await refused(part, () => call(table, path, query, 3));
@@ -408,9 +440,42 @@ describe.each(drivers)('a grouped base query (%s)', (driver) => {
     ['a search over an own column, over having()', GROUPED.having, { search: 'two' }, [2]],
     ['a has filter of the own table, over having()', GROUPED.having, { 'filter[owns]': 'admin' }, [2]],
     ['a filter on a joined column without having()', GROUPED.plain, { 'filter[role]': 'member' }, [1]],
+    ['no filter, a key the group determines', GROUPED.byName, {}, [2]],
+    ['a filter, a key the group determines', GROUPED.byName, { 'filter[name]': 'Team two' }, [2]],
+    ['a filter on an aliased key table', GROUPED.aliased, { 'filter[name]': 'Team two' }, [2]],
+    ['a has filter of an aliased key table', GROUPED.aliased, { 'filter[owns]': 'admin' }, [2]],
+    ['no filter, an unqualified key', GROUPED.unqualified, {}, [2]],
+    ['a filter on the grouped table among two froms', GROUPED.twoFroms, { 'filter[name]': 'Team two' }, [2]],
+    ['a filter over a whole composite primary key', GROUPED.wholeKey, { 'filter[note]': 'a' }, [1, 2]],
+    ['a filter on a to-one table grouped by its primary key', GROUPED.toOne, { 'filter[team]': 'Team one' }, [1, 2, 3, 4]],
   ] as const)('reads %s', async (_case, table, query, ids) => {
     await app(driver);
     sameEverywhere(await everyPath(table, ADA, 1, query), ids);
+  });
+
+  it('looks up a key the group determines, though it is not the grouped column', async () => {
+    await app(driver);
+    expect(await post(GROUPED.byName, 'bulk', ADA, 1, { keys: ['Team one', 'Team two'] })).toMatchObject({
+      status: 200,
+      ids: [2],
+      body: { done: 1, missing: 1 },
+    });
+    expect(await post(GROUPED.byName, 'action', ADA, 1, { key: 'Team two' })).toMatchObject({ status: 200, ids: [2] });
+  });
+
+  // The server's own rule proves the key; SQLite has none, and the table cannot tell which table `id` names.
+  it.runIf(driver !== 'sqlite')('looks up an unqualified key where the server checks the grouping', async () => {
+    await app(driver);
+    expect(await post(GROUPED.unqualified, 'action', ADA, 1, { key: 2 })).toMatchObject({ status: 200, ids: [2] });
+  });
+
+  // No offset page: its count replaces the select list, and MySQL then no longer finds the column `having()` reads.
+  it.runIf(driver === 'mysql')('filters after a having() that reads single rows, without groupBy()', async () => {
+    await app(driver);
+    const query = { 'filter[name]': 'Alan' };
+
+    expect(await csvRead(GROUPED.rowHaving, ADA, 1, query)).toEqual({ status: 200, ids: [2] });
+    expect(await bulkAll(GROUPED.rowHaving, ADA, 1, query)).toEqual({ status: 200, ids: [2] });
   });
 
   it('looks a key up among the groups having() keeps', async () => {
@@ -426,6 +491,20 @@ describe.each(drivers)('a grouped base query (%s)', (driver) => {
 });
 
 describe.each(drivers)('a set operation whose other parts do not follow (%s)', (driver) => {
+  // Postgres and MySQL take no table name in the order of a union, which "all matching" sorts by.
+  it.runIf(driver === 'sqlite')('gives "all matching" over a union whose first part selects nothing its rows', async () => {
+    await app(driver);
+    expect(await bulkAll(ROLE_UNIONS.firstSelectsNothing, ADA, 1)).toEqual({ status: 200, ids: [1, 2, 3, 4] });
+  });
+
+  it('reads a union whose first part selects nothing', async () => {
+    await app(driver);
+    const table = ROLE_UNIONS.firstSelectsNothing;
+
+    expect(await pageRead(table, ADA, 1)).toEqual({ status: 200, ids: [1, 2, 3, 4] });
+    expect(await csvRead(table, ADA, 1)).toEqual({ status: 200, ids: [1, 2, 3, 4] });
+  });
+
   it.each(
     (
       [
@@ -439,5 +518,40 @@ describe.each(drivers)('a set operation whose other parts do not follow (%s)', (
   )('refuses %s: %s', async (_what, path, table, user) => {
     await app(driver);
     await refused('the other parts of its set operation', () => call(table, path, {}, 1, user));
+  });
+});
+
+describe.each(drivers)("a raw OR in the base query's where() (%s)", (driver) => {
+  // The base query's rows are 1, 2, 3 and 9.
+  const table = BOUNDED.rawOr;
+
+  it('gives a row action exactly the row it names', async () => {
+    await app(driver);
+    expect(await post(table, 'action', ADA, 1, { key: 2 })).toMatchObject({ status: 200, ids: [2] });
+    expect(await post(table, 'action', ADA, 1, { key: 4 })).toMatchObject({ status: 404, ids: [] });
+  });
+
+  it('gives a bulk action exactly the chosen rows', async () => {
+    await app(driver);
+    const chosen = await post(table, 'bulk', ADA, 1, { keys: [2, 9] });
+
+    expect([...chosen.ids].sort()).toEqual([2, 9]);
+    expect(chosen.body).toMatchObject({ done: 2, missing: 0 });
+    expect(await post(table, 'bulk', ADA, 1, { keys: [4] })).toMatchObject({ status: 200, ids: [], body: { missing: 1 } });
+  });
+
+  it.each([
+    ['a filter', { 'filter[role]': 'member' }, [2, 3]],
+    ['the search', { search: 'gr' }, [3]],
+    ['nothing', {}, [1, 2, 3, 9]],
+  ] as const)('narrows by %s', async (_what, query, ids) => {
+    await app(driver);
+    sameEverywhere(await everyPath(table, ADA, 1, query), ids);
+  });
+
+  it("puts the search's own OR into parentheses too", async () => {
+    await app(driver);
+    expect((await pageRead(table, ADA, 1, { search: 'gr' })).status).toBe(200);
+    expect(rowsRead().filter((sql) => / and \(lower\(.* or lower\(.*\)/.test(sql)).length).toBeGreaterThan(0);
   });
 });

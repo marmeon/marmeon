@@ -2,7 +2,9 @@ import type { Gate, PolicyClass } from '@marmeon/auth';
 import { sql, type Connection, type SelectQuery } from '@marmeon/database';
 import {
   driverOf,
+  groupWhere,
   leaveOutSelections,
+  partNamesOf,
   rowBoundsOf,
   selectedExpression,
   selectionsOf,
@@ -47,18 +49,27 @@ interface ResolvedOptions {
   readonly allowed: ReadonlySet<string>;
 }
 
-/** What `DataTables` reads of the schema's metadata to check a relation filter: the relations and the columns (without the secret ones) of each table. */
+/** What `DataTables` reads of the schema's metadata: the relations, the columns (without the secret ones) and the primary key of each table. */
 export interface RelationMetadata {
   readonly fresh: boolean;
-  readonly relations: { get(table: string): ReadonlyMap<string, { readonly table: string }> | undefined };
+  readonly relations: {
+    get(table: string): ReadonlyMap<string, { readonly table: string; readonly localKey: string }> | undefined;
+  };
   readonly columns: { get(table: string): readonly string[] | undefined };
+  readonly primaryKeys: { get(table: string): readonly string[] | undefined };
+}
+
+/** A column a condition reads: its name, and the name the query gives its table — `undefined` when the reference names none. */
+interface ColumnRead {
+  readonly table: string | undefined;
+  readonly column: string;
 }
 
 /**
  * Per `has` filter of a definition, once it was checked against the schema: the related-table column it compares with, qualified
- * (`profile_links.label`), and the name the query gives the table that has the relation.
+ * (`profile_links.label`), and the column of the query's own table the relation matches on.
  */
-const CHECKED = new WeakMap<TableDefinition, ReadonlyMap<string, { readonly column: string; readonly owner: string }>>();
+const CHECKED = new WeakMap<TableDefinition, ReadonlyMap<string, { readonly column: string; readonly own: ColumnRead }>>();
 
 /** The way out every refusal of a query's shape names. */
 const DERIVED = "db.selectFrom(query.select([…]).as('rows'))";
@@ -104,34 +115,26 @@ class OpenTable {
 
     if (CHECKED.has(definition)) return;
     const filters = Object.entries(definition.filters).filter(([, entry]) => entry.type === 'has');
-    const qualified = new Map<string, { column: string; owner: string }>();
+    const qualified = new Map<string, { column: string; own: ColumnRead }>();
 
     if (filters.length > 0) {
-      const metadata = services.metadata?.();
+      const metadata = await schemaOf(services);
 
       if (!metadata)
         throw new Error(
           `Table "${definition.name}": filter.has() needs the schema's metadata, which this DataTables was built without.`,
         );
-      if (!metadata.fresh) await sql`select 1`.execute(services.db);
       const node = (
         definition.query(services.db, ctx, services.resolve) as unknown as { toOperationNode(): any }
       ).toOperationNode();
-      // Each table of the query, and the name the query gives it.
-      const tables = [...(node.from?.froms ?? []), ...(node.joins ?? []).map((join: any) => join.table)].flatMap(
-        (item: any): { table: string; as: string }[] => {
-          const table: unknown = (item?.table ?? item?.node?.table)?.identifier?.name;
-
-          return typeof table === 'string' ? [{ table, as: item.alias?.name ?? table }] : [];
-        },
-      );
+      const tables = tablesOf(node);
 
       for (const [name, entry] of filters) {
         const where = `Table "${definition.name}": the filter '${name}' (filter.has('${entry.ref}'))`;
         const found = tables.flatMap(({ table, as }) => {
           const relation = metadata.relations.get(table)?.get(entry.ref);
 
-          return relation ? [{ table: relation.table, owner: as }] : [];
+          return relation ? [{ table: relation.table, own: { table: as, column: relation.localKey } }] : [];
         });
 
         if (found.length !== 1) {
@@ -149,7 +152,7 @@ class OpenTable {
           );
         }
 
-        qualified.set(name, { column: `${related}.${column}`, owner: found[0]!.owner });
+        qualified.set(name, { column: `${related}.${column}`, own: found[0]!.own });
       }
     }
 
@@ -282,17 +285,19 @@ class TableView {
   }
 
   /** The row with this (parsed) key in the base query — no filter state. */
-  rowWithKey(key: string | number): SelectQuery<any, any, Row> {
+  async rowWithKey(key: string | number): Promise<SelectQuery<any, any, Row>> {
     const { definition } = this.#scope;
+    const query = await narrowableQuery(this.#scope, this.columns);
 
-    return project(definition, narrowableQuery(this.#scope, this.columns), this.columns).where(definition.key, '=', key).limit(1);
+    return project(definition, query, this.columns).where(definition.key, '=', key).limit(1);
   }
 
   /** The rows with these (parsed) keys in the base query — no filter state. */
-  rowsWithKeys(keys: readonly (string | number)[]): SelectQuery<any, any, Row> {
+  async rowsWithKeys(keys: readonly (string | number)[]): Promise<SelectQuery<any, any, Row>> {
     const { definition } = this.#scope;
+    const query = await narrowableQuery(this.#scope, this.columns);
 
-    return project(definition, narrowableQuery(this.#scope, this.columns), this.columns).where(definition.key, 'in', keys);
+    return project(definition, query, this.columns).where(definition.key, 'in', keys);
   }
 
   /** Verifies the relations, parses the state strictly and checks it against this view (400) — then its rows. */
@@ -325,7 +330,7 @@ class MatchingRows {
    * A limit of the base query is still in this query, and a caller's `limit()` would replace it: this one is for a caller that
    * wraps it, `inOrder()` for one that limits.
    */
-  rows(names?: readonly string[]): SelectQuery<any, any, Row> {
+  async rows(names?: readonly string[]): Promise<SelectQuery<any, any, Row>> {
     const { definition } = this.#scope;
     let used = this.#view.columns;
 
@@ -343,12 +348,12 @@ class MatchingRows {
       });
     }
 
-    return project(definition, filteredQuery(this.#scope, this.state, this.#view, used), used);
+    return project(definition, await filteredQuery(this.#scope, this.state, this.#view, used), used);
   }
 
   /** `rows()` in the state's order, then the key. */
-  inOrder(): SelectQuery<any, any, Row> {
-    return ordered(this.#scope.definition, this.rows(), this.state, driverOf(this.#scope.services.db));
+  async inOrder(): Promise<SelectQuery<any, any, Row>> {
+    return ordered(this.#scope.definition, await this.rows(), this.state, driverOf(this.#scope.services.db));
   }
 }
 
@@ -384,29 +389,33 @@ function baseQuery({ services, definition, ctx }: Scope, used: Columns): SelectQ
     Object.values(definition.columns).flatMap((col) => (selected.has(col.ref) && !shown.has(col) ? [col.ref] : [])),
   );
 
-  assertWholeSet(definition, query, hidden.size > 0);
-
   return leaveOutSelections(query, hidden);
 }
 
 /** The base query, for a caller that adds a condition of its own. */
-function narrowableQuery(scope: Scope, used: Columns): SelectQuery<any, any, any> {
+async function narrowableQuery(scope: Scope, used: Columns): Promise<SelectQuery<any, any, any>> {
   const query = baseQuery(scope, used);
 
   assertNarrowable(scope.definition, query);
-  assertGroupNarrowable(scope.definition, query, []);
+  await assertGroupNarrowable(scope, query, []);
 
-  return query;
+  return groupWhere(query);
 }
 
 /** The base query with the state's filters and search — on visible columns and filters only (checked before). */
-function filteredQuery(scope: Scope, state: TableState, view: TableView, used: Columns): SelectQuery<any, any, any> {
+async function filteredQuery(
+  scope: Scope,
+  state: TableState,
+  view: TableView,
+  used: Columns,
+): Promise<SelectQuery<any, any, any>> {
   const { services, definition } = scope;
   const base = baseQuery(scope, used);
-  let query = base;
+  // What a condition is added to: the base query's own `where()` stays one operand.
+  const whole = groupWhere(base);
+  let query = whole;
   const selected = selectedBy(query);
-  // The tables whose columns the conditions read.
-  const read: (string | undefined)[] = [];
+  const read: ColumnRead[] = [];
 
   for (const [name, value] of Object.entries(state.filters)) {
     const entry = definition.filters[name]!;
@@ -418,7 +427,7 @@ function filteredQuery(scope: Scope, state: TableState, view: TableView, used: C
 
       if (checked === undefined)
         throw new Error(`Table "${definition.name}": the filter '${name}' was not checked against the schema.`);
-      read.push(checked.owner);
+      read.push(checked.own);
       query = query.whereHas(entry.ref as never, ((related: any) => related.where(checked.column, '=', value)) as never);
       continue;
     }
@@ -429,7 +438,7 @@ function filteredQuery(scope: Scope, state: TableState, view: TableView, used: C
       );
     }
 
-    read.push(qualifierOf(entry.ref));
+    read.push(columnOf(entry.ref));
 
     if (entry.type === 'select') {
       query = query.where(entry.ref, '=', value);
@@ -457,7 +466,7 @@ function filteredQuery(scope: Scope, state: TableState, view: TableView, used: C
     const pattern = `%${state.search.toLowerCase().replace(/[!%_]/g, (c) => `!${c}`)}%`;
     const text = textType(driverOf(services.db));
 
-    read.push(...searched.map(([, col]) => qualifierOf(col.ref)));
+    read.push(...searched.map(([, col]) => columnOf(col.ref)));
 
     query = query.where((eb) =>
       eb.or(searched.map(([, col]) => sql<boolean>`lower(cast(${sql.ref(col.ref)} as ${text})) like ${pattern} escape '!'`)),
@@ -465,10 +474,9 @@ function filteredQuery(scope: Scope, state: TableState, view: TableView, used: C
   }
 
   // Only when a filter or the search added a condition: without one, a cursor page or a file reads exactly the base query's rows.
-  if (query !== base) {
-    assertNarrowable(definition, base);
-    assertGroupNarrowable(definition, base, read);
-  }
+  if (query === whole) return base;
+  assertNarrowable(definition, base);
+  await assertGroupNarrowable(scope, base, read);
 
   return query;
 }
@@ -511,12 +519,14 @@ function project(definition: TableDefinition, query: SelectQuery<any, any, any>,
   const selected = selectedBy(query);
   const columns = used.filter(([, col]) => !selected.has(col.ref));
 
-  assertWholeSet(definition, query, columns.length > 0 || !keyCovered);
-
-  return query.select((eb) => [
+  const projected = query.select((eb) => [
     ...columns.map(([alias, col]) => eb.ref(col.ref).as(alias)),
     ...(keyCovered ? [] : [eb.ref(definition.key).as(keyName)]),
   ]);
+
+  assertPartsMatch(definition, projected);
+
+  return projected;
 }
 
 function selectedBy(query: SelectQuery<any, any, any>): ReadonlySet<string> {
@@ -574,63 +584,103 @@ function assertNarrowable(definition: TableDefinition, query: SelectQuery<any, a
 function refuseBounds(definition: TableDefinition, parts: readonly string[]): void {
   if (parts.length > 0) {
     throw new Error(
-      `Table "${definition.name}": its query has ${parts.join(' and ')}, and the table's filters, keys and pages would run before or instead of it: rows the query leaves out would show and could be acted on. ${derivedAdvice()}`,
+      `Table "${definition.name}": its query has ${parts.join(' and ')}, and the table's filters, keys and pages would run before or instead of it: rows the query leaves out would show and could be acted on. ${derivedAdvice(/union|intersect|except/.test(parts.join()))}`,
     );
   }
 }
 
-function derivedAdvice(): string {
-  return `Select from it as a derived table, ${DERIVED}, with every column the table uses, and name the key and the columns 'rows.<column>'.`;
+/** The way out: the query as a derived table — the parts of a set operation have to select the columns themselves. */
+function derivedAdvice(set: boolean): string {
+  const rows = "and name the key and the columns 'rows.<column>'.";
+
+  return set
+    ? `Let every part select all columns itself, under the same names in the same order, then select from it as a derived table, db.selectFrom(query.as('rows')), ${rows}`
+    : `Select from it as a derived table, ${DERIVED}, with every column the table uses, ${rows}`;
+}
+
+/** The tables of a query's `from` and joins, each with the name the query gives it. */
+function tablesOf(node: any): { table: string; as: string }[] {
+  return [...(node.from?.froms ?? []), ...(node.joins ?? []).map((join: any) => join.table)].flatMap((item: any) => {
+    const table: unknown = (item?.table ?? item?.node?.table)?.identifier?.name;
+
+    return typeof table === 'string' ? [{ table, as: (item.alias?.name ?? table) as string }] : [];
+  });
+}
+
+/** The schema's metadata, loaded if it is not fresh; `undefined` for a `DataTables` built without it. */
+async function schemaOf({ db, metadata }: RowServices): Promise<RelationMetadata | undefined> {
+  const schema = metadata?.();
+
+  if (schema && !schema.fresh) await sql`select 1`.execute(db);
+
+  return schema;
 }
 
 /**
- * Refuses a condition on a grouped query unless it keeps or drops whole groups: the query is grouped by the key, and with `having()`
- * the condition reads the key's own table only — on another, it would run first and change what the group counts. `read` names the
- * tables of the columns the condition reads, none for a key.
+ * Refuses on a grouped query what cannot be shown to keep or drop whole groups. A column is safe when `groupBy()` names it, or names
+ * the whole primary key of its table: then a group holds one value of it.
+ *
+ * - With `having()`, a filter or the search reads safe columns only: a condition runs first and would change what a group counts.
+ * - The key is safe on SQLite and an unknown driver, which answer for any row of a group. Postgres and MySQL refuse such a query
+ *   themselves (MySQL by `ONLY_FULL_GROUP_BY`, which every session is set up and checked with: `SQL_MODE` in mysql-lease.ts).
  */
-function assertGroupNarrowable(
-  definition: TableDefinition,
+async function assertGroupNarrowable(
+  { services, definition }: Scope,
   query: SelectQuery<any, any, any>,
-  read: readonly (string | undefined)[],
-): void {
-  const { groupBy, having, from, joins } = query.toOperationNode() as any;
+  read: readonly ColumnRead[],
+): Promise<void> {
+  const node = query.toOperationNode() as any;
 
-  if (!groupBy && !having) return;
-  const refuse = (why: string) => {
-    throw new Error(`Table "${definition.name}": its query has ${why} ${derivedAdvice()}`);
+  if (!node.groupBy && !node.having) return;
+  const driver = driverOf(services.db);
+  const key = driver === 'pgsql' || driver === 'mysql' ? [] : [columnOf(definition.key)];
+  // A name without a table is that of the only table, where there is one.
+  const [first] = node.from?.froms ?? [];
+  const only: string | undefined =
+    node.from?.froms.length === 1 && !node.joins?.length ? (first.alias?.name ?? first.table?.identifier.name) : undefined;
+  const grouped: ColumnRead[] = (node.groupBy?.items ?? []).flatMap(({ groupBy: item }: any) =>
+    item.kind === 'ReferenceNode' && item.column.kind === 'ColumnNode'
+      ? [{ table: item.table?.table.identifier.name ?? only, column: item.column.column.name }]
+      : [],
+  );
+  const named = (table: string | undefined, column: string) =>
+    grouped.some((item) => item.table === table && item.column === column);
+  const unnamed = [...key, ...(node.having && node.groupBy ? read : [])].filter(
+    ({ table, column }) => !named(table ?? only, column),
+  );
+
+  if (unnamed.length === 0) return;
+  const schema = await schemaOf(services);
+  // A `with()` of a table's name is not that table.
+  const ctes = new Set((node.with?.expressions ?? []).map((cte: any) => cte.name.table.table.identifier.name));
+  const tables = tablesOf(node).filter(({ table }) => !ctes.has(table));
+  const pinned = (name: string | undefined) => {
+    const table = tables.find((item) => item.as === name)?.table;
+    const primary = table === undefined ? undefined : schema?.primaryKeys.get(table);
+
+    return primary !== undefined && primary.every((column) => named(name, column));
   };
-  const byKey = groupBy?.items.some(({ groupBy: item }: any) => {
-    // A plain column alone can be told to be the key.
-    if (item.kind !== 'ReferenceNode' || item.column.kind !== 'ColumnNode') return false;
-    const table: string | undefined = item.table?.table.identifier.name;
-    const column: string = item.column.column.name;
+  const loose = unnamed.find(({ table }) => !pinned(table ?? only));
 
-    return sameColumn(table === undefined ? column : `${table}.${column}`, definition.key);
-  });
+  if (!loose) return;
+  const column = loose.table === undefined ? loose.column : `${loose.table}.${loose.column}`;
+  const why = key.some((item) => item.column === loose.column && item.table === loose.table)
+    ? `${node.groupBy ? 'groupBy()' : 'having() without groupBy()'}, which does not give one row per '${column}': a key, a filter or the search would pick rows inside a group. Add the key to groupBy() when each group has one value of it; in a query with a join, the key, the columns and groupBy() name their table.`
+    : `having(), and a filter or the search reads ${column}, which may differ within a group: it would run before having() and change what the group counts. Add it to groupBy() when each group has one value of it.`;
 
-  if (!byKey) {
-    refuse(
-      `${groupBy ? "groupBy() without the table's key" : 'having() without groupBy()'}, so a filter, the search or a key would pick rows inside a group.`,
-    );
-  }
-
-  const own = qualifierOf(definition.key);
-  const oneTable = !joins?.length && from?.froms.length === 1;
-
-  if (having && !oneTable && read.some((table) => table === undefined || table !== own)) {
-    refuse(
-      "having(), and a filter or the search on another table's column would run before it and change what each group counts.",
-    );
-  }
+  throw new Error(`Table "${definition.name}": its query has ${why} Or else: ${derivedAdvice(false)}`);
 }
 
-/** Refuses to change the columns of a set operation: only its first part would follow, and the parts match by position. */
-function assertWholeSet(definition: TableDefinition, query: SelectQuery<any, any, any>, changed: boolean): void {
-  const parts = rowBoundsOf(query).shapes.filter((part) => part !== 'distinctOn()');
+/** Refuses a set operation whose parts do not name the same columns in the same order: they match by position. */
+function assertPartsMatch(definition: TableDefinition, query: SelectQuery<any, any, any>): void {
+  const [first, ...others] = partNamesOf(query);
+  const matches = others.every(
+    (names) => names.length === first!.length && names.every((name, at) => name !== undefined && name === first![at]),
+  );
 
-  if (changed && parts.length > 0) {
+  if (!matches) {
     throw new Error(
-      `Table "${definition.name}": its query has ${parts.join(' and ')}, and the table would add a column, or leave a hidden one out, in the first part only: the other parts of its set operation do not follow, and columns match by position. ${derivedAdvice()}`,
+      `Table "${definition.name}": the names that its query and the other parts of its set operation select differ or cannot be read, and columns match by position: a value would show under another column's name. ${derivedAdvice(true)}`,
     );
   }
 }
@@ -638,6 +688,10 @@ function assertWholeSet(definition: TableDefinition, query: SelectQuery<any, any
 /** The table a reference names: `members.id` → `members`, nothing for `id`. */
 function qualifierOf(ref: string): string | undefined {
   return ref.includes('.') ? ref.slice(0, ref.lastIndexOf('.')) : undefined;
+}
+
+function columnOf(ref: string): ColumnRead {
+  return { table: qualifierOf(ref), column: ref.slice(ref.lastIndexOf('.') + 1) };
 }
 
 /** Only the visible columns and the key, by name — whatever else a row carries (a select of the base query) stays on the server. */

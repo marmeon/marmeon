@@ -1,7 +1,7 @@
-import { DummyDriver, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler } from 'kysely';
+import { DummyDriver, Kysely, sql, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { secret, type Secret } from './index.ts';
-import { leaveOutSelections, rowBoundsOf, selectedExpression, selectionsOf } from './selections.ts';
+import { groupWhere, leaveOutSelections, partNamesOf, rowBoundsOf, selectedExpression, selectionsOf } from './selections.ts';
 
 interface Tables {
   accounts: { id: number; email: string; password: Secret<string> };
@@ -66,6 +66,54 @@ describe('rowBoundsOf', () => {
     const plain = accounts().where('id', '>', 1).orderBy('id').groupBy('id').distinct();
 
     expect(rowBoundsOf(plain)).toEqual({ limits: [], shapes: [] });
+  });
+});
+
+describe('partNamesOf', () => {
+  const accounts = () => db.selectFrom('accounts').select(['id', 'email as address']);
+
+  it('gives the names of each part by position', () => {
+    // Parts whose names differ, which the types refuse and a cast lets through.
+    const union = accounts().union(db.selectFrom('posts').select(['posts.account_id as id', 'title']) as never);
+
+    expect(partNamesOf(union)).toEqual([
+      ['id', 'address'],
+      ['id', 'title'],
+    ]);
+  });
+
+  it('gives no name for selectAll() or an expression without an alias', () => {
+    const union = accounts().union(db.selectFrom('posts').selectAll() as never);
+    const unnamed = db.selectFrom('posts').select([sql<string>`upper(title)` as never, 'id']);
+    const computed = accounts().union(unnamed as never);
+
+    expect(partNamesOf(union)[1]).toEqual([undefined]);
+    expect(partNamesOf(computed)[1]).toEqual([undefined, 'id']);
+  });
+
+  it('gives nothing for a query without a set operation', () => {
+    expect(partNamesOf(accounts())).toEqual([]);
+  });
+});
+
+describe('groupWhere', () => {
+  it('puts the whole where() in parentheses, so a later condition narrows all of it', () => {
+    const query = db
+      .selectFrom('accounts')
+      .select('id')
+      .where('id', '=', 1)
+      .where(sql<boolean>`id = 2 or id = 3`);
+
+    expect(groupWhere(query).where('id', '=', 4).compile()).toMatchObject({
+      sql: 'select "id" from "accounts" where ("id" = ? and id = 2 or id = 3) and "id" = ?',
+      parameters: [1, 4],
+    });
+  });
+
+  it('gives the same query back without a where()', () => {
+    const query = db.selectFrom('accounts').select('id');
+
+    expect(groupWhere(query)).toBe(query);
   });
 });
 

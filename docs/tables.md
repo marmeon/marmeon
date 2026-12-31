@@ -80,32 +80,38 @@ query: (db: Database<'members'>, ctx: TableContext<Authenticated, { team: Row<'t
 
 The restriction is a type, as everywhere else: at runtime the table passes the app's connection.
 
-The table adds conditions and limits of its own to this query, and some parts of a query do not respect them. It refuses the
-call, with an error that names the part, instead of showing or changing rows your query leaves out:
+#### Queries the table cannot narrow
 
-- A filter, the search, a row action and the chosen rows of a bulk action add a condition. They are refused when the query has
-  `limit()`, `offset()`, `fetch()`, `distinctOn()`, `union()`, `intersect()` or `except()`, or an `All` form of the last three.
-- An offset page and a bulk action over all matching rows set a limit of their own. They are refused when the query has
-  `limit()`, `offset()` or `fetch()`.
+The table adds conditions and limits of its own to this query. It refuses a call whose condition or limit some part of your query
+would not respect, instead of showing or changing rows the query leaves out. The error names the part.
 
-A grouped query is narrowed safely only when a condition keeps or drops whole groups:
+In the table below, a condition is a filter, the search, a row action or the chosen rows of a bulk action.
 
-- With `groupBy()` that does not include the table's key, or with `having()` and no `groupBy()`, filters, the search, row actions
-  and chosen rows are refused.
-- With `groupBy()` on the key and `having()`, a filter or the search on a column of another table than the key's is refused, and
-  so is a `has` filter on another table's relation. Such a condition runs before `having()` and changes what each group counts.
-  Row actions, chosen rows and conditions on the key's table work.
-- With `groupBy()` on the key and no `having()`, nothing is refused.
+| Your query has | Refused |
+| --- | --- |
+| `limit()`, `offset()`, `fetch()` | every condition, an offset page, a bulk action over all matching rows |
+| `distinctOn()` | every condition |
+| `union()`, `intersect()`, `except()` | every condition |
+| a set operation whose parts end up naming different columns | every call that reads rows |
+| `groupBy()` and `having()` | a filter or the search on a column that may differ within a group |
+| on SQLite, a `groupBy()` or `having()` that does not give one row per key | every condition |
 
-Without a filter or a search, a cursor page and an export still read a query with `limit()`, `offset()` or `fetch()`. A query with
-`distinctOn()` is also read by an offset page and a bulk action over all matching rows. A set operation is read only when the table
-has nothing to change in it: every part already selects the key and all columns under their names, and the request may see every
-value it selects. An offset page over a set operation needs the derived table in any case, and on MySQL so does a bulk action over
-all matching rows.
+A column has one value in a group when `groupBy()` names it, or names the whole primary key of its table. Postgres and MySQL
+refuse a key without that guarantee themselves. A `has` filter counts as a condition on the column its relation matches on.
+
+Add the column to `groupBy()` when each group has one value of it. This is also how a key that is not the primary key gets
+through on SQLite: `.groupBy(['users.id', 'users.uuid'])`. In a query with a join, the column and the key name their table, such
+as `teams.name`.
+
+The parts of a set operation match by position. So every part selects all columns itself, under the same names in the same order,
+and the key needs a `column()` of its own. An offset page over a set operation needs a derived table. On MySQL, so does a bulk
+action over all matching rows.
 
 The table does not see a bound written as raw SQL with `modifyEnd()` or `modifyFront()`, nor an aggregate selected without
-`groupBy()`. The way out for these, and for every refusal above, is to select from the query as a derived table and to name the key
-and the columns after that table:
+`groupBy()`.
+
+The way out is always a derived table. Select from your query with `db.selectFrom(…as('rows'))`, and name the key and the columns
+after it:
 
 ```ts
 query: (db: Database<'members'>, ctx: TableContext<Authenticated>) => {
@@ -117,8 +123,12 @@ key: 'rows.id',
 columns: { name: column('rows.name').sortable().searchable() },
 ```
 
-Select every column that the table and its filters use inside the derived table. [`filter.has()`](#filtering-by-a-relation)
-needs a table with relations, so it does not work on a derived table.
+- Select every column that the table and its filters use inside the derived table.
+- Over a set operation, let each part select them, then use `db.selectFrom(query.as('rows'))`.
+- Over a grouped query, the derived table can hold only grouped columns and aggregates.
+- [`filter.has()`](#filtering-by-a-relation) needs a table with relations, so it does not work on a derived table.
+
+#### What the query receives
 
 The base query gets the connection, the request's context and the request's `resolve`, the same one the table's checks get. A
 service of the container, such as the `Clock` or a class that knows the tenant, is therefore one call away, and the page and every

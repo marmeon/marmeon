@@ -1,12 +1,15 @@
 import {
   AliasNode,
   IdentifierNode,
+  ParensNode,
+  SelectQueryNode,
   type Expression,
   type KyselyPlugin,
   type OperationNode,
   type RootOperationNode,
+  type SqlBool,
 } from 'kysely';
-import { isSecretSelection } from './secret-guard.ts';
+import { isSecretSelection, outputName } from './secret-guard.ts';
 import type { SelectQuery } from './builder.ts';
 
 /**
@@ -67,6 +70,37 @@ export function rowBoundsOf(query: SelectQuery<any, any, any>): {
       ...(node.setOperations ?? []).map(({ operator, all }) => `${operator}${all ? 'All' : ''}()`),
     ],
   };
+}
+
+/**
+ * The names each part of a set operation gives its columns, by position, the query's own part first — nothing without a set
+ * operation. `undefined` stands for a name that cannot be read: `selectAll()`, or an expression without an alias.
+ */
+export function partNamesOf(query: SelectQuery<any, any, any>): readonly (readonly (string | undefined)[])[] {
+  const node = query.toOperationNode();
+
+  if (!node.setOperations?.length) return [];
+  const names = (part: OperationNode): readonly (string | undefined)[] => {
+    if (ParensNode.is(part)) return names(part.node);
+    if (!SelectQueryNode.is(part)) return [undefined];
+
+    return (part.selections ?? []).map(({ selection }) => outputName(selection));
+  };
+
+  return [names(node), ...node.setOperations.map(({ expression }) => names(expression))];
+}
+
+/**
+ * The query with its `where()` in parentheses as a whole, so that a condition added after it narrows all of it: raw SQL with an `or`
+ * would else take the condition into its last alternative.
+ */
+export function groupWhere<Q extends SelectQuery<any, any, any>>(query: Q): Q {
+  const where = query.toOperationNode().where?.where;
+
+  if (where === undefined) return query;
+  const grouped: Expression<SqlBool> = { expressionType: undefined, toOperationNode: () => ParensNode.create(where) };
+
+  return query.clearWhere().where(grouped) as Q;
 }
 
 /** The query without the values it selects under these names — whatever builds on it, as a subquery too. */

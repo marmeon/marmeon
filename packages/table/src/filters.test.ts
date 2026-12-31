@@ -210,6 +210,7 @@ describe.each(drivers)('filters by a relation and by options per request on %s',
           return real.fresh;
         },
         relations: { get: (table: string) => real.relations.get(table) },
+        primaryKeys: { get: (table: string) => real.primaryKeys.get(table) },
         columns: {
           get: (table: string) =>
             table === 'vaults' ? real.columns.get(table)?.filter((name) => name !== 'token') : real.columns.get(table),

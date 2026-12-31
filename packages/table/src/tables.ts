@@ -160,7 +160,7 @@ export class DataTables {
     if (definition.cursor) {
       const sort = state.sort!;
       const result = await cursorPaginate(
-        this.#db.selectFrom(matched.rows().as('table_rows')).selectAll() as SelectQuery<any, any, Row>,
+        this.#db.selectFrom((await matched.rows()).as('table_rows')).selectAll() as SelectQuery<any, any, Row>,
         {
           column: sort.column,
           key: keyName,
@@ -176,7 +176,7 @@ export class DataTables {
       rows = result.data;
       page = { type: 'cursor', perPage: state.perPage, perPageOptions: definition.perPage, nextCursor: result.meta.nextCursor };
     } else {
-      const result = await paginate(this.#db, matched.inOrder(), {
+      const result = await paginate(this.#db, await matched.inOrder(), {
         page: state.page,
         perPage: state.perPage,
       });
@@ -281,7 +281,7 @@ export class DataTables {
     const key = parseKey(definition.keyType, body.key);
 
     if (key === undefined) throw new HttpError(404);
-    const found = await view.rowWithKey(key).executeTakeFirst();
+    const found = await (await view.rowWithKey(key)).executeTakeFirst();
 
     // Not a row of this table for this user — another tenant's, gone, made up: the same 404 either way.
     if (!found) throw new HttpError(404);
@@ -332,7 +332,7 @@ export class DataTables {
       const keys = [...new Set(body.keys.map(String))];
       // Keys that do not parse by the key's type are no rows of the table: counted as missing, never sent to the database.
       const usable = [...new Set(keys.map((key) => parseKey(definition.keyType, key)).filter((key) => key !== undefined))];
-      const found = usable.length === 0 ? [] : await view.rowsWithKeys(usable).execute();
+      const found = usable.length === 0 ? [] : await (await view.rowsWithKeys(usable)).execute();
 
       rows = found.map((row) => view.pick(row));
       missing = keys.length - rows.length;
@@ -340,10 +340,7 @@ export class DataTables {
       // A form without JavaScript sends `all=1` and posts to the bulk URL with the table's query; an action sends `{ all: true, query }`.
       const matched = await view.matching(body.query ? Object.entries(body.query) : new URL(ctx.request.url).searchParams);
       // At most max + 1: one more than allowed says "too many" without counting them all.
-      const found = await matched
-        .inOrder()
-        .limit(entry.limit + 1)
-        .execute();
+      const found = await (await matched.inOrder()).limit(entry.limit + 1).execute();
 
       if (found.length > entry.limit) {
         throw new ValidationError({
@@ -433,7 +430,7 @@ export class DataTables {
     // The file's columns: those of its definition (or all) that this request may see; the query selects the sort column too when the
     // file has none of it (the keyset needs it), and it is never written.
     const names = fileColumns.map(([alias]) => alias);
-    const exported = matched.rows(names);
+    const exported = await matched.rows(names);
     // Before the count and the record: an answer that is no delimiter fails the export with nothing written down.
     const delimiter = await this.#delimiter(entry, ctx);
     const filename = await this.#filename(definition, name, entry, ctx);
