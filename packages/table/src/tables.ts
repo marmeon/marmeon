@@ -9,7 +9,14 @@ import {
   type CursorEncrypter,
   type SelectQuery,
 } from '@marmeon/database';
-import { driverOf, leaveOutSelections, selectedExpression, selectionsOf, unknownDriver } from '@marmeon/database/internal';
+import {
+  driverOf,
+  leaveOutSelections,
+  rowBoundsOf,
+  selectedExpression,
+  selectionsOf,
+  unknownDriver,
+} from '@marmeon/database/internal';
 import { SystemClock, type Clock, type Translator } from '@marmeon/core';
 import { json, RedirectResult, type JsonResult } from '@marmeon/http';
 import { ACTION_HEADER, isConflictResult, isJsonResult, isRedirectResult, PAGE_HEADER } from '@marmeon/http/internal';
@@ -319,10 +326,7 @@ export class DataTables {
 
     if (key === undefined) throw new HttpError(404);
     const keyName = keyNameOf(definition);
-    const found = await project(definition, this.#base(definition, ctx, view.columns), view.columns)
-      .where(definition.key, '=', key)
-      .limit(1)
-      .executeTakeFirst();
+    const found = await this.#rowWithKey(definition, ctx, view, key).executeTakeFirst();
 
     // Not a row of this table for this user — another tenant's, gone, made up: the same 404 either way.
     if (!found) throw new HttpError(404);
@@ -373,12 +377,7 @@ export class DataTables {
       const keys = [...new Set(body.keys.map(String))];
       // Keys that do not parse by the key's type are no rows of the table: counted as missing, never sent to the database.
       const usable = [...new Set(keys.map((key) => parseKey(definition.keyType, key)).filter((key) => key !== undefined))];
-      const found =
-        usable.length === 0
-          ? []
-          : await project(definition, this.#base(definition, ctx, view.columns), view.columns)
-              .where(definition.key, 'in', usable)
-              .execute();
+      const found = usable.length === 0 ? [] : await this.#rowsWithKeys(definition, ctx, view, usable).execute();
 
       rows = (found as Row[]).map((row) => pick(row, view, keyName));
       missing = keys.length - rows.length;
@@ -485,13 +484,14 @@ export class DataTables {
       state.sort && !names.includes(state.sort.column)
         ? [...fileColumns, [state.sort.column, definition.columns[state.sort.column]!] as const]
         : fileColumns;
-    const filtered = this.#filtered(definition, ctx, state, view, selecting);
+    const exported = project(definition, this.#filtered(definition, ctx, state, view, selecting), selecting);
     // Before the count and the record: an answer that is no delimiter fails the export with nothing written down.
     const delimiter = await this.#delimiter(entry, ctx);
     const filename = await this.#filename(definition, name, entry, ctx);
     // Its limit first (one count): an export over it is refused before a byte is streamed — never a file cut short.
+    // The file's own query is counted, not the filtered one with other columns: which rows `distinct()` leaves depends on what is selected.
     const { count } = (await this.#db
-      .selectFrom(filtered.select(sql<number>`1`.as('row')).as('exported'))
+      .selectFrom(exported.as('exported'))
       .select(sql<number | string>`count(*)`.as('count'))
       .executeTakeFirstOrThrow()) as { count: number | string };
 
@@ -522,11 +522,7 @@ export class DataTables {
     // Batch after batch by the key (keyset), never by OFFSET: each goes on after the last row written — in the table's order, then
     // the key — so a row deleted or added meanwhile shifts no later row out of the file or into it twice.
     const keyName = keyNameOf(definition);
-    const rows = this.#db.selectFrom(project(definition, filtered, selecting).as('table_rows')).selectAll() as SelectQuery<
-      any,
-      any,
-      Row
-    >;
+    const rows = this.#db.selectFrom(exported.as('table_rows')).selectAll() as SelectQuery<any, any, Row>;
     const encrypter = this.#encrypter();
     const batch = (cursor: string | null) =>
       cursorPaginate(rows, {
@@ -806,6 +802,27 @@ export class DataTables {
     return leaveOutSelections(query, hidden);
   }
 
+  /** The row with this (parsed) key in the base query. */
+  #rowWithKey(definition: TableDefinition, ctx: HttpContext, view: View, key: string | number) {
+    return project(definition, this.#narrowable(definition, ctx, view), view.columns)
+      .where(definition.key, '=', key)
+      .limit(1);
+  }
+
+  /** The rows with these (parsed) keys in the base query. */
+  #rowsWithKeys(definition: TableDefinition, ctx: HttpContext, view: View, keys: readonly (string | number)[]) {
+    return project(definition, this.#narrowable(definition, ctx, view), view.columns).where(definition.key, 'in', keys);
+  }
+
+  /** The base query, for a caller that adds a condition of its own. */
+  #narrowable(definition: TableDefinition, ctx: HttpContext, view: View): SelectQuery<any, any, any> {
+    const query = this.#base(definition, ctx, view.columns);
+
+    assertNarrowable(definition, query);
+
+    return query;
+  }
+
   /** The base query with the state's filters and search — on visible columns and filters only (checked before). */
   #filtered(
     definition: TableDefinition,
@@ -814,7 +831,8 @@ export class DataTables {
     view: View,
     used: View['columns'] = view.columns,
   ): SelectQuery<any, any, any> {
-    let query = this.#base(definition, ctx, used);
+    const base = this.#base(definition, ctx, used);
+    let query = base;
     const selected = selectedBy(query);
 
     for (const [name, value] of Object.entries(state.filters)) {
@@ -867,6 +885,9 @@ export class DataTables {
         eb.or(searched.map(([, col]) => sql<boolean>`lower(cast(${sql.ref(col.ref)} as ${text})) like ${pattern} escape '!'`)),
       );
     }
+
+    // Only when a filter or the search added a condition: without one, a cursor page or a file reads exactly the base query's rows.
+    if (query !== base) assertNarrowable(definition, base);
 
     return query;
   }
@@ -1091,6 +1112,8 @@ function fileColumnsOf(entry: AnyExport, seen: View['columns']): View['columns']
  * Ordered by the state's sort (NULLs last, either way — the same on SQLite and Postgres), then by the key. On MySQL, a value the base query
  * computes under a name (`withCount(…, { as })`) is ordered by its own expression: MySQL may read a column of that name instead of the name
  * inside the test for NULL that stands for `NULLS LAST`, and refuses the statement otherwise. The rows come in the same order.
+ *
+ * For a caller that sets a limit of its own (an offset page, "all matching"): a query with its own limit is refused, not overwritten.
  */
 function ordered(
   definition: TableDefinition,
@@ -1098,6 +1121,7 @@ function ordered(
   state: TableState,
   driver: 'sqlite' | 'pgsql' | 'mysql' | undefined,
 ): SelectQuery<any, any, Row> {
+  refuseBounds(definition, rowBoundsOf(query).limits);
   const direction = state.sort?.direction ?? 'asc';
   let out = query;
 
@@ -1112,6 +1136,21 @@ function ordered(
   }
 
   return out.orderBy((eb) => eb.ref(definition.key), direction);
+}
+
+/** Refuses a query that a condition added to it would not narrow: it would run before the query's limit, or past a part of it. */
+function assertNarrowable(definition: TableDefinition, query: SelectQuery<any, any, any>): void {
+  const { limits, shapes } = rowBoundsOf(query);
+
+  refuseBounds(definition, [...shapes, ...limits]);
+}
+
+function refuseBounds(definition: TableDefinition, parts: readonly string[]): void {
+  if (parts.length > 0) {
+    throw new Error(
+      `Table "${definition.name}": its query has ${parts.join(' and ')}, and the table's filters, keys and pages would run before or instead of it: rows the query leaves out would show and could be acted on. Select from it as a derived table, db.selectFrom(query.as('rows')), and name the key and the columns 'rows.<column>'.`,
+    );
+  }
 }
 
 /** Only the visible columns and the key, by name — whatever else a row carries (a select of the base query) stays on the server. */

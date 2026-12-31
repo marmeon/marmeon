@@ -1,0 +1,323 @@
+import { Logger } from '@marmeon/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  ansi,
+  BOUNDED,
+  drivers,
+  endpoint,
+  ProtectedTable,
+  tableApp,
+  type TableTestApp,
+  type TestDriver,
+} from './__fixtures__/app.ts';
+import type { DataTable } from './define.ts';
+
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
+let open: TableTestApp | undefined;
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await open?.close();
+  open = undefined;
+});
+
+const ADA = 1; // admin of team 1: sees e-mails
+const ALAN = 2; // member of team 1
+const EDSGER = 4; // the protected table refuses him
+const MALLORY = 9; // team 2
+
+async function app(driver: TestDriver): Promise<TableTestApp> {
+  open = await tableApp(driver);
+
+  return open;
+}
+
+const search = (query: Readonly<Record<string, string>>) => {
+  const text = new URLSearchParams(query).toString();
+
+  return text ? `?${text}` : '';
+};
+
+/** The first cell of each line under the heading (quoted or not): the files of these tables start with the key. */
+const csvIds = (text: string) =>
+  text
+    .split('\r\n')
+    .slice(1)
+    .filter((line) => line !== '')
+    .map((line) => Number(line.split(',')[0]!.replaceAll('"', '')));
+
+interface Read {
+  readonly status: number;
+  readonly ids: readonly number[];
+}
+
+/** What the page, the CSV export and the bulk action over all matching rows give one request. */
+async function everyPath(table: DataTable, user: number, team: number, query: Readonly<Record<string, string>> = {}) {
+  return {
+    page: await pageRead(table, user, team, query),
+    csv: await csvRead(table, user, team, query),
+    bulk: await bulkAll(table, user, team, query),
+  };
+}
+
+async function pageRead(
+  table: DataTable,
+  user: number,
+  team: number,
+  query: Readonly<Record<string, string>> = {},
+): Promise<Read> {
+  const response = await open!.request(`/teams/${team}/${table.definition.name}${search(query)}`, { user });
+  const body = response.status === 200 ? ((await response.json()) as { table: { rows: { id: number }[] } }) : undefined;
+
+  return { status: response.status, ids: body?.table.rows.map((row) => row.id) ?? [] };
+}
+
+async function csvRead(
+  table: DataTable,
+  user: number,
+  team: number,
+  query: Readonly<Record<string, string>> = {},
+  name = 'csv',
+): Promise<Read> {
+  const response = await open!.request(`${endpoint(table, 'export', name, team)}${search(query)}`, { user });
+
+  return { status: response.status, ids: response.status === 200 ? csvIds(await response.text()) : [] };
+}
+
+/** Posts to the bulk action `touch`, or to the row action — `ids` are the rows the handler was given by this call. */
+async function post(table: DataTable, kind: 'action' | 'bulk', user: number, team: number, body: unknown) {
+  const { recorder } = open!;
+
+  recorder.batches.length = 0;
+  recorder.deactivated.length = 0;
+  const response = await open!.request(endpoint(table, kind, kind === 'action' ? 'deactivate' : 'touch', team), {
+    method: 'POST',
+    user,
+    action: true,
+    json: body,
+  });
+  const text = await response.text();
+
+  return {
+    status: response.status,
+    ids: (kind === 'action' ? recorder.deactivated : (recorder.batches.at(-1) ?? [])) as number[],
+    body: response.status === 200 ? (JSON.parse(text) as Record<string, unknown>) : undefined,
+  };
+}
+
+async function bulkAll(
+  table: DataTable,
+  user: number,
+  team: number,
+  query: Readonly<Record<string, string>> = {},
+): Promise<Read> {
+  const { status, ids } = await post(table, 'bulk', user, team, { all: true, query });
+
+  return { status, ids };
+}
+
+const sameEverywhere = (read: Awaited<ReturnType<typeof everyPath>>, ids: readonly number[]) => {
+  expect(read.page).toEqual({ status: 200, ids });
+  expect(read.csv).toEqual({ status: 200, ids });
+  expect(read.bulk).toEqual({ status: 200, ids });
+};
+
+const rowsRead = () => open!.queries.map((query) => ansi(query.sql)).filter((sql) => sql.includes('from "members"'));
+
+/** Nothing of the table's rows was read, no handler ran, nothing was recorded. */
+const nothingDone = () => {
+  expect(open!.recorder.batches).toEqual([]);
+  expect(open!.recorder.deactivated).toEqual([]);
+  expect(open!.recorder.exports).toEqual([]);
+  expect(rowsRead()).toEqual([]);
+};
+
+const everyPathRefuses = async (status: number, user: number, query: Readonly<Record<string, string>> = {}) => {
+  open!.queries.length = 0;
+  open!.recorder.batches.length = 0;
+  const read = await everyPath(ProtectedTable, user, 1, query);
+
+  expect(read).toEqual({ page: { status, ids: [] }, csv: { status, ids: [] }, bulk: { status, ids: [] } });
+  nothingDone();
+};
+
+describe.each(drivers)('a table holds its rows to one scope (%s)', (driver) => {
+  describe('the same rows on the page, in the file and for "all matching"', () => {
+    it("gives the user's team and never another's", async () => {
+      await app(driver);
+      sameEverywhere(await everyPath(ProtectedTable, ADA, 1), [1, 2, 3, 4]);
+    });
+
+    it('gives the other team its own row', async () => {
+      await app(driver);
+      sameEverywhere(await everyPath(ProtectedTable, MALLORY, 2), [9]);
+    });
+
+    it('narrows by a filter', async () => {
+      await app(driver);
+      sameEverywhere(await everyPath(ProtectedTable, ADA, 1, { 'filter[role]': 'member' }), [2, 3, 4]);
+    });
+
+    it('searches the columns the user sees, and only those', async () => {
+      await app(driver);
+      sameEverywhere(await everyPath(ProtectedTable, ADA, 1, { search: 'example.com' }), [1, 2, 3, 4]);
+      sameEverywhere(await everyPath(ProtectedTable, ALAN, 1, { search: 'example.com' }), []);
+    });
+
+    it('refuses forged names before anything is read', async () => {
+      await app(driver);
+
+      const forged: Readonly<Record<string, string>>[] = [
+        { 'filter[password]': 'x' },
+        { 'filter[constructor]': 'x' },
+        { sort: 'password' },
+        { sort: 'members.name' },
+      ];
+
+      for (const query of forged) await everyPathRefuses(400, ADA, query);
+    });
+
+    it('refuses a sort by a hidden column', async () => {
+      await app(driver);
+      await everyPathRefuses(400, ALAN, { sort: 'email' });
+    });
+
+    it('refuses a hidden filter', async () => {
+      await app(driver);
+      await everyPathRefuses(400, ALAN, { 'filter[joined]': '2026-02-01..' });
+      sameEverywhere(await everyPath(ProtectedTable, ADA, 1, { 'filter[joined]': '2026-02-01..' }), [2, 3, 4]);
+    });
+
+    it('refuses a user the table refuses', async () => {
+      await app(driver);
+      await everyPathRefuses(403, EDSGER);
+    });
+
+    it("leaves another team's key out of the chosen rows and answers a 404 to its row action", async () => {
+      await app(driver);
+      const chosen = await post(ProtectedTable, 'bulk', ADA, 1, { keys: [2, 9] });
+
+      expect(chosen).toMatchObject({ status: 200, ids: [2], body: { done: 1, missing: 1 } });
+      expect(await post(ProtectedTable, 'action', ADA, 1, { key: 9 })).toMatchObject({ status: 404, ids: [] });
+    });
+
+    it('never selects a hidden column, for the page or the file', async () => {
+      const application = await app(driver);
+      const page = await application.request('/teams/1/protected', { user: ALAN });
+      const file = await application.request(endpoint(ProtectedTable, 'export', 'csv'), { user: ALAN });
+
+      expect([page.status, file.status]).toEqual([200, 200]);
+      const { table } = (await page.json()) as { table: { columns: { name: string }[]; rows: Record<string, unknown>[] } };
+      const members = [
+        [1, 'Ada'],
+        [2, 'Alan'],
+        [3, 'Grace'],
+        [4, 'Edsger'],
+      ] as const;
+
+      expect(await file.text()).toBe(['"id","name"', ...members.map(([id, name]) => `"${id}","${name}"`), ''].join('\r\n'));
+      expect(table.columns.map((entry) => entry.name)).toEqual(['id', 'name']);
+      expect(table.rows).toEqual(members.map(([id, name]) => ({ id, name, can: { deactivate: true } })));
+      expect(rowsRead().length).toBeGreaterThan(0);
+      expect(rowsRead().filter((sql) => sql.includes('"email"'))).toEqual([]);
+    });
+  });
+
+  describe('a base query the table cannot narrow', () => {
+    /** A refusal is a 500 whose log names the part, before any row is read. */
+    async function refused(part: string, call: () => Promise<{ status: number }>) {
+      const logged = vi.spyOn(open!.application.container.make(Logger), 'error');
+
+      open!.queries.length = 0;
+      open!.recorder.batches.length = 0;
+      open!.recorder.deactivated.length = 0;
+      open!.recorder.exports.length = 0;
+      expect((await call()).status).toBe(500);
+      expect(JSON.stringify(logged.mock.calls)).toContain(`its query has ${part}`);
+      nothingDone();
+      logged.mockRestore();
+    }
+
+    const filtered = { 'filter[role]': 'member' };
+
+    /** Every call that adds a condition to the query. */
+    const narrowing = (table: DataTable, query: Readonly<Record<string, string>> = filtered) => [
+      () => pageRead(table, ADA, 1, query),
+      () => csvRead(table, ADA, 1, query),
+      () => bulkAll(table, ADA, 1, query),
+    ];
+    const byKey = (table: DataTable) => [
+      () => post(table, 'bulk', ADA, 1, { keys: [4] }),
+      () => post(table, 'action', ADA, 1, { key: 4 }),
+    ];
+
+    it.each([
+      // The search term matches one member the base query leaves out.
+      ['limit', 'limit()', [1, 2], 'grace'],
+      ['offset', 'limit() and offset()', [3, 4], 'ada'],
+    ] as const)(
+      'refuses an offset page, "all matching", keys and filters over %s(), and gives a plain export its rows',
+      async (shape, part, rows, term) => {
+        await app(driver);
+        const table = BOUNDED[shape];
+
+        expect(await csvRead(table, ADA, 1)).toEqual({ status: 200, ids: rows });
+        await refused(part, () => pageRead(table, ADA, 1));
+        await refused(part, () => bulkAll(table, ADA, 1));
+        for (const call of byKey(table)) await refused(part, call);
+        for (const call of narrowing(table)) await refused(part, call);
+        for (const call of narrowing(table, { search: term })) await refused(part, call);
+      },
+    );
+
+    it('gives a cursor page over limit() its rows, and refuses it a filter', async () => {
+      await app(driver);
+      expect(await pageRead(BOUNDED.cursor, ADA, 1)).toEqual({ status: 200, ids: [1, 2] });
+      await refused('limit()', () => pageRead(BOUNDED.cursor, ADA, 1, filtered));
+      // "All matching" sets its own limit, whatever the page pages by.
+      await refused('limit()', () => bulkAll(BOUNDED.cursor, ADA, 1));
+    });
+
+    // Only Postgres has `distinct on`.
+    it.runIf(driver === 'pgsql')('gives the unfiltered reads over distinctOn() their rows', async () => {
+      await app(driver);
+      sameEverywhere(await everyPath(BOUNDED.distinctOn, ADA, 1), [1]);
+    });
+
+    it('refuses keys and filters over distinctOn()', async () => {
+      await app(driver);
+      for (const call of byKey(BOUNDED.distinctOn)) await refused('distinctOn()', call);
+      for (const call of narrowing(BOUNDED.distinctOn)) await refused('distinctOn()', call);
+    });
+
+    it('refuses keys and filters over union()', async () => {
+      await app(driver);
+      for (const call of byKey(BOUNDED.union)) await refused('union()', call);
+      for (const call of narrowing(BOUNDED.union)) await refused('union()', call);
+    });
+
+    it('holds every read to the rows of a bounded query taken as a derived table', async () => {
+      await app(driver);
+      sameEverywhere(await everyPath(BOUNDED.derived, ADA, 1), [1, 2]);
+      sameEverywhere(await everyPath(BOUNDED.derived, ADA, 1, filtered), [2]);
+      expect(await post(BOUNDED.derived, 'bulk', ADA, 1, { keys: [4] })).toMatchObject({
+        status: 200,
+        ids: [],
+        body: { done: 0, missing: 1 },
+      });
+      expect(await post(BOUNDED.derived, 'action', ADA, 1, { key: 4 })).toMatchObject({ status: 404, ids: [] });
+    });
+  });
+
+  describe('a distinct base query', () => {
+    it("counts the file's own rows against the export's limit", async () => {
+      const application = await app(driver);
+
+      expect(await csvRead(BOUNDED.distinct, ADA, 1, {}, 'small')).toEqual({ status: 422, ids: [] });
+      expect(application.recorder.exports).toEqual([]);
+      expect(await csvRead(BOUNDED.distinct, ADA, 1, {}, 'csv')).toEqual({ status: 200, ids: [1, 2, 3, 4] });
+      expect(application.recorder.exports.map(([info]) => info.rows)).toEqual([4]);
+    });
+  });
+});

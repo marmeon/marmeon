@@ -80,6 +80,31 @@ query: (db: Database<'members'>, ctx: TableContext<Authenticated, { team: Row<'t
 
 The restriction is a type, as everywhere else: at runtime the table passes the app's connection.
 
+The table adds conditions and limits of its own to this query, and some parts of a query do not respect them. It refuses the
+call, with an error that names the part, instead of showing or changing rows your query leaves out:
+
+- A filter, the search, a row action and the chosen rows of a bulk action add a condition. They are refused when the query has
+  `limit()`, `offset()`, `fetch()`, `distinctOn()`, `union()`, `intersect()` or `except()`, or an `All` form of the last three.
+- An offset page and a bulk action over all matching rows set a limit of their own. They are refused when the query has
+  `limit()`, `offset()` or `fetch()`.
+
+A cursor page and an export without a filter or a search still read such a query. To use all of the table with it, select from it
+as a derived table, and name the key and the columns after that table:
+
+```ts
+query: (db: Database<'members'>, ctx: TableContext<Authenticated>) => {
+  const newest = db.selectFrom('users').where('users.team_id', '=', ctx.user.team_id).orderBy('users.id', 'desc').limit(100);
+
+  return db.selectFrom(newest.select(['users.id', 'users.name']).as('rows'));
+},
+key: 'rows.id',
+columns: { name: column('rows.name').sortable().searchable() },
+```
+
+Select every column that the table and its filters use inside the derived table. [`filter.has()`](#filtering-by-a-relation)
+needs a table with relations, so it does not work on a derived table. A filter on a joined table's column runs before a
+`groupBy()` and its `having()`. The table does not refuse this, so put such a query into a derived table too.
+
 The base query gets the connection, the request's context and the request's `resolve`, the same one the table's checks get. A
 service of the container, such as the `Clock` or a class that knows the tenant, is therefore one call away, and the page and every
 endpoint (rows, actions, bulk actions, exports and their counts) build the query with it. Only `tables.exports()` never runs the

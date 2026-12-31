@@ -1,7 +1,7 @@
 import { DummyDriver, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { secret, type Secret } from './index.ts';
-import { leaveOutSelections, selectedExpression, selectionsOf } from './selections.ts';
+import { leaveOutSelections, rowBoundsOf, selectedExpression, selectionsOf } from './selections.ts';
 
 interface Tables {
   accounts: { id: number; email: string; password: Secret<string> };
@@ -40,6 +40,32 @@ describe('selectionsOf', () => {
     const { selected, secret: secrets } = selectionsOf(db.selectFrom('accounts').select(['id', 'email']));
 
     expect(selected.size + secrets.size).toBe(0);
+  });
+});
+
+describe('rowBoundsOf', () => {
+  const accounts = () => db.selectFrom('accounts').select('id');
+
+  it('names a limit of the query, each one apart from the shapes', () => {
+    expect(rowBoundsOf(accounts().limit(1))).toEqual({ limits: ['limit()'], shapes: [] });
+    expect(rowBoundsOf(accounts().offset(1))).toEqual({ limits: ['offset()'], shapes: [] });
+    expect(rowBoundsOf(accounts().fetch(1))).toEqual({ limits: ['fetch()'], shapes: [] });
+  });
+
+  it('names distinctOn() and each set operation', () => {
+    expect(rowBoundsOf(accounts().distinctOn('id'))).toEqual({ limits: [], shapes: ['distinctOn()'] });
+    expect(rowBoundsOf(accounts().union(accounts()))).toEqual({ limits: [], shapes: ['union()'] });
+    expect(rowBoundsOf(accounts().unionAll(accounts()))).toEqual({ limits: [], shapes: ['unionAll()'] });
+    expect(rowBoundsOf(accounts().intersect(accounts()))).toEqual({ limits: [], shapes: ['intersect()'] });
+    expect(rowBoundsOf(accounts().intersectAll(accounts()))).toEqual({ limits: [], shapes: ['intersectAll()'] });
+    expect(rowBoundsOf(accounts().except(accounts()))).toEqual({ limits: [], shapes: ['except()'] });
+    expect(rowBoundsOf(accounts().exceptAll(accounts()))).toEqual({ limits: [], shapes: ['exceptAll()'] });
+  });
+
+  it('finds nothing in a query whose rows a condition narrows: where(), orderBy(), groupBy(), distinct()', () => {
+    const plain = accounts().where('id', '>', 1).orderBy('id').groupBy('id').distinct();
+
+    expect(rowBoundsOf(plain)).toEqual({ limits: [], shapes: [] });
   });
 });
 

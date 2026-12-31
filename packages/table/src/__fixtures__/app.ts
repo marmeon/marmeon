@@ -1,7 +1,7 @@
 import { can, Gate, type Auth, type Authenticated } from '@marmeon/auth';
 import { withRequestGuard } from '@marmeon/auth/internal';
 import { Clock, createApplication, defineModule, Logger, Translator, Application } from '@marmeon/core';
-import { Connections, DatabaseServiceProvider, Repository, sql, type QueryEvent } from '@marmeon/database';
+import { Connections, DatabaseServiceProvider, Repository, sql, type Connection, type QueryEvent } from '@marmeon/database';
 import { runMigration } from '@marmeon/database/internal';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import { conflict, Controller, defineRequest, HttpServiceProvider, type ContextOf, type MiddlewareClass } from '@marmeon/http';
@@ -836,6 +836,151 @@ export const ProbedTable = defineTable({
   export: { csv: exportCsv().authorize(MemberPolicy, 'export').onExport(RecordExport) },
 });
 
+/** A table whose user decides the scope, with a column and a filter only admins may see — Edsger may not see the table at all. */
+export const ProtectedTable = defineTable({
+  name: 'protected',
+  query: (db, _ctx: TeamContext, resolve) => db.selectFrom('members').where('members.team_id', '=', resolve(TeamScope).teamOf()),
+  key: 'members.id',
+  columns: {
+    id: column('members.id').sortable(),
+    name: column('members.name').sortable().searchable(),
+    email: column('members.email').visible(MemberPolicy, 'viewEmails').sortable().searchable(),
+  },
+  filters: {
+    role: filter.select('members.role', ['admin', 'member']),
+    joined: filter.dateRange('members.created_at').visible(MemberPolicy, 'viewEmails'),
+  },
+  authorize: (ctx) => (ctx as unknown as { user: { id: number } }).user.id !== 4,
+  defaultSort: 'id',
+  pagination: { perPage: [50, 2] },
+  actions: { deactivate: action(Deactivate).authorize(MemberPolicy, 'act') },
+  bulk: { touch: bulk(DeactivateMany).authorize(MemberPolicy, 'act').max(50) },
+  export: {
+    csv: exportCsv()
+      .authorize(() => true)
+      .onExport(RecordExport),
+  },
+});
+
+/** A table over a base query with one shape, with everything that reads or changes its rows. `overrides` replaces parts of the definition. */
+function bounded(
+  name: string,
+  query: (db: Connection<any>, ctx: TeamContext) => unknown,
+  overrides: Record<string, unknown> = {},
+): DataTable {
+  return defineTable({
+    name,
+    query,
+    key: 'members.id',
+    columns: { id: column('members.id').sortable(), name: column('members.name').sortable().searchable() },
+    filters: { role: filter.select('members.role', ['admin', 'member']) },
+    defaultSort: 'id',
+    actions: { deactivate: action(Deactivate).authorize(MemberPolicy, 'act') },
+    bulk: { touch: bulk(DeactivateMany).authorize(MemberPolicy, 'act').max(50) },
+    export: {
+      csv: exportCsv()
+        .authorize(() => true)
+        .onExport(RecordExport),
+    },
+    ...overrides,
+  } as never) as unknown as DataTable;
+}
+
+/** The members of the request's team — the base of every shape below. */
+const teamMembers = (db: Connection<any>, ctx: TeamContext) => db.selectFrom('members').where('members.team_id', '=', ctx.team);
+
+/** Base queries with a part of their own that the table's conditions or limits would get past. */
+export const BOUNDED = {
+  limit: bounded('bounded-limit', (db, ctx) => teamMembers(db, ctx).orderBy('members.id').limit(2)),
+  offset: bounded('bounded-offset', (db, ctx) => teamMembers(db, ctx).orderBy('members.id').limit(10).offset(2)),
+  distinctOn: bounded('bounded-distinct-on', (db, ctx) =>
+    teamMembers(db, ctx).distinctOn('members.team_id').orderBy('members.team_id').orderBy('members.id'),
+  ),
+  // Both selects aliased: the key is `id`, and a condition added to the query lands on the first select only.
+  union: bounded(
+    'bounded-union',
+    (db, ctx) => {
+      const one = () => teamMembers(db, ctx).select(['members.id as id', 'members.name as name']);
+
+      return one().union(one());
+    },
+    { key: 'id', columns: { id: column('id' as never).sortable(), name: column('name' as never).sortable() } },
+  ),
+  cursor: bounded('bounded-cursor', (db, ctx) => teamMembers(db, ctx).orderBy('members.id').limit(2), {
+    pagination: { perPage: 10, cursor: true },
+  }),
+  /** What the refusal's message advises: the bounded query as a derived table. */
+  derived: bounded(
+    'bounded-derived',
+    (db, ctx) =>
+      db.selectFrom(
+        teamMembers(db, ctx).orderBy('members.id').limit(2).select(['members.id', 'members.name', 'members.role']).as('rows'),
+      ),
+    {
+      key: 'rows.id',
+      columns: {
+        id: column('rows.id' as never).sortable(),
+        name: column('rows.name' as never)
+          .sortable()
+          .searchable(),
+      },
+      filters: { role: filter.select('rows.role' as never, ['admin', 'member']) },
+    },
+  ),
+  /** A join made unique with `distinct()`: an ordinary base query, whose export is limited too. */
+  distinct: bounded(
+    'bounded-distinct',
+    (db, ctx) => teamMembers(db, ctx).innerJoin('teams', 'teams.id', 'members.team_id').distinct(),
+    {
+      export: {
+        small: exportCsv()
+          .max(2)
+          .authorize(() => true)
+          .onExport(RecordExport),
+        csv: exportCsv()
+          .authorize(() => true)
+          .onExport(RecordExport),
+      },
+    },
+  ),
+} as const;
+
+/** The page of one bounded table. */
+function boundedPage(table: DataTable) {
+  const request = defineRequest({ query: table.query });
+
+  return class extends Controller {
+    static request = request;
+    static inject = [DataTables] as const;
+    readonly #tables: DataTables;
+
+    constructor(tables: DataTables) {
+      super();
+      this.#tables = tables;
+    }
+
+    async handle(ctx: ContextOf<typeof request> & Authenticated & { team: number }) {
+      return this.json({ table: await this.#tables.resolve(table, ctx as never) });
+    }
+  };
+}
+
+export const ProtectedRequest = defineRequest({ query: ProtectedTable.query });
+
+export class ProtectedPage extends Controller {
+  static request = ProtectedRequest;
+  readonly #tables: DataTables;
+
+  constructor(tables: DataTables) {
+    super();
+    this.#tables = tables;
+  }
+
+  async handle(ctx: ContextOf<typeof ProtectedRequest> & Authenticated & { team: number }) {
+    return this.json({ table: await this.#tables.resolve(ProtectedTable, ctx) });
+  }
+}
+
 export const MembersRequest = defineRequest({ query: MembersTable.query });
 export const FeedRequest = defineRequest({ query: FeedTable.query });
 export const LeakyRequest = defineRequest({ query: LeakyTable.query });
@@ -1073,6 +1218,8 @@ const PAGE_PATHS: Readonly<Record<string, string>> = {
   input: '/input',
   probed: '/probed',
   'admin-only': '/admin-only',
+  protected: '/protected',
+  ...Object.fromEntries(Object.values(BOUNDED).map(({ definition }) => [definition.name, `/${definition.name}`])),
 };
 
 /** The URL of an endpoint of `table` in the app, for the page the table is attached to: `endpoint(MembersTable, 'action', 'deactivate')`. */
@@ -1127,6 +1274,8 @@ const routes = openRoutes((Route) => {
     .get('/members', MembersPage)
     .attach(MembersTable.endpoints());
   team.get('/admin-only', AdminOnlyPage).attach(AdminOnlyTable.endpoints());
+  team.get('/protected', ProtectedPage).attach(ProtectedTable.endpoints());
+  for (const table of Object.values(BOUNDED)) team.get(`/${table.definition.name}`, boundedPage(table)).attach(table.endpoints());
   team
     .middleware(traced('registrar'))
     .get('/probed', StubPage)

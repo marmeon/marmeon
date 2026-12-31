@@ -48,6 +48,26 @@ export function selectedExpression(query: SelectQuery<any, any, any>, name: stri
   return found.length === 1 && node !== undefined ? { expressionType: undefined, toOperationNode: () => node } : undefined;
 }
 
+/**
+ * The parts of a query that a condition or a limit added from outside does not respect: `limits` are its own `limit()`, `offset()` and
+ * `fetch()`, which a second limit replaces; `shapes` are `distinctOn()` and the set operations, which a `where()` runs before or past.
+ * `distinct()` and `groupBy()` are neither: a condition added to them narrows the same rows.
+ */
+export function rowBoundsOf(query: SelectQuery<any, any, any>): {
+  readonly limits: readonly string[];
+  readonly shapes: readonly string[];
+} {
+  const node = query.toOperationNode();
+
+  return {
+    limits: (['limit', 'offset', 'fetch'] as const).filter((part) => node[part] !== undefined).map((part) => `${part}()`),
+    shapes: [
+      ...(node.distinctOn !== undefined ? ['distinctOn()'] : []),
+      ...(node.setOperations ?? []).map(({ operator, all }) => `${operator}${all ? 'All' : ''}()`),
+    ],
+  };
+}
+
 /** The query without the values it selects under these names — whatever builds on it, as a subquery too. */
 export function leaveOutSelections<Q extends SelectQuery<any, any, any>>(query: Q, names: ReadonlySet<string>): Q {
   return names.size > 0 ? (query.withPlugin(new LeaveOut(names)) as Q) : query;
