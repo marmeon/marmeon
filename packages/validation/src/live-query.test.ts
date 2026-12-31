@@ -188,6 +188,22 @@ function foreign() {
   return { schema, calls };
 }
 
+/** A schema of another library that refuses `free` by throwing. */
+function throwing(called: () => void): StandardSchemaV1 {
+  return {
+    '~standard': {
+      version: 1,
+      vendor: 'other',
+      validate: (value: unknown) => {
+        called();
+        if ((value as { ref?: string }).ref === 'free') throw new HttpError(403, 'Not yours.');
+
+        return { value: {} };
+      },
+    },
+  };
+}
+
 describe('a lookup in the query of a live validation', () => {
   it.each([
     ['an async transform() and the custom() after it', r.query({ ref: looked() })],
@@ -234,7 +250,7 @@ describe('a lookup in the query of a live validation', () => {
     expect([built, hooked, asked], 'factory, hook and .live() rule of the body').toEqual([1, 1, 1]);
   });
 
-  it.each(['fallback', 'redirect'] as const)('is not made under %s, which judges nothing live', async (mode) => {
+  it.each(['fallback', 'redirect'] as const)('is not made under %s, which goes on to the body', async (mode) => {
     const app = endpoint(r.query({ ref: looked() }), { mode });
 
     expect((await app.submit('boom')).body).toBe('the lookup failed');
@@ -460,6 +476,150 @@ describe("another library's query schema in a live validation", () => {
 
     expect(await app.silentLookup()).toEqual(shortB);
     expect(other.calls).toHaveLength(0);
+  });
+});
+
+const forbidden = () => new HttpError(403, 'Not yours.');
+
+const forbiddenAnswer: Answer = { status: 403, body: 'Not yours.', headers: [] };
+
+describe('a rule of the query that throws', () => {
+  it.each(['fallback', 'redirect', 'reject'] as const)(
+    'stops a live validation under %s as it stops the submit, before the factory and a hook',
+    async (mode) => {
+      let built = 0;
+      let hooked = 0;
+      const query = r.query({
+        ref: r
+          .string()
+          .custom((value) => {
+            if (value === 'free') throw forbidden();
+
+            return true;
+          })
+          .optional(),
+      });
+      const app = endpoint(query, {
+        mode,
+        schema: () => {
+          built++;
+
+          return bodySchema;
+        },
+        hooks: [
+          () => {
+            hooked++;
+          },
+        ],
+      });
+
+      expect(await app.submit('free')).toEqual(forbiddenAnswer);
+      expect((await app.live('free')).answer).toEqual(forbiddenAnswer);
+      expect([built, hooked]).toEqual([0, 0]);
+      expect((await app.live('taken')).answer).toEqual(shortB);
+      expect([built, hooked]).toEqual([1, 1]);
+    },
+  );
+
+  it.each(['fallback', 'reject'] as const)('stops it under %s for a key the URL does not have', async (mode) => {
+    const query = r.query({ ref: r.string().optional() }).custom((data) => {
+      if (data.ref === undefined) throw forbidden();
+
+      return true;
+    });
+    const app = endpoint(query, { mode, url: () => '' });
+
+    expect(await app.submit('taken')).toEqual(forbiddenAnswer);
+    expect((await app.live('taken')).answer).toEqual(forbiddenAnswer);
+  });
+
+  it.each([
+    [
+      'custom()',
+      r.query({
+        ref: r
+          .string()
+          .custom(async (value) => {
+            await known(value);
+            if (value === 'free') throw forbidden();
+
+            return true;
+          })
+          .optional(),
+      }),
+    ],
+    [
+      'transform()',
+      r.query({
+        ref: r
+          .string()
+          .transform(async (value) => {
+            await known(value);
+            if (value === 'free') throw forbidden();
+
+            return value;
+          })
+          .optional(),
+      }),
+    ],
+  ])('does not stop it from an async %s, which is left out', async (_, query) => {
+    const app = endpoint(query, { mode: 'fallback' });
+
+    expect(await app.submit('free')).toEqual(forbiddenAnswer);
+    expect(await app.silentLookup()).toEqual(shortB);
+  });
+
+  it('does not stop it from the schema of another library without live: true', async () => {
+    let calls = 0;
+    const app = endpoint(
+      throwing(() => calls++),
+      { mode: 'fallback' },
+    );
+
+    expect(await app.submit('free')).toEqual(forbiddenAnswer);
+    calls = 0;
+    expect((await app.live('free')).answer).toEqual(shortB);
+    expect(calls).toBe(0);
+  });
+
+  it('stops it from the schema of another library with live: true', async () => {
+    const app = endpoint(
+      throwing(() => {}),
+      { mode: 'fallback', live: true },
+    );
+
+    expect((await app.live('free')).answer).toEqual(forbiddenAnswer);
+  });
+});
+
+describe('a .live() rule of a query under fallback', () => {
+  it.each([
+    [
+      'transform()',
+      r.query({
+        ref: look().custom(found).live().optional(),
+      }),
+    ],
+    ['custom()', r.query({ ref: r.string().custom(known).live().optional() })],
+  ])('runs live: %s', async (_, query) => {
+    const app = endpoint(query, { mode: 'fallback' });
+
+    expect(await app.live('taken')).toEqual({ answer: shortB, lookups: 1 });
+    expect(await app.live('free')).toEqual({ answer: shortB, lookups: 1 });
+  });
+});
+
+describe('a URL without a key under reject', () => {
+  it.each([
+    [
+      'an async rule of the whole query',
+      r.query({ ref: r.string().optional() }).custom(async (data) => data.ref !== undefined || known('taken')),
+    ],
+    ['an async default', r.query({ ref: r.string().default('taken').transform(known) })],
+  ])("goes on to the body's rules behind %s", async (_, query) => {
+    const app = endpoint(query, { url: () => '' });
+
+    expect(await app.silentLookup()).toEqual(shortB);
   });
 });
 

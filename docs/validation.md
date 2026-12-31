@@ -411,15 +411,20 @@ secret, such as an async library that builds a slug, put `.live()` on the field.
 A synchronous `transform()` or `custom()` runs live, unless it follows an `async` `transform()`. So never let it ask whether an
 account exists, for example in a list in memory or through a synchronous database driver.
 
-A live validation checks the request's `query` only when `onInvalid` is [`'reject'`](requests.md#how-a-query-is-parsed) and the
-URL has a key. An `async` `custom()` or `transform()` of the query is left out there, with every check after the `transform()`,
-unless its rule says `.live()`. What the rules that run refuse answers 400, as on a submit. When they refuse nothing but a rule
-was left out, the answer is a 204, even for an unknown key, and the body is not checked. A query schema of
-[another library](#other-libraries) gets the same 204 unless the request says `live: true`. After such a 204, only the submit tells.
+A live validation runs the rules of the request's `query` too, with the same exceptions. An `async` `custom()` or `transform()`
+is left out there, unless the rule says `.live()`. In a `query`, an `async` `custom()` holds back what an `async` `transform()`
+does: every check after it on the same rule, and what waits around the value. A query schema of
+[another library](#other-libraries) is left out as a whole, unless the request says `live: true`.
 
-The route's bindings, its checks and `authorize` run in a live validation as on a submit, so their 404 and 403 show there too. A
-`throttle()` on the route does not count these answers. An ordinary request runs every rule of the `query`, so what they look up
-is as public as the route.
+Where `onInvalid` is [`'reject'`](requests.md#how-a-query-is-parsed), what the rules that run refuse answers 400, as on a submit.
+When they refuse nothing but something was left out and the URL has a key, the answer is a 204, even for an unknown key, and
+the body is not checked. After such a 204, only the submit tells. With `'fallback'` and `'redirect'`, the body is checked.
+
+A rule of the `query` is no access check. An `async` rule without `.live()`, a check that waits for it and a query schema of
+another library without `live: true` do not run in a live validation, not even when they would throw. Who may send the form
+belongs in `authorize` or in a check on the route. Both run in a live validation as on a submit, and so do the route's
+bindings, so their 403 and 404 show there too. A `throttle()` on the route does not count these answers. An ordinary request
+runs every rule of the `query`, so what they look up is as public as the route.
 
 `.live()` opts a rule in, for a value whose being taken is no secret, such as a slug among one user's own notes. Never use it for
 anything that tells whether an account exists. It goes on the field. On an object or a list it is a compile error. On a union it compiles, because a union is typed as any rule,
@@ -761,9 +766,10 @@ What you give up, and what to watch:
   true })` runs it live, all of it, on every check of a field: only for a schema none of whose checks tells more than a submit
   would. Checks that tell whether a record exists belong in `rules`, as `unique`, `exists` or an async `custom()`, or in `handle()`.
   A `query` schema of another library is left out the same way: with `onInvalid: 'reject'` and a key in the URL, the answer is a
-  204 and the body is not checked. `live: true` runs it too, and then an `async` rule of ours inside such a `query` runs.
-  Whether the body is checked tells its result, because an `async` `custom()` that fails ends the live validation with the 204.
-  So such a `query` must not look up anything secret.
+  204 and the body is not checked. In every other case it does not run either, and the body is checked. `live: true` runs it
+  too, and then an `async` rule of ours inside such a `query` runs. Under `'reject'`, whether the body is checked tells its
+  result, because an `async` `custom()` that fails ends the live validation with the 204. In every mode, what such a rule
+  throws answers. So such a `query` must not look up anything secret.
 - **A query schema** must still accept an empty query and take strings. The compiler names the field that does not.
 - `r.object()` takes rules only. Mix nothing in: wrap the whole object in one library.
 - A rule of ours inside another library's schema runs without the request. A database rule there throws, on submit too, and in a

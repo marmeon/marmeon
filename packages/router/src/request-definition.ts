@@ -65,10 +65,11 @@ export interface RequestDefinition<TSchema extends StandardSchemaV1 = any, TCtx 
   /** Names of the fields in messages (`{attribute}`) — see {@link ValidationLabels}. */
   readonly attributes?: Readonly<Record<string, string>> | undefined;
   /**
-   * `true`: a live validation runs a schema of **another library** too (Zod, ArkType …): the body's, and the query's where it
-   * judges the query (`onInvalid: 'reject'` and a key in the URL). Fail-closed without it: a live validation that reaches such
-   * a schema answers 204 without running it, because the router cannot keep its database checks out (a `refine` that asks
-   * whether an address is taken would tell anyone typing one). Only for a schema none of whose checks tells more than a submit.
+   * `true`: a live validation runs a schema of **another library** too (Zod, ArkType …): the body's and the query's. Fail-closed
+   * without it, because the router cannot keep its database checks out (a `refine` that asks whether an address is taken would
+   * tell anyone typing one): the body's then answers 204 without running, and the query's is left out (which ends the live
+   * validation with the 204 under `onInvalid: 'reject'` with a key in the URL). Only for a schema none of whose checks tells
+   * more than a submit.
    */
   readonly live?: boolean | undefined;
 }
@@ -634,8 +635,8 @@ function invalidQuery(keys: readonly string[]): HttpError {
 /**
  * Runs a request definition: authorize (403), then parse the query (invalid fields fall back; with `onInvalid: 'reject'`
  * a dropped key answers 400), then validate the body (422). Body and query never mix: `schema` sees `ctx.input()`, which is the body alone.
- * A live validation (`only`) returns neither: it judges the query only under `'reject'`, and ends before the body when a rule
- * of the query was left out. See docs/validation.md#never-in-a-live-validation.
+ * A live validation (`only`) returns neither: it runs the rules of the query that may run live, and under `'reject'` ends before
+ * the body when one was left out. See docs/validation.md#never-in-a-live-validation.
  */
 export async function validateRequest(
   definition: RequestDefinition,
@@ -694,19 +695,24 @@ function runsLive(schema: StandardSchemaV1): boolean {
 }
 
 /**
- * Whether a live validation goes on to the body: only `onInvalid: 'reject'` lets the query decide. Throws its 400 for what the
- * rules that run there refuse.
- * SECURITY: false when a rule, or another library's whole schema, was left out. What follows may rely on a query that passed,
- * and an answer that differs would tell what the lookup found.
+ * Runs the rules of the query that may run live, and tells whether the live validation goes on to the body. A rule that throws
+ * ends it in every mode, as on a submit, unless the rule was left out. Only `onInvalid: 'reject'` also ends it for what the
+ * rules refuse (400).
+ * SECURITY: false under `'reject'` when a rule, or another library's whole schema, was left out. What follows may rely on a
+ * query that passed, and an answer that differs would tell what the lookup found.
  */
 async function queryPassesLive(definition: RequestDefinition, ctx: HttpContext): Promise<boolean> {
-  if (!definition.query || definition.queryOptions?.onInvalid !== 'reject' || ctx.query.size === 0) return true;
-  if (!definition.live && !runsLive(definition.query)) return false;
+  if (!definition.query) return true;
+  // The empty query always passes (a schema that refuses it is not total), and only 'reject' stops at a query that does not.
+  const mayStop = definition.queryOptions?.onInvalid === 'reject' && ctx.query.size > 0;
+
+  if (!definition.live && !runsLive(definition.query)) return !mayStop;
+  // Without a key too: a check of the whole query may throw for one that is missing.
   const { query, judged } = await readQuery(definition.query, ctx.query, true);
 
   await refuseQuery(definition, ctx, query);
 
-  return judged;
+  return judged || !mayStop;
 }
 
 /** A live validation of a route that validates no body (no `schema`, a GET, a closure): a mistake of the client. */
