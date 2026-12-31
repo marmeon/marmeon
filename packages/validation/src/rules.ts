@@ -71,7 +71,17 @@ function localDateTime(zone: LocalDateTimeZone): Rule<string, string> {
 
   if (typeof zone === 'function') {
     return new Rule(
-      definition((context) => engine.localDateTimeEngine(zone(context.request)), localDateTimeSchema, { contextual: true }),
+      definition(
+        (context) => {
+          const name = zone(context.request);
+
+          engine.takeRejection(name);
+
+          return engine.localDateTimeEngine(name);
+        },
+        localDateTimeSchema,
+        { contextual: true },
+      ),
     );
   }
 

@@ -146,7 +146,12 @@ export class Rule<Output = unknown, Input = Output>
     return this.#modified({ optional: true, nullable: false, fallback: { value } });
   }
 
-  /** What the valid value becomes: `r.string().transform((tags) => tags.split(' '))`. An async function makes the rule async. */
+  /**
+   * What the valid value becomes: `r.string().transform((tags) => tags.split(' '))`. An async function makes the rule async.
+   * One that returns a promise (or any object with a `then` method) without being declared `async` is a `TypeError` when it runs.
+   * Await a promise inside the result here too: a value that is refused never reaches your code, and a rejection in it ends the process.
+   * See `docs/validation.md#cleaning-a-string-before-its-checks`.
+   */
   transform<To>(convert: (value: Output) => MaybePromise<To>): Rule<Awaited<To>, Input> {
     const async = isAsyncFunction(convert);
     const definition = this['~rule'];
@@ -365,7 +370,7 @@ export interface ExistsOptions<Ctx = any, Q = any> {
   /**
    * Narrows the rows that count — a tenant, say: `(query, ctx) => query.where('team_id', '=', ctx.user.team_id)`. `query` is the
    * repository's, so a wrong column is a compile error; annotate `ctx` with the context the request has. See
-   * `docs/validation.md#database-rules-and-why-they-never-run-live`.
+   * `docs/validation.md#database-rules-and-why-they-never-run-live`. Synchronous: a promise is a `TypeError`.
    */
   readonly where?: (query: Q, ctx: Ctx) => Q;
   /** Own message — a translation key, a text or `translatable()`'s (default: `marmeon.validation.exists`/`unique`). */
@@ -430,10 +435,15 @@ function databaseStep(
 
           const repository = request.resolve(Repository) as RepositoryLike & Partial<HoldsValue>;
 
+          if (engine.takeRejection(repository)) {
+            throw new TypeError(
+              `The resolve that r.…${kind}() was given returned a Promise — it is synchronous: resolve: (Repository) => container.make(Repository).`,
+            );
+          }
+
           // Before its `query()` is called: the query of another builder takes none of the calls below.
           if (typeof repository[HOLDS_VALUE] === 'function') {
             const ignored = kind === 'unique' ? await options.ignore?.(request.ctx) : undefined;
-            const { where } = options;
 
             return repository[HOLDS_VALUE]({
               kind,
@@ -442,11 +452,13 @@ function databaseStep(
               ...(ignored === undefined || ignored === null
                 ? {}
                 : { except: { column: options.ignoreColumn ?? 'id', value: ignored } }),
-              ...(where ? { narrow: (query) => where(query, request.ctx) } : {}),
+              ...(options.where ? { narrow: (query) => narrowed(kind, options, query, request.ctx) } : {}),
             });
           }
 
           let query = repository.query() as any;
+
+          engine.takeRejection(query);
 
           // Soft-deleted rows hold the unique index too: they count for unique (not for exists).
           if (kind === 'unique' && typeof query.withTrashed === 'function') query = query.withTrashed();
@@ -455,7 +467,7 @@ function databaseStep(
 
           if (exact !== undefined) return exactStep(kind, repository, query, column, value, exact, options, request.ctx);
           query = query.select(column).where(column, '=', value);
-          if (options.where) query = options.where(query, request.ctx);
+          if (options.where) query = narrowed(kind, options, query, request.ctx);
           if (kind === 'unique' && options.ignore) {
             const ignored = await options.ignore(request.ctx);
 
@@ -470,6 +482,19 @@ function databaseStep(
       );
     },
   };
+}
+
+/** The query `where` narrowed: called once, on the options; a promise instead of the query is a mistake of the app. */
+function narrowed(kind: 'unique' | 'exists', options: ExistsOptions, query: any, ctx: unknown): any {
+  const given = options.where!(query, ctx);
+
+  if (engine.takeRejection(given)) {
+    throw new TypeError(
+      `The where of ${kind}() returned a Promise — it must return the query it was given: where: (query, ctx) => query.where(…).`,
+    );
+  }
+
+  return given;
 }
 
 /** `exists` on MySQL reads at most this many rows for one value: past it with no exact match, the value does not exist. */
@@ -503,7 +528,7 @@ async function exactStep(
     if (exact.matches === undefined) return false;
     let query = base.select(column).where(column, '=', exact.value);
 
-    if (options.where) query = options.where(query, ctx);
+    if (options.where) query = narrowed(kind, options, query, ctx);
     const rows = (await query.limit(EXISTS_ROWS).execute()) as Record<string, unknown>[];
 
     return rows.some((row) => exact.matches!(row[exact.column]));
@@ -528,7 +553,7 @@ async function exactStep(
 
   query = exact.value === value ? query.where(column, '=', value) : query.where(column, 'in', [value, exact.value]);
   if (skip && skip.column !== exact.column) query = query.select(ignoreColumn);
-  if (options.where) query = options.where(query, ctx);
+  if (options.where) query = narrowed(kind, options, query, ctx);
   if (!skip) return ((await query.limit(1).execute()) as unknown[]).length === 0;
   const rows = (await query.limit(UNIQUE_ROWS).execute()) as Record<string, unknown>[];
 
@@ -993,7 +1018,7 @@ export class ObjectRule<S extends Shape, When extends Shape = {}> extends Rule<
 
   /**
    * Fields checked only when `condition` holds for the fields the object always has and those of the `.when()`s before it, else
-   * left out. See `docs/validation.md#objects`:
+   * left out. Synchronous: a promise is a `TypeError`. See `docs/validation.md#objects`:
    *
    * ```ts
    * r.object({ kind: r.in(['person', 'company']) }).when((data) => data.kind === 'company', { vat: r.string().trim().required() })
