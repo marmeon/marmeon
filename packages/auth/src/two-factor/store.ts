@@ -368,12 +368,58 @@ export class TwoFactorStore extends TwoFactorState {
     return result.numUpdatedRows > 0n;
   }
 
-  /** @internal Spends a recovery code by its hash: how many are left, or `undefined` when it is unknown or already spent. One conditional `UPDATE`: a code works once, even in parallel. */
+  /**
+   * @internal Spends a recovery code by its hash: how many are left, or `undefined` when it is unknown or already spent. One conditional
+   * `UPDATE`: a code works once, even in parallel.
+   *
+   * MySQL: the account's codes are locked first, in the order of `deleteRecoveryCodes()`, so every wait for a code's row comes before the spend, and a spend and
+   * a delete of the account's codes queue instead of deadlocking. The codes left are then read by id, because a locking count by `user_id` can
+   * scan the table and lock other accounts' codes. A wrong code locks the account's codes too. Outside a transaction of the app, a deadlock
+   * runs the spend again (three attempts in all); a lock wait timeout, or another failure of the count, leaves the code unspent.
+   */
   async consumeRecoveryCode(userId: AuthUserId, codeHash: string): Promise<number | undefined> {
+    const db = await this.#db();
+
+    if (!onMysql(this.#connections))
+      return (await this.#spend(db, userId, codeHash)) ? this.remainingRecoveryCodes(userId) : undefined;
+
+    const spendAndCount = async () => {
+      // `id` only: with `used_at` the read is no longer covered by the index, and the server can scan the table.
+      const codes = await db
+        .selectFrom(this.#recoveryCodes)
+        .select('id')
+        .where('user_id', '=', userId)
+        .orderBy('code_hash', 'asc')
+        .forUpdate()
+        .execute();
+
+      if (!(await this.#spend(db, userId, codeHash))) return undefined;
+      let left = 0;
+
+      for (const { id } of codes) {
+        // A locking read: it sees what is committed now, not the snapshot of a transaction of the app.
+        const unspent = await db
+          .selectFrom(this.#recoveryCodes)
+          .select('id')
+          .where('id', '=', id)
+          .where('used_at', 'is', null)
+          .forShare()
+          .executeTakeFirst();
+
+        if (unspent !== undefined) left++;
+      }
+
+      return left;
+    };
+
+    // No savepoint inside a transaction of the app: calls beside each other in it keep working, and a lock wait timeout or a deadlock ends it anyway.
+    return this.#connections.inTransaction() ? spendAndCount() : mysqlTransaction(this.#connections, spendAndCount);
+  }
+
+  /** Marks the unspent code of this hash as used; `false` when the account has none. */
+  async #spend(db: Connection<Tables>, userId: AuthUserId, codeHash: string): Promise<boolean> {
     const now = this.#now();
-    const result = await (
-      await this.#db()
-    )
+    const result = await db
       .updateTable(this.#recoveryCodes)
       .set({ used_at: now, updated_at: now })
       .where('user_id', '=', userId)
@@ -381,9 +427,7 @@ export class TwoFactorStore extends TwoFactorState {
       .where('used_at', 'is', null)
       .executeTakeFirst();
 
-    if (result.numUpdatedRows === 0n) return undefined;
-
-    return this.#remaining(userId, onMysql(this.#connections));
+    return result.numUpdatedRows > 0n;
   }
 
   /** @internal Replaces every recovery code of the account (spent or not) with these hashes, in one transaction. */
@@ -441,18 +485,16 @@ export class TwoFactorStore extends TwoFactorState {
 
   /** @internal How many recovery codes of the account are unspent; `TwoFactor.status()` reports it. */
   async remainingRecoveryCodes(userId: AuthUserId): Promise<number> {
-    return this.#remaining(userId, false);
-  }
-
-  /** `locking`: on MySQL the count after a write reads what is committed now, not the snapshot of an earlier read of the transaction. */
-  async #remaining(userId: AuthUserId, locking: boolean): Promise<number> {
-    const count = (await this.#db())
+    const { remaining } = await (
+      await this.#db()
+    )
       .selectFrom(this.#recoveryCodes)
       .select((eb) => eb.fn.countAll<number | string>().as('remaining'))
       .where('user_id', '=', userId)
-      .where('used_at', 'is', null);
+      .where('used_at', 'is', null)
+      .executeTakeFirstOrThrow();
 
-    return Number((await (locking ? count.forShare() : count).executeTakeFirstOrThrow()).remaining);
+    return Number(remaining);
   }
 
   /** @internal Removes the authenticator; with `lastFactor` the recovery codes go in the same transaction (they belong to the account's factors, not to this one). */
