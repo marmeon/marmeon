@@ -76,9 +76,9 @@ function once(params: URLSearchParams, name: string): string | undefined {
 }
 
 /**
- * Completes a flow: takes it out of the session before anything is checked (so a state works once, even when a check fails), checks
- * the answer in a fixed order, trades the code for tokens, asks the provider who the person is, and marks the result as the
- * outcome of this flow. Nothing logs the code, a token, the state or the query: a failure logs `{ provider, reason }` only.
+ * Completes a flow: takes it out of the stored session before anything is checked (so a state works once, even when a check fails or
+ * two callbacks arrive together, but for a request that renames the session meanwhile: docs/oauth.md#the-callback), checks the answer in a fixed order, trades the code for tokens, asks the provider who the person
+ * is, and marks the result as the outcome of this flow. Nothing logs the code, a token, the state or the query: a failure logs `{ provider, reason }` only.
  */
 export async function completeCallback(
   context: CallbackContext,
@@ -96,9 +96,14 @@ export async function completeCallback(
     return err(error);
   };
 
-  const taken = takeFlow(session, name, Math.floor(context.now / 1000));
+  const taken = await takeFlow(session, name, Math.floor(context.now / 1000));
 
-  if (!taken.ok) return refuse(taken.error, taken.error.kind);
+  if (!taken.ok) {
+    if (taken.error.kind === 'unwritable') return refuse({ kind: 'invalid' }, 'session');
+
+    return refuse(taken.error, taken.error.kind);
+  }
+
   const flow = taken.value;
 
   // The flow is bound to the user it was started for: a flow of a guest never serves a signed-in session, nor the reverse.

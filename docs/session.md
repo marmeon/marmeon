@@ -365,6 +365,8 @@ The lock also lives as long as the request does, while the request is still read
 
 A blocked request that keeps losing the race to write the session (see [how sessions are stored](#how-sessions-are-stored)) gives up after 2 seconds, so a flood of requests does not hold the lock of its session for long. Its changes to the session are not saved and it answers 500, and the error it reports names the route. The session cookie stays, the cookies the request bound to the session expire, and the answer is private. The warning is for routes without `block()`.
 
+[`OAuth.callback()`](oauth.md#the-callback) also writes the session, when it takes the flow. On a `block()` route that write has 2 seconds of its own. If it gives up, `callback()` answers `invalid` and sends nothing to the provider.
+
 ## Signing out while requests run
 
 A request that started before a sign-out finishes after it, with the session as it was: still signed in. With the `file`,

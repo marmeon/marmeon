@@ -74,15 +74,24 @@ export function issueFlow(
 }
 
 /**
- * Takes the open flow of `provider` out of the session — before anything is checked, so it works once even when the check fails.
- * What came out of the store is checked: a value of another shape is `invalid`, one that is past its time `expired`, and one that
- * names another provider `invalid`.
+ * Takes the open flow of `provider` out of the **stored** session before anything is checked, so of the requests that loaded it at
+ * most one gets it, and it works once even when the check fails. `unwritable` says that the stored session could not be written, and
+ * a throw of the store passes through. What came out of the store is checked: a value of another shape is `invalid`, one that is past
+ * its time `expired`, and one that names another provider `invalid`.
  */
-export function takeFlow(session: Session, provider: string, nowSeconds: number): Result<OpenFlow, FlowError> {
-  // A request that may not write the session cannot spend the flow (a `forget()` is dropped there), so it would serve twice: none is taken.
+export async function takeFlow(
+  session: Session,
+  provider: string,
+  nowSeconds: number,
+): Promise<Result<OpenFlow, FlowError | { readonly kind: 'unwritable' }>> {
+  // A request that may not write the session cannot spend the flow, so none is taken (`claim()` refuses it too, and throws in development).
   if (!session.started || session.readOnly) return err({ kind: 'no-flow' });
-  // The key is a name, not a `SessionData` field: what comes out of the store is untrusted until checked here.
-  const open = session.pull(flowKey(provider)) as unknown;
+  const claim = await session.claim(flowKey(provider));
+
+  if (claim.outcome === 'none') return err({ kind: 'no-flow' });
+  if (claim.outcome === 'unwritable') return err({ kind: 'unwritable' });
+  // What comes out of the store is untrusted until checked here.
+  const open = claim.value;
 
   if (open === undefined || open === null) return err({ kind: 'no-flow' });
   if (typeof open !== 'object') return err({ kind: 'invalid' });

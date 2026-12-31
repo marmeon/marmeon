@@ -362,10 +362,11 @@ export class Session {
 
   /**
    * Takes `key` out of the **stored** session with a conditional write, and hands the value out only once that write landed: of the
-   * requests that loaded the value, at most one is handed it. A request that gives the session a new id at the same moment keeps
-   * its own copy. `pull()` changes only this request's copy until the session is saved, so it guarantees neither. A throw of the
-   * store, the codec or a `block()` lock passes through, and the value is not handed out. Once `settle()` has begun it is
-   * `unwritable`. What other requests stored meanwhile is not merged into this request's data here: `settle()` does that.
+   * requests that loaded the value, at most one is handed it (a value the store never had is handed out without a write). A request
+   * that loaded the value and gives the session a new id saves its own copy there. `pull()` changes only this request's copy until
+   * the session is saved, so two requests can both be handed the value. A throw of the store, the codec
+   * or a `block()` lock passes through, and the value is not handed out. Once `settle()` has begun it is `unwritable`. What other
+   * requests stored meanwhile is not merged into this request's data here: `settle()` does that.
    * @internal
    */
   async claim(key: string): Promise<SessionClaim> {

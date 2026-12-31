@@ -197,11 +197,12 @@ export class OAuth {
 
   /**
    * Completes the flow of the provider `name` from the query the provider sent the browser back with, and answers the person it vouches
-   * for. Pass `userId` when somebody is signed in. The flow leaves the session before anything is checked. Throws a `TypeError` for
-   * options of the wrong form, and an `OAuthSetupError` (A10) when the app has no session, or no usable callback address, or the provider's
-   * code asks `http` for an address that is not usable (the flow is spent for the last two). An error in the provider's own `endpoints()`
-   * is thrown as it is. A session that is not started or that this request may
-   * not write answers `invalid` and takes nothing. Put `Route.block()` on the callback route. See docs/oauth.md#the-callback.
+   * for. Pass `userId` when somebody is signed in. The flow leaves the stored session before the answer is checked, so it serves one
+   * callback, also when two arrive together (the one limit, a request that renames the session meanwhile, is on the page below). Throws a `TypeError` for options of the wrong form, and an `OAuthSetupError` (A10) when
+   * the app has no session, or no usable callback address, or the provider's code asks `http` for an address that is not usable (the
+   * flow is spent for the last two). An error in the provider's own `endpoints()` is thrown as it is, and so is one of the session
+   * store: the code is not sent then. A session that is not started or that this request may not write answers `invalid` and takes
+   * nothing. See docs/oauth.md#the-callback.
    */
   async callback(
     name: string,
