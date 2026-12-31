@@ -521,14 +521,18 @@ describe('a rule of the query that throws', () => {
     },
   );
 
-  it.each(['fallback', 'reject'] as const)('stops it under %s for a key the URL does not have', async (mode) => {
-    const query = r.query({ ref: r.string().optional() }).custom((data) => {
-      if (data.ref === undefined) throw forbidden();
+  it.each(['fallback', 'reject'] as const)('stops it under %s without a key in the URL', async (mode) => {
+    let closed = false;
+    const query = r.query({ ref: r.string().optional() }).custom(() => {
+      if (closed) throw forbidden();
 
       return true;
     });
     const app = endpoint(query, { mode, url: () => '' });
 
+    expect((await app.submit('taken')).status).toBe(200);
+    expect((await app.live('taken')).answer).toEqual(shortB);
+    closed = true;
     expect(await app.submit('taken')).toEqual(forbiddenAnswer);
     expect((await app.live('taken')).answer).toEqual(forbiddenAnswer);
   });
@@ -589,6 +593,27 @@ describe('a rule of the query that throws', () => {
     );
 
     expect((await app.live('free')).answer).toEqual(forbiddenAnswer);
+  });
+});
+
+describe('a check that waits for a left-out rule of the query', () => {
+  const refuseTaken = (value: unknown) => {
+    if (value === 'taken') throw forbidden();
+
+    return true;
+  };
+
+  it.each([
+    ['a custom() after it on the same rule', r.query({ ref: r.string().custom(known).custom(refuseTaken).optional() })],
+    [
+      'a custom() of the whole query',
+      r.query({ ref: r.string().custom(known).optional() }).custom((data) => refuseTaken(data.ref)),
+    ],
+  ])('does not stop a live validation under fallback, not even by throwing: %s', async (_, query) => {
+    const app = endpoint(query, { mode: 'fallback' });
+
+    expect(await app.submit('taken')).toEqual(forbiddenAnswer);
+    expect(await app.live('taken')).toEqual({ answer: shortB, lookups: 0 });
   });
 });
 
