@@ -335,7 +335,7 @@ export default defineRoutes((Route) => {
 
 `block({ lock, wait })` waits at most `wait` for the lock, by default as long as `lock`. A request that waits longer answers 423 with `Retry-After`. A request without a session cookie locks nothing.
 The lock needs the cache's atomic locks: without `@marmeon/cache`, the route fails with an error that says so. The starter kit
-blocks the password change and "sign out other devices".
+blocks the password change, "sign out other devices" and the sign-in and step-up requests that check a code or a passkey, among others.
 
 A running request keeps its lock and renews it every third of `lock`. `lock`, 10 seconds by default, only sets how long the lock of a request that crashed, or whose process stopped, stays.
 
@@ -361,7 +361,15 @@ A write can still land after the lock ended in these cases. The version check th
 - The lock is taken away while a renewal runs (force-released, evicted, or lost in a cache restart), and another request takes and frees it before the renewal arrives: the renewal takes it back without noticing.
 - The servers' clocks differ and the cache is the `file` or `database` cache.
 
-The lock also lives as long as the request does, while the request is still reading its body. Someone who holds a session cookie can keep that session's blocked routes busy by sending a body slowly, until the server's request timeout (about 300 seconds) ends the request. The other blocked requests of that session answer 423 meanwhile.
+The lock also lives as long as the request does, and that includes the time it waits for its body. A slow upload to a blocked route can keep the other blocked requests of its session waiting until its body has arrived. They answer 423 after `wait`. The server's request timeout (about 300 seconds) ends an upload that takes longer. Take large uploads on a route of their own, without `block()`. A proxy that reads the whole body before it passes the request on keeps a slow sender away from the lock. The `deploy/nginx.conf` of `marmeon make:docker --nginx` does so. It passes uploads to a local disk on without buffering them, but their route takes no lock.
+
+`block()` puts requests in order. It does not protect a session from somebody who shares it: whoever holds a stolen session cookie can keep the blocked routes of that session busy, with slow requests or with many at once. The way out is to sign out and sign in again:
+
+- Signing out does not wait for the lock in the starter kit. With the `file`, `database`, `redis` and `memory` drivers, it ends the session for the user and for whoever holds the cookie. The remember-me cookie of this sign-in stops working as well ([signing out](authentication.md#signing-out)).
+- The next sign-in has a session and a lock of its own, and so has another device. "Sign out other devices" and the password change do not wait for the old lock there.
+- Both ask for the password, and whoever held the cookie may have used up the account's [password checks](authentication.md#how-password-checks-are-counted) for the day. Then sign out and [reset the password](passwords.md#resetting-the-password) by email: the reset asks for no current password and ends every session of the account.
+
+A request that is already running when the session ends can still finish as the signed-in user, as the [next section](#signing-out-while-requests-run) says.
 
 A blocked request that keeps losing the race to write the session (see [how sessions are stored](#how-sessions-are-stored)) gives up after 2 seconds, so a flood of requests does not hold the lock of its session for long. Its changes to the session are not saved and it answers 500, and the error it reports names the route. The session cookie stays, the cookies the request bound to the session expire, and the answer is private. The warning is for routes without `block()`.
 
