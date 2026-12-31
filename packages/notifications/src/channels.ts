@@ -1,9 +1,11 @@
-import type { Resolver, Translator } from '@marmeon/core';
+import { isDeepStrictEqual } from 'node:util';
+import type { Logger, Resolver, StandardIssue, StandardSchemaV1, Translator } from '@marmeon/core';
 import type { AnyRecipient, NotificationClass, NotificationInstance, NotificationMail } from './notification.ts';
+import { valueOf } from './inbox.ts';
 import { NotificationError, NotificationSetupError } from './registry.ts';
 import type { NotificationStore } from './store.ts';
 import { describeFields, NotificationDataError } from './validate.ts';
-import { withCode } from '@marmeon/core/internal';
+import { guardedLog, thrownName, withCode } from '@marmeon/core/internal';
 
 /**
  * One notification on its way to one recipient — what a channel gets. Built where the notification is delivered (a
@@ -85,12 +87,19 @@ export class NotificationChannels {
   }
 }
 
-/** The `database` channel: a row in `notifications` — what `toDatabase()` returned, as `static database` describes it. */
+/**
+ * The `database` channel: a row in `notifications` — what `toDatabase()` returned, as `static database` describes it. It reports,
+ * once per class, a synchronous schema that does not read its output back.
+ */
 export class DatabaseChannel implements NotificationChannel {
   readonly #store: NotificationStore;
+  readonly #logger: Logger;
+  readonly #reported: WeakSet<NotificationClass>;
 
-  constructor(store: NotificationStore) {
+  constructor(store: NotificationStore, logger: Logger, reported: WeakSet<NotificationClass>) {
     this.#store = store;
+    this.#logger = logger;
+    this.#reported = reported;
   }
 
   async deliver(delivery: Delivery): Promise<void> {
@@ -106,15 +115,87 @@ export class DatabaseChannel implements NotificationChannel {
         `${Class.name} (${delivery.type}) goes through the database channel and needs static database — the schema of what toDatabase() returns.`,
       );
     const value = await toDatabase.call(notification, delivery.data, delivery.record);
-    const result = await Class.database['~standard'].validate(value);
+    let asynchronous: boolean;
+    let issues: readonly StandardIssue[] | undefined;
+    let output: unknown;
 
-    if (result.issues)
+    try {
+      const pending = Class.database['~standard'].validate(value);
+      const result = await pending;
+
+      issues = result.issues;
+      // The value itself can be a promise although the schema answered at once: another library's transform() may return one.
+      const made = valueOf(result);
+
+      asynchronous = pending instanceof Promise || made instanceof Promise;
+      if (!issues) output = await made;
+    } catch (error) {
+      // No `cause`: what the schema threw may quote the data.
       throw new NotificationDataError(
-        `${Class.name} (${delivery.type}): toDatabase() returned what static database rejects (fields: ${describeFields(result.issues)}).`,
-        result.issues,
+        `${Class.name} (${delivery.type}): static database threw on what toDatabase() returned (${thrownName(error)}).`,
       );
+    }
+
+    if (issues)
+      throw new NotificationDataError(
+        `${Class.name} (${delivery.type}): toDatabase() returned what static database rejects (fields: ${describeFields(issues)}).`,
+        issues,
+      );
+    // Made once, for the row and the second read: a `toJSON()` may answer differently the next time.
+    let json: string | undefined;
+
+    try {
+      json = JSON.stringify(output);
+    } catch (error) {
+      // As above: what a `toJSON()` or a getter threw may quote the data.
+      throw new NotificationDataError(
+        `${Class.name} (${delivery.type}): the output of static database cannot be stored as JSON (${thrownName(error)}).`,
+      );
+    }
+
     // Only what the schema let through is stored (a field it does not know stays out).
-    await this.#store.insert({ id: delivery.id, recipient: delivery.recipient, type: delivery.type, data: result.value });
+    await this.#store.insert({ id: delivery.id, recipient: delivery.recipient, type: delivery.type, json });
+
+    // Only a schema that answers at once is asked again: `notificationData()` refuses the other kind, which may query a database.
+    // Inside the transaction on purpose: no I/O, and what it says about the class stays true after a rollback.
+    if (asynchronous || json === undefined || this.#reported.has(Class)) return;
+    const problem = rereadProblem(Class.database, json);
+
+    if (problem === undefined) return;
+    this.#reported.add(Class);
+    // A log sink that fails does not fail the delivery.
+    guardedLog(() =>
+      this.#logger.warn(
+        `${Class.name} (${delivery.type}): static database does not read its own output back unchanged: ${problem}. Change the data in toDatabase() and let static database only check it (docs/notifications.md#the-database-channel).`,
+      ),
+    );
+  }
+}
+
+/**
+ * What `notificationData()` would make of the row's JSON, if that is not the row. It compares JSON, so checks, a `Date` or a class
+ * instance with the same JSON are fine. A difference JSON does not show, such as a private field, is not found. Never throws.
+ */
+function rereadProblem(schema: StandardSchemaV1, json: string): string | undefined {
+  try {
+    const result = schema['~standard'].validate(JSON.parse(json));
+
+    const value = valueOf(result);
+
+    if (!(result instanceof Promise) && result.issues)
+      return `it rejects what the row keeps (fields: ${describeFields(result.issues)}), so notificationData() returns undefined`;
+    if (value instanceof Promise) return 'it answers asynchronously on what the row keeps, so notificationData() throws';
+
+    try {
+      // Parsed again: the schema may have changed its input in place.
+      if (isDeepStrictEqual(JSON.parse(JSON.stringify(value)), JSON.parse(json))) return undefined;
+    } catch {
+      // A value without JSON is not the row's.
+    }
+
+    return 'it changes what the row keeps, so notificationData() returns other data than the row';
+  } catch (error) {
+    return `it throws on what the row keeps (${thrownName(error)}), so notificationData() throws`;
   }
 }
 

@@ -1,4 +1,4 @@
-import { Application, Clock, Translator, type Container, type Resolver, type ServiceProvider } from '@marmeon/core';
+import { Application, Clock, Logger, Translator, type Container, type Resolver, type ServiceProvider } from '@marmeon/core';
 import type { ProviderMigrations } from '@marmeon/database';
 import { fillPlaceholders } from '@marmeon/core/internal';
 import { Connections } from '@marmeon/database';
@@ -117,9 +117,16 @@ export class NotificationServiceProvider implements ServiceProvider {
       (c) => new NotificationStore(c.make(Connections), c.make(NotificationConfig).connection, c.make(Clock)),
     );
     container.singleton(Inbox, (c) => new Inbox(c.make(NotificationStore)));
-    container.singleton(NotificationChannels, (c) =>
-      new NotificationChannels().add('database', () => new DatabaseChannel(c.make(NotificationStore))),
-    );
+    container.singleton(NotificationChannels, (c) => {
+      // Per app, so each one reports for itself.
+      const reported = new WeakSet<NotificationClass>();
+
+      return new NotificationChannels().add(
+        'database',
+        (scope) =>
+          new DatabaseChannel(c.make(NotificationStore), scope.make(Logger).child({ channel: 'notifications' }), reported),
+      );
+    });
     container.singleton(
       NotificationDeliverer,
       (c) =>

@@ -1,3 +1,4 @@
+import type { StandardSchemaV1 } from '@marmeon/core';
 import type { DatabaseData, NotificationStatics, RecipientRef } from './notification.ts';
 import type { CursorEncrypter, CursorPaginated } from '@marmeon/database';
 import type { NotificationStore, StoredNotification } from './store.ts';
@@ -73,7 +74,8 @@ export class Inbox {
 
 /**
  * What a stored notification of class `N` holds — checked against `static database` (a row written before a deploy
- * changed it reads as `undefined`, not as something it is not):
+ * changed it reads as `undefined`, not as something it is not). The row holds the schema's output, so a schema that changes its
+ * own output gives `undefined` or data changed twice (`docs/notifications.md#the-database-channel`):
  *
  * ```ts
  * const signIn = notificationData(row, NewSignInNotification);   // DatabaseData<typeof NewSignInNotification> | undefined
@@ -85,10 +87,40 @@ export function notificationData<
   if (row.type !== notification.notification) return undefined;
   const result = notification.database['~standard'].validate(row.data);
 
-  if (result instanceof Promise)
+  const value = valueOf(result);
+
+  if (!(result instanceof Promise) && result.issues) return undefined;
+  if (value instanceof Promise) {
     throw new TypeError(
       `static database of ${notification.notification} validates asynchronously — notificationData() needs a synchronous schema.`,
     );
+  }
 
-  return result.issues ? undefined : (result.value as DatabaseData<N>);
+  return value as DatabaseData<N>;
+}
+
+/**
+ * The value of a schema's answer: a promise where the schema is asynchronous, or gives one as its value, also next to issues.
+ * Whoever drops that promise leaves nothing behind: its rejection cannot end the process.
+ */
+export function valueOf(result: ReturnType<StandardSchemaV1['~standard']['validate']>): unknown {
+  if (result instanceof Promise) {
+    result.then(valueOf).catch(() => {});
+
+    return result;
+  }
+
+  let value: unknown;
+
+  try {
+    value = (result as { readonly value?: unknown }).value;
+  } catch (error) {
+    // Next to issues the value does not count.
+    if (result.issues) return undefined;
+    throw error;
+  }
+
+  if (value instanceof Promise) value.catch(() => {});
+
+  return value;
 }
