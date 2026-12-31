@@ -389,6 +389,25 @@ describe('confirmedPassword({ afterAuthorize: true })', () => {
     expect(handled).toBe(0);
   });
 
+  it('without returnToReferer, keeps the wish of a refused form and drops it for an account with the right', async () => {
+    const { lapsed } = await boot();
+    const bob = await lapsed('app', 'bob@example.com');
+
+    expect((await bob.call('GET', '/plain/1')).status).toBe(302);
+    expect(await bob.wish('app')).toBe('/plain/1');
+    expect((await bob.call('POST', '/reports/1')).status).toBe(403);
+    expect(await bob.wish('app')).toBe('/plain/1');
+
+    const ada = await lapsed('app', 'ada@example.com');
+
+    expect((await ada.call('GET', '/plain/1')).status).toBe(302);
+    expect(await ada.wish('app')).toBe('/plain/1');
+    expect(location(await ada.call('POST', '/reports/1'))).toBe('/confirm-password');
+    expect(await ada.wish('app')).toBeUndefined();
+    expect(location(await ada.confirm('app'))).toBe('/home');
+    expect(handled).toBe(0);
+  });
+
   it('writes no wish for the page of a refused request: the confirmation afterwards goes to the default target', async () => {
     const { lapsed } = await boot();
     const bob = await lapsed('app', 'bob@example.com');

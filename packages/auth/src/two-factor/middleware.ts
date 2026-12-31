@@ -15,6 +15,7 @@ import {
 import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from '../guard-context.ts';
+import { formMayChangeIntended } from '../intended.ts';
 import { APP_MIDDLEWARE_GUARD, type MiddlewareGuard } from '../middleware.ts';
 import { markSessionProof, RequestGuard } from '../request-guard.ts';
 import { idOf, type Authenticated } from '../user.ts';
@@ -39,8 +40,10 @@ export interface TwoFactorMiddlewareOptions<S extends string = string, V extends
 /**
  * Opens a route group only to sessions that have proven a second factor: `Route.middleware(authenticate()).middleware(twoFactor({ setup, verify }))`.
  * A user without a factor is sent to `setup`, one whose session has not proven it (a session from before the factor, or older
- * than `maxAge`, 24 hours by default) to `verify`; both come back afterwards. JSON clients get 403 with `{ error: 'two_factor_required' }` or
- * `{ error: 'two_factor_unverified' }`. Nobody passes by default: whatever is unclear is refused.
+ * than `maxAge`, 24 hours by default) to `verify`. A visit comes back after `verify`, and after `setup` only if the controller that
+ * finishes it calls `redirect().intended()`; a form's request goes to the fallback of the controller that finishes the step.
+ * JSON clients get 403 with `{ error: 'two_factor_required' }` or `{ error: 'two_factor_unverified' }`. Nobody passes by
+ * default: whatever is unclear is refused.
  *
  * Provided, never installed: nothing in the framework or in a new app adds it to a route. It reads the session, so it belongs
  * to the `web` group; the stateless `api` group has no session and answers 401. See `docs/two-factor-authentication.md#requiring-it`.
@@ -107,6 +110,8 @@ export function twoFactorFor(
 
     #refuse(ctx: HttpContext<Authenticated>, error: 'two_factor_required' | 'two_factor_unverified', route: string): Response {
       if (ctx.expectsJson()) return Response.json({ error }, { status: 403, headers: VARY });
+      // An older wish must not steer where this form's step-up ends. Not in `#redirect()`: a guest is still on the way to theirs.
+      if (formMayChangeIntended(ctx.request, this.#session)) this.#session.forget(this.#guard.names.session.intended);
 
       return this.#redirect(ctx, route);
     }

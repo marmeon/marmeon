@@ -689,6 +689,21 @@ describe('security settings', () => {
       .assertPage('auth/Security', { viaRemember: false });
   });
 
+  it('a form sent to the confirmation does not end on a page left unconfirmed before', async () => {
+    const ada = await app.factory(UserFactory).create();
+    const html = { headers: { accept: 'text/html' } };
+    const visit = await app.actingAs(ada).get('/settings/tokens?from=link', html).assertRedirect('/confirm-password');
+    const form = await app
+      .withCookie(SESSION, visit.cookie(SESSION)!)
+      .post('/settings/sign-ins/none/end', html)
+      .assertRedirect('/confirm-password');
+
+    await app
+      .withCookie(SESSION, form.cookie(SESSION) ?? visit.cookie(SESSION)!)
+      .post('/confirm-password', { form: { password: 'password' } })
+      .assertRedirect('/settings/security');
+  });
+
   it('a fresh sign-in counts as confirmation', async () => {
     const ada = await app.factory(UserFactory).create();
     const login = await app.post('/login', credentialsOf(ada));

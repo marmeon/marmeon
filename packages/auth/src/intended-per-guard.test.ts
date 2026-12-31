@@ -3,6 +3,7 @@ import { createApplication, defineModule, Logger, type Container, type ServicePr
 import { DatabaseServiceProvider, Migrator } from '@marmeon/database';
 import { Encrypter, EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http';
+import { PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionServiceProvider, SessionStore, sessionKey } from '@marmeon/session';
 import { isSessionIdentityKey } from '@marmeon/session/internal';
@@ -293,6 +294,22 @@ const routes = openRoutes((Route) => {
   officeOnly
     .middleware(OfficeGuard.confirmedSecondFactor({ verify: 'office.verify' }))
     .get('/r/office-confirmed', () => 'office confirmed');
+  appOnly.middleware(twoFactor({ setup: 'app.setup', verify: 'app.verify' })).post('/r/app-factor', () => 'app factor');
+  officeOnly
+    .middleware(OfficeGuard.twoFactor({ setup: 'office.setup', verify: 'office.verify' }))
+    .post('/r/office-factor', () => 'office factor');
+  appOnly.middleware(confirmedSecondFactor({ verify: 'app.verify' })).post('/r/app-confirmed', () => 'app confirmed');
+  officeOnly
+    .middleware(OfficeGuard.confirmedSecondFactor({ verify: 'office.verify' }))
+    .post('/r/office-confirmed', () => 'office confirmed');
+  // No authenticate(): a guest reaches the middleware itself.
+  Route.middleware(twoFactor({ setup: 'app.setup', verify: 'app.verify' }) as never).post('/r/app-factor-open', () => 'open');
+  Route.middleware(confirmedSecondFactor({ verify: 'app.verify' }) as never).post('/r/app-confirmed-open', () => 'open');
+  Route.middleware(confirmedPassword() as never).post('/r/app-guest-sudo', () => 'open');
+  Route.middleware(confirmedPassword({ returnToReferer: true }) as never).post('/r/app-guest-back', () => 'open');
+  Route.middleware(confirmedPassword({ afterAuthorize: true }) as never)
+    .authorize(() => true)
+    .post('/r/app-guest-after', () => 'open');
 });
 
 type Who = 'app' | 'office';
@@ -571,20 +588,21 @@ describe('the page a guest wanted, kept per guard', () => {
   );
 });
 
+const confirmPage = { app: '/confirm', office: '/office-confirm' } as const;
+const base = 'http://localhost';
+
+/** A browser signed in at `who`, whose password window is over. */
+async function signedIn(who: Who) {
+  const { browser } = await boot();
+  const b = browser();
+
+  expect(await b.send(who, 'login')).toEqual({ ok: true });
+  await b.forget(NAMES[who].session.confirmedAt);
+
+  return b;
+}
+
 describe("confirmedPassword({ returnToReferer }): back to the form's page", () => {
-  const confirmPage = { app: '/confirm', office: '/office-confirm' } as const;
-  const base = 'http://localhost';
-
-  async function signedIn(who: Who) {
-    const { browser } = await boot();
-    const b = browser();
-
-    expect(await b.send(who, 'login')).toEqual({ ok: true });
-    await b.forget(NAMES[who].session.confirmedAt);
-
-    return b;
-  }
-
   it.each(['app', 'office'] as const)("remembers the same-origin page of a POST under the %s guard's key only", async (who) => {
     const b = await signedIn(who);
 
@@ -726,4 +744,247 @@ describe("confirmedPassword({ returnToReferer }): back to the form's page", () =
       expect(await throughProxy('198.51.100.7')).toEqual({ app: undefined, office: undefined });
     });
   });
+});
+
+describe("a form's request that is turned away, and the page wished for earlier", () => {
+  type Browser = Awaited<ReturnType<typeof signedIn>>;
+
+  const other = { app: 'office', office: 'app' } as const;
+
+  /** Lets the other guard keep a wish first: it must survive, which shows that the session is still there. */
+  async function otherWish(b: Browser, who: Who) {
+    expect(await b.visit(`/r/${other[who]}-page`)).toBe(LOGIN[other[who]]);
+  }
+
+  const wished = (who: Who, page: string | undefined) => ({ [who]: page, [other[who]]: `/r/${other[who]}-page` });
+
+  /** Signed in at `who`, with a second factor that this session has not proven for too long. */
+  async function unproven(who: Who) {
+    const { browser } = await boot();
+    const b = browser();
+
+    expect(await b.send(who, 'login')).toEqual({ ok: true });
+    const setup = await b.send(who, 'begin');
+
+    expect(await b.send(who, 'confirm', { code: twoFactorCode(setup.secret as string) })).toEqual({ ok: true });
+    await b.forget(NAMES[who].session.twoFactorAt);
+
+    return b;
+  }
+
+  it.each(['app', 'office'] as const)(
+    'drops the page of an abandoned GET without returnToReferer, and the confirmation takes its fallback (%s)',
+    async (who) => {
+      const b = await signedIn(who);
+
+      await otherWish(b, who);
+      expect(await b.visit(`/r/${who}-sudo?from=link`)).toBe(confirmPage[who]);
+      expect(await b.wishes()).toEqual(wished(who, `/r/${who}-sudo?from=link`));
+      expect(await b.form('POST', `/r/${who}-sudo-plain`, { referer: `${base}/r/${who}-page` })).toBe(confirmPage[who]);
+      expect(await b.wishes()).toEqual(wished(who, undefined));
+      expect(await b.form('POST', `/r/${who}-confirm`)).toBe('/fallback');
+    },
+  );
+
+  it.each(['app', 'office'] as const)('follows the page of a GET that no form came after (%s)', async (who) => {
+    const b = await signedIn(who);
+
+    expect(await b.visit(`/r/${who}-sudo?from=link`)).toBe(confirmPage[who]);
+    expect(await b.form('POST', `/r/${who}-confirm`)).toBe(`/r/${who}-sudo?from=link`);
+  });
+
+  it.each(['app', 'office'] as const)('drops it for a form whatever the browser says about the fetch (%s)', async (who) => {
+    const variants: Record<string, string>[] = [
+      {},
+      { 'sec-fetch-mode': 'navigate' },
+      // The client's own form.
+      { accept: '*/*', 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'same-origin', [PAGE_HEADER]: PROTOCOL_VERSION },
+      { purpose: 'prefetch' },
+    ];
+
+    for (const headers of variants) {
+      const b = await signedIn(who);
+
+      await otherWish(b, who);
+      expect(await b.visit(`/r/${who}-sudo`)).toBe(confirmPage[who]);
+      expect(await b.wishes()).toEqual(wished(who, `/r/${who}-sudo`));
+      expect(await b.form('POST', `/r/${who}-sudo-plain`, headers)).toBe(confirmPage[who]);
+      expect(await b.wishes(), JSON.stringify(headers)).toEqual(wished(who, undefined));
+    }
+  });
+
+  it.each(['app', 'office'] as const)('leaves the page alone for a JSON client (%s)', async (who) => {
+    const b = await signedIn(who);
+
+    await otherWish(b, who);
+    expect(await b.visit(`/r/${who}-sudo`)).toBe(confirmPage[who]);
+    expect(await b.wishes()).toEqual(wished(who, `/r/${who}-sudo`));
+    const response = await b.formResponse('POST', `/r/${who}-sudo-plain`, { accept: 'application/json' });
+
+    expect(response.status).toBe(423);
+    expect(await b.wishes()).toEqual(wished(who, `/r/${who}-sudo`));
+    expect(await b.form('POST', `/r/${who}-confirm`)).toBe(`/r/${who}-sudo`);
+  });
+
+  it.each(['app', 'office'] as const)('drops the page when twoFactor() sends a form to set up a factor (%s)', async (who) => {
+    const b = await signedIn(who);
+
+    await otherWish(b, who);
+    expect(await b.visit(`/r/${who}-factor`)).toBe(`/${who}-setup`);
+    expect(await b.wishes()).toEqual(wished(who, `/r/${who}-factor`));
+    expect(await b.form('POST', `/r/${who}-factor`)).toBe(`/${who}-setup`);
+    expect(await b.wishes()).toEqual(wished(who, undefined));
+  });
+
+  describe.each([
+    ['twoFactor', 'factor'],
+    ['confirmedSecondFactor', 'confirmed'],
+  ])('%s()', (name, path) => {
+    it.each(['app', 'office'] as const)(
+      `drops the page when ${name}() of the %s guard sends a form to prove the factor`,
+      async (who) => {
+        const b = await unproven(who);
+
+        await otherWish(b, who);
+        expect(await b.visit(`/r/${who}-${path}`)).toBe(`/${who}-verify`);
+        expect(await b.wishes()).toEqual(wished(who, `/r/${who}-${path}`));
+        expect(await b.form('POST', `/r/${who}-${path}`)).toBe(`/${who}-verify`);
+        expect(await b.wishes()).toEqual(wished(who, undefined));
+      },
+    );
+  });
+
+  it.each(['app', 'office'] as const)('leaves the page alone when a JSON client is refused for its factor (%s)', async (who) => {
+    const b = await signedIn(who);
+
+    await otherWish(b, who);
+    expect(await b.visit(`/r/${who}-factor`)).toBe(`/${who}-setup`);
+    const response = await b.formResponse('POST', `/r/${who}-factor`, { accept: 'application/json' });
+
+    expect(response.status).toBe(403);
+    expect(await b.wishes()).toEqual(wished(who, `/r/${who}-factor`));
+  });
+
+  it.each(['app', 'office'] as const)(
+    'keeps the page of a guest whose form is turned away, and the sign-in follows it (%s)',
+    async (who) => {
+      const { browser } = await boot();
+      const b = browser();
+
+      expect(await b.visit(`/r/${who}-page`)).toBe(LOGIN[who]);
+      expect(await b.form('POST', `/r/${who}-sudo-plain`)).toBe(LOGIN[who]);
+      expect((await b.wishes())[who]).toBe(`/r/${who}-page`);
+      expect(await b.signInTo(who)).toBe(`/r/${who}-page`);
+    },
+  );
+
+  it('keeps the page of a guest whose form reaches confirmedPassword() without authenticate(), and the sign-in follows it', async () => {
+    const { browser } = await boot();
+    const b = browser();
+
+    expect(await b.visit('/r/app-page')).toBe(LOGIN.app);
+    expect(await b.form('POST', '/r/app-guest-sudo')).toBe(confirmPage.app);
+    expect((await b.wishes()).app).toBe('/r/app-page');
+    expect(await b.signInTo('app')).toBe('/r/app-page');
+  });
+
+  it("keeps the page of a guest's form behind confirmedPassword({ afterAuthorize: true }) without authenticate()", async () => {
+    const { browser } = await boot();
+    const b = browser();
+
+    expect(await b.visit('/r/app-page')).toBe(LOGIN.app);
+    expect(await b.form('POST', '/r/app-guest-after')).toBe(confirmPage.app);
+    expect((await b.wishes()).app).toBe('/r/app-page');
+  });
+
+  it("remembers the page of a guest's form with returnToReferer, and drops the earlier one without a Referer", async () => {
+    const { browser } = await boot();
+    const b = browser();
+
+    expect(await b.visit('/r/app-page')).toBe(LOGIN.app);
+    expect(await b.form('POST', '/r/app-guest-back', { referer: `${base}/r/app-form-page` })).toBe(confirmPage.app);
+    expect((await b.wishes()).app).toBe('/r/app-form-page');
+    expect(await b.form('POST', '/r/app-guest-back')).toBe(confirmPage.app);
+    expect((await b.wishes()).app).toBeUndefined();
+  });
+
+  /** A prefetch and a HEAD request to `path` are turned away to `to` and leave the wishes as `expected`. */
+  async function lookedAt(b: Browser, path: string, to: string, expected: Record<string, string | undefined>) {
+    for (const [method, headers] of [
+      ['GET', { 'sec-purpose': 'prefetch' }],
+      ['HEAD', {}],
+    ] as const) {
+      const response = await b.formResponse(method, path, headers);
+
+      expect([response.status, response.headers.get('location')], method).toEqual([302, to]);
+      expect(await b.wishes(), `${method} ${path}`).toEqual(expected);
+    }
+  }
+
+  it.each(['app', 'office'] as const)(
+    'leaves the page alone for a prefetch and a HEAD behind confirmedPassword() (%s)',
+    async (who) => {
+      const b = await signedIn(who);
+
+      await otherWish(b, who);
+      expect(await b.visit(`/r/${who}-sudo?from=link`)).toBe(confirmPage[who]);
+      const expected = wished(who, `/r/${who}-sudo?from=link`);
+
+      expect(await b.wishes()).toEqual(expected);
+      await lookedAt(b, `/r/${who}-sudo`, confirmPage[who], expected);
+      await lookedAt(b, `/r/${who}-sudo-back`, confirmPage[who], expected);
+    },
+  );
+
+  it.each([
+    ['twoFactor', 'confirmed', 'factor'],
+    ['confirmedSecondFactor', 'factor', 'confirmed'],
+  ])('leaves the page alone for a prefetch and a HEAD behind %s()', async (_name, earlier, gated) => {
+    for (const who of ['app', 'office'] as const) {
+      const b = await unproven(who);
+
+      await otherWish(b, who);
+      expect(await b.visit(`/r/${who}-${earlier}`)).toBe(`/${who}-verify`);
+      const expected = wished(who, `/r/${who}-${earlier}`);
+
+      expect(await b.wishes()).toEqual(expected);
+      await lookedAt(b, `/r/${who}-${gated}`, `/${who}-verify`, expected);
+    }
+  });
+
+  it.each(['app', 'office'] as const)(
+    'leaves the page alone when confirmedSecondFactor() refuses a JSON client (%s)',
+    async (who) => {
+      const b = await unproven(who);
+
+      await otherWish(b, who);
+      expect(await b.visit(`/r/${who}-confirmed?from=link`)).toBe(`/${who}-verify`);
+      const response = await b.formResponse('POST', `/r/${who}-confirmed`, { accept: 'application/json' });
+
+      expect(response.status).toBe(403);
+      expect(await b.wishes()).toEqual(wished(who, `/r/${who}-confirmed?from=link`));
+    },
+  );
+
+  it.each(['app', 'office'] as const)('follows a page opened after the form and before the confirmation (%s)', async (who) => {
+    const b = await signedIn(who);
+
+    expect(await b.visit(`/r/${who}-sudo?from=earlier`)).toBe(confirmPage[who]);
+    expect(await b.form('POST', `/r/${who}-sudo-plain`)).toBe(confirmPage[who]);
+    expect(await b.visit(`/r/${who}-sudo?from=later`)).toBe(confirmPage[who]);
+    expect(await b.form('POST', `/r/${who}-confirm`)).toBe(`/r/${who}-sudo?from=later`);
+  });
+
+  it.each(['/r/app-factor-open', '/r/app-confirmed-open'])(
+    'keeps the page of a guest whose form reaches %s itself, and the sign-in follows it',
+    async (path) => {
+      const { browser } = await boot();
+      const b = browser();
+
+      expect(await b.visit('/r/app-page')).toBe(LOGIN.app);
+      expect(await b.form('POST', path)).toBe(LOGIN.app);
+      expect((await b.wishes()).app).toBe('/r/app-page');
+      expect(await b.signInTo('app')).toBe('/r/app-page');
+    },
+  );
 });

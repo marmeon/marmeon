@@ -14,6 +14,7 @@ import {
 import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from '../guard-context.ts';
+import { formMayChangeIntended } from '../intended.ts';
 import { APP_MIDDLEWARE_GUARD, type MiddlewareGuard } from '../middleware.ts';
 import { markSessionProof, RequestGuard } from '../request-guard.ts';
 import { idOf, type Authenticated } from '../user.ts';
@@ -29,8 +30,9 @@ export interface ConfirmedSecondFactorOptions<V extends string = string> {
 /**
  * Opens a route only to a session that proved its second factor within the last fifteen minutes, where the account has one: put it
  * in front of every route that changes the account's factors, beside `confirmedPassword()`. An account without a factor passes —
- * its first factor needs only the password — so the setup page stays reachable; use `twoFactor()` to require a factor. A stale session is sent to
- * `verify` and comes back afterwards; JSON clients get 403 with `{ error: 'two_factor_unverified' }`.
+ * its first factor needs only the password — so the setup page stays reachable; use `twoFactor()` to require a factor. A stale
+ * session is sent to `verify`; a visit comes back afterwards, a form's request goes to the fallback of the controller that
+ * finishes the step; JSON clients get 403 with `{ error: 'two_factor_unverified' }`.
  *
  * The methods that change factors refuse the same sessions by themselves; this middleware makes the route say so instead of
  * answering 500. See `docs/two-factor-authentication.md#changing-the-factors`.
@@ -90,6 +92,8 @@ export function confirmedSecondFactorFor(
       )
         return next();
       if (ctx.expectsJson()) return Response.json({ error: 'two_factor_unverified' }, { status: 403, headers: VARY });
+      // An older wish must not steer where this form's step-up ends. Not in `#redirect()`: a guest is still on the way to theirs.
+      if (formMayChangeIntended(ctx.request, this.#session)) this.#session.forget(this.#guard.names.session.intended);
 
       return this.#redirect(ctx, options.verify);
     }

@@ -1,25 +1,28 @@
 import type { HttpContext } from '@marmeon/router';
 import { describe, expect, it, vi } from 'vitest';
 import { APP_GUARD_NAMES } from './guard-names.ts';
-import { confirmedPassword } from './middleware.ts';
+import { confirmedPassword, type ConfirmedPasswordOptions } from './middleware.ts';
+import { confirmedSecondFactor, twoFactor } from './two-factor/index.ts';
 
 const KEY = APP_GUARD_NAMES.session.intended;
 
-/** Runs the middleware with a stub session; returns the calls the session saw. */
-async function run(session: { started: boolean; readOnly: boolean }, headers: Record<string, string>) {
+type Session = { started: boolean; readOnly: boolean };
+type Middleware = new (...args: unknown[]) => {
+  handle(ctx: HttpContext, next: () => Promise<Response>): Promise<Response>;
+};
+
+/** Runs a POST through `middleware` with a stub session; returns the calls the session saw. */
+async function post(middleware: unknown, guard: object, session: Session, headers: Record<string, string>) {
   const put = vi.fn();
   const forget = vi.fn();
-  const Middleware = confirmedPassword({ returnToReferer: true }) as unknown as new (...args: unknown[]) => {
-    handle(ctx: HttpContext, next: () => Promise<Response>): Promise<Response>;
-  };
-  const middleware = new Middleware(
-    { auth: () => ({ passwordRecentlyConfirmed: () => false }), names: APP_GUARD_NAMES },
-    { ...session, put, forget },
+  const instance = new (middleware as Middleware)(
+    { names: APP_GUARD_NAMES, ...guard },
+    { ...session, get: () => undefined, put, forget },
     { findByName: () => ({ path: '/confirm' }), claimedBy: () => undefined, unprefixedLocale: undefined, locales: undefined },
     { requireApp() {}, requireGuard() {} },
   );
   const request = new Request('http://localhost/r/form', { method: 'POST', headers });
-  const response = await middleware.handle(
+  const response = await instance.handle(
     { request, expectsJson: () => false } as unknown as HttpContext,
     async () => new Response(),
   );
@@ -27,7 +30,32 @@ async function run(session: { started: boolean; readOnly: boolean }, headers: Re
   return { response, put, forget };
 }
 
-describe('confirmedPassword({ returnToReferer }) and the session', () => {
+const run = (session: Session, headers: Record<string, string>, options: ConfirmedPasswordOptions = { returnToReferer: true }) =>
+  post(
+    confirmedPassword(options),
+    { auth: () => ({ passwordRecentlyConfirmed: () => false, check: async () => true }) },
+    session,
+    headers,
+  );
+
+/** A signed-in user with `factors` second factors, none of them proven. */
+const factorGuard = (factors: unknown[]) => ({
+  auth: () => ({ user: async () => ({ id: 1 }) }),
+  clock: () => ({ now: () => Date.now() }),
+  factors: () => ({ factors: async () => factors }),
+});
+
+const FACTOR_MIDDLEWARE = [
+  ['twoFactor', twoFactor({ setup: 'app.setup', verify: 'app.verify' }), factorGuard([])],
+  ['confirmedSecondFactor', confirmedSecondFactor({ verify: 'app.verify' }), factorGuard([{}])],
+] as const;
+
+const UNTOUCHABLE = [
+  ['not started', { started: false, readOnly: false }],
+  ['read-only', { started: true, readOnly: true }],
+] as const;
+
+describe('a turned-away form and the session', () => {
   const referer = { referer: 'http://localhost/r/page' };
 
   it('writes the page of a same-origin Referer into a session that was started and may change', async () => {
@@ -37,16 +65,40 @@ describe('confirmedPassword({ returnToReferer }) and the session', () => {
     expect(forget).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['not started', { started: false, readOnly: false }],
-    ['read-only', { started: true, readOnly: true }],
-  ])('leaves a session that is %s alone, for a usable and for an unusable Referer', async (_name, session) => {
-    for (const headers of [referer, { referer: 'https://evil.example/x' }]) {
-      const { response, put, forget } = await run(session, headers);
+  it('forgets the wish without the option, and reads no Referer', async () => {
+    const { put, forget } = await run({ started: true, readOnly: false }, referer, {});
+
+    expect(forget).toHaveBeenCalledWith(KEY);
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it.each(UNTOUCHABLE)('leaves a session that is %s alone, for a usable and for an unusable Referer', async (_name, session) => {
+    for (const options of [{ returnToReferer: true }, {}]) {
+      for (const headers of [referer, { referer: 'https://evil.example/x' }]) {
+        const { response, put, forget } = await run(session, headers, options);
+
+        expect(response.status).toBe(302);
+        expect(put).not.toHaveBeenCalled();
+        expect(forget).not.toHaveBeenCalled();
+      }
+    }
+  });
+
+  describe.each(FACTOR_MIDDLEWARE)('%s()', (_name, middleware, guard) => {
+    it('forgets the wish in a session that was started and may change', async () => {
+      const { response, put, forget } = await post(middleware, guard, { started: true, readOnly: false }, referer);
+
+      expect(response.status).toBe(302);
+      expect(forget).toHaveBeenCalledWith(KEY);
+      expect(put).not.toHaveBeenCalled();
+    });
+
+    it.each(UNTOUCHABLE)('leaves a session that is %s alone', async (_state, session) => {
+      const { response, put, forget } = await post(middleware, guard, session, referer);
 
       expect(response.status).toBe(302);
       expect(put).not.toHaveBeenCalled();
       expect(forget).not.toHaveBeenCalled();
-    }
+    });
   });
 });
