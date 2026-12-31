@@ -629,6 +629,9 @@ importers:
       '@marmeon/i18n':
         specifier: workspace:*
         version: link:../../packages/i18n
+      '@marmeon/mail':
+        specifier: workspace:*
+        version: link:../../packages/mail
       '@marmeon/queue':
         specifier: workspace:*
         version: link:../../packages/queue

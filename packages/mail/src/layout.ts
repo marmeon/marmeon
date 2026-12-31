@@ -12,8 +12,8 @@ export interface MailFrame {
 }
 
 /**
- * The app's frame for mails whose body comes from elsewhere, such as a package: a service of the package injects it and passes it
- * to the mail it builds, which returns `layout.frame({ locale, preview, body })` from `content()`. Without a binding of the app
+ * The app's frame for mails whose body comes from elsewhere, such as a package: a service or a notification of the package injects
+ * it and passes it to the mail it builds, which returns `layout.frame({ locale, preview, body })` from `content()`. Without a binding of the app
  * the container holds a plain frame, which throws a `TypeError` for a body that is not an `Mjml`; a frame of the app decides for
  * itself. See `docs/mail.md#mails-of-a-package`.
  */

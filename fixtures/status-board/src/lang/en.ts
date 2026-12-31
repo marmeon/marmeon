@@ -4,6 +4,7 @@ const en = {
   intro: 'Every service the board watches, in a document of its own.',
   back: 'Back to the app',
   attention: 'Needs attention:',
+  notice: { subject: '{service} needs attention', body: 'The status board reports a problem with {service}.' },
 } as const;
 
 export default en;

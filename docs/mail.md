@@ -424,8 +424,9 @@ change an app has to follow. [Releases](releases.md#libraries-the-framework-buil
 ## Mails of a package
 
 A package that sends mail does not know your frame, so it asks the container for it. `@marmeon/mail` declares `MailLayout`, a
-contract with one function, `frame({ locale, preview, body })`, that returns the whole mail as MJML. A service of the package
-injects `MailLayout` and passes it to the mail it constructs with `new`. The mail puts its content into `body`: the MJML tags that
+contract with one function, `frame({ locale, preview, body })`, that returns the whole mail as MJML. A service or a
+[notification](notifications.md#the-mail-channel) of the package injects `MailLayout` and passes it to the mail it constructs
+with `new`. The mail puts its content into `body`: the MJML tags that
 go inside one `<mj-column>`, such as `mj-text` and `mj-button`. The text version is derived from the HTML, as for any MJML mail.
 
 ```ts title="src/InviteService.ts"

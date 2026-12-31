@@ -1,4 +1,6 @@
 export { CheckStatusBoardJob } from './CheckStatusBoardJob.ts';
+export { ServiceAttentionMail } from './ServiceAttentionMail.ts';
+export { ServiceAttentionNotification, type StatusRecipient } from './ServiceAttentionNotification.ts';
 export { ShowStatusController } from './ShowStatusController.ts';
 export { StatusAccess } from './StatusAccess.ts';
 export { StatusBoardConfig } from './StatusBoardConfig.ts';
