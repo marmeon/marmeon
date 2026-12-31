@@ -443,6 +443,17 @@ describe("another library's query schema in a live validation", () => {
     expect(other.calls.every((args) => args.length === 1)).toBe(true);
   });
 
+  it('ends the live validation where our async custom() fails inside it, with live: true: 204', async () => {
+    const ours = r.query({ ref: r.string().custom(known).optional() });
+    const around: StandardSchemaV1 = {
+      '~standard': { version: 1, vendor: 'other', validate: (value) => ours['~standard'].validate(value) },
+    };
+    const app = endpoint(around, { live: true });
+
+    expect(await app.live('taken')).toEqual({ answer: shortB, lookups: 1 });
+    expect(await app.live('free')).toEqual({ answer: silent, lookups: 1 });
+  });
+
   it('is not run under fallback', async () => {
     const other = foreign();
     const app = endpoint(other.schema, { mode: 'fallback' });

@@ -415,7 +415,7 @@ A live validation checks the request's `query` only when `onInvalid` is [`'rejec
 URL has a key. An `async` `custom()` or `transform()` of the query is left out there, with every check after the `transform()`,
 unless its rule says `.live()`. What the rules that run refuse answers 400, as on a submit. When they refuse nothing but a rule
 was left out, the answer is a 204, even for an unknown key, and the body is not checked. A query schema of
-[another library](#other-libraries) gets the same 204 unless the request says `live: true`. The submit then tells.
+[another library](#other-libraries) gets the same 204 unless the request says `live: true`. After such a 204, only the submit tells.
 
 The route's bindings, its checks and `authorize` run in a live validation as on a submit, so their 404 and 403 show there too. A
 `throttle()` on the route does not count these answers. An ordinary request runs every rule of the `query`, so what they look up
