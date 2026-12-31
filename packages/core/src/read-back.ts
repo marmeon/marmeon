@@ -1,7 +1,8 @@
 import type { StandardResult, StandardSchemaV1 } from './config/standard-schema.ts';
 
 /**
- * Reads a copy of `json` through the schema: its result (`value` or `issues`), or `undefined` when it throws.
+ * Reads a copy of `json` through the schema: its result (`value` or `issues`), or `undefined` when it throws or its value is a
+ * promise that rejects.
  */
 export async function trialRead(schema: StandardSchemaV1, json: unknown): Promise<StandardResult<unknown> | undefined> {
   try {
