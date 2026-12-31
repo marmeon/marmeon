@@ -114,6 +114,16 @@ async function ask(
       return { before, threw, after: await id() };
     }
 
+    case 'remember-and-ask': {
+      const before = await id();
+      const threw = await auth.attempt('ada@example.com', 'secret', { remember: true }).then(
+        () => undefined,
+        (error: Error) => error.message,
+      );
+
+      return { before, threw, after: await id() };
+    }
+
     default:
       return undefined;
   }
@@ -649,6 +659,7 @@ describe.each(['app', 'office'] as const)('what a change of the sign-in of the %
 
   /** A remember-me token the cookie jar refuses to queue. */
   const refuseToken = () => vi.spyOn(DatabaseSignIns.prototype, 'issueToken').mockResolvedValue(null as never);
+  const JAR_REFUSES = expect.stringContaining('the value must be a string');
 
   it('a remember-me cookie the jar refuses leaves the former sign-in as it was, and no new row', async () => {
     const booted = await boot();
@@ -656,7 +667,7 @@ describe.each(['app', 'office'] as const)('what a change of the sign-in of the %
     const row = await booted.rowId(who);
 
     refuseToken();
-    expect(await booted.send(who, 'attempt', { remember: true })).toEqual({ threw: expect.any(String) });
+    expect(await booted.send(who, 'remember-and-ask')).toEqual({ before: 1, threw: JAR_REFUSES, after: 1 });
     const after = await booted.stored();
 
     expect(stateOf(after, names)).toStrictEqual(stateOf(before, names));
@@ -671,7 +682,7 @@ describe.each(['app', 'office'] as const)('what a change of the sign-in of the %
     const before = await booted.stored();
 
     refuseToken();
-    expect(await booted.send(who, 'attempt', { remember: true })).toEqual({ threw: expect.any(String) });
+    expect(await booted.send(who, 'attempt', { remember: true })).toEqual({ threw: JAR_REFUSES });
     const after = await booted.stored();
 
     expect(stateOf(after, names)).toStrictEqual({});
@@ -679,10 +690,14 @@ describe.each(['app', 'office'] as const)('what a change of the sign-in of the %
     expectRestUntouched(after, before, who);
   });
 
-  it('a sign-in whose fingerprint cannot be computed leaves nobody, in the session and in the request', async () => {
+  it.each<[string, readonly SecondFactor[]]>([
+    ['a sign-in', []],
+    ['a sign-in that a factor holds', TOTP],
+  ])('%s whose fingerprint cannot be computed leaves nobody, in the session and in the request', async (_name, factors) => {
     const booted = await boot();
     const before = await filled(booted, who);
 
+    factorAnswers = [factors];
     expect(await booted.send(who, 'unbound-and-ask')).toEqual({ before: 1, threw: 'no fingerprint', after: null });
     const after = await booted.stored();
 

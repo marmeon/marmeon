@@ -46,11 +46,11 @@ changeSignIn(session, 'dated', APP_GUARD_NAMES, () => ({ signedInAt: 1 }));
 // @ts-expect-error `twoFactorAt` is kept at `dated`
 changeSignIn(session, 'dated', APP_GUARD_NAMES, () => ({ signedInAt: 1, twoFactorAt: 1 }));
 
-// A change that is not known yet needs what any of them would write.
+// A change is one literal: no values fit two changes, because one writes what the other forgets or keeps.
 declare const either: 'signedIn' | 'held';
 declare const anyChange: SignInChange;
 
-// @ts-expect-error `signedIn` and `held` write fields
+// @ts-expect-error no values fit both `signedIn` and `held`
 changeSignIn(session, either, APP_GUARD_NAMES, () => ({}));
-// @ts-expect-error some changes write fields
+// @ts-expect-error no values fit every change
 changeSignIn(session, anyChange, APP_GUARD_NAMES, () => ({}));
