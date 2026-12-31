@@ -39,11 +39,10 @@ export default defineRoutes((Route) => {
 
   // Not behind `guest()` or `authenticate()`: the provider sends the browser back here, and this route also completes the flows of a
   // signed-in person (linking an account, confirming one), which `guest()` would turn away before the flow is spent. The flow itself is
-  // bound to whoever started it, and the callback passes the signed-in user, so a flow never serves another person. One callback per
-  // session at a time (block()): two that arrive together could both take the same flow out of the session before either spends it.
+  // bound to whoever started it, and the callback passes the signed-in user, so a flow never serves another person. `callback()`
+  // takes the flow out of the stored session first, so of two callbacks that arrive together only one gets it.
   Route.middleware(throttle('oauth.callback'))
     .authorize(everyone)
     .get(`/auth/${PROVIDER}/callback`, OAuthCallbackController)
-    .name('oauth.callback')
-    .block();
+    .name('oauth.callback');
 });
