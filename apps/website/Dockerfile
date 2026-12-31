@@ -16,7 +16,7 @@ ARG NODE_IMAGE=node:26-slim
 # ── Build: the framework, the docs' bundles, then the website alone with its production dependencies ─────────────────────
 FROM ${NODE_IMAGE} AS build
 # pnpm as the repository pins it ("packageManager" in package.json) — Node ships no Corepack since 25.
-RUN npm install --global --no-audit --no-fund pnpm@12.9.1
+RUN npm install --global --no-audit --no-fund pnpm@12.30.1
 WORKDIR /repo
 # Every dependency into the store from the lockfile alone: this layer is rebuilt only when pnpm-lock.yaml changes.
 COPY pnpm-lock.yaml pnpm-workspace.yaml ./

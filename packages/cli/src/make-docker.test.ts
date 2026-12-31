@@ -49,7 +49,7 @@ const pnpmApp = () =>
   app({
     'package.json': JSON.stringify({
       name: '@acme/shop',
-      packageManager: 'pnpm@12.9.1+sha512.abc',
+      packageManager: 'pnpm@12.30.1+sha512.abc',
       dependencies: { '@marmeon/core': 'file:./vendor/fw/core.tgz' },
     }),
     'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
@@ -69,7 +69,7 @@ describe('marmeon make:docker', { timeout: 30_000 }, () => {
     const dockerfile = result.file('Dockerfile');
 
     expect(dockerfile).toContain('ARG NODE_IMAGE=node:26-slim');
-    expect(dockerfile).toContain('RUN npm install --global --no-audit --no-fund pnpm@12.9.1\n');
+    expect(dockerfile).toContain('RUN npm install --global --no-audit --no-fund pnpm@12.30.1\n');
     // The install files and the local packages the lockfile points to come before the install; one outside the context is named.
     expect(dockerfile).toContain(
       'COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./\nCOPY vendor/fw ./vendor/fw\nRUN --mount=type=cache',
