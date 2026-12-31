@@ -237,8 +237,9 @@ await app.actingAs(ada).validating('title').post('/notes', { json: { title: '' }
 await app.actingAs(ada).validating('title').post('/notes', { json: { title: 'Groceries' } }).assertLiveValid('title');
 ```
 
-`assertLiveValid(...fields)` checks the `204` and that the app checked those fields. The
-[validation](validation.md#live-validation) page explains live validation.
+`assertLiveValid(...fields)` checks the `204` and that it names those fields. It does not prove that a rule ran: a live
+validation [leaves some out](validation.md#never-in-a-live-validation). The [validation](validation.md#live-validation) page
+explains live validation.
 
 ## Uploads
 

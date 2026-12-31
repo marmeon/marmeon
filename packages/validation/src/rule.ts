@@ -334,7 +334,7 @@ function cleaning(item: RuleStep): RuleStep {
 
 /** What `.custom()` hands a check besides the value. */
 export interface CustomContext {
-  /** The request's `resolve`, `ctx` and whether it is live — undefined outside a request (a config, a job). */
+  /** The request's `resolve`, `ctx` and whether it is live — undefined outside a request (a config, a job), and in a request's `query`. */
   readonly request: ValidationContext | undefined;
 }
 
@@ -422,7 +422,7 @@ function customStep(
     contextual: true,
     json: (draft) => draft.leaves('custom'),
     build: (context) => {
-      if (async && context.live && !context.liveOptIn) return undefined;
+      if (async && context.live && !context.liveOptIn) return context.marksLeftOut ? engine.notRun() : undefined;
       const answer = (value: unknown) => test(value, { request: context.request });
 
       const offline = (async || context.judgesLookup === true) && !context.liveOptIn;
@@ -446,7 +446,7 @@ function databaseStep(
     json: (draft) => draft.leaves(kind),
     build: (context) => {
       // Never in a live validation unless the rule says .live() — free and taken values get the same answer.
-      if (context.live && !context.liveOptIn) return undefined;
+      if (context.live && !context.liveOptIn) return context.marksLeftOut ? engine.notRun() : undefined;
 
       return engine.checkAsync(
         async (value) => {
