@@ -474,6 +474,8 @@ describe('the second read of a static database', () => {
   it.each([
     { name: 'resolves', again: () => Promise.resolve({ value: {} }) },
     { name: 'rejects', again: () => Promise.reject(new Error(secret)) },
+    { name: 'resolves as its value', again: () => ({ value: Promise.resolve({}) }) },
+    { name: 'rejects as its value', again: () => ({ value: Promise.reject(new Error(secret)) }) },
   ])('warns where it answers with a promise that $name, and leaves no rejection unhandled', async ({ again }) => {
     const { logger, warned, lines } = lined();
     const Late = kind('shop.late', later(again), () => ({ code: '7' }));
@@ -563,6 +565,177 @@ describe('the second read of a static database', () => {
 
     expect(child.warned).toHaveLength(1);
     expect(parent.warned).toEqual([]);
+  });
+});
+
+describe('a static database that returns a promise as its value', () => {
+  const promising = (type: string, make: () => Promise<unknown>) =>
+    kind(type, v.pipe(v.any(), v.transform(make)), () => ({ code: secret }));
+
+  it('fails the delivery where the promise rejects, and leaves no rejection unhandled', async () => {
+    const { logger, lines } = lined();
+    const Rejecting = promising('shop.rejecting', () => Promise.reject(new RangeError(`cannot read ${secret}`)));
+    const application = await app([Rejecting], logger);
+    let error: unknown;
+    const left = await unhandled(() =>
+      sendNow(application, Rejecting).catch((reason: unknown) => {
+        error = reason;
+      }),
+    );
+
+    expect(left).toEqual([]);
+    expect(error).toBeInstanceOf(NotificationDataError);
+    expect((error as Error).message).toBe(
+      'Probe (shop.rejecting): static database threw on what toDatabase() returned (RangeError).',
+    );
+    expect(inspect(error)).not.toContain(secret);
+    expect(lines.join('\n')).not.toContain(secret);
+    expect(await stored(application)).toEqual([]);
+  });
+
+  it('stores what the promise resolves to, and reads like an asynchronous schema', async () => {
+    let applied = 0;
+    const { logger, warned } = lined();
+    const Resolving = promising('shop.resolving', () => {
+      applied++;
+
+      return Promise.resolve({ code: '7' });
+    });
+    const application = await app([Resolving], logger);
+
+    await sendNow(application, Resolving);
+    const [row] = await stored(application);
+
+    expect(row!.data).toEqual({ code: '7' });
+    expect(applied).toBe(1);
+    expect(warned).toEqual([]);
+    expect(() => read(row!, Resolving)).toThrow('static database of shop.resolving validates asynchronously');
+  });
+});
+
+describe('a static database that rejects the data and gives a rejecting promise as its value', () => {
+  // valibot gives both when a check after the transform fails.
+  const rejecting = v.pipe(
+    v.any(),
+    v.transform((): unknown => Promise.reject(new RangeError(`cannot read ${secret}`))),
+    v.check(() => false),
+  );
+
+  it('fails the delivery for the issues, and leaves no rejection unhandled', async () => {
+    const Both = kind('shop.both', rejecting, () => ({ code: '7' }));
+    const application = await app([Both], lined().logger);
+    let error: unknown;
+    const left = await unhandled(() =>
+      sendNow(application, Both).catch((reason: unknown) => {
+        error = reason;
+      }),
+    );
+
+    expect(left).toEqual([]);
+    expect((error as Error).message).toBe(
+      'Probe (shop.both): toDatabase() returned what static database rejects (fields: (root)).',
+    );
+    expect(await stored(application)).toEqual([]);
+  });
+
+  it('warns and reads as undefined where only the second read does, and leaves no rejection unhandled', async () => {
+    const { logger, warned } = lined();
+    const Both = kind(
+      'shop.both',
+      later(() => rejecting['~standard'].validate({})),
+      () => ({ code: '7' }),
+    );
+    const application = await app([Both], logger);
+
+    expect(await unhandled(() => sendNow(application, Both))).toEqual([]);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toContain('it rejects what the row keeps (fields: (root)), so notificationData() returns undefined');
+    const [row] = await stored(application);
+
+    expect(await unhandled(() => expect(read(row!, Both)).toBeUndefined())).toEqual([]);
+  });
+});
+
+describe('reading a row through an odd static database', () => {
+  it('leaves no rejection unhandled where an asynchronous schema gives a rejecting promise as its value', async () => {
+    const { logger } = lined();
+    const odd = v.pipeAsync(
+      v.any(),
+      v.transform((): unknown => Promise.reject(new RangeError(`cannot read ${secret}`))),
+    );
+    const Plain = kind('shop.nested', v.any(), () => ({ code: '7' }));
+    const Nested = kind('shop.nested', odd, () => ({ code: '7' }));
+    const application = await app([Plain], logger);
+
+    await sendNow(application, Plain);
+    const [row] = await stored(application);
+
+    expect(await unhandled(() => expect(() => read(row!, Nested)).toThrow(TypeError))).toEqual([]);
+  });
+
+  it('answers with the issues where the value next to them cannot be read', async () => {
+    const refusing = {
+      issues: [{ message: 'no', path: ['code'] }],
+      get value(): never {
+        throw new RangeError(`cannot read ${secret}`);
+      },
+    };
+    const { logger, warned } = lined();
+    const Refusing = kind(
+      'shop.refusing',
+      later(() => refusing),
+      () => ({ code: '7' }),
+    );
+    const Always = kind('shop.always', broken((() => refusing) as never), () => ({ code: '7' }));
+    const application = await app([Refusing, Always], logger);
+
+    await sendNow(application, Refusing);
+    const [row] = await stored(application);
+
+    expect(read(row!, Refusing)).toBeUndefined();
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toContain('it rejects what the row keeps (fields: code)');
+    await expect(sendNow(application, Always)).rejects.toThrow(
+      'Probe (shop.always): toDatabase() returned what static database rejects (fields: code).',
+    );
+  });
+});
+
+describe('a static database whose issues cannot be read', () => {
+  const unreadable = () => ({
+    get issues(): never {
+      throw new RangeError(`cannot read ${secret}`);
+    },
+  });
+
+  it('fails the delivery without the text of what was thrown', async () => {
+    const { logger } = lined();
+    const Unreadable = kind('shop.unreadable', broken(unreadable as never), () => ({ code: secret }));
+    const application = await app([Unreadable], logger);
+    const error = await sendNow(application, Unreadable).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+
+    expect(error).toBeInstanceOf(NotificationDataError);
+    expect((error as Error).message).toBe(
+      'Probe (shop.unreadable): static database threw on what toDatabase() returned (RangeError).',
+    );
+    expect(inspect(error)).not.toContain(secret);
+    expect(await stored(application)).toEqual([]);
+  });
+
+  it('delivers and warns where only the second read has them', async () => {
+    const { logger, lines, warned } = lined();
+    const Unreadable = kind('shop.unreadable', later(unreadable), () => ({ code: '7' }));
+    const application = await app([Unreadable], logger);
+
+    await sendNow(application, Unreadable);
+
+    expect(await stored(application)).toHaveLength(1);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toContain('it throws on what the row keeps (RangeError), so notificationData() throws');
+    expect(lines.join('\n')).not.toContain(secret);
   });
 });
 

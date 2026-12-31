@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { Logger, Resolver, StandardSchemaV1, Translator } from '@marmeon/core';
+import type { Logger, Resolver, StandardIssue, StandardSchemaV1, Translator } from '@marmeon/core';
 import type { AnyRecipient, NotificationClass, NotificationInstance, NotificationMail } from './notification.ts';
+import { valueOf } from './inbox.ts';
 import { NotificationError, NotificationSetupError } from './registry.ts';
 import type { NotificationStore } from './store.ts';
 import { describeFields, errorName, NotificationDataError } from './validate.ts';
@@ -115,13 +116,19 @@ export class DatabaseChannel implements NotificationChannel {
       );
     const value = await toDatabase.call(notification, delivery.data, delivery.record);
     let asynchronous: boolean;
-    let result: Awaited<ReturnType<StandardSchemaV1['~standard']['validate']>>;
+    let issues: readonly StandardIssue[] | undefined;
+    let output: unknown;
 
     try {
       const pending = Class.database['~standard'].validate(value);
+      const result = await pending;
 
-      asynchronous = pending instanceof Promise;
-      result = await pending;
+      issues = result.issues;
+      // The value itself can be a promise although the schema answered at once, from a transform() that returns one.
+      const made = valueOf(result);
+
+      asynchronous = pending instanceof Promise || made instanceof Promise;
+      if (!issues) output = await made;
     } catch (error) {
       // No `cause`: what the schema threw may quote the data.
       throw new NotificationDataError(
@@ -129,16 +136,16 @@ export class DatabaseChannel implements NotificationChannel {
       );
     }
 
-    if (result.issues)
+    if (issues)
       throw new NotificationDataError(
-        `${Class.name} (${delivery.type}): toDatabase() returned what static database rejects (fields: ${describeFields(result.issues)}).`,
-        result.issues,
+        `${Class.name} (${delivery.type}): toDatabase() returned what static database rejects (fields: ${describeFields(issues)}).`,
+        issues,
       );
     // Made once, for the row and the second read: a `toJSON()` may answer differently the next time.
     let json: string | undefined;
 
     try {
-      json = JSON.stringify(result.value);
+      json = JSON.stringify(output);
     } catch (error) {
       // As above: what a `toJSON()` or a getter threw may quote the data.
       throw new NotificationDataError(
@@ -173,18 +180,15 @@ function rereadProblem(schema: StandardSchemaV1, json: string): string | undefin
   try {
     const result = schema['~standard'].validate(JSON.parse(json));
 
-    if (result instanceof Promise) {
-      result.catch(() => {});
+    const value = valueOf(result);
 
-      return 'it answers asynchronously on what the row keeps, so notificationData() throws';
-    }
-
-    if (result.issues)
+    if (!(result instanceof Promise) && result.issues)
       return `it rejects what the row keeps (fields: ${describeFields(result.issues)}), so notificationData() returns undefined`;
+    if (value instanceof Promise) return 'it answers asynchronously on what the row keeps, so notificationData() throws';
 
     try {
       // Parsed again: the schema may have changed its input in place.
-      if (isDeepStrictEqual(JSON.parse(JSON.stringify(result.value)), JSON.parse(json))) return undefined;
+      if (isDeepStrictEqual(JSON.parse(JSON.stringify(value)), JSON.parse(json))) return undefined;
     } catch {
       // A value without JSON is not the row's.
     }

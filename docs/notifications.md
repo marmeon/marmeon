@@ -273,10 +273,10 @@ the first such delivery of each class in a process logs a warning. When you move
 schema describe what the row holds, the rows written before read correctly too. A string that becomes a `Date` is fine as
 long as the schema also takes the full ISO time that the row keeps.
 
-Keep `static database` synchronous. `notificationData()` throws a `TypeError` for an asynchronous one, and the delivery does
-not check what such a schema reads back.
+Keep `static database` synchronous. `notificationData()` throws a `TypeError` for an asynchronous one, also when only its value
+is a promise, and the delivery does not check what such a schema reads back.
 
-If `static database` throws, the delivery fails with an error that names the thrown error's `name`, such as `TypeError`,
+If `static database` throws, the delivery fails with an error that names the class of what it threw, such as `TypeError`,
 never its text, which can quote the data. The same holds for an output that cannot be made JSON.
 
 ### The mail channel
