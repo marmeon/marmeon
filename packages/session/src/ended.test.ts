@@ -10,8 +10,8 @@ describe('scopes', () => {
   });
 
   it('are the ones they always were', () => {
-    // Computed outside this code. Live tokens are signed over these scopes, and processes of two releases tell each other whose streams end by
-    // them: with a changed value, a stream on the older one outlives its session during a deploy.
+    // Computed outside this code. Live tokens are signed over the session's scope, and processes of two releases tell each other whose
+    // streams end by both: with a changed value they miss each other's during a deploy.
     expect(sessionScope('a'.repeat(43))).toBe('jEJ_w2xQawWbVS13v0peLD');
     expect(accountScope(7)).toBe('eEfXrcoY8aCTOQ5_PdPCRp');
     expect(accountScope(7, 'office')).toBe('bgPgSkjv2dQcXwbt-hDbyv');
