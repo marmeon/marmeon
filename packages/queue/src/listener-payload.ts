@@ -7,11 +7,11 @@ type Path = readonly string[];
 /** The places taken from the event, as a tree of keys: `true` takes all that the checked payload names there. */
 type Taken = Map<string, Taken | true>;
 
-const isObjectJson = (json: unknown): json is Record<string, unknown> =>
+export const isObjectJson = (json: unknown): json is Record<string, unknown> =>
   typeof json === 'object' && json !== null && !Array.isArray(json);
 
 /** Throws for what has no JSON form. */
-const asJson = (value: unknown): unknown => JSON.parse(JSON.stringify(value)) as unknown;
+export const asJson = (value: unknown): unknown => JSON.parse(JSON.stringify(value)) as unknown;
 
 /**
  * The event's own values, from before the schema, of what `checked` names and nothing else: a record's undescribed fields
