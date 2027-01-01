@@ -8,7 +8,7 @@ import {
   type TracingMessages,
   type TracingName,
 } from '@marmeon/core/diagnostics';
-import { originalOf, thrownName } from '@marmeon/core/internal';
+import { messageOf, originalOf, thrownName } from '@marmeon/core/internal';
 import type { Attributes, Context, Link, Span, SpanKind } from '@opentelemetry/api';
 import type { OtelApi } from './api.ts';
 
@@ -61,7 +61,7 @@ interface SpanOf<M> {
     readonly parent?: Context | undefined;
     readonly links?: Link[] | undefined;
   };
-  /** The span started; the operation's work did not. */
+  /** Runs once the span has started, before the operation's work. */
   started?(span: Span, message: M): void;
   end?(span: Span, message: M): void;
 }
@@ -77,32 +77,42 @@ export function traceparentOf(span: Span): string {
  * Turns `app`'s channels into spans, following OpenTelemetry's semantic conventions — `{method} {route}` server
  * spans with `http.route` and `http.response.status_code`, `db.query.text` without parameters, messaging spans for jobs —
  * and puts each operation's work into its span's context (`channels.around`), so what happens inside (queries, dispatches,
- * log lines, the app's own spans) is its child. Returns `off`.
+ * log lines, the app's own spans) is its child. Returns `off`, which also ends the spans still in flight, as
+ * `marmeon.unfinished`.
  */
 export function instrument(app: Application, api: OtelApi, options: InstrumentOptions): () => void {
   const { redactor, recordQueryValues = false } = options;
   const tracer = api.trace.getTracer(options.tracerName ?? '@marmeon/otel');
   const requestHeaders = (options.requestHeaders ?? []).map((name) => name.toLowerCase()).filter(Boolean);
-  /** The span of each operation in flight — set in `start`, used by the operation's wrapper and its `end`. */
-  const spans = new WeakMap<object, Span>();
+  /** The span of each operation in flight, by its message: one whose end never comes goes with its message. */
+  const spans = new WeakMap<object, { readonly span: Span; readonly ref: WeakRef<Span> }>();
+  /** The same spans, for `off` — weakly, so a hanging operation is not kept. */
+  const open = new Set<WeakRef<Span>>();
+  /** Drops the ref of a collected span, so an operation that never settles leaves none behind. */
+  const collected = new FinalizationRegistry<WeakRef<Span>>((ref) => void open.delete(ref));
   /** Spans whose `error.type` an exception set already. */
   const typed = new WeakSet<Span>();
   const offs: (() => void)[] = [];
 
   const deployment: Attributes = options.environment === undefined ? {} : { 'deployment.environment.name': options.environment };
+  /**
+   * Failed without an exception (`job.fail()`), or before it is recorded: the error status, and `error.type` as the conventions
+   * say when none is known.
+   */
+  const failedWithoutError = (span: Span) => {
+    span.setAttribute('error.type', OTHER_ERROR);
+    span.setStatus({ code: api.SpanStatusCode.ERROR });
+  };
   const failed = (span: Span, error: unknown) => {
+    // Marked first: an error that cannot be read must not leave a span that looks like a success.
+    failedWithoutError(span);
     span.recordException(exceptionOf(error, redactor));
     span.setAttribute('error.type', errorType(error));
     typed.add(span);
     span.setStatus({
       code: api.SpanStatusCode.ERROR,
-      message: redactor.text(error instanceof Error ? error.message : String(error)),
+      message: redactor.text(messageOf(error)),
     });
-  };
-  /** Failed without an exception (`job.fail()`): the error status, and `error.type` as the conventions say when none is known. */
-  const failedWithoutError = (span: Span) => {
-    span.setAttribute('error.type', OTHER_ERROR);
-    span.setStatus({ code: api.SpanStatusCode.ERROR });
   };
   /**
    * Where a request from outside starts: the caller's trace when it is trusted (`trustTraceparent`); otherwise a new root — the
@@ -137,21 +147,35 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
             parent,
           );
 
-          spans.set(message, span);
+          const ref = new WeakRef(span);
+
+          spans.set(message, { span, ref });
+          open.add(ref);
+          collected.register(span, ref);
           operation.started?.(span, message);
         },
         end: (message: MessageBase & Ended) => {
-          const span = spans.get(message);
+          const entry = spans.get(message);
 
-          if (!span) return;
+          if (!entry) return;
+          const { span, ref } = entry;
+
           spans.delete(message);
-          operation.end?.(span, message);
-          if (message.error !== undefined && !typed.has(span)) failed(span, message.error);
-          span.end();
+          open.delete(ref);
+
+          try {
+            operation.end?.(span, message);
+          } finally {
+            try {
+              if (message.error !== undefined && !typed.has(span)) failed(span, message.error);
+            } finally {
+              span.end();
+            }
+          }
         },
       }),
       channels.around(app, name, (message, run) => {
-        const span = spans.get(message);
+        const span = spans.get(message)?.span;
 
         if (span) api.context.with(api.trace.setSpan(api.context.active(), span), run);
         else run();
@@ -191,6 +215,12 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
       const status = request.status ?? 500;
       const method = KNOWN_METHODS.has(request.method) ? request.method : 'HTTP';
 
+      // A server's 4xx is the client's mistake: the span stays unset (semantic conventions). Only a 5xx is an error.
+      if (status >= 500) {
+        if (!typed.has(span)) span.setAttribute('error.type', String(status));
+        span.setStatus({ code: api.SpanStatusCode.ERROR });
+      }
+
       if (request.routePath !== undefined) span.updateName(`${method} ${request.routePath}`);
       span.setAttributes(
         clean({
@@ -207,11 +237,6 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
           'marmeon.controller': request.controller,
         }),
       );
-      // A server's 4xx is the client's mistake: the span stays unset (semantic conventions). Only a 5xx is an error.
-      if (status >= 500) {
-        if (!typed.has(span)) span.setAttribute('error.type', String(status));
-        span.setStatus({ code: api.SpanStatusCode.ERROR });
-      }
     },
   });
 
@@ -258,8 +283,11 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
           parent,
         );
 
-        if (query.error !== undefined) failed(span, query.error);
-        span.end(query.startedAt + query.durationMs);
+        try {
+          if (query.error !== undefined) failed(span, query.error);
+        } finally {
+          span.end(query.startedAt + query.durationMs);
+        }
       },
     }),
   );
@@ -395,6 +423,24 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
 
   return () => {
     for (const off of offs.splice(0)) off();
+
+    // Work the app did not wait for (a job given back at the stop timeout): its end is not heard any more, and a span that never
+    // ends is never exported. How it went is not known, so no outcome is made up.
+    for (const ref of open) {
+      const span = ref.deref();
+
+      try {
+        span?.setAttribute('marmeon.unfinished', true);
+        span?.end();
+      } catch {
+        process.emitWarning(
+          'A span that was open when the app shut down could not be ended: it is lost.',
+          'MarmeonDiagnosticsWarning',
+        );
+      }
+    }
+
+    open.clear();
   };
 }
 
@@ -508,9 +554,9 @@ function exceptionOf(error: unknown, redactor: Redactor): { name: string; messag
   if (error instanceof Error)
     return {
       name: errorType(error),
-      message: redactor.text(error.message),
-      ...(error.stack ? { stack: redactor.text(error.stack) } : {}),
+      message: redactor.text(messageOf(error)),
+      ...(typeof error.stack === 'string' && error.stack ? { stack: redactor.text(error.stack) } : {}),
     };
 
-  return { name: typeof error, message: redactor.text(String(error)) };
+  return { name: typeof error, message: redactor.text(messageOf(error)) };
 }

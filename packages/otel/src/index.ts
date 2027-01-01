@@ -63,8 +63,9 @@ export type OtelConfig = ConfigOf<typeof OtelConfig>;
  * (start it first: `node --import ./bootstrap/telemetry.ts`, docs/observability.md#starting-the-sdk). Without one, nothing is
  * subscribed: no span, no cost, no error. `@opentelemetry/api` must be installed (an optional peer): the start fails with
  * what to install. On shutdown it unsubscribes and flushes the SDK's spans (≤ 2 s), so the last requests' and jobs' spans
- * are not lost. An SDK that fails or runs out of time costs a warning, never the shutdown; the SDK itself is the app's to shut
- * down. Found by `marmeon discover`.
+ * are not lost; the framework's spans of work still running then are exported as unfinished (`marmeon.unfinished`). An SDK that
+ * fails or runs out of time costs a warning, never the shutdown; the SDK itself is the app's to shut down. Found by
+ * `marmeon discover`.
  */
 export class OtelServiceProvider implements ServiceProvider {
   static config = [OtelConfig];
