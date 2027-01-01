@@ -964,12 +964,56 @@ export class ProbeProvider {
     writeFileSync(join(root, 'bootstrap/app.ts'), withProvider());
     const { stdout } = doctor(root, ['--only=migrations', '--json']);
 
-    expect(JSON.parse(stdout).warnings).toEqual([]);
+    expect(JSON.parse(stdout).warnings).toEqual(['The app did not shut down cleanly: shutdown failed']);
     // The child's app throws there too: its answer, and not a failure to load, is what the report holds.
     expect(reportOf(stdout, 'migrations')).toMatchObject({
       status: 'error',
       reason: expect.stringMatching(/^marmeon migrate:status failed: [\s\S]*shutdown failed/),
     });
+  });
+
+  it('says a shutdown() that throws as a warning, and exits 3', () => {
+    const probe = "export class ProbeProvider { async shutdown() { throw new Error('shutdown failed'); } }\n";
+    const { code, stdout } = doctor(app({ 'probe.ts': probe, 'bootstrap/app.ts': withProvider() }), ['--only=boot', '--json']);
+
+    expect(code).toBe(3);
+    expect(reportOf(stdout, 'boot').status).toBe('passed');
+    expect(JSON.parse(stdout).warnings).toEqual(['The app did not shut down cleanly: shutdown failed']);
+  });
+
+  it('reports migrations although the shutdown of the app before it throws, and says the failure once', () => {
+    const probe =
+      "export class ProbeProvider { boot(app: { shutdown: unknown }) { app.shutdown = () => { throw new Error('shutdown failed'); }; } }\n";
+    const root = migrated();
+
+    writeFileSync(join(root, 'probe.ts'), probe);
+    writeFileSync(join(root, 'bootstrap/app.ts'), withProvider());
+    const { code, stdout } = doctor(root, ['--only=boot,migrations', '--json']);
+
+    expect(names(stdout)).toEqual(['boot', 'migrations']);
+    expect(reportOf(stdout, 'boot').status).toBe('passed');
+    expect(reportOf(stdout, 'migrations')).toMatchObject({
+      status: 'error',
+      reason: expect.stringMatching(/^marmeon migrate:status failed: [\s\S]*shutdown failed/),
+    });
+    expect(code).toBe(3);
+    expect(JSON.parse(stdout).warnings).toEqual(['The app did not shut down cleanly: shutdown failed']);
+  });
+
+  it('says a shutdown of the registered app that fails when only migrations runs, and exits 3', () => {
+    // Only the app in the build phase fails: a failure of the booted app with the same text would be said once and hide a lost one.
+    const probe = `import { Application } from '@marmeon/core';
+export class ProbeProvider {}
+(ProbeProvider.prototype as { register?: unknown }).register = () => {};
+const shutdown = Application.prototype.shutdown;
+Application.prototype.shutdown = function () { return this.phase === 'build' ? Promise.reject(new Error('build refused')) : shutdown.call(this); };
+`;
+    const root = migrated({ 'probe.ts': probe, 'bootstrap/app.ts': withProvider() });
+    const { code, stdout } = doctor(root, ['--only=migrations', '--json']);
+
+    expect(reportOf(stdout, 'migrations').status).toBe('passed');
+    expect(code).toBe(3);
+    expect(JSON.parse(stdout).warnings).toEqual(['The app did not shut down cleanly: build refused']);
   });
 
   it('masks a pending migration with what a provider added to the redactor in boot()', () => {

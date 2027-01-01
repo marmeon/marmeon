@@ -11,6 +11,7 @@ import {
 import { coreSolutions, loadDiscoveredPackages } from '@marmeon/core/internal';
 import { appRedactor, loadApplication, redactorOf, safeRedactor } from '../load.ts';
 import { CheckRegistry, type AppCheckClass } from './registry.ts';
+import { releaseApp } from './release.ts';
 import {
   escapeControl,
   reportOf,
@@ -287,26 +288,6 @@ async function readinessCheck(app: Application, root: string): Promise<CheckRepo
   }
 }
 
-/** How long a shutdown may take before the report goes out without it (ms). */
-const SHUTDOWN_TIMEOUT = 10_000;
-
-/** A shutdown that fails, or hangs, must not take the report of the checks with it. */
-async function quietly(shutdown: Promise<void>): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  try {
-    const expired = new Promise<void>((resolveTimeout) => {
-      timer = setTimeout(resolveTimeout, SHUTDOWN_TIMEOUT);
-    });
-
-    await Promise.race([shutdown, expired]);
-  } catch {
-    // The checks ran; what they found is the result.
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** What `runAppChecks` needs: the app loaded in the build phase (or why it did not), and the names of the checks to run, in report order. */
 export interface AppChecksInput {
   readonly root: string;
@@ -318,8 +299,11 @@ export interface AppChecksInput {
   readonly warnings: string[];
   /** Whether a registered check may run: a rejected one is never called, and has no report. Default: all. */
   readonly accept?: (check: AppCheckClass) => boolean;
-  /** Where the failures it has caught wait until it has described them, for a command that may never get its result. */
-  readonly hold?: StrayHold;
+  /**
+   * Where the failures it has caught wait until it has described them, for a command that may never get its result. What the
+   * shutdown of an app failed with stays there for the command to say.
+   */
+  readonly hold: StrayHold;
 }
 
 /**
@@ -335,7 +319,7 @@ export async function runAppChecks({
   reports,
   warnings,
   accept = () => true,
-  hold = { strays: [] },
+  hold,
 }: AppChecksInput): Promise<{ readonly unowned: number; readonly redactor: Redactor }> {
   const started = performance.now();
   const wants = (name: string) => selected.includes(name);
@@ -401,7 +385,7 @@ export async function runAppChecks({
         for (const Check of registry.all('build')) if (wants(Check.check) && accept(Check)) await runOne(Check, build);
       } finally {
         current = undefined;
-        await quietly(build.shutdown());
+        await releaseApp(build, hold);
       }
 
       const needsRun = wants('boot') || wants('readiness') || registry.all('run').some((Check) => wants(Check.check));
@@ -424,7 +408,7 @@ export async function runAppChecks({
     }
   } finally {
     current = undefined;
-    if (run) await quietly(run.shutdown());
+    if (run) await releaseApp(run, hold);
     // A rejection that is still on its way arrives in the next turn of the loop.
     await new Promise((resolveTurn) => setImmediate(resolveTurn));
     process.off('unhandledRejection', onStray);

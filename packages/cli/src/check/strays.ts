@@ -1,7 +1,7 @@
 import { Redactor } from '@marmeon/core';
 import { setImmediate } from 'node:timers/promises';
 import { describeFailure } from './app.ts';
-import { heldFailure, UNOWNED_FAILURE, type StrayHold, type TextMask } from './report.ts';
+import { heldFailure, SHUTDOWN_FAILURE, UNOWNED_FAILURE, type StrayHold, type TextMask } from './report.ts';
 
 /**
  * The window of a command that runs checks against app code: from before the app loads until its checks end, a
@@ -19,7 +19,8 @@ export interface StrayWindow {
    * listeners still on). The listeners go one turn of the loop later, whatever `work` did. When the loop runs empty while `work`
    * is pending, it ends `unsettled`: `work` can never finish, and the warnings end with {@link UNSETTLED_WARNING}. When `work`
    * throws (or throws synchronously), the error is described right after the window ended, with no `await` in between, with
-   * `hold.mask` or else `redactor`, and returned as `threw`; the failures caught are kept.
+   * `hold.mask` or else `redactor`, and returned as `threw`; the failures caught are kept. On every outcome the warnings also
+   * hold what `hold.shutdowns` has by then, each text once.
    */
   watch<T>(work: () => Promise<T>, redactor: () => Promise<TextMask>): Promise<Watched<T>>;
   /**
@@ -30,7 +31,8 @@ export interface StrayWindow {
   /**
    * Pass it to `runAppChecks`: the failures that function holds for its closing loop. When that loop is never reached (`watch` ends
    * unsettled, or `runAppChecks` threw first) `runAppChecks` leaves them in the hold, so `watch` describes whatever it holds and did not
-   * describe, on every outcome (with `hold.mask`), after the ones it caught.
+   * describe, on every outcome (with `hold.mask`), after the ones it caught. The failed shutdowns come last, masked with the
+   * mask of their app and with `hold.mask`.
    */
   readonly hold: StrayHold;
 }
@@ -46,7 +48,7 @@ export const UNSETTLED_WARNING = 'The event loop ran empty while app code still 
 
 export function strayWindow(root: string): StrayWindow {
   let asideDepth = 0;
-  const hold: StrayHold = { strays: [] };
+  const hold: StrayHold = { strays: [], shutdowns: [] };
 
   return {
     hold,
@@ -95,6 +97,14 @@ export function strayWindow(root: string): StrayWindow {
       // (thrown here, or caught by the caller).
       for (const { name, error } of hold.strays) warnings.push(heldFailure(name, describeFailure(error, held, root)));
       hold.strays.length = 0;
+
+      const shutdowns = new Set<string>();
+
+      for (const { failures, mask: own } of hold.shutdowns)
+        for (const failure of failures)
+          shutdowns.add(SHUTDOWN_FAILURE + describeFailure(failure, { text: (text) => held.text(own.text(text)) }, root));
+      warnings.push(...shutdowns);
+      hold.shutdowns.length = 0;
 
       if (!outcome) return { ended: 'unsettled', warnings: [...warnings, UNSETTLED_WARNING] };
       if ('error' in outcome) return { ended: 'threw', failure: describeFailure(outcome.error, held, root), warnings };

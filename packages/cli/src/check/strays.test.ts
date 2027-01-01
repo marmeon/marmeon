@@ -4,7 +4,7 @@ import { Redactor } from '@marmeon/core';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import { runAppChecks } from './app.ts';
-import { UNOWNED_FAILURE, type CheckReport, type StrayHold } from './report.ts';
+import { SHUTDOWN_FAILURE, UNOWNED_FAILURE, type CheckReport, type StrayHold } from './report.ts';
 import { strayWindow, UNSETTLED_WARNING } from './strays.ts';
 
 type Event = 'unhandledRejection' | 'uncaughtException';
@@ -221,11 +221,82 @@ describe('strayWindow', () => {
   });
 });
 
+describe('strayWindow, for what a shutdown failed with', () => {
+  const never = () => new Promise<never>(() => undefined);
+  const done = async () => 'done';
+
+  it('says a shutdown failure before the unsettled warning when the loop runs empty', async () => {
+    const emptyBefore = process.listeners('beforeExit');
+    const window = strayWindow('/srv/app');
+
+    window.hold.shutdowns.push({ failures: [new Error('drain')], mask: new Redactor() });
+    const watched = window.watch(never, async () => new Redactor());
+
+    for (const listener of process.listeners('beforeExit').filter((one) => !emptyBefore.includes(one))) listener(0);
+
+    expect((await watched).warnings).toEqual([`${SHUTDOWN_FAILURE}drain`, UNSETTLED_WARNING]);
+    expect(window.hold.shutdowns).toHaveLength(0);
+  });
+
+  it('says a shutdown failure when the work threw', async () => {
+    const window = strayWindow('/srv/app');
+
+    window.hold.shutdowns.push({ failures: [new Error('drain')], mask: new Redactor() });
+    const watched = await window.watch(
+      async () => {
+        throw new Error('boom');
+      },
+      async () => new Redactor(),
+    );
+
+    expect(watched).toEqual({ ended: 'threw', failure: 'boom', warnings: [`${SHUTDOWN_FAILURE}drain`] });
+  });
+
+  it('says the same shutdown failure of two apps once', async () => {
+    const window = strayWindow('/srv/app');
+
+    for (let app = 0; app < 2; app++) window.hold.shutdowns.push({ failures: [new Error('drain')], mask: new Redactor() });
+
+    expect((await window.watch(done, async () => new Redactor())).warnings).toEqual([`${SHUTDOWN_FAILURE}drain`]);
+  });
+
+  it('masks a shutdown failure with the mask of its app and with the one known last', async () => {
+    const own = ['own', 'k3v9q0d2mz'].join('_');
+    const window = strayWindow('/srv/app');
+
+    window.hold.mask = () => covered();
+    window.hold.shutdowns.push({
+      failures: [new Error(`drain ${own} and ${marker}`)],
+      mask: new Redactor().addPatterns(/\bown_[a-z0-9]{10}\b/),
+    });
+
+    expect((await window.watch(done, async () => new Redactor())).warnings).toEqual([
+      `${SHUTDOWN_FAILURE}drain [redacted] and [redacted]`,
+    ]);
+  });
+
+  it('says that a failure could not be described when its message throws', async () => {
+    const window = strayWindow('/srv/app');
+    const error = new Error('drain');
+
+    Object.defineProperty(error, 'message', {
+      get() {
+        throw new Error('no');
+      },
+    });
+    window.hold.shutdowns.push({ failures: [error], mask: new Redactor() });
+
+    expect((await window.watch(done, async () => new Redactor())).warnings).toEqual([
+      `${SHUTDOWN_FAILURE}the failure could not be described`,
+    ]);
+  });
+});
+
 describe('runAppChecks, for an app that did not load', () => {
   it('empties its hold when it ends, so a failure is said once', async () => {
     const root = tempDir('marmeon-strays-');
     const before = snapshot();
-    const hold: StrayHold = { strays: [] };
+    const hold: StrayHold = { strays: [], shutdowns: [] };
     const warnings: string[] = [];
     const run = runAppChecks({
       root,
@@ -258,6 +329,7 @@ describe('runAppChecks, for an app that did not load', () => {
       selected: ['boot'],
       reports,
       warnings,
+      hold: { strays: [], shutdowns: [] },
     });
 
     // Synchronously: no `await` of runAppChecks has passed yet.

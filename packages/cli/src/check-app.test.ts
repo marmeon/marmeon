@@ -1031,7 +1031,7 @@ Application.prototype.shutdown = async function () { throw new Error('shutdown $
         expect(stderr).not.toMatch(/^✓ boot$/m);
       });
 
-      it('keeps the failures that came before, masked, and says them after the shutdown', () => {
+      it('keeps the failures that came before, masked, and says them before the shutdown', () => {
         const before = `${probe}
 void Promise.reject(new Error('load ${marker}'));
 await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1043,7 +1043,7 @@ await new Promise((resolve) => setTimeout(resolve, 100));
         expect(stderr).toContain('shutdown [redacted]');
         expect(stderr).toContain('belongs to no check');
         expect(stderr).toContain('load [redacted]');
-        expect(stderr.indexOf('shutdown [redacted]')).toBeLessThan(stderr.indexOf('load [redacted]'));
+        expect(stderr.indexOf('load [redacted]')).toBeLessThan(stderr.indexOf('shutdown [redacted]'));
         expect(stdout + stderr).not.toContain(marker);
         expect(stdout + stderr).not.toMatch(/\n\s+at /);
       });
@@ -1103,8 +1103,101 @@ Application.prototype.shutdown = async function () { throw new Error('shutdown $
 
         expect(code).toBe(3);
         expect(document).toMatchObject({ ok: false, exitCode: 3 });
-        expect(document.warnings).toEqual([expect.stringMatching(/^marmeon check failed: .*shutdown \[redacted\]/)]);
+        expect(document.warnings).toEqual(['The app did not shut down cleanly: shutdown [redacted]']);
         expect(stdout + stderr).not.toContain(marker);
+      });
+    });
+
+    describe('when the app does not shut down cleanly', () => {
+      const said = 'The app did not shut down cleanly: ';
+      // Built at run time; only the pattern that `boot()` adds covers it.
+      const added = ['boot', 'k3v9q0d2mz'].join('_');
+
+      it('says a shutdown() that throws after the app checks as a warning, masked, and exits 3', () => {
+        const probe = `${PROBE}
+(ProbeProvider as { prototype: { boot?: unknown } }).prototype.boot = (app: { container: { make(token: unknown): Redactor } }) => { app.container.make(Redactor).addPatterns(/\\bboot_[a-z0-9]{10}\\b/); };
+(ProbeProvider as { prototype: { shutdown?: unknown } }).prototype.shutdown = async () => { throw new Error('refused ${added}'); };
+`.replace('import { defineModule }', 'import { Redactor, defineModule }');
+        const { code, stdout, stderr } = check(app({ probe }), ['--only=boot', '--json']);
+
+        expect(code).toBe(3);
+        expect(reportOf(stdout, 'boot').status).toBe('passed');
+        expect(JSON.parse(stdout).warnings).toEqual([`${said}refused [redacted]`]);
+        expect(stdout + stderr).not.toContain(added);
+      });
+
+      it('says each error when two providers fail to shut down', () => {
+        const probe = `${PROBE}
+(ProbeProvider as { prototype: { shutdown?: unknown } }).prototype.shutdown = async () => { throw new Error('first refused'); };
+export class SecondProvider { shutdown() { throw new Error('second refused'); } }
+`;
+        const root = app({ probe });
+        const entry = join(root, 'bootstrap/app.ts');
+
+        writeFileSync(
+          entry,
+          readFileSync(entry, 'utf8')
+            .replace('import { ProbeProvider,', 'import { ProbeProvider, SecondProvider,')
+            .replace('providers: [ProbeProvider]', 'providers: [ProbeProvider, SecondProvider]'),
+        );
+        const { code, stdout } = check(root, ['--only=boot', '--json']);
+
+        expect(code).toBe(3);
+        expect(JSON.parse(stdout).warnings).toEqual([
+          `${said}2 providers failed to shut down.`,
+          `${said}second refused`,
+          `${said}first refused`,
+        ]);
+      });
+
+      it('keeps exit 1 and the finding when the shutdown fails too', () => {
+        const probe = `${PROBE}
+export class Done { static check = 'done'; static phase = 'build' as const; handle() { return [{ severity: 'error' as const, message: 'broken' }]; } }
+(ProbeProvider as { checks?: unknown }).checks = [Done];
+(ProbeProvider as { prototype: { shutdown?: unknown } }).prototype.shutdown = async () => { throw new Error('refused'); };
+`;
+        const { code, stdout } = check(app({ probe }), ['--only=boot,done', '--json']);
+
+        expect(JSON.parse(stdout).warnings).toEqual([`${said}refused`]);
+        expect(code).toBe(1);
+        expect(reportOf(stdout, 'done')).toMatchObject({ status: 'failed', problems: [{ message: 'broken' }] });
+      });
+
+      it('keeps the report of boot when the shutdown of the build app throws synchronously', () => {
+        const probe = `import { Application } from '@marmeon/core';
+${PROBE}
+Application.prototype.shutdown = function () { throw new Error('refused'); };
+`;
+        const { code, stdout } = check(app({ probe }), ['--only=boot', '--json']);
+
+        expect(reportOf(stdout, 'boot').status).toBe('passed');
+        expect(code).toBe(3);
+        expect(JSON.parse(stdout).warnings).toEqual([`${said}refused`]);
+      });
+
+      it('names a provider whose shutdown() does not finish, and exits 3', () => {
+        const probe = `${PROBE}
+(ProbeProvider as { prototype: { shutdown?: unknown } }).prototype.shutdown = () => new Promise(() => {});
+`;
+        const { code, stdout } = check(app({ probe }), ['--only=boot', '--json'], { APP_SHUTDOWN_TIMEOUT_SECONDS: '0.5' });
+
+        expect(code).toBe(3);
+        expect(JSON.parse(stdout).warnings).toEqual([
+          `${said}ProbeProvider.shutdown() did not finish within 0.5 s (APP_SHUTDOWN_TIMEOUT_SECONDS)`,
+        ]);
+      });
+
+      it('keeps the usage message and exit 2 when the shutdown never finishes', () => {
+        const probe = `import { Application } from '@marmeon/core';
+${PROBE}
+Application.prototype.shutdown = () => new Promise(() => {});
+`;
+        const { code, stderr } = check(app({ probe }), ['--only=nope'], { APP_SHUTDOWN_TIMEOUT_SECONDS: '0.5' });
+
+        expect(code).toBe(2);
+        expect(stderr).toContain('names no check: nope');
+        expect(stderr).toContain(`${said}app.shutdown() did not finish within 3.5 s`);
+        expect(stderr.indexOf('names no check')).toBeLessThan(stderr.indexOf(said));
       });
     });
 

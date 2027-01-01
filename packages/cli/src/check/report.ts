@@ -41,14 +41,25 @@ export interface CheckReport {
 export type TextMask = Pick<Redactor, 'text'>;
 
 /**
- * What `runAppChecks` has caught and not yet described, and what masks it. A run that never finishes (the loop runs empty) never
- * reaches its closing loop: the command reads this instead, so the failure it waited on is not lost.
+ * What a command still has to say, and what masks it: the failures `runAppChecks` caught and has not described (a run that never
+ * finishes, because the loop runs empty, never reaches its closing loop), and what the shutdown of each app failed with.
  */
 export interface StrayHold {
   readonly strays: { readonly name: string | undefined; readonly error: unknown }[];
   /** The masking of the app that is active now, or of its definition; absent while nothing is known yet. */
   mask?: () => TextMask | undefined;
+  /** What the shutdown of each app failed with, and has not been said. */
+  readonly shutdowns: HeldShutdown[];
 }
+
+/** The failures of one app's shutdown, raw, and what that app masks them with. */
+export interface HeldShutdown {
+  readonly failures: readonly unknown[];
+  readonly mask: TextMask;
+}
+
+/** Starts the warning for a `shutdown()` that failed or did not finish: a failure that no check owns. */
+export const SHUTDOWN_FAILURE = 'The app did not shut down cleanly: ';
 
 /** Starts the warning for a failure that no check owns: an unhandled rejection or exception outside the check that was running. */
 export const UNOWNED_FAILURE = 'Unhandled failure that belongs to no check: ';
