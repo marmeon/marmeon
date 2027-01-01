@@ -54,6 +54,18 @@ function app({
 
 const bytes = (root: string, ...files: string[]) => files.map((file) => readFileSync(join(root, file), 'utf8'));
 
+const file = (name: string, index = 0) => `0001_01_01_00000${index}_${name}.ts`;
+
+/** Adds `name` to `group` of package.json and to `node_modules`, with empty files of `migrations` in its `stubs/migrations`. */
+function list(root: string, name: string, migrations: readonly string[] = [], group = 'dependencies'): void {
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
+
+  (manifest[group] ??= {})[name] = '1.1.0';
+  write(join(root, 'package.json'), manifest);
+  write(join(root, 'node_modules', name, 'package.json'), { name, version: '1.1.0' });
+  for (const migration of migrations) write(join(root, 'node_modules', name, 'stubs/migrations', migration), '');
+}
+
 interface Call {
   readonly name: PackageManagerName;
   readonly args: readonly string[];
@@ -68,6 +80,8 @@ class FakePackageManager extends PackageManagerProcess {
   script: ('ok' | 'fail' | 'reject' | 'signal')[] = [];
   /** What the install writes before the version of a package. */
   specPrefix = '';
+  /** The one package whose version the install writes as a `^` range. */
+  rangeFor: string | undefined;
   /** The signal a `signal` call sends. */
   signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP' = 'SIGINT';
   /** Leaves `package.json` read-only after the install wrote it. */
@@ -95,7 +109,7 @@ class FakePackageManager extends PackageManagerProcess {
       const at = target.lastIndexOf('@');
       const [package_, version] = [target.slice(0, at), target.slice(at + 1)];
 
-      (manifest[group] ??= {})[package_] = `${this.specPrefix}${version}`;
+      (manifest[group] ??= {})[package_] = `${package_ === this.rangeFor ? '^' : this.specPrefix}${version}`;
       write(join(this.root, 'node_modules', package_, 'package.json'), { name: package_, version });
     }
 
@@ -181,17 +195,17 @@ describe('marmeon add', () => {
   });
 
   it('installs a development package with --save-dev', async () => {
-    const { code, fake } = await add(app(), ['testing']);
+    const { code, fake } = await add(app(), ['vite']);
 
     expect(code).toBe(0);
-    expect(fake.calls[0]!.args).toEqual(['add', '--save-exact', '--save-dev', '@marmeon/testing@1.1.0']);
+    expect(fake.calls[0]!.args).toEqual(['add', '--save-exact', '--save-dev', '@marmeon/vite@1.1.0']);
   });
 
   it('installs the packages of both groups with one call each, and takes the full name as well as the short one', async () => {
-    const { code, fake } = await add(app(), ['@marmeon/redis', 'testing', 'redis']);
+    const { code, fake } = await add(app(), ['@marmeon/redis', 'devtools', 'redis']);
 
     expect(code).toBe(0);
-    expect(fake.calls.map(({ args }) => args.slice(-1)[0])).toEqual(['@marmeon/redis@1.1.0', '@marmeon/testing@1.1.0']);
+    expect(fake.calls.map(({ args }) => args.slice(-1)[0])).toEqual(['@marmeon/redis@1.1.0', '@marmeon/devtools@1.1.0']);
   });
 
   it('takes a prerelease version of the app', async () => {
@@ -394,32 +408,24 @@ describe('marmeon add', () => {
   describe('a package the app has', () => {
     const NOT_IN = 'Not in modules/*/migrations';
     const DATABASE = '@marmeon/database';
-    const file = (name: string, index = 0) => `0001_01_01_00000${index}_${name}.ts`;
     const installed = (name: string) => `${name} is already installed (1.1.0).\n`;
     const hint = (names: string, name: string) =>
       `  ${NOT_IN}: ${names}. If your app uses the database tables of this package, run \`marmeon publish ${name}\`.\n`;
-
-    /** Adds `name` to `group` of package.json and to `node_modules`, with empty files of `migrations` in its `stubs/migrations`. */
-    function list(root: string, name: string, migrations: readonly string[] = [], group = 'dependencies'): void {
-      const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
-
-      (manifest[group] ??= {})[name] = '1.1.0';
-      write(join(root, 'package.json'), manifest);
-      write(join(root, 'node_modules', name, 'package.json'), { name, version: '1.1.0' });
-      for (const migration of migrations) write(join(root, 'node_modules', name, 'stubs/migrations', migration), '');
-    }
 
     /** An app with `@marmeon/database` and each of `packages` with its migration names. */
     function having(packages: Record<string, readonly string[]>, options?: Parameters<typeof app>[0]): string {
       const root = app(options);
 
       list(root, DATABASE);
-      for (const [name, names] of Object.entries(packages))
+      for (const [name, names] of Object.entries(packages)) {
+        // What the package needs is listed too, so the command has nothing to say about it.
+        for (const need of FRAMEWORK_PACKAGES.get(name)!.needs) list(root, need);
         list(
           root,
           name,
           names.map((migration, index) => file(migration, index)),
         );
+      }
 
       return root;
     }
@@ -638,6 +644,305 @@ describe('marmeon add', () => {
 
       expect(lacking).toEqual(shipped.filter((migration) => !byName.has(migration)));
       expect(lacking).toEqual(['c', 'd', 'e']);
+    });
+  });
+
+  describe('the packages a package needs', () => {
+    const prod = (...names: string[]) => ['add', '--save-exact', '--save-prod', ...names.map((name) => `@marmeon/${name}@1.1.0`)];
+    const also = (name: string, ...by: string[]) =>
+      `Also needed: @marmeon/${name} (for ${by.map((other) => `@marmeon/${other}`).join(', ')})\n`;
+    const LEFT_OUT = 'which a production install may leave out';
+    const leftOut = (name: string, ...by: string[]) =>
+      `@marmeon/${name} is needed by ${by.map((other) => `@marmeon/${other}`).join(', ')} but listed under "devDependencies", ${LEFT_OUT}: move it to "dependencies".\n`;
+    const added = (name: string) => `Added @marmeon/${name}@1.1.0\n`;
+    const hint = (name: string) =>
+      `  Not in modules/*/migrations: create_${name}_table. If your app uses the database tables of this package, run \`marmeon publish @marmeon/${name}\`.\n`;
+    const shipped = (root: string, ...names: string[]) => {
+      for (const name of names)
+        write(join(root, 'node_modules/@marmeon', name, 'stubs/migrations', file(`create_${name}_table`)), '');
+    };
+
+    it('installs them into dependencies and says for whom', async () => {
+      const { code, fake, spawns, text } = await add(app(), ['auth']);
+
+      expect(code).toBe(0);
+      expect(fake.calls.map(({ args }) => args)).toEqual([prod('auth', 'cache', 'database', 'encryption', 'session')]);
+      for (const name of ['cache', 'database', 'encryption', 'session']) expect(text).toContain(also(name, 'auth'));
+      expect(text).not.toContain('Also needed: @marmeon/http');
+      for (const name of ['auth', 'cache', 'database', 'encryption', 'session'])
+        expect(text).toContain(`Added @marmeon/${name}@1.1.0`);
+      expect(text).toContain('marmeon docs authentication');
+      expect(text).not.toContain('marmeon docs cache');
+      expect(spawns).toEqual([['discover'], ['publish', '@marmeon/auth']]);
+    });
+
+    it.each([
+      ['notifications', ['notifications', 'database']],
+      ['scheduler', ['scheduler', 'cache']],
+      ['live', ['live', 'encryption']],
+      ['mcp', ['mcp', 'auth', 'cache', 'database', 'encryption', 'server', 'session']],
+    ])('adds a required peer, and neither an optional one nor one without providers: %s', async (name, installed) => {
+      const { code, fake } = await add(app(), [name]);
+
+      expect(code).toBe(0);
+      expect(fake.calls.map(({ args }) => args)).toEqual([prod(...installed)]);
+    });
+
+    it('looks behind a package the app lists', async () => {
+      const root = app();
+
+      list(root, '@marmeon/auth');
+      list(root, '@marmeon/database');
+      const { code, fake } = await add(root, ['oauth']);
+
+      expect(code).toBe(0);
+      expect(fake.calls.map(({ args }) => args)).toEqual([prod('oauth', 'cache', 'encryption', 'fetch', 'session')]);
+    });
+
+    it('names every requested package that needs it, once', async () => {
+      const { text } = await add(app(), ['auth', 'oauth']);
+
+      expect(text).toContain(also('session', 'auth', 'oauth'));
+      expect(text.split('Also needed: @marmeon/session')).toHaveLength(2);
+    });
+
+    it('does not call a requested package needed', async () => {
+      const { text } = await add(app(), ['auth', 'session']);
+
+      expect(text).toContain(also('encryption', 'auth', 'session'));
+      expect(text).not.toContain('Also needed: @marmeon/session');
+    });
+
+    it.each(['devDependencies', 'optionalDependencies', 'peerDependencies'])(
+      'leaves a needed package in the group the app lists it in: %s',
+      async (group) => {
+        const root = app();
+
+        list(root, '@marmeon/session', [], group);
+        const { code, fake, text } = await add(root, ['i18n']);
+
+        expect(code).toBe(0);
+        expect(fake.calls.map(({ args }) => args)).toEqual([prod('i18n', 'encryption')]);
+        const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
+
+        expect(manifest[group]).toEqual({ '@marmeon/session': '1.1.0' });
+        expect(manifest['dependencies']).not.toHaveProperty('@marmeon/session');
+        if (group === 'devDependencies') expect(text).toContain(leftOut('session', 'i18n'));
+        else expect(text).not.toContain(LEFT_OUT);
+      },
+    );
+
+    it('says once that a production install leaves out what a listed package needs, naming each that needs it', async () => {
+      const root = app();
+
+      list(root, '@marmeon/scheduler');
+      list(root, '@marmeon/cache', [], 'devDependencies');
+      const listed = await add(root, ['scheduler']);
+
+      expect(listed.text).toBe('@marmeon/scheduler is already installed (1.1.0).\n' + leftOut('cache', 'scheduler'));
+      expect(listed.code).toBe(0);
+      expect(listed.fake.calls).toEqual([]);
+      vi.restoreAllMocks();
+      const before = bytes(root, 'package.json', 'pnpm-lock.yaml');
+      const dry = await add(root, ['auth', 'scheduler', '--dry-run']);
+
+      expect(dry.text).toContain(leftOut('cache', 'auth', 'scheduler'));
+      expect(dry.text.split(LEFT_OUT)).toHaveLength(2);
+      expect(dry.code).toBe(0);
+      expect(bytes(root, 'package.json', 'pnpm-lock.yaml')).toEqual(before);
+    });
+
+    it('says nothing about a production install for a development package', async () => {
+      const root = app();
+
+      list(root, '@marmeon/encryption', [], 'devDependencies');
+      const { code, text } = await add(root, ['testing']);
+
+      expect(code).toBe(0);
+      expect(text).toContain('Added @marmeon/testing@1.1.0');
+      expect(text).not.toContain(LEFT_OUT);
+    });
+
+    it('says nothing about a production install for a package the app lists for development only', async () => {
+      const root = app();
+
+      list(root, '@marmeon/scheduler', [], 'devDependencies');
+      list(root, '@marmeon/cache', [], 'devDependencies');
+      const { code, text } = await add(root, ['scheduler']);
+
+      expect(code).toBe(0);
+      expect(text).toBe('@marmeon/scheduler is already installed (1.1.0).\n');
+    });
+
+    it('says nothing about a needed package listed in "dependencies" and "devDependencies"', async () => {
+      const root = app();
+
+      list(root, '@marmeon/cache');
+      list(root, '@marmeon/cache', [], 'devDependencies');
+      const { code, text } = await add(root, ['scheduler']);
+
+      expect(code).toBe(0);
+      expect(text).toContain('Added @marmeon/scheduler@1.1.0');
+      expect(text).not.toContain(LEFT_OUT);
+    });
+
+    it('says nothing about a needed package listed in "devDependencies" and "peerDependencies"', async () => {
+      const root = app();
+
+      list(root, '@marmeon/cache', [], 'devDependencies');
+      list(root, '@marmeon/cache', [], 'peerDependencies');
+      const { code, text } = await add(root, ['scheduler']);
+
+      expect(code).toBe(0);
+      expect(text).toContain('Added @marmeon/scheduler@1.1.0');
+      expect(text).not.toContain(LEFT_OUT);
+    });
+
+    it('names what a package needs when the app cannot be judged and has to install it by hand', async () => {
+      const root = app();
+      const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
+
+      manifest.dependencies['@marmeon/log'] = 'workspace:*';
+      write(join(root, 'package.json'), JSON.stringify(manifest));
+      const { code, fake, text } = await add(root, ['i18n', 'redis']);
+
+      expect(code).toBe(1);
+      expect(fake.calls).toEqual([]);
+      expect(text).toContain(
+        '  If you install @marmeon/i18n yourself, your package.json also has to list @marmeon/encryption, @marmeon/http, @marmeon/session.\n',
+      );
+      expect(text).not.toContain('If you install @marmeon/redis');
+    });
+
+    it('adds what a development package needs to dependencies', async () => {
+      const { code, fake } = await add(app(), ['testing']);
+
+      expect(code).toBe(0);
+      expect(fake.calls.map(({ args }) => args)).toEqual([
+        prod('encryption', 'server'),
+        ['add', '--save-exact', '--save-dev', '@marmeon/testing@1.1.0'],
+      ]);
+    });
+
+    it('names them with --dry-run and changes nothing', async () => {
+      const root = app();
+      const before = bytes(root, 'package.json', 'pnpm-lock.yaml');
+      const { code, fake, spawns, text } = await add(root, ['i18n', '--dry-run']);
+
+      expect(code).toBe(0);
+      expect(text).toContain(also('encryption', 'i18n') + also('session', 'i18n'));
+      expect(text).toContain(`pnpm ${prod('i18n', 'encryption', 'session').join(' ')}\n`);
+      expect(fake.calls).toEqual([]);
+      expect(spawns).toEqual([]);
+      expect(bytes(root, 'package.json', 'pnpm-lock.yaml')).toEqual(before);
+    });
+
+    it('names them above the commands of a refusal', async () => {
+      const { code, text } = await add(app({ lockfile: 'yarn.lock' }), ['i18n']);
+
+      expect(code).toBe(1);
+      expect(text).toContain('yarn add -E @marmeon/i18n@1.1.0 @marmeon/encryption@1.1.0 @marmeon/session@1.1.0');
+      expect(text).toContain(also('session', 'i18n'));
+      expect(text.indexOf(also('session', 'i18n'))).toBeLessThan(text.indexOf('yarn add -E'));
+    });
+
+    it.each(['pnpm-lock.yaml', 'yarn.lock'])('names what a listed package lacks, and installs nothing: %s', async (lockfile) => {
+      const root = app({ lockfile });
+
+      list(root, '@marmeon/auth');
+      const { code, fake, spawns, text } = await add(root, ['auth']);
+      const names = ['cache', 'database', 'encryption', 'session'].map((name) => `@marmeon/${name}`);
+
+      expect(text).toBe(
+        '@marmeon/auth is already installed (1.1.0).\n' +
+          `  Also needed, but not in package.json: ${names.join(', ')}. Run \`marmeon add ${names.join(' ')}\`.\n`,
+      );
+      expect(code).toBe(0);
+      expect(fake.calls).toEqual([]);
+      expect(spawns).toEqual([]);
+    });
+
+    it('does not name as lacking what the same call adds', async () => {
+      const root = app();
+
+      list(root, '@marmeon/auth');
+      const { code, fake, text } = await add(root, ['auth', 'oauth']);
+
+      expect(code).toBe(0);
+      expect(text).not.toContain('but not in package.json');
+      expect(fake.calls[0]!.args).toContain('@marmeon/session@1.1.0');
+    });
+
+    it('names the migrations of a needed package and does not publish them', async () => {
+      const added = 'Added @marmeon/session@1.1.0\n';
+      const hint =
+        '  Not in modules/*/migrations: create_sessions_table. If your app uses the database tables of this package, run `marmeon publish @marmeon/session`.\n';
+      const shipped = (root: string) =>
+        write(join(root, 'node_modules/@marmeon/session/stubs/migrations', file('create_sessions_table')), '');
+      const root = app();
+
+      list(root, '@marmeon/database');
+      shipped(root);
+      const { code, spawns, text } = await add(root, ['i18n']);
+
+      expect(code).toBe(0);
+      expect(spawns).toEqual([['discover']]);
+      expect(text).toContain(added + hint);
+      vi.restoreAllMocks();
+
+      const without = app();
+
+      shipped(without);
+      const control = await add(without, ['i18n']);
+
+      expect(control.code).toBe(0);
+      expect(control.text).toContain(added);
+      expect(control.text).not.toContain('Not in modules');
+    });
+
+    it('names the migrations of each needed package when the call adds @marmeon/database', async () => {
+      const root = app();
+
+      shipped(root, 'cache', 'session');
+      const { code, text } = await add(root, ['auth']);
+
+      expect(code).toBe(0);
+      expect(text).toContain(added('cache') + hint('cache'));
+      expect(text).toContain(added('session') + hint('session'));
+    });
+
+    it('names the migrations of a listed package when the call adds @marmeon/database for another', async () => {
+      const root = app();
+
+      list(root, '@marmeon/cache', [file('create_cache_table')]);
+      const { code, text } = await add(root, ['cache', 'notifications']);
+
+      expect(code).toBe(0);
+      expect(text).toContain('@marmeon/cache is already installed (1.1.0).\n' + hint('cache'));
+    });
+
+    it.each([
+      ['discover', '    marmeon publish @marmeon/auth\n    marmeon migrate\n'],
+      ['publish', '  marmeon publish @marmeon/auth\n'],
+    ])('names the migrations of each needed package when %s fails', async (command, commands) => {
+      const root = app();
+
+      shipped(root, 'cache', 'session');
+      const { code, text } = await add(root, ['auth'], { spawned: { [command]: 1 } });
+      const also = (name: string) => `Also installed: @marmeon/${name}@1.1.0\n${hint(name)}`;
+
+      expect(code).toBe(1);
+      expect(text.endsWith(commands + also('cache') + also('session'))).toBe(true);
+    });
+
+    it('fails when the manager wrote a range for a package that is only needed', async () => {
+      const { code, spawns, text } = await add(app(), ['i18n'], {
+        configure: (fake) => void (fake.rangeFor = '@marmeon/encryption'),
+      });
+
+      expect(code).toBe(1);
+      expect(spawns).toEqual([]);
+      expect(text).toContain('@marmeon/encryption is not installed at the version 1.1.0 of your app.\n');
     });
   });
 

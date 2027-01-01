@@ -6,6 +6,11 @@ export interface FrameworkPackage {
   readonly migrations: boolean;
   /** The slug of its page for `marmeon docs <slug>`. */
   readonly docs: string;
+  /**
+   * The framework packages with service providers it needs at any depth, through `dependencies` and peers that are not optional: the app
+   * has to list them, or discovery does not register them. A test computes it from the manifests.
+   */
+  readonly needs: readonly string[];
 }
 
 /**
@@ -13,35 +18,92 @@ export interface FrameworkPackage {
  * names that ever reach a package manager's argument list; a test holds it to the packages of the repository.
  */
 export const FRAMEWORK_PACKAGES: ReadonlyMap<string, FrameworkPackage> = new Map<string, FrameworkPackage>([
-  ['marmeon', { dev: false, migrations: false, docs: 'installation' }],
-  ['@marmeon/auth', { dev: false, migrations: true, docs: 'authentication' }],
-  ['@marmeon/cache', { dev: false, migrations: true, docs: 'cache' }],
-  ['@marmeon/chat-notifications', { dev: false, migrations: false, docs: 'chat-notifications' }],
-  ['@marmeon/core', { dev: false, migrations: false, docs: 'container' }],
-  ['@marmeon/database', { dev: false, migrations: false, docs: 'database' }],
-  ['@marmeon/devtools', { dev: true, migrations: false, docs: 'devtools' }],
-  ['@marmeon/encryption', { dev: false, migrations: false, docs: 'encryption' }],
-  ['@marmeon/fetch', { dev: false, migrations: false, docs: 'http-client' }],
-  ['@marmeon/http', { dev: false, migrations: false, docs: 'requests' }],
-  ['@marmeon/i18n', { dev: false, migrations: false, docs: 'localization' }],
-  ['@marmeon/live', { dev: false, migrations: true, docs: 'realtime' }],
-  ['@marmeon/log', { dev: false, migrations: false, docs: 'logging' }],
-  ['@marmeon/mail', { dev: false, migrations: false, docs: 'mail' }],
-  ['@marmeon/mcp', { dev: false, migrations: false, docs: 'mcp-endpoints' }],
-  ['@marmeon/notifications', { dev: false, migrations: true, docs: 'notifications' }],
-  ['@marmeon/oauth', { dev: false, migrations: true, docs: 'oauth' }],
-  ['@marmeon/otel', { dev: false, migrations: false, docs: 'observability' }],
-  ['@marmeon/queue', { dev: false, migrations: true, docs: 'queues' }],
-  ['@marmeon/react', { dev: false, migrations: false, docs: 'pages' }],
-  ['@marmeon/redis', { dev: false, migrations: false, docs: 'redis' }],
-  ['@marmeon/router', { dev: false, migrations: false, docs: 'navigation' }],
-  ['@marmeon/scheduler', { dev: false, migrations: false, docs: 'scheduling' }],
-  ['@marmeon/search', { dev: false, migrations: true, docs: 'full-text-search' }],
-  ['@marmeon/server', { dev: false, migrations: false, docs: 'deployment' }],
-  ['@marmeon/session', { dev: false, migrations: true, docs: 'session' }],
-  ['@marmeon/storage', { dev: false, migrations: true, docs: 'storage' }],
-  ['@marmeon/table', { dev: false, migrations: false, docs: 'tables' }],
-  ['@marmeon/testing', { dev: true, migrations: false, docs: 'testing' }],
-  ['@marmeon/validation', { dev: false, migrations: false, docs: 'validation' }],
-  ['@marmeon/vite', { dev: true, migrations: false, docs: 'vite' }],
+  [
+    'marmeon',
+    { dev: false, migrations: false, docs: 'installation', needs: ['@marmeon/encryption', '@marmeon/http', '@marmeon/server'] },
+  ],
+  [
+    '@marmeon/auth',
+    {
+      dev: false,
+      migrations: true,
+      docs: 'authentication',
+      needs: ['@marmeon/cache', '@marmeon/database', '@marmeon/encryption', '@marmeon/http', '@marmeon/session'],
+    },
+  ],
+  ['@marmeon/cache', { dev: false, migrations: true, docs: 'cache', needs: [] }],
+  ['@marmeon/chat-notifications', { dev: false, migrations: false, docs: 'chat-notifications', needs: ['@marmeon/fetch'] }],
+  ['@marmeon/core', { dev: false, migrations: false, docs: 'container', needs: [] }],
+  ['@marmeon/database', { dev: false, migrations: false, docs: 'database', needs: [] }],
+  ['@marmeon/devtools', { dev: true, migrations: false, docs: 'devtools', needs: [] }],
+  ['@marmeon/encryption', { dev: false, migrations: false, docs: 'encryption', needs: [] }],
+  ['@marmeon/fetch', { dev: false, migrations: false, docs: 'http-client', needs: [] }],
+  ['@marmeon/http', { dev: false, migrations: false, docs: 'requests', needs: ['@marmeon/encryption'] }],
+  [
+    '@marmeon/i18n',
+    { dev: false, migrations: false, docs: 'localization', needs: ['@marmeon/encryption', '@marmeon/http', '@marmeon/session'] },
+  ],
+  ['@marmeon/live', { dev: false, migrations: true, docs: 'realtime', needs: ['@marmeon/encryption', '@marmeon/http'] }],
+  ['@marmeon/log', { dev: false, migrations: false, docs: 'logging', needs: [] }],
+  ['@marmeon/mail', { dev: false, migrations: false, docs: 'mail', needs: [] }],
+  [
+    '@marmeon/mcp',
+    {
+      dev: false,
+      migrations: false,
+      docs: 'mcp-endpoints',
+      needs: [
+        '@marmeon/auth',
+        '@marmeon/cache',
+        '@marmeon/database',
+        '@marmeon/encryption',
+        '@marmeon/http',
+        '@marmeon/server',
+        '@marmeon/session',
+      ],
+    },
+  ],
+  ['@marmeon/notifications', { dev: false, migrations: true, docs: 'notifications', needs: ['@marmeon/database'] }],
+  [
+    '@marmeon/oauth',
+    {
+      dev: false,
+      migrations: true,
+      docs: 'oauth',
+      needs: [
+        '@marmeon/auth',
+        '@marmeon/cache',
+        '@marmeon/database',
+        '@marmeon/encryption',
+        '@marmeon/fetch',
+        '@marmeon/http',
+        '@marmeon/session',
+      ],
+    },
+  ],
+  ['@marmeon/otel', { dev: false, migrations: false, docs: 'observability', needs: [] }],
+  ['@marmeon/queue', { dev: false, migrations: true, docs: 'queues', needs: [] }],
+  ['@marmeon/react', { dev: false, migrations: false, docs: 'pages', needs: ['@marmeon/encryption', '@marmeon/http'] }],
+  ['@marmeon/redis', { dev: false, migrations: false, docs: 'redis', needs: [] }],
+  ['@marmeon/router', { dev: false, migrations: false, docs: 'navigation', needs: [] }],
+  ['@marmeon/scheduler', { dev: false, migrations: false, docs: 'scheduling', needs: ['@marmeon/cache'] }],
+  ['@marmeon/search', { dev: false, migrations: true, docs: 'full-text-search', needs: ['@marmeon/database'] }],
+  ['@marmeon/server', { dev: false, migrations: false, docs: 'deployment', needs: ['@marmeon/encryption', '@marmeon/http'] }],
+  ['@marmeon/session', { dev: false, migrations: true, docs: 'session', needs: ['@marmeon/encryption', '@marmeon/http'] }],
+  ['@marmeon/storage', { dev: false, migrations: true, docs: 'storage', needs: [] }],
+  [
+    '@marmeon/table',
+    {
+      dev: false,
+      migrations: false,
+      docs: 'tables',
+      needs: ['@marmeon/auth', '@marmeon/cache', '@marmeon/database', '@marmeon/encryption', '@marmeon/http', '@marmeon/session'],
+    },
+  ],
+  [
+    '@marmeon/testing',
+    { dev: true, migrations: false, docs: 'testing', needs: ['@marmeon/encryption', '@marmeon/http', '@marmeon/server'] },
+  ],
+  ['@marmeon/validation', { dev: false, migrations: false, docs: 'validation', needs: [] }],
+  ['@marmeon/vite', { dev: true, migrations: false, docs: 'vite', needs: [] }],
 ]);
