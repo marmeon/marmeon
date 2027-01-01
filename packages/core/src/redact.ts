@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import { withCode } from './error-codes.ts';
 import { messageOf, thrownName } from './thrown-name.ts';
 
@@ -35,6 +36,8 @@ function quotesRow(owner: object, key: string, value: unknown): boolean {
 const MAX_DEPTH = 6;
 /** How many causes an error's message and stack name at most. */
 const MAX_CAUSES = 5;
+/** Written for a value whose `toJSON` cannot be run. A constant, never the error: its message may quote the value. */
+const UNSERIALIZABLE = '[unserializable]';
 
 // What follows a name, for the core's own names and the ones an app adds alike (one source, so the two cannot drift apart): the
 // separator (`=`, `: `, `":` of JSON, `': ` of `util.inspect`) and the value. A value in quotes goes to its closing quote of the
@@ -454,6 +457,9 @@ export class Redactor {
    *   error's errors go to `aggregateErrors`; a string there or as a cause is masked as text like a message;
    * - **URLs** — `URL` objects and strings with one in them (`scheme://…`) — as masked text; dates, buffers and other strings as
    *   they are (otherwise only keys are checked in a context);
+   * - a value with a **`toJSON`** inside the context as what it returns, redacted by these rules; `[unserializable]` for that
+   *   value alone when it throws. The context itself is written by its own fields, its `toJSON` is not run; neither is an
+   *   error's, a list's, a map's or a set's;
    * - the `detail`, `where` and `internalQuery` of a **Postgres error** or a copy of one, which quote values, replaced.
    */
   log(context: Readonly<Record<string, unknown>>): Record<string, unknown> {
@@ -463,8 +469,10 @@ export class Redactor {
   #logObject(context: Readonly<Record<string, unknown>>, depth: number): Record<string, unknown> {
     const out: Record<string, unknown> = {};
 
-    for (const [key, value] of Object.entries(context))
-      out[key] = this.isSensitive(key) || quotesRow(context, key, value) ? REDACTED : this.#logValue(value, depth);
+    for (const [key, value] of Object.entries(context)) {
+      if (isOwnToJSON(key, value)) continue;
+      out[key] = this.isSensitive(key) || quotesRow(context, key, value) ? REDACTED : this.#logValue(value, depth, key);
+    }
 
     return out;
   }
@@ -486,24 +494,53 @@ export class Redactor {
     }
   }
 
-  /** A value inside a log context (`depth`: the level of the object holding it). */
-  #logValue(value: unknown, depth: number): unknown {
+  /**
+   * A value inside a log context (`depth`: the level of the object holding it; `key`: what `JSON.stringify` would give its
+   * `toJSON`; `converted`: it is what a `toJSON` returned, whose own one JSON does not run again).
+   */
+  #logValue(value: unknown, depth: number, key = '', converted = false): unknown {
     // A URL-shaped string under a harmless key (`{ target: 'postgres://u:p@h/db?password=x' }`) is masked like text.
     // The patterns of the app reach every string; the core's own only a URL.
     if (typeof value === 'string')
       return value.includes('://') && URL_LIKE.test(value) ? this.text(value) : this.#appPatterns(value);
-    if (value === null || typeof value !== 'object') return value;
-    if (depth >= MAX_DEPTH) return '[…]';
-    if (value instanceof Error) return this.#logError(value, depth + 1, new Set());
-    if (Array.isArray(value) || value instanceof Set)
-      return [...(value as Iterable<unknown>)].map((item) => this.#logValue(item, depth + 1));
-    if (value instanceof Map) return this.#logObject(Object.fromEntries(value), depth + 1);
-    // A URL is text with a query (`?token=…`) and a path (`/reset-password/<token>`): masked like text, never written as it is.
-    if (value instanceof URL) return this.text(String(value));
-    if (value instanceof URLSearchParams) return this.queryText(String(value));
-    // Dates, buffers and typed arrays: written as they are (their `toJSON`, or bytes).
-    if (typeof (value as { toJSON?: unknown }).toJSON === 'function' || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
-      return value;
+    // A function counts only with a `toJSON`: JSON writes it like an object then.
+    const callable = typeof value === 'function';
+
+    if (value === null || (typeof value !== 'object' && !callable)) return value;
+    if (!callable) {
+      if (depth >= MAX_DEPTH) return '[…]';
+      if (value instanceof Error) return this.#logError(value, depth + 1, new Set());
+      if (Array.isArray(value) || value instanceof Set)
+        return [...(value as Iterable<unknown>)].map((item, index) => this.#logValue(item, depth + 1, String(index)));
+      if (value instanceof Map) return this.#logObject(Object.fromEntries(value), depth + 1);
+      // A URL is text with a query (`?token=…`) and a path (`/reset-password/<token>`): masked like text, never written as it is.
+      if (value instanceof URL) return this.text(String(value));
+      if (value instanceof URLSearchParams) return this.queryText(String(value));
+      // Buffers, typed arrays and plain dates: written as they are (bytes, or the date's own text).
+      if (isPlainBytes(value) || isPlainDate(value)) return value;
+    }
+
+    if (!converted) {
+      try {
+        const { toJSON } = value as { toJSON?: unknown };
+
+        // Run once, here: what it returns is redacted, and a throw costs this value alone.
+        if (typeof toJSON === 'function')
+          return callable && depth >= MAX_DEPTH ? '[…]' : this.#logValue(toJSON.call(value, key), depth, key, true);
+      } catch {
+        return UNSERIALIZABLE;
+      }
+    }
+
+    // A function that a `toJSON` returned is dropped: JSON writes nothing there, and would run a `toJSON` of the function's own.
+    if (callable) return converted ? undefined : value;
+
+    // JSON writes a boxed primitive as its primitive and raw JSON as its text, neither by its fields.
+    const primitive = unboxed(value);
+
+    if (primitive !== undefined) return this.#logValue(primitive, depth);
+    // A string in raw JSON may be a URL with a password: it passes the rules for strings.
+    if (isRawJSON(value)) return value.rawJSON.startsWith('"') ? this.#logValue(JSON.parse(value.rawJSON), depth) : value;
 
     return this.#logObject(value as Record<string, unknown>, depth + 1);
   }
@@ -526,23 +563,28 @@ export class Redactor {
       message: [error, ...causes].map((item) => this.text(String(item.message))).join(': '),
       stack: [error, ...causes].map((item) => this.text(item.stack ?? `${item.name}: ${item.message}`)).join('\ncaused by: '),
     };
-    const nested = (value: unknown): unknown =>
+    const nested = (value: unknown, key: string): unknown =>
       value instanceof Error
         ? seen.has(value) || depth >= MAX_DEPTH
           ? '[…]'
           : this.#logError(value, depth + 1, seen)
-        : this.#logValue(value, depth);
+        : this.#logValue(value, depth, key);
     // Where an error's message sits (a cause, an aggregate's item), a string is a message too: masked as text, not only when it is a URL.
-    const asMessage = (value: unknown): unknown => (typeof value === 'string' ? this.text(value) : nested(value));
+    const asMessage = (value: unknown, key: string): unknown => {
+      // Also a string that a `toJSON` returns.
+      const shown = typeof value === 'string' ? value : nested(value, key);
+
+      return typeof shown === 'string' ? this.text(shown) : shown;
+    };
     const errors = (error as { errors?: unknown }).errors;
 
-    if (Array.isArray(errors)) out.aggregateErrors = errors.map(asMessage);
+    if (Array.isArray(errors)) out.aggregateErrors = errors.map((item, index) => asMessage(item, String(index)));
     // A cause that is no error is not in the message: written as a field.
     if (error.cause !== undefined && !(error.cause instanceof Error))
-      out.cause = this.isSensitive('cause') ? REDACTED : asMessage(error.cause);
+      out.cause = this.isSensitive('cause') ? REDACTED : asMessage(error.cause, 'cause');
     for (const [key, value] of Object.entries(error)) {
-      if (key in out || key === 'cause' || (key === 'errors' && Array.isArray(errors))) continue;
-      out[key] = this.#isSensitiveField(key, value) || quotesRow(error, key, value) ? REDACTED : nested(value);
+      if (key in out || key === 'cause' || (key === 'errors' && Array.isArray(errors)) || isOwnToJSON(key, value)) continue;
+      out[key] = this.#isSensitiveField(key, value) || quotesRow(error, key, value) ? REDACTED : nested(value, key);
     }
 
     return out;
@@ -742,6 +784,44 @@ export class Redactor {
 
     return { cut: `${bytes} bytes`, preview: json.slice(0, Math.max(0, Math.floor(maxBytes / 2) - 64)) };
   }
+}
+
+/** Left out of a copy: `JSON.stringify` would run it there a second time, and it writes no function anyway. */
+function isOwnToJSON(key: string, value: unknown): boolean {
+  return key === 'toJSON' && typeof value === 'function';
+}
+
+/** A buffer or typed array that writes itself: one with a `toJSON` of the app's own is redacted like any other object. */
+function isPlainBytes(value: object): boolean {
+  if (!ArrayBuffer.isView(value) && !(value instanceof ArrayBuffer)) return false;
+  try {
+    const { toJSON } = value as { toJSON?: unknown };
+
+    return typeof toJSON !== 'function' || toJSON === Buffer.prototype.toJSON;
+  } catch {
+    return false;
+  }
+}
+
+// Node has it; TypeScript's library does not declare it yet.
+const { isRawJSON } = JSON as unknown as { isRawJSON(value: unknown): value is { readonly rawJSON: string } };
+
+/**
+ * The primitive inside a boxed one (`Object('a')`, `Object(5n)`); `undefined` for any other value. By the built-in `valueOf`, which
+ * runs no code of the app's own.
+ */
+function unboxed(value: object): string | number | boolean | bigint | undefined {
+  if (types.isStringObject(value)) return String.prototype.valueOf.call(value);
+  if (types.isNumberObject(value)) return Number.prototype.valueOf.call(value);
+  if (types.isBooleanObject(value)) return Boolean.prototype.valueOf.call(value);
+  if (types.isBigIntObject(value)) return BigInt.prototype.valueOf.call(value);
+
+  return undefined;
+}
+
+/** A `Date` that writes itself: a subclass, or one with a property of the app's own (a `toISOString`), is redacted like any other. */
+function isPlainDate(value: object): boolean {
+  return Object.getPrototypeOf(value) === Date.prototype && Reflect.ownKeys(value).length === 0;
 }
 
 /** `:token{[a-z]+}?` → `token`. */

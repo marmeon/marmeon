@@ -144,8 +144,9 @@ const digitsAsBigint = (_key: string, value: unknown, context?: { source?: strin
     : value;
 
 /**
- * `bindings` as JSON writes them now: what changes later (a buffer, an object with a `toJSON`) does not change the entries of the
- * child. A value JSON cannot write (a `toJSON` that throws) is left to pino, which replaces just that one.
+ * `bindings`, redacted already, as JSON writes them now: what the redactor leaves as it is (a buffer, a date) and changes later
+ * does not change the entries of the child. A value JSON cannot write (a typed array with a field whose `toJSON` throws) is left
+ * to pino, which replaces just that one.
  */
 function asWritten(bindings: LogContext): LogContext {
   return Object.fromEntries(

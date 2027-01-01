@@ -54,7 +54,7 @@ describe('ConsoleLogger', () => {
     }
   });
 
-  it('writes the entry without its context when the context cannot be serialized', () => {
+  it('replaces only the value of the context that cannot be serialized', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
     try {
@@ -65,7 +65,27 @@ describe('ConsoleLogger', () => {
       };
 
       expect(() => new ConsoleLogger().info('Cleanup', { broken })).not.toThrow();
-      expect(String(log.mock.calls[0]![0])).toBe('[info] Cleanup {"context":"[unserializable]"}');
+      expect(String(log.mock.calls[0]![0])).toBe('[info] Cleanup {"broken":"[unserializable]"}');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('keeps the task of a line whose context cannot be written as JSON', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      // A typed array is written as it is, with the fields it has.
+      const bytes = Object.assign(new Uint8Array(1), {
+        note: {
+          toJSON: (): never => {
+            throw new Error('secret=s3cr3t');
+          },
+        },
+      });
+
+      new ConsoleLogger({ task: 'cleanup' }).info('m', { bytes });
+      expect(log.mock.calls.map((call) => String(call[0]))).toEqual(['[info] m {"task":"cleanup","context":"[unserializable]"}']);
     } finally {
       log.mockRestore();
     }
@@ -135,9 +155,13 @@ describe('ConsoleLogger', () => {
       ];
 
       for (const bindings of bad) expect(() => logger.child(bindings).info('m')).not.toThrow();
-      expect(log.mock.calls.map((call) => String(call[0]))).toEqual(
-        Array(3).fill('[info] m {"task":"cleanup","context":"[unserializable]"}'),
-      );
+      const unread = '[info] m {"task":"cleanup","context":"[unserializable]"}';
+
+      expect(log.mock.calls.map((call) => String(call[0]))).toEqual([
+        unread,
+        '[info] m {"task":"cleanup","v":"[unserializable]"}',
+        unread,
+      ]);
       log.mockClear();
       const sources = app.container.make(LogContextSources);
 

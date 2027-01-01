@@ -193,7 +193,8 @@ export function consoleLogsGoToStderr(): boolean {
 
 /**
  * An entry's data as JSON. A `bigint` (a driver's error field or cause) is written as its digits. The redactor cuts cycles
- * (error causes, depth), so what can still throw is code of the app's own in the logged data — a `toJSON` or a getter.
+ * (error causes, depth) and runs the `toJSON` of a value itself, so what can still throw is code of the app's own in a value it
+ * leaves as it is: a typed array with a field of its own whose `toJSON` throws.
  */
 function serialize(data: Record<string, unknown>): string {
   return JSON.stringify(data, (_key, value: unknown) => (typeof value === 'bigint' ? String(value) : value));
@@ -205,8 +206,9 @@ export const UNREADABLE_PART: Readonly<Record<string, unknown>> = Object.freeze(
 /**
  * One part of an entry (the call's context, the request's or job's, one source's fields, a logger's bindings) redacted — or
  * `undefined` when reading it throws (a getter of the app's own). Every part is judged on its own, so a failing one costs only
- * itself. With `probe`, writing it as JSON must work too (a `toJSON` that throws): for a logger that serializes itself, where a
- * failed write would otherwise cost the whole entry; pino replaces just the one value, so its parts are not probed. @internal
+ * itself. With `probe`, writing it as JSON must work too (a typed array with such a field, see `serialize`): for a logger
+ * that serializes itself, where a failed write would otherwise cost the whole entry; pino replaces just the one value, so its
+ * parts are not probed. @internal
  */
 export function redactedLogPart(redactor: Redactor, part: LogContext, probe = false): Record<string, unknown> | undefined {
   try {
@@ -296,7 +298,7 @@ export class ConsoleLogger implements Logger {
   }
 
   child(bindings: LogContext): Logger {
-    // Read once, here: a getter or `toJSON` of the app's own that throws must not fail every later log call of the child.
+    // Read once, here: a getter of the app's own that throws must not fail every later log call of the child.
     let own: LogContext = UNREADABLE_PART;
 
     try {

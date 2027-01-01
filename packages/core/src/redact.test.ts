@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { describeError, ENCRYPTED, maskUrlPasswords, MAX_ENTRY_BYTES, REDACTED, Redactor, redactText } from './redact.ts';
 
 const HASH = '$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaA';
@@ -1258,7 +1258,18 @@ describe('describeError: an error whose fields cannot be read', () => {
   });
 
   it('describes a value that is no error and has no string form', () => {
-    expect(describeError({ toString: boom, toJSON: boom }, new Redactor())).toBe('an error: an error');
+    const value = {
+      toString: boom,
+      get field() {
+        return boom();
+      },
+    };
+
+    expect(describeError(value, new Redactor())).toBe('an error: an error');
+  });
+
+  it('writes the constant for a value that is no error and whose toJSON throws', () => {
+    expect(describeError({ toString: boom, toJSON: boom }, new Redactor())).toBe('"[unserializable]"');
   });
 });
 
@@ -1432,5 +1443,294 @@ describe('the row a Postgres error quotes', () => {
     expect(describeError(error, redactor)).toContain('"detail":"[redacted]"');
     expect(describeError(error, redactor)).not.toMatch(ROW);
     expect(error).toMatchObject(before);
+  });
+});
+
+describe('Redactor.log: a value with toJSON', () => {
+  const thrower = (): never => {
+    throw new Error('secret=s3cr3t');
+  };
+  const bad = { toJSON: thrower };
+  const UNSERIALIZABLE = '[unserializable]';
+
+  it('replaces only the value whose toJSON throws', () => {
+    const shown = new Redactor().log({
+      bad,
+      object: { bad, kept: 1 },
+      list: ['first', bad],
+      map: new Map<string, unknown>([
+        ['bad', bad],
+        ['kept', 2],
+      ]),
+      kept: 'yes',
+    });
+
+    expect(shown).toEqual({
+      bad: UNSERIALIZABLE,
+      object: { bad: UNSERIALIZABLE, kept: 1 },
+      list: ['first', UNSERIALIZABLE],
+      map: { bad: UNSERIALIZABLE, kept: 2 },
+      kept: 'yes',
+    });
+  });
+
+  it('keeps type, message, stack and the other fields of an error with such a field', () => {
+    const error = Object.assign(new RangeError('refused'), { service: bad, userId: 7 });
+    const shown = new Redactor().log({ error, wrapped: new Error('outer', { cause: { service: bad, userId: 8 } }) });
+
+    expect(shown.error).toMatchObject({
+      type: 'RangeError',
+      message: 'refused',
+      stack: expect.stringContaining('RangeError: refused'),
+      service: UNSERIALIZABLE,
+      userId: 7,
+    });
+    expect(shown.wrapped).toMatchObject({ message: 'outer', cause: { service: UNSERIALIZABLE, userId: 8 } });
+  });
+
+  it('redacts what toJSON returns', () => {
+    const redactor = new Redactor().addPatterns(/order-\d+/);
+    const shown = redactor.log({
+      user: { toJSON: () => ({ password: 'x', code: 'y', target: 'postgres://app:pw@db/shop', note: 'order-42', name: 'Ada' }) },
+      row: {
+        toJSON: () => ({ severity: 'ERROR', code: '23505', routine: 'x', detail: 'd', where: 'w', internalQuery: 'q' }),
+      },
+    });
+
+    expect(shown.user).toEqual({
+      password: REDACTED,
+      code: REDACTED,
+      target: 'postgres://app:***@db/shop',
+      note: REDACTED,
+      name: 'Ada',
+    });
+    // A copy of a Postgres error that a toJSON returns is judged like any other.
+    expect(shown.row).toMatchObject({ detail: REDACTED, where: REDACTED, internalQuery: REDACTED });
+  });
+
+  it('runs toJSON once, with the key JSON gives it', () => {
+    const calls: unknown[][] = [];
+    const counted = {
+      toJSON: (...given: unknown[]) => {
+        calls.push(given);
+
+        return 'seen';
+      },
+    };
+    const itself = {
+      kept: 1,
+      toJSON() {
+        calls.push(['itself']);
+
+        return this;
+      },
+    };
+    const callable = Object.assign(() => undefined, { toJSON: counted.toJSON });
+    const shown = new Redactor().log({ field: counted, list: [0, counted], itself, callable, set: new Set([counted]) });
+
+    expect(shown).toEqual({ field: 'seen', list: [0, 'seen'], itself: { kept: 1 }, callable: 'seen', set: ['seen'] });
+    expect(calls).toEqual([['field'], ['1'], ['itself'], ['callable'], ['0']]);
+    expect(JSON.stringify(shown)).toBe('{"field":"seen","list":[0,"seen"],"itself":{"kept":1},"callable":"seen","set":["seen"]}');
+    expect(calls).toHaveLength(5);
+  });
+
+  it('gives the toJSON of a field, a cause and an item of an error the key JSON gives it', () => {
+    const keys: unknown[] = [];
+    const counted = {
+      toJSON: (key: string) => {
+        keys.push(key);
+
+        return 'seen';
+      },
+    };
+    const shown = new Redactor().log({
+      error: Object.assign(new Error('refused', { cause: counted }), { field: counted }),
+      aggregate: new AggregateError([counted], 'both failed'),
+    });
+
+    expect(shown).toMatchObject({ error: { cause: 'seen', field: 'seen' }, aggregate: { aggregateErrors: ['seen'] } });
+    expect(keys).toEqual(['cause', 'field', '0']);
+  });
+
+  it('leaves out a function that toJSON returns, as JSON does', () => {
+    const inner = Object.assign(() => undefined, { toJSON: () => ({ password: 'hunter2' }) });
+    const outer = { toJSON: () => inner };
+    const shown = new Redactor().log({ n: { a: outer }, list: [outer] });
+
+    expect(shown).toEqual({ n: { a: undefined }, list: [undefined] });
+    expect(JSON.stringify(shown)).toBe('{"n":{},"list":[null]}');
+  });
+
+  it('ends a function with a toJSON below six levels as […]', () => {
+    const callable = Object.assign(() => undefined, { toJSON: () => 'seen' });
+    const shown = new Redactor().log({ a: { b: { c: { d: { e: { f: { g: callable } } } } } } });
+
+    expect(JSON.stringify(shown)).toBe('{"a":{"b":{"c":{"d":{"e":{"f":{"g":"[…]"}}}}}}}');
+  });
+
+  it('redacts what the toJSON of a buffer or a typed array of the app returns', () => {
+    const returned = () => ({ password: 'hunter2', size: 2 });
+    const shown = new Redactor().log({
+      buffer: Object.assign(Buffer.from('ab'), { toJSON: returned }),
+      typed: Object.assign(new Uint8Array(2), { toJSON: returned }),
+      raw: Object.assign(new ArrayBuffer(2), { toJSON: returned }),
+    });
+    const masked = { password: REDACTED, size: 2 };
+
+    expect(shown).toEqual({ buffer: masked, typed: masked, raw: masked });
+  });
+
+  it('replaces a buffer whose own toJSON throws or cannot be read', () => {
+    const unread = Object.defineProperty(new Uint8Array(1), 'toJSON', { get: thrower });
+    const shown = new Redactor().log({ buffer: Object.assign(Buffer.from('ab'), { toJSON: thrower }), unread, kept: 1 });
+
+    expect(shown).toEqual({ buffer: UNSERIALIZABLE, unread: UNSERIALIZABLE, kept: 1 });
+  });
+
+  it('writes the indices of a buffer whose own toJSON returns itself, as JSON does', () => {
+    const buffer = Object.assign(Buffer.from('ab'), {
+      toJSON() {
+        return this;
+      },
+    });
+
+    expect(JSON.stringify(new Redactor().log({ buffer }))).toBe('{"buffer":{"0":97,"1":98}}');
+  });
+
+  it('masks a string the toJSON of a cause or an aggregated item returns as text', () => {
+    const quoting = { toJSON: () => 'connect password=hunter2' };
+    const shown = new Redactor().log({
+      error: new Error('outer', { cause: quoting }),
+      aggregate: new AggregateError([quoting], 'both failed'),
+    });
+
+    expect(shown).toMatchObject({
+      error: { cause: 'connect password=[redacted]' },
+      aggregate: { aggregateErrors: ['connect password=[redacted]'] },
+    });
+  });
+
+  it('writes the fields of an error with a toJSON of its own, which is neither run nor copied', () => {
+    const toJSON = vi.fn(() => ({ password: 'hunter2' }));
+    const shown = new Redactor().log({ error: Object.assign(new RangeError('refused'), { toJSON, userId: 7 }) });
+
+    expect(shown.error).toMatchObject({ type: 'RangeError', message: 'refused', userId: 7 });
+    expect(shown.error).not.toHaveProperty('toJSON');
+    expect(JSON.stringify(shown)).not.toContain('hunter2');
+    expect(toJSON).not.toHaveBeenCalled();
+  });
+
+  it('does not run the toJSON of the class of an error', () => {
+    const toJSON = vi.fn(() => ({ password: 'hunter2' }));
+
+    class Refused extends Error {
+      toJSON() {
+        return toJSON();
+      }
+    }
+    const shown = new Redactor().log({ error: new Refused('refused') });
+
+    expect(shown.error).toMatchObject({ type: 'Refused', message: 'refused' });
+    expect(JSON.stringify(shown)).not.toContain('hunter2');
+    expect(toJSON).not.toHaveBeenCalled();
+  });
+
+  it('runs no code of a boxed primitive, and replaces only the date whose valueOf throws', () => {
+    const boom = () => {
+      throw new Error('secret=s3cr3t');
+    };
+    const shown = new Redactor().log({
+      text: Object.assign(Object('abc'), { toString: boom, valueOf: boom }),
+      count: Object.assign(Object(5), { toString: boom, valueOf: boom }),
+      at: Object.assign(new Date(0), { valueOf: boom }),
+      keep: 1,
+    });
+
+    expect(JSON.stringify(shown)).toBe('{"text":"abc","count":5,"at":"[unserializable]","keep":1}');
+  });
+
+  it('runs the own toISOString of a date once and replaces the date alone when it throws', () => {
+    const toISOString = vi.fn(() => 'noon');
+    const shown = new Redactor().log({
+      at: Object.assign(new Date(0), { toISOString }),
+      broken: Object.assign(new Date(0), { toISOString: thrower }),
+      kept: 1,
+    });
+
+    // By type first: a date in a failed comparison would be formatted through the very method under test.
+    expect(typeof shown.at).toBe('string');
+    expect(typeof shown.broken).toBe('string');
+    expect(shown).toEqual({ at: 'noon', broken: UNSERIALIZABLE, kept: 1 });
+    expect(toISOString).toHaveBeenCalledTimes(1);
+  });
+
+  it('redacts what a Date subclass or a date with its own toJSON returns', () => {
+    class Stamp extends Date {
+      override toJSON(): string {
+        return { password: 'hunter2' } as unknown as string;
+      }
+    }
+    const own = Object.assign(new Date(0), { toJSON: () => ({ password: 'hunter2' }) });
+    const shown = new Redactor().log({ stamp: new Stamp(0), own });
+
+    // The serialized text: comparing the objects would call a date's `toJSON`.
+    expect(JSON.stringify(shown)).toBe('{"stamp":{"password":"[redacted]"},"own":{"password":"[redacted]"}}');
+  });
+
+  it('survives a toJSON getter that throws, a cycle and a throwing toJSON inside the result', () => {
+    const cycle: Record<string, unknown> = {};
+
+    cycle.toJSON = () => ({ again: cycle });
+    const shown = new Redactor().log({
+      getter: {
+        get toJSON(): never {
+          return thrower();
+        },
+      },
+      cycle,
+      inner: { toJSON: () => ({ bad, kept: 1 }) },
+      unread: {
+        toJSON: () => ({
+          get x(): never {
+            return thrower();
+          },
+        }),
+      },
+      gone: { toJSON: () => undefined },
+    });
+
+    expect(shown).toMatchObject({ getter: UNSERIALIZABLE, inner: { bad: UNSERIALIZABLE, kept: 1 }, unread: UNSERIALIZABLE });
+    expect(shown.gone).toBeUndefined();
+    expect(JSON.stringify(shown.cycle)).toContain('"[…]"');
+    expect(JSON.stringify(shown)).not.toContain('s3cr3t');
+  });
+
+  it('leaves a Date and a Buffer as they are', () => {
+    const date = new Date(0);
+    const buffer = Buffer.from('ab');
+    const shown = new Redactor().log({ date, buffer, invalid: new Date(Number.NaN) });
+
+    expect(shown.date).toBe(date);
+    expect(shown.buffer).toBe(buffer);
+    expect(JSON.stringify(shown)).toBe(
+      '{"date":"1970-01-01T00:00:00.000Z","buffer":{"type":"Buffer","data":[97,98]},"invalid":null}',
+    );
+  });
+
+  it('describeError keeps the other fields of such an error', () => {
+    const text = describeError(Object.assign(new Error('refused'), { service: bad, userId: 7 }), new Redactor());
+
+    expect(text).toContain('{"service":"[unserializable]","userId":7}');
+    expect(text).not.toContain('s3cr3t');
+  });
+
+  it('still throws for a getter that throws on an object without toJSON', () => {
+    const unread = {
+      get x(): never {
+        return thrower();
+      },
+    };
+
+    expect(() => new Redactor().log({ unread })).toThrow('secret=s3cr3t');
   });
 });

@@ -112,7 +112,7 @@ describe('@marmeon/log', () => {
     }
   });
 
-  it('keeps the other keys of an entry when one value has a toJSON that throws — pino replaces just that value', () => {
+  it('keeps the other keys of an entry when one value has a toJSON that throws', () => {
     const { lines, logger } = capture();
 
     expect(() =>
@@ -126,7 +126,7 @@ describe('@marmeon/log', () => {
         b: 2,
       }),
     ).not.toThrow();
-    expect(lines[0]).toMatchObject({ a: 1, b: 2 });
+    expect(lines[0]).toMatchObject({ a: 1, bad: '[unserializable]', b: 2 });
     expect(JSON.stringify(lines[0])).not.toContain('s3cr3t');
   });
 
