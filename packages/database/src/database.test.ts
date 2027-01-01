@@ -448,29 +448,31 @@ describe('connection errors', () => {
     await connections.destroy();
   });
 
-  it.each(['postgres://app:hunter2@db/shop', 'app:hunter2@db/shop'])(
-    'report a missing SQLite directory without the path when it looks like the URL of a server: %s',
-    (database) => {
-      const connections = new Connections({
-        connections: { default: { driver: 'sqlite', database } },
-        root: tmpdir(),
-        logger: silent,
-      });
-      let message = '';
+  it.each([
+    'postgres://app:hunter2@db/shop',
+    'app:hunter2@db/shop',
+    'postgres://db/shop?password=hunter2',
+    'host=/var/run/postgresql dbname=shop password=hunter2',
+  ])('report a missing SQLite directory without the path when it looks like the address of a server: %s', (database) => {
+    const connections = new Connections({
+      connections: { default: { driver: 'sqlite', database } },
+      root: tmpdir(),
+      logger: silent,
+    });
+    let message = '';
 
-      try {
-        connections.verify();
-      } catch (error) {
-        message = (error as Error).message;
-      }
+    try {
+      connections.verify();
+    } catch (error) {
+      message = (error as Error).message;
+    }
 
-      expect(message).toContain(
-        'The directory of the SQLite database for connection "default" does not exist. The path is not shown',
-      );
-      expect(message).toContain('set DB_DRIVER to pgsql or mysql and the URL in DB_URL');
-      expect(message).not.toContain('hunter2');
-    },
-  );
+    expect(message).toContain(
+      'The directory of the SQLite database for connection "default" does not exist. The path is not shown',
+    );
+    expect(message).toContain('set DB_DRIVER to pgsql or mysql and the URL in DB_URL');
+    expect(message).not.toContain('hunter2');
+  });
 
   it('report a missing SQLite directory at boot, and unknown connections by name', () => {
     const connections = new Connections({
@@ -484,6 +486,25 @@ describe('connection errors', () => {
     );
     expect(() => connections.get('reporting')).toThrow('Database connection "reporting" is not configured. Known: default.');
     expect(() => connections.get('reporting')).toThrow(/^\[marmeon:D11\] /);
+  });
+
+  it('report an unknown connection without its name when that may be a URL', () => {
+    const connections = new Connections({
+      connections: { default: { driver: 'sqlite', database: ':memory:' } },
+      root: tmpdir(),
+      logger: silent,
+    });
+    let message = '';
+
+    try {
+      connections.get('postgres://app:hunter2@db/shop');
+    } catch (error) {
+      message = (error as Error).message;
+    }
+
+    expect(message).toContain('A database connection is not configured. Its name is not shown');
+    expect(message).toContain('Known: default. Check the variables that name a connection, such as CACHE_CONNECTION.');
+    expect(message).not.toContain('hunter2');
   });
 });
 

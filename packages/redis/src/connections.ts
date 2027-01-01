@@ -449,9 +449,12 @@ export class RedisConnections {
     const options = this.#options.get(name);
 
     if (!options) {
-      throw new Error(
-        `Redis connection "${name}" is not configured. Known: ${this.names().join(', ')}. Add one with defineRedisConnection('${name}', …) in the app's config.`,
-      );
+      // The name often comes from a variable such as CACHE_CONNECTION, where a URL with its password may stand by mistake.
+      const message = /^[\w.-]+$/.test(name)
+        ? `Redis connection "${name}" is not configured. Known: ${this.names().join(', ')}. Add one with defineRedisConnection('${name}', …) in the app's config.`
+        : `A Redis connection is not configured. Its name is not shown, because it is no plain name and may be a URL with a password. Known: ${this.names().join(', ')}. Check the variables that name a connection, such as CACHE_CONNECTION.`;
+
+      throw new Error(message);
     }
 
     return options;

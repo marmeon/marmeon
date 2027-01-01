@@ -350,12 +350,12 @@ export class Connections {
     const options = this.#options.get(name);
 
     if (!options) {
-      throw new DatabaseConnectionError(
-        withCode(
-          'D11',
-          `Database connection "${name}" is not configured. Known: ${this.names().join(', ')}. Add one with defineConnection('${name}', …) in the app's config.`,
-        ),
-      );
+      // The name often comes from a variable such as CACHE_CONNECTION, where a URL with its password may stand by mistake.
+      const message = /^[\w.-]+$/.test(name)
+        ? `Database connection "${name}" is not configured. Known: ${this.names().join(', ')}. Add one with defineConnection('${name}', …) in the app's config.`
+        : `A database connection is not configured. Its name is not shown, because it is no plain name and may be a URL with a password. Known: ${this.names().join(', ')}. Check the variables that name a connection, such as CACHE_CONNECTION.`;
+
+      throw new DatabaseConnectionError(withCode('D11', message));
     }
 
     this.#used.add(name);
@@ -392,9 +392,9 @@ export class Connections {
       const directory = dirname(this.#sqlitePath(options.database));
 
       if (!existsSync(directory)) {
-        // A server's URL in the place of the file: joined to the root it is no URL any more, so nothing would mask its password.
-        const where = /:\/\/|@/.test(options.database)
-          ? '. The path is not shown, because it looks like the URL of a server and may hold a password. For a server, set DB_DRIVER to pgsql or mysql and the URL in DB_URL (the driver and url of a connection definition)'
+        // A server's address in the place of the file: joined to the root it is no URL any more, so nothing would mask its password.
+        const where = /:\/\/|[@=]/.test(options.database)
+          ? '. The path is not shown, because it looks like the address of a server and may hold a password. For a server, set DB_DRIVER to pgsql or mysql and the URL in DB_URL (the driver and url of a connection definition)'
           : `: ${directory} (${describeConnection(options)})`;
 
         throw new DatabaseConnectionError(

@@ -112,6 +112,22 @@ describe('RedisConnections without a server', () => {
     expect(() => redis.get()).toThrow(/closed/);
   });
 
+  it('reports an unknown connection without its name when that may be a URL', async () => {
+    const redis = connections('app:');
+    let message = '';
+
+    try {
+      redis.get('redis://:hunter2@cache:6379');
+    } catch (error) {
+      message = (error as Error).message;
+    }
+
+    expect(message).toContain('A Redis connection is not configured. Its name is not shown');
+    expect(message).toContain('Known: default. Check the variables that name a connection, such as CACHE_CONNECTION.');
+    expect(message).not.toContain('hunter2');
+    await redis.close();
+  });
+
   it('configures the default from REDIS_URL, prefixed with the app name unless REDIS_PREFIX says otherwise', async () => {
     const Queue = defineRedisConnection('queue', {
       env: env({ QUEUE_REDIS_URL: env.string() }),
