@@ -494,7 +494,7 @@ pnpm marmeon doctor
 The checks come in this order. `--only` and `--skip` take these names and no others: `--only=types` is a wrong call (exit `2`) that
 lists them. The checks that other packages, modules and your app add (`modules`, `throttle`, `hsts`, `guard-slots`, `search-indexes`, your own) are not
 run: the doctor checks come from the CLI and database providers. A check whose provider is not in the app's providers cannot run and
-is an `error` (exit `3`) that names the provider to add. The [status](#status), [exit codes](#exit-codes) and [JSON
+is an `error` (exit `3`) that names the provider to add. To tell which check is the package's own, `doctor` imports `marmeon` and `@marmeon/database`. It does not do that from a folder that [discovery](modules.md#marmeon-discover) would not load from. What your app imports itself still loads. When your app registers a check of a package in such a folder, that check is an `error` with the reason of `K7`. The [status](#status), [exit codes](#exit-codes) and [JSON
 output](#json-output) are those of `check`. The app is loaded only when one of the last six checks is selected.
 
 When `NODE_ENV` is `development` or `test` and comes from `.env` alone, `marmeon start` refuses to run on this machine, and doctor
@@ -519,6 +519,8 @@ It is an `error` (exit `3`), never `failed`, when it could not decide:
 - the app did not load and `boot` does not run, or the packages of the app cannot be discovered;
 - the app has no `CliServiceProvider` of `marmeon`, or `migrate:status` is not registered or is not the command of
   `@marmeon/database` (add the provider of `@marmeon/database`);
+- `migrate:status` is registered and `@marmeon/database` lies in a folder that [discovery](modules.md#marmeon-discover) would not
+  load from (`K7`);
 - the command fails (for example because the database cannot be reached), cannot start, runs out of time (60 seconds), or prints
   what this version does not read;
 - you interrupted doctor.

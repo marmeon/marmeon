@@ -1,11 +1,10 @@
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Application, type Redactor } from '@marmeon/core';
 import { loadDiscoveredPackages } from '@marmeon/core/internal';
 import { CommandRegistry, type CommandClass } from '../command.ts';
 import { appRedactor, loadApplication, safeRedactor } from '../load.ts';
 import { readMigrationStatus, type MigrationStatus } from '../migration-status.ts';
+import { ownFile } from '../own-package.ts';
 import { describeFailure } from './app.ts';
 import { releaseApp } from './release.ts';
 import { reportOf, unrunReport, type CheckProblem, type CheckReport, type StrayHold } from './report.ts';
@@ -41,12 +40,19 @@ export interface MigrationsInput {
   readonly hold: StrayHold;
 }
 
-/** Whether `command` is the one `DatabaseServiceProvider` of the app's own copy of @marmeon/database brings: an app may register any class under any name. */
-async function isOwnStatus(root: string, command: CommandClass): Promise<boolean> {
+/**
+ * Whether `command` is the one `DatabaseServiceProvider` of the app's own copy of @marmeon/database brings: an app may register any class under any name.
+ * An `Error` when that copy lies in a folder discovery would not load from, or has nothing to import: this cannot be told then.
+ */
+async function isOwnStatus(root: string, command: CommandClass): Promise<boolean | Error> {
   try {
-    const entry = createRequire(join(root, 'package.json')).resolve('@marmeon/database');
+    const own = ownFile(root, '@marmeon/database');
+
+    if (!own) return false;
+    if ('refused' in own) return own.refused;
+    if ('unresolved' in own) return new Error(own.unresolved);
     const provider = (
-      (await import(pathToFileURL(entry).href)) as Record<string, { commands?: readonly CommandClass[] } | undefined>
+      (await import(pathToFileURL(own.file).href)) as Record<string, { commands?: readonly CommandClass[] } | undefined>
     ).DatabaseServiceProvider;
 
     return provider?.commands?.includes(command) === true;
@@ -61,8 +67,9 @@ const INTERRUPTS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 /**
  * The `migrations` check of `marmeon doctor`: one problem for each migration the database has not run, from `marmeon migrate:status`
  * in a child process. It is `skipped` only when the app did not load while `boot` runs (that check says why) or when the app has no
- * database package (not discovered, and its command is not the database's own). It is an `error`, never `failed`, when the app did
+ * database package (not discovered, and its command is not the database's own or not registered). It is an `error`, never `failed`, when the app did
  * not load and `boot` does not run, the packages cannot be discovered, the command is not registered or is not the database's own,
+ * the command is registered and @marmeon/database lies in a folder discovery would not load from or has nothing to import,
  * or the command does not answer (it fails, cannot start, runs out of time, prints what this version does not read, or is
  * interrupted with doctor). See docs/check.md#the-environment-marmeon-doctor.
  */
@@ -83,7 +90,10 @@ export async function migrationsCheck(root: string, { status, boot, onBooted, ho
       "the command migrate:status is not registered: add `CliServiceProvider` of marmeon to the app's providers",
     );
   // The registry decides first, as for the other checks of the database: a package that lies out of reach of discovery may still be registered.
-  if (status.command === undefined || !(await isOwnStatus(root, status.command))) {
+  const own = status.command === undefined ? false : await isOwnStatus(root, status.command);
+
+  if (own instanceof Error) return unrun('error', describeFailure(own, redactor, root));
+  if (!own) {
     let packages: readonly string[];
 
     try {
@@ -121,7 +131,10 @@ export async function migrationsCheck(root: string, { status, boot, onBooted, ho
     await releaseApp(booted, hold);
   }
 
-  if (bootedCommand === undefined || !(await isOwnStatus(root, bootedCommand))) {
+  const bootedOwn = bootedCommand === undefined ? false : await isOwnStatus(root, bootedCommand);
+
+  if (bootedOwn instanceof Error) return unrun('error', describeFailure(bootedOwn, redactor, root));
+  if (!bootedOwn) {
     return unrun(
       'error',
       "the command migrate:status is not registered: add `DatabaseServiceProvider` of @marmeon/database to the app's providers",
