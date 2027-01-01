@@ -202,6 +202,43 @@ export function NoteButton({ kind }: { kind: 'pin' | 'archive' }) {
 Both names reach the manifest. The hook takes the union of both names, so the compiler does not check the `params` against one route: the
 router does at run time. A name typed `string` does not compile, and a name the build cannot trace to literals fails the build.
 
+The table may change in its module. The manifest then gets the names the access can reach as the table is created, and each
+name the code writes to a member it reads. The build sees an assignment to a member, the written-out properties of an object
+literal in `Object.assign`, and `push`, `unshift`, `splice` and `fill` on a list:
+
+```tsx title="modules/notes/components/StarButton.tsx"
+import { useAction } from '@marmeon/react';
+
+const ROUTES: { pin: 'notes.pin' | 'notes.star' } = { pin: 'notes.pin' };
+ROUTES.pin = 'notes.star';
+
+const ORDER: ('notes.pin' | 'notes.star')[] = ['notes.pin'];
+ORDER.push('notes.star');
+
+export function StarButton({ position }: { position: 0 | 1 }) {
+  const pin = useAction(ROUTES.pin);
+  const chosen = useAction(ORDER[position]!);
+  return <button onClick={() => (position > 0 ? chosen : pin).submit({ params: { note: 1 } })}>{position}</button>;
+}
+```
+
+A written value must be written out as well. If the write certainly reaches a member the page reads and its value is not, the
+build fails and names the line. A value taken out of a list in the module, as in a reorder (`ORDER.push(ORDER.shift()!)`), counts
+as any member of that list; a copy of the list only while the code does not change it.
+
+Some writes the build does not see:
+
+- a change made where the table is passed on, in a function you give it to or a module that imports it;
+- a write through any other name for the table than a direct `const` alias (`const A = ROUTES`), or through what a call returns
+  (`ORDER.sort().push(…)`);
+- `Reflect.set`, `Object.defineProperty`, and `Object.assign` from anything other than an object literal, including a spread
+  inside one;
+- an unreadable value that `splice` or `copyWithin` moves to a fixed index.
+
+It ignores an unreadable value behind `??=` or `||=`, unless the table is created without that member. When the page reads a
+fixed member, it also ignores one from `ROUTES[key] = value`, `ORDER.push(value)`, `ORDER.splice(0, 1, value)` or
+`ORDER.fill(value, 0)`. Write such a name out where the build reads it, such as in a `<Link route>` or a hook call.
+
 A table may nest, so that one component serves two groups of routes:
 
 ```tsx title="modules/notes/components/NoteActions.tsx"
@@ -222,6 +259,9 @@ Exactly the names the access can reach go to the manifest: here `notes.unpin` an
 an object or array literal in the module that reads it. One that holds a nested table, or a member that is not a name, must also only
 be indexed there: if you export it, pass it on, alias it or change it, the build fails with `route names sent to the browser must be
 written out: …`. A spread, a getter or a computed key that is not a literal or a `const` string fails it too.
+
+A nested table may take a member from a flat one (`{ toggle: ROUTES.pin }`). The manifest then also gets the names the code writes
+to `ROUTES.pin`.
 
 A route the manifest lacks at run time throws `[marmeon:C2]`, followed in development by the reason. The
 [error handling](errors.md#error-codes) page lists these codes.
