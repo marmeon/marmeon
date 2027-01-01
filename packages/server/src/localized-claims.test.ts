@@ -20,7 +20,7 @@ const urlLocalesOf = (mode: Mode): UrlLocales | undefined =>
   mode === 'none' ? undefined : { supported: LOCALES, unprefixed: mode === 'de' ? 'de' : undefined, preferred: async () => 'en' };
 
 interface Row {
-  /** Decoded: what `claimedBy()` and `fallbackFor()` are asked. */
+  /** Decoded: what `claimedBy()` is asked; `fallbackFor()` and `claimedByUrl()` take it as a URL writes it. */
   path: string;
   /** Further spellings of the same path, requested too. */
   raw?: string[];
@@ -72,6 +72,13 @@ const fallbacks = openRoutes((Route) => {
 const wildcard = openRoutes((Route) => void Route.localized().get('/:page{.+}', () => '/:locale/:page{.+}'));
 
 const plain = openRoutes((Route) => void Route.get('/:locale/x', () => '/:locale/x'));
+
+const reserved = openRoutes((Route) => {
+  Route.localized().get('/@me', () => '/:locale/@me');
+  Route.localized().get('/h/:handle{@[a-z]+}', () => '/:locale/h/:handle{@[a-z]+}');
+  Route.get('/c++', () => '/c++');
+  Route.prefix('/@team').fallback(() => '/@team/:path*');
+});
 
 const about = '/:locale/about';
 const slugPage = '/:locale/:slug';
@@ -205,6 +212,30 @@ const apps: readonly App[] = [
       { path: '/de', owner: 'free', get: 404 },
     ],
   },
+  {
+    name: 'reserved characters',
+    mode: 'redirect',
+    routes: [reserved],
+    rows: [
+      { path: '/en/@me', owner: '/:locale/@me', get: '/:locale/@me' },
+      { path: '/en/h/@max', owner: '/:locale/h/:handle{@[a-z]+}', get: '/:locale/h/:handle{@[a-z]+}' },
+      { path: '/c++', owner: '/c++', get: '/c++' },
+      { path: '/@team/x', owner: 'free', fallback: '/@team/:path*', get: '/@team/:path*' },
+      { path: '/@me', owner: '/:locale/@me', get: '302 /en/@me' },
+    ],
+  },
+  {
+    name: 'reserved characters',
+    mode: 'de',
+    routes: [reserved],
+    rows: [
+      { path: '/en/@me', owner: '/:locale/@me', get: '/:locale/@me' },
+      { path: '/en/h/@max', owner: '/:locale/h/:handle{@[a-z]+}', get: '/:locale/h/:handle{@[a-z]+}' },
+      { path: '/c++', owner: '/c++', get: '/c++' },
+      { path: '/@team/x', owner: 'free', fallback: '/@team/:path*', get: '/@team/:path*' },
+      { path: '/@me', owner: '/:locale/@me', get: '/:locale/@me' },
+    ],
+  },
 ];
 
 async function boot(routes: readonly RouteDefinitions[], mode: Mode) {
@@ -278,6 +309,19 @@ describe.each(apps)('$name, mode $mode', ({ routes, mode, rows }) => {
       expect(location === null ? headResponse.status : `${headResponse.status} ${location}`, `HEAD ${spelling}`).toBe(
         expectedHead,
       );
+    }
+
+    // Asked with a URL as written, the router names what answers its GET, for the encoded path as for the spellings above.
+    for (const url of [path, ...raw, path.split('/').map(encodeURIComponent).join('/')]) {
+      const claim = app.router.claimedByUrl(url);
+      const named = claim === undefined ? pattern(app.router.fallbackFor(url)) : ownerOf(claim);
+      const answered = await answerOf(await app.kernel.request(url));
+      const label = `claimedByUrl ${url}`;
+
+      if (owner === 'framework' || owner === 'invalid') expect(named, label).toBe(owner);
+      else if (answered === 404) expect(named, label).toBeUndefined();
+      else if (isRedirect(answered)) expect(named, label).toBe(owner === 'free' ? fallback : owner);
+      else expect(named, label).toBe(answered);
     }
   });
 });

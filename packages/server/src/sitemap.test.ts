@@ -1127,6 +1127,136 @@ describe('/sitemap.xml of a fallback', () => {
     }
   });
 
+  it.each([
+    ['alone', false],
+    ['beside one of the root', true],
+  ])('lists the entry of a fallback under /@team, %s', async (_, rooted) => {
+    class Team {
+      handle() {
+        return 'team';
+      }
+
+      sitemap(): SitemapEntries<{ path: string }> {
+        return [{ params: { path: 'x' } }];
+      }
+    }
+    const { application, create } = await boot({
+      routes: openRoutes((Route) => {
+        Route.prefix('/@team').fallback(Team).sitemap();
+        if (rooted) Route.fallback(() => 'root');
+      }),
+    });
+
+    try {
+      expect(locs(await (await create().request('/sitemap.xml')).text())).toEqual([`${url}/@team/x`]);
+    } finally {
+      await application.shutdown();
+    }
+  });
+
+  /** The sitemap of `routes`, and who answers a GET of `path`. */
+  const listedAndAnswer = async (routes: RouteDefinitions, path: string) => {
+    const { application, create } = await boot({ routes });
+
+    try {
+      const kernel = create();
+
+      return {
+        listed: locs(await (await kernel.request('/sitemap.xml')).text()),
+        answer: await (await kernel.request(path)).text(),
+      };
+    } finally {
+      await application.shutdown();
+    }
+  };
+  const entry = (path: string) =>
+    class {
+      handle() {
+        return `listing ${path}`;
+      }
+
+      sitemap(): SitemapEntries<{ path: string }> {
+        return [{ params: { path } }];
+      }
+    };
+
+  it('lists an entry of the root fallback whose written path the fallback under /@team does not get', async () => {
+    const { listed, answer } = await listedAndAnswer(
+      openRoutes((Route) => {
+        Route.fallback(entry('@team/x')).sitemap();
+        Route.prefix('/@team').fallback(() => 'team');
+      }),
+      '/%40team/x',
+    );
+
+    expect(answer).toBe('listing @team/x');
+    expect(listed).toEqual([`${url}/%40team/x`]);
+  });
+
+  it('lists an entry of a fallback whose written path a route with the character unencoded does not get', async () => {
+    const { listed, answer } = await listedAndAnswer(
+      openRoutes((Route) => {
+        Route.get('/@me', () => 'me');
+        Route.fallback(entry('@me')).sitemap();
+      }),
+      '/%40me',
+    );
+
+    expect(answer).toBe('listing @me');
+    expect(listed).toEqual([`${url}/%40me`]);
+  });
+
+  it('leaves out an entry whose written path a route under the same prefix answers', async () => {
+    const { listed, answer } = await listedAndAnswer(
+      openRoutes((Route) => {
+        Route.prefix('/@team').fallback(entry('a@b')).sitemap();
+        Route.get('/@team/:x{[^@]+}', () => 'member');
+      }),
+      '/@team/a%40b',
+    );
+
+    expect(answer).toBe('member');
+    expect(listed).toEqual([]);
+  });
+
+  it.each([
+    [
+      'an alternate',
+      'de',
+      { params: { path: '@me', locale: 'en' }, alternates: { de: { path: '@me' }, en: { path: '@me' } } },
+      'de',
+    ],
+    ['x-default', undefined, { params: { path: '@me' } }, 'x-default'],
+  ])(
+    'links %s to the written path, which a route with the character unencoded does not get',
+    async (_, unprefixed, listed, hreflang) => {
+      class Localized {
+        handle() {
+          return 'page';
+        }
+
+        sitemap(): SitemapEntries<{ path: string }> {
+          return [listed];
+        }
+      }
+      const { application, create } = await boot({
+        urlLocales: { supported: ['de', 'en'], unprefixed, preferred: async () => 'de' },
+        routes: openRoutes((Route) => {
+          Route.get('/@me', () => 'me');
+          Route.localized().fallback(Localized).sitemap();
+        }),
+      });
+
+      try {
+        const xml = await (await create().request('/sitemap.xml')).text();
+
+        expect(xml).toContain(`hreflang="${hreflang}" href="${url}/%40me"`);
+      } finally {
+        await application.shutdown();
+      }
+    },
+  );
+
   it('leaves out an entry that a fallback under a longer prefix answers instead', async () => {
     class Root {
       handle() {
@@ -1363,6 +1493,60 @@ describe('/sitemap.xml with the default locale without a prefix', () => {
       await application.shutdown();
     }
   };
+
+  /** The sitemap of `routes`, and who answers a GET of each of `paths`. */
+  const sitemapAndAnswers = async (routes: RouteDefinitions, paths: readonly string[]) => {
+    const { application, create } = await boot({ routes, urlLocales });
+
+    try {
+      const kernel = create();
+      const listed = locs(await (await kernel.request('/sitemap.xml')).text());
+      const answers = await Promise.all(paths.map(async (path) => (await kernel.request(path)).text()));
+
+      return { listed, answers };
+    } finally {
+      await application.shutdown();
+    }
+  };
+
+  it('leaves out the address of an entry whose written path another route answers', async () => {
+    state.slugs = [{ params: { slug: '@me' } }];
+    const { listed, answers } = await sitemapAndAnswers(
+      openRoutes((Route) => {
+        Route.get('/:id{[^@./]+}', () => 'id');
+        Route.localized().get('/:slug', PostController).name('posts.show').sitemap();
+      }),
+      ['/%40me', '/en/%40me'],
+    );
+
+    expect(answers).toEqual(['id', 'post']);
+    expect(listed).toEqual([`${url}/en/%40me`]);
+  });
+
+  it('lists the address of an entry whose written path the route itself answers', async () => {
+    state.slugs = [{ params: { slug: '100%-off' } }];
+    const { listed, answers } = await sitemapAndAnswers(
+      openRoutes((Route) => {
+        Route.localized().get('/:slug', PostController).name('posts.show').sitemap();
+        Route.get('/:page{[^.]+}', () => 'page');
+      }),
+      ['/100%25-off'],
+    );
+
+    expect(answers).toEqual(['post']);
+    expect(listed).toEqual([`${url}/100%25-off`, `${url}/en/100%25-off`]);
+  });
+
+  it('lists the address of an entry whose value holds a slash, which is written %2F', async () => {
+    state.slugs = [{ params: { slug: 'a/b' } }];
+    const { listed, answers } = await sitemapAndAnswers(
+      openRoutes((Route) => void Route.localized().get('/:slug{.+}', PostController).name('posts.show').sitemap()),
+      ['/a%2Fb'],
+    );
+
+    expect(answers).toEqual(['post']);
+    expect(listed).toEqual([`${url}/a%2Fb`, `${url}/en/a%2Fb`]);
+  });
 
   it('lists the page of the default locale without its prefix, and x-default as that same address', async () => {
     const { xml } = await sitemapOf(

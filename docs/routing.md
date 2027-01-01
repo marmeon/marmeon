@@ -1228,6 +1228,10 @@ if (claim) throw new Error(claim.by === 'route' ? `${slug} is the address of ${c
 | `'framework'` | `reason: 'reserved'` (`/_marmeon`), `'assets'` (`/assets`), `'sitemap'` (`/sitemap.xml` and `/robots.txt` while a route carries `.sitemap()`) or `'health'` (`/up` and `/up/ready`, or where `SERVER_HEALTH_PATH` moved them; free when it is `off`). |
 | `'invalid'` | one no fallback would ever get: an empty or dot segment, a trailing `/`, a `\`, a control character or a path that does not begin with `/`. Treat it as taken. |
 
+A character such as `@` or `+` can stand in a URL as it is or percent-encoded, and a route's constraint may fit only one of the two.
+`claimedBy()` asks for the address as typed and as `url()` writes it, and names the route of the typed one first. It does not ask for a
+URL that mixes the two in its parameter values, between two or inside one, such as one `@` written as it is and another as `%40`.
+
 A localized route answers one path per locale of the app: with `de` and `en`, `/de/about` and `/en/about` are taken and `/fr/about` is
 not. `@marmeon/i18n` tells the router the locales and `@marmeon/server` the health paths of `SERVER_HEALTH_PATH` while the app boots, so a
 command gets the same answer as a request. A `health` you pass to `createHttpKernel()` counts only once the kernel exists. Without

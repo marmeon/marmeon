@@ -213,13 +213,18 @@ function hasBackReference(source: string): boolean {
 /**
  * The parameters of `pathname` read against `pattern`, as they stand in the path (not decoded); `undefined` when the path is
  * none of the pattern's. An optional parameter the path leaves out is no key; a pattern that can be empty also matches `/`. A trailing slash is ignored.
+ * `written` respells the pattern's fixed text, never a constraint, for a path that spells that text another way.
  */
-export function matchParams(pattern: string, pathname: string): Record<string, string> | undefined {
+export function matchParams(
+  pattern: string,
+  pathname: string,
+  written: (text: string) => string = (text) => text,
+): Record<string, string> | undefined {
   let source = '';
 
   for (const token of tokenizePattern(pattern)) {
     if ('text' in token) {
-      source += escapeRegExp(token.text);
+      source += escapeRegExp(written(token.text));
       continue;
     }
 

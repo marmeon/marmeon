@@ -1632,10 +1632,10 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   // route (`/:page`) would otherwise take `/sitemap.xml`; with one, the addresses without a prefix registered above hand `/sitemap.xml` and
   // `/robots.txt` on (`forFramework`). Only when a route asks for it, and behind the global middleware alone.
   if (listed.length > 0) {
-    // Whether another route or the framework answers a decoded path in a fallback's place.
+    // Whether another route or the framework answers a URL's path, as written, in a fallback's place.
     const claimed = (route: RouteDefinition, path: string): boolean => {
       if (!router.isFallback(route)) return false;
-      if (router.claimedBy(path) !== undefined) return true;
+      if (router.claimedByUrl(path) !== undefined) return true;
       // The address without a locale of a localized fallback answers that path: still the route's own.
       const answering = router.fallbackFor(path);
 
@@ -1645,7 +1645,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     // sitemap, a path of the framework). A fallback is judged as above.
     const claimedAddress = (route: RouteDefinition, path: string): boolean => {
       if (router.isFallback(route)) return claimed(route, path);
-      const claim = router.claimedBy(path);
+      const claim = router.claimedByUrl(path);
 
       return claim !== undefined && !(claim.by === 'route' && claim.route === route);
     };

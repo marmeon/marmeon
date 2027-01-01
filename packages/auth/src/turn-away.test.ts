@@ -15,7 +15,7 @@ const guardOf = (user: object | undefined, factors: readonly object[] = []) => (
 const session = { started: true, readOnly: false, get: () => undefined, put() {}, forget() {} };
 const router = {
   findByName: () => ({ path: '/answer' }),
-  claimedBy: () => undefined,
+  claimedByUrl: () => undefined,
   unprefixedLocale: undefined,
   locales: undefined,
 };
