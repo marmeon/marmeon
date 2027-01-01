@@ -415,7 +415,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     measure();
     keep(errors);
     // Here and not at the success: a field `onSuccess` emptied would show an error on the saved form.
-    if (sent) for (const name of unsent) if (name !== '') live?.changed(fieldPath(name));
+    if (sent) for (const name of unsent) live?.changed(fieldPath(name));
   });
 
   // An effect: the `aria-invalid` marks of `form.field()` render in the commit after `setErrors`.
@@ -542,10 +542,11 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   };
 
   const edit = (event: FormEvent<HTMLFormElement>) => {
-    // The attribute: a form-associated custom element need not have a `name` property.
-    const name = (event.target as Element).getAttribute('name');
+    // A custom element may carry its name as a property or as an attribute only.
+    const target = event.target as Element & { readonly name?: unknown };
+    const name = typeof target.name === 'string' && target.name !== '' ? target.name : target.getAttribute('name');
 
-    if (name !== null) {
+    if (name) {
       edited.current.add(name);
       const form = element.current;
       const pending = saved.current;

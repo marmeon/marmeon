@@ -818,8 +818,13 @@ describe('what a successful submit of <Form> saves', () => {
     expect(unloadAsks()).toBe(true);
   });
 
-  it('counts an edit of an element that has its name as an attribute only', async () => {
+  it.each(['attribute', 'property'])('counts an edit of a custom element that has its name as %s only', async (kind) => {
     await mount(page('Picker', { name: 'Ada' }));
+    if (kind === 'property') {
+      $('picker').removeAttribute('name');
+      Object.assign($('picker'), { name: 'name' });
+    }
+
     await submit();
     await act(async () => {
       ($('name') as HTMLInputElement).value = 'Picked';
