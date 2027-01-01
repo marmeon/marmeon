@@ -14,7 +14,7 @@ export { exitAfterShutdown } from './exit-after-shutdown.ts';
 export { FirstUseCheck, type CheckAnswer } from './first-use-check.ts';
 export { withCode, withoutCode } from './error-codes.ts';
 export { describeError, maskUrlPasswords, REDACTED_KEYS, redactorFor } from './redact.ts';
-export { thrownName } from './thrown-name.ts';
+export { errorOf, isThrown, messageOf, thrownName } from './thrown-name.ts';
 export { collectDrivers } from './drivers.ts';
 export { bindingNameOf } from './definition-edit.ts';
 export { migrationTimestamp, newestMigration, stampsBehind } from './migration-stamps.ts';

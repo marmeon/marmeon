@@ -1,4 +1,5 @@
 import type { Duration, DurationParts } from '@marmeon/core';
+import { errorOf } from '@marmeon/core/internal';
 import { backoffDelay, type JobRecord } from './driver.ts';
 import type { JobClass } from './job.ts';
 import { MAX_DELAY_SECONDS, QueueError, spanSeconds } from './registry.ts';
@@ -81,7 +82,7 @@ export function retryDelayOf(
 
   if (typeof job.retryDelay === 'function') {
     try {
-      const given = job.retryDelay(attempt, error instanceof Error ? error : new Error(String(error)));
+      const given = job.retryDelay(attempt, errorOf(error));
 
       if (given !== undefined) {
         if (typeof given === 'object' && given !== null && typeof (given as { then?: unknown }).then === 'function') {

@@ -4340,6 +4340,15 @@ describe('a schema that throws', () => {
     return { lines, logger };
   }
 
+  /** A value that no check can read: even `instanceof` throws on it. */
+  function revoked(): unknown {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+
+    revoke();
+
+    return proxy;
+  }
+
   /** A job whose schema passes its first `good` reads and calls `refuse` on the value from then on. */
   function throwing(encrypted: boolean, refuse: (value: string) => never, good: number = 1) {
     let reads = 0;
@@ -4370,6 +4379,8 @@ describe('a schema that throws', () => {
     { name: 'a string, plain', encrypted: false, thrown: SECRET, says: SECRET },
     { name: 'null, plain', encrypted: false, thrown: null, says: 'null' },
     { name: 'an object without a text, plain', encrypted: false, thrown: Object.create(null) as unknown, says: 'an error' },
+    { name: 'a revoked Proxy, plain', encrypted: false, thrown: revoked(), says: 'an error' },
+    { name: 'a revoked Proxy, encrypted', encrypted: true, thrown: revoked(), says: 'threw (an error)' },
   ])('holds a job whose schema throws no error: $name', async (one) => {
     const { lines, logger } = lined();
     const Job = throwing(one.encrypted, () => {

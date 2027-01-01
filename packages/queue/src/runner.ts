@@ -8,7 +8,17 @@ import {
   type StandardIssue,
   type StandardSchemaV1,
 } from '@marmeon/core';
-import { messageBase, runWithJob, thrownName, trace, withCode, withoutCode } from '@marmeon/core/internal';
+import {
+  errorOf,
+  isThrown,
+  messageBase,
+  messageOf,
+  runWithJob,
+  thrownName,
+  trace,
+  withCode,
+  withoutCode,
+} from '@marmeon/core/internal';
 import { channels, type QueueJobMessage } from '@marmeon/core/diagnostics';
 import type { JobRecord, ResultWrite, UniqueRecord } from './driver.ts';
 import type { Batch, ChildOutcome, JobClass, JobContext, JobMiddleware, JobMiddlewareContext, PendingJob } from './job.ts';
@@ -142,20 +152,6 @@ export async function checkEncrypted(
   }
 
   throw refused;
-}
-
-/**
- * The text of what was thrown, always a string: it need not be an error (a string, `null`, an object with no string form), and an
- * error's `message` need not be a string. @internal
- */
-export function messageOf(error: unknown): string {
-  try {
-    const text: unknown = error instanceof Error ? error.message : error;
-
-    return typeof text === 'string' ? text : String(text);
-  } catch {
-    return thrownName(error);
-  }
 }
 
 /** Validates a payload against a job's schema; the schema's output, or a {@link JobPayloadError}. */
@@ -480,7 +476,7 @@ export class JobRunner {
         reason: shown ? messageOf(error) : schemaThrew(`The static schema of ${record.job}`, error),
         envelope: envelopeOf(record),
         record,
-        ...(shown && error instanceof JobPayloadError && error.issues.length > 0 ? { issues: error.issues } : {}),
+        ...(shown && isThrown(error, JobPayloadError) && error.issues.length > 0 ? { issues: error.issues } : {}),
       };
     }
 
@@ -685,7 +681,7 @@ export class JobRunner {
 
     if (typeof (job.prototype as { failed?: unknown }).failed !== 'function') return;
     const context = this.#context(prepared, attempt, () => {});
-    const cause = error instanceof Error ? error : new Error(String(error));
+    const cause = errorOf(error);
 
     await outsideTransaction(() =>
       runWithJob(

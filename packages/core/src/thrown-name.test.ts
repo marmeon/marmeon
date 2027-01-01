@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { thrownName } from './thrown-name.ts';
+import { errorOf, isThrown, messageOf, thrownName } from './thrown-name.ts';
 
 class QuotaError extends RangeError {}
 
@@ -85,5 +85,60 @@ describe('thrownName', () => {
     },
   ])('says "an error" for $what', ({ thrown }) => {
     expect(thrownName(thrown())).toBe('an error');
+  });
+});
+
+const boom = (): never => {
+  throw new Error('secret');
+};
+
+const unreadable = () => Object.defineProperty(new RangeError(), 'message', { get: boom });
+
+describe('messageOf', () => {
+  it.each([
+    { what: 'an error', thrown: new Error('said'), text: 'said' },
+    { what: 'a string', thrown: 'said', text: 'said' },
+    { what: 'null', thrown: null, text: 'null' },
+    { what: 'an error without a message', thrown: Object.assign(new Error(), { message: undefined }), text: 'undefined' },
+    { what: 'an object without a prototype', thrown: Object.create(null) as unknown, text: 'an error' },
+    { what: 'an object whose toString() throws', thrown: { toString: boom }, text: 'an error' },
+    { what: 'an error whose message getter throws', thrown: unreadable(), text: 'RangeError' },
+  ])('gives a string for $what', ({ thrown, text }) => {
+    expect(messageOf(thrown)).toBe(text);
+  });
+});
+
+describe('errorOf', () => {
+  it('gives an error itself, however unreadable', () => {
+    const error = unreadable();
+
+    expect(errorOf(error) === error).toBe(true);
+  });
+
+  it('wraps what is no error with its text', () => {
+    expect(errorOf('said')).toMatchObject({ message: 'said' });
+    expect(errorOf(Object.create(null))).toMatchObject({ message: 'an error' });
+  });
+
+  it('wraps a proxy whose traps throw', () => {
+    const proxy = new Proxy({}, { getPrototypeOf: boom });
+
+    expect(errorOf(proxy)).toBeInstanceOf(Error);
+  });
+});
+
+describe('isThrown', () => {
+  it('says what instanceof says', () => {
+    expect(isThrown(new QuotaError('x'), RangeError)).toBe(true);
+    expect(isThrown(new Error('x'), RangeError)).toBe(false);
+    expect(isThrown('x', Error)).toBe(false);
+  });
+
+  it('says no for a value whose class cannot be asked', () => {
+    const revoked = Proxy.revocable({}, {});
+
+    revoked.revoke();
+    expect(isThrown(revoked.proxy, Error)).toBe(false);
+    expect(isThrown(new Proxy({}, { getPrototypeOf: boom }), Error)).toBe(false);
   });
 });

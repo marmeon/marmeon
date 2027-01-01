@@ -1,5 +1,6 @@
 import type { Cache, Limit } from '@marmeon/cache';
 import type { Duration, StandardSchemaV1 } from '@marmeon/core';
+import { errorOf, isThrown } from '@marmeon/core/internal';
 import type { JobMiddleware, SchemaOutput } from './job.ts';
 import { JOB_ATTEMPT_STATE, JOB_RELEASE_UNCOUNTED, JobOnceBusyError, type AttemptState } from './locks.ts';
 import { MAX_DELAY_SECONDS, QueueError, spanSeconds } from './registry.ts';
@@ -204,7 +205,7 @@ export function throttleExceptions<J extends { readonly schema: StandardSchemaV1
         await next();
       } catch (thrown) {
         // No error of the job: a busy `job.once()` gives the attempt back, and a lost claim or a stopping worker ends it. The state of the attempt says so, never the value thrown (it may be wrapped).
-        if (!(thrown instanceof JobOnceBusyError) && state?.interrupted() !== true)
+        if (!isThrown(thrown, JobOnceBusyError) && state?.interrupted() !== true)
           await countError(cache, counter, decay, state, context.job, thrown, when);
         throw thrown;
       }
@@ -234,7 +235,7 @@ async function countError(
     if (when !== undefined) {
       // A filter that throws counts the error: the breaker errs towards opening.
       try {
-        counts = when(thrown instanceof Error ? thrown : new Error(String(thrown))) !== false;
+        counts = when(errorOf(thrown)) !== false;
       } catch {
         counts = true;
       }

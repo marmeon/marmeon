@@ -1,17 +1,10 @@
 import type { Duration, StandardIssue } from '@marmeon/core';
+import { messageOf } from '@marmeon/core/internal';
 import { isCompositionId } from './composition.ts';
 import type { QueueComposition, ResultWrite, StoredResult } from './driver.ts';
 import type { JobClass } from './job.ts';
 import { MAX_DELAY_SECONDS, QueueError, spanSeconds } from './registry.ts';
-import {
-  describeIssues,
-  isEncryptedJob,
-  messageOf,
-  schemaMismatch,
-  schemaThrew,
-  type PayloadCipher,
-  type Prepared,
-} from './runner.ts';
+import { describeIssues, isEncryptedJob, schemaMismatch, schemaThrew, type PayloadCipher, type Prepared } from './runner.ts';
 import { longTimeout, sleep } from './timers.ts';
 
 /** The version of the envelope a stored result is wrapped in; written by this release. */

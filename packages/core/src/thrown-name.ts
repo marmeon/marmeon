@@ -20,3 +20,34 @@ export function thrownName(thrown: unknown): string {
 
   return 'an error';
 }
+
+/**
+ * The text of what was thrown, always a string: it need not be an error (a string, `null`, an object with no string form), and an
+ * error's `message` need not be a string. @internal
+ */
+export function messageOf(error: unknown): string {
+  try {
+    const text: unknown = error instanceof Error ? error.message : error;
+
+    return typeof text === 'string' ? text : String(text);
+  } catch {
+    return thrownName(error);
+  }
+}
+
+/**
+ * `instanceof` for what was thrown, which never throws: a value whose class cannot be asked (a revoked Proxy, a `getPrototypeOf`
+ * trap that throws) is none. @internal
+ */
+export function isThrown<T>(thrown: unknown, type: abstract new (...args: never[]) => T): thrown is T {
+  try {
+    return thrown instanceof type;
+  } catch {
+    return false;
+  }
+}
+
+/** What was thrown, as an `Error`: an `Error` stays itself, anything else becomes the text of a new one. Never throws. @internal */
+export function errorOf(thrown: unknown): Error {
+  return isThrown(thrown, Error) ? thrown : new Error(messageOf(thrown));
+}
