@@ -1,3 +1,4 @@
+import { shownFor } from '@marmeon/core/internal';
 import { token } from '@marmeon/core';
 
 /**
@@ -153,7 +154,7 @@ export type LiveMessageBody = Omit<Extract<LiveMessage, { kind: 'refresh' }>, 's
 /** The text of a thrown value; one that cannot be printed (a null prototype, a revoked proxy) still yields a line. Internal: `index.ts` does not export it. */
 export function errorText(error: unknown): string {
   try {
-    return String(error);
+    return String(shownFor(error) ?? error);
   } catch {
     try {
       return Object.prototype.toString.call(error);

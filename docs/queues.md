@@ -227,7 +227,7 @@ they hold. It does not look into other properties of an error. A bare array of i
 property counts.
 
 An error around such an error keeps its name, its own `code` and `status`, and its text, but none of its other properties. Its text
-is left out when it quotes the whole message of the error with the issues. The queue does not find a part of that text that your
+is left out when it quotes the whole message of the error with the issues, or of an error that one holds. The queue does not find a part of that text that your
 code copies into another error.
 
 The queue looks 10 levels and 1000 objects far. An error that holds more is treated like one around an error with issues. When
@@ -243,7 +243,9 @@ inside, such as sending a mail. The `event` channel carries the `JobFailed` even
 On `sync`, the caller of a dispatch gets the original error. When a request, a scheduled task or a command lets the error of an
 encrypted job through, the error reporters, the `exception` channel and the log line of the request or the task name the fields
 only, and so does what a command prints to your terminal. The reporters do that for each `cause` of an error too. Text that your
-code copies from the error into another one is not found. The log line of a failed batch member and the line for a `failed()` that
+code copies from the error into another one is not found. The `exception` channel carries an error that you wrap around it as it
+is, with the original `cause`. An error object that an encrypted job let through on `sync` is shown reduced from then on, also when
+your code throws the same object again elsewhere. The log line of a failed batch member and the line for a `failed()` that
 throws are written as in a worker.
 
 In a worker, a job that is not encrypted keeps the text in its log lines, in `failed_jobs` and in its span, while the error

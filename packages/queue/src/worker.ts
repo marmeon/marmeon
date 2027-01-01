@@ -2727,9 +2727,8 @@ export class Worker {
 
   /**
    * A job event to the app's listeners — whose errors are logged, never the job's. `encrypted`: it carries the error of an encrypted
-   * job, which a listener may throw on.
+   * job, which a listener may throw on. `thrown`: what the job threw, where `event.error` may be a new error made of it.
    */
-  /** `thrown`: what the job threw, where `event.error` may be a new error made of it. */
   async #emit(
     event: JobQueued | JobProcessing | JobProcessed | JobFailed | JobReleased,
     encrypted = false,
@@ -2746,7 +2745,7 @@ export class Worker {
           ? { dispatched: event.job, dispatchedId: event.jobId }
           : { job: event.job, jobId: event.jobId, attempt: event.attempt };
 
-      const shown = encrypted && event instanceof JobFailed ? reducedFor(event.job, error) : error;
+      const shown = encrypted && event instanceof JobFailed ? reducedFor(event.job, error) : (shownFor(error) ?? error);
 
       guardedLog(() =>
         this.#deps.logger.child(bindings).warn(`A listener of ${event.constructor.name} failed: ${this.#message(shown)}`),
@@ -3380,7 +3379,15 @@ export function withoutValues(job: string, error: unknown): unknown {
       }
 
       inside.add(node);
-      if (isThrown(node, Error)) collect(node);
+
+      try {
+        const { issues } = node as { issues?: unknown };
+
+        if (isThrown(node, Error) || (Array.isArray(issues) && issues.length > 0)) collect(node);
+      } catch {
+        unchecked = true;
+      }
+
       open(node, level);
     }
   };

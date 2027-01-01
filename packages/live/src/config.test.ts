@@ -1,3 +1,5 @@
+import { showInstead } from '@marmeon/core/internal';
+import { errorText } from './backend.ts';
 import { ConfigError, resolveConfig } from '@marmeon/core';
 import { describe, expect, it, vi } from 'vitest';
 import { LiveConfig } from './config.ts';
@@ -114,5 +116,14 @@ describe('LiveConfig: the deprecated redisConnection', () => {
     expect(config.redisConnection).toBe('mine');
     expect(config.connection).toBe('live');
     expect(Object.keys(config)).not.toContain('redisConnection');
+  });
+});
+
+describe('errorText()', () => {
+  it('gives the text of what the framework shows of an error that a listener let through', () => {
+    const error = new Error('got payload-secret-77');
+
+    showInstead(error, new Error('left out'));
+    expect(errorText(error)).toBe('Error: left out');
   });
 });

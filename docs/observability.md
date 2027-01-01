@@ -87,7 +87,7 @@ that throws is reported as a process warning, and the operation goes on. A subsc
 > query's SQL with its parameters masked, and none at all when `secret` is true. The
 > [logging](logging.md#keeping-secrets-out-of-the-log) page explains the redaction.
 >
-> One error is reduced before you get it: an encrypted job's error with an `issues` array. The traced channels and `exception`
+> One error is reduced before you get it: an encrypted job's error with a non-empty `issues` array. The traced channels and `exception`
 > carry an error that names the fields, not the original ([queues](queues.md#secrets-in-payloads)). The `event` channel carries the
 > event itself, with the original error.
 
@@ -269,7 +269,7 @@ your SDK. To name the environment there too, set `OTEL_RESOURCE_ATTRIBUTES=deplo
 `OTEL_SERVICE_NAME`: the `envDetector` above reads it.
 
 A failed operation marks its span as failed, with `error.type` set to the error's class and an `exception` event whose message
-and stack are redacted. For an encrypted job's error with an `issues` array, message and stack name the fields only, and
+and stack are redacted. For an encrypted job's error with a non-empty `issues` array, message and stack name the fields only, and
 `error.type` is still the class of the original error. A request that ends in a `5xx` without an exception gets the status code as its `error.type`. A job or a
 scheduled task that failed without throwing, such as a job that called `job.fail()`, gets the error status and `_OTHER` as its
 `error.type`, without an `exception` event.

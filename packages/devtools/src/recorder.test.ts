@@ -1222,8 +1222,12 @@ describe("what the recorder keeps of a job's error with issues", () => {
       await tester!.settled();
 
       expect(recorded(tester!, 'job')).toHaveLength(2);
-      for (const type of ['job', 'exception', 'event'] as const)
-        for (const entry of recorded(tester!, type)) expect(entry, type).toContain(`bad token ${VALUE}`);
+      for (const type of ['job', 'exception', 'event'] as const) {
+        const entries = recorded(tester!, type);
+
+        expect(entries.length, type).toBeGreaterThan(0);
+        for (const entry of entries) expect(entry, type).toContain(`bad token ${VALUE}`);
+      }
     } finally {
       await app.shutdown();
     }

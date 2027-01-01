@@ -1,3 +1,4 @@
+import { shownFor } from '@marmeon/core/internal';
 import type { Logger, LogContext } from '@marmeon/core';
 
 /**
@@ -18,7 +19,14 @@ export function logQuietly(
   fields?: LogContext,
 ): boolean {
   try {
-    const written: unknown = logger?.[level](message, fields);
+    // A field may be an error the framework shows another way (an encrypted job's).
+    const replaced = Object.entries(fields ?? {}).filter(([, value]) => shownFor(value) !== undefined);
+    const written: unknown = logger?.[level](
+      message,
+      replaced.length === 0
+        ? fields
+        : { ...fields, ...Object.fromEntries(replaced.map(([key, value]) => [key, shownFor(value)])) },
+    );
 
     if (typeof (written as { then?: unknown } | null | undefined)?.then === 'function')
       (written as PromiseLike<unknown>).then(undefined, () => {});

@@ -1707,7 +1707,7 @@ export class QueueManager implements Queue {
           ? { dispatched: event.job, dispatchedId: event.jobId }
           : { job: event.job, jobId: event.jobId, attempt: event.attempt };
 
-      const shown = encrypted && event instanceof JobFailed ? reducedFor(event.job, error) : error;
+      const shown = encrypted && event instanceof JobFailed ? reducedFor(event.job, error) : (shownFor(error) ?? error);
 
       guardedLog(() =>
         this.#deps.logger

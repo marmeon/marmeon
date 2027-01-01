@@ -227,6 +227,28 @@ const shapes = {
     },
     visible: [QUOTES('test.shape', 'Error'), 'fields: token'],
   },
+  'a text that quotes an object with issues that the left-out error holds': {
+    error: () => {
+      const inner = { issues: invalid().issues, toString: () => `row ${SECRET}` };
+      const leaf = Object.assign(new Error('bad token', { cause: inner }), { issues: invalid().issues });
+
+      return wrapped(leaf, `the row failed: ${String(inner)}`);
+    },
+    visible: [QUOTES('test.shape', 'Error'), 'fields: token'],
+  },
+  'an object that the left-out error holds and whose issues cannot be read': {
+    error: () => {
+      const inner = Object.defineProperty({}, 'issues', {
+        get: (): never => {
+          throw new Error(SECRET);
+        },
+      });
+      const leaf = Object.assign(new Error('bad token', { cause: inner }), { issues: invalid().issues });
+
+      return wrapped(leaf, `the row failed: ${SECRET}`);
+    },
+    visible: [QUOTES('test.shape', 'Error'), 'fields: token'],
+  },
   'a wrapper with its own name, code and status': {
     error: () => Object.assign(wrapped(invalid()), { name: 'ImportError', code: 'E_IMPORT', status: 502 }),
     visible: ['the import failed', 'fields: token'],

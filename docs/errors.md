@@ -288,7 +288,7 @@ A reporter never sees the error itself. It gets an `ErrorReport` with the **mask
   | `source` | When | `context` |
   | --- | --- | --- |
   | `request` | A request ends in a server error, or work of a request that runs after its response fails (see below) | `method`, `route` (the route's name, empty when it has none), `path` (without its query, the segments of sensitive route parameters masked); `phase` for work after the response: `deferred`, `after-response` or `terminate` |
-  | `job` | A job has failed for good: its last attempt, or an attempt that cannot be repeated (`job.fail()`, a payload that cannot run). Attempts that run again are only logged. | `job` (its name), `jobId`, `queue`, `connection`, `attempt`. Never the payload. A job's error with an `issues` array, such as a payload that no longer matches its schema, is reported by the names of its fields, not the values its issues quote, also as the `cause` of another error; on `errors`, `error` or `suppressed` it is dropped; for an encrypted job whose schema throws, by the class of the error |
+  | `job` | A job has failed for good: its last attempt, or an attempt that cannot be repeated (`job.fail()`, a payload that cannot run). Attempts that run again are only logged. | `job` (its name), `jobId`, `queue`, `connection`, `attempt`. Never the payload. A job's error with a non-empty `issues` array, such as a payload that no longer matches its schema, is reported by the names of its fields, not the values its issues quote, also as the `cause` of another error; on `errors`, `error` or `suppressed` it is dropped; for an encrypted job whose schema throws, by the class of the error |
   | `schedule` | A scheduled task throws | `task` (its name) |
   | `command` | A `marmeon` command ends with an error | `command` (its name). Never the arguments: they can carry secrets |
 
@@ -316,7 +316,7 @@ them by `route` as before; they carry the same facts and nothing else, never the
 The reporters are flushed when the app shuts down, after the server has finished this work (it waits at most 8 seconds for it; a report of work still running then may be lost). A deferred group that only takes too
 long is logged, not reported. These are logged but not
 reported: errors of server rendering, errors at shutdown, a job that ignores its timeout and ends its worker (it runs again `retryAfterSeconds` after its last renewal), a job that was queued by an error reporter (see below), a job on the `sync`
-connection (its error reaches whoever dispatched it, who reports it as their own; an encrypted job's error with an `issues`
+connection (its error reaches whoever dispatched it, who reports it as their own; an encrypted job's error with a non-empty `issues`
 array is then reported by its field names), a command that is called wrong (exit code 2) or
 ends with an exit code but no error, and a prompt that was cancelled. To report an error you caught yourself, for example when a
 `catch` still answers 200, ask the app for the service:

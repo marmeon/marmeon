@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { afterCommit, err, inTransaction, ok, type Result } from '@marmeon/core';
-import { withCode } from '@marmeon/core/internal';
+import { withCode, shownFor } from '@marmeon/core/internal';
 import { EverySessionEnded } from './events.ts';
 import { accountForgottenHooks } from './forget-hooks.ts';
 import { dispatchForGuard, GuardContext } from './guard-context.ts';
@@ -540,7 +540,8 @@ export class AccountSessions {
           `AccountSessions.endEveryone() failed at "${name}" (${state}; ${keysState}) — ${advice}.`,
           { step: name, done, error },
         );
-        const cause = error instanceof Error ? error.message : String(error);
+        const shown = shownFor(error) ?? error;
+        const cause = shown instanceof Error ? shown.message : String(shown);
 
         throw new Error(`AccountSessions.endEveryone() failed at "${name}" (${state}; ${keysState}): ${cause} — ${advice}.`, {
           cause: error,
