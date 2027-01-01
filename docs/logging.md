@@ -167,7 +167,10 @@ logger.info('Login failed', { email, password, headers: { authorization: 'Bearer
 - An error is written as its `type`, `message` and `stack` under any key and at any depth, not only under `err`. The message
   and the stack name its causes, after `: ` and `caused by:`, and are masked as text. Its own fields are redacted by key, and
   the errors of an `AggregateError` go to `aggregateErrors`. A string among them, or a string `cause`, is masked as text like
-  the message (and cut at the same length).
+  the message (and cut at the same length). The `detail`, `where` and `internalQuery` of a Postgres error quote values, so they are
+  written as `[redacted]`, while `constraint`, `table` and `column` stay. A `detail` of an error of your own stays readable.
+  The message stays, masked as text only, even where it quotes a value. To log one of the three on purpose, pass it under a name
+  of your own: `{ rowDetail: error.detail }`.
 - A `URL` or `URLSearchParams` is written as text, masked: neither a `?token=` nor a token in the path survives. So is a string
   under any key that starts like a URL (`postgres://user:password@host/db?password=…`): the password of the URL and the values of
   sensitive query parameters go. The password goes to the last `@` before the query string, so one with a raw `@` or `/`
@@ -185,6 +188,7 @@ logger.info('Login failed', { email, password, headers: { authorization: 'Bearer
 > and the matches of [your own patterns](#patterns-of-your-own).
 > Never turn an error into a string before you log it: `{ exception: String(error) }` is a string, and a connection URL with its
 > password in the error's message goes out as it is. Log the error itself: `logger.error('Import failed', { err: error })`.
+> `console.error(error)` is not the logger: it writes every field of the error.
 
 When you must log text that may hold a secret, mask it with the app's `Redactor`: take it in your constructor and call its
 `text()` method. It takes out the values of sensitive keys such as `token=…`, bearer credentials, passwords in URLs, password

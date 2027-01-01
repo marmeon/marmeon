@@ -1506,8 +1506,13 @@ await db
   .run();
 ```
 
-An error of the builder never quotes a value. An error of the database can: a duplicate key names the value that is taken. On
-Postgres, the error for a refused NULL or a failed check holds the whole row in its `detail`, secret columns included.
+An error of the builder never quotes a value. An error of the database can. On Postgres, `detail` holds the values of a duplicate
+key, and the whole row for a refused NULL or a failed check, secret columns included. `where` can quote the start of a JSON
+document, or the statement a database function ran. `internalQuery` holds such a statement, with the values put into it, when
+Postgres refuses it before it runs. The logger and the failed jobs write all three as `[redacted]`
+([logging](logging.md#keeping-secrets-out-of-the-log)). Your code still reads them on the error. The message is logged on every
+database, and it can quote a value too. Postgres names a value that a column's type refuses
+(`invalid input syntax for type uuid: "…"`). MySQL names the value of a duplicate key.
 
 The check covers what you name through columns, not the text of [your own SQL](#your-own-sql). It does not stop code in the same process that patches built-ins, publishes
 another schema or uses the connection directly. A connection with `managed: false` knows no secret column, so every column of it

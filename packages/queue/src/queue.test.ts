@@ -209,6 +209,20 @@ class LeakyJob {
   }
 }
 
+/** Fails with an error in the form of pg's, whose `detail` quotes the row. */
+class RefusedRowJob {
+  static readonly job = 'test.refused-row';
+  static readonly schema = v.object({});
+  handle(): void {
+    throw Object.assign(new Error('null value in column "name" violates not-null constraint'), {
+      severity: 'ERROR',
+      code: '23502',
+      detail: 'Failing row contains (1, null, row-marker-queue).',
+      routine: 'ExecConstraints',
+    });
+  }
+}
+
 /** Fails every attempt (or ends itself the way its payload says); `failed()` records what it gets, and can throw. */
 class FinalJob {
   static readonly job = 'test.final';
@@ -1624,6 +1638,22 @@ describe('the worker', () => {
       'Failed test.flaky after 3 attempts: SMTP said no (password=[redacted], url postgres://app:***@db/app)',
     ]);
     expect(await queue.size()).toBe(0);
+  });
+
+  it('records a Postgres error without the row its detail quotes', async () => {
+    await using application = await app({ modules: [{ name: 'test', jobs: [RefusedRowJob] }] });
+    await application.container.make(Queue).dispatch(RefusedRowJob, {});
+    const { QueueConnections } = await import('./connections.ts');
+    const connections = application.container.make(QueueConnections);
+
+    expect(await connections.worker('database', 10).run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({
+      failed: 1,
+    });
+    const [failed] = await connections.failed().all();
+
+    expect(failed!.exception).toContain('"detail":"[redacted]"');
+    expect(failed!.exception).toContain('"code":"23502"');
+    expect(failed!.exception).not.toContain('row-marker-queue');
   });
 
   it("records and logs a failure masked by the app's Redactor — the names its packages add count too, not only the core's", async () => {
