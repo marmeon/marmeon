@@ -49,6 +49,28 @@ describe('ctx.input()', () => {
     for (const request of requests) expect(await createRequestState(request).input()).toEqual({ name: 'Ada' });
   });
 
+  it('a form whose fields are named 0, 1, … is an object like any other input', async () => {
+    const multipart = new FormData();
+
+    multipart.append('0', 'x');
+    multipart.append('1', 'y');
+    const cases: [Request, Input][] = [
+      [form('0=x&1=y'), { '0': 'x', '1': 'y' }],
+      [form('=x'), { '0': 'x' }],
+      [post('/', multipart), { '0': 'x', '1': 'y' }],
+    ];
+
+    for (const [request, expected] of cases) {
+      const input = await createRequestState(request).input();
+
+      expect(input).toEqual(expected);
+      expect(Array.isArray(input)).toBe(false);
+    }
+
+    // A group below the input still becomes a list.
+    expect(await createRequestState(form('a[0]=x&a[1]=y')).input()).toEqual({ a: ['x', 'y'] });
+  });
+
   it('parses forms with bracket notation into objects and arrays', async () => {
     const input = await createRequestState(
       form('user[name]=Ada&user[langs][]=en&user[langs][]=de&tags[0]=x&tags[1]=y&plain=1&plain=2'),
@@ -91,6 +113,22 @@ describe('ctx.input()', () => {
     const request = post('/', body, { 'content-type': `multipart/form-data; boundary=${boundary}` });
 
     expect(await createRequestState(request).input()).toEqual({ name: 'Ada' });
+  });
+
+  it('skips a file without a chosen file whatever its name, also one too deep to accept', async () => {
+    const boundary = 'b0undary';
+    const body = [
+      `--${boundary}`,
+      `Content-Disposition: form-data; name="a${'[x]'.repeat(21)}"; filename=""`,
+      'Content-Type: application/octet-stream',
+      '',
+      '',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+    const request = post('/', body, { 'content-type': `multipart/form-data; boundary=${boundary}` });
+
+    expect(await createRequestState(request).input()).toEqual({});
   });
 
   it('parses the body once — later calls get the cached result', async () => {

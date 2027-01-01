@@ -54,7 +54,7 @@ async function bundled(entry: string, external: RegExp[] = []): Promise<{ module
   return { modules: [...modules].sort(), externals: [...externals].sort() };
 }
 
-/** The shared page contract and the router's URL builder — the only code outside `client/` the browser core may run. */
+/** The shared page contract, the router's URL builder and its reading of field names — the only code outside `client/` the browser core may run. */
 const SHARED = [
   'http/src/page.ts',
   'http/src/page-support.ts',
@@ -65,6 +65,7 @@ const SHARED = [
   'http/src/live-protocol.ts',
   'http/src/tab-sync-protocol.ts',
   'router/src/url.ts',
+  'router/src/form-data.ts',
   'router/src/pattern.ts',
 ];
 

@@ -1,3 +1,4 @@
+import { buildFields, fieldSegments } from '@marmeon/router/url';
 import { FORM_NAME_FIELD, formNameOf } from '../form-name.ts';
 import { SUBMIT_HEADER, type PageObject } from '../protocol.ts';
 
@@ -85,10 +86,11 @@ export function oldInput(
  */
 export function oldValue(input: Readonly<Record<string, unknown>>, name: string): string | readonly string[] | undefined {
   // The segments as `formObject` splits them: a key in brackets may hold a dot (`meta[a.b]`).
-  const match = KEY.exec(name);
-  const path = match ? [match[1]!, ...[...match[2]!.matchAll(/\[([^[\]]*)\]/g)].map((part) => part[1]!)] : [name];
+  const path = fieldSegments(name);
+  // The `[]` of a list name stands for all its items. A literal name may end in `[]` too.
+  const list = path.length > 1 && path.at(-1) === '';
 
-  if (name.endsWith('[]')) path.pop();
+  if (list) path.pop();
   let value: unknown = input;
 
   for (const segment of path) {
@@ -99,7 +101,7 @@ export function oldValue(input: Readonly<Record<string, unknown>>, name: string)
   const text = (item: unknown) =>
     typeof item === 'string' ? item : typeof item === 'number' || typeof item === 'boolean' ? String(item) : undefined;
 
-  if (!name.endsWith('[]')) return text(value);
+  if (!list) return text(value);
   const items = Array.isArray(value) ? value : [value];
   const texts = items.map(text);
 
@@ -177,64 +179,27 @@ const BOOKKEEPING_FIELDS: readonly string[] = [FORM_TOKEN_FIELD, FORM_METHOD_FIE
 /** Entries of a form, in document order: `[name, value]` — strings, or files. */
 export type FormEntries = readonly (readonly [string, FormDataEntryValue])[];
 
-/** A form field's name as a path into its data: `links[0][url]` → `links.0.url`, `abilities[]` → `abilities` (errors are keyed so). */
+/**
+ * A form field's name as a path into its data: `links[0][url]` → `links.0.url`, `abilities[]` → `abilities` (errors are keyed so).
+ * A name that is not well-formed (`a[b]c`) stays as it is.
+ */
 export function fieldPath(name: string): string {
-  return name
-    .replace(/\[\]$/, '')
-    .replace(/\[([^[\]]*)\]/g, '.$1')
-    .replace(/\.$/, '');
+  const path = fieldSegments(name);
+
+  while (path.length > 1 && path.at(-1) === '') path.pop();
+
+  return path.join('.');
 }
 
-const KEY = /^([^[\]]+)((?:\[[^[\]]*\])*)$/;
-
-type Tree = { [key: string]: Tree | FormDataEntryValue };
-
 /**
- * A form's entries as the data the server would build from them (bracket notation, like the router): `user[name]` →
+ * A form's entries as the data the server builds from them (bracket notation, the router's own reading): `user[name]` →
  * `{ user: { name } }`, `tags[]` → a list, `links[0][url]` → a list of objects. Later entries win, an empty file field is left
- * out, `__proto__` never becomes a key. The same data a submit without JavaScript sends.
+ * out, `__proto__` never becomes a key, and the data is always an object. Sent as JSON, two things differ from a submit without
+ * JavaScript: line breaks stay as the field holds them, where a native form writes CRLF, and the limit is the 256 levels of a JSON
+ * body, where the router refuses a name of more than 20 groups in a form body.
  */
 export function formObject(entries: Iterable<readonly [string, FormDataEntryValue]>): Record<string, unknown> {
-  const root: Tree = Object.create(null);
-
-  for (const [name, value] of entries) {
-    if (typeof value !== 'string' && value.name === '' && value.size === 0) continue;
-    const match = KEY.exec(name);
-    const path = match ? [match[1]!, ...[...match[2]!.matchAll(/\[([^[\]]*)\]/g)].map((part) => part[1]!)] : [name];
-    let node = root;
-
-    for (let i = 0; i < path.length; i++) {
-      const key =
-        path[i] === ''
-          ? String(
-              Object.keys(node)
-                .filter((k) => /^\d+$/.test(k))
-                .reduce((next, k) => Math.max(next, Number(k) + 1), 0),
-            )
-          : path[i]!;
-
-      if (key === '__proto__') break;
-      if (i === path.length - 1) {
-        node[key] = value;
-        break;
-      }
-
-      const child = node[key];
-
-      node = node[key] = typeof child === 'object' && !(child instanceof Blob) ? child : Object.create(null);
-    }
-  }
-
-  const finalize = (node: Tree | FormDataEntryValue): unknown => {
-    if (typeof node === 'string' || node instanceof Blob) return node;
-    const keys = Object.keys(node);
-
-    if (keys.length > 0 && keys.every((key, index) => key === String(index))) return keys.map((key) => finalize(node[key]!));
-
-    return Object.fromEntries(keys.map((key) => [key, finalize(node[key]!)]));
-  };
-
-  return finalize(root) as Record<string, unknown>;
+  return buildFields(entries);
 }
 
 /** The parts of a form control `<Form>` reads (a DOM element). */

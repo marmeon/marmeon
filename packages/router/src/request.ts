@@ -1,5 +1,6 @@
 import { CookieJar, type CookieDefaults } from './cookies.ts';
 import { HttpError } from './errors.ts';
+import { buildFields, fieldSegments } from './form-data.ts';
 import { RequestNonce } from './nonce.ts';
 
 /**
@@ -364,96 +365,13 @@ async function readBody(request: Request, limit: number): Promise<Uint8Array<Arr
 // Bracket notation: `user[name]=Ada&tags[]=a&tags[]=b` → { user: { name: 'Ada' }, tags: ['a', 'b'] }
 // ---------------------------------------------------------------------------
 
-type Node = { [key: string]: Node | string | File };
-
-/**
- * Builds nested input from form entries. Later entries win, an empty file field (no file chosen) is skipped, and
- * objects whose keys are exactly `0…n-1` become arrays — so sparse indices can never allocate huge arrays.
- */
+/** The entries of a form body as nested input; a name of more than `MAX_DEPTH` groups refuses the body before anything of that field is built. */
 function build(entries: Iterable<[string, string | File]>): Input {
-  const root: Node = Object.create(null);
+  return buildFields(entries, (name) => {
+    const path = fieldSegments(name, MAX_DEPTH + 1);
 
-  for (const [key, value] of entries) {
-    if (typeof value !== 'string' && value.name === '' && value.size === 0) continue;
-    assign(root, segments(key), value);
-  }
+    if (path.length > MAX_DEPTH + 1) throw new HttpError(400, `Input "${path[0]}" is nested too deeply.`);
 
-  return finalize(root) as Input;
-}
-
-/**
- * Splits `a[b][c]` into `['a', 'b', 'c']`; a name that is not a name followed by well-formed `[…]` groups stays literal. Walked by
- * hand: one body holds millions of `[]`, and a quantified regex group over them exhausts the regexp engine's backtrack stack
- * (a 500) before any depth is counted. Past `MAX_DEPTH` groups nothing more is built.
- */
-function segments(key: string): string[] {
-  let position = 0;
-
-  while (position < key.length && key[position] !== '[' && key[position] !== ']') position++;
-  if (position === 0 || position === key.length) return [key];
-  if (key[position] === ']') return [key];
-  const name = key.slice(0, position);
-  const nested: string[] = [];
-  let tooDeep = false;
-
-  while (position < key.length) {
-    const close = key.indexOf(']', position + 1);
-
-    if (key[position] !== '[' || close === -1) return [key];
-    const open = key.indexOf('[', position + 1);
-
-    if (open !== -1 && open < close) return [key];
-    if (nested.length < MAX_DEPTH) nested.push(key.slice(position + 1, close));
-    else tooDeep = true;
-    position = close + 1;
-  }
-
-  if (tooDeep) throw new HttpError(400, `Input "${name}" is nested too deeply.`);
-
-  return [name, ...nested];
-}
-
-/** Per node, the next free index (highest numeric key + 1) — so `a[]` stays O(1) however many items came before. */
-const nextIndexes = new WeakMap<Node, number>();
-
-function put(node: Node, key: string, value: Node | string | File): void {
-  node[key] = value;
-  if (/^\d+$/.test(key)) nextIndexes.set(node, Math.max(nextIndexes.get(node) ?? 0, Number(key) + 1));
-}
-
-function assign(root: Node, path: string[], value: string | File): void {
-  let node = root;
-
-  for (let i = 0; i < path.length; i++) {
-    const key = path[i] === '' ? String(nextIndexes.get(node) ?? 0) : path[i]!;
-
-    if (key === '__proto__') return;
-    if (i === path.length - 1) {
-      put(node, key, value);
-
-      return;
-    }
-
-    const child = node[key];
-
-    if (typeof child === 'object' && !(child instanceof File)) node = child;
-    else {
-      const created: Node = Object.create(null);
-
-      put(node, key, created);
-      node = created;
-    }
-  }
-}
-
-function finalize(node: Node | string | File): unknown {
-  if (typeof node === 'string' || node instanceof File) return node;
-  const keys = Object.keys(node);
-
-  if (keys.length > 0 && keys.every((key, index) => key === String(index))) return keys.map((key) => finalize(node[key]!));
-  const result: Record<string, unknown> = {};
-
-  for (const key of keys) result[key] = finalize(node[key]!);
-
-  return result;
+    return path;
+  });
 }

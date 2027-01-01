@@ -176,6 +176,10 @@ describe('remembered state — in memory, per history entry', () => {
     ];
 
     expect(dropped.filter((name) => !isSensitiveRememberField(name))).toEqual([]);
+    // `<Form remember>` asks with the field's path, not its name.
+    const asFields = dropped.flatMap((name) => [name, `user[${name}]`, `${name}[]`]);
+
+    expect(asFields.filter((name) => !isSensitiveRememberField(fieldPath(name)))).toEqual([]);
     const kept = [
       'footprint',
       'hotplate',
@@ -505,10 +509,15 @@ const multipartInput = (entries: Entries) => {
   return inputOf({ body });
 };
 
+/** A browser writes every line break as CRLF in both encodings of a form; `URLSearchParams` keeps them, Node's `FormData` does not. */
+const crlf = (text: string) => text.replace(/\r\n|\r|\n/g, '\r\n');
+
 /** What a submit without JavaScript gives the server, in both encodings of a native form. */
 async function native(entries: Entries) {
+  const texts = (entries as [string, string][]).map(([name, value]) => [crlf(name), crlf(value)]);
+
   return {
-    urlencoded: await inputOf({ body: new URLSearchParams(entries as [string, string][]) }),
+    urlencoded: await inputOf({ body: new URLSearchParams(texts) }),
     multipart: await multipartInput(entries),
   };
 }
@@ -701,6 +710,15 @@ const FORMS: [name: string, entries: Entries, expected: Record<string, unknown>]
     { a: { '100000000000000000000000': 'x', '1e+23': 'y' } },
   ],
   [
+    'fields named 0 and 1',
+    [
+      ['0', 'x'],
+      ['1', 'y'],
+    ],
+    { '0': 'x', '1': 'y' },
+  ],
+  ['the nameless field sent alone', [['', 'x']], { '0': 'x' }],
+  [
     'empty values',
     [
       ['a', ''],
@@ -709,7 +727,6 @@ const FORMS: [name: string, entries: Entries, expected: Record<string, unknown>]
     ],
     { a: '', b: [''], c: { d: '' } },
   ],
-  // Alone, the next free index of the nameless field would make the whole data a list.
   [
     'the nameless field takes the next free index',
     [
@@ -822,7 +839,9 @@ describe('uncontrolled forms — what a native form holds', () => {
   it('line breaks: the encoding of a native form writes CRLF, JSON keeps the field’s own', async () => {
     const entries: Entries = [['first\nline', 'a\nb']];
 
-    expect(await multipartInput(entries)).toEqual({ 'first\r\nline': 'a\r\nb' });
+    const written = { 'first\r\nline': 'a\r\nb' };
+
+    expect(await native(entries)).toEqual({ urlencoded: written, multipart: written });
     expect(await scripted(entries)).toEqual({ 'first\nline': 'a\nb' });
   });
 
@@ -845,6 +864,48 @@ describe('uncontrolled forms — what a native form holds', () => {
     });
     expect(fieldPath('links[0][url]')).toBe('links.0.url');
     expect(fieldPath('abilities[]')).toBe('abilities');
+  });
+
+  it('a long list is read once, not once per item', () => {
+    const entries = Array.from({ length: 2_000 }, (_, index): [string, string] => ['a[]', String(index)]);
+    const keys = Object.keys;
+    let read = 0;
+    let data: Record<string, unknown>;
+
+    // A plain function: a spy would record every call and its result.
+    Object.keys = (object: object) => {
+      const result = keys(object);
+
+      read += result.length;
+
+      return result;
+    };
+
+    try {
+      data = formObject(entries);
+    } finally {
+      Object.keys = keys;
+    }
+
+    expect(data.a).toHaveLength(2_000);
+    expect(read).toBeLessThanOrEqual(3 * 2_000);
+  });
+
+  it('a field’s path is the key of its error', () => {
+    const paths = [
+      ['links[0][url]', 'links.0.url'],
+      ['abilities[]', 'abilities'],
+      ['a[][]', 'a'],
+      ['m[a.b]', 'm.a.b'],
+      ['address.city', 'address.city'],
+      // A name that is not well-formed is one key, as it is.
+      ['a[b]c', 'a[b]c'],
+      ['a.', 'a.'],
+      ['m[b.]', 'm.b.'],
+      ['[a]', '[a]'],
+    ] as const;
+
+    expect(paths.map(([name]) => [name, fieldPath(name)])).toEqual(paths);
   });
 
   it('reads the defaults of the controls and puts remembered entries back by name', () => {

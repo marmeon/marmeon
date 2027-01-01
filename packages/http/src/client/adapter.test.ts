@@ -996,6 +996,7 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     expect(oldValue(old, 'user[age]'), 'a number of a JSON body').toBe('7');
     expect(oldValue(old, 'user[admin]')).toBe('false');
     expect(oldValue(old, '__proto__'), 'an own key').toBe('x');
+    expect(oldValue({ '[]': 'x' }, '[]'), 'a literal name that ends in `[]`').toBe('x');
     // What the field cannot hold, or what the input does not have, is no value.
     expect(oldValue(old, 'abilities'), 'a list for a text field').toBeUndefined();
     expect(oldValue(old, 'user'), 'an object for a text field').toBeUndefined();

@@ -1,10 +1,12 @@
 /**
  * Building URLs for named routes — the one code path behind `Router.url()`, signed URLs and the
- * browser's `route()`. Free of server code and of imports beyond `pattern.ts`: the browser loads it through
- * `@marmeon/http/page` (as `@marmeon/router/url`).
+ * browser's `route()` — and the router's reading of a form's field names. Free of server code and of imports beyond `pattern.ts`
+ * and `form-data.ts`: the browser loads it through `@marmeon/http/page` and the client core (as `@marmeon/router/url`).
  */
 
 import { holdsDotSegment, matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
+
+export { buildFields, fieldSegments } from './form-data.ts';
 
 /** A value for a path parameter: `{ user: 7 }` or `{ user: 'ada' }`. */
 export type Param = string | number;
