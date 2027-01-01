@@ -176,13 +176,13 @@ function start(root: string, { flags = [], via = 'argv', mode = 'start', count =
   return JSON.parse(output.toString().trim().split('\n').at(-1)!) as Out;
 }
 
-/** A hook that names the file of "@acme/svc" itself, by the conditions. */
-const repair = (root: string) => `import { registerHooks } from 'node:module';
+/** A hook that names the file of "@acme/svc" itself: by the conditions, or always the one of the main lists. */
+const repair = (root: string, always = false) => `import { registerHooks } from 'node:module';
 const dir = ${JSON.stringify(pathToFileURL(join(root, 'node_modules/@acme/svc/')).href)};
 registerHooks({
   resolve: (specifier, context, next) =>
     specifier === '@acme/svc'
-      ? { url: dir + (context.conditions.includes('node-addons') ? 'esm.js' : 'other.js'), shortCircuit: true }
+      ? { url: dir + (${always} || context.conditions.includes('node-addons') ? 'esm.js' : 'other.js'), shortCircuit: true }
       : next(specifier, context),
 });
 `;
@@ -202,6 +202,7 @@ const manifest = (root: string) =>
     modules: string[];
     injections: { class: [number, string]; inject?: [number, string][] }[];
     variants: { conditions: string[]; modules?: string[]; failed?: string }[];
+    asked: { file: string }[];
   };
 
 const bound = (file: string) => ({
@@ -657,18 +658,52 @@ export declare class Extra { constructor(clock: Clock); }
     );
   });
 
-  it('does not ask Node about the main list where the set of the start could not be listed', () => {
-    const root = app({ 'node-addons': 'esm.js', default: 'other.js' });
+  describe.each<[string, string, string]>([
+    ['is not listed', 'other.js', 'which Node refuses'],
+    ['does not load', './throws.js', 'throws.js did not load (Error).'],
+    ['is out of date', './other.js', 'Its lists are out of date: build again.'],
+  ])('where the variant %s and a hook made a file of the main lists valid', (state, fallback, reason) => {
+    /** Built with the hook, which names the file by the conditions, or always the one of the main lists. */
+    function hooked(always: boolean): { root: string; hook: string[] } {
+      const root = app({ 'node-addons': 'esm.js', default: fallback });
+      const hook = ['--import', pathToFileURL(join(root, 'repair.mjs')).href];
 
-    write(root, { 'repair.mjs': repair(root) });
-    const hook = ['--import', pathToFileURL(join(root, 'repair.mjs')).href];
+      write(root, {
+        'node_modules/@acme/svc/throws.js': "throw new Error('broken');\n",
+        'node_modules/@acme/svc/throws.d.ts': DECLARED,
+        'repair.mjs': repair(root, always),
+      });
+      expect(start(root, { flags: hook, mode: 'build' })).toEqual({ loaded: [] });
+      expect(manifest(root).asked).toMatchObject([{ file: 'node_modules/@acme/svc/esm.js' }]);
 
-    expect(start(root, { flags: hook, mode: 'build' })).toEqual({ loaded: [] });
-    expect(start(root, { flags: hook }).warning).toBeUndefined();
-    const out = start(root, { flags: ['--no-addons', ...hook] });
+      if (state === 'is out of date') {
+        const { variants, ...made } = manifest(root);
 
-    expect(out).toMatchObject({ regenerated: false, files: ['esm'] });
-    expect(out.warning?.split('\n')).toEqual([expect.stringContaining('which Node refuses')]);
+        write(root, {
+          '.marmeon/manifest.json': { ...made, variants: variants.map((entry) => ({ ...entry, sourcesHash: '' })) },
+        });
+      }
+
+      return { root, hook };
+    }
+
+    it('starts with the main lists while Node still names the file', () => {
+      const { root, hook } = hooked(true);
+      const out = start(root, { flags: ['--no-addons', ...hook] });
+
+      expect(out).toMatchObject({ regenerated: false, files: ['esm'] });
+      expect(out.warning?.split('\n')).toEqual([expect.stringContaining(reason)]);
+    });
+
+    it('stops without loading the file when Node no longer names it', () => {
+      const { root, hook } = hooked(false);
+
+      // Without the hook Node refuses the form; with it, it names another file under the flag. Neither start can write the manifest again:
+      // what stops it is the refused form or, where that form is not read first, the parser.
+      for (const flags of [['--no-addons'], ['--no-addons', ...hook]]) {
+        expect(start(root, { flags })).toMatchObject({ error: expect.stringMatching(/marmeon:K7|--no-addons/), loaded: [] });
+      }
+    });
   });
 
   /** An app whose \`Svc\` takes the \`Dep\` of a package it does not list, which takes a class of its own. */
@@ -922,6 +957,7 @@ export declare class SvcProvider {}
 
     expect(out.error).toContain('main broke');
     expect(out.error).toContain('node_modules/@acme/one/throws.js did not load (Error).');
+    expect(out.error).not.toContain('The app therefore starts');
     expect(out).toMatchObject({ code: 'MAIN', cause: 'main broke' });
   });
 
@@ -997,23 +1033,6 @@ export declare class SvcProvider {}
 
     expect(out).toMatchObject({ regenerated: false, files: ['esm'] });
     expect(out.warning).toContain(`part.cjs has no export "${lacking}".`);
-  });
-
-  it('does not ask Node about the main lists after a variant did not load', () => {
-    const root = app({ 'node-addons': 'esm.js', default: './throws.js' });
-
-    write(root, {
-      'node_modules/@acme/svc/throws.js': "throw new Error('broken');\n",
-      'node_modules/@acme/svc/throws.d.ts': DECLARED,
-      'repair.mjs': repair(root),
-    });
-    const hook = ['--import', pathToFileURL(join(root, 'repair.mjs')).href];
-
-    expect(start(root, { flags: hook, mode: 'build' })).toEqual({ loaded: [] });
-    const out = start(root, { flags: ['--no-addons', ...hook] });
-
-    expect(out).toMatchObject({ regenerated: false, files: ['esm'] });
-    expect(out.warning).toContain('throws.js did not load (Error).');
   });
 
   it('writes the manifest again when a file of a variant is gone and the process has no flag', () => {

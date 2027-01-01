@@ -2609,8 +2609,8 @@ function viewFor(
   return { view: { ...manifest, ...resolution }, picked: true };
 }
 
-/** The line for a start that takes the main lists because its variant is not listed or does not work. */
-function unlistedWarning(conditions: readonly string[], failed: string): string {
+/** Why a start takes the main lists: its variant is not listed or does not work. */
+function unlistedReason(conditions: readonly string[], failed: string): string {
   const lacks = [...FLAG_CONDITIONS].filter((condition) => !conditions.includes(condition)).map((name) => `"${name}"`);
   const start =
     lacks.length === 0
@@ -2619,9 +2619,12 @@ function unlistedWarning(conditions: readonly string[], failed: string): string 
         ? `This process lacks the condition ${lacks[0]} (a Node flag removes it)`
         : `This process lacks the conditions ${lacks.join(' and ')} (Node flags remove them)`;
 
-  return printable(
-    `${start}, and discovery cannot use the files Node loads here: ${failed} The app therefore starts every package with the files listed for other conditions. A class of a package whose files differ may then exist twice, so injecting it or "instanceof" fails.`,
-  );
+  return printable(`${start}, and discovery cannot use the files Node loads here: ${failed}`);
+}
+
+/** The line for a start that takes the main lists. */
+function unlistedWarning(conditions: readonly string[], failed: string): string {
+  return `${unlistedReason(conditions, failed)} The app therefore starts every package with the files listed for other conditions. A class of a package whose files differ may then exist twice, so injecting it or "instanceof" fails.`;
 }
 
 /**
@@ -2750,15 +2753,15 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     !sourcesFresh(options.root, view) ||
     !foldersFresh(options.root, view) ||
     !slotsFresh(options.root, view) ||
-    // Last: a manifest that is stale anyway asks Node nothing. Neither do main lists a start takes in place of a variant: Node would
-    // answer for other conditions than theirs, and a start under this flag cannot generate.
-    (failed === undefined && !askedFresh(options.root, view, conditions));
+    // Last: a manifest that is stale anyway asks Node nothing. Main lists taken in place of a variant are asked about too: a file only a
+    // hook made valid must not load where Node does not name it.
+    !askedFresh(options.root, view, conditions);
   let manifest!: Manifest;
   let regenerated = false;
   const take = (view: Manifest | undefined, variant = false): void => {
     regenerated = isStale(view);
     // A variant that is out of date takes nothing away from a process that cannot write it again: the main lists, if they are fresh.
-    // Not where Node no longer confirms an entry of it: a file only a hook made valid must not load without the hook, from either lists.
+    // Not where Node no longer confirms an entry of it: that start stops, as it does for the main lists.
     const cannotWrite = variant && regenerated && options.force !== true && !lacksNoFlag(runtimeConditions());
 
     if (cannotWrite && askedFresh(options.root, view!, conditions)) {
@@ -2849,7 +2852,7 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
       regenerated = true;
       modules = await load(manifest);
     } catch (cause) {
-      throw instead === undefined ? cause : afterFallback(cause, unlistedWarning(conditions, instead));
+      throw instead === undefined ? cause : afterFallback(cause, unlistedReason(conditions, instead));
     }
   }
 
