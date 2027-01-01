@@ -466,6 +466,14 @@ export interface Confirmation {
   readonly confirmation: string;
 }
 
+/** What of the validation decides how a `.when()` condition is judged. */
+interface ConditionMode {
+  /** A live validation: a condition that throws only leaves its block out. */
+  readonly live: boolean;
+  /** A live validation that leaves async checks out without an issue: so does a truthy answer that is not `true`. */
+  readonly leavesOut: boolean;
+}
+
 /**
  * An object of fields: keys the shape does not name are left out. Conditional fields (`when`) are checked when their condition
  * holds for the fields the object always has and those of the `when`s before it, confirmations (`confirmed`) once their field is valid (in a live validation, a field whose async `transform()` did not run is compared too) — both alongside the other fields'
@@ -477,7 +485,7 @@ export function objectEngine(
   confirmations: readonly Confirmation[],
   async: boolean,
   zoned: readonly ZonedField[],
-  leavesOut: boolean,
+  mode: ConditionMode,
 ): Engine {
   // Valibot's object lets an array through (an array is an object in JavaScript); a JSON array is not the object a form or body means.
   const shape: Schema = async
@@ -494,9 +502,9 @@ export function objectEngine(
       const input = dataset.value;
       const result = base['~run'](dataset, config);
 
-      if (!async) return afterObject(result, input, whens, confirmations, zoned, config, false, leavesOut);
+      if (!async) return afterObject(result, input, whens, confirmations, zoned, config, false, mode);
 
-      return (async () => afterObject(await result, input, whens, confirmations, zoned, config, true, leavesOut))();
+      return (async () => afterObject(await result, input, whens, confirmations, zoned, config, true, mode))();
     },
   } as unknown as Engine;
 }
@@ -509,7 +517,7 @@ function afterObject(
   zoned: readonly ZonedField[],
   config: unknown,
   async: boolean,
-  leavesOut: boolean,
+  mode: ConditionMode,
 ): Dataset | Promise<Dataset> {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return dataset; // the type's issue is there already
   const fields = input as Record<string, unknown>;
@@ -528,9 +536,13 @@ function afterObject(
           hide(output, key);
           unknown.add(key);
         }
+      } else if (!mode.live && dataset.issues === undefined) {
+        // Nothing was refused, so "does not hold" would pass the input without the block's fields.
+        throw error;
       }
 
-      return false; // a condition over a field that is not valid: it does not hold
+      // Over a value that may be unchecked (a field with an issue, a live validation): it does not hold.
+      return false;
     }
 
     // Taken for "does not hold", it would switch the block's required fields off in silence.
@@ -539,7 +551,7 @@ function afterObject(
 
     // A correct condition may answer with what the visitor sent, and throwing would let any visitor cause a 500: a field with an
     // issue keeps its raw value (the validation fails anyway), and the live validation of a body leaves async checks out without one.
-    if (answer && answer !== true && !leavesOut && dataset.issues === undefined) {
+    if (answer && answer !== true && !mode.leavesOut && dataset.issues === undefined) {
       // The type only: the value may be the visitor's input.
       throw new TypeError(
         `The condition of .when() returned a value of type ${typeof answer} — only true and false count: return a comparison or Boolean(…).`,

@@ -741,4 +741,31 @@ describe('a .when() condition in a live validation', () => {
     await expect(form['~standard'].validate(query(''), queryLive)).rejects.toThrow(WRONG);
     expect(await form['~standard'].validate(query('x'), queryLive)).toMatchObject({ issues: [{ path: ['ref'] }] });
   });
+
+  describe.each([
+    ['a synchronous object', () => r.string()],
+    [
+      'an object with an async field',
+      () =>
+        r
+          .string()
+          .custom(async () => true)
+          .live(),
+    ],
+  ])('with a condition that throws, in %s', (_name, field) => {
+    const form = () =>
+      r.object({ a: field() }).when(
+        () => {
+          throw new Error('the condition failed');
+        },
+        { note: r.string().required() },
+      );
+
+    it.each([
+      ['a body', live],
+      ['a query', { libraryOptions: { marmeon: { live: true } } }],
+    ])('leaves the block out in a live validation of %s', async (_kind, options) => {
+      expect(await form()['~standard'].validate({ a: 'x' }, options)).toEqual({ value: { a: 'x' } });
+    });
+  });
 });

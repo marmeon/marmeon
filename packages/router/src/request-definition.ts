@@ -695,7 +695,8 @@ function runsLive(schema: StandardSchemaV1): boolean {
 
 /**
  * Runs the rules of the query that may run live, and tells whether the live validation goes on to the body. A rule that throws
- * ends it in every mode, as on a submit, unless the rule was left out. Only `onInvalid: 'reject'` also ends it for what the
+ * ends it in every mode, as on a submit, unless the rule was left out. A `.when()` condition that throws does not: its block is left
+ * out, and only the submit fails. Only `onInvalid: 'reject'` also ends it for what the
  * rules refuse (400).
  * SECURITY: false under `'reject'` with a key in the URL when a rule, or another library's whole schema, was left out. What
  * follows may rely on a query that passed, and an answer that differs would tell what the lookup found. Without a key there is
@@ -757,7 +758,8 @@ export function queryInput(search: URLSearchParams): Record<string, string | str
  * Parses a query against its schema and never fails for what the URL holds: a field the schema rejects falls back to its
  * default, found by the issues' paths so any Standard Schema library works. See docs/requests.md#how-a-query-is-parsed.
  *
- * Throws only for a schema that is not total — one an empty query fails (the types refuse it: `CheckQuery`).
+ * Throws for a schema that is not total — one an empty query fails (the types refuse it: `CheckQuery`) — and passes on what the
+ * app's own functions in the schema throw.
  */
 export async function parseQuery(schema: StandardSchemaV1, search: URLSearchParams): Promise<ParsedQuery> {
   return (await readQuery(schema, search, false)).query;

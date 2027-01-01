@@ -253,12 +253,18 @@ r.object({ kind: r.in(['person', 'company']), name: r.string().required() })
 - **`when(condition, fields)`** checks the fields while the condition holds for the fields the object always has and those of the `.when()`s before it, in the order they
   are written, and leaves them out otherwise. The condition is synchronous: one that returns a promise, or any object with a `then` method, is a `TypeError`. A truthy answer
   that is not `true`, such as `1` or a text, is a `TypeError` too, while a falsy one means the block does not apply. While
-  the rules of a field of the object or of an earlier `.when()` refuse its value, such an
-  answer only leaves the block out, because the condition may have read a value that no rule has checked. The same holds in a
-  [live validation](#never-in-a-live-validation) that leaves a check out. A condition runs before the object's own `custom()` and before the
-  checks of a list or an object around it, so check a value it reads at its field. A block's
-  fields are checked alongside the other fields, not after them. A field of an earlier `.when()` that is invalid is not in what a later condition reads. To make a field
-  depend on a conditional one, chain the blocks:
+  the rules of a field of the object or of an earlier `.when()` refuse its value, and in the [live validation](#never-in-a-live-validation) of a
+  body when the object has an `async` rule, such an answer only leaves the block out, because the condition may have read a value that no rule has
+  checked. A condition runs before `confirmed()`, the zone check of `r.localDateTime({ field })` and the object's own `custom()`, and before the
+  checks of a list or an object around it. So check a value it reads at its field. A block's fields are checked alongside the other fields, not after them.
+
+  Write a condition that does not throw for valid fields. Its error fails the request with a `500`, fails a job, or stops the
+  start when the object checks your configuration. An [MCP tool](mcp-endpoints.md#arguments) answers `{ "error": "failed" }` instead. While the
+  rules of a field of the object or of an earlier `.when()` refuse its value, and in any live validation, a
+  condition that throws only leaves the block out. A field of an earlier `.when()` may be missing, because its block did not apply or the field
+  is invalid. So read `data.address?.country`, not `data.address!.country`. A condition reads the time of
+  `r.localDateTime({ field })` in its object as the text that was sent, before the zone applies. To make a field depend on a
+  conditional one, chain the blocks:
 
   ```ts
   r.object({ kind: r.in(['press', 'guest']) })
@@ -421,7 +427,7 @@ is left out there, unless the rule says `.live()`. In a `query`, an `async` `cus
 `transform()`. The checks after it on the same rule wait for the submit. So does everything listed above that waits around such a
 value. A query schema of [another library](#other-libraries) is left out as a whole, unless the request says `live: true`.
 
-A rule that runs and throws ends the live validation with its error in every mode, as on a submit. Where `onInvalid` is
+A rule that runs and throws ends the live validation with its error in every mode, as on a submit. A [`when()` condition](#objects) that throws is the exception: it only leaves its block out. Where `onInvalid` is
 [`'reject'`](requests.md#how-a-query-is-parsed), a value the rules refuse or an unknown key answers 400. There is one exception.
 When the rules that run refuse nothing, something was left out and the URL has a key, the answer is a 204, even for an unknown
 key. `__proto__` still answers 400 there, unless the whole schema was left out. The body is not checked then, and only the submit
