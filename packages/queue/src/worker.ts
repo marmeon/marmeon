@@ -8,7 +8,16 @@ import {
   type ErrorReports,
   type Logger,
 } from '@marmeon/core';
-import { describeError, guardedLog, withCode, withoutCode } from '@marmeon/core/internal';
+import {
+  describeError,
+  errorOf,
+  guardedLog,
+  isThrown,
+  messageOf,
+  thrownName,
+  withCode,
+  withoutCode,
+} from '@marmeon/core/internal';
 import { retryDelayOf } from './backoff.ts';
 import { isCompositionId } from './composition.ts';
 import { addToBatch, compositionReads, type CompositionSource } from './composition-access.ts';
@@ -1805,7 +1814,7 @@ export class Worker {
         return 'interrupted';
       case 'error':
         // `job.once` on a key another attempt runs right now: this attempt never got to it — back to the queue, the attempt given back.
-        if (settled.error instanceof JobOnceBusyError) {
+        if (isThrown(settled.error, JobOnceBusyError)) {
           await this.#deps.driver.release(reserved, ONCE_BUSY_DELAY, { refund: true });
           const { error } = settled;
 
@@ -2837,7 +2846,7 @@ export class Worker {
         first.kind === 'error' &&
         abort.signal.aborted &&
         abort.signal.reason instanceof JobTimeoutError &&
-        !(first.error instanceof JobTimeoutError)
+        !isThrown(first.error, JobTimeoutError)
       ) {
         // The job stopped because of its timeout: say so, with what it threw as the cause.
         return { kind: 'error', error: new JobTimeoutError(abort.signal.reason.message, { cause: first.error }) };
@@ -3173,7 +3182,7 @@ export class Worker {
         job: name,
         jobId: uuid,
         attempt: reserved.attempts,
-        error: error instanceof Error ? error : new Error(String(error)),
+        error: errorOf(error),
       }),
     );
   }
@@ -3250,15 +3259,24 @@ export class Worker {
 
   /** An error's message for a log line — redacted like the stored error, by the same Redactor: a message may quote a secret. */
   #message(error: unknown): string {
-    return this.#redactor.text(error instanceof Error ? error.message : String(error));
+    return this.#redactor.text(messageOf(error));
   }
 }
 
-/** An error that carries schema issues (a payload that no longer matches, a notification's data) is reported by its fields only: the issues quote the values. @internal */
+/**
+ * An error that carries schema issues (a payload that no longer matches, a notification's data) is reported by its fields only: the
+ * issues quote the values. By its job and class when the issues cannot be read. @internal
+ */
 export function withoutValues(job: string, error: unknown): unknown {
-  const issues = typeof error === 'object' && error !== null ? (error as { issues?: unknown }).issues : undefined;
+  try {
+    const issues = typeof error === 'object' && error !== null ? (error as { issues?: unknown }).issues : undefined;
 
-  return Array.isArray(issues) && issues.length > 0 ? schemaMismatch(job, issues) : error;
+    return Array.isArray(issues) && issues.length > 0 ? schemaMismatch(job, issues) : error;
+  } catch {
+    // Issues that cannot be read may quote values, as may the error's own text. The reporters and the line of a sync batch member get
+    // the job and the class only; the worker's own log line and the failed jobs keep the redacted text.
+    return new Error(`${job} threw (${thrownName(error)}). The error's text is left out: its issues cannot be read.`);
+  }
 }
 
 /** Resolves true when `signal` aborts (now or later), false when `cancel` aborts first. */

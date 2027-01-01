@@ -11,7 +11,16 @@ import {
   type Logger,
 } from '@marmeon/core';
 import { channels, type QueueDispatchMessage } from '@marmeon/core/diagnostics';
-import { followsTransaction, guardedLog, messageBase, startedByReporter, trace } from '@marmeon/core/internal';
+import {
+  errorOf,
+  followsTransaction,
+  guardedLog,
+  isThrown,
+  messageBase,
+  messageOf,
+  startedByReporter,
+  trace,
+} from '@marmeon/core/internal';
 import type { Transaction } from '@marmeon/database';
 import type {
   BatchSettlement,
@@ -91,7 +100,6 @@ import {
   priorityOf,
   RECORD_VERSION,
   toJsonText,
-  messageOf,
   validatePayload,
   type JobRunner,
   type PayloadCipher,
@@ -1319,10 +1327,9 @@ export class QueueManager implements Queue {
       guardedLog(() =>
         this.#deps.logger
           .child({ job: record.job, jobId: record.uuid, attempt: 1 })
-          .warn(
-            `Could not do the bookkeeping of ${record.job} in the cache: ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`,
-            { queue },
-          ),
+          .warn(`Could not do the bookkeeping of ${record.job} in the cache: ${this.#redactor.text(messageOf(error))}`, {
+            queue,
+          }),
       );
   }
 
@@ -1335,7 +1342,7 @@ export class QueueManager implements Queue {
         this.#deps.logger
           .child({ job: record.job, jobId: record.uuid })
           .warn(
-            `Could not free the unique lock of ${record.job} (it expires after ${record.unique?.for}s): ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`,
+            `Could not free the unique lock of ${record.job} (it expires after ${record.unique?.for}s): ${this.#redactor.text(messageOf(error))}`,
           ),
       );
     }
@@ -1382,7 +1389,9 @@ export class QueueManager implements Queue {
       const { requested } = attempted;
 
       if (requested?.kind === 'fail')
-        throw requested.reason instanceof Error ? requested.reason : new QueueError(`${record.job} failed: ${requested.reason}`);
+        throw isThrown(requested.reason, Error)
+          ? requested.reason
+          : new QueueError(`${record.job} failed: ${messageOf(requested.reason)}`);
       if (requested?.kind === 'release' && requested.reason === 'throttled') {
         throw new QueueError(
           `${record.job} is paused after too many errors (throttleExceptions()), but the sync connection runs a job only once, at dispatch — queue it on a worker's connection to have it wait until the errors stop.`,
@@ -1440,10 +1449,7 @@ export class QueueManager implements Queue {
       guardedLog(() =>
         this.#deps.logger
           .child({ job: record.job, jobId: record.uuid, attempt: 1 })
-          .error(
-            `failed() of ${record.job} threw: ${this.#redactor.text(thrown instanceof Error ? thrown.message : String(thrown))}`,
-            { queue },
-          ),
+          .error(`failed() of ${record.job} threw: ${this.#redactor.text(messageOf(thrown))}`, { queue }),
       );
     });
     await this.#emit(
@@ -1453,7 +1459,7 @@ export class QueueManager implements Queue {
         job: record.job,
         jobId: record.uuid,
         attempt: 1,
-        error: error instanceof Error ? error : new Error(String(error)),
+        error: errorOf(error),
       }),
     );
   }
@@ -1558,12 +1564,11 @@ export class QueueManager implements Queue {
         if (!thrown) {
           // Never the payload: a schema error quotes values, so only its fields are named.
           const safe = withoutValues(record.job, error);
-          const text = safe instanceof Error ? safe.message : String(safe);
 
           guardedLog(() =>
             this.#deps.logger
               .child({ job: record.job, jobId: record.uuid, attempt: 1 })
-              .error(`Failed ${record.job}: ${this.#redactor.text(text)}`, { queue: reserved.queue }),
+              .error(`Failed ${record.job}: ${this.#redactor.text(messageOf(safe))}`, { queue: reserved.queue }),
           );
         }
 
@@ -1676,9 +1681,7 @@ export class QueueManager implements Queue {
       guardedLog(() =>
         this.#deps.logger
           .child(bindings)
-          .warn(
-            `A listener of ${event.constructor.name} failed: ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`,
-          ),
+          .warn(`A listener of ${event.constructor.name} failed: ${this.#redactor.text(messageOf(error))}`),
       );
     }
   }
@@ -1711,7 +1714,7 @@ async function withTimeout<T>(
   try {
     return await fn(abort.signal);
   } catch (error) {
-    if (wrap && abort.signal.aborted && abort.signal.reason instanceof JobTimeoutError && !(error instanceof JobTimeoutError)) {
+    if (wrap && abort.signal.aborted && abort.signal.reason instanceof JobTimeoutError && !isThrown(error, JobTimeoutError)) {
       throw new JobTimeoutError(abort.signal.reason.message, { cause: error });
     }
 

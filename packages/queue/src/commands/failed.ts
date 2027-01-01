@@ -1,4 +1,5 @@
 import { Application, Clock, CommandArgumentsError, escapeControls, Redactor } from '@marmeon/core';
+import { messageOf } from '@marmeon/core/internal';
 import type { CommandInput } from 'marmeon';
 import { QueueConnections } from '../connections.ts';
 import { assertPriority } from '../queue.ts';
@@ -155,7 +156,7 @@ async function storeProblem(
     found = await store.find(id);
   } catch (error) {
     return {
-      problem: () => `${what} ${id}, which could not be read (${error instanceof Error ? error.message : String(error)}).`,
+      problem: () => `${what} ${id}, which could not be read (${messageOf(error)}).`,
     };
   }
 
@@ -310,9 +311,7 @@ export class QueueRetryCommand {
           await assertPriority(priority, kind, connection, driver);
         } catch (error) {
           output.error(
-            escapeControls(
-              `The failed job ${job.uuid} has the priority ${priority} and stays failed: ${(error as Error).message}`,
-            ),
+            escapeControls(`The failed job ${job.uuid} has the priority ${priority} and stays failed: ${messageOf(error)}`),
           );
           code = 1;
           continue;
@@ -327,7 +326,7 @@ export class QueueRetryCommand {
         try {
           reopened = (await (await driver.composition?.())?.reopenParent(needs.flow)) === true;
         } catch (error) {
-          why = `${why}: ${error instanceof Error ? error.message : String(error)}`;
+          why = `${why}: ${messageOf(error)}`;
         }
 
         if (!reopened) {
@@ -344,7 +343,7 @@ export class QueueRetryCommand {
         // The flow was reopened and the parent is not queued: the flow stays (unmarked) until the parent is retried again or `--unfinished` removes it.
         output.error(
           escapeControls(
-            `The failed job ${job.uuid} stays failed: it could not be queued (${error instanceof Error ? error.message : String(error)}). Its flow ${needs.flow} stays until the parent is retried again or queue:prune-batches --unfinished removes it.`,
+            `The failed job ${job.uuid} stays failed: it could not be queued (${messageOf(error)}). Its flow ${needs.flow} stays until the parent is retried again or queue:prune-batches --unfinished removes it.`,
           ),
         );
         code = 1;
@@ -532,11 +531,7 @@ export class QueueSizeCommand {
     } catch (error) {
       // The text may quote a connection string: it is masked like any other failure a command prints.
       if (!(error instanceof QueueSetupError))
-        output.warn(
-          this.#redactor().text(
-            `Could not read the paused queues, so none is marked: ${error instanceof Error ? error.message : String(error)}`,
-          ),
-        );
+        output.warn(this.#redactor().text(`Could not read the paused queues, so none is marked: ${messageOf(error)}`));
     }
 
     for (const queue of queues)

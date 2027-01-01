@@ -1237,3 +1237,27 @@ describe('redactText: where an unquoted value ends', () => {
     expect(redactText('/x?token=?&a=1')).toBe('/x?token=?&a=1');
   });
 });
+
+describe('describeError: an error whose fields cannot be read', () => {
+  const boom = (): never => {
+    throw new Error('unreadable');
+  };
+  const withGetter = (key: string, error: Error, enumerable = false) =>
+    Object.defineProperty(error, key, { get: boom, enumerable, configurable: true });
+
+  it.each(['stack', 'cause'])('describes it by class and message, masked, when reading %s throws', (key) => {
+    const text = describeError(withGetter(key, new RangeError('refused password=hunter2')), new Redactor());
+
+    expect(text).toBe('RangeError: refused password=[redacted]');
+  });
+
+  it('describes it by class and message when an enumerable property throws', () => {
+    const text = describeError(withGetter('detail', new Error('refused token=abcdef'), true), new Redactor());
+
+    expect(text).toBe('Error: refused token=[redacted]');
+  });
+
+  it('describes a value that is no error and has no string form', () => {
+    expect(describeError({ toString: boom, toJSON: boom }, new Redactor())).toBe('an error: an error');
+  });
+});

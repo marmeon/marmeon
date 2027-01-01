@@ -426,6 +426,30 @@ describe('the MailSent reporter', () => {
     expect((await mailer.send(new ResetMail())).messageId).toBe('provider-id-1');
   });
 
+  it('logs a listener that throws a value without a string form', async () => {
+    const warned: string[] = [];
+    const logger = { warn: (message: string) => void warned.push(message) } as unknown as Logger;
+    const reporter = mailSentReporter(
+      'log',
+      () =>
+        ({
+          dispatch: async () => {
+            throw Object.create(null);
+          },
+        }) as unknown as EventDispatcher,
+      () => logger,
+      () => new Redactor(),
+    );
+
+    await reporter({
+      mailable: 'ResetMail',
+      message: { to: [], cc: [], bcc: [], subject: 's' } as unknown as MailMessage,
+      messageId: undefined,
+      queued: false,
+    });
+    expect(warned).toEqual(['A listener of MailSent failed: an error']);
+  });
+
   it.each(SINK_FAILURES)('still resolves, and so does send(), when the logger %s on a listener failure', async (failure) => {
     const unhandled = collectUnhandledRejections();
     const sink = failingLogger(failure);

@@ -1,4 +1,5 @@
 import { withCode } from './error-codes.ts';
+import { messageOf, thrownName } from './thrown-name.ts';
 
 /**
  * Keys whose values never reach a log (or a stored error): passwords, tokens, secrets, credentials, keys, one-time codes,
@@ -751,9 +752,18 @@ function truncate(text: string): string {
  * An error as text for storage (a failed job's `exception`): name, message, stack and the error's own properties and
  * causes — redacted like a log entry by `redactor` ({@link Redactor.log} for properties, {@link Redactor.text} for the text, cut
  * at {@link MAX_ENTRY_BYTES}). Pass the app's (`app.container.make(Redactor)`), so the names its packages add — the session's
- * cookie — and the patterns the app added are masked too.
+ * cookie — and the patterns the app added are masked too. Never throws: an error whose fields cannot be read is described by its
+ * class and message alone.
  */
 export function describeError(error: unknown, redactor: Redactor): string {
+  try {
+    return fullDescription(error, redactor);
+  } catch {
+    return redactor.text(`${thrownName(error)}: ${messageOf(error)}`);
+  }
+}
+
+function fullDescription(error: unknown, redactor: Redactor): string {
   if (!(error instanceof Error))
     return redactor.text(typeof error === 'string' ? error : safeJson(redactor.log({ value: error }).value));
   const parts: string[] = [];
