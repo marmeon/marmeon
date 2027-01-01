@@ -326,10 +326,27 @@ pre-transform error for each. The list above is what the check knows today, not 
 `new URL('./file', import.meta.url)` in your code counts like a value import: Vite copies or inlines the file into the assets, and the
 check refuses the line when the file is a server module. It resolves the path the way Vite does: a path starting with `.` like an import (extensions, `index`, `.js` for `.ts`), any
 other path with Vite's resolver for assets (aliases and `#` imports, no extension added) or against the folder.
-It recognises the plain spelling only: a string literal and `import.meta.url` itself, as two arguments, without a type expression
-such as `as const` or parentheses around either. Vite also reads other spellings, and this check does not see them; neither does it
-look at `publicDir`, at `url()` in a style sheet, at `<img src>` in `index.html` or at a `file:` URL. A path written with `\` or in a letter case other than the file's on disk is not matched either. A `@vite-ignore` comment right after the opening parenthesis skips the line, as it does for Vite. A server module
+This line check recognises the plain spelling only: a string literal and `import.meta.url` itself, as two arguments, without a type expression
+such as `as const` or parentheses around either. A `@vite-ignore` comment right after the opening parenthesis skips the line, as it does for Vite. A server module
 that a worker imports is refused in the worker's own build.
+
+The build also checks its output. It refuses every server file that it would write to the browser's assets as a file, whatever
+named it: another spelling of `new URL()`, `url()` in a style sheet, `<img src>` in `index.html` or a `file:` URL. A worker's build
+is checked too. The SSR build is not, because nothing serves its assets.
+
+```text
+✗ [marmeon] modules/demo/config.ts — a module's config (read from the server's environment) is server code, and the build writes it to the browser's assets as assets/config-B1x2y3z4.ts. Named in modules/demo/views/Home.tsx. Ask the server for what the page needs (a prop, a route) instead.
+✗ Not built: 1 server file would reach the browser.
+```
+
+`Named in` lists up to three of your modules that contain the file's name without its extension, as a place to look. If the file is harmless, move it out
+of the server folder or take it out with `!glob` (see [Server folders of your own](#server-folders-of-your-own)).
+
+The build does not see everything. It does not refuse a file that Vite inlines as a `data:` URL, which it does for small files, and it
+does not look at `publicDir`. A plugin that emits a server file's text without giving that file as the asset's `originalFileName` is not seen. CSS that a style sheet pulls in with `@import` becomes part of that style sheet and is not refused either.
+
+A path counts under its own name and under the name of the file it opens. So a link to a server file is refused, and so is a name
+in another letter case on a file system that ignores case.
 
 These files are server modules by convention:
 

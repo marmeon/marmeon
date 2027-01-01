@@ -140,7 +140,7 @@ export class BuildCommand {
       const problems = pluginProblems(error);
 
       if (problems) {
-        for (const line of [...problems.routes, ...problems.imports]) output.error(line);
+        for (const line of [...problems.routes, ...problems.imports, ...problems.files]) output.error(line);
         const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
         if (problems.routes.length > 0)
@@ -151,6 +151,8 @@ export class BuildCommand {
           output.error(
             `Not built: ${count(problems.imports.length, 'import brings', 'imports bring')} server code into the browser.`,
           );
+        if (problems.files.length > 0)
+          output.error(`Not built: ${count(problems.files.length, 'server file', 'server files')} would reach the browser.`);
 
         return 1;
       }
@@ -252,21 +254,27 @@ async function bothOrNeither(root: string, output: Output, builds: () => Promise
 }
 
 /**
- * The messages of the route collector (`marmeon:routes`) and of the server-import check (`marmeon:server-imports`)
- * in `@marmeon/vite` — readable on their own, no stack. Anything else is thrown on.
+ * The messages of the route collector (`marmeon:routes`), the server-import check (`marmeon:server-imports`) and the
+ * server-file check (`marmeon:server-files`) in `@marmeon/vite` — readable on their own, no stack. Anything else is thrown on.
  */
-function pluginProblems(error: unknown): { routes: string[]; imports: string[] } | undefined {
-  const problems = { routes: [] as string[], imports: [] as string[] };
+function pluginProblems(error: unknown): PluginProblems | undefined {
+  const problems: PluginProblems = { routes: [], imports: [], files: [] };
 
   return collectProblems(error, problems) ? problems : undefined;
 }
 
+type PluginProblems = Record<'routes' | 'imports' | 'files', string[]>;
+
 /** Fills `problems` from `error.errors`; an error of another plugin that wraps a bundle (a worker's) is read through its own `errors`. */
-function collectProblems(error: unknown, problems: { routes: string[]; imports: string[] }, depth = 0): boolean {
+function collectProblems(error: unknown, problems: PluginProblems, depth = 0): boolean {
   const errors = (error as { errors?: unknown } | null)?.errors;
 
   if (!Array.isArray(errors) || errors.length === 0 || depth > 3) return false;
-  const plugins = { 'marmeon:routes': 'routes', 'marmeon:server-imports': 'imports' } as const;
+  const plugins = {
+    'marmeon:routes': 'routes',
+    'marmeon:server-imports': 'imports',
+    'marmeon:server-files': 'files',
+  } as const;
 
   for (const entry of errors as { plugin?: unknown; message?: unknown }[]) {
     const kind = plugins[entry.plugin as keyof typeof plugins];

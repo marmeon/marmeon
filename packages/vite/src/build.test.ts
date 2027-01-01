@@ -1252,6 +1252,50 @@ describe('server imports in a build', () => {
     expect(existsSync(join(root, 'dist/client'))).toBe(false);
   }, 60_000);
 
+  it('fails the build for a server file that only the output shows — new URL() with as const, which no line check reads', () => {
+    const root = app({
+      files: {
+        'modules/demo/config.ts': `export default { apiKey: 'server-only-config-secret' };\n// ${'x'.repeat(5000)}\n`,
+        'modules/demo/views/Home.tsx': "export default () => new URL('../config.ts' as const, import.meta.url).href;\n",
+      },
+    });
+    const { code, out } = build(root);
+
+    expect(out).toContain(
+      "✗ [marmeon] modules/demo/config.ts — a module's config (read from the server's environment) is server code, and the build writes it to the browser's assets as assets/config-",
+    );
+    expect(out).toContain('✗ Not built: 1 server file would reach the browser.');
+    expect(out).not.toMatch(/\n\s+at /);
+    expect(out).not.toContain('server-only-config-secret');
+    expect(code).toBe(1);
+    expect(existsSync(join(root, 'dist/client'))).toBe(false);
+
+    // A worker is a build of its own, whose error arrives wrapped in the one of the build.
+    write(root, {
+      'modules/demo/worker.ts': "postMessage(new URL('./config.ts' as const, import.meta.url).href);\n",
+      'modules/demo/views/Home.tsx':
+        "export default () => new Worker(new URL('../worker.ts', import.meta.url), { type: 'module' });\n",
+    });
+    const worker = build(root);
+
+    expect(worker.out).toContain('✗ [marmeon] modules/demo/config.ts — ');
+    expect(worker.out).toContain('✗ Not built: 1 server file would reach the browser.');
+    expect(worker.out).not.toMatch(/\n\s+at /);
+    expect(worker.code).toBe(1);
+
+    write(root, {
+      'modules/demo/jobs/report.txt': `server-only-job\n${'x'.repeat(5000)}\n`,
+      'modules/demo/views/Home.tsx':
+        "export default () => [new URL('../config.ts' as const, import.meta.url), new URL('../jobs/report.txt' as const, import.meta.url)];\n",
+    });
+    const two = build(root);
+
+    expect(two.out).toContain('✗ [marmeon] modules/demo/config.ts — ');
+    expect(two.out).toContain('✗ [marmeon] modules/demo/jobs/report.txt — ');
+    expect(two.out).toContain('✗ Not built: 2 server files would reach the browser.');
+    expect(two.code).toBe(1);
+  });
+
   it('fails the build for a server module named with a #fragment, or with new URL() and no ./ before it', () => {
     const files = {
       'modules/demo/config.ts': "export default { apiKey: 'server-only-config-secret' };\n",

@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createServer, isRunnableDevEnvironment, type Plugin, type ViteDevServer } from 'vite';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -62,6 +62,16 @@ function ssrImport(server: ViteDevServer, path: string): Promise<unknown> {
   if (!isRunnableDevEnvironment(ssr)) throw new Error('not runnable');
 
   return ssr.runner.import(path);
+}
+
+/** Whether the file system of the temporary directory opens a file by a name in another letter case. */
+function ignoresCase(): boolean {
+  const dir = tempDir('marmeon-server-imports-');
+
+  temporary.push(dir);
+  writeFileSync(join(dir, 'case.txt'), '');
+
+  return existsSync(join(dir, 'CASE.TXT'));
 }
 
 const message = (error: unknown) => (error as Error).message;
@@ -168,6 +178,90 @@ describe('server imports while serving', () => {
 
     expect(message(error)).toBe(DIRECT);
     expect((error as { plugin?: string }).plugin).toBe('marmeon:server-imports');
+  });
+
+  const transformError = async (files: Record<string, string>, links: Record<string, string> = {}, preserveSymlinks = false) => {
+    const root = app(files);
+
+    for (const [path, target] of Object.entries(links)) symlinkSync(target, join(root, path));
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      appType: 'custom',
+      server: { middlewareMode: true, hmr: false, ws: false },
+      resolve: { preserveSymlinks },
+      plugins: marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' } }),
+    });
+
+    servers.push(server);
+
+    return server.environments.client!.transformRequest('/modules/demo/views/Home.tsx').then(
+      () => undefined,
+      (caught: unknown) => message(caught),
+    );
+  };
+
+  it('judges a link by the file it opens, also with resolve.preserveSymlinks', async () => {
+    const page = "import value from './link.ts';\nexport default () => value;\n";
+
+    expect(
+      await transformError(
+        { 'modules/demo/config.ts': SECRET_CONFIG, 'modules/demo/views/Home.tsx': page },
+        { 'modules/demo/views/link.ts': '../config.ts' },
+        true,
+      ),
+    ).toContain("imports modules/demo/config.ts as a value: a module's config");
+    expect(
+      await transformError(
+        { 'modules/demo/shared.ts': 'export default 1;\n', 'modules/demo/views/Home.tsx': page },
+        { 'modules/demo/views/link.ts': '../shared.ts' },
+        true,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('refuses new URL() of a link to a server module, also with resolve.preserveSymlinks', async () => {
+    const error = await transformError(
+      {
+        'modules/demo/config.ts': SECRET_CONFIG,
+        'modules/demo/views/Home.tsx': "export default () => new URL('./link.ts', import.meta.url).href;\n",
+      },
+      { 'modules/demo/views/link.ts': '../config.ts' },
+      true,
+    );
+
+    expect(error).toContain('names modules/demo/config.ts in new URL(');
+  });
+
+  it('counts a link among the pages as a page in a server environment', async () => {
+    const root = app({
+      'modules/demo/jobs/page.tsx':
+        "import { ShowHomeController } from '../controllers/ShowHomeController.ts';\nexport default () => ShowHomeController.name;\n",
+    });
+
+    rmSync(join(root, 'modules/demo/views/Home.tsx'));
+    symlinkSync('../jobs/page.tsx', join(root, 'modules/demo/views/Home.tsx'));
+    const server = await serve(root, {}, [{ name: 'test:links', config: () => ({ resolve: { preserveSymlinks: true } }) }]);
+
+    await expect(ssrImport(server, '/modules/demo/views/Home.tsx')).rejects.toThrow(
+      '[marmeon] modules/demo/views/Home.tsx:1:1 — imports modules/demo/controllers/ShowHomeController.ts as a value',
+    );
+  });
+
+  it.skipIf(!ignoresCase())('refuses a server module written in another letter case, and names it as on disk', async () => {
+    const files = { 'modules/demo/config.ts': SECRET_CONFIG };
+    const config = await transformError({
+      ...files,
+      'modules/demo/views/Home.tsx': "import c from '../Config.ts';\nexport default () => c;\n",
+    });
+    const controller = await transformError({
+      'modules/demo/views/Home.tsx':
+        "import { ShowHomeController } from '../Controllers/ShowHomeController.ts';\nexport default () => ShowHomeController;\n",
+    });
+
+    expect(config).toContain("imports modules/demo/config.ts as a value: a module's config");
+    expect(controller).toContain('imports modules/demo/controllers/ShowHomeController.ts as a value: a controller');
   });
 
   it('lets import type and type re-exports through, and server code import anything', async () => {
