@@ -24,6 +24,8 @@ export { missingEntryError } from './discovery/unbuilt.ts';
 export { importPackage } from './discovery/import-package.ts';
 export { isNamespace, isViewName } from './discovery/surface.ts';
 export type { PackageSurface } from './discovery/surface.ts';
+export { PACKAGE_ENTRIES_FILE, packageEntriesText, parsePackageEntries, ssrEntryName } from './discovery/package-entries.ts';
+export type { PackageEntries } from './discovery/package-entries.ts';
 export { belongsTo, isInside, leavesApp } from './discovery/contain.ts';
 export { definingLocations } from './function-source.ts';
 export { findLockfile } from './discovery/trusted-folders.ts';
