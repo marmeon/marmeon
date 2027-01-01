@@ -2,7 +2,6 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { ConfigError, env, resolveConfig } from '@marmeon/core';
 import { DatabaseConfig, defineConnection, describeConnection } from './config.ts';
-import { UnsupportedDriverError } from './supported-driver.ts';
 
 describe('defineConnection: a driver that is not exactly sqlite, pgsql or mysql', () => {
   it.each(['sqlite3', 'MySQL', 'mariadb', 'pgsql ', 'postgres', ''])(
@@ -14,8 +13,8 @@ describe('defineConnection: a driver that is not exactly sqlite, pgsql or mysql'
       });
 
       expect(() => connection.resolve({})).toThrow(
-        new UnsupportedDriverError(
-          `[marmeon:D29] The connection "reporting" names the driver ${JSON.stringify(driver)}; use sqlite, pgsql or mysql.`,
+        new ConfigError(
+          '[marmeon:D29] The connection "reporting" names a driver that Marmeon does not know; use sqlite, pgsql or mysql.',
         ),
       );
     },
@@ -333,7 +332,7 @@ describe('DatabaseConfig: the Postgres database has no default name', () => {
       defineConnection('reporting', { env: env({}), resolve: () => ({ driver: 'pgsql', database: DB_DATABASE }) }).resolve({});
 
     expect(connection).toThrow(
-      new TypeError(
+      new ConfigError(
         'The Postgres connection "reporting" has parts (host, port, username, password or database) that do not make one url.',
       ),
     );
@@ -407,7 +406,9 @@ describe('DatabaseConfig: the Postgres database has no default name', () => {
         }).resolve({});
 
       expect(connection).toThrow(
-        new TypeError('The Postgres connection "reporting" has a host that is no host name, IP address or absolute socket path.'),
+        new ConfigError(
+          'The Postgres connection "reporting" has a host that is no host name, IP address or absolute socket path.',
+        ),
       );
     },
   );
@@ -706,7 +707,7 @@ describe('defineConnection: a MySQL server', () => {
         error = caught;
       }
 
-      expect(error).toBeInstanceOf(TypeError);
+      expect(error).toBeInstanceOf(ConfigError);
       expect((error as Error).message).toBe(
         'The MySQL connection "reporting" has a host that is no host name, IP address or absolute socket path.',
       );
@@ -723,7 +724,7 @@ describe('defineConnection: a MySQL server', () => {
   it('gives a key named like a property of every object the plain unknown-key message', () => {
     for (const key of ['toString', 'constructor', 'hasOwnProperty']) {
       expect(() => connection({ database: 'shop', [key]: undefined }), key).toThrow(
-        new TypeError(`The MySQL connection "reporting" has an option "${key}" that Marmeon does not read.`),
+        new ConfigError(`The MySQL connection "reporting" has an option "${key}" that Marmeon does not read.`),
       );
     }
   });
@@ -756,7 +757,7 @@ describe('defineConnection: a MySQL server', () => {
       error = caught;
     }
 
-    expect(error).toBeInstanceOf(TypeError);
+    expect(error).toBeInstanceOf(ConfigError);
     expect((error as Error).message).toBe(`The MySQL connection "reporting" ${text}`);
     expect((error as Error).message).not.toContain('hunter2x');
   });
@@ -824,5 +825,38 @@ describe('the role db:query expects', () => {
       expect(() => definition({ ...options, queryRole }), String(queryRole)).toThrow(
         new TypeError('The connection "reporting" has an empty or invalid queryRole: name the role, or leave it out.'),
       );
+  });
+});
+
+describe('defineConnection: what the start says', () => {
+  const start = (resolve: () => unknown) =>
+    resolveConfig([defineConnection('reporting', { env: env({}), resolve: resolve as never })], {}).then(
+      () => {
+        throw new Error('the start went on');
+      },
+      (error: Error) => error.message,
+    );
+
+  it.each([
+    [{ driver: 'hunter2-driver' }, 'names a driver that Marmeon does not know; use sqlite, pgsql or mysql.'],
+    [{ driver: 'pgsql' }, 'needs a url or a database.'],
+    [
+      { driver: 'mysql', url: 'mysql://app:hunter2x@db/shop?ssl-mode=hunter2' },
+      'ssl-mode in the URL of a MySQL connection is one of',
+    ],
+    [{ driver: 'mysql', database: 'shop', host: 'hunter2?x' }, 'has a host that is no host name'],
+  ])('prints the text about %j, and no value of it', async (options, text) => {
+    const message = await start(() => options);
+
+    expect(message).toContain(text);
+    expect(message).not.toContain('hunter2');
+    expect(message).not.toContain('threw');
+  });
+
+  it('hides the text of what the resolve of the app throws, a TypeError too', async () => {
+    const message = await start(() => new URL('hunter2-secret'));
+
+    expect(message).toContain('• database.reporting: its env schema or resolve() threw (TypeError).');
+    expect(message).not.toContain('hunter2');
   });
 });

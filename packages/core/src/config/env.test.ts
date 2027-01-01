@@ -518,3 +518,89 @@ describe('env — renamed variables', () => {
     expect(Object.isFrozen(locks)).toBe(true);
   });
 });
+
+describe('env — what the code of a block or a rule throws', () => {
+  const secret = 'hunter2-secret';
+  const hidden = (className: string) =>
+    `its check threw (${className}). The error's text is hidden, because it may quote the value; only a ConfigError keeps its text (docs/configuration.md#errors-from-your-own-code).`;
+  const parses = (value: string): boolean => JSON.parse(value) !== null;
+
+  it('is a problem of its variable with the class of the error, and every other variable is still read', () => {
+    const schema = env({
+      A: env.string().check(parses, 'bad'),
+      B: env.string().check(
+        () => false,
+        (value) => {
+          throw new RangeError(value);
+        },
+      ),
+      C: env.list(env.string().check(parses, 'bad')),
+      D: env.integer(),
+    });
+
+    expect(read(schema, { A: secret, B: secret, C: secret, D: 'x' })).toEqual({
+      problems: [
+        `A — ${hidden('SyntaxError')}`,
+        `B — ${hidden('RangeError')}`,
+        `C — ${hidden('SyntaxError')}`,
+        'D — D must be a whole number.',
+      ],
+    });
+  });
+
+  it('of a rule between variables too, and the rules after it still run', () => {
+    const schema = env({ A: env.string() })
+      .check((e) => parses(e.A), 'bad', 'A')
+      .check(
+        () => false,
+        (e) => {
+          throw new Error(e.A);
+        },
+        'A',
+      )
+      .check(() => false, 'still checked', 'A');
+
+    expect(read(schema, { A: secret })).toEqual({
+      problems: [`A — ${hidden('SyntaxError')}`, `A — ${hidden('Error')}`, 'A — still checked'],
+    });
+  });
+
+  it('a value that is no error has no class, and one that cannot be asked is hidden too', () => {
+    const proxy = new Proxy(new Error(secret), {
+      getPrototypeOf: () => {
+        throw new Error(secret);
+      },
+    });
+
+    for (const value of [secret, proxy]) {
+      const schema = env({
+        A: env.string().check(() => {
+          throw value;
+        }, 'bad'),
+      });
+
+      expect(read(schema, { A: secret })).toEqual({ problems: [`A — ${hidden('an error')}`] });
+    }
+  });
+
+  it('lets a ConfigError through as the same object, from a variable and from a rule between variables', () => {
+    class OwnError extends ConfigError {}
+    const own = new OwnError('the text of the app');
+    const fails = (): never => {
+      throw own;
+    };
+    const schemas = [env({ A: env.string().check(fails, 'bad') }), env({ A: env.string() }).check(fails, 'bad', 'A')];
+
+    for (const schema of schemas) {
+      let caught: unknown;
+
+      try {
+        void schema['~standard'].validate({ A: secret });
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBe(own);
+    }
+  });
+});

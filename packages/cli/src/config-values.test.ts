@@ -22,7 +22,7 @@ describe('a start that fails on a variable never prints its value', { timeout: 6
       join(app, 'bootstrap/app.ts'),
       [
         "import { join } from 'node:path';",
-        "import { defineApplication, defineConfig, env } from '@marmeon/core';",
+        "import { ConfigError, defineApplication, defineConfig, env } from '@marmeon/core';",
         `import * as v from '${valibot}';`,
         'const text = env({ VENDOR_ACCOUNT: env.string() });',
         'const same = (e) => e;',
@@ -32,6 +32,7 @@ describe('a start that fails on a variable never prints its value', { timeout: 6
         "  'resolve': { env: text, resolve: (e) => JSON.parse(e.VENDOR_ACCOUNT) },",
         "  'resolve with a URL': { env: text, resolve: (e) => new URL(e.VENDOR_ACCOUNT) },",
         "  'a schema that rejects': { env: { '~standard': { version: 1, vendor: 'test', validate: async (e) => ({ value: JSON.parse(e.VENDOR_ACCOUNT) }) } }, resolve: same },",
+        "  'a ConfigError': { env: text, resolve: () => { throw new ConfigError('the text of the app'); } },",
         "  'an issue of Valibot': { env: v.object({ VENDOR_ACCOUNT: v.pipe(v.string(), v.url()) }), resolve: same },",
         '};',
         "export default defineApplication({ root: join(import.meta.dirname, '..'), discover: false, config: [defineConfig('vendor', cases[process.env.CASE])] });",
@@ -56,6 +57,15 @@ describe('a start that fails on a variable never prints its value', { timeout: 6
     });
   }
 
+  it.each(['a check', 'resolve'])('marmeon build ends at a throw of %s and prints no value', async (name) => {
+    const { code, printed } = await run([bin, 'build'], name);
+
+    expect(code).toBe(1);
+    expect(printed).toContain('• vendor: ');
+    expect(printed).toContain('threw (SyntaxError)');
+    expect(printed).not.toContain(VALUE);
+  });
+
   const starts = {
     'marmeon start': [bin, 'start'],
     'a script of its own': ['--import', '@marmeon/core/register', 'boot.ts'],
@@ -76,6 +86,13 @@ describe('a start that fails on a variable never prints its value', { timeout: 6
       expect(printed).toContain('Invalid configuration');
       expect(printed).toContain('• vendor: ');
       expect(printed).not.toContain(VALUE);
+    });
+
+    it(`${start}: a ConfigError keeps its text`, async () => {
+      const { code, printed } = await run(args, 'a ConfigError');
+
+      expect(code).toBe(1);
+      expect(printed).toContain('the text of the app');
     });
   }
 });

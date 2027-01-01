@@ -67,7 +67,7 @@ kind of server. With `DB_DRIVER=sqlite`, `DB_URL` is not used (it is still check
 `DB_HOST` is a host name (letters, digits, `-` and `_` in labels joined by dots, with one trailing dot allowed, as in `db.default.svc.cluster.local.`; a name with
 other characters is used in its ASCII form, `bücher.example` as `xn--bcher-kva.example`), an IPv4 address, an IPv6 address (with brackets or without), or the absolute path of a socket. Anything else (a `?`, `#`, `@`, `/` or a port in it) fails the start naming
 `DB_HOST`, since it would change another part of the address: the TLS mode, the socket, the user or the port. The `host` of a [connection definition](#more-connections) takes the same forms and
-fails with a `TypeError` that names the connection. A MySQL definition that returns a key Marmeon does not read (`user`, `ssl`, `socketPath`: use `username`, the URL's `ssl-mode`, a `host` that is a path) fails the same way.
+fails with a `ConfigError` that names the connection. A MySQL definition that returns a key Marmeon does not read (`user`, `ssl`, `socketPath`: use `username`, the URL's `ssl-mode`, a `host` that is a path) fails the same way.
 A MySQL URL is checked by the same parser that opens the connection, so a wrong parameter, `ssl-mode` or host fails the start; the files named by `ssl-ca`, `ssl-cert` and `ssl-key` are read at the first connection.
 
 Postgres and MySQL have no default database name: without `DB_DATABASE`, or a `DB_URL` with the database's name in its path, the start fails with

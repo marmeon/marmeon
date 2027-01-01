@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { readEnvFile } from '../env-file.ts';
 import { ConfigError } from '../environment.ts';
 import type { Token } from '../token.ts';
-import { issuePath, type InferOutput, type StandardSchemaV1 } from './standard-schema.ts';
+import { hiddenThrow, isConfigError, isThrownIssue, VARIABLE_NAME } from './env.ts';
+import { issuePath, type InferOutput, type StandardIssue, type StandardSchemaV1 } from './standard-schema.ts';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -64,36 +65,95 @@ export async function resolveConfig(
   return resolved;
 }
 
+// Issues the framework's own packages write around a schema of another library: their texts quote no value.
+const OWN_ISSUES = new WeakSet<StandardIssue>();
+
+/** @internal An issue whose `message` the start prints, whichever library's schema it is added to. */
+export function ownIssue(message: string): StandardIssue {
+  const issue: StandardIssue = { message };
+
+  OWN_ISSUES.add(issue);
+
+  return issue;
+}
+
+// A vendor or a kind of check is printed only when it looks like a name, never like a value.
+const NAME = /^[a-z][a-z0-9_-]{0,40}$/i;
+const isName = (text: unknown): text is string => typeof text === 'string' && NAME.test(text);
+
+/** What replaces the message of another library, which may quote the value. */
+function refusal(vendor: unknown, issue: StandardIssue): string {
+  const { type, code } = issue as { readonly type?: unknown; readonly code?: unknown };
+  const kind = [type, code].find(isName);
+  const by = isName(vendor) ? vendor : 'its schema';
+
+  return `refused by ${by}${kind === undefined ? '' : ` (${kind})`}. The library's message is hidden, because it may quote the value (docs/configuration.md#messages-of-another-library).`;
+}
+
 /**
- * Validates every definition against `env` without failing: the resolved values, and the problems of every definition that
- * did not validate (`  • name: VARIABLE — message` per issue). `createApplication` in the build phase binds the valid ones
- * and leaves the others unavailable — the build needs no runtime secrets.
+ * The variable an issue of another library is about. Keys below it can come from the value (a record in parsed JSON), and
+ * so can a first key that is neither set nor formed like a variable's name.
+ */
+function variableOf(issue: StandardIssue, env: Env): string {
+  const segment = issue.path?.[0];
+  const key = typeof segment === 'object' ? segment.key : segment;
+
+  return typeof key === 'string' && (Object.hasOwn(env, key) || VARIABLE_NAME.test(key)) ? key : '';
+}
+
+/**
+ * Validates every definition against `env` without failing: the resolved values, the problems of every definition that
+ * did not validate (`  • name: VARIABLE — message` per issue), and in `thrown` those of them that come from a throw.
+ * `createApplication` in the build phase binds the valid ones and leaves the others unavailable — the build needs no runtime
+ * secrets — unless something threw. A thrown `ConfigError` goes on as it is.
  */
 export async function validateConfig(
   definitions: readonly ConfigDefinition<unknown>[],
   env: Env,
-): Promise<{ resolved: Map<ConfigDefinition<unknown>, unknown>; problems: Map<ConfigDefinition<unknown>, string[]> }> {
+): Promise<{
+  resolved: Map<ConfigDefinition<unknown>, unknown>;
+  problems: Map<ConfigDefinition<unknown>, string[]>;
+  thrown: Map<ConfigDefinition<unknown>, string[]>;
+}> {
   const resolved = new Map<ConfigDefinition<unknown>, unknown>();
   const problems = new Map<ConfigDefinition<unknown>, string[]>();
+  const thrown = new Map<ConfigDefinition<unknown>, string[]>();
 
   for (const definition of definitions) {
-    const result = await definition.env['~standard'].validate(env);
+    try {
+      const schema = definition.env['~standard'];
+      const result = await schema.validate(env);
 
-    if (result.issues) {
-      problems.set(
-        definition,
-        result.issues.map((issue) => {
-          const path = issuePath(issue);
+      if (!result.issues) {
+        resolved.set(definition, definition.resolve(result.value));
+        continue;
+      }
 
-          return `  • ${definition.name}: ${path ? `${path} — ` : ''}${issue.message}`;
-        }),
-      );
-    } else {
-      resolved.set(definition, definition.resolve(result.value));
+      const lines: string[] = [];
+      const threw: string[] = [];
+
+      for (const issue of result.issues) {
+        const trusted = schema.vendor === 'marmeon' || OWN_ISSUES.has(issue);
+        const path = trusted ? issuePath(issue) : variableOf(issue, env);
+        const message = trusted ? issue.message : refusal(schema.vendor, issue);
+        const line = `  • ${definition.name}: ${path ? `${path} — ` : ''}${message}`;
+
+        lines.push(line);
+        if (isThrownIssue(issue)) threw.push(line);
+      }
+
+      problems.set(definition, lines);
+      if (threw.length > 0) thrown.set(definition, threw);
+    } catch (error) {
+      if (isConfigError(error)) throw error;
+      const line = `  • ${definition.name}: ${hiddenThrow('definition', error)}`;
+
+      problems.set(definition, [line]);
+      thrown.set(definition, [line]);
     }
   }
 
-  return { resolved, problems };
+  return { resolved, problems, thrown };
 }
 
 /** The error a start fails with: every problem of every definition at once. */

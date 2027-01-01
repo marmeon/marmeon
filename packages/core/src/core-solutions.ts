@@ -1,4 +1,5 @@
 import { ConfigError } from './config/config.ts';
+import { DEFINITION_THREW } from './config/env.ts';
 import { ContainerError } from './container.ts';
 import { InjectionError } from './injection/analyze.ts';
 import { withoutCode } from './error-codes.ts';
@@ -158,9 +159,9 @@ function injectionSolution(key: string, reason: string | undefined): Solution {
 function listedIssues(message: string): { variable: string | undefined; renamed: boolean }[] {
   return message
     .split('\n')
-    .filter((line) => /^\s*•\s/.test(line))
+    .filter((line) => /^\s*•\s/.test(line) && !line.includes(DEFINITION_THREW))
     .map((line) => {
-      // The whole path, `SMTP.HOST` of a nested schema too; an issue without one names none. A retired name's message starts with its own path.
+      // The whole path, `SMTP.HOST` of a nested `rules` schema too; an issue without one names none. A retired name's message starts with its own path.
       const match = /^\s*•\s*[\w.-]+:\s*([^\s—]+) — (?:(\1) was renamed \S+ — )?/.exec(line);
 
       return { variable: match?.[1], renamed: match?.[2] !== undefined };
