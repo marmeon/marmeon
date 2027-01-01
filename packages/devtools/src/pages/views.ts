@@ -20,6 +20,7 @@ import {
   time,
   TITLES,
   type LayoutOptions,
+  shellWord,
 } from './layout.ts';
 import {
   columnCount,
@@ -553,7 +554,7 @@ ${section('Input', c.input === undefined ? html`<p class="empty">The app read no
           ['Skipped', entry.content.skipped],
           ['Duration', duration(entry.content.durationMs)],
           ['Error', entry.content.error ? `${entry.content.error.class}: ${entry.content.error.message}` : undefined],
-          ['Run it now', command(`marmeon schedule:test ${entry.content.task}`)],
+          ['Run it now', command(`marmeon schedule:test ${shellWord(entry.content.task)}`)],
         ]),
       );
     case 'command':

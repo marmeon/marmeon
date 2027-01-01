@@ -125,6 +125,7 @@
   },
   "devDependencies": {
     "marmeon": "workspace:*",
+    "@marmeon/cache": "workspace:*",
     "@marmeon/database": "workspace:*",
     "@marmeon/encryption": "workspace:*",
     "@marmeon/http": "workspace:*",

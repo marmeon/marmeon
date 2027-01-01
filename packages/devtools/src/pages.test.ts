@@ -1,7 +1,7 @@
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createApplication, defineModule, Logger, type Application } from '@marmeon/core';
+import { createApplication, defineModule, html as markup, Logger, type Application, type ModuleDefinition } from '@marmeon/core';
 import { channels } from '@marmeon/core/diagnostics';
 import { messageBase, runWithRequest } from '@marmeon/core/internal';
 import { Connections, DatabaseServiceProvider, Migrator, type Migration } from '@marmeon/database';
@@ -12,6 +12,7 @@ import { html, Mailer, MailServiceProvider, type Mailable } from '@marmeon/mail'
 import { Queue, QueueConnections, QueueServiceProvider } from '@marmeon/queue';
 import { QUEUE_MIGRATION } from '@marmeon/queue/internal';
 import { Router, type HttpContext } from '@marmeon/router';
+import { defineSchedule, Scheduler, SchedulerServiceProvider } from '@marmeon/scheduler';
 import { UrlLocales } from '@marmeon/router/internal';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { DevDocument } from '@marmeon/server/internal';
@@ -19,6 +20,7 @@ import * as v from 'valibot';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { DevtoolsServiceProvider, DevtoolsStore, type AnyEntry } from './index.ts';
 import { BASE, MAIL_CSP } from './pages/index.ts';
+import { shellWord } from './pages/layout.ts';
 import { entryPage } from './pages/views.ts';
 import { enableDevtoolsForTests } from './test-opt-in.ts';
 import type { DevtoolsTester } from './tester.ts';
@@ -83,7 +85,13 @@ async function boot(
     test = true,
     urlLocales,
     prepare,
-  }: { test?: boolean; urlLocales?: UrlLocales; prepare?: (app: Application) => Promise<void> } = {},
+    schedule,
+  }: {
+    test?: boolean;
+    urlLocales?: UrlLocales;
+    prepare?: (app: Application) => Promise<void>;
+    schedule?: ModuleDefinition['schedule'];
+  } = {},
 ): Promise<Booted> {
   const root = workspaceTempDir('marmeon-devtools-pages-');
 
@@ -101,6 +109,7 @@ async function boot(
         QueueServiceProvider,
         MailServiceProvider,
         DevtoolsServiceProvider,
+        ...(schedule ? [SchedulerServiceProvider] : []),
       ],
       modules: [
         defineModule({
@@ -108,6 +117,7 @@ async function boot(
           routes,
           jobs: [ReportJob],
           migrations: new URL('./__fixtures__/migrations/', import.meta.url),
+          ...(schedule ? { schedule } : {}),
         }),
       ],
     },
@@ -822,6 +832,69 @@ describe('the in-page bar’s side on the server', () => {
     } finally {
       await app.shutdown();
     }
+  });
+});
+
+describe('how a scheduled task is shown', () => {
+  const shown = 'import --token [redacted] --password=[redacted]';
+  const secrets = defineSchedule((s) => {
+    s.command('auth:prune-tokens').everyMinute();
+    s.command('import', ['--token', 't0ken', '--password=p4ss,w0rd']).everyMinute();
+  });
+  const escaped = (text: string) => String(markup`${text}`);
+
+  it('by its display name on the schedule page and in the API, with a command that can be run', async () => {
+    const { app, kernel } = await boot({}, { schedule: secrets });
+
+    try {
+      const page = await (await kernel.request(`${BASE}/schedule`)).text();
+      const api = await (await kernel.request(`${BASE}/api/schedule`)).text();
+      const { tasks } = JSON.parse(api) as { tasks: { name: string; summary: string; test: string }[] };
+
+      expect(tasks.map(({ name, summary, test }) => ({ name, summary, test }))).toEqual([
+        { name: 'auth:prune-tokens', summary: 'command auth:prune-tokens', test: 'marmeon schedule:test auth:prune-tokens' },
+        { name: shown, summary: `command ${shown}`, test: `marmeon schedule:test '${shown}'` },
+      ]);
+      // The shown name is one `schedule:test` takes.
+      expect(app.container.make(Scheduler).task(shown).name).toBe('import --token t0ken --password=p4ss,w0rd');
+      expect(page).toContain(`>${shown}</a>`);
+      expect(page).toContain(`>command ${shown}</td>`);
+      expect(page).toContain(`<code>${escaped(`marmeon schedule:test '${shown}'`)}</code>`);
+      expect(page).toContain('<code>marmeon schedule:test auth:prune-tokens</code>');
+
+      for (const body of [page, api]) {
+        // oxlint-disable-next-line marmeon/exact-body-assertion -- the contains and the exact tasks above pin both bodies
+        expect(body).not.toMatch(/t0ken|w0rd/);
+      }
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('quotes the command on the page of a run', () => {
+    const entry = {
+      id: 'a1',
+      type: 'schedule',
+      at: 1,
+      batch: 'b1',
+      tags: [`task:${shown}`],
+      content: { task: shown, reason: 'due' },
+    } as unknown as AnyEntry;
+    const page = entryPage({ usage: undefined, mailPreviews: false, environment: 'local' } as never, entry, {
+      batch: [entry],
+      triggered: [],
+    });
+
+    expect(page).toContain(`<code>${escaped(`marmeon schedule:test '${shown}'`)}</code>`);
+  });
+
+  it('quotes a word for the shell only where it has to', () => {
+    expect(shellWord('queue:prune-failed')).toBe('queue:prune-failed');
+    expect(shellWord('--hours=168')).toBe('--hours=168');
+    expect(shellWord("import it's")).toBe(`'import it'\\''s'`);
+    expect(shellWord('')).toBe(`''`);
+
+    for (const word of ['a;b', 'sync&clean', '$(x)', '`x`', '*', '[redacted]']) expect(shellWord(word)).toBe(`'${word}'`);
   });
 });
 

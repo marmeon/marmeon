@@ -974,6 +974,7 @@ export interface QueueJobMessage extends MessageBase, Ended {
 // ScheduleTaskMessage
 export interface ScheduleTaskMessage extends MessageBase, Ended {
     readonly task: string;
+    readonly displayName?: string;
     readonly dueAt: number;
     readonly reason: 'due' | 'catch-up' | 'test';
     outcome?: 'ran' | 'skipped' | 'failed';

@@ -164,7 +164,7 @@ The promise of a version covers the public API. These are part of it:
   shape of their messages.
 - The span names and the attribute names `@marmeon/otel` records ([listed here](observability.md#what-it-records)): the
   `{method} {route}`, `send <job>`, `process <job>`, `schedule <task>`, `mail <Mailable>`, `notify <notification>`, `live refresh`
-  and `render <View>` names, the attributes under `marmeon.`, and the ones of OpenTelemetry's semantic conventions the framework sets
+  and `render <View>` names (`<task>` is the [display name](scheduling.md#names)), the attributes under `marmeon.`, and the ones of OpenTelemetry's semantic conventions the framework sets
   (`http.*`, `url.*`, `db.*`, `messaging.*`, `error.type`, `deployment.environment.name`). Dashboards and alerts are built on them, so
   a rename or a removal is a break. A new attribute or a new value of one is not.
 - The keys of a table's state in the URL ([listed here](tables.md#the-url-is-strict)): `sort` (a column alias, `-` for descending),

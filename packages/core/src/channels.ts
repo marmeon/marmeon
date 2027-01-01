@@ -181,6 +181,12 @@ export interface QueueJobMessage extends MessageBase, Ended {
  */
 export interface ScheduleTaskMessage extends MessageBase, Ended {
   readonly task: string;
+  /**
+   * The task's name with its secrets masked: show this one, and do not pass it through the `Redactor` again. `task` is the
+   * real name. The scheduler always sets `displayName`; for a report without one, show `Redactor.text(task)`. See
+   * docs/scheduling.md#names.
+   */
+  readonly displayName?: string;
   /** The time it was due (epoch ms). */
   readonly dueAt: number;
   readonly reason: 'due' | 'catch-up' | 'test';

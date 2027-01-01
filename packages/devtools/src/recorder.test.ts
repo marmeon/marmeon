@@ -14,11 +14,17 @@ import {
   type ErrorReport,
   type ErrorReporter,
   type ServiceProviderClass,
+  type ModuleDefinition,
 } from '@marmeon/core';
-import { coreSolutions, messageBase, runWithJob, runWithRequest, runWithTask, trace } from '@marmeon/core/internal';
+import { coreSolutions, messageBase, publishEnded, runWithJob, runWithRequest, runWithTask, trace } from '@marmeon/core/internal';
 import { EventFake } from '@marmeon/core/testing';
 import { channels } from '@marmeon/core/diagnostics';
-import { Connections, Database, DatabaseServiceProvider, Migrator, sql } from '@marmeon/database';
+import { Cache, CacheServiceProvider } from '@marmeon/cache';
+import { CACHE_MIGRATION } from '@marmeon/cache/internal';
+import { defineSchedule, Scheduler, SchedulerServiceProvider } from '@marmeon/scheduler';
+import { CliServiceProvider, type CommandClass } from 'marmeon';
+import { runMigration } from '@marmeon/database/internal';
+import { Connections, Database, DatabaseServiceProvider, Migrator, sql, type Migration } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { HttpServiceProvider, optional, SharedData, view } from '@marmeon/http';
 import { html, Mailer, MailServiceProvider, type Mailable } from '@marmeon/mail';
@@ -226,6 +232,8 @@ async function boot(
     routes?: RouteDefinitions;
     urlLocales?: UrlLocales;
     jobs?: readonly JobClass[];
+    commands?: readonly CommandClass[];
+    schedule?: ModuleDefinition['schedule'];
   } = {},
 ): Promise<Booted> {
   const root = workspaceTempDir('marmeon-devtools-');
@@ -255,6 +263,8 @@ async function boot(
           routes: options.routes ?? routes,
           jobs: [ReportJob, SecretJob, NoteJob, ...(options.jobs ?? [])],
           migrations: new URL('./__fixtures__/migrations/', import.meta.url),
+          ...(options.commands ? { commands: [...options.commands] } : {}),
+          ...(options.schedule ? { schedule: options.schedule } : {}),
         }),
       ],
     },
@@ -1063,6 +1073,46 @@ describe('what the recorder keeps', () => {
     }
   });
 
+  it.each([
+    {
+      name: 'a display name as it is given',
+      message: { task: 'import --token abc', displayName: 'import --token [redacted]' },
+      shown: 'import --token [redacted]',
+    },
+    {
+      name: 'a display name that reads like a secret, whole',
+      message: { task: 'auth:prune-tokens', displayName: 'auth:prune-tokens' },
+      shown: 'auth:prune-tokens',
+    },
+    // Only `--name=value` can be masked as text.
+    {
+      name: 'the name masked, without a display name',
+      message: { task: 'import --token=abc' },
+      shown: 'import --token=[redacted]',
+    },
+  ])('records a scheduled task by $name', async ({ message, shown }) => {
+    const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
+    try {
+      await trace(
+        channels.tracing('schedule.task'),
+        { ...messageBase(app), ...message, dueAt: 0, reason: 'due' },
+        async () => 0,
+        (ended) => {
+          ended.outcome = 'failed';
+        },
+      );
+      await tester!.settled();
+      const run = tester!.assertRecorded('schedule');
+
+      expect(run.content).toMatchObject({ task: shown, dueAt: 0, reason: 'due', outcome: 'failed' });
+      expect(run.tags).toEqual([`task:${shown}`, 'status:failed', 'failed']);
+      expect(JSON.stringify(run)).not.toContain('abc"');
+    } finally {
+      await app.shutdown();
+    }
+  });
+
   it('masks password hashes and API tokens by their pattern — where no key or secret column gives them away', async () => {
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
 
@@ -1282,6 +1332,111 @@ describe("what the recorder keeps of a job's error with issues", () => {
         expect(entries.length, type).toBeGreaterThan(0);
         for (const entry of entries) expect(entry, type).toContain(`bad token ${VALUE}`);
       }
+    } finally {
+      await app.shutdown();
+    }
+  });
+});
+
+describe('a real run of a scheduled command with a secret argument', () => {
+  /** A command that takes `--token` and exits with `code`. */
+  const command = (name: string, code: number): CommandClass =>
+    class {
+      static command = name;
+      static description = name;
+      static options = { token: { type: 'string' } } as const;
+      handle() {
+        return code;
+      }
+    };
+  const outcomes = [
+    { name: 'fixture:works', code: 0, outcome: 'ran', event: 'ScheduledTaskFinished' },
+    { name: 'fixture:fails', code: 2, outcome: 'failed', event: 'ScheduledTaskFailed' },
+    { name: 'fixture:waits', code: 0, outcome: 'skipped', event: 'ScheduledTaskSkipped' },
+  ];
+  const secret = ['--token', 't0kenvalue'];
+
+  it('records the display name in events and lock queries, and the secret in no entry', async () => {
+    const { app, tester } = await boot(
+      { CACHE_DRIVER: 'database' },
+      {
+        test: true,
+        providers: [CliServiceProvider, CacheServiceProvider, SchedulerServiceProvider, DevtoolsServiceProvider],
+        commands: outcomes.map(({ name, code }) => command(name, code)),
+        schedule: defineSchedule((s) => {
+          for (const { name } of outcomes) s.command(name, secret).everyMinute().withoutOverlapping().onOneServer();
+        }),
+      },
+    );
+
+    try {
+      const connections = app.container.make(Connections);
+
+      await runMigration(connections, ((await import(CACHE_MIGRATION.href)) as { default: Migration }).default);
+      // The previous run of this one has not finished.
+      await app.container.make(Cache).lock('schedule:overlap:fixture:waits --token t0kenvalue', 60).get();
+      const { runs } = await app.container.make(Scheduler).tick(Date.now());
+
+      expect((await Promise.all(runs.map((run) => run.done))).map((run) => run.outcome)).toEqual(
+        outcomes.map(({ outcome }) => outcome),
+      );
+      await tester!.settled();
+      const entries = await app.container.make(DevtoolsStore).list({ limit: 500 });
+      const events = entries.flatMap((entry) =>
+        entry.type === 'event' ? [[entry.content.name, (entry.content.payload as { task: string }).task]] : [],
+      );
+      const locks = entries.flatMap((entry) =>
+        entry.type === 'query' ? entry.content.parameters.filter((value) => String(value).startsWith('schedule:overlap:')) : [],
+      );
+
+      for (const { name, event } of outcomes) {
+        const shown = `${name} --token [redacted]`;
+
+        expect(events).toContainEqual([event, shown]);
+        expect(locks).toContain(`schedule:overlap:${shown}`);
+      }
+
+      expect(JSON.stringify(entries)).not.toContain('t0kenvalue');
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it("masks the name in a query's parameters, and the whole text of its error: MySQL quotes the start of a lock key", async () => {
+    const { app, tester } = await boot({}, { test: true });
+    // A `$&` in a name is text, not a pattern of the replacement.
+    const task = 'import --token t0kenvalue';
+    const displayName = 'import $& --token [redacted]';
+
+    try {
+      await runWithTask({ task, displayName }, () =>
+        trace(
+          channels.tracing('schedule.task'),
+          { ...messageBase(app), task, displayName, dueAt: 0, reason: 'due' },
+          async () => {
+            publishEnded(channels.tracing('db.query'), {
+              ...messageBase(app),
+              connection: 'default',
+              driver: 'mysql',
+              sql: 'insert into cache_locks values (?)',
+              parameters: [`schedule:overlap:${task}`, `schedule:${task}:2026-10-06T03:10`, `${task}-longer`, `${task}:longer`],
+              secret: false,
+              durationMs: 1,
+              error: new Error(`Duplicate entry '${`schedule:overlap:${task}`.slice(0, 36)}' for key 'cache_locks.PRIMARY'`),
+            });
+          },
+        ),
+      );
+      await tester!.settled();
+      const query = tester!.assertRecorded('query');
+
+      expect(query.content.parameters).toEqual([
+        `schedule:overlap:${displayName}`,
+        `schedule:${displayName}:2026-10-06T03:10`,
+        `${displayName}[redacted]`,
+        `${displayName}[redacted]`,
+      ]);
+      expect(query.content.error).toEqual({ class: 'Error', message: '[redacted]' });
     } finally {
       await app.shutdown();
     }

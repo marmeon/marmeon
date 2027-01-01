@@ -103,14 +103,13 @@ arguments, such as `queue:prune-failed --hours=168`, the job's `static job` or t
 so the same command with other arguments is another task, with locks of its own. `.name()` sets another one. Give a class a
 name with its module in front, as above, so it stays unique across modules. `.description('…')` adds a line that `schedule:list` shows under the task, and prints as `description` in its `--json`.
 
-The log, the schedule commands and their errors show the task's **display name**. It is the name with the secrets masked
-([Running the scheduler](#running-the-scheduler) has the rules). Locks, events, `TaskResult` and `currentTask().task` keep the
-name itself, and `currentTask().displayName` holds the display name. Two tasks that differ only in a secret have the same
+The log, the schedule commands and their errors, traces and the devtools show the task's **display name**. It is the name with the secrets masked
+([Running the scheduler](#running-the-scheduler) has the rules). Locks, events, `TaskResult`, `currentTask().task` and the `task`
+of a `schedule.task` report keep the name itself, and `currentTask().displayName` holds the display name. Two tasks that differ only in a secret have the same
 display name: give each a name of its own with `.name()`. A name you set with `.name()` is masked as text, so
 `auth:nightly` shows as `auth:[redacted]`.
 
-Error reporters and the devtools' recorded entries get the name masked as text. Traces and the devtools' schedule page get it
-as it is, with every argument readable.
+Error reporters get the name masked as text, so `--token abc` stays readable there.
 
 The app does not start when two tasks have one name, when a task has no frequency, or when a cron expression or a time zone is
 invalid.

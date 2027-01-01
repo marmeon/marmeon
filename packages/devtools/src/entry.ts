@@ -239,6 +239,7 @@ export interface ExceptionEntryContent extends ErrorDetails {
  * See docs/devtools.md#what-they-record.
  */
 export interface ScheduleEntryContent {
+  /** The task's display name, its secrets masked. See docs/scheduling.md#names. */
   readonly task: string;
   /** The time it was due (epoch ms). */
   readonly dueAt: number;

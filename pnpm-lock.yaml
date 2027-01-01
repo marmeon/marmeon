@@ -846,6 +846,9 @@ importers:
         specifier: workspace:*
         version: link:../core
     devDependencies:
+      '@marmeon/cache':
+        specifier: workspace:*
+        version: link:../cache
       '@marmeon/database':
         specifier: workspace:*
         version: link:../database

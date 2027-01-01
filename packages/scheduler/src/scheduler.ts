@@ -706,7 +706,13 @@ export class Scheduler {
   /** One run — never rejects: a failure is logged and reported in the result, the scheduler goes on. Traced on `schedule.task` while something listens. */
   #execute(task: Task, dueAt: number, reason: RunReason): Promise<TaskResult> {
     if (!runs.hasSubscribers) return this.#run(task, dueAt, reason);
-    const message: ScheduleTaskMessage = { ...messageBase(this.#app), task: task.name, dueAt, reason };
+    const message: ScheduleTaskMessage = {
+      ...messageBase(this.#app),
+      task: task.name,
+      displayName: this.displayName(task),
+      dueAt,
+      reason,
+    };
 
     return trace(
       runs,
