@@ -4,11 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { AUTH_STUBS } from '@marmeon/auth/internal';
 import { CommandArgumentsError, editDefinitionFile } from '@marmeon/core';
 import {
-  escapesRoot,
-  linkBelow,
   packageJsonText,
   readStubManifest,
   recordStubSet,
+  refusedLink,
   refusedOverwrite,
   removeLeftovers,
   STUB_MANIFEST,
@@ -98,39 +97,20 @@ export class MakeOAuthCommand {
       return 1;
     }
 
-    // No write goes through a link out of the project (a cloned repository can carry one): every path the command writes is checked
-    // before the first write. They are the module's files, the one registration in bootstrap/app.ts and the manifest — nothing else of the app.
+    // No write goes through a symbolic link, inside the project or out of it (a cloned repository can carry one): `cpSync` with `force`
+    // writes through a link at its destination, and a link at `bootstrap` would send the edit of app.ts elsewhere. Every path the command
+    // writes is checked before the first write — the module's files, the one registration in bootstrap/app.ts and the manifest.
     const written = [
       ...(readdirSync(source, { recursive: true }) as string[]).map((file) => join(target, file)),
       join(input.root, 'bootstrap', 'app.ts'),
       join(input.root, STUB_MANIFEST),
     ];
+    const linked = refusedLink(input.root, written, 'make:oauth');
 
-    for (const path of written) {
-      const link = escapesRoot(input.root, path);
+    if (linked !== undefined) {
+      input.output.error(linked);
 
-      if (link !== undefined) {
-        input.output.error(
-          `${link.split(sep).join('/')} leads out of the project, and make:oauth would write through it. Replace the link with a real file or directory, then run marmeon make:oauth again. Nothing was written.`,
-        );
-
-        return 1;
-      }
-    }
-
-    // `escapesRoot` refuses only a link that leaves the project. A link that stays inside it is refused as well: `cpSync` with `force` writes
-    // through a link at its destination, so a link in the module (or at the two files it edits) would overwrite another file of the app.
-    // Every directory between the project and a written file is checked too: a link at `bootstrap` would send the edit of app.ts elsewhere.
-    for (const path of [target, ...written]) {
-      const link = linkBelow(input.root, path);
-
-      if (link !== undefined) {
-        input.output.error(
-          `${relative(input.root, link).split(sep).join('/')} is a link, and make:oauth would write through it. Replace the link with a real file or directory, then run marmeon make:oauth again. Nothing was written.`,
-        );
-
-        return 1;
-      }
+      return 1;
     }
 
     const copied = readdirSync(source, { recursive: true, withFileTypes: true })

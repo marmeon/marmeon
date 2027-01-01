@@ -215,7 +215,7 @@ describe('make:auth', () => {
     expect(lines).toContain("  import auth from '#modules/auth';");
   });
 
-  it('counts a hand-written import of the module as registered even when the modules list is not written out', async () => {
+  it('prints the registration when the module is imported but the modules list does not hold it', async () => {
     const root = blankApp();
     const bootstrap = join(root, 'bootstrap/app.ts');
     const source = readFileSync(bootstrap, 'utf8')
@@ -230,7 +230,41 @@ describe('make:auth', () => {
 
     expect(await new MakeAuthCommand().handle(input)).toBe(0);
     expect(readFileSync(bootstrap, 'utf8')).toBe(source);
-    expect(lines.some((line) => line.includes('Not registered'))).toBe(false);
+    expect(lines.some((line) => line.startsWith('! Not registered — '))).toBe(true);
+    expect(lines).toContain('Register the module in bootstrap/app.ts:');
+    expect(spawned).toEqual([]);
+  });
+
+  it.each(['auth', 'login'])(
+    'answers present, and prints no registration, when the modules list holds the module as %s',
+    async (name) => {
+      const root = blankApp();
+      const bootstrap = join(root, 'bootstrap/app.ts');
+      const source = readFileSync(bootstrap, 'utf8')
+        .replace('modules: [system]', `modules: [system, ${name}]`)
+        .replace(
+          "import system from '#modules/system';",
+          `import system from '#modules/system';\nimport ${name} from '#modules/auth';`,
+        );
+
+      writeFileSync(bootstrap, source);
+      const { input, lines, spawned } = fakeInput(root);
+
+      expect(await new MakeAuthCommand().handle(input)).toBe(0);
+      expect(readFileSync(bootstrap, 'utf8')).toBe(source);
+      expect(lines.filter((line) => line.includes('Not registered') || line.includes('Register the module'))).toEqual([]);
+      expect(spawned).toEqual([['route:types']]);
+    },
+  );
+
+  it('prints no registration on a second run with --force', async () => {
+    const root = blankApp();
+
+    expect(await new MakeAuthCommand().handle(fakeInput(root).input)).toBe(0);
+    const { input, lines, spawned } = fakeInput(root, { force: true });
+
+    expect(await new MakeAuthCommand().handle(input)).toBe(0);
+    expect(lines.filter((line) => line.includes('Not registered') || line.includes('Register the module'))).toEqual([]);
     expect(spawned).toEqual([['route:types']]);
   });
 
@@ -422,52 +456,43 @@ describe('make:auth', () => {
       expect(readdirSync(outside)).toEqual([]);
     });
 
-    it.each(['modules', 'modules/auth/controllers', 'bootstrap/client.tsx', 'bootstrap/app.ts', 'marmeon-stubs.json'])(
-      'refuses to write through the link %s out of the project, names it, and writes nothing',
-      async (place) => {
-        const root = blankApp();
-
-        if (place !== 'modules') await new MakeAuthCommand().handle(fakeInput(root).input);
-        const outside = tempDir('marmeon-make-auth-outside-');
-
-        writeFileSync(join(outside, 'kept.txt'), 'untouched');
-        const link = join(root, place);
-
-        rmSync(link, { recursive: true, force: true });
-        const isFile = /\.\w+$/.test(place);
-
-        symlinkSync(isFile ? join(outside, 'kept.txt') : outside, link);
-        if (place !== 'modules') writeFileSync(join(root, 'modules/auth/routes.ts'), '// changed by the app\n');
-        const before = place === 'modules' ? {} : snapshot(join(root, 'modules/auth'));
-        const { input, lines } = fakeInput(root, { force: true });
-
-        expect(await new MakeAuthCommand().handle(input)).toBe(1);
-        expect(lines).toEqual([
-          `✗ ${place} leads out of the project, and make:auth would write through it. Replace the link with a real file or directory, then run marmeon make:auth again. Nothing was written.`,
-        ]);
-        expect(readdirSync(outside).sort()).toEqual(['kept.txt']);
-        expect(readFileSync(join(outside, 'kept.txt'), 'utf8')).toBe('untouched');
-        if (place !== 'modules') expect(snapshot(join(root, 'modules/auth'))).toEqual(before);
-      },
-    );
-
-    it('writes through a link that stays inside the project', async () => {
+    it.each([
+      'modules',
+      'modules/auth/controllers',
+      'bootstrap',
+      'bootstrap/client.tsx',
+      'bootstrap/app.ts',
+      'marmeon-stubs.json',
+    ])('refuses to write through the link %s out of the project, names it, and writes nothing', async (place) => {
       const root = blankApp();
 
-      mkdirSync(join(root, 'shared'));
-      cpSync(join(root, 'modules'), join(root, 'shared'), { recursive: true });
-      rmSync(join(root, 'modules'), { recursive: true });
-      symlinkSync(join(root, 'shared'), join(root, 'modules'), 'dir');
-      expect(await new MakeAuthCommand().handle(fakeInput(root).input)).toBe(0);
-      expect(existsSync(join(root, 'shared/auth/routes.ts'))).toBe(true);
+      if (place !== 'modules') await new MakeAuthCommand().handle(fakeInput(root).input);
+      const outside = tempDir('marmeon-make-auth-outside-');
+
+      writeFileSync(join(outside, 'kept.txt'), 'untouched');
+      const link = join(root, place);
+
+      rmSync(link, { recursive: true, force: true });
+      const isFile = /\.\w+$/.test(place);
+
+      symlinkSync(isFile ? join(outside, 'kept.txt') : outside, link);
+      if (place !== 'modules') writeFileSync(join(root, 'modules/auth/routes.ts'), '// changed by the app\n');
+      const before = place === 'modules' ? {} : snapshot(join(root, 'modules/auth'));
+      const { input, lines } = fakeInput(root, { force: true });
+
+      expect(await new MakeAuthCommand().handle(input)).toBe(1);
+      expect(lines).toEqual([
+        `✗ ${place} leads out of the project, and make:auth would write through it. Replace the link with a real file or directory, then run marmeon make:auth again. Nothing was written.`,
+      ]);
+      expect(readdirSync(outside).sort()).toEqual(['kept.txt']);
+      expect(readFileSync(join(outside, 'kept.txt'), 'utf8')).toBe('untouched');
+      if (place !== 'modules') expect(snapshot(join(root, 'modules/auth'))).toEqual(before);
     });
   });
 
-  describe('a link inside the project at or below modules/auth', () => {
+  describe('a link inside the project, or a hard link in the module', () => {
     const through = (path: string) =>
       `✗ ${path} is a link, and make:auth would write through it. Replace the link with a real file or directory, then run marmeon make:auth again. Nothing was written.`;
-    const toNothing = (path: string) =>
-      `✗ ${path} is a link to nothing, and the command would create what it points at. Remove the link. Nothing was written.`;
     const link = (root: string, aim: string, path: string) => {
       mkdirSync(join(root, path, '..'), { recursive: true });
       rmSync(join(root, path), { recursive: true, force: true });
@@ -476,6 +501,12 @@ describe('make:auth', () => {
     const folder = (root: string, path: string) => {
       mkdirSync(join(root, 'modules/elsewhere'), { recursive: true });
       link(root, join(root, 'modules/elsewhere'), path);
+    };
+    // The real file or folder moves aside, and its place links to it.
+    const movedAside = (root: string, path: string, aside = `linked/${path}`) => {
+      mkdirSync(join(root, aside, '..'), { recursive: true });
+      renameSync(join(root, path), join(root, aside));
+      symlinkSync(join(root, aside), join(root, path));
     };
     const cases: [string, (root: string, outside: string) => void, string, { force?: boolean }][] = [
       ['modules/auth as a link', (root) => folder(root, 'modules/auth'), through('modules/auth'), { force: true }],
@@ -506,11 +537,40 @@ describe('make:auth', () => {
         '✗ modules/auth/routes.ts is a link, a hard link or no regular file, and --force would write through it. Remove it, then run the command again. Nothing was written.',
         { force: true },
       ],
-      ['modules as a link to nothing', (root) => link(root, join(root, 'gone'), 'modules'), toNothing('modules'), {}],
+      ['modules as a link to nothing', (root) => link(root, join(root, 'gone'), 'modules'), through('modules'), {}],
       [
         'marmeon-stubs.json as a link to nothing',
         (root) => link(root, join(root, 'gone.json'), 'marmeon-stubs.json'),
-        toNothing('marmeon-stubs.json'),
+        through('marmeon-stubs.json'),
+        {},
+      ],
+      ['modules as a link to a folder of the project', (root) => movedAside(root, 'modules'), through('modules'), {}],
+      ['bootstrap as a link to a folder of the project', (root) => movedAside(root, 'bootstrap'), through('bootstrap'), {}],
+      [
+        'bootstrap/app.ts as a link to a file of the project',
+        (root) => movedAside(root, 'bootstrap/app.ts'),
+        through('bootstrap/app.ts'),
+        {},
+      ],
+      [
+        "the client entry as a link to a package's file with one name",
+        (root) => movedAside(root, 'bootstrap/client.tsx', 'vendor/pkg/client.tsx'),
+        through('bootstrap/client.tsx'),
+        {},
+      ],
+      [
+        'the client entry as a link to nothing',
+        (root) => link(root, join(root, 'gone.tsx'), 'bootstrap/client.tsx'),
+        through('bootstrap/client.tsx'),
+        {},
+      ],
+      [
+        'marmeon-stubs.json as a link to a manifest of the project',
+        (root) => {
+          recordStubSet(root, '@marmeon/other:react/modules/other', { package: '@marmeon/other', version: '1.0.0', files: [] });
+          movedAside(root, 'marmeon-stubs.json');
+        },
+        through('marmeon-stubs.json'),
         {},
       ],
     ];
@@ -531,26 +591,13 @@ describe('make:auth', () => {
     });
   });
 
-  const sharedEntries: [string, (root: string, shared: string) => void][] = [
-    ['is a hard link', (root, shared) => linkSync(shared, join(root, 'bootstrap/client.tsx'))],
-    [
-      'links to a hard-linked file of the project',
-      (root, shared) => {
-        // As a package manager does it: the file in the project is one of its store.
-        mkdirSync(join(root, 'vendor/pkg'), { recursive: true });
-        linkSync(shared, join(root, 'vendor/pkg/index.js'));
-        symlinkSync(join(root, 'vendor/pkg/index.js'), join(root, 'bootstrap/client.tsx'));
-      },
-    ],
-  ];
-
-  it.each(sharedEntries)('leaves a client entry that %s, and prints the import line', async (_name, share) => {
+  it('leaves a client entry that is a hard link, and prints the import line', async () => {
     const root = blankApp();
     const shared = join(tempDir('marmeon-make-auth-outside-'), 'shared.js');
 
     copyFileSync(join(root, 'bootstrap/client.tsx'), shared);
     rmSync(join(root, 'bootstrap/client.tsx'));
-    share(root, shared);
+    linkSync(shared, join(root, 'bootstrap/client.tsx'));
     const before = readFileSync(shared, 'utf8');
     const { input, lines } = fakeInput(root);
 
@@ -1241,7 +1288,7 @@ describe('make:auth', () => {
 
     expect(await new MakeAuthCommand().handle(input)).toBe(0);
     expect(lines).toContain(
-      'Install what the module uses: marmeon add i18n (if the app does not boot yet: pnpm add -E @marmeon/i18n@<version of your app>)',
+      'Install what the module uses: marmeon add i18n (if marmeon add refuses or the app does not boot yet: pnpm add -E @marmeon/i18n@<version of your app>, then marmeon discover)',
     );
     expect(lines).toContain('And what its tests use: pnpm add -E -D @marmeon/testing@<version of your app>');
     // Without the module's packages the route types would not load: not generated now.
@@ -1259,7 +1306,7 @@ describe('make:auth', () => {
     expect(await new MakeAuthCommand().handle(input)).toBe(0);
     const others = 'Install its other libraries: pnpm add -E mjml react';
     const framework =
-      'Install what the module uses: marmeon add i18n mail (if the app does not boot yet: pnpm add -E @marmeon/i18n@<version of your app> @marmeon/mail@<version of your app>)';
+      'Install what the module uses: marmeon add i18n mail (if marmeon add refuses or the app does not boot yet: pnpm add -E @marmeon/i18n@<version of your app> @marmeon/mail@<version of your app>, then marmeon discover)';
 
     expect(lines).toContain(others);
     expect(lines).toContain(framework);

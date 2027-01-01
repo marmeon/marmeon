@@ -94,6 +94,7 @@ export { removeLeftovers } from './stubs/leftovers.ts';
 export { escapesRoot, unreadableGeneratedPath, unsafeGeneratedPath } from './paths.ts';
 export {
   linkBelow,
+  refusedLink,
   refusedOverwrite,
   refusedWrite,
   refuseLeavingProject,
