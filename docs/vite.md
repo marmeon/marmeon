@@ -456,7 +456,10 @@ under another name.
 - A plugin that loads a package's own source maps puts the package's original sources into the app's map. Such a source
   counts only when its path leads to the server file or its text is the file's.
 - With [`output.sourcemapPathTransform`](https://rollupjs.org/configuration-options/#output-sourcemappathtransform), a file
-  that a transform rewrites is not seen in a source map: neither its path nor its text matches.
+  that a transform rewrites is not seen in a source map: neither its path nor its text matches. Neither is such a file when it is
+  imported with a query of your own, as in `./provider.ts?x`.
+- A provider class that only a side effect keeps in the output is not seen when its entry exports it through an expression such as
+  `export default Board as typeof Board`, `<typeof Board>Board` or `(classes as Classes).Board`. A use of the exported name is.
 - A short constant that the bundler writes into the importing module, and a small file of a provider or a server entry that
   you name with `new URL()`, are not seen.
 - `?inline` in a style sheet and `publicDir` are checked for the files of your app only.
