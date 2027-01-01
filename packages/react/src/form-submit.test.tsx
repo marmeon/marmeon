@@ -4,6 +4,7 @@ import { loadHistoryFallback } from '@marmeon/http/client/adapter';
 import type { RouteManifest } from '@marmeon/http/page';
 import { PAGE_HEADER, type PageObject, PROTOCOL_VERSION, VALIDATE_HEADER } from '@marmeon/http/protocol';
 import { act, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarmeonApp } from './app.tsx';
@@ -213,6 +214,58 @@ function Validated({ name }: { name: string }) {
   );
 }
 
+/** `onSuccess` renders at once, before the request is over. */
+function Flushes({ name }: { name: string }) {
+  const [saves, setSaves] = useState(0);
+
+  return (
+    <>
+      <Form route="profile.update" guard data-testid="form" {...callbacks} onSuccess={() => flushSync(() => setSaves(saves + 1))}>
+        {(form) => (
+          <>
+            <input name="name" defaultValue={name} disabled={form.processing} data-testid="name" />
+            <p data-testid="saves">{saves}</p>
+            <button type="submit" data-testid="save" />
+          </>
+        )}
+      </Form>
+    </>
+  );
+}
+
+function RemembersAndFlushes({ name }: { name: string }) {
+  const [saves, setSaves] = useState(0);
+
+  return (
+    <>
+      <Form
+        route="profile.update"
+        remember
+        data-testid="form"
+        {...callbacks}
+        onSuccess={() => flushSync(() => setSaves(saves + 1))}
+      >
+        <input name="name" defaultValue={name} data-testid="name" />
+        <button type="submit" data-testid="save" />
+      </Form>
+      <Aside />
+    </>
+  );
+}
+
+function Picks() {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      <select name="name" defaultValue="a" data-testid="name">
+        <option value="a">A</option>
+        <option value="b">B</option>
+        <option value="c">C</option>
+      </select>
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
 function Create({ name }: { name: string }) {
   return (
     <Form route="profile.update" guard resetOnSuccess data-testid="form" {...callbacks}>
@@ -255,6 +308,9 @@ const pages: Record<string, PageComponent> = {
   Emptied,
   Remembered,
   Resubmits,
+  Flushes,
+  RemembersAndFlushes,
+  Picks,
   Validated,
   People,
 };
@@ -608,6 +664,63 @@ describe('what a successful submit of <Form> saves', () => {
     expect(unloadAsks()).toBe(false);
   });
 
+  it('is clean for a field edited during the request that onSuccess then sets', async () => {
+    await mount(page('Emptied', { name: 'Ada' }));
+    await type('secret', 'hunter2');
+    await submit();
+    await type('secret', 'typed later');
+    await answer(json(page('Emptied', { name: 'Ada' })));
+    expect(value('secret')).toBe('');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('keeps a <select> that only fires change during the request unsaved: the guard asks', async () => {
+    const pick = (option: string) =>
+      act(async () => {
+        ($('name') as HTMLSelectElement).value = option;
+        $('name').dispatchEvent(new Event('change', { bubbles: true }));
+      });
+
+    await mount(page('Picks'));
+    await pick('b');
+    await submit();
+    await pick('c');
+    await answer(json(page('Picks')));
+    expect(server[0]!.body).toEqual({ name: 'b' });
+    expect(value('name')).toBe('c');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('is clean for a field disabled while processing although onSuccess renders at once', async () => {
+    await mount(page('Flushes', { name: 'Ada' }));
+    await type('name', 'Sent');
+    await submit();
+    await answer(json(page('Flushes', { name: 'Sent' })));
+    expect($('saves').textContent).toBe('1');
+    expect(($('name') as HTMLInputElement).disabled).toBe(false);
+    await act(async () => $('name').dispatchEvent(new Event('input', { bubbles: true })));
+    expect(value('name')).toBe('Sent');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('remembers nothing of a saved form although onSuccess renders at once: Back shows the page’s values', async () => {
+    await mount(page('RemembersAndFlushes', { name: 'Ada' }));
+    await type('name', ' Sent ');
+    await submit();
+    await answer(json(page('RemembersAndFlushes', { name: 'Sent' })));
+    await click('leave');
+    await until(() => expect(server).toHaveLength(2));
+    await act(async () => server[1]!.answer(json({ ...page('People'), url: '/people' })));
+    await until(() => expect($('people')).not.toBeNull());
+    await act(async () => history.back());
+    await until(() => expect($('name')).not.toBeNull());
+    expect(value('name')).toBe('Sent');
+    expect(dirty()).toBe(false);
+  });
+
   it('forgets the edits made during the request on reset()', async () => {
     await mount(page('Resettable', { name: 'Ada' }));
     await type('name', 'Sent');
@@ -695,6 +808,24 @@ describe('<Form validate> after a submit', () => {
     await type('name', 'Again');
     await leave();
     await until(() => expect(checks).toEqual(['name']));
+  });
+
+  it('checks a field typed into during the request when it is left after the success', async () => {
+    await mount(page('Validated', { name: 'Ada' }));
+    await type('name', 'Mine');
+    await submit();
+    await type('name', 'Later');
+    await answer(json(page('Validated', { name: 'Mine' })));
+    await leave();
+    await until(() => expect(checks).toEqual(['name']));
+    expect(log).toEqual(['success', 'finish']);
+  });
+
+  it('still asks when the field is left after a conflict', async () => {
+    await save({ name: 'Ada', _conflict: { message: 'Edited by Ada.' } });
+    await leave();
+    await until(() => expect(checks).toEqual(['name']));
+    expect(log).toEqual(['conflict', 'finish']);
   });
 
   it('still asks when the field is left after a rejected submit', async () => {

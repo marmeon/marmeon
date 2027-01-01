@@ -202,7 +202,7 @@ export type FormProps<N extends string> = {
   formName?: string;
   /**
    * After it succeeded, back to the markup's values (a create form: empty again) — never to the input it was sent back with.
-   * That clears what was typed while the request ran, too: disable the fields while `processing` to prevent it.
+   * That clears what the user typed while the request ran, too: disable the fields while `processing` to prevent it.
    */
   resetOnSuccess?: boolean;
   /**
@@ -302,12 +302,15 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  // Dirty: the entries now against where the form started — the markup's defaults, or what the last success sent.
+  // Dirty: the entries now against where the form started — the markup's defaults, or what the last success saved.
   const baseline = useRef<[string, string][] | undefined>(undefined);
   // The names an input or change event came for since the last submit was sent.
   const edited = useRef(new Set<string>());
-  // Set by a success: what it sent (undefined after `resetOnSuccess`), until the commit that ends the request.
-  const saved = useRef<{ readonly sent: [string, string][] | undefined } | undefined>(undefined);
+  // Set by a success until the commit that ends the request: what it sent (undefined after `resetOnSuccess`) and what the form
+  // held before `onSuccess` ran.
+  const saved = useRef<{ readonly sent: [string, string][] | undefined; readonly before: [string, string][] } | undefined>(
+    undefined,
+  );
   const [dirtyNames, setDirtyNames] = useState<readonly string[]>([]);
   const measure = useCallback(() => {
     const form = element.current;
@@ -328,23 +331,6 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     );
   }, []);
 
-  // Saved: the form starts over at what it shows once the request is over (fields disabled meanwhile are back), values the answer's
-  // page or `onSuccess` set included. A field edited while the request was under way was not sent: it starts at what was sent.
-  // An edit is what fires `input`/`change`: a control outside the form or a button that adds a row fires neither at the form.
-  useLayoutEffect(() => {
-    const form = element.current;
-
-    if (!form || processing || !saved.current) return;
-    const { sent } = saved.current;
-    const late = edited.current;
-
-    saved.current = undefined;
-    baseline.current = sent && [
-      ...formEntries(form).filter(([name]) => !late.has(name)),
-      ...sent.filter(([name]) => late.has(name)),
-    ];
-    measure();
-  });
   const dirty = dirtyNames.length > 0 || refilled;
   const guard = useGuard(
     guardSetting !== undefined && guardSetting !== false && dirty,
@@ -409,6 +395,26 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   );
 
   useEffect(() => keep(errors), [keep, errors]);
+
+  // Saved: the form starts over at what it shows once the request is over (fields disabled meanwhile are back), values the answer's
+  // page, `onSuccess` or `onFinish` set included. A field edited while the request was under way was not sent: it starts at what
+  // was sent, unless a callback has set it since.
+  // An edit is what fires `input`/`change`: a control outside the form or a button that adds a row fires neither at the form.
+  // Remembered input is written again: a callback that renders at once (`flushSync`) had it written against the old start.
+  useLayoutEffect(() => {
+    const form = element.current;
+
+    if (!form || processing || !saved.current) return;
+    const { sent, before } = saved.current;
+    const now = formEntries(form);
+    const of = (entries: [string, string][], name: string) => entries.filter(([n]) => n === name);
+    const unsent = new Set([...edited.current].filter((name) => sameEntries(of(before, name), of(now, name))));
+
+    saved.current = undefined;
+    baseline.current = sent && [...now.filter(([name]) => !unsent.has(name)), ...sent.filter(([name]) => unsent.has(name))];
+    measure();
+    keep(errors);
+  });
 
   // An effect: the `aria-invalid` marks of `form.field()` render in the commit after `setErrors`.
   // A turn is used once: an effect that runs again (`<Activity>` shown after it was hidden) must not focus without a rejection.
@@ -518,9 +524,10 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         form.reset();
       }
 
-      saved.current = { sent: resetOnSuccess ? undefined : sent };
-      // Saved: what was touched before it is not checked again when it is left.
+      saved.current = { sent: resetOnSuccess ? undefined : sent, before: formEntries(form) };
+      // Saved: what was touched before it is not checked again when it is left — what was typed while it was under way still is.
       live?.reset();
+      if (!resetOnSuccess) for (const name of edited.current) if (name !== '') live?.changed(fieldPath(name));
       setWasSuccessful(true);
       setRecentlySuccessful(true);
       clearTimeout(timer.current);
