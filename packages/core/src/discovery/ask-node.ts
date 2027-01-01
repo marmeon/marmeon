@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { registerHooks } from 'node:module';
+import { isBuiltin, registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { PACKAGE_NAME } from './package-name.ts';
 import type { PackageInfo } from './resolve.ts';
 
 /** What Node says a specifier resolves to: the URL, or the code of the error. */
@@ -73,9 +74,18 @@ export interface TakenEntry extends Question {
 
 /** The questions of one generation: each is asked once. */
 export interface NodeQuestions {
-  question(pkg: PackageInfo, subpath: string): Question;
+  /** `undefined` for a package without a name Node can be asked for. */
+  question(pkg: PackageInfo, subpath: string): Question | undefined;
   answer(question: Question): NodeAnswer | undefined;
   readonly taken: Map<string, TakenEntry>;
+}
+
+/**
+ * Security invariant: only a package name becomes a specifier. `name` may be the text of a foreign package.json, and a path, a `#` import or
+ * a subpath there would let the package choose the file Node answers with, past its `exports`. A built-in names Node's own module.
+ */
+function askable(name: string | undefined): name is string {
+  return name !== undefined && PACKAGE_NAME.test(name) && !isBuiltin(name);
 }
 
 export function nodeQuestions(from: (pkg: PackageInfo) => string = (pkg) => pkg.dir): NodeQuestions {
@@ -86,9 +96,10 @@ export function nodeQuestions(from: (pkg: PackageInfo) => string = (pkg) => pkg.
     question(pkg, subpath) {
       const folder = from(pkg);
       // A package asked from itself is a self reference, for which Node compares the name the package gives itself.
-      const name = folder === pkg.dir ? ((pkg as PackageInfo & { readonly selfName?: string }).selfName ?? pkg.name) : pkg.name;
+      const { selfName } = pkg as PackageInfo & { readonly selfName?: string };
+      const name = folder === pkg.dir && askable(selfName) ? selfName : pkg.name;
 
-      return { from: folder, specifier: name + subpath.slice(1) };
+      return askable(name) ? { from: folder, specifier: name + subpath.slice(1) } : undefined;
     },
     answer({ from: folder, specifier }) {
       const key = `${folder}\0${specifier}`;

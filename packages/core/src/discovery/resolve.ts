@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withCode } from '../error-codes.ts';
 import { answerMark, nodeQuestions, type NodeQuestions } from './ask-node.ts';
 import { belongsTo, entryInside, isInside } from './contain.ts';
+import { PACKAGE_NAME } from './package-name.ts';
 import { appOwner, distrust, type Distrust } from './trusted-folders.ts';
 
 export interface PackageInfo {
@@ -237,9 +238,6 @@ export function shownForeignPath(limit: string, dir: string | undefined, text: s
 
   return counted.join('/').length <= FOREIGN_PATH_CAP ? text : NOT_SHOWN;
 }
-
-/** A valid npm package name (older ones have capitals) — never a path, so a name from a manifest cannot walk out of `node_modules`. */
-const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i;
 
 /** A package name of a foreign package.json or import quoted in a message, only when it is a valid name npm allows (at most 214 characters): anything else is text of someone else. */
 export function shownName(name: string): string {
@@ -1015,8 +1013,8 @@ export class SubpathRefusal extends Error {}
 /**
  * The K7 for an `exports` that Node refuses for a subpath: a target it refuses as written or cannot load, keys that mix subpaths and
  * conditions, a numeric condition key. Discovery turns it into a `DiscoveryError`; other callers (tinker, package migrations) treat the
- * entry as unusable. So is such a form for which Node, asked, names something discovery cannot take. The `DiscoveryError` stops the start at the entry `.` of a listed package; a search over subpaths skips it,
- * like {@link SubpathRefusal}.
+ * entry as unusable. It also stands for such a form when Node, asked, gives no file discovery can take. The `DiscoveryError` stops the
+ * start at the entry `.` of a listed package; a search over subpaths skips it, like {@link SubpathRefusal}.
  */
 export class ExportsRefusal extends Error {}
 
@@ -1344,7 +1342,7 @@ const NODE_REFUSALS = new Set([
 /** `refusal` for a form where Node did name something, which is not shown. */
 function unbindable(refusal: ExportsRefusal): ExportsRefusal {
   return new ExportsRefusal(
-    `${refusal.message} Asked in this process, Node resolves it to something discovery cannot take: it must be an existing file inside the package, without a query.`,
+    `${refusal.message} A module hook or a condition of this process makes Node resolve it all the same, but to something discovery cannot take: it must be an existing file inside the real folder of the package, without a query.`,
   );
 }
 
@@ -1375,11 +1373,13 @@ export function resolveNodeEntry(
 
   const question = questions.question(pkg, subpath);
   // Node answers with the conditions of this process, whatever `conditions` says (a build resolves for a start without its flags).
-  const answer = sameConditions(conditions, runtimeConditions()) ? questions.answer(question) : undefined;
+  const answer = question && sameConditions(conditions, runtimeConditions()) ? questions.answer(question) : undefined;
   const take = (file: string, mark?: string): string => {
-    const entry = { ...question, file, ...(mark === undefined ? {} : { answer: mark }) };
+    if (question) {
+      const entry = { ...question, file, ...(mark === undefined ? {} : { answer: mark }) };
 
-    questions.taken.set(`${question.from}\0${question.specifier}`, entry);
+      questions.taken.set(`${question.from}\0${question.specifier}`, entry);
+    }
 
     return file;
   };

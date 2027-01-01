@@ -2266,8 +2266,8 @@ function foldersFresh(root: string, manifest: Manifest): boolean {
 }
 
 /**
- * Whether Node still answers for every entry in `asked` as it did: with its file, or, for one taken as written, the same otherwise and
- * still under a config file. Anything else, a broken entry or other `conditions` than this process's included, leaves the manifest stale.
+ * Whether Node still answers for every entry in `asked` as it did: with its file, or, for one taken as written, with the same
+ * other answer and still under a config file. Anything else, a broken entry or other `conditions` than this process's included, leaves the manifest stale.
  */
 function askedFresh(root: string, manifest: Manifest, conditions: readonly string[]): boolean {
   const asked: unknown = manifest.asked;

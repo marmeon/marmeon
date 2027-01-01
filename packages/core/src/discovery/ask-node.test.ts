@@ -4,13 +4,14 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
+import { sameConditions } from './resolve.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sourceUrl = (file: string) => pathToFileURL(join(here, file)).href;
 
 const REFUSAL =
   '[marmeon:K7] @acme/svc maps "." in "exports" to "b.js", which Node refuses: a target must start with "./" and must not hold a ".", ".." or "node_modules" segment. Discovery does not take it either; fix the package\'s "exports".';
-const UNBINDABLE = `${REFUSAL} Asked in this process, Node resolves it to something discovery cannot take: it must be an existing file inside the package, without a query.`;
+const UNBINDABLE = `${REFUSAL} A module hook or a condition of this process makes Node resolve it all the same, but to something discovery cannot take: it must be an existing file inside the real folder of the package, without a query.`;
 /** Refused by Node's own conditions; valid for a hook that adds the condition `custom`. */
 const CUSTOM = { custom: './good.js', default: 'b.js' };
 
@@ -359,14 +360,37 @@ export declare class SvcProvider { constructor(dep: Dep); }
 
   it('asks a home installed under another name by the name it gives itself', () => {
     const root = app();
-    const dep = 'node_modules/@acme/svc/node_modules/dep-alias';
+    // Linked beside its owner only, so Node finds the package from its own folder by no name but its own.
+    const dep = 'node_modules/.pnpm/dep/node_modules/@acme/dep';
 
     write(root, injecting('node_modules/@acme/svc', dep, 'dep-alias', CUSTOM, 'dep-alias'));
+    mkdirSync(join(root, 'node_modules/@acme/svc/node_modules'), { recursive: true });
+    symlinkSync(join(root, dep), join(root, 'node_modules/@acme/svc/node_modules/dep-alias'), 'dir');
 
     expect(start(root, custom(root))).toMatchObject({ files: ['good'] });
     expect(manifest(root).injections).toMatchObject([{ inject: [[expect.any(Number), 'Dep']] }]);
     expect(manifest(root).asked).toEqual([{ from: dep, specifier: '@acme/dep', file: `${dep}/good.js` }]);
   });
+
+  it.each(['./evil.js', '../dep/evil.js', '#x', '@acme/dep/evil', 'fs'])(
+    'lets a package not choose the file by naming itself %s',
+    (name) => {
+      const root = app();
+      const dep = 'node_modules/@acme/svc/node_modules/@acme/dep';
+      const files = injecting('node_modules/@acme/svc', dep, '@acme/dep', { '.': 'b.js', './evil': './evil.js' });
+
+      write(root, {
+        ...files,
+        [`${dep}/package.json`]: { ...(files[`${dep}/package.json`] as object), name, imports: { '#x': './evil.js' } },
+        [`${dep}/evil.js`]: module('evil', 'export class Dep {}\n'),
+        [`${dep}/evil.d.ts`]: 'export {};\n',
+      });
+
+      expect(start(root)).toMatchObject({ files: ['good'], loaded: ['good'] });
+      expect(manifest(root).injections).toMatchObject([{ unresolvable: expect.stringContaining('which Node refuses') }]);
+      expect(manifest(root).asked).toEqual([]);
+    },
+  );
 
   it('asks each of two copies of one name from its own folder', () => {
     const root = app({ '@acme/svc': '1.0.0', '@acme/other': '1.0.0' });
@@ -618,6 +642,17 @@ export declare class Other { constructor(provider: SvcProvider); }
     expect(questions()).toBe(2);
     expect(start(root, run)).toMatchObject({ regenerated: false });
     expect(questions()).toBe(4);
+  });
+});
+
+describe('sameConditions', () => {
+  it.each([
+    [['node', 'import'], ['import', 'node', 'node'], true],
+    [['node', 'x'], ['node', 'import'], false],
+    [['node'], ['node', 'import'], false],
+    [['node', 'import'], ['node'], false],
+  ])('compares %j and %j as sets', (a, b, same) => {
+    expect(sameConditions(a, b)).toBe(same);
   });
 });
 
