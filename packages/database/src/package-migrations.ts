@@ -498,7 +498,7 @@ function namedMigrations(root: string, here: readonly Parsed[]): FolderRefused {
         (entry) => !entry.isDirectory() && entry.name.endsWith('.ts'),
       );
 
-      if (files.length > MAX_FILES) {
+      if (files.length === 0 || files.length > MAX_FILES) {
         unknown = true;
         continue;
       }

@@ -99,7 +99,8 @@ function listedDependencies(root: string): Set<string> {
 async function ownExport(root: string, listed: ReadonlySet<string>, pkg: string, name: string): Promise<Own> {
   if (!listed.has(pkg)) return 'missing';
   try {
-    const found = findPackage(pkg, root);
+    // From the real path, as discovery and Node look: a link the app is reached through has neighbours of its own.
+    const found = findPackage(pkg, realpathSync.native(root));
 
     if (!found) return 'missing';
     const refused = packageFolderRefusal(pkg, found.dir, root);
@@ -311,9 +312,14 @@ export class TinkerSession {
   /**
    * Finds the app's repositories: every `*Repository.ts` under the app root (not in `node_modules`, `dist`, `storage`),
    * imported once; each exported class with `static table` is one. They are named by their table (`repos.users`), or —
-   * where two share a table — by their class name. Their class names join the names `make` and the context know.
+   * where two share a table — by their class name. Their class names join the names `make` and the context know. It rejects and
+   * imports nothing while @marmeon/database lies in a folder discovery would not load from: the repositories import it.
    */
   loadRepositories(): Promise<Map<string, RepositoryClass>> {
+    const connections = this.#resolved?.Connections;
+
+    if (connections instanceof Refused)
+      return Promise.reject(new Error(this.#problem(connections, 'repos', '@marmeon/database', 'Connections')!.message));
     this.#loading ??= this.#findRepositories().then(
       (found) => {
         this.#repositories = found;

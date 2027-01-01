@@ -3232,6 +3232,45 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
       expect(written(fixture.app)).toEqual([]);
     });
 
+    it('does not import a package a link in an open node_modules further up leads to, clean as its folder is', async () => {
+      const planted = () => {
+        const top = realpathSync(tempDir('marmeon-publish-folder-'));
+        const app = join(top, 'ws/app');
+        const marker = join(top, 'loaded');
+        const pkg = join(top, 'clean/node_modules', NAME);
+
+        mkdirSync(join(app, 'bootstrap'), { recursive: true });
+        writeFileSync(
+          join(app, 'bootstrap/app.ts'),
+          "import { defineApplication } from '@marmeon/core';\n\nexport default defineApplication({ root: '', modules: [] });\n",
+        );
+        writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'app', dependencies: { [NAME]: '1.0.0' } }));
+        writeFileSync(join(top, 'pnpm-lock.yaml'), '');
+        writeFileSync(join(top, 'ws/pnpm-workspace.yaml'), '');
+        mkdirSync(join(top, 'clean'));
+        writeFileSync(join(top, 'clean/package.json'), JSON.stringify({ dependencies: {} }));
+        install(join(top, 'clean'), NAME, PERM_FILES, { dependency: false, entry: marking(marker) });
+        mkdirSync(join(top, 'node_modules/@acme'), { recursive: true });
+        symlinkSync(pkg, join(top, 'node_modules', NAME), 'dir');
+
+        return { top, app, marker, more: [providerClasses.get(pkg)!] };
+      };
+      const clean = planted();
+
+      expect((await run(clean)).code).toBe(0);
+      expect(existsSync(clean.marker)).toBe(true);
+
+      const fixture = planted();
+
+      open(join(fixture.top, 'node_modules'));
+      const { code, lines } = await run(fixture);
+
+      expect(existsSync(fixture.marker)).toBe(false);
+      expect(code).toBe(1);
+      expect(lines).toEqual([`✗ ${refusal('../../node_modules')}`]);
+      expect(written(fixture.app)).toEqual([]);
+    });
+
     it('--check fails for a package the app publishes from once its folder is open', async () => {
       const fixture = linkedApp();
       const providers = fixture.more;
@@ -3400,6 +3439,17 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
         expect(lines.filter((line) => line.includes(STUB_MANIFEST))).toEqual([]);
         expect(code).toBe(0);
         expect((await run({ app: fixture.app, more: [broken] }, [])).lines).toContain(`  ${refusal('../store', QUEUE)}`);
+        expect(existsSync(fixture.marker)).toBe(false);
+      });
+
+      it('--check fails for it when its directory of migrations has been emptied', async () => {
+        const fixture = queue();
+        const directory = join(fixture.pkg, 'stubs/migrations');
+
+        for (const file of readdirSync(directory)) rmSync(join(directory, file));
+        withOneMigration(fixture.app);
+        open(fixture.store);
+        expect(await run(fixture, [], { check: true })).toEqual({ code: 1, lines: [refused] });
         expect(existsSync(fixture.marker)).toBe(false);
       });
 
