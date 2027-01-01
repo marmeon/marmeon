@@ -224,6 +224,19 @@ describe('ConsoleLogger', () => {
     }
   });
 
+  it('writes the display name of the running task, when the scheduler gives one', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      runWithTask({ task: 'import --token abc', displayName: 'import --token [redacted]' }, () =>
+        new ConsoleLogger().info('Importing'),
+      );
+      expect(String(log.mock.calls[0]![0])).toBe('[info] Importing {"task":"import --token [redacted]"}');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("hides the running task's name when the redactor throws, and still writes the entry", () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const text = vi.spyOn(Redactor.prototype, 'text').mockImplementation(() => {

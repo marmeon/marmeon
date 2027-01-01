@@ -37,6 +37,8 @@ const tasks = new AsyncLocalStorage<CurrentTask>();
 /** What every log entry of a scheduled task carries — its name (@marmeon/scheduler). */
 export interface CurrentTask {
   readonly task: string;
+  /** The name with its secrets masked: show this one. The scheduler always sets it. See docs/scheduling.md#names. */
+  readonly displayName?: string;
 }
 
 /** Runs `fn` with `info` as the current request — set by the HTTP kernel per request. */
@@ -71,8 +73,8 @@ export function currentTask(): CurrentTask | undefined {
 
 /**
  * What a log entry written now carries: `{ requestId }` in a request, `{ job, jobId, attempt }` in a job (both, when a job
- * runs inside a request), `{ task }` in a scheduled task. The task's name comes as the app gave it: the framework's loggers mask
- * it (`Redactor.text()`), and so must a logger of your own.
+ * runs inside a request), `{ task }` in a scheduled task. `task` is the name as the app gave it: a logger of your own writes
+ * `currentTask()?.displayName` instead, and `Redactor.text()` of `task` only without one.
  */
 export function currentLogContext(): Readonly<Record<string, unknown>> {
   const request = requests.getStore();

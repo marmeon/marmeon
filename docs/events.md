@@ -477,7 +477,7 @@ listeners run where the event happens: in the worker, in the process that queued
 logged and changes nothing about the job or the task:
 
 ```ts title="modules/system/listeners/AlertOnFailedTask.ts"
-import { Logger, Redactor } from '@marmeon/core';
+import { currentTask, Logger, Redactor } from '@marmeon/core';
 import type { ScheduledTaskFailed } from '@marmeon/scheduler';
 
 export class AlertOnFailedTask {
@@ -491,8 +491,10 @@ export class AlertOnFailedTask {
 
   handle(event: ScheduledTaskFailed): void {
     const message = event.error instanceof Error ? event.error.message : String(event.error);
-    // The entry's `task` field names the task already: the listener runs inside its run.
-    this.#logger.error(this.#redactor.text(`The scheduled task ${event.task} failed: ${message}`), { alert: true });
+    // The listener runs inside the task's run. The display name masks the arguments of a command.
+    const task = currentTask()?.displayName ?? this.#redactor.text(event.task);
+
+    this.#logger.error(`The scheduled task ${task} failed: ${this.#redactor.text(message)}`, { alert: true });
   }
 }
 ```

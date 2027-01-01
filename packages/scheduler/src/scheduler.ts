@@ -17,6 +17,7 @@ import { channels, type ScheduleTaskMessage } from '@marmeon/core/diagnostics';
 import type { JobClass } from '@marmeon/queue';
 import { ScheduleConfig } from './config.ts';
 import { CronExpression, ScheduleError } from './cron.ts';
+import { displayCommand, displayNameOf, displaySummaryOf } from './display-name.ts';
 import {
   ScheduledTaskFailed,
   ScheduledTaskFinished,
@@ -54,7 +55,7 @@ export interface Task {
   readonly definition: TaskDefinition;
   readonly expression: CronExpression;
   readonly timeZone: string;
-  /** What it does, for `schedule:list`: `job auth.prune`, `command session:prune`, `call PruneUploads`. */
+  /** What it does, unmasked: arguments and payload as given. `schedule:list` shows it masked. */
   readonly summary: string;
 }
 
@@ -204,6 +205,8 @@ export class Scheduler {
   readonly #acquiring = new Map<Promise<unknown>, Lock>();
   /** Counts the `releaseHeld()` calls: a run that began before one never takes its overlap lock after it. */
   #stops = 0;
+  /** What a warning calls a lock: its key with the task's display name. */
+  readonly #lockNames = new WeakMap<Lock, string>();
 
   /** @internal Built by the container. */
   constructor(container: Container, app: Application, config: ScheduleConfig, clock: Clock, logger: Logger) {
@@ -222,19 +225,43 @@ export class Scheduler {
     return this.#tasks;
   }
 
-  /** The task called `name` — or an error listing the names (and the closest one). */
+  /** @internal The task's name as it may be shown: secrets masked, `[redacted]` when the redactor cannot judge it. */
+  displayName(task: Task): string {
+    return this.#shown(() => displayNameOf(task.definition, this.#redactor));
+  }
+
+  /** @internal The task's {@link Task.summary} as it may be shown. */
+  displaySummary(task: Task): string {
+    return this.#shown(() => displaySummaryOf(task.definition, this.#redactor));
+  }
+
+  /**
+   * The task called `name`, else the only one shown as that (see {@link displayName}) — or an error: two or more are shown
+   * as it, or none is, and then it lists the names (and the closest one).
+   */
   task(name: string): Task {
     const task = this.tasks.find((candidate) => candidate.name === name);
 
     if (task) return task;
-    const names = this.tasks.map((candidate) => candidate.name);
+    const shownAs = this.tasks.filter((candidate) => this.displayName(candidate) === name);
+
+    if (shownAs.length === 1) return shownAs[0]!;
+    if (shownAs.length > 1)
+      throw new ScheduleError(
+        withCode(
+          'Q5',
+          `${shownAs.length} scheduled tasks are shown as "${name}". Give each a name of its own with .name('…'), or pass the full name.`,
+        ),
+      );
+    const names = this.tasks.map((candidate) => this.displayName(candidate));
+    const asked = this.#shownCommand(name);
 
     throw new ScheduleError(
       withCode(
         'Q5',
         names.length === 0
-          ? `There is no scheduled task "${name}" — the app's modules schedule none.`
-          : `There is no scheduled task "${name}".${didYouMean(name, names)} Tasks: ${names.join(', ')}.`,
+          ? `There is no scheduled task "${asked}" — the app's modules schedule none.`
+          : `There is no scheduled task "${asked}".${didYouMean(name, names)} Tasks: ${names.join(', ')}.`,
       ),
     );
   }
@@ -372,7 +399,7 @@ export class Scheduler {
 
       if (again) {
         held.push({ task: entry.task.name, dueAt: entry.dueAt });
-        heldNames.set(entry.key, [...(heldNames.get(entry.key) ?? []), this.#redactor.text(entry.task.name)]);
+        heldNames.set(entry.key, [...(heldNames.get(entry.key) ?? []), this.displayName(entry.task)]);
       } else starting.push(entry);
     }
 
@@ -446,7 +473,7 @@ export class Scheduler {
           throw new ScheduleError(
             withCode(
               'Q5',
-              `The schedule of module ${task.definition.module} runs the command "${name}", which the app does not have.${didYouMean(name, known)}`,
+              `The schedule of module ${task.definition.module} runs the command "${this.#shownCommand(name)}", which the app does not have.${didYouMean(name, known)}`,
             ),
           );
       }
@@ -505,7 +532,7 @@ export class Scheduler {
         ? 'locks only hold on this machine. With more than one scheduler instance (more servers), use CACHE_DRIVER=database (marmeon make:cache-table) or redis.'
         : 'locks only hold in this process — a second schedule:work, even on this machine, runs the tasks again. Use CACHE_DRIVER=file for one machine, database (marmeon make:cache-table) or redis for more.';
 
-    return `${kinds.join('/')} ${kinds.length === 1 ? 'locks' : 'lock'} in CACHE_DRIVER=${driver}: ${scope} Tasks: ${locking.map((task) => this.#redactor.text(task.name)).join(', ')}`;
+    return `${kinds.join('/')} ${kinds.length === 1 ? 'locks' : 'lock'} in CACHE_DRIVER=${driver}: ${scope} Tasks: ${locking.map((task) => this.displayName(task)).join(', ')}`;
   }
 
   /**
@@ -547,7 +574,7 @@ export class Scheduler {
         // Built inside the try: an app's redaction pattern that throws must not keep the stop from going on.
         try {
           const named = (pending: Set<Lock>, one: string, many: string) =>
-            `${pending.size} ${pending.size === 1 ? one : many} (${[...pending].map((lock) => this.#redactor.text(lock.name)).join(', ')})`;
+            `${pending.size} ${pending.size === 1 ? one : many} (${[...pending].map((lock) => this.#lockName(lock)).join(', ')})`;
           const parts: string[] = [];
 
           if (requests.size > 0)
@@ -575,7 +602,7 @@ export class Scheduler {
       await lock.release();
     } catch {
       try {
-        this.#logger.warn(`The lock ${this.#redactor.text(lock.name)} could not be freed: it may stay until it expires`);
+        this.#logger.warn(`The lock ${this.#lockName(lock)} could not be freed: it may stay until it expires`);
       } catch {}
     }
   }
@@ -600,13 +627,13 @@ export class Scheduler {
       if ((await Promise.race([release.then(() => 'freed' as const), expired])) === 'expired') {
         try {
           this.#logger.warn(
-            `The lock ${this.#redactor.text(lock.name)} could not be freed within ${waitMs} ms: it may stay until it expires`,
+            `The lock ${this.#lockName(lock)} could not be freed within ${waitMs} ms: it may stay until it expires`,
           );
         } catch {}
       }
     } catch {
       try {
-        this.#logger.warn(`The lock ${this.#redactor.text(lock.name)} could not be freed: it may stay until it expires`);
+        this.#logger.warn(`The lock ${this.#lockName(lock)} could not be freed: it may stay until it expires`);
       } catch {}
     } finally {
       clearTimeout(timer);
@@ -620,7 +647,8 @@ export class Scheduler {
       if (module.schedule === undefined) continue;
       for (const definition of collectTasks(module.schedule, module.name)) {
         const name = nameOf(definition);
-        const where = `The task "${name}" (schedule of module ${module.name})`;
+        const shown = this.#shown(() => displayNameOf(definition, this.#redactor));
+        const where = `The task "${shown}" (schedule of module ${module.name})`;
         const source = definition.expression ?? definition.fields?.join(' ');
 
         if (source === undefined)
@@ -642,7 +670,7 @@ export class Scheduler {
           throw new ScheduleError(
             withCode(
               'Q5',
-              `Two scheduled tasks are named "${name}" (modules ${existing.definition.module} and ${module.name}) — the name keys their locks: give one a name of its own with .name('…').`,
+              `Two scheduled tasks are named "${shown}" (modules ${existing.definition.module} and ${module.name}) — the name keys their locks: give one a name of its own with .name('…').`,
             ),
           );
         }
@@ -740,11 +768,12 @@ export class Scheduler {
       ...extra,
     });
 
+    const name = this.displayName(task);
+
     // A run is a boundary: never inside a transaction of whoever ticked, in a scope of its own (like a request or a job).
     return outsideTransaction(() =>
-      runWithTask({ task: task.name }, async () => {
+      runWithTask({ task: task.name, displayName: name }, async () => {
         const scope = this.#container.createScope();
-        const name = this.#logName(task);
         const logger = this.#logger.child({ task: name });
         const about = { task: task.name, dueAt, reason };
         // The events go through the app's dispatcher; a listener's error is logged, never the run's.
@@ -787,7 +816,10 @@ export class Scheduler {
           let oneServer: Lock | undefined;
 
           if (reason !== 'test' && task.definition.onOneServer) {
-            oneServer = cache.lock(`schedule:${task.name}:${new Date(dueAt).toISOString().slice(0, 16)}`, ONE_SERVER_SECONDS);
+            const minute = new Date(dueAt).toISOString().slice(0, 16);
+
+            oneServer = cache.lock(`schedule:${task.name}:${minute}`, ONE_SERVER_SECONDS);
+            this.#lockNames.set(oneServer, `schedule:${name}:${minute}`);
 
             if (!(await oneServer.get())) {
               logger.debug(`Skipped ${name}: another server runs it`);
@@ -800,6 +832,7 @@ export class Scheduler {
 
           if (task.definition.overlapSeconds !== undefined) {
             overlap = cache.lock(`schedule:overlap:${task.name}`, task.definition.overlapSeconds);
+            this.#lockNames.set(overlap, `schedule:overlap:${name}`);
             const taken = await this.#takeOverlap(overlap, stops);
 
             if (taken === 'stopping') {
@@ -871,16 +904,21 @@ export class Scheduler {
     );
   }
 
-  /**
-   * The task's name as the log shows it: a command's default name holds its arguments, and a logger does not look for
-   * secrets in a message or a plain string field. A redaction that throws (an app's pattern) hides the name; it must not fail the run.
-   */
-  #logName(task: Task): string {
+  /** A redaction that throws (an app's pattern) hides the text; it must not fail the run. */
+  #shown(make: () => string): string {
     try {
-      return this.#redactor.text(task.name);
+      return make();
     } catch {
       return REDACTED;
     }
+  }
+
+  #shownCommand(command: string, args: readonly string[] = []): string {
+    return this.#shown(() => displayCommand(command, args, this.#redactor));
+  }
+
+  #lockName(lock: Lock): string {
+    return this.#lockNames.get(lock) ?? REDACTED;
   }
 
   async #passes(task: Task, scope: Container): Promise<boolean> {
@@ -927,7 +965,7 @@ export class Scheduler {
           throw new ScheduleError(
             withCode(
               'Q5',
-              `The task "${task.name}" queues the job "${error.job}", but the app registers a job named "${error.other}", and the unique key of a scheduled job starts with "schedule:", so both name one lock. Rename "${error.other}" so it does not begin with "${error.job}:". See docs/queues.md#unique-jobs.`,
+              `The task "${this.displayName(task)}" queues the job "${error.job}", but the app registers a job named "${error.other}", and the unique key of a scheduled job starts with "schedule:", so both name one lock. Rename "${error.other}" so it does not begin with "${error.job}:". See docs/queues.md#unique-jobs.`,
             ),
           );
         }
@@ -944,7 +982,7 @@ export class Scheduler {
               : undefined
             : (definition.target as CommandClass);
 
-        if (!Command) throw new ScheduleError(`The command "${String(definition.target)}" does not exist.`);
+        if (!Command) throw new ScheduleError(`The command "${this.#shownCommand(String(definition.target))}" does not exist.`);
         const output = taskOutput(cli.Output, logger);
         const code = await cli.runCommand(scope, Command, definition.args, {
           output,
@@ -953,7 +991,7 @@ export class Scheduler {
         });
 
         if (code !== 0)
-          throw new ScheduleError(`marmeon ${[Command.command, ...definition.args].join(' ')} exited with code ${code}.`);
+          throw new ScheduleError(`marmeon ${this.#shownCommand(Command.command, definition.args)} exited with code ${code}.`);
 
         return;
       }
