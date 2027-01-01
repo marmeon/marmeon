@@ -61,12 +61,13 @@ export { writeMailViewArtifacts } from './mail-view-artifacts.ts';
 export { HTML_KEY, interpolateHtml } from './html.ts';
 export { loadEnv } from './config/config.ts';
 export {
+  boundFields,
   consoleLogsGoToStderr,
+  entryFields,
   redactedFrameworkFields,
   redactedLogPart,
   sendConsoleLogsToStderr,
   UNREADABLE_PART,
-  withoutFrameworkFields,
 } from './logger.ts';
 export { runWithJob, runWithRequest, runWithTask } from './request-context.ts';
 export { declaredServerModules, SERVER_MODULES, type ServerModule } from './server-modules.ts';

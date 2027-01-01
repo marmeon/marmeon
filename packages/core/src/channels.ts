@@ -275,7 +275,10 @@ export interface EventDispatchMessage extends MessageBase {
 export interface LogMessage extends MessageBase {
   readonly level: 'debug' | 'info' | 'warn' | 'error';
   readonly message: string;
-  /** The logger's bindings (`{ channel: 'http' }`) and the entry's own context — raw. */
+  /**
+   * The logger's bindings (`{ channel: 'http' }`) and the entry's own context over them: raw, under the names they were given
+   * (a written line renames some, docs/logging.md#when-two-fields-share-a-name).
+   */
   readonly context: Readonly<Record<string, unknown>>;
 }
 
