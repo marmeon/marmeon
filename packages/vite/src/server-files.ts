@@ -109,7 +109,7 @@ export function serverFiles(
     generateBundle: {
       // After every plugin that emits: Vite adds index.html in its own `generateBundle`.
       order: 'post',
-      async handler(_, bundle) {
+      async handler(written, bundle) {
         // The SSR build's assets are not served.
         if (!code || this.environment.config.consumer !== 'client') return;
         const judge = code;
@@ -181,6 +181,7 @@ export function serverFiles(
         if (listed.length > 0) {
           const checked = await packageProblems(bundle, listed, {
             root,
+            outDir: written.dir,
             code: judge,
             resolve: resolveImport!,
             ids,
@@ -193,7 +194,7 @@ export function serverFiles(
           // `onwarn` may throw, and this line must not stop a build.
           for (const { package: name, provider } of inWorker ? [] : checked.missing) {
             logger!.warn(
-              `[marmeon] the package ${name} lists the provider ${provider}, but its code cannot be found from the package's entry (a CommonJS or unresolvable entry, or no such export), so the build does not check it.`,
+              `[marmeon] the package ${name} lists the provider ${provider}, but its code cannot be found from the package's entry (a CommonJS or unresolvable entry, no such export, or a class taken out of an object), so the build does not check it.`,
             );
           }
         }

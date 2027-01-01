@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { Rolldown } from 'vite';
 import {
   isPackageFile,
@@ -40,6 +40,8 @@ interface PackageProblem {
 
 interface PackageCheck {
   readonly root: string;
+  /** The `dir` the bundle is written to. */
+  readonly outDir: string | undefined;
   readonly code: ServerCode;
   readonly resolve: Resolve;
   readonly ids: readonly string[];
@@ -50,7 +52,7 @@ interface PackageCheck {
 export async function packageProblems(
   bundle: Rolldown.OutputBundle,
   packages: readonly ListedPackage[],
-  { root, code, resolve: resolveImport, ids, info }: PackageCheck,
+  { root, code, resolve: resolveImport, ids, info, outDir }: PackageCheck,
 ): Promise<{ problems: string[]; missing: ServerExports['missing'] }> {
   const { files: exported, missing } = await serverExports(packages, resolveImport, join(root, 'index.html'));
   const found = new Map<string, PackageProblem>();
@@ -91,24 +93,37 @@ export async function packageProblems(
   }
 
   // A source map carries the text of the files it was made from, whatever the chunk keeps of them and whichever option
-  // turned it on. Compared by content: how a map names its sources is the build's choice.
+  // turned it on. A file counts when a source's path leads to it, and when a text is the file's own: the build chooses how a
+  // map names its sources, and a transform chooses what the text is.
   for (const output of Object.values(bundle)) {
     if (output.type !== 'chunk' || !output.map) continue;
-    const texts = new Set(output.map.sourcesContent);
+    const { sources, sourcesContent = [] } = output.map;
+    // A worker's build names no folder; its maps are relative to Vite's default output folder.
+    const folder = resolve(outDir ?? 'dist', dirname(output.fileName));
+    const named = sources.flatMap((source, at) =>
+      source !== null && typeof sourcesContent[at] === 'string' ? (moduleFile(resolve(folder, source)) ?? []) : [],
+    );
+    const texts = new Set(sourcesContent);
+    const moduleOf = new Map<string, string>();
 
     for (const id of Object.keys(output.modules)) {
       const real = moduleFile(id);
 
-      if (real === undefined) continue;
+      if (real !== undefined && !moduleOf.has(real)) moduleOf.set(real, id);
+    }
+
+    for (const real of new Set([...named, ...moduleOf.keys()])) {
       const mail = mailViewScript(packages, real);
       const server = mail ?? exported.get(real)?.[0];
 
-      if (!server || !texts.has(readFileSync(real, 'utf8'))) continue;
+      if (!server || !(named.includes(real) || texts.has(readFileSync(real, 'utf8')))) continue;
       const known = problem(real, server, mail !== undefined);
 
       if (known.written.size > 0 || known.module !== undefined) continue;
       known.mapped = output.fileName;
-      known.module = id;
+      const module = moduleOf.get(real);
+
+      if (module !== undefined) known.module = module;
     }
   }
 

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { createServer as createHttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
-import { build, createLogger, createServer, type InlineConfig } from 'vite';
+import { build, createLogger, createServer, type InlineConfig, type Plugin } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { marmeon, type MarmeonOptions } from './plugin.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
@@ -106,8 +106,11 @@ async function run(root: string, options: MarmeonOptions = {}, config: InlineCon
       root,
       configFile: false,
       logLevel: 'silent',
-      plugins: marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' }, ...options }),
       ...config,
+      plugins: [
+        ...marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' }, ...options }),
+        ...(config.plugins ?? []),
+      ],
     });
   } catch (error) {
     return (error as Error).message;
@@ -468,6 +471,87 @@ describe('server code of a package in the browser', () => {
     );
   });
 
+  /** A provider whose constructor makes Marmeon's transform rewrite the file, beside a value the browser may use. */
+  const injected = `export class Clock {}\nexport const PREFIX = 'client-prefix-marker';\nexport class BoardServiceProvider {\n  static config = ['${PROVIDER}'];\n  constructor(private readonly clock: Clock) {}\n}\n`;
+  const inWorker = {
+    'src/views/Index.tsx': "export default () => new Worker(new URL('../worker.ts', import.meta.url), { type: 'module' });\n",
+    'src/worker.ts': "import { PREFIX } from './provider.ts';\npostMessage(PREFIX);\n",
+  };
+  const usesPrefix = {
+    'src/views/Index.tsx': "import { PREFIX } from '../provider.ts';\nexport default () => PREFIX;\n",
+  };
+  /** Changes the provider's file on load, without a source map of its own. */
+  const banner = (): Plugin => ({
+    name: 'banner',
+    load(id) {
+      return id.endsWith('/src/provider.ts') ? `// banner\n${readFileSync(id, 'utf8')}` : undefined;
+    },
+  });
+
+  it.each<[string, Files, InlineConfig]>([
+    ['rewritten for injection', { ...usesPrefix, 'src/provider.ts': injected }, {}],
+    ['rewritten for injection, in a worker', { ...inWorker, 'src/provider.ts': injected }, {}],
+    ['changed by a load hook', usesPrefix, { plugins: [banner()] }],
+    ['changed by a load hook, in a worker', inWorker, { worker: { plugins: () => [banner()] } }],
+  ])('the provider’s file in a source map, %s', async (_, files, config) => {
+    const error = await refused(withProvider(files), 'src/provider.ts', PROVIDER_WHAT, PROVIDER, {
+      ...config,
+      build: { sourcemap: true },
+    });
+
+    expect(error).toContain('source map');
+  });
+
+  const aliased: Record<string, string> = {
+    'a class expression under a second name': `var _B = class _B {};\nglobalThis.console.log(_B, '${PROVIDER}');\nvar BoardServiceProvider = _B;\nexport { BoardServiceProvider };\n`,
+    'a constant that names the class': `class Board {\n  static {\n    globalThis.console.log('${PROVIDER}');\n  }\n}\nexport const BoardServiceProvider = Board;\n`,
+    'a member of a namespace import':
+      "import * as classes from './classes.ts';\nexport const BoardServiceProvider = classes.Board;\n",
+  };
+
+  it.each(
+    Object.entries(aliased).flatMap(([shape, code]) => [
+      [shape, 'read from its sources', code],
+      [shape, 'installed', code],
+    ]) as [string, string, string][],
+  )('a provider that is %s, %s', async (shape, origin, code) => {
+    const installed = origin === 'installed';
+    const base = installed ? 'dist' : 'src';
+    const ext = installed ? 'js' : 'ts';
+    const member = shape === 'a member of a namespace import';
+
+    await refused(
+      {
+        installed,
+        field: { providers: ['BoardServiceProvider'] },
+        files: {
+          [`${base}/index.${ext}`]: `export { BoardServiceProvider } from './provider.${ext}';\nexport const LIMIT = 'client-limit-marker';\n`,
+          [`${base}/provider.${ext}`]: code.replace('./classes.ts', `./classes.${ext}`),
+          [`${base}/classes.${ext}`]: `export class Board {\n  static {\n    globalThis.console.log('${PROVIDER}');\n  }\n}\n`,
+          [`${base}/views/Index.${installed ? 'js' : 'tsx'}`]: `import { LIMIT } from '${NAME}';\nexport default () => LIMIT;\n`,
+        },
+      },
+      `${base}/${member ? 'classes' : 'provider'}.${ext}`,
+      PROVIDER_WHAT,
+      PROVIDER,
+    );
+  });
+
+  it('an anonymous default class that the bundler renames', async () => {
+    await refused(
+      withProvider({
+        'src/index.ts':
+          "export { default as BoardServiceProvider } from './provider.ts';\nexport { LIMIT } from './limits.ts';\n",
+        'src/provider.ts': `export default class {\n  static {\n    globalThis.console.log('${PROVIDER}');\n  }\n}\n`,
+        'src/other/provider.ts': "export default ['client-other-marker', Math.random()];\n",
+        'src/views/Index.tsx': `import { LIMIT } from '${NAME}';\nimport other from '../other/provider.ts';\nexport default () => [other, LIMIT];\n`,
+      }),
+      'src/provider.ts',
+      PROVIDER_WHAT,
+      PROVIDER,
+    );
+  });
+
   it('a provider that the entry passes on from another package', async () => {
     const { root } = workspace(
       withProvider({
@@ -630,6 +714,19 @@ describe('server code of a package in the browser', () => {
     );
   });
 });
+
+/** Runs the build and keeps what Vite's logger is told to warn about. */
+async function warned(fixture: Fixture, config: InlineConfig = {}): Promise<string[]> {
+  const warnings: string[] = [];
+  const logger = createLogger('silent');
+  const { root } = workspace(fixture);
+  const keep = (message: string) => void warnings.push(message);
+  const customLogger = { ...logger, warn: keep, warnOnce: keep };
+
+  expect(await run(root, {}, { logLevel: 'warn', customLogger, ...config })).toBeUndefined();
+
+  return warnings;
+}
 
 describe('what a package’s browser code may still use', () => {
   it('import type and import { type … } of a mail view and a provider', async () => {
@@ -811,6 +908,41 @@ describe('what a package’s browser code may still use', () => {
     );
   });
 
+  it('source maps that name an app file with the provider’s base name, and no value of the provider’s file', async () => {
+    const { root } = workspace({
+      ...withProvider({ 'src/views/Index.tsx': `import { LIMIT } from '${NAME}';\nexport default () => LIMIT;\n` }),
+      appFiles: {
+        'modules/demo/views/Home.tsx': "import { name } from '../provider.ts';\nexport default () => name;\n",
+        'modules/demo/provider.ts': "export const name = ['client-app-marker', Math.random()];\n",
+      },
+    });
+
+    expect(await run(root, {}, { build: { sourcemap: true } })).toBeUndefined();
+    expect(carries(root, 'client-app-marker')).not.toEqual([]);
+    expect(carries(root, PROVIDER)).toEqual([]);
+  });
+
+  it('a second name for a provider class that the bundler drops', async () => {
+    await built(
+      withProvider({
+        'src/provider.ts': `class Board {\n  static config = ['${PROVIDER}'];\n}\nexport const BoardServiceProvider = Board;\n`,
+        'src/views/Index.tsx': `import { LIMIT } from '${NAME}';\nexport default () => LIMIT;\n`,
+      }),
+      'client-limit-marker',
+    );
+  });
+
+  it('a provider taken out of an object warns that it is not checked', async () => {
+    const warnings = await warned(
+      withProvider({
+        'src/provider.ts':
+          'const registry = { BoardServiceProvider: class {} };\nexport const { BoardServiceProvider } = registry;\n',
+      }),
+    );
+
+    expect(warnings).toEqual([expect.stringContaining('BoardServiceProvider, but its code cannot be found')]);
+  });
+
   it('source maps without the sources’ text', async () => {
     const { root } = workspace(
       withProvider({ 'src/views/Index.tsx': "import { PREFIX } from '../provider.ts';\nexport default () => PREFIX;\n" }),
@@ -822,19 +954,6 @@ describe('what a package’s browser code may still use', () => {
     expect(carries(root, 'client-prefix-marker')).not.toEqual([]);
     expect(carries(root, PROVIDER)).toEqual([]);
   });
-
-  /** Runs the build and keeps what Vite's logger is told to warn about. */
-  async function warned(fixture: Fixture, config: InlineConfig = {}): Promise<string[]> {
-    const warnings: string[] = [];
-    const logger = createLogger('silent');
-    const { root } = workspace(fixture);
-    const keep = (message: string) => void warnings.push(message);
-    const customLogger = { ...logger, warn: keep, warnOnce: keep };
-
-    expect(await run(root, {}, { logLevel: 'warn', customLogger, ...config })).toBeUndefined();
-
-    return warnings;
-  }
 
   const missing: Fixture = { field: { providers: ['MissingProvider'] }, files: { 'src/index.ts': 'export {};\n' } };
 

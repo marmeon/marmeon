@@ -23,8 +23,8 @@ export interface ServerFile {
 export interface ServerExport extends ServerFile {
   /** The name the file exports it under. */
   readonly name: string;
-  /** The name of the declaration in the file, when it has one. */
-  readonly local?: string;
+  /** The names the file declares it under, its own and those it is a second name of; none for an anonymous default export. */
+  readonly locals: readonly string[];
   /** The top-level names of the file's source: the bundler gives none of them to another declaration of the file. */
   readonly bindings: ReadonlySet<string>;
 }
@@ -67,7 +67,7 @@ export function mailViewScript(
 interface Declaration {
   readonly file: string;
   readonly name: string;
-  readonly local?: string;
+  readonly locals: readonly string[];
 }
 
 /** Where `file` declares what it exports as `name`, followed through re-exports, into other packages too. */
@@ -82,13 +82,15 @@ async function declaration(
   // Ends cycles of re-exports.
   if (visited.has(key)) return undefined;
   visited.add(key);
-  let module: ReturnType<typeof parseSync>['module'];
+  let parsed: ReturnType<typeof parseSync>;
 
   try {
-    module = parseSync(file, readFileSync(file, 'utf8')).module;
+    parsed = parseSync(file, readFileSync(file, 'utf8'));
   } catch {
     return undefined;
   }
+
+  const { module, program } = parsed;
 
   const follow = async (specifier: string, wanted: string): Promise<Declaration | undefined> => {
     // Vite's resolver warns about a Node module in browser code, and nothing here imports one.
@@ -105,6 +107,46 @@ async function declaration(
 
     return opened === undefined ? undefined : declaration(opened, wanted, resolve, visited);
   };
+  const imported = (local: string) => {
+    for (const statement of module.staticImports) {
+      const binding = statement.entries.find((candidate) => candidate.localName.value === local);
+
+      if (binding) return { from: statement.moduleRequest.value, ...binding.importName };
+    }
+
+    return undefined;
+  };
+  /** The declaration behind a top-level name of the file: an import, or a variable that is a second name for another. */
+  const behind = async (local: string | undefined): Promise<Declaration | undefined> => {
+    const locals: string[] = [];
+
+    for (let at = local; at !== undefined && !locals.includes(at);) {
+      // `import x from …; export default x`: the declaration is in the imported file.
+      const source = imported(at);
+
+      if (source) {
+        if (source.kind === 'NamespaceObject') return undefined;
+
+        return follow(source.from, source.kind === 'Default' ? 'default' : source.name!);
+      }
+
+      locals.push(at);
+      const value = initialiser(program, at);
+
+      // Taken out of an object or an array: which declaration that is cannot be told.
+      if (value === 'pattern') return undefined;
+
+      if (value?.type === 'MemberExpression' && value.object.type === 'Identifier' && value.property.type === 'Identifier') {
+        const namespace = imported(value.object.name);
+
+        if (namespace?.kind === 'NamespaceObject' && !value.computed) return follow(namespace.from, value.property.name);
+      }
+
+      at = value?.type === 'Identifier' ? value.name : undefined;
+    }
+
+    return { file, name, locals };
+  };
   const entries = module.staticExports.flatMap((statement) => statement.entries);
 
   for (const entry of entries) {
@@ -119,19 +161,7 @@ async function declaration(
       return follow(entry.moduleRequest.value, entry.importName.name!);
     }
 
-    const local = entry.localName.name ?? undefined;
-
-    // `import x from …; export default x`: the declaration is in the imported file.
-    for (const statement of module.staticImports) {
-      const binding = statement.entries.find((imported) => imported.localName.value === local);
-
-      if (binding === undefined) continue;
-      if (binding.importName.kind === 'NamespaceObject') return undefined;
-
-      return follow(statement.moduleRequest.value, binding.importName.kind === 'Default' ? 'default' : binding.importName.name!);
-    }
-
-    return { file, name, ...(local === undefined ? {} : { local }) };
+    return behind(entry.localName.name ?? undefined);
   }
 
   // `export *` never carries the default export.
@@ -142,6 +172,37 @@ async function declaration(
     const found = await follow(entry.moduleRequest.value, name);
 
     if (found) return found;
+  }
+
+  return undefined;
+}
+
+type Program = ReturnType<typeof parseSync>['program'];
+
+/** Whether a destructuring pattern binds `name`. */
+function binds(pattern: unknown, name: string): boolean {
+  if (typeof pattern !== 'object' || pattern === null) return false;
+  const node = pattern as { type?: string; name?: unknown; value?: unknown };
+
+  if (node.type === 'Identifier') return node.name === name;
+  // The key of a property names what is taken, not what is bound.
+  if (node.type === 'Property') return binds(node.value, name);
+
+  return Object.values(node).some((child) => binds(child, name));
+}
+
+/** What the top-level variable `name` is set to, or `'pattern'` when it is one of a destructuring. */
+function initialiser(program: Program, name: string) {
+  for (const statement of program.body) {
+    const node = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+
+    if (node?.type !== 'VariableDeclaration') continue;
+
+    for (const { id, init } of node.declarations) {
+      if (id.type !== 'Identifier') {
+        if (binds(id, name)) return 'pattern';
+      } else if (id.name === name) return init;
+    }
   }
 
   return undefined;
@@ -187,7 +248,7 @@ export async function serverExports(
 ): Promise<ServerExports> {
   const files = new Map<string, ServerExport[]>();
   const missing: { package: string; provider: string }[] = [];
-  const add = ({ file, name, local }: Declaration, server: ServerFile) => {
+  const add = ({ file, name, locals }: Declaration, server: ServerFile) => {
     const known = files.get(file) ?? [];
 
     if (known.some((other) => other.name === name)) return;
@@ -199,10 +260,7 @@ export async function serverExports(
       // Gone since it was parsed: no name of it can be excluded.
     }
 
-    files.set(file, [
-      ...known,
-      { ...server, name, ...(local === undefined ? {} : { local }), bindings: topLevelNames(file, source) },
-    ]);
+    files.set(file, [...known, { ...server, name, locals, bindings: topLevelNames(file, source) }]);
   };
 
   for (const p of packages) {
@@ -253,18 +311,18 @@ export function ships(server: ServerExport, id: string, module: Rolldown.Rendere
  * Whether the rendered code declares the export at its top level, also as the bundler renames it (`local$1`). A class that only
  * a side effect of it keeps is in no export list. An anonymous default export gets a name ending in `_default`.
  */
-function declares(code: string | null, { name, local, bindings }: ServerExport): boolean {
-  if (code === null || (local === undefined && name !== 'default')) return false;
+function declares(code: string | null, { name, locals, bindings }: ServerExport): boolean {
+  if (code === null || (locals.length === 0 && name !== 'default')) return false;
   const renamed = (found: string) => {
-    if (local === undefined) {
+    if (locals.length === 0) {
       // `import_…` and `require_…` are the bundler's names for a CommonJS module.
       const base = found.replace(/\$\d+$/, '');
 
       return base.endsWith('_default') && !bindings.has(base) && !/^(?:import|require)_/.test(base);
     }
 
-    return !bindings.has(found) && found.startsWith(`${local}$`) && /^\d+$/.test(found.slice(local.length + 1));
+    return !bindings.has(found) && locals.some((local) => found.replace(/\$\d+$/, '') === local);
   };
 
-  return [...topLevelNames('rendered.js', code)].some((found) => found === local || renamed(found));
+  return [...topLevelNames('rendered.js', code)].some((found) => locals.includes(found) || renamed(found));
 }
