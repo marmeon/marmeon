@@ -102,6 +102,7 @@
   "devDependencies": {
     "marmeon": "workspace:*",
     "@marmeon/database": "workspace:*",
+    "@marmeon/log": "workspace:*",
     "@marmeon/notifications": "workspace:*",
     "@marmeon/redis": "workspace:*",
     "@marmeon/router": "workspace:*",

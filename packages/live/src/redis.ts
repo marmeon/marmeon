@@ -145,7 +145,7 @@ export class RedisLiveBackend implements LiveBackend {
       // Guarded: a throw (or a rejection) must not reach the connection's subscribe callback or become an unhandled rejection.
       guardedLog(() =>
         this.#logger.warn('A live message that is not one was published on the live channel; ignored', {
-          channel: this.#channel,
+          liveChannel: this.#channel,
         }),
       );
 

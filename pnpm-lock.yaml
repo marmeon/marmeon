@@ -966,6 +966,9 @@ importers:
       '@marmeon/database':
         specifier: workspace:*
         version: link:../database
+      '@marmeon/log':
+        specifier: workspace:*
+        version: link:../log
       '@marmeon/notifications':
         specifier: workspace:*
         version: link:../notifications
@@ -1272,6 +1275,9 @@ importers:
       '@marmeon/encryption':
         specifier: workspace:*
         version: link:../encryption
+      '@marmeon/log':
+        specifier: workspace:*
+        version: link:../log
       '@marmeon/queue':
         specifier: workspace:*
         version: link:../queue

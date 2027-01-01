@@ -148,7 +148,7 @@ export class ErrorReports {
 
   /**
    * Logs the error and passes the masked view to every reporter. Returns at once; a log sink that throws, or whose `error()` returns a rejected promise, does not stop the reporters, and a `report()` called from inside its own log line skips that line (so does one from code the logger starts while it writes, such as a transport or a flush timer). `log` is the log line when the caller has a better one
-   * than the error's message (`{ message, fields }`, masked here), or `false` when it said the error to the user already. `bindings` are fields of the framework (`job`, `task` …) that a call's context cannot carry: the line is written through a child logger bound with them.
+   * than the error's message (`{ message, fields }`, masked here), or `false` when it said the error to the user already. `bindings` are the framework's own fields (`channel`, `job`, `task` …): the line is written through a child logger bound with them, because in `fields` such a key may be renamed or lose to a binding of the app's logger.
    */
   report(
     error: unknown,

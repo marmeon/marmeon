@@ -105,7 +105,7 @@ export class LiveBroadcaster implements Broadcaster {
           // The change is committed; its hint is lost — a tab that reconnects later still compares sequences.
           guardedLog(() =>
             this.#logger.error(`A live hint on "${name}" could not be sent`, {
-              channel: name,
+              liveChannel: name,
               exception: this.#redactor.text(errorText(error)),
             }),
           );

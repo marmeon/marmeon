@@ -843,8 +843,8 @@ export class Scheduler {
               context: { task: task.name },
               log: {
                 message: `Failed: ${name}`,
-                bindings: { task: name },
-                fields: { channel: 'schedule', exception },
+                bindings: { channel: 'schedule', task: name },
+                fields: { exception },
               },
             });
           } else {

@@ -1848,7 +1848,7 @@ describe('an error that cannot be printed still gets its log line', () => {
     expect(logged).toEqual([
       {
         message: 'A live hint on "users.1" could not be sent',
-        context: { channel: 'users.1', exception: text },
+        context: { liveChannel: 'users.1', exception: text },
       },
     ]);
   });
