@@ -46,6 +46,7 @@ import {
   writeManifest,
 } from './discover.ts';
 import type { NodeAnswer, NodeQuestions } from './ask-node.ts';
+import { importModule } from './import-package.ts';
 import {
   ExportsRefusal,
   findFoundPackage,
@@ -7428,6 +7429,313 @@ console.log(JSON.stringify(out));
         expect(existsSync(marker)).toBe(true);
       },
     );
+
+    /** The text of the one line about `at`, the folder Node takes instead of the app's copy. */
+    const otherCopy = (at: string, copy = 'node_modules/@acme/dep', name = 'Svc') =>
+      `@acme/svc: ${name} gets "@acme/dep" from your app (${copy}), but Node resolves it from the package to ${at}. Where the package imports it, "instanceof" and private fields do not match your app's objects. Use one version of "@acme/dep", and of its own peers, in the app and the package (docs/package-publishing.md#one-copy-of-a-framework-package).`;
+    const IN_PACKAGE = '../../packages/svc/node_modules/@acme/dep';
+    const load = (root: string) => loadDiscoveredPackages({ root, conditions: PROD });
+
+    /** The workspace, its package importing the peer; `copy` is the folder in the package's own node_modules. */
+    function importing({ imports = true, below = '' } = {}) {
+      const made = workspace(true, below);
+      const top = dirname(dirname(made.root));
+      const svcDir = join(top, 'packages/svc');
+      const copy = join(svcDir, 'node_modules/@acme/dep');
+
+      if (imports)
+        writeFileSync(join(svcDir, 'index.js'), "import { Dep } from '@acme/dep';\nexport class Svc {}\nexport { Dep };\n");
+
+      return { ...made, top, svcDir, copy, appCopy: join(made.root, 'node_modules/@acme/dep') };
+    }
+
+    const peersIn = (root: string) =>
+      generateManifest({ root, conditions: PROD }).manifest.injections.flatMap((entry) => ('peers' in entry ? entry.peers! : []));
+
+    const recorded = (manifest: string) =>
+      (JSON.parse(manifest) as { injections: { peers?: unknown[] }[] }).injections.flatMap((entry) => entry.peers ?? []);
+
+    /** Writes the manifest of the app as it is now, without loading a module, and returns its text. */
+    function writtenManifest(root: string): string {
+      writeManifest({ root, conditions: PROD });
+
+      return readFileSync(manifestPath(root, PROD), 'utf8');
+    }
+
+    it("names both copies when the workspace package has its own copy, and keeps binding the app's", async () => {
+      const { root, devMarker, appMarker, svcDir, appCopy } = importing();
+      const loaded = await load(root);
+
+      expect(loaded.warning).toBe(otherCopy(IN_PACKAGE));
+      const svcModule = (await import(pathToFileURL(join(svcDir, 'index.js')).href)) as {
+        Svc: { inject: unknown[] };
+        Dep: unknown;
+      };
+      const appModule = (await import(pathToFileURL(join(appCopy, 'index.js')).href)) as { Dep: unknown };
+
+      expect(svcModule.Svc.inject[0]).toBe(appModule.Dep);
+      expect(svcModule.Dep).not.toBe(appModule.Dep);
+      expect(existsSync(devMarker)).toBe(true);
+      expect(existsSync(appMarker)).toBe(true);
+    });
+
+    it.each([
+      ['in the workspace root', '', (top: string) => top, '../../node_modules/@acme/dep'],
+      ['above the workspace', 'ws', (top: string) => dirname(top), '../../../node_modules/@acme/dep'],
+    ])('names a copy %s', async (_, below, holder, shown) => {
+      const { root, top, copy } = importing({ below });
+
+      rmSync(copy, { recursive: true });
+      dependency(join(holder(top), 'node_modules/@acme/dep'), '@acme/dep', join(top, 'other-ran'));
+
+      expect((await load(root)).warning).toBe(otherCopy(shown));
+    });
+
+    it("names a folder without a package.json in the package's own node_modules", async () => {
+      const { root, copy } = importing({ imports: false });
+
+      rmSync(join(copy, 'package.json'));
+
+      expect((await load(root)).warning).toBe(otherCopy(IN_PACKAGE));
+    });
+
+    it("passes over an empty folder of the name, as `require` does, to the app's copy further out", async () => {
+      const { root, top, copy, appCopy } = importing({ imports: false });
+
+      rmSync(copy, { recursive: true });
+      mkdirSync(copy, { recursive: true });
+      mkdirSync(join(top, 'node_modules/@acme'), { recursive: true });
+      renameSync(appCopy, join(top, 'node_modules/@acme/dep'));
+
+      expect(peersIn(root)).toHaveLength(1);
+      expect((await load(root)).warning).toBeUndefined();
+    });
+
+    it.each([
+      [
+        "the package's folder links to the app's copy",
+        ({ copy, appCopy }: ReturnType<typeof importing>) => symlinkSync(appCopy, copy, 'dir'),
+      ],
+      [
+        'both find one hoisted copy',
+        ({ top, appCopy }: ReturnType<typeof importing>) => {
+          mkdirSync(join(top, 'node_modules/@acme'), { recursive: true });
+          renameSync(appCopy, join(top, 'node_modules/@acme/dep'));
+        },
+      ],
+    ])('says nothing when %s', async (_, arrange) => {
+      const made = importing();
+
+      rmSync(made.copy, { recursive: true });
+      arrange(made);
+
+      expect(peersIn(made.root)).toHaveLength(1);
+      expect((await load(made.root)).warning).toBeUndefined();
+    });
+
+    it.each([
+      ['Node finds no copy from the package', () => undefined],
+      [
+        'the folder is a dangling link and nothing lies further out',
+        (copy: string) => symlinkSync(join(copy, '../gone'), copy, 'dir'),
+      ],
+    ])('says nothing when %s', async (_, arrange) => {
+      const { root, copy } = importing({ imports: false });
+
+      rmSync(copy, { recursive: true });
+      arrange(copy);
+
+      expect(peersIn(root)).toHaveLength(1);
+      expect((await load(root)).warning).toBeUndefined();
+    });
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+      'says nothing when the copy cannot be looked into',
+      async () => {
+        const { root, copy } = importing({ imports: false });
+
+        chmodSync(copy, 0o000);
+        onTestFinished(() => chmodSync(copy, 0o755));
+
+        expect(peersIn(root)).toHaveLength(1);
+        expect((await load(root)).warning).toBeUndefined();
+      },
+    );
+
+    it('says nothing for a class with an injection list of its own', async () => {
+      const { root, svcDir } = importing();
+
+      writeFileSync(
+        join(svcDir, 'index.js'),
+        "import { Dep } from '@acme/dep';\nexport class Svc {\n  static inject = [Dep];\n}\n",
+      );
+
+      expect(peersIn(root)).toHaveLength(1);
+      expect((await load(root)).warning).toBeUndefined();
+    });
+
+    it('says nothing for an installed package that lists the peer', async () => {
+      const { root, marker } = appWith({ peerDependencies: { '@acme/dep': '1.0.0' } });
+
+      dependency(join(root, 'node_modules/@acme/svc/node_modules/@acme/dep'), '@acme/dep', marker, { version: '2.0.0' });
+
+      expect(peersIn(root)).toEqual([]);
+      expect((await load(root)).warning).toBeUndefined();
+    });
+
+    it('says one line for each class, however many of its parameters come from the peer', async () => {
+      const { root, svcDir } = importing();
+
+      writeFileSync(
+        join(svcDir, 'index.js'),
+        "import { Dep } from '@acme/dep';\nexport class Svc {}\nexport class Other {}\nexport { Dep };\n",
+      );
+      writeFileSync(
+        join(svcDir, 'index.d.ts'),
+        "import { Dep } from '@acme/dep';\nexport declare class Svc {\n    constructor(a: Dep, b: Dep);\n}\nexport declare class Other {\n    constructor(d: Dep);\n}\n",
+      );
+
+      expect((await load(root)).warning).toBe(
+        `${otherCopy(IN_PACKAGE)}\n${otherCopy(IN_PACKAGE, 'node_modules/@acme/dep', 'Other')}`,
+      );
+    });
+
+    it("looks the peer up from the folder of the package's JavaScript", async () => {
+      const { root, top, svcDir } = importing({ imports: false });
+
+      mkdirSync(join(svcDir, 'dist'));
+      write(
+        svcDir,
+        {
+          name: '@acme/svc',
+          version: '1.0.0',
+          type: 'module',
+          main: 'dist/index.js',
+          types: 'dist/index.d.ts',
+          marmeon: {},
+          peerDependencies: { '@acme/dep': '1.0.0' },
+        },
+        {
+          'dist/index.js': 'export class Svc {}\n',
+          'dist/index.d.ts': "import { Dep } from '@acme/dep';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n",
+        },
+      );
+      dependency(join(svcDir, 'dist/node_modules/@acme/dep'), '@acme/dep', join(top, 'nested-ran'));
+
+      expect(peersIn(root)).toEqual([
+        { name: '@acme/dep', from: '../../packages/svc/dist', to: '../../packages/svc/dist/node_modules/@acme/dep' },
+      ]);
+      expect((await load(root)).warning).toBeUndefined();
+    });
+
+    it('records no peer for a name the workspace package lists in "dependencies" too', async () => {
+      const { root, svcDir } = importing();
+      const json = JSON.parse(readFileSync(join(svcDir, 'package.json'), 'utf8')) as object;
+
+      writeFileSync(join(svcDir, 'package.json'), JSON.stringify({ ...json, dependencies: { '@acme/dep': '1.0.0' } }));
+
+      expect(unresolvable(root)).toEqual([undefined]);
+      expect(peersIn(root)).toEqual([]);
+      expect((await load(root)).warning).toBeUndefined();
+    });
+
+    it('does not show the export name of a class when it is no identifier', async () => {
+      const { root, svcDir } = importing();
+
+      writeFileSync(
+        join(svcDir, 'index.js'),
+        "import { Dep } from '@acme/dep';\nclass Svc {}\nexport { Svc as 'read this', Dep };\n",
+      );
+      writeFileSync(
+        join(svcDir, 'index.d.ts'),
+        "import { Dep } from '@acme/dep';\ndeclare class Svc {\n    constructor(d: Dep);\n}\nexport { Svc as 'read this' };\n",
+      );
+
+      expect((await load(root)).warning).toBe(otherCopy(IN_PACKAGE, 'node_modules/@acme/dep', '(not shown)'));
+    });
+
+    it('says it once per process', async () => {
+      const { root, svcDir } = importing();
+
+      expect((await load(root)).warning).toBe(otherCopy(IN_PACKAGE));
+      const { Svc } = (await importModule(pathToFileURL(join(svcDir, 'index.js')).href).module) as { Svc: { inject?: unknown } };
+
+      // A class that has its list is passed over: without it, only the memory of what was said keeps the line back.
+      delete Svc.inject;
+      expect((await load(root)).warning).toBeUndefined();
+      expect(Svc.inject).toBeDefined();
+    });
+
+    it('says it when the copy appears after the manifest was written, without writing the manifest again', async () => {
+      const { root, copy, top } = importing();
+
+      rmSync(copy, { recursive: true });
+      const written = writtenManifest(root);
+
+      dependency(copy, '@acme/dep', join(top, 'late-ran'));
+      const loaded = await load(root);
+
+      expect(loaded.regenerated).toBe(false);
+      expect(loaded.warning).toBe(otherCopy(IN_PACKAGE));
+      expect(readFileSync(manifestPath(root, PROD), 'utf8')).toBe(written);
+    });
+
+    it('says it no more once the copy is gone, without writing the manifest again', async () => {
+      const { root, copy } = importing({ imports: false });
+      const written = writtenManifest(root);
+
+      expect(recorded(written)).toHaveLength(1);
+      rmSync(copy, { recursive: true });
+      const loaded = await load(root);
+
+      expect(loaded.regenerated).toBe(false);
+      expect(loaded.warning).toBeUndefined();
+      expect(readFileSync(manifestPath(root, PROD), 'utf8')).toBe(written);
+    });
+
+    it("stays fresh when a production install removes the link to the app's copy", async () => {
+      const { root, copy, appCopy } = importing({ imports: false });
+
+      rmSync(copy, { recursive: true });
+      symlinkSync(appCopy, copy, 'dir');
+      expect(recorded(writtenManifest(root))).toHaveLength(1);
+      rmSync(copy);
+      const loaded = await load(root);
+
+      expect(loaded.regenerated).toBe(false);
+      expect(loaded.warning).toBeUndefined();
+    });
+
+    it.each([
+      ['no list', 'x'],
+      ['an entry that is null', [null]],
+      ['a field that is no string', [{ name: '@acme/dep', from: 1, to: 'node_modules/@acme/dep' }]],
+    ])('counts a manifest with damaged peers as stale: %s', async (_, peers) => {
+      const { root } = importing();
+      const manifest = JSON.parse(writtenManifest(root)) as { injections: { peers?: unknown }[] };
+
+      manifest.injections[0]!.peers = peers;
+      writeFileSync(manifestPath(root, PROD), JSON.stringify(manifest));
+
+      expect((await load(root)).regenerated).toBe(true);
+    });
+
+    it("says nothing where the test's importer loaded the package", async () => {
+      const { root } = importing();
+      const key = Symbol.for('marmeon.test.import');
+      const registered = globalThis as Record<symbol, unknown>;
+
+      class Svc {}
+      class Dep {}
+
+      registered[key] = async () => ({ Svc, Dep });
+      onTestFinished(() => {
+        delete registered[key];
+      });
+
+      expect((await load(root)).warning).toBeUndefined();
+      expect(Object.hasOwn(Svc, 'inject')).toBe(true);
+    });
   });
 
   it('registers no provider of a package it resolves a class from, though that package declares one', async () => {

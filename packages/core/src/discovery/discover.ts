@@ -51,6 +51,7 @@ import {
   lookupPackage,
   isFile,
   lenientPackageJsonText,
+  nodeModulesSlot,
   nodeModulesWithin,
   NOT_SHOWN,
   packageJsonText,
@@ -86,7 +87,7 @@ import {
  * Bump when the manifest format changes, so old manifests are regenerated — also when what a manifest may list narrows: an older one
  * may name modules this core would not import.
  */
-const MANIFEST_VERSION = '11';
+const MANIFEST_VERSION = '12';
 const UNRESOLVABLE = Symbol.for('marmeon.injection.unresolvable');
 const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock'] as const;
 
@@ -208,6 +209,18 @@ interface PublicRef {
 /** `[module index, export name]` */
 type ExportRef = readonly [number, string];
 
+/**
+ * A peer a workspace package's class gets from the app: the start compares that copy with the one Node loads from `from`, the folder of
+ * the importing file, and `to` is the real folder of the bound copy, both relative to the app's real path, `/`-separated. It is not in
+ * `slots`: a production install removes a package's link to the app's copy, which would then count as a change although the outcome
+ * is the same. The start looks the name up again instead.
+ */
+interface PeerBinding {
+  readonly name: string;
+  readonly from: string;
+  readonly to: string;
+}
+
 export interface Manifest {
   readonly version: string;
   readonly hash: string;
@@ -216,7 +229,13 @@ export interface Manifest {
   /** Module files relative to the app root (`node_modules/.pnpm/…/dist/index.js`); everything else refers to them by index. */
   readonly modules: readonly string[];
   readonly injections: readonly (
-    | { readonly class: ExportRef; readonly inject: readonly ExportRef[]; readonly package: string }
+    | {
+        readonly class: ExportRef;
+        readonly inject: readonly ExportRef[];
+        readonly package: string;
+        /** The peers among the class's imports that a package of the workspace gets from the app. */
+        readonly peers?: readonly PeerBinding[];
+      }
     | { readonly class: ExportRef; readonly unresolvable: string; readonly package: string }
   )[];
   readonly providers: readonly ExportRef[];
@@ -590,6 +609,10 @@ function generateFor(
     // Handed on only when the whole list resolves: a class that cannot be built pulls nothing in.
     const resolved: Parameters<typeof enqueue>[] = [];
     const found = (...args: Parameters<typeof enqueue>) => void resolved.push(args);
+    const peers: PeerBinding[] = [];
+    const peer = (binding: PeerBinding) => {
+      if (!peers.some((other) => other.name === binding.name)) peers.push(binding);
+    };
     let scripted: ScriptFolder | undefined;
     const script = () =>
       (scripted ??= scriptFolder(pkg.dir, location.file, entry, () => {
@@ -625,6 +648,7 @@ function generateFor(
           where,
           bound,
           found,
+          peer,
           script,
           questions,
         });
@@ -632,7 +656,7 @@ function generateFor(
         return [moduleIndex(ref.url), ref.exportName];
       });
 
-      injections.push({ class: target, inject, package: pkg.name });
+      injections.push({ class: target, inject, package: pkg.name, ...(peers.length > 0 ? { peers } : {}) });
       for (const args of resolved) enqueue(...args);
     } catch (error) {
       if (!(error instanceof DiscoveryError)) throw error;
@@ -1551,6 +1575,8 @@ interface ResolveContext {
   /** The app's workspace: resolution does not look above it. */
   readonly bound: LookupBound;
   readonly questions: NodeQuestions;
+  /** Called for a peer a package of the workspace gets from the app. */
+  readonly peer: (binding: PeerBinding) => void;
   /** The real folder the importing file of the class being resolved lies in, or why none can be taken. Worked out at the first import by a package name, once per class. */
   readonly script: () => ScriptFolder;
 }
@@ -1855,13 +1881,14 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
       const { self, importer } = selfReference(packageName, context.script, pkg, where, context.nearer, context.bound.limit);
       // Security invariant: discovery resolves only what the owner declares: it lists the package in `dependencies`,
       // `optionalDependencies` or `peerDependencies` (a dev link or a hoisted neighbour is not there in an install), or the package
-      // is the owner itself. A peer of a workspace owner comes from the app, of an installed owner from beside it: a workspace
-      // owner's own node_modules also links its dev copy. Node's lookup inside the owner ends at the first folder of the name, the root's
-      // `node_modules` included (not for a peer of a workspace owner). That folder may be the owner itself (identity: its real path, decided
-      // before anything is read) or a copy, which is read strictly only when the owner lists the name. Beyond the owner, `lookupPackage`
-      // ends at the first folder of the name too; one without a package.json, or one that cannot be read, refuses the class. A name
-      // the owner does not list is refused without a lookup, unless it is the owner's own name (as `name` or as Node reads it), which
-      // the lookup may find.
+      // is the owner itself. A peer of a workspace owner comes from the app, of an installed owner from beside it: a workspace owner's
+      // own node_modules also links its dev copy. Node may load another copy for the owner; the app's is bound all the same, and the
+      // start warns where it derived the list. Node's lookup inside the owner ends at the first folder of the name, the root's
+      // `node_modules` included (not for a peer of a workspace owner). That folder may be the owner itself (identity: its real path,
+      // decided before anything is read) or a copy, which is read strictly only when the owner lists the name. Beyond the owner,
+      // `lookupPackage` ends at the first folder of the name too; one without a package.json, or one that cannot be read, refuses the
+      // class. A name the owner does not list is refused without a lookup, unless it is the owner's own name (as `name` or as Node reads
+      // it), which the lookup may find.
       const listed = listsAtRunTime(pkg, packageName);
       const unlisted = () =>
         new DiscoveryError(
@@ -1972,6 +1999,15 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
 
           context.reached.set(found.dir, found);
           home = found;
+        }
+
+        if (peerOnly && !installed) {
+          const from = relative(context.bound.app, importer);
+          const to = relative(context.bound.app, found.dir);
+
+          // Another drive on Windows has no relative path, and the manifest holds no absolute one.
+          if (!isAbsolute(from) && !isAbsolute(to))
+            context.peer({ name: packageName, from: from.split(sep).join('/'), to: to.split(sep).join('/') });
         }
       }
 
@@ -2335,6 +2371,52 @@ function bindsInside(root: string, manifest: Manifest, folders: readonly string[
   );
 }
 
+/** Whether every `peers` of the injections is what generation writes; such a list that is not makes the manifest stale. */
+function peersFresh(manifest: Manifest): boolean {
+  if (!Array.isArray(manifest.injections)) return false;
+
+  return (manifest.injections as readonly unknown[]).every((entry) => {
+    const peers = (entry as { peers?: unknown } | null)?.peers;
+
+    return (
+      peers === undefined ||
+      (Array.isArray(peers) &&
+        peers.every((peer: unknown) => {
+          const { name, from, to } = (peer ?? {}) as Partial<PeerBinding>;
+
+          return typeof name === 'string' && typeof from === 'string' && typeof to === 'string';
+        }))
+    );
+  });
+}
+
+/**
+ * The first folder `node_modules/<name>` on Node's way up from `from`: where it is and its real path; `'unknown'` when it cannot be
+ * looked into, `undefined` when there is none. Neither the workspace limit nor distrust ends the way: the folder is only compared, never
+ * read or bound. A folder that cannot be looked into says nothing: after a production install the way may go up to the root of the file
+ * system, and an unreadable folder there would warn in a healthy app. A folder with neither a package.json nor an `index.js` is passed
+ * over: `require` goes on behind it, and an `import` of the bare name fails there. An `import` of a subpath loads a file from such a
+ * folder; that copy goes unreported.
+ */
+function nodeCopy(name: string, from: string): { at: string; real: string } | 'unknown' | undefined {
+  for (let dir = from; ; dir = dirname(dir)) {
+    const slot = nodeModulesSlot(dir, name);
+
+    if (slot.kind === 'shadowed' && slot.code !== undefined) return 'unknown';
+    if (slot.kind !== 'none') {
+      const at = slot.kind === 'package' ? dirname(slot.file) : slot.at;
+
+      try {
+        if (slot.kind === 'package' || isFile(join(at, 'index.js'))) return { at, real: realpathSync.native(at) };
+      } catch {
+        return 'unknown';
+      }
+    }
+
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
 /**
  * Whether what the lookup sees at every folder in `slots` is what it saw. A folder that held a package and is gone counts as unchanged,
  * unless the manifest binds a class to something in it or Node now finds another copy further out; a folder that cannot be looked at is not gone. False when `slots` or `slotStates` is not what
@@ -2560,8 +2642,9 @@ export interface DiscoveredPackages {
   readonly regenerated: boolean;
   /**
    * One line per notice: an out-of-date manifest that cannot be written (the packages were discovered in memory: run `marmeon build` or
-   * `marmeon discover` where it can write, e.g. in the image's build stage), and, once per process, each package whose dependency is
-   * installed but out of reach of discovery. The app logs it.
+   * `marmeon discover` where it can write, e.g. in the image's build stage), and, once per process, why a start took the lists of other
+   * conditions, each package whose dependency is installed but out of reach of discovery, and each injected peer of which Node finds
+   * another copy. The app logs it.
    */
   readonly warning?: string;
 }
@@ -2713,6 +2796,8 @@ const warned = new Set<string>();
 const warnedDropped = new Set<string>();
 /** Manifest files a variant that was not taken was reported for: once per process too. */
 const warnedFailed = new Set<string>();
+/** Manifest files the second copies of a peer were reported for. */
+const warnedPeers = new Set<string>();
 
 /**
  * Loads the manifest — regenerating it first if dependencies or conditions changed,
@@ -2752,6 +2837,7 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     !watchedFresh(options.root, view) ||
     !sourcesFresh(options.root, view) ||
     !foldersFresh(options.root, view) ||
+    !peersFresh(view) ||
     !slotsFresh(options.root, view) ||
     // Last: a manifest that is stale anyway asks Node nothing. Main lists taken in place of a variant are asked about too: a file only a
     // hook made valid must not load where Node does not name it.
@@ -2910,13 +2996,33 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     }
   }
 
+  const otherCopies: { owner: string; className: string; name: string; bound: string; at: string }[] = [];
+  const app = realRoot(options.root);
+
   for (const entry of manifest!.injections) {
     const target = resolve(entry.class);
 
     // Own lists win: an explicit `static inject` or one embedded by `marmeon package:build`.
     if (Object.hasOwn(target, 'inject')) continue;
-    if ('inject' in entry) target.inject = entry.inject.map(resolve);
-    else target[UNRESOLVABLE] ??= entry.unresolvable;
+    if (!('inject' in entry)) {
+      target[UNRESOLVABLE] ??= entry.unresolvable;
+      continue;
+    }
+
+    target.inject = entry.inject.map(resolve);
+
+    // The test's module runner dedupes to the app's copy only the required peers of the framework and "marmeon" packages the app lists in
+    // `dependencies` or `devDependencies` (adapterPeers of @marmeon/vite), so a routed module is not compared: a second copy of any other
+    // peer, an optional one included, goes unreported there.
+    if (routed[entry.class[0]] || warnedPeers.has(path)) continue;
+
+    for (const { name, from, to } of entry.peers ?? []) {
+      const copy = nodeCopy(name, resolvePath(app, from));
+      const bound = resolvePath(app, to);
+
+      if (copy !== undefined && copy !== 'unknown' && copy.real !== bound)
+        otherCopies.push({ owner: entry.package, className: entry.class[1], name, bound, at: copy.at });
+    }
   }
 
   const lines: string[] = [];
@@ -2942,6 +3048,22 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
   if (dropped.length > 0 && !warnedDropped.has(path)) {
     warnedDropped.add(path);
     lines.push(...dropped.map((line) => printable(line)));
+  }
+
+  if (otherCopies.length > 0) {
+    warnedPeers.add(path);
+    const bound = { app, limit: limit ?? workspaceRoot(options.root) };
+
+    for (const { owner, className, name, bound: copy, at } of otherCopies) {
+      const shown = SHOWN_KEY.test(className) ? className : NOT_SHOWN;
+
+      lines.push(
+        printable(
+          `${owner}: ${shown} gets ${shownName(name)} from your app (${shownFolder(bound, copy)}), but Node resolves it from the package to ${shownFolder(bound, at)}. ` +
+            `Where the package imports it, "instanceof" and private fields do not match your app's objects. Use one version of ${shownName(name)}, and of its own peers, in the app and the package (docs/package-publishing.md#one-copy-of-a-framework-package).`,
+        ),
+      );
+    }
   }
 
   const warning = lines.length > 0 ? lines.join('\n') : undefined;
