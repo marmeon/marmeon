@@ -1119,8 +1119,8 @@ export class QueueManager implements Queue {
 
     if (!taken) {
       this.#deps.logger
-        .child({ dispatched: record.job, unique: unique.key })
-        .debug(`Not queued: ${record.job} with the unique key "${unique.key}" is queued already`);
+        .child({ dispatched: record.job })
+        .debug(`Not queued: ${record.job} is queued already with the same unique key`);
 
       return undefined;
     }

@@ -133,6 +133,20 @@ export function kindOf(value: unknown): string {
   return value === null ? 'null' : typeof value;
 }
 
+/**
+ * What a value is, in words for a message (`a list`, `an object`, `null`): never the value, which may hold personal data.
+ * @internal
+ */
+export function describeKind(value: unknown): string {
+  return Array.isArray(value)
+    ? 'a list'
+    : value === null
+      ? 'null'
+      : value === undefined
+        ? 'undefined'
+        : `${typeof value === 'object' ? 'an' : 'a'} ${typeof value}`;
+}
+
 /** What to say of a value that is no span above zero — never the value of an object, which may hold a secret. */
 function notSpan(value: unknown): string {
   if (typeof value === 'number') return String(value);

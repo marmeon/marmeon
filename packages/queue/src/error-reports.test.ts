@@ -1,4 +1,5 @@
 import { inspect } from 'node:util';
+import { Cache, CacheServiceProvider } from '@marmeon/cache';
 import {
   Clock,
   createApplication,
@@ -20,7 +21,15 @@ import { migrate } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
 import { QueueFake } from './fake.ts';
 import { JobPayloadError, TARGET_UNKNOWN } from './runner.ts';
-import { Queue, QueueServiceProvider, type JobContext, type JobPayload } from './index.ts';
+import {
+  JobFailed,
+  JobOnceBusyError,
+  Queue,
+  QueueServiceProvider,
+  withoutOverlapping,
+  type JobContext,
+  type JobPayload,
+} from './index.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
@@ -29,13 +38,19 @@ const SECRET = 'payload-secret-77';
 const reports: ErrorReport[] = [];
 /** Every line the app logs, with its fields. */
 const logged: string[] = [];
-const capture: Logger = {
-  debug() {},
-  info() {},
-  warn: (message, context) => void logged.push(`${message} ${JSON.stringify(context ?? {})}`),
-  error: (message, context) => void logged.push(`${message} ${JSON.stringify(context ?? {})}`),
-  child: () => capture,
+const captureWith = (bindings: Record<string, unknown>): Logger => {
+  const write = (message: string, context?: Record<string, unknown>) =>
+    void logged.push(`${message} ${JSON.stringify({ ...bindings, ...context })}`);
+
+  return {
+    debug: write,
+    info: write,
+    warn: write,
+    error: write,
+    child: (more) => captureWith({ ...bindings, ...more }),
+  };
 };
+const capture = captureWith({});
 /** Set: every report queues an alert job, as a reporter that pages someone through the queue would. */
 let alerting = false;
 
@@ -310,6 +325,83 @@ class NoteAnswered {
   handle(): void {}
 }
 
+/** The errors the `JobFailed` listeners got. */
+const failures: Error[] = [];
+
+class NoteFailed {
+  handle(event: JobFailed): void {
+    failures.push(event.error);
+  }
+}
+
+/** Their key function returns what the payload holds where a text belongs, as a cast or a JavaScript caller lets it. */
+class OverlapUserJob {
+  static readonly job = 'test.overlap-user';
+  static readonly schema = v.object({ user: v.object({ email: v.string() }) });
+  static readonly tries = 2;
+  static readonly backoff = [0];
+  static readonly middleware = [withoutOverlapping<typeof OverlapUserJob>((payload) => payload.user as never)];
+  handle(): void {}
+}
+
+class SealedOverlapUserJob {
+  static readonly job = 'test.sealed-overlap-user';
+  static readonly schema = OverlapUserJob.schema;
+  static readonly encrypted = true;
+  static readonly tries = 2;
+  static readonly backoff = [0];
+  static readonly middleware = OverlapUserJob.middleware;
+  handle(): void {}
+}
+
+const noKeys = [
+  { kind: 'an empty text', value: '' },
+  { kind: 'a list', value: ['ada@example.com'] },
+  { kind: 'null', value: null },
+  { kind: 'undefined', value: undefined },
+  { kind: 'a bigint', value: 7n },
+];
+
+class NoKeyJob {
+  static readonly job = 'test.no-key';
+  static readonly schema = v.object({ which: v.number() });
+  static readonly tries = 1;
+  static readonly middleware = [withoutOverlapping<typeof NoKeyJob>((payload) => noKeys[payload.which]!.value as never)];
+  handle(): void {}
+}
+
+class OnceJob {
+  static readonly job: string = 'test.once';
+  static readonly schema = v.object({ key: v.string() });
+  async handle(payload: JobPayload<typeof OnceJob>, job: JobContext): Promise<void> {
+    await job.once(payload.key, () => {});
+  }
+}
+
+class SealedOnceJob extends OnceJob {
+  static override readonly job = 'test.sealed-once';
+  static readonly encrypted = true;
+}
+
+/** Wraps the error of a busy `job.once` on its only try, so the worker takes it for a failure. */
+class WrappedOnceJob {
+  static readonly job: string = 'test.wrapped-once';
+  static readonly schema = OnceJob.schema;
+  static readonly tries = 1;
+  async handle(payload: JobPayload<typeof OnceJob>, job: JobContext): Promise<void> {
+    await job
+      .once(payload.key, () => {})
+      .catch((cause: unknown) => {
+        throw new Error('could not send', { cause });
+      });
+  }
+}
+
+class SealedWrappedOnceJob extends WrappedOnceJob {
+  static override readonly job = 'test.sealed-wrapped-once';
+  static readonly encrypted = true;
+}
+
 class Collecting implements ErrorReporter {
   static readonly inject = [Queue];
   readonly #queue: Queue;
@@ -332,7 +424,13 @@ async function boot(env: Record<string, string> = {}): Promise<Application & { c
     {
       root: tempDir('marmeon-queue-error-reports-'),
       discover: false,
-      providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider, ReportingProvider],
+      providers: [
+        DatabaseServiceProvider,
+        EncryptionServiceProvider,
+        CacheServiceProvider,
+        QueueServiceProvider,
+        ReportingProvider,
+      ],
       modules: [
         {
           name: 'test',
@@ -355,8 +453,15 @@ async function boot(env: Record<string, string> = {}): Promise<Application & { c
             PlainHookJob,
             AnswerJob,
             AnswerResultJob,
+            OverlapUserJob,
+            SealedOverlapUserJob,
+            NoKeyJob,
+            OnceJob,
+            SealedOnceJob,
+            WrappedOnceJob,
+            SealedWrappedOnceJob,
           ],
-          listeners: [listen(Answered, NoteAnswered)],
+          listeners: [listen(Answered, NoteAnswered), listen(JobFailed, NoteFailed)],
         },
       ],
     },
@@ -366,6 +471,7 @@ async function boot(env: Record<string, string> = {}): Promise<Application & { c
         DB_DRIVER: 'sqlite',
         DB_DATABASE: ':memory:',
         APP_KEY: KEY,
+        CACHE_DRIVER: 'memory',
         NODE_ENV: 'test',
         LOG_LEVEL: 'silent',
         ...env,
@@ -390,6 +496,7 @@ async function work(application: Application): Promise<void> {
 afterEach(() => {
   reports.length = 0;
   logged.length = 0;
+  failures.length = 0;
   alerting = false;
   followUp = false;
   schemaMode = 'dispatch';
@@ -654,6 +761,134 @@ describe('failed jobs and the error reporters', () => {
 
     expect(failed!.exception).toContain('is not valid JSON');
     expect(failed!.exception).toContain(SECRET);
+  });
+});
+
+describe('the keys of a job', () => {
+  const marker = () => `ada-${crypto.randomUUID()}@example.com`;
+
+  /** Runs `test` while another attempt holds the `job.once` key. */
+  async function whileBusy(application: Application, key: string, test: () => Promise<void>): Promise<void> {
+    const held = application.container.make(Cache).lock(`queue:once-lock:${key}`, 60);
+
+    expect(await held.get()).toBe(true);
+    try {
+      await test();
+    } finally {
+      await held.release();
+    }
+  }
+
+  it.each([
+    { name: 'an encrypted job', job: SealedOverlapUserJob },
+    { name: 'a plain job', job: OverlapUserJob },
+  ])('names only the kind of what a key function of withoutOverlapping() returned: $name', async (one) => {
+    await using application = await boot();
+    const email = marker();
+
+    await application.container.make(Queue).dispatch(one.job, { user: { email } });
+    await work(application);
+    const message = `withoutOverlapping() of ${one.job.job} needs a key that is a text that is not empty, not an object.`;
+    const [failed] = await application.container.make(QueueConnections).failed().all();
+
+    expect(logged).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(`Attempt 1 of 2 of ${one.job.job} failed, again in 0s: ${message}`),
+        expect.stringMatching(new RegExp(`^Failed ${one.job.job}`)),
+      ]),
+    );
+    expect(logged.find((line) => line.startsWith(`Failed ${one.job.job}`))).toContain(message);
+    expect(failed!.exception).toContain(message);
+    expect(reports).toMatchObject([{ error: { message } }]);
+    expect(failures.map((error) => error.message)).toEqual([message]);
+    expect(logged.join('\n')).not.toContain(email);
+    expect(failed!.exception).not.toContain(email);
+    expect(inspect([reports, failures], { depth: 8 })).not.toContain(email);
+  });
+
+  it.each(noKeys.map((one, which) => ({ ...one, which })))(
+    'says what a key function returned instead of a text: $kind',
+    async (one) => {
+      await using application = await boot();
+      await application.container.make(Queue).dispatch(NoKeyJob, { which: one.which });
+      await work(application);
+      const [failed] = await application.container.make(QueueConnections).failed().all();
+
+      expect(failed!.exception).toContain(
+        `withoutOverlapping() of test.no-key needs a key that is a text that is not empty, not ${one.kind}.`,
+      );
+    },
+  );
+
+  it.each([
+    { name: 'an encrypted job', job: SealedOnceJob },
+    { name: 'a plain job', job: OnceJob },
+  ])("leaves the busy job.once key out of the worker's release line: $name", async (one) => {
+    await using application = await boot();
+    const key = marker();
+
+    await application.container.make(Queue).dispatch(one.job, { key });
+    await whileBusy(application, key, () => work(application));
+    const line = `Released ${one.job.job}: job.once() found its key running in another attempt. It runs again in 5s, without using up a try. `;
+
+    expect(logged.filter((entry) => entry.startsWith('Released')).map((entry) => entry.slice(0, line.length))).toEqual([line]);
+    expect(logged.join('\n')).not.toContain(key);
+  });
+
+  it.each([
+    { name: 'an encrypted job', job: SealedOnceJob },
+    { name: 'a plain job', job: OnceJob },
+  ])('leaves the busy job.once key out of the error of a sync dispatch: $name', async (one) => {
+    await using application = await boot({ QUEUE_DRIVER: 'sync' });
+    const key = marker();
+    let error: unknown;
+
+    await whileBusy(application, key, async () => {
+      error = await application.container
+        .make(Queue)
+        .dispatch(one.job, { key })
+        .catch((thrown: unknown) => thrown);
+    });
+
+    expect(error).toBeInstanceOf(JobOnceBusyError);
+    expect((error as Error).message).toBe('job.once() found its key running in another attempt.');
+    expect(inspect(error, { showHidden: true })).not.toContain(key);
+    expect(logged.join('\n')).not.toContain(key);
+  });
+
+  it.each([
+    { name: 'an encrypted job', job: SealedWrappedOnceJob },
+    { name: 'a plain job', job: WrappedOnceJob },
+  ])('keeps the busy job.once key out of the failed job of an app that wraps the error: $name', async (one) => {
+    await using application = await boot();
+    const key = marker();
+
+    await application.container.make(Queue).dispatch(one.job, { key });
+    await whileBusy(application, key, () => work(application));
+    const [failed] = await application.container.make(QueueConnections).failed().all();
+
+    expect(failed!.exception).toContain('could not send');
+    expect(failed!.exception).toContain('job.once() found its key running in another attempt.');
+    expect(failed!.exception).not.toContain(key);
+    expect(logged.join('\n')).not.toContain(key);
+    expect(inspect([reports, failures], { depth: 8 })).not.toContain(key);
+  });
+
+  it.each([
+    { name: 'an encrypted job', job: SealedOnceJob },
+    { name: 'a plain job', job: OnceJob },
+  ])('leaves the unique key out of the line of a dispatch that is not queued: $name', async (one) => {
+    await using application = await boot();
+    const unique = marker();
+    const queue = application.container.make(Queue);
+
+    await queue.dispatch(one.job, { key: 'k' }, { unique });
+    await expect(queue.dispatch(one.job, { key: 'k' }, { unique })).resolves.toBeUndefined();
+
+    expect(logged.filter((entry) => entry.startsWith('Not queued'))).toEqual([
+      `Not queued: ${one.job.job} is queued already with the same unique key {"dispatched":"${one.job.job}"}`,
+    ]);
+    expect(logged.join('\n')).not.toContain(unique);
   });
 });
 
