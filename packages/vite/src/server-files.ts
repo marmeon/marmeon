@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { basename, extname, relative, resolve, sep } from 'node:path';
 import type { Plugin } from 'vite';
-import { fileOf, inlinedServerFiles, inlineLimit } from './inlined-files.ts';
+import { fileOf, inlinedServerFiles, inlineLimit, type Seen } from './inlined-files.ts';
 import { readings, serverCode, walkFiles, type ServerCode } from './server-code.ts';
 import type { ServerImportsOptions } from './server-imports.ts';
 
 /** What each wrapped `assetsInlineLimit` has let Vite inline. */
-const wrappers = new WeakMap<object, Set<string>>();
+const wrappers = new WeakMap<object, Seen>();
 
 /**
  * `marmeon:server-files` — refuses a build that writes a server file to the browser's assets, whatever named the file: every
@@ -16,7 +16,7 @@ const wrappers = new WeakMap<object, Set<string>>();
 export function serverFiles(options: Pick<ServerImportsOptions, 'serverModules'>): Plugin {
   let code: ServerCode | undefined;
   let root = '';
-  let seen = new Set<string>();
+  let seen: Seen = new Map();
   let preview = false;
   let published: string | undefined;
   let building = false;

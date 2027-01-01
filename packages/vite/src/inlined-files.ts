@@ -104,12 +104,52 @@ const needles = (text: string): readonly string[] => [bare(text), bare(unescaped
 const includesForm = (haystack: readonly string[], needle: readonly string[]) =>
   needle.some((form) => form !== '' && haystack.some((text) => text.includes(form)));
 
+/**
+ * Whether a `data:` URL of the output is the whole of one of these SVG texts. A client SVG that only holds it goes on before
+ * or after: the text does not follow the prefix, or a `<` follows it.
+ */
+const isPayload = (haystack: readonly string[], needle: readonly string[]) =>
+  needle.some((form) => {
+    const url = SVG_URL + form;
+
+    return (
+      form !== '' &&
+      haystack.some((text) => {
+        for (let at = text.indexOf(url); at !== -1; at = text.indexOf(url, at + 1))
+          if (text[at + url.length] !== '<') return true;
+
+        return false;
+      })
+    );
+  });
+
 /** Every `%XX` decoded once; a sequence that is none stays. */
 const decoded = (text: string) =>
   text.replace(/(?:%[\da-f]{2})+/gi, (run) => Buffer.from(run.replaceAll('%', ''), 'hex').toString());
 
-/** How `seen` records the text of an SVG, next to the base64 of every content. */
+/**
+ * Explained content (its base64, or `svg:` and a text of an SVG) with what explained it: a file's path or a virtual module's
+ * id, and whether it is a file. It outlives a rebuild of `vite build --watch`, which does not inline a cached module again.
+ */
+export type Seen = Map<string, Map<string, boolean>>;
+
+/** What explained content: a file, or a virtual module. */
+interface Source {
+  readonly id: string;
+  readonly isFile: boolean;
+}
+
 const seenForm = (form: string) => `svg:${form}`;
+
+/** The keys of `Seen` under which a content is found. */
+const keys = ({ payload, svg }: Carried): string[] => [
+  ...(payload === undefined ? [] : [payload]),
+  ...(svg ?? []).filter((form) => form !== '').map(seenForm),
+];
+
+const remember = (seen: Seen, carried: Carried, { id, isFile }: Source) => {
+  for (const key of keys(carried)) seen.set(key, (seen.get(key) ?? new Map<string, boolean>()).set(id, isFile));
+};
 
 type Limit = number | ((file: string, content: Buffer) => boolean | undefined);
 
@@ -117,18 +157,17 @@ type Limit = number | ((file: string, content: Buffer) => boolean | undefined);
  * `build.assetsInlineLimit` that keeps a server file a file of its own, so that its name refuses it, and otherwise answers
  * what Vite would answer with `limit`. The content of every client file it lets Vite inline goes into `seen`.
  */
-export function inlineLimit(limit: Limit, code: ServerCode, seen: Set<string>): Exclude<Limit, number> {
+export function inlineLimit(limit: Limit, code: ServerCode, seen: Seen): Exclude<Limit, number> {
   return (file, content) => {
     if (code.serverFile(file)) return false;
     const placeholder = content.length >= LFS.length && content.subarray(0, LFS.length).equals(LFS);
     const byDefault = content.length < VITE_LIMIT && !placeholder;
     const record = (inlines: unknown) => {
       if (!inlines) return;
-      seen.add(content.toString('base64'));
       // Vite rewrites an SVG it inlines, so another one that differs in quotes or line ends gives the same URL.
-      if (extname(file).toLowerCase() === '.svg') {
-        for (const form of needles(content.toString())) seen.add(seenForm(form));
-      }
+      const svg = extname(file).toLowerCase() === '.svg' ? needles(content.toString()) : [];
+
+      remember(seen, { payload: content.toString('base64'), svg }, { id: file, isFile: existsSync(file) });
     };
 
     if (typeof limit === 'function') {
@@ -182,7 +221,7 @@ export interface InlineInput {
   /** Set when the build publishes it. */
   readonly publicDir?: string | undefined;
   /** Takes what this check explains, too: a worker's bundle reaches the app's build as one asset, without its modules. */
-  readonly seen: Set<string>;
+  readonly seen: Seen;
 }
 
 /** The file on disk a module is read from; `undefined` for a virtual one. */
@@ -214,6 +253,14 @@ const sameBytes = (path: string, content: Buffer | undefined) => {
   } catch {
     return false;
   }
+};
+
+/** Whether the file is the SVG, which Vite rewrites: a copy may differ in quotes or line ends. */
+const sameSvg = (path: string, { svg }: Carried) => {
+  if (svg === undefined || extname(path).toLowerCase() !== '.svg') return false;
+  const content = read(path);
+
+  return content !== undefined && needles(content.toString()).some((form) => form !== '' && svg.includes(form));
 };
 
 const holds = (text: string, { payload, svg }: Carried) =>
@@ -270,18 +317,31 @@ export function inlinedServerFiles(input: InlineInput): InlineCheck {
 
   const isServer = (path: string, real = realOf(path)) => code.walkedFile(path, real) !== undefined || serverReals.has(real);
 
-  /** Remembers explained content for the build that takes this one's output. */
-  const explain = ({ payload, svg }: Carried) => {
-    if (payload !== undefined) seen.add(payload);
-    for (const form of svg ?? []) if (form !== '') seen.add(seenForm(form));
+  const carries = (path: string, carried: Carried) =>
+    sameBytes(path, carried.content) || sameSvg(path, carried) || holds(read(path)?.toString() ?? '', carried);
+  const inFile = (path: string, carried: Carried) => !isServer(path) && carries(path, carried);
+  const file = (id: string): Source => ({ id, isFile: true });
+
+  /**
+   * What an earlier check or `assetsInlineLimit` recorded, as long as it still holds: a file may since have gone, changed or
+   * become a server file. A virtual module has no file to look at and is taken at its word. The file is judged by its own
+   * path: a client file that a server folder links to stays the client file Vite inlined.
+   */
+  const recorded = (carried: Carried): Source | undefined => {
+    for (const key of keys(carried)) {
+      for (const [id, isFile] of seen.get(key) ?? []) {
+        if (!isFile || (existsSync(id) && code.serverFile(id) === undefined && carries(id, carried))) return { id, isFile };
+      }
+    }
+
+    return undefined;
   };
 
-  /** Whether the build itself publishes the content without a server file. */
-  const built = (carried: Carried): boolean => {
-    if (carried.payload !== undefined && seen.has(carried.payload)) return true;
-    if (carried.svg?.some((form) => form !== '' && seen.has(seenForm(form)))) return true;
-    const inFile = (path: string) =>
-      !isServer(path) && (sameBytes(path, carried.content) || holds(read(path)?.toString() ?? '', carried));
+  /** What of the build itself publishes the content without a server file. */
+  const built = (carried: Carried): Source | undefined => {
+    const known = recorded(carried);
+
+    if (known) return known;
 
     for (const id of moduleIds) {
       const path = fileOf(id);
@@ -289,35 +349,30 @@ export function inlinedServerFiles(input: InlineInput): InlineCheck {
       if (path === undefined) {
         const text = codeOf(id);
 
-        if (typeof text === 'string' && holds(text, carried)) return true;
-      } else if (inFile(path)) return true;
+        if (typeof text === 'string' && holds(text, carried)) return { id, isFile: false };
+      } else if (inFile(path, carried)) return file(path);
     }
 
     // A client file written as a file of its own may hold a data: URL itself.
-    if (assetSources.some(inFile)) return true;
+    const written = assetSources.find((path) => inFile(path, carried));
+
+    if (written !== undefined) return file(written);
 
     if (publicDir !== undefined) {
-      for (const { path } of walkFiles(publicDir, () => true)) if (sameBytes(path, carried.content)) return true;
+      for (const { path } of walkFiles(publicDir, () => true)) if (sameBytes(path, carried.content)) return file(path);
     }
 
-    return false;
+    return undefined;
   };
 
-  /** Whether a copy of a media file, or a style sheet or HTML file that holds its URL, lies in the app or a package. */
-  const copied = (carried: Carried, server: string): boolean => {
+  /** A copy of a media file, or a style sheet or HTML file that holds its URL, in the app or a package. */
+  const copied = (carried: Carried, server: string): Source | undefined => {
     const type = mediaType(server);
 
-    if (type === undefined) return false;
-    // Vite rewrites an SVG it inlines, so a copy of one may differ in quotes or line ends.
-    const sameSvg = (path: string) => {
-      if (carried.svg === undefined || extname(path).toLowerCase() !== '.svg') return false;
-      const content = read(path);
-
-      return content !== undefined && needles(content.toString()).some((form) => form !== '' && carried.svg!.includes(form));
-    };
+    if (type === undefined) return undefined;
     const copy = (path: string, real: string) => {
       if (basename(path).startsWith('.') || isServer(path, real)) return false;
-      if (mediaType(path) === type && (sameBytes(path, carried.content) || sameSvg(path))) return true;
+      if (mediaType(path) === type && (sameBytes(path, carried.content) || sameSvg(path, carried))) return true;
 
       return SHEET_OR_MARKUP.test(extname(path).toLowerCase()) && holds(read(path)?.toString() ?? '', carried);
     };
@@ -325,9 +380,20 @@ export function inlinedServerFiles(input: InlineInput): InlineCheck {
     const ownFolder = (path: string, name: string) =>
       name !== 'node_modules' && !name.startsWith('.') && !generated.has(path) && !existsSync(join(path, '.git'));
 
-    for (const { path, real } of walkFiles(root, ownFolder)) if (copy(path, real)) return true;
+    for (const { path, real } of walkFiles(root, ownFolder)) if (copy(path, real)) return file(path);
 
-    return inPackages(root, copy);
+    const packaged = inPackages(root, copy);
+
+    return packaged === undefined ? undefined : file(packaged);
+  };
+
+  /** Whether something else explains the content. Remembered for the build that takes this one's output. */
+  const explained = (carried: Carried, server?: string): boolean => {
+    const source = built(carried) ?? (server === undefined ? undefined : copied(carried, server));
+
+    if (source) remember(seen, carried, source);
+
+    return source !== undefined;
   };
 
   const inlined: Inlined[] = [];
@@ -353,15 +419,9 @@ export function inlinedServerFiles(input: InlineInput): InlineCheck {
     };
     const fileNames = new Set(payloads.get(carried.payload!));
 
-    for (const output of svgOutputs) if (carried.svg && includesForm(output.forms, carried.svg)) fileNames.add(output.fileName);
+    for (const output of svgOutputs) if (carried.svg && isPayload(output.forms, carried.svg)) fileNames.add(output.fileName);
 
-    if (fileNames.size === 0) continue;
-
-    if (built(carried) || copied(carried, path)) {
-      explain(carried);
-      continue;
-    }
-
+    if (fileNames.size === 0 || explained(carried, path)) continue;
     inlined.push({ rel: hit.rel, server: hit.server, fileNames: [...fileNames] });
   }
 
@@ -370,12 +430,12 @@ export function inlinedServerFiles(input: InlineInput): InlineCheck {
   const unexplained = new Set<string>();
 
   for (const [payload, fileNames] of payloads) {
-    if (!built({ payload, content: Buffer.from(payload, 'base64') })) for (const name of fileNames) unexplained.add(name);
+    if (!explained({ payload, content: Buffer.from(payload, 'base64') })) for (const name of fileNames) unexplained.add(name);
   }
 
   for (const output of svgOutputs) {
     for (const [, body] of output.text.matchAll(SVG_BODY)) {
-      if (!built({ svg: forms(decoded(body!)) })) unexplained.add(output.fileName);
+      if (!explained({ svg: forms(decoded(body!)) })) unexplained.add(output.fileName);
     }
   }
 
@@ -386,10 +446,10 @@ export function inlinedServerFiles(input: InlineInput): InlineCheck {
 }
 
 /**
- * Whether `copy` accepts a file of an installed package: of every `node_modules` from the app up to its workspace's root,
+ * The first file of an installed package that `copy` accepts: of every `node_modules` from the app up to its workspace's root,
  * through links, and of the folder a linked package really lies in, where pnpm puts what that package depends on.
  */
-function inPackages(root: string, copy: (path: string, real: string) => boolean): boolean {
+function inPackages(root: string, copy: (path: string, real: string) => boolean): string | undefined {
   const workspace = resolve(searchForWorkspaceRoot(root));
   const folders = new Set<string>();
 
@@ -412,8 +472,8 @@ function inPackages(root: string, copy: (path: string, real: string) => boolean)
 
   // A set takes what is added while it is read.
   for (const folder of folders) {
-    for (const { path, real } of walkFiles(folder, enter, { once })) if (copy(path, real)) return true;
+    for (const { path, real } of walkFiles(folder, enter, { once })) if (copy(path, real)) return path;
   }
 
-  return false;
+  return undefined;
 }

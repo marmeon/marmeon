@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { inlinedServerFiles, inlineLimit } from './inlined-files.ts';
@@ -22,7 +22,7 @@ const bytes = (length: number) => Buffer.alloc(length, 'a');
 describe('inlineLimit()', () => {
   const code = serverCode({ root: app({}) });
   const recorded = (limit: Parameters<typeof inlineLimit>[0], content: Buffer) => {
-    const seen = new Set<string>();
+    const seen = new Map();
     const answer = inlineLimit(limit, code, seen)('/elsewhere/a.png', content);
 
     return [answer, seen.size];
@@ -67,7 +67,7 @@ describe('inlineLimit()', () => {
 
   it('says no for a server file, whatever the app says, and records nothing of it', () => {
     const root = app({ 'config/a.txt': 'a' });
-    const seen = new Set<string>();
+    const seen = new Map();
 
     expect(inlineLimit(() => true, serverCode({ root }), seen)(join(root, 'config/a.txt'), bytes(1))).toBe(false);
     expect(seen.size).toBe(0);
@@ -83,7 +83,7 @@ describe('inlinedServerFiles()', () => {
       assetSources: [],
       codeOf: () => null,
       outDir: join(root, 'dist/client'),
-      seen: new Set(),
+      seen: new Map(),
     }).inlined;
 
   it('lists and reads no file when the output holds no data: URL', () => {
@@ -128,6 +128,52 @@ describe('inlinedServerFiles()', () => {
     const root = app({ 'config/a.svg': SVG });
 
     expect(find(root, text).map((hit) => hit.rel)).toEqual(['config/a.svg']);
+  });
+
+  describe('with a client file that Vite inlined in an earlier build', () => {
+    const recorded = (more: Record<string, string> = {}) => {
+      const root = app({ 'config/a.txt': 'a secret', 'views/a.txt': 'a secret', ...more });
+      const code = serverCode({ root });
+      const seen = new Map();
+      const client = join(root, 'views/a.txt');
+
+      inlineLimit(4096, code, seen)(client, Buffer.from('a secret'));
+      const found = () =>
+        inlinedServerFiles({
+          outputs: [{ fileName: 'assets/a.js', text: `"data:text/plain;base64,${Buffer.from('a secret').toString('base64')}"` }],
+          code,
+          moduleIds: [],
+          assetSources: [],
+          codeOf: () => null,
+          outDir: join(root, 'dist/client'),
+          seen,
+        }).inlined.map((hit) => hit.rel);
+
+      return { root, client, found };
+    };
+
+    it('is explained while the file is unchanged', () => {
+      expect(recorded().found()).toEqual([]);
+    });
+
+    it.each([
+      ['deleted', (_: string, client: string) => rmSync(client)],
+      ['moved into a server folder', (root: string, client: string) => renameSync(client, join(root, 'config/b.txt'))],
+      [
+        'replaced by a link to a server file',
+        (root: string, client: string) => {
+          rmSync(client);
+          symlinkSync(join(root, 'config/a.txt'), client);
+        },
+      ],
+      ['rewritten', (_: string, client: string) => writeFileSync(client, 'public')],
+    ])('is not explained once the file is %s', (_, change) => {
+      const { root, client, found } = recorded();
+
+      change(root, client);
+
+      expect(found()).toContain('config/a.txt');
+    });
   });
 
   it('finds nothing for an SVG that differs, and none for one with no text to compare', () => {

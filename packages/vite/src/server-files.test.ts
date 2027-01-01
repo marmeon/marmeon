@@ -486,6 +486,29 @@ describe('a small server file that Vite would inline', () => {
   });
 });
 
+describe('a client file that a server folder links to', () => {
+  it.each([
+    ['url() in a style sheet', styled('./logo.svg')],
+    ['an import', imported('./logo.svg')],
+  ])('builds when Vite inlines it for %s', async (_, files) => {
+    const root = app({
+      files: { 'modules/demo/views/logo.svg': PLAIN_SVG, ...files },
+      links: { 'modules/demo/mail/logo.svg': '../views/logo.svg' },
+    });
+
+    await expect(run(root)).resolves.toBeUndefined();
+  });
+
+  it('builds for a PNG in a linked folder, named with new URL()', async () => {
+    const root = binary(
+      { files: named('./img/logo.png'), links: { 'modules/demo/mail': 'views/img' } },
+      { 'modules/demo/views/img/logo.png': PNG },
+    );
+
+    await expect(run(root)).resolves.toBeUndefined();
+  });
+});
+
 describe('a server file inlined through a linked folder', () => {
   it('is refused through a linked folder, whose real files are no copy', async () => {
     const root = app({
@@ -1038,6 +1061,39 @@ describe('an SVG compared with what the output holds', () => {
     });
 
     expect((await run(root)) ?? 'built').toContain(`[marmeon] ${LOGO} — `);
+  });
+
+  const whole = svg('<desc>logo</desc>');
+
+  it.each([
+    ['a comment in front', `<!-- ours -->${whole}`],
+    ['a comment behind', `${whole}<!-- ours -->`],
+  ])('builds for a client SVG that holds a mail’s with %s', async (_, client) => {
+    for (const files of [styled('./logo.svg?inline'), named('./logo.svg?inline')]) {
+      const root = app({ files: { [LOGO]: whole, 'modules/demo/views/logo.svg': client, ...files } });
+
+      await expect(run(root)).resolves.toBeUndefined();
+      expect(output(join(root, 'dist/client')).some((path) => readFileSync(path, 'utf8').includes('data:image/svg+xml,'))).toBe(
+        true,
+      );
+    }
+  });
+
+  it.each([
+    ['a BOM', `${String.fromCodePoint(0xfeff)}${whole}`],
+    ['an XML declaration', `<?xml version="1.0" encoding="UTF-8"?>\n${whole}\n`],
+  ])('is refused when it begins with %s, in a chunk, a style sheet and a worker', async (_, source) => {
+    const worker = {
+      'modules/demo/worker.ts': "postMessage(new URL('./mail/logo.svg?inline' as const, import.meta.url).href);\n",
+      'modules/demo/views/Home.tsx':
+        "export default () => new Worker(new URL('../worker.ts', import.meta.url), { type: 'module' });\n",
+    };
+
+    for (const files of [named('../mail/logo.svg?inline'), styled('../mail/logo.svg?inline'), worker]) {
+      const root = app({ files: { [LOGO]: source, ...files } });
+
+      expect((await run(root)) ?? 'built').toContain(`[marmeon] ${LOGO} — `);
+    }
   });
 
   it('builds although the output holds an escape past the last code point', async () => {
