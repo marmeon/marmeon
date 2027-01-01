@@ -725,7 +725,7 @@ describe('defineConnection: a MySQL server', () => {
     for (const key of ['toString', 'constructor', 'hasOwnProperty']) {
       expect(() => connection({ database: 'shop', [key]: undefined }), key).toThrow(
         new ConfigError(
-          'The MySQL connection "reporting" has an option that Marmeon does not read; it takes driver, url, host, port, database, username, password, poolMax, infrastructurePoolMax, managed.',
+          'The MySQL connection "reporting" has an option that Marmeon does not read; it takes driver, url, host, port, database, username, password, poolMax, infrastructurePoolMax, managed, queryRole.',
         ),
       );
     }
@@ -752,7 +752,7 @@ describe('defineConnection: a MySQL server', () => {
     [{ charset: 'latin1' }, 'has an option "charset" that Marmeon does not read.'],
     [
       { 'hunter2-key': 1 },
-      'has an option that Marmeon does not read; it takes driver, url, host, port, database, username, password, poolMax, infrastructurePoolMax, managed.',
+      'has an option that Marmeon does not read; it takes driver, url, host, port, database, username, password, poolMax, infrastructurePoolMax, managed, queryRole.',
     ],
   ])('refuses the key in %j, naming only a known key and no value', (extra, text) => {
     let error: unknown;
@@ -829,7 +829,7 @@ describe('the role db:query expects', () => {
   it.each(drivers)('refuses an empty or invalid queryRole on %s', (_driver, options) => {
     for (const queryRole of ['', null, 1, ['app_reader']])
       expect(() => definition({ ...options, queryRole }), String(queryRole)).toThrow(
-        new TypeError('The connection "reporting" has an empty or invalid queryRole: name the role, or leave it out.'),
+        new ConfigError('The connection "reporting" has an empty or invalid queryRole: name the role, or leave it out.'),
       );
   });
 });
@@ -846,6 +846,7 @@ describe('defineConnection: what the start says', () => {
   it.each([
     [{ driver: 'hunter2-driver' }, 'names a driver that Marmeon does not know; use sqlite, pgsql or mysql.'],
     [{ driver: 'pgsql' }, 'needs a url or a database.'],
+    [{ driver: 'pgsql', database: 'shop', queryRole: ['hunter2'] }, 'has an empty or invalid queryRole'],
     [{ driver: 'pgsql', database: 'shop', port: 0 }, 'has a port that is not a whole number'],
     [{ driver: 'pgsql', url: 'mysql://app:hunter2x@db/shop' }, 'needs a postgres:// or postgresql:// url.'],
     [{ driver: 'pgsql', url: 'postgres://app:hunter2x@db' }, "needs a database: the name in its url's path"],

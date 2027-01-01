@@ -314,7 +314,7 @@ function connectionOptions(name: string, options: ConnectionDefinitionOptions): 
   const { queryRole } = options;
 
   if (queryRole !== undefined && (typeof queryRole !== 'string' || queryRole === ''))
-    throw new TypeError(`The connection "${name}" has an empty or invalid queryRole: name the role, or leave it out.`);
+    throw new ConfigError(`The connection "${name}" has an empty or invalid queryRole: name the role, or leave it out.`);
   const managed = options.managed === false ? { managed: false } : {};
   const role = queryRole === undefined ? {} : { queryRole };
 
