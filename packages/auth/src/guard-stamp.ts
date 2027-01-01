@@ -27,6 +27,20 @@ export function missingMiddleware(call: string, needs: string, middleware: strin
   );
 }
 
+/** A session proof of the app that opened the route: its middleware, and the user it is of, `undefined` once it is nobody's. */
+interface AppProof {
+  readonly by: string;
+  readonly whose: () => object | undefined | Promise<object | undefined>;
+}
+
+const sameUser = (a: object, b: object): boolean => String(idOf(a)) === String(idOf(b));
+
+/** One text for both orders. It names no id, token or path. */
+const refuseProof = (by: string): never =>
+  refuse(
+    `${by} let the browser session through, but that does not count for the user of the token that authenticate('api') read: the session is not signed in as that user, or its sign-in or confirmation ended on this request. A password or a second factor counts only for the user who proved it. Put the route behind authenticate() instead of authenticate('api'), or take ${by} off it.`,
+  );
+
 /** The part of a route definition the label of {@link RequestGuard.describeRoute} reads. */
 type ServedRoute = LabeledRoute;
 
@@ -54,6 +68,10 @@ export class RequestGuard {
   readonly #judged = new Set<string>();
   /** The session users the app's policies judged on this request. */
   readonly #appJudged = new Set<object>();
+  /** The app's session proofs that passed on this request. */
+  readonly #appProofs = new Set<AppProof>();
+  /** The users of the app's tokens read on this request, each once the proofs were compared with it. */
+  readonly #appTokenUsers = new Set<object>();
   #served: ServedRoute | undefined;
 
   // The container builds a class nobody bound, on its own and for every caller: a gate and a middleware would each get an empty stamp and
@@ -204,11 +222,50 @@ export class RequestGuard {
   /** The app's token middleware found `user`. A9 when a policy of the app has judged another user's session before it; the same user passes. */
   appTokenAuthenticated(user: object): void {
     for (const judged of this.#appJudged) {
-      if (String(idOf(judged)) !== String(idOf(user)))
+      if (!sameUser(judged, user))
         refuse(
           "authenticate('api') runs after a policy of the app judged the session's user on this request, and the token belongs to another user.",
         );
     }
+  }
+
+  /**
+   * A session proof of the app is about to open the route: its middleware `by`, and `whose` it is. A9 when the app's token is another
+   * user's. `false` when the proof turns out to be nobody's: the middleware then refuses as without it. Before a token is read it
+   * only notes the proof, for {@link RequestGuard.appTokenRead}.
+   */
+  async appProofPassed(by: string, whose: AppProof['whose']): Promise<boolean> {
+    const proof: AppProof = { by, whose };
+
+    // Noted before anything is awaited, so that a token read meanwhile compares it.
+    this.#appProofs.add(proof);
+
+    if (this.#appTokenUsers.size === 0) return true;
+    const user = await whose();
+
+    if (user === undefined) {
+      this.#appProofs.delete(proof);
+
+      return false;
+    }
+
+    for (const owner of this.#appTokenUsers) if (!sameUser(user, owner)) refuseProof(by);
+
+    return true;
+  }
+
+  /** The app's token middleware found `user`: A9 unless every session proof that has passed is this user's. */
+  async appTokenRead(user: object): Promise<void> {
+    // The loop walks the live set, so a proof noted during an `await` is visited too, and one noted after the last visit sees
+    // `#appTokenUsers`, which is extended with no `await` in between. No proof falls through.
+    for (const { by, whose } of this.#appProofs) {
+      const proven = await whose();
+
+      // A proof that is nobody's by now cannot be judged: refused.
+      if (proven === undefined || !sameUser(proven, user)) refuseProof(by);
+    }
+
+    this.#appTokenUsers.add(user);
   }
 
   /** A package guard's middleware that needs a user already checked: A9 unless that guard's own `authenticate()` has run before it (the stamp alone is set ahead of every middleware), and always after its `authenticateToken()`. */

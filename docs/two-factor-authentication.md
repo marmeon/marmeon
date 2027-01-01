@@ -323,7 +323,10 @@ would get through `twoFactor()` only with a recovery code. Give the route of the
 
 The middleware reads the session, so it belongs in the `web` group. The stateless `api` group has no session: behind `authenticate('api')`
 an API token never counts as a proven second factor, and `twoFactor()` there answers `401`. Tokens are their own credentials; see
-[What it protects against](#what-it-protects-against-and-what-not).
+[What it protects against](#what-it-protects-against-and-what-not). On a route with both a session and `authenticate('api')`,
+the session's factor counts only for the token's user. A request that the middleware would let through fails with error
+[A9](errors.md#server-error-codes) when the session is not signed in as that user, and one that it turns away gets its usual
+answer (see [Authenticating requests](api-tokens.md#authenticating-requests)).
 
 ## In the starter kit
 
