@@ -2624,6 +2624,19 @@ function unlistedWarning(conditions: readonly string[], failed: string): string 
   );
 }
 
+/**
+ * The variants a start of this process could not take, by manifest path: the lists it tried, as text, and why. A later start does not
+ * try them again: lists written onto a class they share with the main ones would hide what is missing.
+ */
+const rejected = new Map<string, { readonly lists: string; readonly reason: string }>();
+
+/** `cause` with why the start had taken the main lists, which would else be lost with the start. */
+function afterFallback(cause: unknown, why: string): Error {
+  const { code, message } = (cause ?? {}) as NodeJS.ErrnoException;
+
+  return Object.assign(new Error(`${message ?? String(cause)}\n${why}`, { cause }), code === undefined ? {} : { code });
+}
+
 /** An error code or class name as a message may repeat it. */
 function shownKind(kind: unknown): string {
   return typeof kind === 'string' && SHOWN_KEY.test(kind) ? kind : 'unknown error';
@@ -2742,15 +2755,30 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     (failed === undefined && !askedFresh(options.root, view, conditions));
   let manifest!: Manifest;
   let regenerated = false;
-  const take = (view: Manifest | undefined) => {
+  const take = (view: Manifest | undefined, variant = false): void => {
     regenerated = isStale(view);
+    // A variant that is out of date takes nothing away from a process that cannot write it again: the main lists, if they are fresh.
+    // Not where Node no longer confirms an entry of it: a file only a hook made valid must not load without the hook, from either lists.
+    const cannotWrite = variant && regenerated && options.force !== true && !lacksNoFlag(runtimeConditions());
+
+    if (cannotWrite && askedFresh(options.root, view!, conditions)) {
+      failed = 'Its lists are out of date: build again.';
+
+      return take(stored);
+    }
+
     // Use what was just generated — re-reading the file could see another process's write.
     manifest = regenerated ? discover() : view!;
     // Every start judges the declared mail-view folders afresh, from the manifest: no walk of the packages, and no folder is cached.
     judgedMailViews.set(resolvePath(options.root), judgeMailViews(options.root, manifest.mailViews));
   };
 
-  take(chosen?.view);
+  const earlier = chosen?.picked === true ? rejected.get(path) : undefined;
+
+  if (earlier !== undefined && earlier.lists === JSON.stringify(chosen!.view)) {
+    failed = earlier.reason;
+    take(stored);
+  } else take(chosen?.view, chosen?.picked === true);
 
   // Which modules the test's importer loaded: only for those, a missing export is refused below.
   let routed: boolean[] = [];
@@ -2794,11 +2822,12 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
   };
 
   // A variant that does not work takes nothing away: the start goes on with the main lists, as for one that was not listed.
-  if (chosen?.picked === true && !regenerated) {
+  if (chosen?.picked === true && failed === undefined && !regenerated) {
     const imports = importAll(manifest);
     const problem = await variantProblem(manifest, conditions, imports, routed, file);
 
     if (problem !== undefined) {
+      rejected.set(path, { lists: JSON.stringify(manifest), reason: problem });
       failed = problem;
       take(stored);
     }
@@ -2812,10 +2841,16 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     // A package the manifest lists is gone while package.json and the lockfile stayed — a production install without the dev
     // dependencies (`pnpm install --prod`, a pruned image) next to a manifest written with them (@marmeon/devtools).
     // Discover again from what is installed, once.
-    if (regenerated || (error as { code?: unknown }).code !== 'ERR_MODULE_NOT_FOUND') throw error;
-    manifest = discover();
-    regenerated = true;
-    modules = await load(manifest);
+    const instead = failed;
+
+    try {
+      if (regenerated || (error as { code?: unknown }).code !== 'ERR_MODULE_NOT_FOUND') throw error;
+      manifest = discover();
+      regenerated = true;
+      modules = await load(manifest);
+    } catch (cause) {
+      throw instead === undefined ? cause : afterFallback(cause, unlistedWarning(conditions, instead));
+    }
   }
 
   const missing = ([module, name]: ExportRef) =>

@@ -67,7 +67,8 @@ prints a fresh key for `APP_KEY`. The files are yours from now on, and `make:doc
    `--no-require-module`, `--no-addons` or `--permission` without another build.
    Under these flags the app [cannot write the list again](modules.md#marmeon-discover), so build without them. `--permission` also needs its
    grants, such as `--allow-fs-read` and `--allow-net`. When the list is missing or out of date, a start under one of these flags stops and
-   names the flag.
+   names the flag. When only the files for a start with the flag are out of date, it starts with the other files and logs a warning, unless [a module hook
+   no longer names one of them](package-development.md#injected-classes).
 
 When step 5 fails, `marmeon build` puts `dist/client/` and `dist/server/` back as they were, or removes them if there was
 no build before. It keeps a copy of them in `.marmeon/last-build/` meanwhile. If the command cannot keep that copy or put it

@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
-import { generateManifest, manifestPath } from './discover.ts';
+import { generateManifest, loadDiscoveredPackages, manifestPath, writeManifest } from './discover.ts';
 import { nodeReading, runtimeConditions } from './resolve.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -56,7 +56,11 @@ try {
     out.calls = globalThis.calls?.length;
     out.regenerated = result.regenerated;
     out.warning = result.warning;
-    if (mode === 'twice') out.again = (await loadDiscoveredPackages({ root })).warning ?? 'none';
+    if (mode === 'twice') {
+      const second = await loadDiscoveredPackages({ root });
+      out.again = second.warning ?? 'none';
+      out.againFiles = second.providers.map((provider) => provider.file);
+    }
     out.files = result.providers.map((provider) => provider.file);
     try {
       const mine = await import(pathToFileURL(join(root, 'app.mjs')).href);
@@ -105,6 +109,7 @@ interface Out {
   readonly regenerated?: boolean;
   readonly warning?: string;
   readonly again?: string;
+  readonly againFiles?: readonly string[];
   readonly files?: readonly string[];
   readonly same?: boolean | string;
   readonly inject?: number;
@@ -170,6 +175,17 @@ function start(root: string, { flags = [], via = 'argv', mode = 'start', count =
 
   return JSON.parse(output.toString().trim().split('\n').at(-1)!) as Out;
 }
+
+/** A hook that names the file of "@acme/svc" itself, by the conditions. */
+const repair = (root: string) => `import { registerHooks } from 'node:module';
+const dir = ${JSON.stringify(pathToFileURL(join(root, 'node_modules/@acme/svc/')).href)};
+registerHooks({
+  resolve: (specifier, context, next) =>
+    specifier === '@acme/svc'
+      ? { url: dir + (context.conditions.includes('node-addons') ? 'esm.js' : 'other.js'), shortCircuit: true }
+      : next(specifier, context),
+});
+`;
 
 /** An app whose manifest a build without flags wrote. */
 function built(exports: unknown, json: object = {}): string {
@@ -644,17 +660,7 @@ export declare class Extra { constructor(clock: Clock); }
   it('does not ask Node about the main list where the set of the start could not be listed', () => {
     const root = app({ 'node-addons': 'esm.js', default: 'other.js' });
 
-    write(root, {
-      'repair.mjs': `import { registerHooks } from 'node:module';
-const dir = ${JSON.stringify(pathToFileURL(join(root, 'node_modules/@acme/svc/')).href)};
-registerHooks({
-  resolve: (specifier, context, next) =>
-    specifier === '@acme/svc'
-      ? { url: dir + (context.conditions.includes('node-addons') ? 'esm.js' : 'other.js'), shortCircuit: true }
-      : next(specifier, context),
-});
-`,
-    });
+    write(root, { 'repair.mjs': repair(root) });
     const hook = ['--import', pathToFileURL(join(root, 'repair.mjs')).href];
 
     expect(start(root, { flags: hook, mode: 'build' })).toEqual({ loaded: [] });
@@ -843,6 +849,240 @@ export declare class ${name} { constructor(clock: Clock); }
     start(root, { mode: 'build' });
 
     expect(start(root, { flags: ['--no-require-module'] })).toEqual(bound('other'));
+  });
+
+  /** A workspace package with a build per set of \`module-sync\`, whose \`Svc\` takes a class of \`@acme/dep\`. */
+  function workspace(): string {
+    const root = app('./unused.js');
+    const svc = 'packages/svc';
+    const entry = `export { Dep as Clock } from '@acme/dep';
+export class Svc {}
+export class SvcProvider { static file = 'built'; }
+`;
+
+    rmSync(join(root, 'node_modules/@acme/svc'), { recursive: true });
+    write(root, {
+      [`${svc}/package.json`]: {
+        name: '@acme/svc',
+        type: 'module',
+        types: './types/index.d.ts',
+        exports: { 'module-sync': './esm/index.js', default: './cjs/index.js' },
+        dependencies: { '@acme/dep': '1.0.0' },
+        marmeon: { providers: ['SvcProvider'] },
+      },
+      [`${svc}/esm/index.js`]: entry,
+      [`${svc}/cjs/index.js`]: entry,
+      [`${svc}/types/index.d.ts`]: `import { Dep } from '@acme/dep';
+export declare class Svc { constructor(dep: Dep); }
+export declare class SvcProvider {}
+`,
+      'node_modules/@acme/dep/package.json': { name: '@acme/dep', type: 'module', types: './index.d.ts', exports: './index.js' },
+      'node_modules/@acme/dep/index.js': 'export class Dep {}\n',
+      'node_modules/@acme/dep/index.d.ts': 'export declare class Dep {}\n',
+    });
+    symlinkSync(join(root, svc), join(root, 'node_modules/@acme/svc'), 'dir');
+
+    return root;
+  }
+
+  it('starts with the main lists when the lists of the set are out of date and it cannot write them', () => {
+    const root = workspace();
+
+    expect(start(root, { mode: 'build' })).toEqual({ loaded: [] });
+    write(root, { 'packages/svc/cjs/package.json': { type: 'module' } });
+    const out = start(root, { flags: ['--no-require-module'] });
+
+    expect(out.error).toBeUndefined();
+    expect(out).toMatchObject({ regenerated: false, files: ['built'], same: false });
+    expect(out.warning?.split('\n')).toEqual([expect.stringContaining('Its lists are out of date: build again.')]);
+  });
+
+  it('names why it took the main lists when they do not load either', () => {
+    const root = app('./esm.js');
+    const one = 'node_modules/@acme/one';
+
+    write(root, {
+      // Listed first: its file is the one the variant fails at.
+      'package.json': { name: 'app', type: 'module', dependencies: { '@acme/one': '*', '@acme/svc': '*' } },
+      [`${one}/package.json`]: {
+        name: '@acme/one',
+        type: 'module',
+        types: './esm.d.ts',
+        exports: { 'module-sync': './esm.js', default: './throws.js' },
+        marmeon: { providers: ['SvcProvider'] },
+      },
+      [`${one}/esm.js`]: esm('one'),
+      [`${one}/throws.js`]: "throw new Error('variant broke');\n",
+      [`${one}/esm.d.ts`]: DECLARED,
+      [`${one}/throws.d.ts`]: DECLARED,
+      'node_modules/@acme/svc/esm.js': "throw Object.assign(new Error('main broke'), { code: 'MAIN' });\n",
+    });
+    expect(start(root, { mode: 'build' })).toEqual({ loaded: [] });
+    const out = start(root, { flags: ['--no-require-module'] });
+
+    expect(out.error).toContain('main broke');
+    expect(out.error).toContain('node_modules/@acme/one/throws.js did not load (Error).');
+    expect(out).toMatchObject({ code: 'MAIN', cause: 'main broke' });
+  });
+
+  it('does not take a rejected variant at a second boot of the process', () => {
+    const root = umd();
+    const two = 'node_modules/@acme/two';
+
+    write(root, {
+      // The only missing export is one a class of a file both sets share names: after the first boot it has a list of its own.
+      'node_modules/@acme/dep/index.d.ts': 'export declare class Dep {}\n',
+      'node_modules/@acme/dep/umd.cjs': '(function (factory) {\n  module.exports = factory();\n})(() => ({}));\n',
+      'package.json': { name: 'app', type: 'module', dependencies: { '@acme/svc': '*', '@acme/two': '*' } },
+      [`${two}/package.json`]: {
+        name: '@acme/two',
+        type: 'module',
+        types: './esm.d.ts',
+        exports: MODULE_SYNC,
+        marmeon: { providers: ['SvcProvider'] },
+      },
+      [`${two}/esm.js`]: esm('esm'),
+      [`${two}/other.js`]: esm('other'),
+      [`${two}/esm.d.ts`]: DECLARED,
+      [`${two}/other.d.ts`]: DECLARED,
+    });
+    expect(start(root, { mode: 'build' })).toEqual({ loaded: [] });
+    const out = start(root, { flags: ['--no-require-module'], mode: 'twice' });
+
+    expect(out.warning).toContain('has no export "Dep"');
+    expect(out.againFiles).toEqual(out.files);
+    expect(out.again).toBe('none');
+  });
+
+  it('does not write the manifest again under another flag because the parser did not load', () => {
+    const root = app(
+      { 'module-sync': { types: './esm.d.ts', default: './esm.js' }, default: './other.js' },
+      { types: undefined, marmeon: { providers: [] } },
+    );
+
+    rmSync(join(root, 'node_modules/@acme/svc/other.d.ts'));
+    expect(start(root, { flags: ['--no-require-module'] })).toMatchObject({ regenerated: true });
+    const out = start(root, { flags: ['--no-addons'] });
+
+    expect(out).toMatchObject({ regenerated: false });
+    expect(out.warning).toContain('The parser could not be loaded');
+  });
+
+  it('starts with the main lists when a file of the variant imports a package that is not there', () => {
+    const root = app({ 'module-sync': './esm.js', default: './needs.js' });
+
+    write(root, {
+      'node_modules/@acme/svc/needs.js': "import 'nowhere';\n",
+      'node_modules/@acme/svc/needs.d.ts': DECLARED,
+    });
+    expect(start(root, { mode: 'build' })).toEqual({ loaded: [] });
+    const out = start(root, { flags: ['--no-require-module'] });
+
+    expect(out).toMatchObject({ regenerated: false, files: ['esm'] });
+    expect(out.warning).toContain('needs.js did not load (ERR_MODULE_NOT_FOUND).');
+  });
+
+  it.each([
+    ['SvcProvider', 'Svc'],
+    ['Svc', 'SvcProvider'],
+  ])('starts with the main lists when a file of the variant has no %s', (lacking, present) => {
+    const root = app({ 'module-sync': './esm.js', default: './part.cjs' });
+
+    write(root, {
+      'node_modules/@acme/svc/part.cjs': `class Clock {}\nclass ${present} {}\nmodule.exports = { Clock, ${present} };\n`,
+      'node_modules/@acme/svc/part.d.ts': DECLARED,
+    });
+    expect(start(root, { mode: 'build' })).toEqual({ loaded: [] });
+    const out = start(root, { flags: ['--no-require-module'] });
+
+    expect(out).toMatchObject({ regenerated: false, files: ['esm'] });
+    expect(out.warning).toContain(`part.cjs has no export "${lacking}".`);
+  });
+
+  it('does not ask Node about the main lists after a variant did not load', () => {
+    const root = app({ 'node-addons': 'esm.js', default: './throws.js' });
+
+    write(root, {
+      'node_modules/@acme/svc/throws.js': "throw new Error('broken');\n",
+      'node_modules/@acme/svc/throws.d.ts': DECLARED,
+      'repair.mjs': repair(root),
+    });
+    const hook = ['--import', pathToFileURL(join(root, 'repair.mjs')).href];
+
+    expect(start(root, { flags: hook, mode: 'build' })).toEqual({ loaded: [] });
+    const out = start(root, { flags: ['--no-addons', ...hook] });
+
+    expect(out).toMatchObject({ regenerated: false, files: ['esm'] });
+    expect(out.warning).toContain('throws.js did not load (Error).');
+  });
+
+  it('writes the manifest again when a file of a variant is gone and the process has no flag', () => {
+    const root = app({ 'node-addons': './later.js', default: './esm.js' });
+    const svc = 'node_modules/@acme/svc';
+
+    write(root, { [`${svc}/later.js`]: esm('later'), [`${svc}/later.d.ts`]: DECLARED });
+    const { manifest: made } = generateManifest({ root, conditions: runtimeConditions(['--no-addons'], '') });
+
+    write(root, { '.marmeon/manifest.json': made });
+    // A change of an installed package, which no freshness check sees.
+    rmSync(join(root, svc, 'later.js'));
+    write(root, {
+      [`${svc}/package.json`]: {
+        name: '@acme/svc',
+        type: 'module',
+        types: './esm.d.ts',
+        exports: './esm.js',
+        marmeon: { providers: ['SvcProvider'] },
+      },
+    });
+    const out = start(root);
+
+    expect(out).toMatchObject({ regenerated: true, files: ['esm'] });
+    expect(out.warning).toBeUndefined();
+  });
+
+  it('takes a variant whose class has a list of its own, though a file lacks a class the manifest names for it', () => {
+    const root = app({ 'module-sync': './esm.js', default: './own.js' });
+
+    write(root, {
+      'node_modules/@acme/svc/own.js': `export class Svc { static inject = []; }
+export class SvcProvider { static file = 'own'; }
+`,
+      'node_modules/@acme/svc/own.d.ts': DECLARED,
+    });
+    expect(start(root, { mode: 'build' })).toEqual({ loaded: [] });
+    const out = start(root, { flags: ['--no-require-module'] });
+
+    expect(out).toMatchObject({ regenerated: false, files: ['own'], inject: 0 });
+    expect(out.warning).toBeUndefined();
+  });
+
+  it.each<[string, () => Record<string, unknown>, RegExp]>([
+    [
+      'throws',
+      () => {
+        throw new Error('routed failure');
+      },
+      /^routed failure$/,
+    ],
+    ['lacks an export', () => ({}), /has no export "SvcProvider", which the app's packages need to boot/],
+  ])('keeps the error of a test for a routed module of a variant that %s', async (_name, module, error) => {
+    const root = workspace();
+    const slot = Symbol.for('marmeon.test.import');
+    const global = globalThis as Record<symbol, unknown>;
+    const before = global[slot];
+
+    writeManifest({ root, conditions: runtimeConditions([], '') });
+    // The files of the main lists work: only the error of the variant's can stop the start.
+    global[slot] = async (url: string) => (url.includes('/cjs/') ? module() : { Svc: class {}, SvcProvider: class {} });
+
+    try {
+      await expect(loadDiscoveredPackages({ root, conditions: runtimeConditions(['--no-require-module'], '') })).rejects.toThrow(
+        error,
+      );
+    } finally {
+      global[slot] = before;
+    }
   });
 
   it('finds the manifest up to date in a copied app', () => {
