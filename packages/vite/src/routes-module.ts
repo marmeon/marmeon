@@ -128,8 +128,8 @@ export function routesModule(options: RoutesModuleOptions = {}): Plugin {
 
       const all: RouteReferenceProblem[] = [...problems];
 
-      for (const { name, start } of references) {
-        if (Object.hasOwn(routes.routes, name)) continue;
+      for (const { name, start, maybe } of references) {
+        if (Object.hasOwn(routes.routes, name) || maybe) continue;
         const reason = Object.hasOwn(routes.hidden, name) ? routes.hidden[name] : undefined;
 
         all.push({ message: reason ? hiddenMessage(name, reason) : unknownMessage(name, allowed), start });
@@ -148,7 +148,10 @@ export function routesModule(options: RoutesModuleOptions = {}): Plugin {
         );
       }
 
-      const names = [...new Set(references.map((reference) => reference.name))].sort();
+      // Only the `maybe` names the browser may learn go into the manifest.
+      const names = [...new Set(references.map((reference) => reference.name))]
+        .filter((name) => Object.hasOwn(routes.routes, name))
+        .sort();
 
       if (command === 'build') {
         collected.set(path, names);

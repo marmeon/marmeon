@@ -694,3 +694,579 @@ describe('collectRouteReferences — nested tables', () => {
     expect(read('export const A = ({ props }) => useAction(props.route);').problems[0]).not.toContain('table');
   });
 });
+
+describe('collectRouteReferences — changed flat tables', () => {
+  const object = "const K = { k: 'n.a', l: 'n.l' };";
+  const list = "const O = ['n.a', 'n.b'];";
+  const sink = (expression: string) => `export const A = ({ x, i, f }) => useAction(${expression});`;
+
+  /** The names collected (deduplicated, sorted) and the problems of a module that ends in a sink for `expression`. */
+  const follow = (table: string, code: string, expression: string) => {
+    const { names, problems } = read(`${table}\n${code}\n${sink(expression)}`);
+
+    return { names: [...new Set(names)], problems };
+  };
+  const collects = (names: string[]) => ({ names, problems: [] });
+
+  describe('collects the written names', () => {
+    it.each([
+      ['a static member', "K.k = 'n.b';"],
+      ['a literal key', "K['k'] = 'n.b';"],
+      ['a member through a cast', "(K as any).k = 'n.b';"],
+      ['a logical and assignment', "K.k &&= 'n.b';"],
+      ['a value that empties the member as well', "K.k = x ? 'n.b' : null;"],
+    ])('of %s', (_label, code) => {
+      expect(follow(object, code, 'K.k')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it('of both branches of a conditional', () => {
+      expect(follow(object, "K.k = x ? 'n.b' : 'n.c';", 'K.k')).toEqual(collects(['n.a', 'n.b', 'n.c']));
+    });
+
+    it('of a chained assignment', () => {
+      expect(follow(object, "K.k = K.l = 'n.b';", 'K.k')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it.each([
+      ['an unknown key', object, "K[y] = 'n.b';", ['n.a', 'n.b', 'n.l']],
+      ['a key the literal lacks', object, "K.z = 'n.z';", ['n.a', 'n.l', 'n.z']],
+      ['a key of an empty table', 'const K = {};', "K.z = 'n.z';", ['n.z']],
+    ])('under %s, read by an unknown key', (_label, table, code, names) => {
+      expect(follow(table, code, 'K[x]')).toEqual(collects(names));
+    });
+
+    it.each([
+      ['a source', "Object.assign(K, { k: 'n.b' });"],
+      ['a second source', "Object.assign(K, {}, { k: 'n.b' });"],
+      ['a source after a spread in it', "Object.assign(K, { ...o, k: 'n.b' });"],
+    ])('of Object.assign, in %s', (_label, code) => {
+      expect(follow(object, code, 'K.k')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it('of a destructuring from an array literal', () => {
+      expect(follow(object, "[K.k] = ['n.b'];", 'K.k')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it('of a swap: each target takes the element at its place', () => {
+      expect(follow(object, '[K.k, K.l] = [K.l, K.k];', 'K.k')).toEqual(collects(['n.a', 'n.l']));
+    });
+
+    it('through a `const` alias', () => {
+      expect(follow(object, "const B = K;\nB.k = 'n.b';", 'K.k')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it('through members that are written to each other', () => {
+      expect(follow(object, 'K.k = K.l;\nK.l = K.k;', 'K.k')).toEqual(collects(['n.a', 'n.l']));
+      expect(follow(object, "const turn = () => { K.k = K.l; K.l = K.k; };\nK.l = 'n.c';", 'K.k')).toEqual(
+        collects(['n.a', 'n.c', 'n.l']),
+      );
+    });
+
+    it('around a ring of 200 members, read at one of them', () => {
+      expect(follow(ring(), '', 'K.m0').names).toHaveLength(200);
+    });
+
+    it.each([
+      ['a nested table', 'const T = { x: { draft: K.k } };', 'T.x.draft'],
+      ['a `const`', 'const d = K.k;', 'd'],
+      ['a flat table', 'const T = { d: K.k };', 'T.d'],
+    ])('for a member read through %s', (_label, through, expression) => {
+      expect(follow(object, `K.k = 'n.b';\n${through}`, expression)).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it.each([
+      ['push, read by an unknown index', "O.push('n.c');", 'O[i]', ['n.a', 'n.b', 'n.c']],
+      ['splice, read by an unknown index', "O.splice(1, 0, 'n.c');", 'O[i]', ['n.a', 'n.b', 'n.c']],
+      ['unshift, read at a fixed index', "O.unshift('n.c');", 'O[0]', ['n.a', 'n.b', 'n.c']],
+      ['fill, read at a fixed index', "O.fill('n.c');", 'O[0]', ['n.a', 'n.b', 'n.c']],
+      ['reverse, read at a fixed string key', 'O.reverse();', "O['0']", ['n.a', 'n.b']],
+    ])('of a list after %s', (_label, code, expression, names) => {
+      expect(follow(list, code, expression)).toEqual(collects(names));
+    });
+
+    it.each([
+      ['a computed `const` key', "const KEY = 'k';\nObject.assign(K, { [KEY]: 'n.b' });"],
+      ['a quoted key', "Object.assign(K, { 'k': 'n.b' });"],
+    ])('of Object.assign under %s', (_label, code) => {
+      expect(follow(object, code, 'K.k')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it('of a member a list was built from, after a reorder', () => {
+      expect(follow(object, "K.k = 'n.z';\nconst O = [K.k, 'n.b'];\nO.reverse();", "O['1']")).toEqual(
+        collects(['n.a', 'n.b', 'n.z']),
+      );
+    });
+
+    it('that splice inserts before an unreadable spread', () => {
+      expect(follow(list, "O.splice(0, 0, 'n.c', ...m);", 'O[0]')).toEqual(collects(['n.a', 'n.b', 'n.c']));
+    });
+
+    it('of each side of a conditional sink', () => {
+      expect(follow(object, "K.k = 'n.b';", 'x ? K.l : K.k')).toEqual(collects(['n.a', 'n.b', 'n.l']));
+    });
+
+    it('of a write inside the table that reads the member afterwards', () => {
+      expect(follow(object, "const T = { a: [K.k = 'n.z'], c: K.k };", 'T.c')).toEqual(collects(['n.a', 'n.z']));
+    });
+
+    it.each([
+      ['splice', "O[1] = 'n.c'; O.splice(0, 1);"],
+      ['copyWithin', "O[1] = 'n.c'; O.copyWithin(0, 1);"],
+    ])('that %s may move to the index read', (_label, code) => {
+      expect(follow(list, code, 'O[0]')).toEqual(collects(['n.a', 'n.b', 'n.c']));
+    });
+
+    it.each([
+      ['`??=` on a member that holds a name', object, "K.k ??= 'n.z';", 'K.k', ['n.a']],
+      ['`||=` on a member that holds a name', object, "K.k ||= 'n.z';", 'K.k', ['n.a']],
+      ['`??=` on an index a pop may have emptied', list, "O.pop(); O[0] ??= 'n.z';", 'O[0]', ['n.a', 'n.b']],
+    ])('of %s, marked `maybe`', (_label, table, code, expression, created) => {
+      const { references, problems } = collectRouteReferences(
+        `${header}${table}\n${code}\n${sink(expression)}`,
+        'modules/cms/views/Page.tsx',
+      );
+
+      expect(problems).toEqual([]);
+      expect(references.map(({ name, maybe }) => ({ name, maybe }))).toEqual([
+        ...created.map((name) => ({ name, maybe: undefined })),
+        { name: 'n.z', maybe: true },
+      ]);
+    });
+
+    it('of a write that may only reach the member read, marked `maybe`', () => {
+      const { references, problems } = collectRouteReferences(
+        `${header}${object}\nK[y] = 'n.b';\n${sink('K.k')}`,
+        'modules/cms/views/Page.tsx',
+      );
+
+      expect(problems).toEqual([]);
+      expect(references.map(({ name, maybe }) => ({ name, maybe }))).toEqual([
+        { name: 'n.a', maybe: undefined },
+        { name: 'n.b', maybe: true },
+      ]);
+    });
+  });
+
+  describe('fails where a value that reaches the member cannot be read, and names the write', () => {
+    const fails = (table: string, code: string, expression: string, line: number, write: string) => {
+      const { names, problems } = follow(table, code, expression);
+
+      expect(names).toEqual([]);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain(
+        `A member it reads is written at line ${line} with a value the build cannot read: \`${write}\`. Write a name out there as well.`,
+      );
+    };
+
+    // The sink import is line 1, the table line 2, the code under test starts at line 3.
+    it.each([
+      ['a call', 'K.k = f();', 'K.k = f()'],
+      ['`+=`', "K.k += 'x';", "K.k += 'x'"],
+      ['Object.assign', 'Object.assign(K, { k: f() });', 'Object.assign(K, { k: f() })'],
+      ['a write to a `const` alias', 'const B = K; B.k = f();', 'B.k = f()'],
+      ['a write in a closure', 'export const set = (n) => { K.k = n; };', 'K.k = n'],
+      ['array destructuring', '[K.k] = arr;', '[K.k] = arr'],
+      ['object destructuring', '({ a: K.k } = o);', '{ a: K.k } = o'],
+      ['a destructuring default', "({ a: K.k = 'n.b' } = o);", "{ a: K.k = 'n.b' } = o"],
+      ['a rest element', '[...K.k] = o;', '[...K.k] = o'],
+      ['a loop target', "for (K.k of ['n.b']) {}", "for (K.k of ['n.b']) {}"],
+    ])('%s', (_label, code, write) => {
+      fails(object, code, 'K.k', 3, write);
+    });
+
+    it.each([
+      ['another member', 'K.l = f();', 'K.l = f()'],
+      ['an unknown key', 'K[y] = f();', 'K[y] = f()'],
+      ['`??=` of a key the literal lacks', 'K.z ??= f();', 'K.z ??= f()'],
+    ])('%s, read by an unknown key', (_label, code, write) => {
+      fails(object, code, 'K[x]', 3, write);
+    });
+
+    it.each([
+      ['push, read by an unknown index', list, 'O.push(f());', 'O[i]', 'O.push(f())'],
+      ['push of a spread', list, 'O.push(...m);', 'O[i]', 'O.push(...m)'],
+      ['push before a sort, read at a fixed index', list, 'O.push(f()); O.sort();', 'O[0]', 'O.push(f())'],
+      ['push onto an empty list', 'const O = [];', 'O.push(f());', 'O[0]', 'O.push(f())'],
+      ['unshift', list, 'O.unshift(f());', 'O[0]', 'O.unshift(f())'],
+      ['fill', list, 'O.fill(f());', 'O[0]', 'O.fill(f())'],
+      ['`??=` under an unknown key of an empty table', 'const K = {};', 'K[y] ??= f();', 'K[x]', 'K[y] ??= f()'],
+      ['splice with a spread of all arguments', list, 'O.splice(...m);', 'O[i]', 'O.splice(...m)'],
+      ['splice with a spread after the start', list, 'O.splice(0, ...m);', 'O[i]', 'O.splice(0, ...m)'],
+      ['an index write that a later shift moves', list, 'O[1] = f(); O.shift();', 'O[0]', 'O[1] = f()'],
+      ['a `for…in` target', object, 'for (K.k in o) {}', 'K.k', 'for (K.k in o) {}'],
+      ['a swap from a spread', object, "[K.l, K.k] = [...arr, 'n.b'];", 'K.k', "[K.l, K.k] = [...arr, 'n.b']"],
+      ['a write after a function that copies it', object, 'const g = () => { K.k = K.l; }; K.l = f();', 'K.k', 'K.l = f()'],
+    ])('%s', (_label, table, code, expression, write) => {
+      fails(table, code, expression, 3, write);
+    });
+
+    it.each([
+      ['a function declaration', 'function set() { K.k = f(); }'],
+      ['a function expression', 'const set = function () { K.k = f(); };'],
+      ['a class field', 'class C { x = (K.k = f()); }'],
+      ['an accessor field', 'class C { accessor x = (K.k = f()); }'],
+    ])('a write in %s after a top-level `const` read the member', (_label, code) => {
+      fails(object, `const d = K.k;\n${code}`, 'd', 4, 'K.k = f()');
+    });
+
+    it('a write after a function read the member', () => {
+      const { names, problems } = read(`${object}\nexport const B = () => { const d = K.k; return useAction(d); };\nK.k = f();`);
+
+      expect(names).toEqual([]);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain('A member it reads is written at line 4 with a value the build cannot read: `K.k = f()`.');
+    });
+
+    it.each([
+      ['for', 'for (;;)'],
+      ['for…in', 'for (const key in o)'],
+      ['for…of', 'for (const item of o)'],
+      ['while', 'while (more)'],
+    ])('a write in a %s loop after the value it copies', (_label, head) => {
+      fails(object, `${head} { K.k = K.l; K.l = f(); }`, 'K.k', 3, 'K.l = f()');
+    });
+
+    it('a write in a do…while loop after the value it copies', () => {
+      fails(object, 'do { K.k = K.l; K.l = f(); } while (more);', 'K.k', 3, 'K.l = f()');
+    });
+
+    it('a sink in a loop, before a later write', () => {
+      const { problems } = read(`${object}\nfor (;;) { useAction(K.k); }\nK.k = f();`);
+
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain('A member it reads is written at line 4 with a value the build cannot read: `K.k = f()`.');
+    });
+
+    it('a member that a nested table holds', () => {
+      fails(object, 'K.k = f();\nconst T = { x: { draft: K.k } };', 'T.x.draft', 3, 'K.k = f()');
+    });
+
+    it('a write in a function after a top-level `const` read the member', () => {
+      fails(object, 'const d = K.k;\nexport const set = () => { K.k = f(); };', 'd', 4, 'K.k = f()');
+    });
+
+    it('puts the problem at the sink and a written name at the written value', () => {
+      const code = `${header}${object}\nK.k = f();\n${sink('K.k')}`;
+      const { problems } = collectRouteReferences(code, 'modules/cms/views/Page.tsx');
+
+      expect(problems.map(({ start }) => start)).toEqual([code.lastIndexOf('K.k')]);
+
+      const written = `${header}${object}\nK.k = 'n.b';\n${sink('K.k')}`;
+      const { references } = collectRouteReferences(written, 'modules/cms/views/Page.tsx');
+
+      expect(references.find(({ name }) => name === 'n.b')?.start).toBe(written.indexOf("'n.b'"));
+    });
+  });
+
+  describe('stays green, with the names it had', () => {
+    it.each([
+      ['another member gets a value', 'K.l = f();'],
+      ['an unknown key gets a value', 'K[y] = f();'],
+      ['a new key gets a value', 'K.z = f();'],
+      ['Object.assign writes another member', 'Object.assign(K, { l: f() });'],
+      ['`??=` on a member that holds a name', 'K.k ??= f();'],
+      ['`||=` on an emptied member', 'K.k = null; K.k ||= f();'],
+      ['void', 'K.k = void 0;'],
+      ['a swap from a shorter array', "[K.l, K.k] = ['n.b'];"],
+      ['`||=` on a member that holds a name', 'K.k ||= f();'],
+      ['null', 'K.k = null;'],
+      ['undefined', 'K.k = undefined;'],
+      ['an empty string', "K.k = '';"],
+      ['delete', 'delete K.k;'],
+      ['an increment', 'K.k++;'],
+    ])('%s', (_label, code) => {
+      expect(follow(object, code, 'K.k')).toEqual(collects(['n.a']));
+    });
+
+    it.each([
+      ['reverse', 'O.reverse();'],
+      ['sort', 'O.sort((a, b) => 1);'],
+      ['shift', 'O.shift();'],
+      ['pop', 'O.pop();'],
+      ['splice that removes', 'O.splice(0, 1);'],
+      ['a new length', 'O.length = n;'],
+      ['a shuffle by index', 'const shuffle = (a, b) => { [O[a], O[b]] = [O[b], O[a]]; };'],
+      ['a swap through a `const`', 'const swap = () => { const t = O[0]; O[0] = O[1]; O[1] = t; };'],
+    ])('a list after %s', (_label, code) => {
+      expect(follow(list, code, 'O[0]')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it.each([
+      ['push', 'O.push(f());'],
+      ['an index write', 'O[1] = f();'],
+      ['splice', 'O.splice(1, 0, f());'],
+    ])('a fixed index beside %s of an unreadable value', (_label, code) => {
+      expect(follow(list, code, 'O[0]')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it.each([
+      ['an export list', 'export { K };'],
+      ['a call', 'fn(K);'],
+      ['a return', 'export const get = () => K;'],
+      ['a spread', 'const C = { ...K };'],
+      ['a `let` alias', "let B = K; B.k = 'n.b';"],
+      ['Object.assign from a variable', 'Object.assign(K, props);'],
+      ['Object.assign from the table', 'Object.assign({}, K);'],
+      ['Reflect.set', "Reflect.set(K, 'k', 'n.b');"],
+      ['an imported Object', "import { Object } from './object.ts';\nObject.assign(K, { k: 'n.b' });"],
+    ])('a table passed on by %s', (_label, code) => {
+      expect(follow(object, code, 'K.k')).toEqual(collects(['n.a']));
+    });
+
+    it('a top-level `const` read before a top-level write', () => {
+      expect(follow(object, 'const d = K.k;\nK.k = f();', 'd')).toEqual(collects(['n.a']));
+    });
+
+    it.each([
+      ['a flat', "export const T = { d: K.k, e: 'n.e' };", 'T.e'],
+      ['a nested', "const T = { a: { d: K.k }, b: { d: 'n.e' } };", 'T.b.d'],
+    ])('another member of %s table beside one with an unreadable write', (_label, table, expression) => {
+      expect(follow(object, `K.k = f();\n${table}`, expression)).toEqual(collects(['n.e']));
+    });
+
+    it.each([
+      ['a parameter default', 'const g = (q = K.k) => q;'],
+      ['a computed pattern key', '({ [K.k]: z } = o);'],
+      ['a value on the right of an assignment', "let url = ''; url += K.k;"],
+      ['a comparison', 'if (K.k === f()) {}'],
+      ['a shadowing table that is written', 'const g = (K) => { K.k = f(); };'],
+    ])('a member only read: %s', (_label, code) => {
+      expect(follow(object, code, 'K.k')).toEqual(collects(['n.a']));
+    });
+
+    it('`??=` under an unknown key of a filled table, read by an unknown key', () => {
+      expect(follow(object, 'K[y] ??= f();', 'K[x]')).toEqual(collects(['n.a', 'n.l']));
+    });
+
+    it('a new length, read by an unknown index', () => {
+      expect(follow(list, 'O.length = n;', 'O[i]')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it('fill from a start index, read before it', () => {
+      expect(follow(list, 'O.fill(f(), 1);', 'O[0]')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it('a list built from a member before a write to it, then reordered', () => {
+      expect(follow(object, "const O = [K.k, 'n.b'];\nO.reverse();\nK.k = f();", 'O[1]')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it('a member copied before its source gets another value', () => {
+      expect(follow(object, 'K.k = K.l;\nK.l = f();', 'K.k')).toEqual(collects(['n.a', 'n.l']));
+    });
+
+    it('a `const` of a `const` read before a write', () => {
+      expect(follow(object, "const d = K.k;\nK.k = 'n.b';\nconst e = d;", 'e')).toEqual(collects(['n.a']));
+    });
+
+    it('`??=` under a conditional key with one member the literal holds', () => {
+      expect(follow(object, "K[x ? 'k' : 'z'] ??= f();", 'K.k')).toEqual(collects(['n.a']));
+    });
+
+    it('a list copied before a write to the member, then reordered', () => {
+      expect(follow(object, "const O = [K.k, 'n.b'];\nK.k = f();\nO.reverse();", 'O[1]')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it('a `const` that holds a member read before a write to it', () => {
+      expect(follow(object, 'const v = K.l;\nK.l = f();\nK.k = v;', 'K.k')).toEqual(collects(['n.a', 'n.l']));
+    });
+
+    it('a member written to itself', () => {
+      expect(follow(object, 'K.k = K.k;', 'K.k')).toEqual(collects(['n.a']));
+    });
+
+    it('a ring of 200 members, read by an unknown key: it ends', () => {
+      expect(follow(ring(), '', 'K[x]').names).toHaveLength(200);
+    });
+  });
+
+  describe('takes a value out of a list as any of its members', () => {
+    it.each([
+      ['a rotation by shift', 'O.push(O.shift());'],
+      ['a rotation by pop', 'O.unshift(O.pop());'],
+      ['a move by splice', 'O.splice(b, 0, O.splice(a, 1)[0]);'],
+      ['a move by a spread splice', 'O.splice(b, 0, ...O.splice(a, 1));'],
+      ['a drag to reorder', 'const [m] = O.splice(a, 1);\nO.splice(b, 0, m);'],
+      ['a drag to reorder in a function', 'const move = (a, b) => { const [m] = O.splice(a, 1); O.splice(b, 0, m); };'],
+      ['a `const` that holds a member', 'const m = O.shift();\nO.push(m);'],
+      ['a `const` that holds a part', 'const part = O.slice(1);\nO.push(...part, part[0]);'],
+      ['a member by `at`', 'O.push(O.at(0));'],
+      ['a member of a slice', 'O.push(O.slice(1)[0]);'],
+      ['a sorted copy', 'O.splice(0, O.length, ...O.toSorted());'],
+      ['a reversed copy', 'O.push(...O.toReversed());'],
+      ['a spread of itself, sorted or reversed', 'O.push(...O, ...O.sort(), ...O.reverse(), ...O.slice());'],
+      ['a `const` alias', 'const Q = O;\nO.push(Q.pop(), ...Q);'],
+    ])('after %s', (_label, code) => {
+      expect(follow(list, code, 'O[i]')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it.each([
+      ['a copy that only moves and removes', 'const C = O.toSorted();\nC.reverse();\nO.splice(0, O.length, ...C);'],
+      ['a copy that is only read', 'const C = O.slice();\nC.splice(0, 1);\nC.sort();\nO.push(...C, C[C.length - 1]);'],
+      ['a filtered copy', 'O.splice(0, O.length, ...O.filter((item) => item !== x));'],
+      ['a member by `find`', 'O.push(O.find((item) => item === x));'],
+      ['a member by `findLast`', 'O.push(O.findLast((item) => item === x));'],
+    ])('after %s', (_label, code) => {
+      expect(follow(list, code, 'O[i]')).toEqual(collects(['n.a', 'n.b']));
+    });
+
+    it.each([
+      ['a copy taken before', "const P = ['n.c'];\nconst part = P.slice();\nP.push(f());\nO.push(...part);"],
+      ['an element taken before', "const P = ['n.c'];\nconst [m] = P.splice(0, 1);\nP.push(f());\nO.push(m);"],
+    ])('as the other list was for %s', (_label, code) => {
+      expect(follow(list, code, 'O[i]')).toEqual(collects(['n.a', 'n.b', 'n.c']));
+    });
+
+    it.each([
+      ['sort', 'P.sort()'],
+      ['sort and reverse', 'P.sort().reverse()'],
+    ])('as the list is now under the name %s returns', (_label, call) => {
+      const code = `const P = ['n.c'];\nconst part = ${call};\nP.push('n.d');\nO.push(...part);`;
+
+      expect(follow(list, code, 'O[i]')).toEqual(collects(['n.a', 'n.b', 'n.c', 'n.d']));
+    });
+
+    it('as the other list was for a sorted copy', () => {
+      const code = "const P = ['n.c'];\nconst part = P.slice().sort();\nP.push(f());\nO.push(...part);";
+
+      expect(follow(list, code, 'O[i]')).toEqual(collects(['n.a', 'n.b', 'n.c']));
+    });
+
+    it('brings the names of another list, the written ones too', () => {
+      expect(follow(list, "const P = ['n.c'];\nP.push('n.d');\nO.push(P.shift());", 'O[i]')).toEqual(
+        collects(['n.a', 'n.b', 'n.c', 'n.d']),
+      );
+    });
+
+    it('in a write to an object', () => {
+      expect(follow(object, "const P = ['n.b'];\nK.k = P.pop();", 'K.k')).toEqual(collects(['n.a', 'n.b']));
+    });
+  });
+
+  describe('reads a written value', () => {
+    it.each([
+      ['a `const` null', 'const NONE = null;\nK.k = NONE;'],
+      ['a `const` undefined', 'const NONE = undefined;\nK.k = NONE;'],
+      ['a `const` empty string', "const NONE = '';\nK.k = NONE;"],
+      ['an empty template', 'K.k = ``;'],
+      ['a signed number', 'K.k = -1;'],
+    ])('that is no name: %s', (_label, code) => {
+      expect(follow(object, code, 'K.k')).toEqual(collects(['n.a']));
+    });
+
+    it.each([
+      ['`??`', "K.k = K.l ?? 'n.b';", ['n.a', 'n.b', 'n.l']],
+      ['`||`', "K.k = K.l || 'n.b';", ['n.a', 'n.b', 'n.l']],
+      ['`&&`', "K.k = f() && 'n.b';", ['n.a', 'n.b']],
+      ['an optional member', 'K.k = K?.l;', ['n.a', 'n.l']],
+    ])('with %s', (_label, code, names) => {
+      expect(follow(object, code, 'K.k')).toEqual(collects(names));
+    });
+  });
+
+  describe('fails on a value from a list that is not all names', () => {
+    it.each([
+      ['a copy that gets a member', "const C = O.slice(); C.push('n.z'); O.splice(0, O.length, ...C);"],
+      ['a copy with a changed member', "const C = O.toSorted(); C[0] = 'n.z'; O.push(C[0]);"],
+      ['a copy that gets an unreadable member', 'const C = O.splice(0); C.unshift(f()); O.push(...C);'],
+      ['a copy that is passed on', 'const C = O.slice(); fn(C); O.push(...C);'],
+      ['a copy that a sort returns under another name', 'const C = O.slice(); const D = C.sort(); D.push(f()); O.push(...C);'],
+      ['a list with an unreadable member', "const P = [f(), 'n.c']; O.push(P.shift());"],
+      ['a mapped copy', 'O.push(...O.map(g));'],
+      ['a property of a copy', 'O.push(O.slice().join);'],
+      ['a `let` element', 'let [m] = O.splice(a, 1); O.push(m);'],
+    ])('%s', (_label, code) => {
+      const { names, problems } = follow(list, `const move = () => { ${code} };`, 'O[i]');
+
+      expect(names).toEqual([]);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain('A member it reads is written at line 3 with a value the build cannot read');
+    });
+
+    it.each([
+      ['a list as a member', 'K.k = O.slice();'],
+      ['the first branch', "K.k = x ? f() : 'n.b';"],
+      ['the second branch', "K.k = x ? 'n.b' : f();"],
+      ['the left of `??`', "K.k = f() ?? 'n.b';"],
+      ['the right of `??`', "K.k = 'n.b' ?? f();"],
+    ])('%s', (_label, code) => {
+      const { names, problems } = follow(`${list}\n${object}`, code, 'K.k');
+
+      expect(names).toEqual([]);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain('A member it reads is written at line 4 with a value the build cannot read');
+    });
+  });
+
+  it('fails on an unreadable value added to a list under the name `sort` returns', () => {
+    const code = "const P = ['n.c'];\nconst part = P.sort();\nP.push(f());\nO.push(...part);";
+    const { names, problems } = follow(list, code, 'O[i]');
+
+    expect(names).toEqual([]);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('A member it reads is written at line 5 with a value the build cannot read: `P.push(f())`.');
+  });
+
+  describe('a `const` in a block is read once where the block runs once', () => {
+    const body = 'const d = K.k; K.k = f(); P = () => useAction(d);';
+    const block = (code: string) => read(`${object}\nlet P;\n${code}\nexport { P };`);
+
+    it.each([
+      ['a block', `{ ${body} }`],
+      ['an `if`', `if (x) { ${body} }`],
+      ['a static block', `class C { static { ${body} } }`],
+    ])('in %s', (_label, code) => {
+      expect(block(code)).toEqual(collects(['n.a']));
+    });
+
+    it.each([
+      ['a `for` loop', `for (;;) { ${body} }`],
+      ['a `for…in` loop', `for (const key in o) { ${body} }`],
+      ['a `for…of` loop', `for (const item of o) { ${body} }`],
+      ['a `while` loop', `while (more) { ${body} }`],
+      ['a `do…while` loop', `do { ${body} } while (more);`],
+    ])('not in %s: the later write counts', (_label, code) => {
+      const { names, problems } = block(code);
+
+      expect(names).toEqual([]);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain('A member it reads is written at line 4 with a value the build cannot read: `K.k = f()`.');
+    });
+  });
+
+  describe('reads a sink that runs once at its place', () => {
+    const element = 'export const el = <Link route={K.k} />;';
+
+    it('without a later write', () => {
+      expect(read(`${object}\n${element}\nK.k = f();`)).toEqual(collects(['n.a']));
+    });
+
+    it('with an earlier write', () => {
+      expect(read(`${object}\nK.k = 'n.b';\n${element}\nK.k = f();`)).toEqual(collects(['n.a', 'n.b']));
+    });
+  });
+
+  it.each([
+    [
+      'a nested table that is passed on',
+      "K.k = 'n.b';\nconst T = { a: { d: K.k } };\nfn(T);",
+      'T.a.d',
+      'read only if this module just indexes it',
+    ],
+    ['a static read of a key the literal lacks', "K.z = 'n.z';", 'K.z', 'The access must end at a written-out name of the table'],
+  ])('still refuses %s', (_label, code, expression, sentence) => {
+    const { names, problems } = follow(object, code, expression);
+
+    expect(names).toEqual([]);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain(sentence);
+  });
+
+  /** 200 members, each written with its two neighbours. */
+  function ring(): string {
+    const members = Array.from({ length: 200 }, (_, index) => index);
+    const writes = members.map((i) => `K.m${i} = K.m${(i + 1) % 200}; K.m${i} = K.m${(i + 199) % 200};`);
+
+    // In a function: the writes run in any order, any number of times.
+    return `const K = { ${members.map((i) => `m${i}: 'n.${i}'`).join(', ')} };\nconst turn = () => {\n${writes.join('\n')}\n};`;
+  }
+});

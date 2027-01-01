@@ -628,4 +628,29 @@ describe('virtual:marmeon/routes while serving', () => {
       transform("import { useRoute } from '@marmeon/react';\nexport const A = () => useRoute()('verify.lnk');\n"),
     ).toThrow("'verify.lnk' is not a route name (run marmeon route:types after adding a route).");
   });
+
+  const changed = (write: string, sinks = '<Link route={ROUTES.pin} />') =>
+    `import { Link } from '@marmeon/react';\nconst ROUTES = { pin: 'home' };\n${write}\nexport default ({ k }) => <>${sinks}</>;\n`;
+  const declared = (code: string) => /__marmeonReferenceRoutes\((\[.*\])\);/.exec(transform(code)!.code)?.[1];
+
+  it('declares a name written to a table it reads; one that only may reach the member never fails the build', () => {
+    expect(declared(changed("ROUTES[k] = 'admin.secret';"))).toBe('["admin.secret","home"]');
+    expect(declared(changed("ROUTES[k] = 'Hello';"))).toBe('["home"]');
+    expect(declared(changed("ROUTES[k] = 'verify.link';"))).toBe('["home"]');
+  });
+
+  it('reports a written name that is no route once, at the literal, however many sinks read the member', () => {
+    const sinks = '<Link route={ROUTES.pin} /><Link route={ROUTES.pin} />';
+    let message = '';
+
+    try {
+      transform(changed("ROUTES.pin = 'verify.lnk';", sinks));
+    } catch (error) {
+      message = (error as Error).message;
+    }
+
+    expect(message).toBe(
+      "[marmeon] modules/demo/views/Page.tsx:3:14 — 'verify.lnk' is not a route name (run marmeon route:types after adding a route).",
+    );
+  });
 });
