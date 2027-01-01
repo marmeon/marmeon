@@ -39,6 +39,7 @@ import {
 import { ROUTE_SINKS, type RouteSink } from './route-references.ts';
 import { routesModule } from './routes-module.ts';
 import { testPackages } from './test-packages.ts';
+import { serverFiles } from './server-files.ts';
 import { serverImports, type ServerImportsOptions } from './server-imports.ts';
 
 /**
@@ -356,9 +357,9 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
           }
 
           result.build = { outDir: 'dist/client', emptyOutDir: true, manifest: true, rolldownOptions };
-          // A worker is bundled with plugins of its own, the app's are not among them: the guard joins them. Vite chains this with the
+          // A worker is bundled with plugins of its own, the app's are not among them: the guards join them. Vite chains this with the
           // app's own `worker.plugins` when it merges the configs.
-          result.worker = { plugins: () => [serverImports(importsOptions)] };
+          result.worker = { plugins: () => [serverImports(importsOptions), serverFiles(importsOptions)] };
         }
       }
 
@@ -448,6 +449,7 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
       ...(options.test ? { test: true } : {}),
     }),
     serverImports(importsOptions),
+    ...(options.test ? [] : [serverFiles(importsOptions)]),
     images(options.images),
     // `enforce: 'pre'` orders it, so no other plugin changes its position.
     ...(options.test ? [testPackages()] : []),

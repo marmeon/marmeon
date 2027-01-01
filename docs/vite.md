@@ -314,23 +314,6 @@ develop, and the build stops with the file, the line and the fix:
 An indirect import counts too. When a page imports a helper that imports a controller, the error names the helper's line and the
 way from the page to it. Tests check the same: server rendering in tests and Vitest with `marmeon({ test: true })`.
 
-The check also looks at the server module itself. Every server module the browser loads any other way than through a value import in
-your code is refused where it is loaded, when it comes through one of these ways: `import.meta.glob`, a plugin's virtual module, `?raw` or `?url`, a package's code, a name a
-plugin resolves to one of your files. A file in a server folder that is no script (a `.sql`, a `.html`) counts, and so does a test file there; a style sheet or an image outside the server folders does not. The overlay and the build name the module and, where Vite knows it, the importer, and show none of its source.
-An app that ships server code this way stops: an `import.meta.glob` over a folder with server modules is the case to expect, and its
-build fails. A third-party package that imports your files, and that Vite pre-bundles in development, is read without this
-check there; the build refuses it. Tests with `marmeon({ test: true })` skip this check, because nothing there reaches a browser; the
-check on the imports of your own code still runs. With `server.warmup.clientFiles` naming server modules, `marmeon dev` logs a
-pre-transform error for each. The list above is what the check knows today, not a promise that nothing else loads a file.
-
-`new URL('./file', import.meta.url)` in your code counts like a value import: Vite copies or inlines the file into the assets, and the
-check refuses the line when the file is a server module. It resolves the path the way Vite does: a path starting with `.` like an import (extensions, `index`, `.js` for `.ts`), any
-other path with Vite's resolver for assets (aliases and `#` imports, no extension added) or against the folder.
-It recognises the plain spelling only: a string literal and `import.meta.url` itself, as two arguments, without a type expression
-such as `as const` or parentheses around either. Vite also reads other spellings, and this check does not see them; neither does it
-look at `publicDir`, at `url()` in a style sheet, at `<img src>` in `index.html` or at a `file:` URL. A path written with `\` or in a letter case other than the file's on disk is not matched either. A `@vite-ignore` comment right after the opening parenthesis skips the line, as it does for Vite. A server module
-that a worker imports is refused in the worker's own build.
-
 These files are server modules by convention:
 
 | Pattern | What |
@@ -349,8 +332,72 @@ Two packages count as server modules too: `@marmeon/mail` and `@marmeon/react/ma
 import of either in client code would bundle the mailer and the MJML compiler into the browser; the error says to render it in
 `modules/<module>/mail/`. `import type` from them stays fine.
 
-The check reads the source while building and adds no code to any chunk. The lint preset, which `marmeon make:lint-config`
+The import check reads the source and adds no code to any chunk. The lint preset, which `marmeon make:lint-config`
 writes, flags the common case in the editor already. The [console](console.md#lint) page lists the command.
+
+The import check also looks at the server module itself. Every server module the browser loads any other way than through a value import in
+your code is refused where it is loaded, when it comes through one of these ways: `import.meta.glob`, a plugin's virtual module, `?raw` or `?url`, a package's code, a name a
+plugin resolves to one of your files. A file in a server folder that is no script (a `.sql`, a `.html`) counts, and so does a test file there; a style sheet or an image outside the server folders does not. The overlay and the build name the module and, where Vite knows it, the importer, and show none of its source.
+An app that ships server code this way stops: an `import.meta.glob` over a folder with server modules is the case to expect, and its
+build fails. A third-party package that imports your files, and that Vite pre-bundles in development, is read without this
+check there; the build refuses it. Tests with `marmeon({ test: true })` skip this check, because nothing there reaches a browser; the
+check on the imports of your own code still runs. With `server.warmup.clientFiles` naming server modules, `marmeon dev` logs a
+pre-transform error for each. The list above is what the check knows today, not a promise that nothing else loads a file.
+
+`new URL('./file', import.meta.url)` in your code counts like a value import, because Vite ships the file with the browser's
+assets. The plugin names the line when the path is a string literal and the second argument is `import.meta.url` itself, as two
+arguments, without a type expression such as `as const` or parentheses around either. A `/* @vite-ignore */` comment right after
+the opening parenthesis skips the line.
+
+### Server files among the assets
+
+A server file is a file that the table above or your own list matches. `marmeon build` refuses one that it would write to the
+browser's assets, however your code named it: `url()` in a style sheet, `<img src>` in `index.html`, any spelling of `new URL()`.
+A worker's build is checked too, and the SSR build is not, because nothing serves its assets. A path counts under its own name
+and under the name of the file it opens, so a link in a client folder to a server file is refused. So is a name in another
+letter case on a file system that ignores case. A server folder or file that is itself a link has a limit, see
+[What the checks miss](#what-the-checks-miss).
+
+The build refuses a server file inlined as a `data:` URL too. The plugin tells
+[`build.assetsInlineLimit`](https://vite.dev/config/build-options#build-assetsinlinelimit) not to inline a server file, and your
+own limit or function still decides for every other file.
+
+```text
+✗ [marmeon] modules/demo/config.ts — a module's config (read from the server's environment) is server code, and the build writes it to the browser's assets as assets/config-B1x2y3z4.ts. Named in modules/demo/views/Home.tsx. Ask the server for what the page needs (a prop, a route) instead.
+✗ Not built: 1 problem with server files in the browser's output.
+```
+
+`Named in` lists up to three of your modules that mention the file's name, as a place to look. If the browser may have the file,
+move it out of the server folder or take it out with `!glob` (see [Server folders of your own](#server-folders-of-your-own)).
+
+With `?inline` and in a library build, the build can only compare contents. It lets a match pass when the same content is part of
+the build without the server file: a client file that Vite inlines, a module (also a `data:` URL that you wrote yourself), or a
+file of `publicDir`. For an image, a font, audio or video, a copy elsewhere in your app or in an installed package counts too,
+as does a style sheet or HTML file there that holds the `data:` URL, whether the browser gets it or not. Hidden files and
+folders, `dist`, `storage`, the output folder and nested checkouts do not count. A server folder that cannot be listed stops the
+build while the output holds a `data:` URL that nothing in the build explains.
+
+### Server files in `publicDir`
+
+Vite publishes every file of [`publicDir`](https://vite.dev/config/shared-options#publicdir) as it is, `public/` by default.
+`marmeon build` and `marmeon dev` stop when it holds a server file or a link to one. A file that really lies there, outside
+`modules/`, may match `**/*Repository.ts` or `**/*ServiceProvider.ts`, such as a sample you publish. A build with
+`build.copyPublicDir: false` skips the check.
+
+### What the checks miss
+
+- `marmeon dev` checks no asset beyond the import check. It serves a server file that `url()` or `<img src>` names, and only the
+  build refuses it.
+- `publicDir` is checked once, when `marmeon build` or `marmeon dev` starts, so what is added later is not seen.
+- CSS that `@import`, a preprocessor's `@use`, or `composes … from` and `@value … from` in CSS Modules pull into a style sheet
+  is not refused.
+- A plugin's asset is seen only when its `originalFileName` names the server file, and when it is emitted before this check.
+  Text of a server file that a plugin or `define` puts into a module is not seen.
+- A hidden file or folder, such as `config/.env`, is no server file.
+- With `?inline`, a server file that only its name makes one (such as `*Repository.ts`) is not seen in a folder that can be
+  entered but not listed.
+- A server folder or file that is itself a link, such as `modules/billing/jobs -> ../../shared`: Vite follows the link before
+  the checks see the path. Name the real folder in `serverModules` too. A target outside the app cannot be named.
 
 ### Server folders of your own
 

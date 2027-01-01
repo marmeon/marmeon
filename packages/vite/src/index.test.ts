@@ -445,6 +445,7 @@ describe('marmeon()', () => {
       'marmeon:entries-file',
       'marmeon:routes',
       'marmeon:server-imports',
+      'marmeon:server-files',
       'marmeon:images',
     ]);
     // A test beside a page is no page.
