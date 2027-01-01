@@ -221,7 +221,8 @@ of the check, and an error is logged with the account's id. Recovery codes left 
 `Passkeys.register()` does the same.
 
 Put `confirmedSecondFactor({ verify })` from `@marmeon/auth/two-factor` beside `confirmedPassword()` on the routes that call these
-methods, so that a stale session is sent to the page that asks for the factor again (and comes back) instead of seeing an error:
+methods, so that a stale session is sent to the page that asks for the factor again instead of seeing an error
+(a `GET` comes back afterwards, a form's request ends on the fallback of your verify controller):
 
 ```ts
 const factors = sudo.middleware(confirmedSecondFactor({ verify: 'auth.two-factor.verify' }));
@@ -283,7 +284,11 @@ it runs is your decision, route by route. It refuses by default; each of these i
 | Signed in, the account has a factor, this session has not proven it, or not within `maxAge` (24 hours by default) | Redirect to `verify` | `403` `{ "error": "two_factor_unverified" }` |
 | The session proved its factor | The request goes on | The request goes on |
 
-A browser that is sent away comes back to the page it asked for (`redirect().intended()`). A session proves its factor by
+A `GET` that is sent away comes back to its page (`redirect().intended()`) after `verify`. After `setup` it does so only if
+the controller that finishes the setup calls `redirect().intended()`; the starter's `ConfirmTwoFactorController` does not.
+A signed-in user's form is not remembered: it ends on the fallback of the controller that finishes the step, and on the way to
+`setup` or `verify` it drops a page remembered earlier, as in [sudo mode](authentication.md#back-to-a-forms-page). A guest's
+form changes nothing, so the sign-in still follows a page remembered earlier. A session proves its factor by
 passing the code step of the sign-in, by turning the factor on, or by `stepUp()` below; a remember-me sign-in of an account with
 a factor counts as proven at the time its cookie was made (after a code, and kept when the cookie rotates), so an old cookie
 (older than `maxAge`, 24 hours by default) sends the session to `verify` too. That holds when `AUTH_SESSION_MAX_HOURS` ends a

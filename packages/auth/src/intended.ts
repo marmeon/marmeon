@@ -5,6 +5,16 @@ import { guardNames } from './guard-names.ts';
 import { RequestGuard } from './guard-stamp.ts';
 import { guardsThatActed } from './session-keys.ts';
 
+const FORM_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/**
+ * Whether a turned-away `request` is a form's and may change the page `session` remembers. Ask `expectsJson()` first. No `Sec-Fetch-*`
+ * is read: the client's own forms are a `fetch` like any other, and a request that cannot be told apart must not keep an old page. @internal
+ */
+export function formMayChangeIntended(request: Request, session: Session): boolean {
+  return FORM_METHODS.has(request.method) && session.started && !session.readOnly;
+}
+
 /** The key of `guard`'s wished page: the app's (`web`) or a package guard's. */
 const keyOf = (guard: string): string => (guard === 'web' ? INTENDED_KEY : guardNames(guard).session.intended);
 

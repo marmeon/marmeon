@@ -187,7 +187,8 @@ For a `GET` visit, the page they wanted is kept in the session, and `this.redire
 back there. Each guard keeps its own page. `intended()` follows the page of the guard that completed a sign-in, a password confirmation or a second factor in this request (a restore from the remember-me cookie does not count); if none did,
 the page of the guard whose `authenticate()` or `guest()` stands on the route, and on a route with neither, the app's. A request
 in which two guards completed one follows none. Give the sign-in routes of a [package's guard](#guards-of-a-package) the guard's `guest()`, as the
-back office does. A prefetch and a request that only reads are not remembered. A download is a poor page to come back to:
+back office does. A prefetch, a guest's form that `authenticate()` turns away and a request that only reads are not
+remembered, and they leave the page kept before them in place. A download is a poor page to come back to:
 [a download behind sudo mode](#a-download-behind-sudo-mode) shows the page to put in front of it. A client that expects JSON gets
 `401 {"message":"Unauthenticated."}` instead of the redirect.
 
@@ -602,7 +603,9 @@ needs a confirmed address as well as the password, because a token outlives a pa
 
 The password alone does not change the factors of an account that has [a second factor](two-factor-authentication.md#changing-the-factors): that needs a factor proven within 15 minutes as well ([how long](#how-long-a-sign-in-lasts)).
 
-Everyone else goes to `auth.password.confirm`, and after the confirmation back to the page they asked for. A JSON client gets
+Everyone else goes to `auth.password.confirm`, and after the confirmation back to the page they asked for. A form's
+request has no such page: it ends on the fallback of your confirmation controller, or on [the form's page](#back-to-a-forms-page).
+A JSON client gets
 `423 {"message":"Password confirmation required."}`. `confirmedPassword({ confirmRoute, maxAge, returnToReferer, afterAuthorize })` names another page,
 another time, a [`Duration`](time.md#spans-of-time) (`{ minutes: 5 }`; a number is seconds), [the page of a form](#back-to-a-forms-page) as the way
 back, or asks only [after the route's checks](#sudo-mode-after-the-checks). The resolved `AuthConfig` carries the
@@ -671,8 +674,9 @@ export default defineRoutes((Route) => {
 
 Whoever may export the note and has not confirmed goes to the confirmation page, and back to the export afterwards. Whoever may not gets the
 403, and a note that does not exist (or that the policy hides with `denyAsNotFound()`) gets the 404, with no confirmation page in between.
-The page the user asked for is remembered only when the confirmation page is the answer, so a refused request leaves nothing in the
-session. Once the checks pass, a JSON client (423), a prefetch and a `HEAD` request are answered as without the option. The question is still asked before the
+The page the user asked for is remembered, and a form drops an earlier one, only when the confirmation page is the answer, so a
+refused request changes nothing in the session. Once the checks pass, a JSON client (423), a prefetch and a `HEAD` request are
+answered as without the option. The question is still asked before the
 [hooks](routing.md#after-the-checks), any interceptor, a live validation and the handler, and none of them runs for a user who has not
 confirmed.
 
@@ -708,8 +712,11 @@ the confirmation page.
 ### Back to a form's page
 
 The way back after the confirmation normally leads to a page the user asked for with `GET`. A form that sends `POST` behind
-`confirmedPassword()`, such as the button that ends another sign-in, has no such page: the confirmation goes to the page of an
-earlier `GET` the user left unconfirmed, or else to the fallback of your confirmation controller, and the user has to find the form again.
+`confirmedPassword()`, such as the button that ends another sign-in, has no such page: the confirmation goes to the fallback of
+your confirmation controller, and the user has to find the form again. A page remembered from an earlier `GET` that the user left
+unconfirmed is dropped: a link on another site can open such a page, and it must not decide where the confirmation of your form
+ends. Only a page remembered before the form is dropped. A page that is sent to the confirmation after the form, whether the user
+or a link on another site opens it, is remembered as usual and decides where the confirmation ends, also with `returnToReferer`.
 
 Set `returnToReferer: true`, and a form's request without a recent confirmation remembers the page of this site it was sent from, the
 `Referer`, as the page to come back to:
@@ -735,16 +742,17 @@ The user lands on the sign-ins page again and presses the button once more: the 
 sends its form by itself on load must not post to such a route: after the confirmation it loads again and sends the form while the
 window is open. The option works for every guard of [a package](#guards-of-a-package) too (`OfficeGuard.confirmedPassword({ confirmRoute, returnToReferer })`).
 
-- It applies to `POST`, `PUT`, `PATCH` and `DELETE` from a browser. A `GET` still comes back to its own address, a `HEAD`
-  request remembers nothing, and a JSON client still gets the 423.
+- It applies to `POST`, `PUT`, `PATCH` and `DELETE` from a browser. A `GET` still comes back to its own address. A `HEAD`
+  request remembers nothing and a JSON client still gets the 423, and both leave a page remembered earlier in place: a
+  confirmation that follows ends on that page. A `fetch()` of your own without `Accept: application/json` counts as a form.
 - A page counts as this site when its `Referer` is an `http` or `https` address with the same scheme, host and port as the request, its
   path and query together are at most 2048 characters (a longer one counts as no page, so the fallback applies), and, where the browser sends
   `Sec-Fetch-Site`, that header says `same-origin`. A page whose query holds a raw backslash counts as no page either. Behind a proxy, set `SERVER_TRUSTED_PROXIES` so that the app sees the public
   address ([trusted proxies](deployment.md#trusted-proxies)); otherwise the origins differ and the fallback applies.
 - A form sent from the confirmation page itself (the path of `confirmRoute`, whatever its query) counts as no page, so the user does not
   come back to the confirmation.
-- Without such a `Referer`, the confirmation goes to the fallback, and a page remembered earlier (a `GET` the user abandoned) is
-  dropped, so it does not lead the user somewhere they did not come from.
+- Without such a `Referer`, the confirmation goes to the fallback, as without the option, and a page remembered earlier is
+  dropped.
 - The `Referrer-Policy` of your pages decides what the browser sends. The default, `strict-origin-when-cross-origin`, sends the
   page. `no-referrer` sends nothing, so the fallback applies. `origin` and `strict-origin` send only the site, so the user comes
   back to `/`.

@@ -16,6 +16,7 @@ import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from './guard-context.ts';
 import { authenticatedByToken, Gate } from './gate.ts';
+import { formMayChangeIntended } from './intended.ts';
 import { refererPage } from './referer-page.ts';
 import { refuse } from './guard-stamp.ts';
 import { markNamingMiddleware, markPackageUser, markSessionProof, markTokenMiddleware, RequestGuard } from './request-guard.ts';
@@ -189,12 +190,11 @@ export interface ConfirmedPasswordOptions<N extends string = string> {
   readonly afterAuthorize?: boolean;
 }
 
-const FORM_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-
 /**
  * Sensitive pages ask for the password (or a passkey) again — "sudo mode":
  * `Route.middleware(authenticate()).middleware(confirmedPassword())`. Without a recent confirmation,
- * JSON clients get 423, browsers the confirmation page (and come back afterwards, a form's request to its page with `returnToReferer`).
+ * JSON clients get 423, browsers the confirmation page. Afterwards a visit comes back to its page, a form's request to the fallback of
+ * the confirmation's controller, or to the form's page with `returnToReferer`.
  */
 export function confirmedPassword<const N extends RouteNameInput = never>(
   options: ConfirmedPasswordOptions<N> = {},
@@ -259,6 +259,14 @@ export function confirmedPasswordFor(
       else this.#request.requireGuard(whose.name, 'confirmedPassword()');
       if (this.#guard.auth().passwordRecentlyConfirmed(maxAgeSeconds)) return next();
 
+      // Asked here, where `afterAuthorize` needs it or the form branch below does, and only once: `answer()` cannot wait for it.
+      const signedIn =
+        afterAuthorize || (!returnToReferer && !ctx.expectsJson() && formMayChangeIntended(ctx.request, this.#session))
+          ? await this.#guard.auth().check()
+          : false;
+      // A guest is still on the way to the page: without the option their form leaves it.
+      const keepsWish = !returnToReferer && !signedIn;
+
       // What the refusal does (the 423, or the `intended` write and the redirect) happens only when this is the answer.
       const answer = (): Response => {
         if (ctx.expectsJson())
@@ -267,12 +275,12 @@ export function confirmedPasswordFor(
           const url = new URL(ctx.request.url);
 
           this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
-        } else if (returnToReferer && FORM_METHODS.has(ctx.request.method) && this.#session.started && !this.#session.readOnly) {
+        } else if (!keepsWish && formMayChangeIntended(ctx.request, this.#session)) {
           const key = this.#guard.names.session.intended;
-          const page = refererPage(ctx.request);
+          const page = returnToReferer ? refererPage(ctx.request) : undefined;
 
-          // Without a usable Referer an older wish (an abandoned GET) must not steer where this form's confirmation ends. The
-          // confirmation page itself is none: a form sent from it would send the user back to it.
+          // An older wish (an abandoned GET, which a link on another site can plant) must not steer where this form's confirmation
+          // ends. The confirmation page itself is no page to return to: a form sent from it would send the user back to it.
           if (page === undefined || this.#isConfirmPage(page)) this.#session.forget(key);
           else this.#session.put(key, page);
         }
@@ -285,7 +293,7 @@ export function confirmedPasswordFor(
       // The router answers it after the route's bindings and checks, or `false`: then it is answered at once. Only for a signed-in
       // account: the app's guard does not need `authenticate()` before this, and bindings and checks of a guest must not run
       // ahead of the answer (a missing record would tell a 404 from the redirect).
-      if (afterAuthorize && (await this.#guard.auth().check()) && answerAfterAuthorize(ctx, answer)) return next();
+      if (afterAuthorize && signedIn && answerAfterAuthorize(ctx, answer)) return next();
 
       return answer();
     }
