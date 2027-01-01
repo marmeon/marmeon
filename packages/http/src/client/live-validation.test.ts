@@ -98,6 +98,22 @@ describe('live validation in the core', () => {
     expect(win.requests).toHaveLength(1);
   });
 
+  it('never sends a field whose brackets cut a term — the name stays literal', async () => {
+    const { win, live, bodies, record } = setup();
+
+    win.handler = (_url, request) => {
+      record(request);
+
+      return valid('name');
+    };
+
+    const data = { name: 'Ada', 'user[api]_key': 'hidden' };
+
+    await live.validate('/register', { method: 'post', data, fields: ['name', 'user[api]_key'] });
+    expect(win.requests[0]!.headers[VALIDATE_HEADER]).toBe('name');
+    expect(bodies[0]).toEqual({ name: 'Ada' });
+  });
+
   it('leaves files out of the body (they go with the submit)', () => {
     expect(liveValidationData({ avatar: new Blob(['x']), tags: ['a', new Blob(['y'])], at: new Date(0), name: 'Ada' })).toEqual({
       tags: ['a'],

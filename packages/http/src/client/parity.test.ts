@@ -180,6 +180,10 @@ describe('remembered state — in memory, per history entry', () => {
     const asFields = dropped.flatMap((name) => [name, `user[${name}]`, `${name}[]`]);
 
     expect(asFields.filter((name) => !isSensitiveRememberField(fieldPath(name)))).toEqual([]);
+    // Not well-formed, so the path is the name as it is: a bracket that cuts a term must not hide it.
+    const cut = ['user[api]_key', 'user[session]_id', 'x[sms]_code'];
+
+    expect(cut.filter((name) => !isSensitiveRememberField(fieldPath(name)))).toEqual([]);
     const kept = [
       'footprint',
       'hotplate',
@@ -203,6 +207,10 @@ describe('remembered state — in memory, per history entry', () => {
     expect(isSensitiveRememberField('otp', ['otp'])).toBe(false);
     for (const name of ['new_password', 'passcode', 'passphrase', 'pass'])
       expect(isSensitiveRememberField(name, [name])).toBe(true);
+  });
+
+  it('refuses a password that a bracket cuts, even when `include` names the field', () => {
+    expect(isSensitiveRememberField(fieldPath('x[p]assword'), ['x[p]assword'])).toBe(true);
   });
 });
 

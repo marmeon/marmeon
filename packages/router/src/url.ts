@@ -1,7 +1,7 @@
 /**
  * Building URLs for named routes — the one code path behind `Router.url()`, signed URLs and the
  * browser's `route()` — and the router's reading of a form's field names. Free of server code and of imports beyond `pattern.ts`
- * and `form-data.ts`: the browser loads it through `@marmeon/http/page` and the client core (as `@marmeon/router/url`).
+ * and `form-data.ts`: the client core loads it in the browser (as `@marmeon/router/url`).
  */
 
 import { holdsDotSegment, matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';

@@ -32,14 +32,19 @@ const SENSITIVE_SEGMENT = new RegExp(
 // The camel-case boundary is told by its capital, so it is the one pattern that ignores no case.
 const CAMEL_OTP = /[a-z](?:Otp|Totp|OTP|TOTP)/;
 
+// A name that is not well-formed stays literal (`user[api]_key`), and its brackets must not hide a term: read them as a path too.
+const readings = (field: string) => [field, field.replaceAll('[', '.').replaceAll(']', '')];
+
 /** Whether a field — a name, or a path through nested data — is one whose value is kept in neither flashed nor remembered input. */
 export function isSensitiveField(field: string): boolean {
-  return field.split(/[.[\]]+/).some((segment) => segment !== '' && (SENSITIVE_SEGMENT.test(segment) || CAMEL_OTP.test(segment)));
+  return readings(field).some((reading) =>
+    reading.split(/[.[\]]+/).some((segment) => segment !== '' && (SENSITIVE_SEGMENT.test(segment) || CAMEL_OTP.test(segment))),
+  );
 }
 
 /** Whether a field is never kept, not even when a form names it (`include`): a password. */
 export function isPasswordField(field: string): boolean {
-  return PASSWORD_NAME.test(field);
+  return readings(field).some((reading) => PASSWORD_NAME.test(reading));
 }
 
 type Lower =
@@ -82,6 +87,7 @@ type SensitivePattern =
  * The compile-time twin of {@link isSensitiveField} for a name: `true` when the name looks like a credential or a payment
  * detail. Built from the same terms; a template type cannot test a boundary as exactly as a regular expression, so it may be
  * stricter at the seams of a path. The acronym in capitals counts only after a lower-case letter, as at run time.
+ * A name whose brackets cut a term (`user[api]_key`) is told at run time only.
  */
 export type LooksSensitive<K extends string> =
   Lowercase<K> extends SensitivePattern

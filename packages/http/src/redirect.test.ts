@@ -360,6 +360,23 @@ describe('RedirectResult', () => {
     expect(flashed._old_input).toEqual({ email: 'ada@example.com', nested: { name: 'n' } });
   });
 
+  it('never flashes a field whose brackets cut a term: the form parser keeps such a name literal', () => {
+    const flashed: Record<string, unknown> = {};
+    const flasher = {
+      flashData: (key: string, value: unknown) => (flashed[key] = value),
+      flashed: (key: string) => flashed[key],
+      pull: () => undefined,
+      queueFlash: () => {},
+      queueSentBack: () => {},
+      takeFlash: () => [],
+      hasFlash: () => false,
+    };
+    const input = { email: 'ada@example.com', 'user[api]_key': 'hidden' };
+
+    new RedirectResult('/').withInput(input).toResponse(request('POST'), { routes: router, flasher: flasher });
+    expect(flashed._old_input).toEqual({ email: 'ada@example.com' });
+  });
+
   it('drops a `__proto__` input and keeps one named like another Object member', () => {
     const flashed: Record<string, unknown> = {};
     const flasher = {
