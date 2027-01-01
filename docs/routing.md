@@ -1230,7 +1230,7 @@ if (claim) throw new Error(claim.by === 'route' ? `${slug} is the address of ${c
 
 A character such as `@` or `+` can stand in a URL as it is or percent-encoded, and a route's constraint may fit only one of the two.
 `claimedBy()` asks for the address as typed and as `url()` writes it, and names the route of the typed one first. It does not ask for a
-URL that mixes the two in its parameter values, between two or inside one, such as one `@` written as it is and another as `%40`.
+URL that mixes the two in its parameter values, between two or inside one, nor for an escape in lower case (`%3a`).
 
 A localized route answers one path per locale of the app: with `de` and `en`, `/de/about` and `/en/about` are taken and `/fr/about` is
 not. `@marmeon/i18n` tells the router the locales and `@marmeon/server` the health paths of `SERVER_HEALTH_PATH` while the app boots, so a

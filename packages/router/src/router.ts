@@ -172,7 +172,8 @@ const encodedText = (text: string): string =>
  * The ways the server's matching may see a decoded path. There are several because `@`, `+` and the like stand in a URL as
  * they are or percent-encoded, and `requestPath` keeps each as written: first the path as a browser sends it (a bare `%` as
  * typed, then as `%25`), last as `url()` writes it, with encoded parameter values and the fixed text of the route as it stands.
- * A URL typed by hand that mixes the spellings in its parameter values, between two or inside one, is not among them.
+ * Not among them: a URL typed by hand that mixes the spellings in its parameter values, between two or inside one, or that
+ * writes an escape in lower case (`%3a`).
  */
 function readingsOf(path: string): readonly Reading[] {
   const segments = path.slice(1).split('/');
