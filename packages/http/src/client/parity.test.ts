@@ -181,7 +181,7 @@ describe('remembered state — in memory, per history entry', () => {
 
     expect(asFields.filter((name) => !isSensitiveRememberField(fieldPath(name)))).toEqual([]);
     // Not well-formed, so the path is the name as it is: a bracket that cuts a term must not hide it.
-    const cut = ['user[api]_key', 'user[session]_id', 'x[sms]_code'];
+    const cut = ['user[api]_key', 'user[session]_id', 'x[sms]_code', 'x[pa]ss]y'];
 
     expect(cut.filter((name) => !isSensitiveRememberField(fieldPath(name)))).toEqual([]);
     const kept = [
@@ -209,8 +209,9 @@ describe('remembered state — in memory, per history entry', () => {
       expect(isSensitiveRememberField(name, [name])).toBe(true);
   });
 
-  it('refuses a password that a bracket cuts, even when `include` names the field', () => {
-    expect(isSensitiveRememberField(fieldPath('x[p]assword'), ['x[p]assword'])).toBe(true);
+  it('refuses a password in a name that is not well-formed, even when `include` names the field', () => {
+    for (const name of ['x[p]assword', 'pass.', 'pass.[]'])
+      expect(isSensitiveRememberField(fieldPath(name), [fieldPath(name)]), name).toBe(true);
   });
 });
 

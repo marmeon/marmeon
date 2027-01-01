@@ -32,8 +32,15 @@ const SENSITIVE_SEGMENT = new RegExp(
 // The camel-case boundary is told by its capital, so it is the one pattern that ignores no case.
 const CAMEL_OTP = /[a-z](?:Otp|Totp|OTP|TOTP)/;
 
-// A name that is not well-formed stays literal (`user[api]_key`), and its brackets must not hide a term: read them as a path too.
-const readings = (field: string) => [field, field.replaceAll('[', '.').replaceAll(']', '')];
+// A name that is not well-formed stays literal (`user[api]_key`), and its brackets or a last dot must not hide a term: read every
+// `[…]` of it as a step of a path too.
+const readings = (field: string) => [
+  field,
+  field
+    .replace(/\[\]$/, '')
+    .replace(/\[([^[\]]*)\]/g, '.$1')
+    .replace(/\.$/, ''),
+];
 
 /** Whether a field — a name, or a path through nested data — is one whose value is kept in neither flashed nor remembered input. */
 export function isSensitiveField(field: string): boolean {
