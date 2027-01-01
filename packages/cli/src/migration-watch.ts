@@ -1,9 +1,7 @@
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Application } from '@marmeon/core';
 import type { CommandInput } from './command.ts';
-import { hasPackage } from './commands/schema-project.ts';
+import { ownFile } from './own-package.ts';
 
 /**
  * Starts the watcher of `@marmeon/database` over the app's migration directories (`marmeon dev`; the CLI does not depend on the
@@ -15,10 +13,14 @@ export async function watchMigrations(
   root: string,
   output: CommandInput['output'],
 ): Promise<{ close(): void } | undefined> {
-  if (!app.modules.some((module) => (module as { migrations?: unknown }).migrations) || !hasPackage(root)) return undefined;
+  if (!app.modules.some((module) => (module as { migrations?: unknown }).migrations)) return undefined;
   try {
-    const path = createRequire(join(root, 'package.json')).resolve('@marmeon/database/internal');
-    const internals = (await import(pathToFileURL(path).href)) as {
+    const own = ownFile(root, '@marmeon/database', '@marmeon/database/internal');
+
+    if (!own) return undefined;
+    if ('unresolved' in own) throw new Error(own.unresolved);
+    if ('refused' in own) throw own.refused;
+    const internals = (await import(pathToFileURL(own.file).href)) as {
       watchMigrations(app: Application, warn: (message: string) => void): { close(): void };
     };
 

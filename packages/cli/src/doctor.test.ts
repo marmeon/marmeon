@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -671,6 +672,162 @@ class OwnProvider { static commands = [Own]; }`;
       problems: [{ message: '2099_01_01_000000_create_notes_table (module notes) has not run' }],
     });
     expect(code).toBe(1);
+  });
+
+  describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a package above the app in an open folder', () => {
+    const open = (dir: string) => {
+      chmodSync(dir, 0o777);
+      onTestFinished(() => chmodSync(dir, 0o755));
+    };
+    /** The app is its own workspace, so the `node_modules` above it is one discovery judges. */
+    const ownWorkspace = (root: string) => writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+    const refusal = (name: string) => `${name} lies in ../node_modules, which everyone can write to`;
+
+    /** A copy of `@marmeon/database` above the app whose entry writes `marker` when it runs. */
+    function planted(options: Bare) {
+      const root = bare(options);
+      const modules = join(dirname(root), 'node_modules');
+      const dir = join(modules, '@marmeon/database');
+      const marker = join(dirname(root), 'loaded');
+
+      ownWorkspace(root);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({ name: '@marmeon/database', type: 'module', exports: './index.js' }),
+      );
+      writeFileSync(
+        join(dir, 'index.js'),
+        `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\nexport const DatabaseServiceProvider = { checks: [], commands: [] };\n`,
+      );
+      open(modules);
+
+      return { root, marker };
+    }
+
+    it('is never imported for a database check of an app that does not depend on it', () => {
+      // `hoisted` puts the app below the folder that holds the copy.
+      const { root, marker } = planted({ hoisted: ['marmeon'] });
+      const { code, stdout } = doctor(root, ['--only=package-migrations,db-types', '--json']);
+
+      expect(existsSync(marker)).toBe(false);
+      expect(code).toBe(0);
+      for (const name of ['package-migrations', 'db-types']) expect(reportOf(stdout, name)).toMatchObject({ status: 'skipped' });
+    });
+
+    it('is never imported to compare a migrate:status of the app, which is an error that names the folder', () => {
+      const before = `import { CliServiceProvider } from 'marmeon';
+class Own { static command = 'migrate:status'; static options = {}; handle() { return 0; } }
+class OwnProvider { static commands = [Own]; }`;
+      const options = 'discover: false, providers: [CliServiceProvider, OwnProvider]';
+      const { root, marker } = planted({ options, before, hoisted: ['marmeon'] });
+      const { code, stdout } = doctor(root, ['--only=migrations', '--json']);
+
+      expect(existsSync(marker)).toBe(false);
+      expect(reportOf(stdout, 'migrations')).toMatchObject({
+        status: 'error',
+        reason: expect.stringContaining(refusal('@marmeon/database')),
+      });
+      expect(code).toBe(3);
+    });
+
+    it('turns the checks of a provider the app registers by hand into errors, never into skips', () => {
+      const before =
+        "import { CliServiceProvider } from 'marmeon';\nimport { DatabaseServiceProvider } from '@marmeon/database';";
+      const options = 'discover: false, providers: [CliServiceProvider, DatabaseServiceProvider]';
+      const root = bare({ options, before, hoisted: ['@marmeon/database'] });
+
+      ownWorkspace(root);
+      mkdirSync(join(root, 'storage'));
+      open(join(dirname(root), 'node_modules'));
+      const { code, stdout } = doctor(root, ['--only=package-migrations,db-types,migrations', '--json']);
+
+      for (const name of ['package-migrations', 'db-types', 'migrations'])
+        expect(reportOf(stdout, name), name).toMatchObject({
+          status: 'error',
+          reason: expect.stringContaining(refusal('@marmeon/database')),
+        });
+      expect(code).toBe(3);
+    });
+
+    /** The provider comes through `@acme/kit` above the app, and the app has an empty folder where the package would be. */
+    function throughKit() {
+      const before = "import { CliServiceProvider } from 'marmeon';\nimport { DatabaseServiceProvider } from '@acme/kit';";
+      const options = 'discover: false, providers: [CliServiceProvider, DatabaseServiceProvider]';
+      const root = bare({ options, before, hoisted: ['@marmeon/database'] });
+      const modules = join(dirname(root), 'node_modules');
+      const kit = join(modules, '@acme/kit');
+
+      ownWorkspace(root);
+      mkdirSync(join(root, 'storage'));
+      mkdirSync(join(root, 'node_modules/@marmeon/database'));
+      mkdirSync(kit, { recursive: true });
+      writeFileSync(join(kit, 'package.json'), JSON.stringify({ name: '@acme/kit', type: 'module', exports: './index.js' }));
+      writeFileSync(join(kit, 'index.js'), "export { DatabaseServiceProvider } from '@marmeon/database';\n");
+
+      return { root, modules };
+    }
+
+    const DATABASE_CHECKS = ['package-migrations', 'db-types', 'migrations'];
+
+    it('runs the database checks of a provider registered through another package, past an empty folder in the app', () => {
+      const { root } = throughKit();
+      const { stdout } = doctor(root, [`--only=${DATABASE_CHECKS.join()}`, '--json']);
+
+      for (const name of DATABASE_CHECKS) expect(['passed', 'warning', 'failed'], name).toContain(reportOf(stdout, name).status);
+    });
+
+    it('judges the folder of that provider past the empty folder in the app', () => {
+      const { root, modules } = throughKit();
+
+      open(modules);
+      const { code, stdout } = doctor(root, [`--only=${DATABASE_CHECKS.join()}`, '--json']);
+
+      for (const name of DATABASE_CHECKS)
+        expect(reportOf(stdout, name), name).toMatchObject({
+          status: 'error',
+          reason: expect.stringContaining(refusal('@marmeon/database')),
+        });
+      expect(code).toBe(3);
+    });
+
+    it('is an error, not a skip, when the package of a registered check cannot be imported to compare', () => {
+      const before = `import { CliServiceProvider } from 'marmeon';
+class Own { static command = 'migrate:status'; static options = {}; handle() { return 0; } }
+class Check { static check = 'db-types'; static phase = 'build' as const; handle() { return []; } }
+class OwnProvider { static commands = [Own]; static checks = [Check]; }`;
+      const options = 'discover: false, providers: [CliServiceProvider, OwnProvider]';
+      const root = bare({ options, before, hoisted: ['marmeon'] });
+      const dir = join(dirname(root), 'node_modules/@marmeon/database');
+
+      ownWorkspace(root);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@marmeon/database', exports: './missing.js' }));
+      const { code, stdout } = doctor(root, ['--only=db-types,migrations', '--json']);
+
+      for (const name of ['db-types', 'migrations'])
+        expect(reportOf(stdout, name), name).toMatchObject({
+          status: 'error',
+          reason: '@marmeon/database is installed, but @marmeon/database cannot be resolved in its folder (reinstall it).',
+        });
+      expect(code).toBe(3);
+    });
+
+    it('is an error for route-types when marmeon lies in such a folder', () => {
+      const before = "import { CliServiceProvider } from 'marmeon';";
+      const root = bare({ options: 'discover: false, providers: [CliServiceProvider]', before, hoisted: ['marmeon'] });
+
+      ownWorkspace(root);
+      rmSync(join(root, 'node_modules/marmeon'));
+      open(join(dirname(root), 'node_modules'));
+      const { code, stdout } = doctor(root, ['--only=route-types', '--json']);
+
+      expect(reportOf(stdout, 'route-types')).toMatchObject({
+        status: 'error',
+        reason: expect.stringContaining(refusal('marmeon')),
+      });
+      expect(code).toBe(3);
+    });
   });
 
   it('is an error, not a skip, when the packages of the app cannot be discovered', () => {

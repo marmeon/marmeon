@@ -1,7 +1,9 @@
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
+import { Redactor } from '@marmeon/core';
 import { hasPackage } from '../commands/schema-project.ts';
 import { readRegularIn } from '../files.ts';
+import { ownFolder } from '../own-package.ts';
 import { runMarmeonJson } from '../spawn.ts';
 import { DATA_NOTICE, failure, type ToolDocument, type ToolFailure } from './result.ts';
 import type { McpTool, ToolContext } from './tools.ts';
@@ -58,12 +60,17 @@ async function schema(
   if (run.code !== 0)
     return failure(`marmeon schema:project failed: ${run.stderrTail.trim() || `it ended with code ${run.code}`}`);
 
+  // The command imports nothing from a refused folder, whatever its exit code, so nothing wrote the file now. The folder alone is
+  // judged: `require.resolve` remembers its answers as long as this server runs.
+  const own = ownFolder(root, '@marmeon/database');
+
+  if (own && 'refused' in own) return failure(new Redactor().text(own.refused.message));
   const file = readRegularIn(root, FILE, MAX_FILE_BYTES);
 
   if (!file) {
-    // Absent after a successful run: either the app has no database package or the file could not be written. Anything else there (a link, a directory) is not read, and said.
+    // Absent after a successful run: either the app has no database package or the file was not written. Anything else there (a link, a directory) is not read, and said.
     if (exists(join(root, FILE))) return failure(`${FILE} is not a regular file inside the app, so it was not read.`);
-    if (hasPackage(root)) return failure(`${FILE} could not be written; run marmeon schema:project in a terminal to see why.`);
+    if (hasPackage(root)) return failure(`${FILE} was not written; run marmeon schema:project in a terminal to see why.`);
 
     return NO_DATABASE;
   }

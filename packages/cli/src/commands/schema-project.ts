@@ -1,10 +1,8 @@
-import { createRequire } from 'node:module';
-import { existsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Application } from '@marmeon/core';
 import type { CommandInput } from '../command.ts';
 import { safeRedactor } from '../load.ts';
+import { ownFile, packageEntry } from '../own-package.ts';
 
 /** What `@marmeon/database/internal` offers this command — found in the app, since the CLI does not depend on the package. */
 interface DatabaseInternals {
@@ -30,15 +28,35 @@ export class SchemaProjectCommand {
   }
 
   async handle({ output, root }: CommandInput): Promise<number> {
-    let path: string;
+    // Only the app's node_modules chain counts: `require.resolve` also searches NODE_PATH, which pnpm's shims point at the store.
+    const own = ownFile(root, '@marmeon/database', '@marmeon/database/internal');
+    const migrations = this.#app.modules.some((module) => (module as { migrations?: unknown }).migrations);
 
-    try {
-      // Only the app's node_modules chain counts: `require.resolve` also searches NODE_PATH, which pnpm's shims point at the store.
-      if (!hasPackage(root)) throw new Error('not installed');
-      path = createRequire(join(root, 'package.json')).resolve('@marmeon/database/internal');
-    } catch {
+    if (own && 'refused' in own) {
+      const message = safeRedactor(this.#app).text(own.refused.message);
+
+      // An app without migrations has nothing to project, so it must still build.
+      if (!migrations) {
+        output.warn(message);
+
+        return 0;
+      }
+
+      output.error(message);
+
+      return 1;
+    }
+
+    if (own && 'unresolved' in own) {
+      if (!migrations) return 0;
+      output.error(`A module has migrations, so they must be projected: ${own.unresolved}`);
+
+      return 1;
+    }
+
+    if (!own) {
       // Without the package nothing reads a schema, unless a module brings migrations: those must be projected.
-      if (!this.#app.modules.some((module) => (module as { migrations?: unknown }).migrations)) return 0;
+      if (!migrations) return 0;
       output.error(
         'A module has migrations, but @marmeon/database is not installed in this app, so they cannot be projected: marmeon add database (if the app does not boot yet: pnpm add -E @marmeon/database@<version of your app>).',
       );
@@ -46,7 +64,7 @@ export class SchemaProjectCommand {
       return 1;
     }
 
-    const { projectApp } = (await import(pathToFileURL(path).href)) as DatabaseInternals;
+    const { projectApp } = (await import(pathToFileURL(own.file).href)) as DatabaseInternals;
 
     try {
       const projected = await projectApp(this.#app);
@@ -77,14 +95,7 @@ export class SchemaProjectCommand {
   }
 }
 
-/**
- * Whether `name` (default `@marmeon/database`) is installed for the app at `root`, in its `node_modules` or one above.
- * A folder without a `package.json` is passed over. `require.resolve`, which finds the file that `import()` then loads,
- * passes over an empty one too.
- */
+/** Whether `name` (default `@marmeon/database`) is installed for the app at `root`, in its `node_modules` or one above. */
 export function hasPackage(root: string, name = '@marmeon/database'): boolean {
-  for (let dir = resolve(root); ; dir = dirname(dir)) {
-    if (existsSync(join(dir, 'node_modules', ...name.split('/'), 'package.json'))) return true;
-    if (dirname(dir) === dir) return false;
-  }
+  return packageEntry(root, name) !== undefined;
 }

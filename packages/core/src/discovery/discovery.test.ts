@@ -1692,6 +1692,52 @@ describe('where discovery looks for packages', () => {
         expect(packageFolderRefusal('@acme/q', dir, root)?.message).toContain('cannot be read (ENOENT)');
       });
 
+      it.skipIf(unavailable)('packageFolderRefusal judges the entry the caller found, past a folder without package.json', () => {
+        /** A link `<top>/node_modules/@acme/q` to a package in `<top>/clean`, and an empty folder of that name in the app. */
+        const planted = () => {
+          const top = realpathSync(tempDir('marmeon-bounded-'));
+          const root = join(top, 'app');
+          const dir = join(top, 'clean/q');
+          const modules = join(top, 'node_modules');
+          const entry = join(modules, '@acme/q');
+
+          write(root, { name: 'app' });
+          writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+          write(dir, { name: '@acme/q' });
+          mkdirSync(join(modules, '@acme'), { recursive: true });
+          symlinkSync(dir, entry, 'dir');
+          mkdirSync(join(root, 'node_modules/@acme/q'), { recursive: true });
+
+          return { top, root, dir, modules, entry };
+        };
+        const clean = planted();
+        const refusal = (entry?: string, dir = clean.dir) => packageFolderRefusal('@acme/q', dir, clean.root, entry)?.message;
+
+        expect(refusal(clean.entry)).toBeUndefined();
+        expect(refusal()).toContain('cannot be read (ENOENT)');
+
+        // Leads elsewhere than to the folder asked about.
+        write(join(clean.top, 'clean/other'), { name: '@acme/q' });
+        expect(refusal(clean.entry, join(clean.top, 'clean/other'))).toContain('cannot be read (ENOENT)');
+
+        // Leads there, but does not lie on the way up from the app.
+        const aside = join(clean.top, 'aside/node_modules/@acme');
+
+        mkdirSync(aside, { recursive: true });
+        symlinkSync(clean.dir, join(aside, 'q'), 'dir');
+        expect(refusal(join(aside, 'q'))).toContain('cannot be read (ENOENT)');
+
+        open(clean.modules);
+        expect(refusal(clean.entry)).toMatch(K7('@acme/q', '../node_modules'));
+
+        const opened = planted();
+
+        open(opened.dir);
+        expect(packageFolderRefusal('@acme/q', opened.dir, opened.root, opened.entry)?.message).toMatch(
+          K7('@acme/q', '../clean/q'),
+        );
+      });
+
       it.skipIf(unavailable)(
         'packageFolderRefusal accepts what the start accepts for an entry between the app and its workspace',
         () => {

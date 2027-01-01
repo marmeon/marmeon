@@ -150,8 +150,9 @@ The document: `{ "format": 1, "projection": {…}, "warnings": [] }`. `projectio
 unique keys, indexes and foreign keys. With `table` only that table is under `tables`; an unknown name is an error that lists the tables (at most 50).
 A column with `"secret": true` holds a value that never belongs in an answer or a log.
 
-An app without `@marmeon/database` has no schema, even if an older `.marmeon/schema.json` is left over: `projection` is `null` and `warnings` says so. An app that has it but where no
-file could be written (a read-only `.marmeon`) gets an error that says to run `marmeon schema:project` in a terminal to see why. When `marmeon schema:project` fails, for example
+An app without `@marmeon/database` has no schema, even if an older `.marmeon/schema.json` is left over: `projection` is `null` and `warnings` says so. An app that has it but where the
+command wrote no file (a read-only `.marmeon`, for example) gets an error that says to run `marmeon schema:project` in a terminal to see why. When `@marmeon/database` lies in a
+folder that [discovery](modules.md#marmeon-discover) would not load from, the answer is an error with `K7`, never an older file. When `marmeon schema:project` fails, for example
 because two migrations create one table, the error carries its message. A file of another `format` is an error that says to update `marmeon`.
 The file is read only when it is a regular file inside the app: a link in its place, or in place of `.marmeon`, is not followed and is an error.
 The call is stopped after 120 seconds.

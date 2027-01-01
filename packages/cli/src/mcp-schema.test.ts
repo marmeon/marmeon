@@ -1,6 +1,17 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  unlinkSync,
+} from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { repo } from './__fixtures__/cli.ts';
 import { initialize, mcpApp, mcpEnv, mcpSession, type McpSession } from './__fixtures__/mcp.ts';
@@ -224,10 +235,35 @@ describe('schema when the file is not what the command wrote', () => {
     expect(JSON.stringify(result)).not.toContain('stolen');
   });
 
-  it('says the schema could not be written when the package is installed and the command left no file', async () => {
+  it('says the schema was not written when the package is installed and the command left no file', async () => {
     expect(await SCHEMA_TOOL.run({}, context())).toEqual({
-      failure: '.marmeon/schema.json could not be written; run marmeon schema:project in a terminal to see why.',
+      failure: '.marmeon/schema.json was not written; run marmeon schema:project in a terminal to see why.',
     });
+  });
+
+  it('answers from the package as it is at each call, after it was linked anew', async () => {
+    const link = join(root, 'node_modules/@marmeon/database');
+    const version = (name: string) => {
+      const dir = join(root, 'store', name);
+
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'package.json'), '{}');
+      writeFileSync(join(dir, 'internal.js'), '');
+
+      return dir;
+    };
+    const answer = { format: 1, projection: { format: 3, tables: {} }, warnings: [] };
+    const first = version('v1');
+
+    file({ format: 3, tables: {} });
+    rmSync(link, { recursive: true });
+    symlinkSync(first, link, 'dir');
+    expect(await SCHEMA_TOOL.run({}, context())).toEqual(answer);
+
+    rmSync(first, { recursive: true });
+    unlinkSync(link);
+    symlinkSync(version('v2'), link, 'dir');
+    expect(await SCHEMA_TOOL.run({}, context())).toEqual(answer);
   });
 
   it('does not echo a format that is no integer', async () => {
@@ -249,6 +285,26 @@ describe('schema when the file is not what the command wrote', () => {
     expect(result).toEqual(stored('mcp-schema/v1-no-database.json'));
     expect(JSON.stringify(result)).not.toContain('stale_table');
   });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'does not return a stale file as current when @marmeon/database lies in a folder discovery would not load from',
+    async () => {
+      const app = join(root, 'app');
+      const modules = join(root, 'node_modules');
+
+      mkdirSync(join(app, '.marmeon'), { recursive: true });
+      writeFileSync(join(app, 'pnpm-lock.yaml'), '');
+      writeFileSync(join(app, '.marmeon/schema.json'), JSON.stringify({ format: 3, tables: { stale_table: {} } }));
+      chmodSync(modules, 0o777);
+      onTestFinished(() => chmodSync(modules, 0o755));
+      const result = await SCHEMA_TOOL.run({}, { root: app, signal: new AbortController().signal });
+
+      expect(result).toEqual({
+        failure: expect.stringContaining('[marmeon:K7] @marmeon/database lies in ../node_modules, which everyone can write to'),
+      });
+      expect(JSON.stringify(result)).not.toContain('stale_table');
+    },
+  );
 
   it('still refuses a link in place of the file when the package is absent', async () => {
     withoutPackage();

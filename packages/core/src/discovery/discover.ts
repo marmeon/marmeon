@@ -1571,13 +1571,15 @@ function untrustedMessage(name: string, bound: LookupBound, untrusted: { at: str
  * start never looks, the folder that holds the entry: a link there can lead anywhere. A folder it cannot look into and an entry that
  * does not lead to `dir` are refusals. For a command that imports a package itself: ask right before the import, because the start judges only what it
  * loads itself (a listed package with a `marmeon` field, the home of an injected class), and no listed package with `discover: false`.
+ * `entry` is the `node_modules/<name>` the caller found on the way up from the app's real path, its link not followed: it is judged
+ * instead of the first folder of that name, for a caller that passes over folders without a `package.json`.
  */
-export function packageFolderRefusal(name: string, dir: string, root: string): DiscoveryError | undefined {
+export function packageFolderRefusal(name: string, dir: string, root: string, entry?: string): DiscoveryError | undefined {
   const bound: LookupBound = { app: realRoot(root), limit: workspaceRoot(root) };
   let untrusted: ReturnType<typeof untrustedPackageFolder>;
 
   try {
-    for (const folder of [...entryFolders(name, dir, bound), dir]) {
+    for (const folder of [...entryFolders(name, dir, bound, entry), dir]) {
       untrusted = untrustedPackageFolder(folder, bound);
       if (untrusted) break;
     }
@@ -1593,10 +1595,12 @@ export function packageFolderRefusal(name: string, dir: string, root: string): D
 /**
  * The real folders to judge for the entry `node_modules/<name>` Node finds from the app, which leads to `dir`: the one that holds it, and
  * the one that holds each link among its `node_modules` and `@scope` folders. None for an entry in the workspace, which the start does not
- * judge either. A link that leads through further links is judged by its ends only. Throws when the entry does not lead to `dir`.
+ * judge either. A link that leads through further links is judged by its ends only. Throws when the entry does not lead to `dir`, or
+ * when the entry `given` does not lie on the way up from the app.
  */
-function entryFolders(name: string, dir: string, { app, limit }: LookupBound): string[] {
-  const entry = nodeModulesWithin(name, app, parsePath(app).root, { withStop: true });
+function entryFolders(name: string, dir: string, { app, limit }: LookupBound, given?: string): string[] {
+  const entry =
+    given === undefined ? nodeModulesWithin(name, app, parsePath(app).root, { withStop: true }) : entryAt(name, given, app);
 
   if (entry?.dir !== dir) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT', dir });
   const { at } = entry;
@@ -1610,6 +1614,14 @@ function entryFolders(name: string, dir: string, { app, limit }: LookupBound): s
   }
 
   return folders;
+}
+
+/** The entry `at`, when it is a `node_modules/<name>` on the way up from `app`, and where it leads. */
+function entryAt(name: string, at: string, app: string): { dir: string; at: string } | undefined {
+  for (let from = app; ; from = dirname(from)) {
+    if (join(from, 'node_modules', name) === at) return { dir: realpathSync.native(at), at };
+    if (dirname(from) === from) return undefined;
+  }
 }
 
 /** Why a folder is not trusted, as the end of a sentence about it: it starts with `which` or `whose`, as in `which everyone can write to`. */

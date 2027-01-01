@@ -9,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { marmeon, repo } from './__fixtures__/cli.js';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
@@ -89,9 +89,7 @@ describe('marmeon schema:project (the schema projection of the migrations)', { t
   });
 
   /** A copy of the blank app whose `node_modules` has every package but `@marmeon/database`. */
-  function appWithoutDatabase(migrations: boolean): string {
-    const dir = realpathSync(tempDir('marmeon-project-'));
-
+  function appWithoutDatabase(migrations: boolean, dir = realpathSync(tempDir('marmeon-project-'))): string {
     cpSync(blank, dir, {
       recursive: true,
       filter: (source) =>
@@ -173,4 +171,151 @@ describe('marmeon schema:project (the schema projection of the migrations)', { t
       expect(warned.stderr).toContain('cannot be written here (and none exists)');
     },
   );
+
+  describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a copy of @marmeon/database above the app', () => {
+    const open = (dir: string) => {
+      chmodSync(dir, 0o777);
+      onTestFinished(() => chmodSync(dir, 0o755));
+    };
+
+    /** An app at `<top>/mid/app`, its own workspace, without the package; `planted` writes an entry that leaves `marker`. */
+    function above(migrations: boolean) {
+      const top = realpathSync(tempDir('marmeon-project-above-'));
+      const root = join(top, 'mid/app');
+      const marker = join(top, 'loaded');
+
+      mkdirSync(root, { recursive: true });
+      appWithoutDatabase(migrations, root);
+      writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+      const planted = (file: string) => {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(
+          file,
+          `const { writeFileSync } = require('node:fs');\nwriteFileSync(${JSON.stringify(marker)}, '');\nexports.projectApp = async () => ({ path: 'planted.json', migrations: 1, tables: 1, written: true, stale: false });\n`,
+        );
+      };
+      const install = (entry: boolean) => {
+        const dir = join(top, 'node_modules/@marmeon/database');
+
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@marmeon/database' }));
+        if (entry) planted(join(dir, 'internal.js'));
+      };
+
+      return { top, root, marker, planted, install };
+    }
+
+    const K7 =
+      '@marmeon/database lies in ../../node_modules, which everyone can write to: whoever can write there can change the code the app runs, so discovery does not load it.';
+
+    it.each([
+      ['warns and builds on without migrations', false, 0],
+      ['fails with migrations', true, 1],
+    ])('is never imported from a folder everyone can write to: %s', (_, migrations, expected) => {
+      const { top, root, marker, install } = above(migrations);
+
+      install(true);
+      open(join(top, 'node_modules'));
+      const { code, stderr } = marmeon(root, ['schema:project']);
+
+      expect(existsSync(marker)).toBe(false);
+      expect(stderr).toContain(K7);
+      expect(code).toBe(expected);
+    });
+
+    it('is installed, but not resolvable, without its internal file', () => {
+      const { root, install } = above(true);
+
+      install(false);
+      // `pnpm test` runs with a NODE_PATH that `require.resolve` would go on to.
+      const { code, stderr } = marmeon(root, ['schema:project'], { NODE_PATH: '' });
+
+      expect(stderr).toContain(
+        '@marmeon/database is installed, but @marmeon/database/internal cannot be resolved in its folder (reinstall it).',
+      );
+      expect(stderr).not.toContain('not installed');
+      expect(code).toBe(1);
+    });
+
+    it('is loaded from a clean folder', () => {
+      const { root, marker, install } = above(true);
+
+      install(true);
+      const { code, stdout } = marmeon(root, ['schema:project']);
+
+      expect(existsSync(marker)).toBe(true);
+      expect(stdout).toContain('planted.json');
+      expect(code).toBe(0);
+    });
+
+    const OUTSIDE = '@marmeon/database is installed, but @marmeon/database/internal resolves to a file outside its folder.';
+
+    it('is not passed over for a file in a nearer open folder without a package.json', () => {
+      const { top, root, marker, planted, install } = above(true);
+
+      install(false);
+      planted(join(top, 'mid/node_modules/@marmeon/database/internal.js'));
+      open(join(top, 'mid/node_modules'));
+      const { code, stderr } = marmeon(root, ['schema:project']);
+
+      expect(existsSync(marker)).toBe(false);
+      expect(stderr).toContain(OUTSIDE);
+      expect(code).toBe(1);
+    });
+
+    it.each([
+      ['an empty folder', (path: string) => mkdirSync(path)],
+      ['a plain file', (path: string) => writeFileSync(path, '')],
+    ])('is loaded past %s of its name nearer the app', (_, leftover) => {
+      const { root, marker, install } = above(true);
+
+      install(true);
+      leftover(join(root, 'node_modules/@marmeon/database'));
+      const { code, stdout } = marmeon(root, ['schema:project']);
+
+      expect(existsSync(marker)).toBe(true);
+      expect(stdout).toContain('planted.json');
+      expect(code).toBe(0);
+    });
+
+    it('is judged past an empty folder of its name nearer the app', () => {
+      const { top, root, marker, install } = above(true);
+
+      install(true);
+      mkdirSync(join(root, 'node_modules/@marmeon/database'));
+      open(join(top, 'node_modules'));
+      const { code, stderr } = marmeon(root, ['schema:project']);
+
+      expect(existsSync(marker)).toBe(false);
+      expect(stderr).toContain(K7);
+      expect(code).toBe(1);
+    });
+
+    it('is not replaced by a copy in NODE_PATH when its exports lack the internal entry', () => {
+      const { top, root, marker, planted, install } = above(true);
+
+      install(false);
+      writeFileSync(
+        join(top, 'node_modules/@marmeon/database/package.json'),
+        JSON.stringify({ name: '@marmeon/database', exports: { '.': './index.js' } }),
+      );
+      planted(join(top, 'elsewhere/@marmeon/database/internal.js'));
+      const { code, stderr } = marmeon(root, ['schema:project'], { NODE_PATH: join(top, 'elsewhere') });
+
+      expect(existsSync(marker)).toBe(false);
+      expect(stderr).toContain('@marmeon/database/internal cannot be resolved in its folder (reinstall it).');
+      expect(code).toBe(1);
+    });
+
+    it('does not take a file from NODE_PATH for one of the found package', () => {
+      const { top, root, marker, planted, install } = above(false);
+
+      install(false);
+      planted(join(top, 'elsewhere/@marmeon/database/internal.js'));
+      const { code } = marmeon(root, ['schema:project'], { NODE_PATH: join(top, 'elsewhere') });
+
+      expect(existsSync(marker)).toBe(false);
+      expect(code).toBe(0);
+    });
+  });
 });

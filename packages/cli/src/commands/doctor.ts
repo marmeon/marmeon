@@ -1,10 +1,8 @@
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Application, type Redactor } from '@marmeon/core';
 import { environmentChecks, loadDiscoveredPackages } from '@marmeon/core/internal';
 import type { CommandInput } from '../command.ts';
-import { describeFailure, runAppChecks } from '../check/app.ts';
+import { checkRegistryOf, describeFailure, runAppChecks } from '../check/app.ts';
 import { nodeCheck } from '../check/node.ts';
 import { migrationsCheck, statusCommandOf, type MigrationsInput, type StatusCommand } from '../check/migrations.ts';
 import { packagesCheck } from '../check/packages.ts';
@@ -15,6 +13,7 @@ import { exitCodeOf, reportJson, unrunReport, type CheckReport, type TextMask } 
 import type { CheckRun } from '../check/tools.ts';
 import { CheckRegistry, type AppCheckClass } from '../check/registry.ts';
 import { appRedactor, loadApplication, redactorAfter } from '../load.ts';
+import { ownFile } from '../own-package.ts';
 
 /** The process exits with this when `marmeon doctor` is called wrongly (see docs/check.md#exit-codes). */
 const EXIT_USAGE = 2;
@@ -58,21 +57,27 @@ const OWNER: Partial<Record<DoctorCheck, { readonly package: string; readonly pr
   'db-types': { package: '@marmeon/database', provider: 'DatabaseServiceProvider' },
 };
 
-/** The class `static checks` of the owner's provider names `name`, loaded from the app's own copy of the package; undefined when it cannot be told. */
-async function ownCheck(root: string, name: DoctorCheck): Promise<AppCheckClass | undefined> {
+/**
+ * The class `static checks` of the owner's provider names `name`, loaded from the app's own copy of the package; none when it cannot be told.
+ * `refused` when that copy lies in a folder discovery would not load from, or has nothing to import: it cannot be compared then.
+ */
+async function ownCheck(root: string, name: DoctorCheck): Promise<{ check?: AppCheckClass; refused?: Error }> {
   const owner = OWNER[name];
 
-  if (!owner) return undefined;
+  if (!owner) return {};
   try {
-    // Only the app's node_modules chain counts, as for the package's other entries (`require.resolve` also reads NODE_PATH).
-    const entry = createRequire(join(root, 'package.json')).resolve(owner.package);
+    const own = ownFile(root, owner.package);
+
+    if (!own) return {};
+    if ('refused' in own) return own;
+    if ('unresolved' in own) return { refused: new Error(own.unresolved) };
     const provider = (
-      (await import(pathToFileURL(entry).href)) as Record<string, { checks?: readonly AppCheckClass[] } | undefined>
+      (await import(pathToFileURL(own.file).href)) as Record<string, { checks?: readonly AppCheckClass[] } | undefined>
     )[owner.provider];
 
-    return provider?.checks?.find((check) => check.check === name);
+    return { check: provider?.checks?.find((check) => check.check === name) };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -166,8 +171,16 @@ export class DoctorCommand {
           // Only the class of the owning package runs under these names: any app can register a check named `db-types`, and its handler
           // must not run (it could write, connect or hang). A rejected check has no report and falls into the miss branch below.
           const own = new Map<string, AppCheckClass | undefined>();
+          const refusals = new Map<string, Error>();
 
-          for (const name of appNames) if (OWNER[name]) own.set(name, await ownCheck(root, name));
+          for (const name of appNames) {
+            if (!OWNER[name]) continue;
+            const { check, refused } = await ownCheck(root, name);
+
+            own.set(name, check);
+            if (refused) refusals.set(name, refused);
+          }
+
           const accept = (check: AppCheckClass) => !own.has(check.check) || own.get(check.check) === check;
 
           const loadedApp = build;
@@ -184,12 +197,26 @@ export class DoctorCommand {
             }),
           ));
 
-          // A check without a report was not registered. Only a package the app does not depend on is proof that this is no fault.
+          // A check without a report was not registered, or `accept` rejected it. Only a package the app does not depend on is proof that this is no fault.
           const hasRegistry = build instanceof Application && build.container.has(CheckRegistry);
           let discovered: readonly string[] | Error | undefined;
+          const registry = build instanceof Application ? checkRegistryOf(build) : undefined;
+          const registered = new Set(
+            [...(registry?.all('build') ?? []), ...(registry?.all('run') ?? [])].map((check) => check.check),
+          );
 
           for (const name of appNames) {
             if (appReports.has(name)) continue;
+            const refused = refusals.get(name);
+
+            // The app registered the check from a copy that was not imported to compare it: that is no app without the package.
+            if (refused && registered.has(name)) {
+              const reason = describeFailure(refused, used ?? (await appRedactor(root)), root);
+
+              appReports.set(name, unrunReport(name, 'error', reason, 0));
+              continue;
+            }
+
             if (CHECKS[name].kind === 'database' && hasRegistry) {
               if (discovered === undefined)
                 discovered = await loadDiscoveredPackages({ root }).then(

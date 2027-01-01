@@ -758,6 +758,10 @@ edit one that has already run, the app works with a schema that no longer matche
 the check of the database against the migrations runs only in `migrate`. A migrations directory that is created while the server
 runs is watched after the next restart. Nothing is watched with any other `NODE_ENV`: a production server reads the migration files once, when it starts.
 
+The watcher comes with `@marmeon/database`. When that package lies in a folder that [discovery](modules.md#marmeon-discover) would
+not load from, `marmeon dev` does not import it for the watcher. It warns with `K7` and watches nothing. What your app imports
+itself still loads.
+
 ### Where the app is protected
 
 Outside development and tests the app is protected: in production, whatever `APP_ENV` names it, and when `NODE_ENV` is not set
