@@ -1081,7 +1081,7 @@ describe("a slot's returnToReferer", () => {
         referer: 'http://localhost/s/page?tab=2',
       });
 
-      expect(form.status).toBe(302);
+      expect(form.status).toBe(303);
       let wished: unknown;
 
       await browser.edit((data) => void (wished = data[key]));

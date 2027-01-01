@@ -182,6 +182,10 @@ The package brings four middleware for the routes of the `web` group:
 `authenticate('api')` checks an API token instead of the session. The [API tokens](api-tokens.md) page covers it, and the
 [middleware](middleware.md#middleware-of-the-framework) page lists the middleware of every package.
 
+Where one of the package's middleware redirects a browser, it answers a `GET` or `HEAD` with 302 and any other method with 303, like
+[a controller's redirect](responses.md#redirects). So the browser follows a form's `PUT`, `PATCH` or `DELETE` with a `GET`
+and does not send its fields again.
+
 A guest whom `authenticate()` turns away goes to the route named `auth.login`, or the one `authenticate({ loginRoute })` names.
 For a `GET` visit, the page they wanted is kept in the session, and `this.redirect().intended()` after the sign-in brings them
 back there. Each guard keeps its own page. `intended()` follows the page of the guard that completed a sign-in, a password confirmation or a second factor in this request (a restore from the remember-me cookie does not count); if none did,

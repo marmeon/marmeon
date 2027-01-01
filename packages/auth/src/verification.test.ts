@@ -53,7 +53,11 @@ describe('verified()', () => {
   const Verified = verified();
   const run = (user: { email_verified_at: string | null }, accept = 'text/html') =>
     new Verified(router, newRequestGuard()).handle(
-      { user: { ...ada, ...user }, expectsJson: () => accept.includes('json') } as never,
+      {
+        request: new Request('http://localhost/notes'),
+        user: { ...ada, ...user },
+        expectsJson: () => accept.includes('json'),
+      } as never,
       async () => new Response('ok'),
     );
 

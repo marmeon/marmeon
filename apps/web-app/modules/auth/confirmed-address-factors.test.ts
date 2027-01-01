@@ -39,7 +39,7 @@ describe('an unconfirmed address with AUTH_PRIVATE_REGISTRATION=false', () => {
     await session()
       .post('/settings/two-factor/confirm', { form: { code: twoFactorCode('A'.repeat(32)), password: 'password' } })
       .assertRedirect('/email/verify');
-    await session().post('/settings/passkeys/options', { json: {} }).assertStatus(302);
+    await session().post('/settings/passkeys/options', { json: {} }).assertRedirect('/email/verify');
     await session().expectingJson().post('/settings/passkeys/options', { json: {} }).assertForbidden();
     await session()
       .expectingJson()

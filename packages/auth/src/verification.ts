@@ -4,7 +4,6 @@ import { UrlSigner } from '@marmeon/http';
 import {
   addVary,
   EXPECTS_JSON_VARY,
-  ownResponse,
   Router,
   type CheckRouteName,
   type HttpContext,
@@ -15,6 +14,7 @@ import {
 } from '@marmeon/router';
 import { urlFor } from '@marmeon/router/url';
 import { refusePackageUser, RequestGuard } from './request-guard.ts';
+import { turnAway } from './turn-away.ts';
 
 // These answers are chosen by `expectsJson`: a shared cache must not hand one variant to the other client.
 const VARY = addVary(undefined, EXPECTS_JSON_VARY);
@@ -114,7 +114,7 @@ export function verified<const N extends RouteNameInput = never>(
       if (ctx.expectsJson())
         return Response.json({ message: 'Your e-mail address is not verified.' }, { status: 403, headers: VARY });
 
-      return ownResponse(new Response(null, { status: 302, headers: { location: urlFor(this.#router, noticeRoute), ...VARY } }));
+      return turnAway(ctx.request, urlFor(this.#router, noticeRoute), VARY);
     }
   };
 

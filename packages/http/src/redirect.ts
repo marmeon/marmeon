@@ -154,7 +154,7 @@ export class RedirectResult {
   }
 
   /**
-   * Sets the status. By default, redirects answer GET requests with 302 and all
+   * Sets the status. By default, redirects answer GET and HEAD requests with 302 and all
    * other methods with 303, so the browser follows up with a GET — a 302 after
    * PUT or DELETE would repeat the method.
    */

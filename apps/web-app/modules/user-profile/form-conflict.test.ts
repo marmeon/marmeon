@@ -156,7 +156,7 @@ describe('PUT /users/:user/links/:link — who may call it', () => {
     const own = (await app.factory(ProfileLinkFactory).create({ user_id: unverified.id, label: 'Own' }))!;
     await put(app, ada, notes).assertRedirect('/login');
     // A page request of an unverified address is sent to the verification notice, never to the controller.
-    await put(app.actingAs(unverified), unverified, own).assertStatus(302).assertHeader('location', VERIFY);
+    await put(app.actingAs(unverified), unverified, own).assertStatus(303).assertHeader('location', VERIFY);
     await put(app.actingAs(alan), ada, notes).assertForbidden();
     await put(app.actingAs(ada), ada, theirs).assertNotFound();
     await app.assertDatabaseHas('profile_links', { id: notes.id, label: 'Notes' });

@@ -792,7 +792,7 @@ describe("confirmedPassword({ returnToReferer }): back to the form's page", () =
       referer: `${base}/r/${who}-page`,
     });
 
-    expect(response.status).toBe(302);
+    expect(response.status).toBe(303);
     expect(response.headers.get('location')).toBe(confirmPage[who]);
     expect(await b.wishes()).toEqual({ app: undefined, office: undefined, [who]: `/r/${who}-page` });
   });
@@ -829,7 +829,7 @@ describe("confirmedPassword({ returnToReferer }): back to the form's page", () =
       await b.forget(NAMES.app.session.confirmedAt);
       const response = await b.call('POST', '/r/app-sudo-form', {}, proxied, { remoteAddress });
 
-      expect(response.status).toBe(302);
+      expect(response.status).toBe(303);
 
       return b.wishes();
     }
