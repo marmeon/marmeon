@@ -168,6 +168,38 @@ export function linkBelow(base: string, file: string): string | undefined {
   return undefined;
 }
 
+/**
+ * Why `command` may not write `files` (absolute paths below `root`): a symbolic link is at the name of one or in a folder on the
+ * way, wherever it leads. For a generator that refuses links inside the project too; {@link refusedWrite} allows those. A hard link
+ * is {@link refusedOverwrite}'s to find. Call it with every path before the first write.
+ */
+export function refusedLink(root: string, files: readonly string[], command: string): string | undefined {
+  const refused = (link: string, how: string) =>
+    `${link.split(sep).join('/')} ${how}, and ${command} would write through it. Replace the link with a real file or directory, then run marmeon ${command} again. Nothing was written.`;
+
+  // A pass of its own: a link out of the project is named even when an earlier path has a link inside it.
+  for (const file of files) {
+    let link: string | undefined;
+
+    try {
+      link = escapesRoot(root, file);
+    } catch (error) {
+      // Below a folder that is a link to itself: the second pass names that link.
+      if ((error as NodeJS.ErrnoException).code !== 'ELOOP') throw error;
+    }
+
+    if (link !== undefined) return refused(link, 'leads out of the project');
+  }
+
+  for (const file of files) {
+    const link = linkBelow(root, file);
+
+    if (link !== undefined) return refused(relative(root, link), 'is a link');
+  }
+
+  return undefined;
+}
+
 function isLinkToNothing(file: string): boolean {
   try {
     return lstatSync(file).isSymbolicLink() && !existsSync(file);

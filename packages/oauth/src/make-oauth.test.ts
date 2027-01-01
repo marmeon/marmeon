@@ -403,6 +403,15 @@ describe('make:oauth', () => {
         { force: false },
       ],
       [
+        'bootstrap/routes.ts',
+        (root) => (
+          writeFileSync(join(root, 'real-routes.ts'), readFileSync(join(root, 'bootstrap/routes.ts'))),
+          rmSync(join(root, 'bootstrap/routes.ts')),
+          symlinkSync(join(root, 'real-routes.ts'), join(root, 'bootstrap/routes.ts'))
+        ),
+        { force: false },
+      ],
+      [
         'marmeon-stubs.json',
         (root) => (
           writeFileSync(join(root, 'real-stubs.json'), '{"format":1,"sets":{}}\n'),
@@ -593,6 +602,7 @@ describe('make:oauth', () => {
     expect(await new MakeOAuthCommand().handle(input)).toBe(0);
     expect(readFileSync(bootstrap, 'utf8')).toBe(source);
     expect(lines).toContain('Register the module in bootstrap/app.ts:');
+    expect(lines).toContain('Then: marmeon route:types — it writes the routes and views of the module into bootstrap/routes.ts.');
     expect(spawned).toEqual([]);
   });
 

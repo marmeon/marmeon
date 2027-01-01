@@ -14,15 +14,13 @@ import {
   writeSync,
 } from 'node:fs';
 import { join, relative, sep } from 'node:path';
-import { CommandArgumentsError, editDefinitionFile, importedBindings } from '@marmeon/core';
+import { CommandArgumentsError, editDefinitionFile } from '@marmeon/core';
 import {
-  escapesRoot,
-  linkBelow,
   packageJsonText,
   readStubManifest,
   recordStubSet,
+  refusedLink,
   refusedOverwrite,
-  refusedWrite,
   removeLeftovers,
   STUB_MANIFEST,
   stubHash,
@@ -75,33 +73,6 @@ const shortNames = (names: readonly string[]) =>
   names.map((name) => (name.startsWith('@marmeon/') ? name.slice('@marmeon/'.length) : name)).join(' ');
 
 /**
- * Why `make:auth` may not write what the `escapesRoot` check lets through: a link to nothing at `modules` or the manifest, a link
- * inside the project at `modules/auth` or on the way to a module file it writes, or such a file that has other hard links or is no
- * regular file. The migrations have their own check.
- */
-function refusedModuleWrite(root: string, source: string, target: string): string | undefined {
-  const modules = join(root, 'modules');
-  const toNothing = refusedWrite(root, [modules, join(root, STUB_MANIFEST)]);
-
-  if (toNothing !== undefined) return toNothing;
-  const templates = (readdirSync(source, { recursive: true }) as string[]).filter(
-    (file) => file !== 'migrations' && !file.startsWith(`migrations${sep}`),
-  );
-
-  for (const path of [target, ...templates.map((file) => join(target, file))]) {
-    const link = linkBelow(modules, path);
-
-    if (link !== undefined)
-      return `${relative(root, link).split(sep).join('/')} is a link, and make:auth would write through it. Replace the link with a real file or directory, then run marmeon make:auth again. Nothing was written.`;
-  }
-
-  return refusedOverwrite(
-    root,
-    templates.filter((file) => statSync(join(source, file)).isFile()).map((file) => join(target, file)),
-  );
-}
-
-/**
  * `marmeon make:auth`: writes a complete auth module into the app — sign-in, registration, remember-me, password reset,
  * e-mail verification, password confirmation, API tokens, with views, mails, migrations and tests. The code belongs to the
  * app from then on; the mechanics stay in @marmeon/auth.
@@ -139,31 +110,26 @@ export class MakeAuthCommand {
       return 1;
     }
 
-    // No write goes through a link out of the project (a cloned repository can carry one): every path the command writes is
-    // checked before the first write.
+    // The migrations are written exclusively (`wx`, which never follows a link); their directory is checked below.
+    // Listed from the templates, not from the target: with --force the app may hold files of its own next to them.
+    const copied = readdirSync(source, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(source, join(entry.parentPath, entry.name)).split(sep).join('/'))
+      .filter((file) => !file.startsWith('migrations/'))
+      .sort();
+    const moduleFiles = copied.map((file) => join(target, file));
+    // No write goes through a symbolic link, inside the project or out of it (a cloned repository can carry one): every path the
+    // command writes is checked before the first write.
     const written = [
-      // The migrations are written exclusively (`wx`, which never follows a link); their directory is checked below.
-      ...(readdirSync(source, { recursive: true }) as string[])
-        .filter((file) => file !== 'migrations' && !file.startsWith(`migrations${sep}`))
-        .map((file) => join(target, file)),
+      ...moduleFiles,
       join(input.root, 'bootstrap', 'client.tsx'),
       join(input.root, 'bootstrap', 'app.ts'),
+      // `route:types` writes it once the module is written and refuses a link there: too late to leave the app as it was.
+      join(input.root, 'bootstrap', 'routes.ts'),
       join(input.root, STUB_MANIFEST),
     ];
-
-    for (const path of written) {
-      const link = escapesRoot(input.root, path);
-
-      if (link !== undefined) {
-        input.output.error(
-          `${link.split(sep).join('/')} leads out of the project, and make:auth would write through it. Replace the link with a real file or directory, then run marmeon make:auth again. Nothing was written.`,
-        );
-
-        return 1;
-      }
-    }
-
-    const unwritable = refusedModuleWrite(input.root, source, target);
+    // A hard link has no path to check, and `cpSync` writes through it.
+    const unwritable = refusedLink(input.root, written, 'make:auth') ?? refusedOverwrite(input.root, moduleFiles);
 
     if (unwritable !== undefined) {
       input.output.error(unwritable);
@@ -229,14 +195,8 @@ export class MakeAuthCommand {
         `Kept ${kept.kept} migrations in modules/auth/migrations: a migration that ran never changes; a change of a kit table comes as a new migration.`,
       );
     // The migrations are append-only: a file of the framework never changes, a change comes as a new migration, so they are not recorded.
-    // Listed from the templates, not from the target: with --force the app may hold files of its own next to them.
     const version = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string })
       .version;
-    const copied = readdirSync(source, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => relative(source, join(entry.parentPath, entry.name)).split(sep).join('/'))
-      .filter((file) => !file.startsWith('migrations/'))
-      .sort();
 
     removeLeftovers(
       input.root,
@@ -281,7 +241,7 @@ export class MakeAuthCommand {
     const typed = runtime.length === 0 && registered.status !== 'manual' && (await input.spawn('route:types')) === 0;
 
     input.output.line();
-    // `marmeon add` publishes the migrations of a package that has some, which boots the app: the manual command stays for an app that does not boot yet.
+    // `marmeon add` publishes the migrations of a package that has some, which boots the app: the manual command stays for where `add` refuses or the app does not boot yet.
     const runtimeFramework = runtime.filter(isFramework);
     const runtimeOthers = runtime.filter((name) => !isFramework(name));
 
@@ -289,7 +249,7 @@ export class MakeAuthCommand {
     if (runtimeOthers.length > 0) input.output.line(`Install its other libraries: pnpm add -E ${runtimeOthers.join(' ')}`);
     if (runtimeFramework.length > 0) {
       input.output.line(
-        `Install what the module uses: marmeon add ${shortNames(runtimeFramework)} (if the app does not boot yet: pnpm add -E ${exact(runtimeFramework)})`,
+        `Install what the module uses: marmeon add ${shortNames(runtimeFramework)} (if marmeon add refuses or the app does not boot yet: pnpm add -E ${exact(runtimeFramework)}, then marmeon discover)`,
       );
     }
 
@@ -509,8 +469,8 @@ function copyMigrations(
 export const AUTH_STYLES_IMPORT = "import '../modules/auth/auth.css';";
 
 /**
- * Adds the import of `modules/auth/auth.css` after the client entry's last import — or says it cannot. The entry may be a link inside the
- * project, so it is opened once and checked, read and written on that descriptor: what was checked is what is written.
+ * Adds the import of `modules/auth/auth.css` after the client entry's last import — or says it cannot. The entry is opened once and
+ * checked, read and written on that descriptor: what was checked is what is written.
  */
 function importStyles(file: string): 'added' | 'present' | 'manual' {
   let fd: number;
@@ -563,13 +523,8 @@ function register(file: string): { status: 'added' | 'present' } | { status: 'ma
     'bootstrap/app.ts',
   );
 
-  if (edited.status !== 'manual') return { status: edited.status };
-  // A list the editor cannot read may still be the app's own, with auth imported by hand: that is registered.
-  const binding = [...importedBindings(readFileSync(file, 'utf8'), 'bootstrap/app.ts').values()].find(
-    (candidate) => candidate.from === '#modules/auth' && candidate.imported === 'default' && !candidate.typeOnly,
-  );
-
-  return binding ? { status: 'present' } : { status: 'manual', reason: edited.reason };
+  // An import alone is no proof that the module is in `modules` (`modules: appModules`, an unused import): only the editor's own answer counts.
+  return edited.status === 'manual' ? { status: 'manual', reason: edited.reason } : { status: edited.status };
 }
 
 function missingDependencies(root: string): string[] {

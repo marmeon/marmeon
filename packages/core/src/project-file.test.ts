@@ -2,7 +2,7 @@ import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, symlinkSyn
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ConfigError } from './environment.ts';
-import { linkBelow, refusedOverwrite, refusedWrite, writeGeneratedFile } from './project-file.ts';
+import { linkBelow, refusedLink, refusedOverwrite, refusedWrite, writeGeneratedFile } from './project-file.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 function project(): { root: string; outside: string } {
@@ -140,5 +140,56 @@ describe('linkBelow', () => {
     const { root, outside } = project();
 
     for (const file of [root, outside, join(root, '..')]) expect(() => linkBelow(root, file)).toThrow(TypeError);
+  });
+});
+
+describe('refusedLink', () => {
+  const through = (name: string) =>
+    `${name} is a link, and make:auth would write through it. Replace the link with a real file or directory, then run marmeon make:auth again. Nothing was written.`;
+
+  it('refuses a link inside the project at a folder on the way, at the file, and to nothing', () => {
+    const { root } = project();
+
+    mkdirSync(join(root, 'real'));
+    writeFileSync(join(root, 'real.ts'), '');
+    symlinkSync(join(root, 'real'), join(root, 'bootstrap/folder'), 'dir');
+    symlinkSync(join(root, 'real.ts'), join(root, 'bootstrap/file.ts'));
+    symlinkSync(join(root, 'later.ts'), join(root, 'bootstrap/nothing.ts'));
+    for (const [file, name] of [
+      ['bootstrap/folder/new.ts', 'bootstrap/folder'],
+      ['bootstrap/file.ts', 'bootstrap/file.ts'],
+      ['bootstrap/nothing.ts', 'bootstrap/nothing.ts'],
+    ] as const)
+      expect(refusedLink(root, [join(root, file)], 'make:auth')).toBe(through(name));
+  });
+
+  it('names a folder that is a link to itself', () => {
+    const { root } = project();
+
+    symlinkSync(join(root, 'bootstrap/loop'), join(root, 'bootstrap/loop'), 'dir');
+    expect(refusedLink(root, [join(root, 'bootstrap/loop/file.ts')], 'make:auth')).toBe(through('bootstrap/loop'));
+  });
+
+  it('names a link out of the project before a link inside it, wherever it stands in the list', () => {
+    const { root, outside } = project();
+
+    writeFileSync(join(root, 'real.ts'), '');
+    symlinkSync(join(root, 'real.ts'), join(root, 'bootstrap/file.ts'));
+    symlinkSync(outside, join(root, 'shared'), 'dir');
+    const files = ['bootstrap/file.ts', 'shared/kept.txt'].map((file) => join(root, file));
+
+    expect(refusedLink(root, files, 'make:auth')).toBe(
+      'shared leads out of the project, and make:auth would write through it. Replace the link with a real file or directory, then run marmeon make:auth again. Nothing was written.',
+    );
+  });
+
+  it('accepts a plain path, one that is not there yet, and a hard link', () => {
+    const { root, outside } = project();
+
+    writeFileSync(join(root, 'bootstrap/app.ts'), '');
+    linkSync(join(outside, 'kept.txt'), join(root, 'hard.ts'));
+    const files = ['bootstrap/app.ts', 'later/file.ts', 'hard.ts'].map((file) => join(root, file));
+
+    expect(refusedLink(root, files, 'make:auth')).toBeUndefined();
   });
 });
