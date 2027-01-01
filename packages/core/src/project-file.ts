@@ -179,7 +179,14 @@ export function refusedLink(root: string, files: readonly string[], command: str
 
   // A pass of its own: a link out of the project is named even when an earlier path has a link inside it.
   for (const file of files) {
-    const link = escapesRoot(root, file);
+    let link: string | undefined;
+
+    try {
+      link = escapesRoot(root, file);
+    } catch (error) {
+      // Below a folder that is a link to itself: the second pass names that link.
+      if ((error as NodeJS.ErrnoException).code !== 'ELOOP') throw error;
+    }
 
     if (link !== undefined) return refused(link, 'leads out of the project');
   }

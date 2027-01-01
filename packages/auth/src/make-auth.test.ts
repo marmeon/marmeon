@@ -232,6 +232,7 @@ describe('make:auth', () => {
     expect(readFileSync(bootstrap, 'utf8')).toBe(source);
     expect(lines.some((line) => line.startsWith('! Not registered — '))).toBe(true);
     expect(lines).toContain('Register the module in bootstrap/app.ts:');
+    expect(lines).toContain('Then: marmeon route:types — it writes the routes and views of the module into bootstrap/routes.ts.');
     expect(spawned).toEqual([]);
   });
 
@@ -551,6 +552,24 @@ describe('make:auth', () => {
         (root) => movedAside(root, 'bootstrap/app.ts'),
         through('bootstrap/app.ts'),
         {},
+      ],
+      [
+        'bootstrap/routes.ts as a link to a file of the project',
+        (root) => movedAside(root, 'bootstrap/routes.ts'),
+        through('bootstrap/routes.ts'),
+        {},
+      ],
+      [
+        'a directory of the module as a link to itself',
+        (root) => link(root, join(root, 'modules/auth/controllers'), 'modules/auth/controllers'),
+        through('modules/auth/controllers'),
+        { force: true },
+      ],
+      [
+        'modules/auth/migrations as a link to a folder of the project',
+        (root) => folder(root, 'modules/auth/migrations'),
+        '✗ modules/auth/migrations is a link or a file, not a directory of the app. Replace it with the directory, then run marmeon make:auth --force again. Nothing was written.',
+        { force: true },
       ],
       [
         "the client entry as a link to a package's file with one name",

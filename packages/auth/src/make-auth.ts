@@ -111,6 +111,7 @@ export class MakeAuthCommand {
     }
 
     // The migrations are written exclusively (`wx`, which never follows a link); their directory is checked below.
+    // Listed from the templates, not from the target: with --force the app may hold files of its own next to them.
     const copied = readdirSync(source, { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile())
       .map((entry) => relative(source, join(entry.parentPath, entry.name)).split(sep).join('/'))
@@ -123,6 +124,8 @@ export class MakeAuthCommand {
       ...moduleFiles,
       join(input.root, 'bootstrap', 'client.tsx'),
       join(input.root, 'bootstrap', 'app.ts'),
+      // `route:types` writes it once the module is written and refuses a link there: too late to leave the app as it was.
+      join(input.root, 'bootstrap', 'routes.ts'),
       join(input.root, STUB_MANIFEST),
     ];
     // A hard link has no path to check, and `cpSync` writes through it.
@@ -192,7 +195,6 @@ export class MakeAuthCommand {
         `Kept ${kept.kept} migrations in modules/auth/migrations: a migration that ran never changes; a change of a kit table comes as a new migration.`,
       );
     // The migrations are append-only: a file of the framework never changes, a change comes as a new migration, so they are not recorded.
-    // Listed from the templates, not from the target: with --force the app may hold files of its own next to them.
     const version = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string })
       .version;
 

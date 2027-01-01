@@ -103,6 +103,8 @@ export class MakeOAuthCommand {
     const written = [
       ...(readdirSync(source, { recursive: true }) as string[]).map((file) => join(target, file)),
       join(input.root, 'bootstrap', 'app.ts'),
+      // `route:types` writes it once the module is written and refuses a link there: too late to leave the app as it was.
+      join(input.root, 'bootstrap', 'routes.ts'),
       join(input.root, STUB_MANIFEST),
     ];
     const linked = refusedLink(input.root, written, 'make:oauth');

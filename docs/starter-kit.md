@@ -501,10 +501,10 @@ The command copies the module to `modules/auth/`, adds it to `modules` in `boots
 `modules: appModules`, the command leaves the file alone and prints the lines to add. It prints them even when you already
 import the module there, because an import does not show that the list holds it. If your list holds it, ignore them. It names
 every package the module needs that your `package.json` lacks, and any that is only a dev dependency: the module runs in
-production, so those belong in `dependencies`. When nothing is missing and `modules` in `bootstrap/app.ts` holds the module,
-it writes the route types; otherwise it asks you to run `marmeon route:types`. It needs `config/app.ts` with `AppConfig`,
-which every new app has. It stops without writing when a file it writes, or a folder on the way to it, is
-[a link](console.md#generators).
+production, so those belong in `dependencies`. When no package the module runs with is missing (what only its tests use does
+not count) and `modules` in `bootstrap/app.ts` holds the module, it writes the route types into `bootstrap/routes.ts`;
+otherwise it asks you to run `marmeon route:types`. It needs `config/app.ts` with `AppConfig`, which every new app has. It
+stops without writing when a file it writes, or a folder on the way to it, is [a link](console.md#generators).
 
 After it, run `pnpm marmeon migrate`, and set the `MAIL_*` variables before anyone else uses the app. An existing
 `modules/auth/` stays as it is unless you pass `--force`, which overwrites it with the templates, except `migrations/`: a migration that ran never changes, so `--force` keeps every migration of that name (whatever its timestamp) and writes only the ones the app lacks. It names a kept file that differs from the template, and stops without writing when `modules/auth/migrations` is a link or a file. It also deletes a file an earlier kit wrote that this one no longer ships, when `marmeon-stubs.json` shows the app left it unchanged, and names one you changed: that one stays, and is yours. Only regular files under `modules/auth/` are deleted, never a link. An app from before the mails were React views loses an unchanged `mail/layout.ts` that way and gets `mail/Layout.tsx` and the views; one that changed `layout.ts` keeps it, and the new mails no longer import it. `--adapter=react` names the UI

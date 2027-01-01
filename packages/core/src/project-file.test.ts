@@ -163,6 +163,13 @@ describe('refusedLink', () => {
       expect(refusedLink(root, [join(root, file)], 'make:auth')).toBe(through(name));
   });
 
+  it('names a folder that is a link to itself', () => {
+    const { root } = project();
+
+    symlinkSync(join(root, 'bootstrap/loop'), join(root, 'bootstrap/loop'), 'dir');
+    expect(refusedLink(root, [join(root, 'bootstrap/loop/file.ts')], 'make:auth')).toBe(through('bootstrap/loop'));
+  });
+
   it('names a link out of the project before a link inside it, wherever it stands in the list', () => {
     const { root, outside } = project();
 
