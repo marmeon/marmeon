@@ -51,7 +51,7 @@ Each recording is an entry with a type, a time, tags to filter by, and the reque
 | --- | --- |
 | `request` | Method, URL, route, controller, status, time, the headers and the input the app read, the page with the size of each prop, server rendering. |
 | `query` | Connection, SQL, parameters, time, and the `slow` flag. |
-| `job` | Each dispatch (with its kind: `dispatch`, `bulk`, `chain`, `batch` or `flow`), and each attempt with its outcome, time and error. The payload, redacted. |
+| `job` | Each dispatch (with its kind: `dispatch`, `bulk`, `chain`, `batch` or `flow`), and each attempt with its outcome, time and error. The payload, redacted, and the unique key of a dispatch. |
 | `mail` | The mailable, whether it was sent or queued, the addresses, the subject, the text and the HTML, the attachments by name and size. |
 | `notification` | The notification, the recipient, the channels and the outcome. |
 | `log` | Level, message and context. |
@@ -84,7 +84,7 @@ shape of a text:
   the connection knew which tables have them;
 - password hashes and API tokens anywhere in text, token-like path segments such as `/reset-password/<token>`, and `signature=`
   in links;
-- an encrypted job payload as `[encrypted]`, and files and bytes by their size;
+- an encrypted job payload as `[encrypted]` (the job's unique key stays readable), and files and bytes by their size;
 - every entry cut at 64 KB.
 
 So a recorded mail with a reset link shows the link with the token masked, and a sign-in shows `password: [redacted]`. The
