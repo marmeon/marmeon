@@ -1,9 +1,17 @@
-import { defineConfig, env, type ConfigDefinition, type ConfigOf, type StandardSchemaV1, type InferOutput } from '@marmeon/core';
+import {
+  ConfigError,
+  defineConfig,
+  env,
+  type ConfigDefinition,
+  type ConfigOf,
+  type StandardSchemaV1,
+  type InferOutput,
+} from '@marmeon/core';
 import { maskUrlPasswords, withCode } from '@marmeon/core/internal';
 import { isIPv4, isIPv6 } from 'node:net';
 import { domainToASCII } from 'node:url';
-import { parseMysqlUrl } from './mysql.ts';
-import { UnsupportedDriverError, unknownDriver } from './supported-driver.ts';
+import { MYSQL2_OPTIONS, parseMysqlUrl } from './mysql.ts';
+import { unknownDriver } from './supported-driver.ts';
 
 /**
  * Where a connection points. `sqlite`: a file (relative to the app root) or `:memory:`. `pgsql`: a URL, the size of its
@@ -67,7 +75,7 @@ export interface PostgresConnectionOptions {
  * `host` (default `127.0.0.1`), `port` (`3306`), `database` (required), `username` (`root`) and `password` (none). MariaDB is not supported.
  * See `docs/database.md#mysql`.
  *
- * Resolving throws a `TypeError` (the start fails) for a key that is none of these (`user`, `ssl` and `socketPath` are `mysql2`'s names, not
+ * Resolving throws a `ConfigError` (the start fails) for a key that is none of these (`user`, `ssl` and `socketPath` are `mysql2`'s names, not
  * Marmeon's), for a `host` that is no host name, IP address or absolute socket path, for a URL `mysql2` could not open as Marmeon does
  * (another scheme, no host or database, a parameter Marmeon does not pass on, a wrong `ssl-mode`), for a connection with neither `url`
  * nor `database`, and for an empty `queryRole`. A message never quotes a URL or a password. A URL is checked by the same parser that
@@ -182,6 +190,16 @@ function mysqlUrlProblem(url: string): string | undefined {
   }
 }
 
+/** {@link parseMysqlUrl} for a definition: its refusal quotes no value, so the start may print it. */
+function checkMysqlUrl(url: string): void {
+  try {
+    parseMysqlUrl(url);
+  } catch (error) {
+    if (error instanceof TypeError) throw new ConfigError(error.message);
+    throw error;
+  }
+}
+
 /** The names of the two server drivers in messages, and the defaults of their parts. */
 const SERVERS = {
   pgsql: { label: 'Postgres', scheme: 'postgres', port: 5432, username: 'postgres' },
@@ -219,13 +237,13 @@ function urlOfParts(
   const wire = hostForUrl(host);
 
   if (wire === undefined)
-    throw new TypeError(
+    throw new ConfigError(
       `The ${server.label} connection "${name}" has a host that is no host name, IP address or absolute socket path.`,
     );
   const port = options.port ?? server.port;
 
   if (!Number.isInteger(port) || port < 1 || port > 65_535)
-    throw new TypeError(`The ${server.label} connection "${name}" has a port that is not a whole number from 1 to 65535.`);
+    throw new ConfigError(`The ${server.label} connection "${name}" has a port that is not a whole number from 1 to 65535.`);
   const username = options.username ?? server.username;
   const password = options.password ?? '';
   const database = options.database!;
@@ -258,10 +276,10 @@ function urlOfParts(
     (driver === 'mysql' ? safeDecode(read.pathname) : safeDecodeUri(read.pathname)) === `/${database}`;
 
   if (!same)
-    throw new TypeError(
+    throw new ConfigError(
       `The ${server.label} connection "${name}" has parts (host, port, username, password or database) that do not make one url.`,
     );
-  if (driver === 'mysql') parseMysqlUrl(url.href);
+  if (driver === 'mysql') checkMysqlUrl(url.href);
 
   return url.href;
 }
@@ -287,18 +305,16 @@ function safeDecode(text: string): string | undefined {
 function connectionOptions(name: string, options: ConnectionDefinitionOptions): ConnectionOptions {
   // A JavaScript caller (or a cast) with another driver gets this refusal, not a Postgres connection.
   if (options.driver !== 'sqlite' && options.driver !== 'pgsql' && options.driver !== 'mysql') {
-    throw new UnsupportedDriverError(
-      withCode(
-        'D29',
-        `The connection "${name}" names the driver ${JSON.stringify((options as { driver: unknown }).driver)}; use sqlite, pgsql or mysql.`,
-      ),
+    // The driver may come from a variable, so it is not quoted.
+    throw new ConfigError(
+      withCode('D29', `The connection "${name}" names a driver that Marmeon does not know; use sqlite, pgsql or mysql.`),
     );
   }
 
   const { queryRole } = options;
 
   if (queryRole !== undefined && (typeof queryRole !== 'string' || queryRole === ''))
-    throw new TypeError(`The connection "${name}" has an empty or invalid queryRole: name the role, or leave it out.`);
+    throw new ConfigError(`The connection "${name}" has an empty or invalid queryRole: name the role, or leave it out.`);
   const managed = options.managed === false ? { managed: false } : {};
   const role = queryRole === undefined ? {} : { queryRole };
 
@@ -309,10 +325,15 @@ function connectionOptions(name: string, options: ConnectionDefinitionOptions): 
   if (driver === 'mysql') {
     // A key Marmeon does not read is a setting that would silently not apply: `user`, `ssl`, `socketPath` are what `mysql2` calls them.
     for (const key of Object.keys(options)) {
-      if (!MYSQL_KEYS.has(key))
-        throw new TypeError(
-          `The MySQL connection "${name}" has an option ${JSON.stringify(key)} that Marmeon does not read${Object.hasOwn(MYSQL_KEY_HINTS, key) ? `; ${MYSQL_KEY_HINTS[key]}` : ''}.`,
-        );
+      if (MYSQL_KEYS.has(key)) continue;
+      const hint = Object.hasOwn(MYSQL_KEY_HINTS, key) ? MYSQL_KEY_HINTS[key] : undefined;
+      // A key is quoted only when it is a known name: a `resolve` can make keys from the value of a variable.
+      const named = hint !== undefined || MYSQL2_OPTIONS.includes(key);
+      const advice = hint ?? (named ? undefined : `it takes ${[...MYSQL_KEYS].join(', ')}`);
+
+      throw new ConfigError(
+        `The MySQL connection "${name}" has an option${named ? ` ${JSON.stringify(key)}` : ''} that Marmeon does not read${advice === undefined ? '' : `; ${advice}`}.`,
+      );
     }
   }
 
@@ -326,23 +347,25 @@ function connectionOptions(name: string, options: ConnectionDefinitionOptions): 
   if (options.url !== undefined) {
     // Postgres keeps what it took before MySQL: any URL its client reads (libpq's `socket:/dir?db=x` form too), but the mix-up with a MySQL one.
     if (driver === 'mysql' ? !hasProtocolOf('mysql', options.url) : URL.parse(options.url)?.protocol === 'mysql:') {
-      throw new TypeError(
+      throw new ConfigError(
         `The ${server.label} connection "${name}" needs a ${URL_PROTOCOLS[driver].map((protocol) => `${protocol}//`).join(' or ')} url.`,
       );
     }
 
     if (!hasDatabaseName(options.url))
-      throw new TypeError(`The ${server.label} connection "${name}" needs a database: the name in its url's path, or database.`);
+      throw new ConfigError(
+        `The ${server.label} connection "${name}" needs a database: the name in its url's path, or database.`,
+      );
     if (driver === 'pgsql' && !hasValidConnectTimeout(options.url))
-      throw new TypeError(
+      throw new ConfigError(
         `The Postgres connection "${name}" has a connect_timeout in its url that is not whole seconds from 0 to 2147483.`,
       );
-    if (driver === 'mysql') parseMysqlUrl(options.url);
+    if (driver === 'mysql') checkMysqlUrl(options.url);
 
     return { driver, url: new URL(options.url).href, ...pools };
   }
 
-  if (!options.database) throw new TypeError(`The ${server.label} connection "${name}" needs a url or a database.`);
+  if (!options.database) throw new ConfigError(`The ${server.label} connection "${name}" needs a url or a database.`);
 
   return { driver, url: urlOfParts(name, driver, options), ...pools };
 }

@@ -97,10 +97,7 @@ export const I18nConfig = defineConfig('i18n', {
      */
     APP_TIMEZONE: env
       .string()
-      .check(
-        (value) => canonicalTimeZone(value) !== undefined,
-        (value) => `"${value}" is not an IANA time zone — e.g. Europe/Berlin or UTC`,
-      )
+      .check((value) => canonicalTimeZone(value) !== undefined, 'Expected an IANA time zone — e.g. Europe/Berlin or UTC')
       .optional(),
   })
     .check(

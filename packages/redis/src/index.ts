@@ -11,6 +11,7 @@ import {
   type ServiceProvider,
   type StandardSchemaV1,
 } from '@marmeon/core';
+import { ownIssue } from '@marmeon/core/internal';
 import { RedisConnections, type RedisConnectionOptions } from './connections.ts';
 import { RedisHealthCheck } from './health.ts';
 
@@ -88,9 +89,9 @@ export function defineRedisConnection<const Schema extends StandardSchemaV1>(
 
         return {
           issues: [
-            {
-              message: `the prefix is empty — set one in its resolve, e.g. 'myapp:' — apps on one Redis share their keys otherwise (docs/redis.md#more-connections)`,
-            },
+            ownIssue(
+              `the prefix is empty — set one in its resolve, e.g. 'myapp:' — apps on one Redis share their keys otherwise (docs/redis.md#more-connections)`,
+            ),
           ],
         };
       },

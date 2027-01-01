@@ -442,9 +442,11 @@ export async function createApplication(
 
     // An unknown NODE_ENV stops the start before anything asks it — also for an app given its own `env`.
     environmentChecks.check(env);
-    const { resolved: config, problems } = await validateConfig([...definitions], env);
+    const { resolved: config, problems, thrown } = await validateConfig([...definitions], env);
 
     if (problems.size > 0 && phase === 'run') throw invalidConfiguration(problems);
+    // Code that throws is a defect, not a secret the build lacks.
+    if (thrown.size > 0) throw invalidConfiguration(thrown);
     for (const [definition, value] of config) container.instance(definition, value);
     // The build phase goes on without them — the runtime secrets a build has no business with. Whoever reads one learns why.
     for (const [definition, issues] of problems) {

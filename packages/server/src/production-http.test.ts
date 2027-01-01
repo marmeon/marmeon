@@ -40,14 +40,18 @@ describe('SERVER_TRUSTED_PROXIES', async () => {
     expect(proxyMatcher([])('10.0.0.1')).toBe(false);
     expect(proxyMatcher(['*'])('203.0.113.9')).toBe(true);
     expect(['10.0.0.0/33', '10.0.0.1/', 'fd00::/129', 'proxy.internal', '10.0.0.0/8/1'].some(isProxyEntry)).toBe(false);
-    await expect(
-      createApplication(
-        { root: import.meta.dirname, discover: false, providers: [ServerServiceProvider] },
-        { env: { SERVER_TRUSTED_PROXIES: '10.0.0.0/8, proxy.internal' } },
-      ),
-    ).rejects.toThrow(
-      'server: SERVER_TRUSTED_PROXIES — Expected addresses or ranges like 10.0.0.0/8, or *: proxy.internal is not one',
+    const refused = await createApplication(
+      { root: import.meta.dirname, discover: false, providers: [ServerServiceProvider] },
+      { env: { SERVER_TRUSTED_PROXIES: '10.0.0.0/8, proxy.internal' } },
+    ).then(
+      () => '',
+      (error: unknown) => (error as Error).message,
     );
+
+    expect(refused).toContain(
+      'server: SERVER_TRUSTED_PROXIES — Expected addresses or ranges like 10.0.0.0/8, or *: entry 2 is not one',
+    );
+    expect(refused).not.toContain('proxy.internal');
   });
 
   it('refuses a range that is every peer — /0 in any spelling, and an IPv4-mapped range that covers all of IPv4 — and points to *', async () => {

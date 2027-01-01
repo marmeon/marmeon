@@ -103,8 +103,8 @@ export async function importMysql2(
 /** The query parameters of a MySQL URL that Marmeon passes on; any other is refused, so a URL cannot switch on `multipleStatements` or the client's flags. */
 export const MYSQL_URL_PARAMETERS = ['ssl-mode', 'ssl-ca', 'ssl-cert', 'ssl-key', 'connect_timeout', 'socket'] as const;
 
-/** The options of `mysql2` a URL could try to set, the ones a refusal may name. */
-const MYSQL2_OPTIONS = [
+/** The options of `mysql2` a refusal may name, from a URL or a connection definition. */
+export const MYSQL2_OPTIONS = [
   'multipleStatements',
   'flags',
   'charset',

@@ -270,7 +270,69 @@ export type BillingConfig = ConfigOf<typeof BillingConfig>;
 message belongs to the variable its third argument names.
 
 The schema can also come from any library that implements Standard Schema, such as Zod or Valibot. Then the library decides how
-an empty variable is read.
+an empty variable is read, and the start [hides its messages](#messages-of-another-library).
+
+### Errors from your own code
+
+A definition runs code of yours: the function of `.check()`, a message function, a schema of your own and `resolve`. When that
+code throws, the start fails and shows only the class of the error:
+
+```text
+  • billing: its env schema or resolve() threw (SyntaxError). The error's text is hidden, because it may quote a value; only a ConfigError keeps its text (docs/configuration.md#errors-from-your-own-code).
+```
+
+An error's text, stack, `cause` and properties may all hold the value that was being read. The parser of `JSON.parse`, for
+example, quotes a short value whole. A function of `.check()` or a message function that throws is a problem of its variable, and
+the line names that variable.
+
+To give a text of your own, throw a `ConfigError` from `@marmeon/core`. The start stops with that error as it is, and reports no
+other problem:
+
+```ts title="modules/billing/plans.ts"
+import { ConfigError, defineConfig, env } from '@marmeon/core';
+
+function plansFrom(text: string): string[] {
+  const refusal = new ConfigError('BILLING_PLANS must be a JSON object, one key for each plan.');
+  let plans: unknown;
+
+  try {
+    plans = JSON.parse(text);
+  } catch {
+    throw refusal;
+  }
+
+  if (typeof plans !== 'object' || plans === null || Array.isArray(plans)) throw refusal;
+
+  return Object.keys(plans);
+}
+
+export const PlansConfig = defineConfig('plans', {
+  env: env({ BILLING_PLANS: env.string() }),
+  resolve: (e) => ({ plans: plansFrom(e.BILLING_PLANS) }),
+});
+```
+
+Keep the value out of the text of a `ConfigError`. Do not pass the caught error as its `cause` either, because Node prints the
+cause of an error.
+
+A message function gets the value it complains about. The start prints what the function returns, so name the problem and not the
+value.
+
+Do the work of `resolve` synchronously. The start does not await an `async` function: the configuration is then a promise, and a
+rejection of it is an unhandled rejection that Node reports with its text.
+
+### Messages of another library
+
+A schema of Zod, Valibot or another library writes its own messages, and many of them quote the value. The start does not print
+them. It shows the variable, the library and the kind of check that failed. Of the path of an issue, it names at most the first
+part: a variable that is set, or a name formed like one that no value contains:
+
+```text
+  • vendor: VENDOR_URL — refused by valibot (url). The library's message is hidden, because it may quote the value (docs/configuration.md#messages-of-another-library).
+```
+
+For messages of your own, declare the variables with `env({ … })`. The messages of `rules` from `@marmeon/validation` are printed
+too.
 
 ### Renamed variables
 
@@ -388,11 +450,17 @@ Each line names the definition, the variable as it is written, and the problem. 
 with it. The `marmeon` command prints how to fix it
 below the error, such as the command that generates a key.
 
+A line about code that threw shows the class of the error and [not its text](#errors-from-your-own-code). Such a line may name only
+the definition. A thrown `ConfigError` replaces the whole list.
+
 ## Configuration and the build
 
 `marmeon build` needs no `.env` and no key. It loads the app to write the route types, registers every service provider and
 boots none of them. A definition that does not validate without `.env`, such as the one that needs `APP_KEY`, is left out
 instead of failing the build. So no secret can end up in what the build writes.
+
+Code that throws is different. A throw in `.check()`, in a schema or in `resolve` ends the build, because it does not show that a
+secret is missing. The error lists only what threw.
 
 Reading such a definition while the build runs throws an error that names its variables. Read configuration in a provider's
 `boot()`, in a request, a job or a command, never in a provider's `register()`. The [service

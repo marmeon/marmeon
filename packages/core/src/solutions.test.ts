@@ -249,7 +249,8 @@ describe('the core solutions', () => {
       const lying = {
         '~standard': {
           version: 1,
-          vendor: 'test',
+          // The one vendor whose messages the start prints.
+          vendor: 'marmeon',
           validate: () => ({ issues: [{ message: 'must be set — MAIL_HOST was renamed MAIL_X — no', path: ['MAIL_HOST'] }] }),
         },
       } as const;
@@ -262,23 +263,47 @@ describe('the core solutions', () => {
     });
   });
 
-  it('invalid configuration: a nested variable keeps its whole path — and an issue without a path names no word of its message', async () => {
-    // A Standard Schema of another library may nest its issues (`SMTP.HOST`) or give one for the whole object.
-    const nested = {
-      '~standard': {
-        version: 1,
-        vendor: 'test',
-        validate: () => ({
-          issues: [{ message: 'Expected a host', path: [{ key: 'SMTP' }, { key: 'HOST' }] }, { message: 'A value is missing' }],
-        }),
-      },
-    } as const;
-    const Config = defineConfig('mail', { env: nested as never, resolve: (e) => e });
-    const error = await resolveConfig([Config], {}).catch((failure: unknown) => failure);
-    const [solution] = await solutions.find(error);
+  it('invalid configuration: a definition that threw names no variable to set, a variable whose check threw does', async () => {
+    const parses = (value: string): boolean => JSON.parse(value) !== null;
+    const Definition = defineConfig('vendor', { env: env({}), resolve: (): unknown => JSON.parse('x') });
+    const Variable = defineConfig('mail', { env: env({ MAIL_HOST: env.string().check(parses, 'bad') }), resolve: (e) => e });
+    const failure = (error: unknown) => error;
 
-    expect(solution).toMatchObject({ title: 'Set SMTP.HOST in .env' });
-    expect(solution!.text).toContain('SMTP.HOST is missing or invalid');
+    expect(await solutions.find(await resolveConfig([Definition], {}).catch(failure))).toEqual([]);
+    const [solution] = await solutions.find(await resolveConfig([Definition, Variable], { MAIL_HOST: 'x' }).catch(failure));
+
+    expect(solution).toMatchObject({ title: 'Set MAIL_HOST in .env' });
+  });
+
+  it('invalid configuration: a nested variable keeps its whole path — and an issue without a path names no word of its message', async () => {
+    // A nested schema of `rules` gives `SMTP.HOST`, and an issue for the whole object has no path. Of another library's
+    // nested path only the variable is named.
+    const solve = async (vendor: string) => {
+      const nested = {
+        '~standard': {
+          version: 1,
+          vendor,
+          validate: () => ({
+            issues: [{ message: 'Expected a host', path: [{ key: 'SMTP' }, { key: 'HOST' }] }, { message: 'A value is missing' }],
+          }),
+        },
+      } as const;
+      const Config = defineConfig('mail', { env: nested as never, resolve: (e) => e });
+      const error = await resolveConfig([Config], {}).catch((failure: unknown) => failure);
+      const [solution] = await solutions.find(error);
+
+      return solution!;
+    };
+
+    for (const [vendor, variable] of [
+      ['marmeon', 'SMTP.HOST'],
+      ['test', 'SMTP'],
+    ] as const) {
+      const solution = await solve(vendor);
+
+      expect(solution).toMatchObject({ title: `Set ${variable} in .env` });
+      expect(solution.text).toContain(`${variable} is missing or invalid`);
+    }
   });
 });
 

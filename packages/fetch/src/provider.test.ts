@@ -29,17 +29,18 @@ const answer = (text: string): TransportResponse => ({
 });
 
 describe('FetchServiceProvider: FETCH_ALLOWED_ADDRESSES', () => {
-  it('stops the start for an entry that is not a range, and names the entry', async () => {
+  it('stops the start for an entry that is not a range, and names its position, not its text', async () => {
     const error = await boot([], { FETCH_ALLOWED_ADDRESSES: '10.0.0.0/8, internal.example' }).catch((caught: unknown) => caught);
 
     expect(String(error)).toContain(
-      '[marmeon:S9] FETCH_ALLOWED_ADDRESSES has an entry that is not an address range. "internal.example" is not an address range.',
+      '[marmeon:S9] FETCH_ALLOWED_ADDRESSES: entry 2 is not an address range. Write an IP address, a slash and a prefix length, for example "10.0.0.0/8"',
     );
+    expect(String(error)).not.toContain('internal.example');
   });
 
   it('stops the start for an empty entry between commas', async () => {
     await expect(boot([], { FETCH_ALLOWED_ADDRESSES: '10.0.0.0/8,,192.168.0.0/16' })).rejects.toThrow(
-      /\[marmeon:S9\].*"" is not an address range/,
+      /\[marmeon:S9\].*entry 2 is not an address range/,
     );
   });
 

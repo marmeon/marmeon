@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { createServer, type Server, type Socket } from 'node:net';
-import { createApplication, env, Redactor, type Logger } from '@marmeon/core';
+import { createApplication, env, Redactor, resolveConfig, type Logger } from '@marmeon/core';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { defineRedisScript, describeRedisUrl, RedisConnection, RedisConnections } from './connections.ts';
 import { defineRedisConnection, RedisConfig, RedisServiceProvider } from './index.ts';
@@ -110,6 +110,22 @@ describe('RedisConnections without a server', () => {
     );
     await redis.close();
     expect(() => redis.get()).toThrow(/closed/);
+  });
+
+  it('reports an unknown connection without its name when that may be a URL', async () => {
+    const redis = connections('app:');
+    let message = '';
+
+    try {
+      redis.get('redis://:hunter2@cache:6379');
+    } catch (error) {
+      message = (error as Error).message;
+    }
+
+    expect(message).toContain('A Redis connection is not configured. Its name is not shown');
+    expect(message).toContain('Known: default. Check the variables that name a connection, such as CACHE_CONNECTION.');
+    expect(message).not.toContain('hunter2');
+    await redis.close();
   });
 
   it('configures the default from REDIS_URL, prefixed with the app name unless REDIS_PREFIX says otherwise', async () => {
@@ -1131,5 +1147,33 @@ describe.runIf(REDIS_URL)('RedisConnections on Redis', () => {
       expect(received).toContain('y');
       expect(unhandled).toEqual([]);
     });
+  });
+});
+
+describe('defineRedisConnection — what the start says', () => {
+  const start = (config: ReturnType<typeof defineRedisConnection>) =>
+    resolveConfig([config], {}).then(
+      () => '',
+      (error: Error) => error.message,
+    );
+
+  it('hides the text of what its resolve throws', async () => {
+    const Queue = defineRedisConnection('queue', {
+      env: env({}),
+      resolve: () => ({ url: new URL('hunter2-secret').href, prefix: 'a:' }),
+    });
+    const message = await start(Queue);
+
+    expect(message).toContain('• redis.queue: its env schema or resolve() threw (TypeError).');
+    expect(message).not.toContain('hunter2');
+  });
+
+  it('keeps its message about the empty prefix around the schema of another library', async () => {
+    const schema = {
+      '~standard': { version: 1, vendor: 'vendor-x', validate: () => ({ value: {} }) },
+    } as const;
+    const Queue = defineRedisConnection('queue', { env: schema, resolve: () => ({ url: 'redis://queue:6379', prefix: '' }) });
+
+    expect(await start(Queue)).toContain('• redis.queue: the prefix is empty — set one in its resolve');
   });
 });

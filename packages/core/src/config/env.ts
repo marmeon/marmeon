@@ -3,7 +3,34 @@
  * variable is a missing one, and a message never repeats the value (a variable may hold a secret).
  * See docs/configuration.md#reading-variables.
  */
+import { ConfigError } from '../environment.ts';
+import { thrownName } from '../thrown-name.ts';
 import type { StandardIssue, StandardResult, StandardSchemaV1 } from './standard-schema.ts';
+
+/** Starts the line of a definition whose schema or `resolve` threw: it names no variable, so no solution may ask to set one. */
+export const DEFINITION_THREW = 'its env schema or resolve() threw (';
+
+// Issues made from a throw of the app's code. The build phase ends at one: a throw is no proof of a missing secret.
+const THROWN_ISSUES = new WeakSet<StandardIssue>();
+
+export const isThrownIssue = (issue: StandardIssue): boolean => THROWN_ISSUES.has(issue);
+
+/** Whether `thrown` is a `ConfigError`, whose text is meant for the start. A value that cannot be asked (a Proxy) is not one. */
+export function isConfigError(thrown: unknown): boolean {
+  try {
+    return thrown instanceof ConfigError;
+  } catch {
+    return false;
+  }
+}
+
+/** What a start says of a throw: the class only — text, stack, `cause` and properties of an error may all hold the value. */
+export function hiddenThrow(what: 'check' | 'definition', thrown: unknown): string {
+  const start = what === 'check' ? 'its check threw (' : DEFINITION_THREW;
+  const value = what === 'check' ? 'the value' : 'a value';
+
+  return `${start}${thrownName(thrown)}). The error's text is hidden, because it may quote ${value}; only a ConfigError keeps its text (docs/configuration.md#errors-from-your-own-code).`;
+}
 
 /** A message, or one made from the value (to name the entries of a list that are wrong). */
 export type EnvMessage<T> = string | ((value: T) => string);
@@ -91,6 +118,16 @@ export class EnvBlock<T> implements EnvVariable<T> {
   protected withCheck(check: (value: T, name: string) => string | undefined): this {
     return this.derive({ ...this.#spec, checks: [...this.#spec.checks, check] });
   }
+}
+
+/** The issue of `variable` for what its block or rule threw; a `ConfigError` goes on as it is. */
+function thrownIssue(thrown: unknown, variable: string): StandardIssue {
+  if (isConfigError(thrown)) throw thrown;
+  const issue: StandardIssue = { message: hiddenThrow('check', thrown), path: [variable] };
+
+  THROWN_ISSUES.add(issue);
+
+  return issue;
 }
 
 /** Text — `.min()`/`.max()` its length, `.regex()` its form. */
@@ -277,7 +314,7 @@ const ENV_FIELDS: unique symbol = Symbol.for('marmeon.env.fields');
 /** The same for the retired names: old name to new name. */
 const ENV_RENAMED: unique symbol = Symbol.for('marmeon.env.renamed');
 
-const VARIABLE_NAME = /^[A-Z][A-Z0-9_]*$/;
+export const VARIABLE_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 /** Options of `EnvSchema.renamed()`. */
 export interface RenamedOptions {
@@ -397,10 +434,14 @@ export class EnvSchema<Out, In = Readonly<Record<string, string | undefined>>> i
         continue;
       }
 
-      const read = field['~env'](raw, name);
+      try {
+        const read = field['~env'](raw, name);
 
-      if (read.problem !== undefined) issues.push({ message: read.problem, path: [name] });
-      else entries.push([name, read.value]);
+        if (read.problem !== undefined) issues.push({ message: read.problem, path: [name] });
+        else entries.push([name, read.value]);
+      } catch (error) {
+        issues.push(thrownIssue(error, name));
+      }
     }
 
     if (issues.length > 0) return { issues };
@@ -408,7 +449,11 @@ export class EnvSchema<Out, In = Readonly<Record<string, string | undefined>>> i
     const values = Object.fromEntries(entries);
 
     for (const check of this.#checks) {
-      if (!check.test(values as Out)) issues.push({ message: text(check.message, values as Out), path: [check.variable] });
+      try {
+        if (!check.test(values as Out)) issues.push({ message: text(check.message, values as Out), path: [check.variable] });
+      } catch (error) {
+        issues.push(thrownIssue(error, check.variable));
+      }
     }
 
     return issues.length > 0 ? { issues } : { value: values as Out };
