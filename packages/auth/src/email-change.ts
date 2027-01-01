@@ -111,14 +111,14 @@ export class EmailChange {
    * address and one another account has, which this method never asks about — and the answer is `{ pending: true }`. With
    * `AUTH_PRIVATE_REGISTRATION=false`, `apply` writes the address at once (unverified): `duplicate` is the `err`, a missing account throws.
    * Throws when the session ended while the password was checked (a new password, `AccountSessions.end()`): nothing is stored then.
-   * On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
+   * Throws inside a database transaction, before it does anything; see docs/authentication.md#inside-a-transaction-of-your-own.
    */
   async request<U>(
     email: string,
     currentPassword: string,
     handlers: EmailChangeHandlers<U>,
   ): Promise<Result<EmailChangeRequested<U>, RequestEmailChangeError>> {
-    refuseInTransaction(this.#connections, 'EmailChange.request()');
+    refuseInTransaction('EmailChange.request()');
     const user = await this.#requireUser('request');
     const userId = idOf(user);
 

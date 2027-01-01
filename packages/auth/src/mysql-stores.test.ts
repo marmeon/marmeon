@@ -1310,7 +1310,7 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
             called = true;
           }),
         ),
-      ).rejects.toThrow(/must run outside a database transaction on MySQL/);
+      ).rejects.toThrow(/must run outside a database transaction/);
       expect(called).toBe(false);
     });
   });

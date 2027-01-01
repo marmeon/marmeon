@@ -257,10 +257,10 @@ export class TwoFactor {
    * Starts setting up an authenticator app: a new key, not yet in force. Needs a signed-in user with a recent confirmation
    * (`confirmedPassword()`: a password or a passkey); throws when an authenticator is already on (turn it off first), when no source of factors is bound
    * (`TwoFactorState` is still the default that knows none, so the factor would never be asked for) and for an account without a
-   * password (turning the factor on checks it, and signs the other devices out with a new session key), and when the session ends while the setup is stored (nothing is kept). When the check of the session after the commit throws, the setup is taken out again (a failure to do that is logged) and you get that error. On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql. Replaces an earlier unconfirmed key.
+   * password (turning the factor on checks it, and signs the other devices out with a new session key), and when the session ends while the setup is stored (nothing is kept). When the check of the session after the commit throws, the setup is taken out again (a failure to do that is logged) and you get that error. Throws inside a database transaction, before it does anything; see docs/authentication.md#inside-a-transaction-of-your-own. Replaces an earlier unconfirmed key.
    */
   async begin(): Promise<TotpSetup> {
-    refuseInTransaction(this.#connections, 'TwoFactor.begin()');
+    refuseInTransaction('TwoFactor.begin()');
     const user = await this.#requireUser('begin');
 
     // Without a bound source of factors a confirmed factor would never be asked for at sign-in: fail closed before anything is stored.
@@ -310,10 +310,10 @@ export class TwoFactor {
    * `recoveryCodes` are the account's new codes, shown now and never again, when this is its first factor, else `null`.
    *
    * Order: the password check counts and the password is checked, the code budget counts, the code is checked without writing, the other devices are signed out, and
-   * only then the step is stored and the factor switched on. When a check after the commit (of the session, or reading the factors) throws, the factor (with its new recovery codes) is taken out again (a failure to do that is logged) and you get that error. On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
+   * only then the step is stored and the factor switched on. When a check after the commit (of the session, or reading the factors) throws, the factor (with its new recovery codes) is taken out again (a failure to do that is logged) and you get that error. Throws inside a database transaction, before it does anything; see docs/authentication.md#inside-a-transaction-of-your-own.
    */
   async confirm(code: string, password: string): Promise<Result<{ recoveryCodes: readonly string[] | null }, ConfirmError>> {
-    refuseInTransaction(this.#connections, 'TwoFactor.confirm()');
+    refuseInTransaction('TwoFactor.confirm()');
     const user = await this.#requireUser('confirm');
     const id = idOf(user);
     const row = await this.#store.find(id);
@@ -455,10 +455,10 @@ export class TwoFactor {
    * New recovery codes, replacing all the old ones (spent or not); shown once. Needs a recent confirmation (`confirmedPassword()`: a
    * password or a passkey), a factor, and the password again in the same form — a passkey alone must not be able to void the owner's
    * codes. The check is counted per sign-in and account (see `Auth.checkPassword()`). `invalid-password` and `throttled` change nothing. Throws when the session ends while the codes are stored: if it ended
-   * before the write, nothing changes; if it ended after the commit, the new codes are taken out again and the old ones, replaced by that commit, are gone, so the owner makes new ones. The same happens to the codes when the check after the commit throws (a failure to do that is logged), and you get that error. On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
+   * before the write, nothing changes; if it ended after the commit, the new codes are taken out again and the old ones, replaced by that commit, are gone, so the owner makes new ones. The same happens to the codes when the check after the commit throws (a failure to do that is logged), and you get that error. Throws inside a database transaction, before it does anything; see docs/authentication.md#inside-a-transaction-of-your-own.
    */
   async regenerateRecoveryCodes(password: string): Promise<Result<readonly string[], PasswordCheckError>> {
-    refuseInTransaction(this.#connections, 'TwoFactor.regenerateRecoveryCodes()');
+    refuseInTransaction('TwoFactor.regenerateRecoveryCodes()');
     const user = await this.#requireRecentPassword('regenerateRecoveryCodes');
     const id = idOf(user);
 

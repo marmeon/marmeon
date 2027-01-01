@@ -250,14 +250,14 @@ export class Passkeys {
    * are signed out, and the passkey and the recovery codes are stored in one transaction.
    * When a check after that transaction (of the session, or reading the factors) throws, what was stored is taken out again (a failure to do
    * that is logged) and you get that error.
-   * On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
+   * Throws inside a database transaction, before it does anything; see docs/authentication.md#inside-a-transaction-of-your-own.
    */
   async register(
     response: RegistrationResponseJSON,
     name: string,
     password: string,
   ): Promise<Result<{ recoveryCodes: readonly string[] | null }, RegisterError>> {
-    refuseInTransaction(this.#connections, 'Passkeys.register()');
+    refuseInTransaction('Passkeys.register()');
     const user = await this.#requireRecentPassword('register');
     const id = idOf(user);
 

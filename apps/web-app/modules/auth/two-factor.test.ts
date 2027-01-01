@@ -64,6 +64,22 @@ async function waiting(user: User, extra: Record<string, string> = {}) {
 }
 
 describe('two-factor authentication', () => {
+  // The transaction that isolates a test is not one of the app's: the other tests here run inside it.
+  it('setup is refused inside a transaction of the app, and works without one', async () => {
+    await app.close(); // one database app per test
+    app = await createTestApp(application, { database: 'refresh', debug: true });
+    const ada = await app.factory(UserFactory).create();
+    const cookie = (await app.post('/login', credentialsOf(ada)).assertRedirect('/users/me')).cookie(SESSION)!;
+    const setUp = () => app.withCookie(SESSION, cookie).expectingJson().post('/settings/two-factor/setup');
+
+    const refused = await app.make(Connections).transaction(async () => (await setUp()).assertStatus(500));
+
+    expect(refused.body).toContain('TwoFactor.begin() must run outside a database transaction');
+    await app.assertDatabaseCount('two_factor_authentications', 0);
+    await setUp().assertRedirect('/settings/two-factor');
+    await app.assertDatabaseCount('two_factor_authentications', 1);
+  });
+
   it('sets up an authenticator app: a key, a QR code as one SVG path, ten recovery codes shown once', async () => {
     const ada = await app.factory(UserFactory).create();
     const { secret, recoveryCodes, qr, cookie } = await enable(ada);

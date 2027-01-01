@@ -58,6 +58,11 @@ Your app's code works as it does in production:
 - `outsideTransaction()` inside a transaction of the app cannot reach the database in a test: the pinned connection belongs to
   that transaction, so a query or a transaction throws a `TransactionError` instead of waiting forever. Production on SQLite behaves the same, and
   Postgres does not. Do such work after the transaction.
+- The test's own transaction is not one of the app's. So
+  [the methods that refuse to run inside a transaction](authentication.md#inside-a-transaction-of-your-own) work under `'refresh'`. A helper of
+  your own that wraps each test in `connections.transaction()` is a transaction of the app, and these methods throw in it. Use
+  `database: 'refresh'` instead, or `'isolated'` where the test needs real commits. Where a test needs your helper for other calls, make
+  these calls before it.
 
 Requests that a test sends at the same time share the pinned connection. Their outermost transactions run one after another: the
 second begins when the first has ended, and what the first wrote is already visible to it. That is not how the app behaves in
