@@ -1,6 +1,6 @@
 import type { Connection, Connections } from '@marmeon/database';
 import { FirstUseCheck } from '@marmeon/core/internal';
-import { requireDriver, type MysqlStoreTable } from '@marmeon/database/internal';
+import { requireDriver, retryDeadlock, type MysqlStoreTable } from '@marmeon/database/internal';
 
 import { onMysql } from './mysql.ts';
 
@@ -15,6 +15,15 @@ export function storeDatabase<Tables>(connections: Connections, what: string): C
   requireDriver(connections.options().driver, AUTH_STORE_DRIVERS, { what });
 
   return connections.get<Tables>();
+}
+
+/**
+ * Runs `run`, one statement of a store, again when InnoDB picks it as a deadlock victim, at most three times in all. Outside a transaction the statement is its whole
+ * transaction, so nothing of the failed run applied and the rerun's answer is the right one. Inside a transaction it runs once: InnoDB rolled that whole
+ * transaction back, and the error goes to its owner. On the other drivers it runs once. One statement per call: a second one would repeat what the first committed. Package-internal.
+ */
+export function retryStatement<R>(connections: Connections, run: () => Promise<R>): Promise<R> {
+  return onMysql(connections) && !connections.inTransaction() ? retryDeadlock(run) : run();
 }
 
 /**

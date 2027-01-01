@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Clock, commitAnyway, ContainerError, err, ok, type Result } from '@marmeon/core';
 import { Connections, secret, secretEquals, sql, type Generated, type Secret } from '@marmeon/database';
 import { mysqlTransaction, onMysql } from './mysql.ts';
-import { CUSTOM_TABLE_MIGRATION, StoreTableCheck, storeDatabase } from './store-drivers.ts';
+import { CUSTOM_TABLE_MIGRATION, StoreTableCheck, retryStatement, storeDatabase } from './store-drivers.ts';
 import type { DeviceDescription } from './device.ts';
 import { assertTableName } from './table-names.ts';
 import type { AuthUserId } from './user.ts';
@@ -329,11 +329,10 @@ export class DatabaseSignIns extends SignInStore {
 
   async end(userId: AuthUserId, id: string): Promise<boolean> {
     if (!ID.test(id)) return false;
-    const result = await this.#withoutCheck()
-      .deleteFrom(this.#table)
-      .where('id', '=', id)
-      .where('user_id', '=', userId)
-      .executeTakeFirst();
+    const db = this.#withoutCheck();
+    const result = await retryStatement(this.#connections, () =>
+      db.deleteFrom(this.#table).where('id', '=', id).where('user_id', '=', userId).executeTakeFirst(),
+    );
 
     return result.numDeletedRows > 0n;
   }
@@ -346,8 +345,12 @@ export class DatabaseSignIns extends SignInStore {
     const db = this.#withoutCheck();
 
     // MySQL: the plain delete scans the table in primary-key order, the order of rows `endAll()` uses too, but it takes each row before its `user_id` index entry while `endAll()` takes the
-    // index entry first, so the two can still deadlock and InnoDB rolls one side back. MySQL refuses a subquery on the table a statement writes.
-    if (onMysql(this.#connections)) return Number((await db.deleteFrom(this.#table).executeTakeFirst()).numDeletedRows);
+    // index entry first, so the two can still deadlock and InnoDB rolls one side back; outside a transaction that side runs again. MySQL refuses a subquery on the table a statement writes.
+    if (onMysql(this.#connections)) {
+      const result = await retryStatement(this.#connections, () => db.deleteFrom(this.#table).executeTakeFirst());
+
+      return Number(result.numDeletedRows);
+    }
 
     // Other drivers: the ids are locked in id order, like the per-account deletes do on Postgres.
     return Number(
@@ -368,23 +371,28 @@ export class DatabaseSignIns extends SignInStore {
     // The conditions are written once per branch: a callback shared by both cannot be typed without `kysely`, and the contract suites run both branches.
     // On Postgres the rows go in id order, which is the order the per-account deletes lock them in; a statement over the table that locks in the order of its plan deadlocks with
     // them. MySQL refuses a subquery on the table a statement writes.
+    // Outside a transaction on MySQL, each of the two statements runs again on its own after a deadlock: the first has committed when the second runs.
     if (onMysql(this.#connections)) {
-      await db
-        .updateTable(this.#table)
-        .set({ ...NO_TOKEN, updated_at: new Date(now) })
-        .where(sql<boolean>`${sql.ref('remember_selector')} is not null`)
-        .where((eb) => eb.or([eb('remember_until', '<=', new Date(now)), eb('remember_created_at', '<=', tokenLimit)]))
-        .execute();
-      const result = await db
-        .deleteFrom(this.#table)
-        // Written positively, not as `not(alive)`: a null `remember_until` would make that null, and the row would stay.
-        .where((eb) =>
-          eb.and([
-            eb.or([eb('remember_until', 'is', null), eb('remember_until', '<=', new Date(now))]),
-            eb.or([eb('last_seen_at', '<=', lastSeenLimit(now, window)), eb('signed_in_at', '<=', signedInLimit(now, window))]),
-          ]),
-        )
-        .executeTakeFirst();
+      await retryStatement(this.#connections, () =>
+        db
+          .updateTable(this.#table)
+          .set({ ...NO_TOKEN, updated_at: new Date(now) })
+          .where(sql<boolean>`${sql.ref('remember_selector')} is not null`)
+          .where((eb) => eb.or([eb('remember_until', '<=', new Date(now)), eb('remember_created_at', '<=', tokenLimit)]))
+          .execute(),
+      );
+      const result = await retryStatement(this.#connections, () =>
+        db
+          .deleteFrom(this.#table)
+          // Written positively, not as `not(alive)`: a null `remember_until` would make that null, and the row would stay.
+          .where((eb) =>
+            eb.and([
+              eb.or([eb('remember_until', 'is', null), eb('remember_until', '<=', new Date(now))]),
+              eb.or([eb('last_seen_at', '<=', lastSeenLimit(now, window)), eb('signed_in_at', '<=', signedInLimit(now, window))]),
+            ]),
+          )
+          .executeTakeFirst(),
+      );
 
       return Number(result.numDeletedRows);
     }
@@ -432,10 +440,11 @@ export class DatabaseSignIns extends SignInStore {
     const validator = randomBytes(32).toString('base64url');
     const now = this.#now();
     // Named by id and user: a sign-in of another account never gets a token, and a cookie is handed out only for a row that holds it.
-    const result = ID.test(id)
-      ? await (
-          await this.#db()
-        )
+    const write = async () => {
+      const db = await this.#db();
+
+      return retryStatement(this.#connections, () =>
+        db
           .updateTable(this.#table)
           .set({
             remember_selector: selector,
@@ -449,8 +458,10 @@ export class DatabaseSignIns extends SignInStore {
           })
           .where('id', '=', id)
           .where('user_id', '=', userId)
-          .executeTakeFirst()
-      : undefined;
+          .executeTakeFirst(),
+      );
+    };
+    const result = ID.test(id) ? await write() : undefined;
 
     if (!result || result.numUpdatedRows === 0n)
       throw new Error('auth: cannot issue a remember-me token: the user has no such sign-in.');
@@ -460,12 +471,17 @@ export class DatabaseSignIns extends SignInStore {
 
   async dropToken(userId: AuthUserId, id: string): Promise<void> {
     if (!ID.test(id)) return;
-    await this.#withoutCheck()
-      .updateTable(this.#table)
-      .set({ ...NO_TOKEN, updated_at: this.#now() })
-      .where('id', '=', id)
-      .where('user_id', '=', userId)
-      .execute();
+    const db = this.#withoutCheck();
+    const now = this.#now();
+
+    await retryStatement(this.#connections, () =>
+      db
+        .updateTable(this.#table)
+        .set({ ...NO_TOKEN, updated_at: now })
+        .where('id', '=', id)
+        .where('user_id', '=', userId)
+        .execute(),
+    );
   }
 
   async consume(cookie: string): Promise<Result<RememberedDevice, RememberTokenError>> {
@@ -501,12 +517,16 @@ export class DatabaseSignIns extends SignInStore {
     // `!(a > b)`: an unreadable time counts as expired.
     if (!(expiresAt.getTime() > this.#clock.now())) {
       // Only the token goes: the row is the sign-in, which lives by its own session.
-      await db
-        .updateTable(this.#table)
-        .set({ ...NO_TOKEN, updated_at: this.#now() })
-        .where('id', '=', row.id)
-        .where(selectorIs(parts.selector))
-        .execute();
+      const now = this.#now();
+
+      await retryStatement(this.#connections, () =>
+        db
+          .updateTable(this.#table)
+          .set({ ...NO_TOKEN, updated_at: now })
+          .where('id', '=', row.id)
+          .where(selectorIs(parts.selector))
+          .execute(),
+      );
 
       return commitAnyway(err({ kind: 'invalid' })); // the update stays when an ambient transaction would roll back an err
     }
@@ -625,7 +645,9 @@ export class DatabaseSignIns extends SignInStore {
     // On MySQL the row is found through the selector index first and deleted by its primary key (see `#byPrimaryKey`): a delete through the index takes the index record before the row.
     const remove = this.#withoutCheck().deleteFrom(this.#table).where(selectorIs(parts.selector));
 
-    await this.#byPrimaryKey(parts.selector, (id) => (id === undefined ? remove : remove.where('id', '=', id)).execute());
+    await this.#byPrimaryKey(parts.selector, (id) =>
+      retryStatement(this.#connections, () => (id === undefined ? remove : remove.where('id', '=', id)).execute()),
+    );
   }
 
   async rebind(userId: AuthUserId, cookie: string, fingerprint: string): Promise<Result<void, RememberTokenError>> {
@@ -688,9 +710,9 @@ export class DatabaseSignIns extends SignInStore {
    * account's sign-ins at any isolation level.
    * The lookup takes no lock below SERIALIZABLE; at REPEATABLE READ inside a transaction of the app it reads that transaction's snapshot. At SERIALIZABLE it share-locks the selector's
    * index record, so there the two orders meet again. Inside a transaction of the app a lookup that finds nothing (a token written after the snapshot) runs `read(undefined)`, the
-   * read through the selector, which takes the index record first again. Where the orders meet, InnoDB rolls one side back: a transaction of the app, or the end of the account's sign-ins. The revocation after a copied cookie (`#removeAllOf`)
-   * runs again where it owns its transaction, and so does `endAll()` (always in `AccountSessions.end()`, and when signing out other devices outside a transaction of the app).
-   * Inside a transaction they join, the app's or the one a new password opens, neither runs again, the deadlock error reaches the caller, and when the side InnoDB picks runs there, that whole transaction is rolled back. Other drivers call `read(undefined)`.
+   * read through the selector, which takes the index record first again. Where the orders meet, InnoDB rolls one side back: a transaction of the app, one of these single statements, or the end of the account's sign-ins. Outside a transaction the side it picks runs again: the revocation after a copied cookie (`#removeAllOf`) and `endAll()`
+   * where they own their transaction (always in `AccountSessions.end()`), and the single statements of `end()`, `forgetToken()`, `prune()` and `endEveryone()` (`retryStatement`).
+   * Inside a transaction, the app's or the one a new password opens, nothing runs again: that whole transaction is rolled back and the deadlock error reaches the caller. Other drivers call `read(undefined)`.
    */
   async #byPrimaryKey<R>(selector: string, read: (id: string | undefined) => Promise<R>): Promise<R | undefined> {
     if (!onMysql(this.#connections)) return read(undefined);
