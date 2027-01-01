@@ -3455,8 +3455,8 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
         found = true;
 
         if (isThrown(node, Error)) withhold(node, () => unreadable(job, node, MAY_QUOTE));
-        // The errors inside are never met, so no text can be checked against them.
-        else unchecked = true;
+        // What it holds is never met, so no text can be checked against it. An error that holds nothing hides nothing.
+        unchecked ||= !isThrown(node, Error) || holdsMore(node);
 
         continue;
       }
@@ -3559,6 +3559,15 @@ function heldBy(node: object): unknown[] {
 
   // The reporters read `cause` from any object, and an error of another realm is no `Error` here and does not enumerate it.
   return [...Object.values(node), ...named()];
+}
+
+/** Whether an error holds an object, which may be another error; also when that cannot be read. */
+function holdsMore(error: Error): boolean {
+  try {
+    return heldBy(error).some((held) => typeof held === 'object' && held !== null);
+  } catch {
+    return true;
+  }
 }
 
 /** What stands for an error whose text cannot be judged: the job and the class only. */

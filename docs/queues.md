@@ -231,8 +231,8 @@ is left out when it quotes the whole message of the error with the issues, or of
 code copies into another error.
 
 The queue looks 10 levels and 1000 objects far. An error that holds more is treated like one around an error with issues. When
-something beyond the limits is no error, the queue cannot check any text against it. Every error around it then loses its text, its
-name and a `code` that is a string.
+something beyond the limits is no error, or is an error that holds others, the queue cannot check any text against it. Every error
+around it then loses its text, its name and a `code` that is a string.
 
 `failed()`, `retryDelay()` and `JobFailed` get the original error. What your code logs or sends from there is up to you.
 

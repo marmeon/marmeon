@@ -170,6 +170,22 @@ const shapes = {
     },
     visible: [QUOTES('test.shape', 'Error')],
   },
+  'a text that quotes an error far below the limit': {
+    error: () => {
+      const leaf = invalid();
+      let cause: Error = leaf;
+
+      for (let level = 0; level < 11; level++) cause = wrapped(cause, `level ${level}`);
+
+      return wrapped(cause, `the import failed: ${leaf.message}`);
+    },
+    visible: [QUOTES('test.shape', 'Error')],
+  },
+  // An error that holds no other hides nothing, so the text around it can be checked.
+  'more errors than the limit that hold no others': {
+    error: () => new AggregateError([invalid(), ...Array.from({ length: 1100 }, () => new Error('fine'))], 'many rows failed'),
+    visible: ['many rows failed'],
+  },
   'a text that quotes a settled result past the limit': {
     error: () => {
       const reason = invalid();
@@ -287,7 +303,7 @@ const shapes = {
 
       return Object.assign(error, { attachment: SECRET });
     },
-    visible: ['level 13'],
+    visible: [QUOTES('test.shape', 'Error')],
   },
 } satisfies Record<string, { error: () => Error; visible: readonly string[] }>;
 
