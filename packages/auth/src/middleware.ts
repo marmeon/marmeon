@@ -37,7 +37,8 @@ export interface AuthenticateOptions<N extends string = string> {
  * (`redirect().intended()`).
  *
  * `authenticate('api')` is the token guard of the stateless `api` group: `Authorization: Bearer <token>`,
- * then `ctx.user` and `ctx.token` (its abilities), and `can()` and the `Gate` ask their policies about the token's user.
+ * then `ctx.user` and `ctx.token` (its abilities), and `can()` and the `Gate` ask their policies about the token's user; a policy
+ * that a middleware asks before it in the route's list answers no.
  * Anything else is a 401 — a session cookie included.
  */
 export function authenticate(guard: 'api'): MiddlewareClass<{}, Authenticated & WithToken>;
@@ -361,10 +362,18 @@ export function tokenGuardFor(whose: TokenGuard | undefined): MiddlewareClass<{}
       const found = token && (await this.#users.findById(token.userId as never));
 
       if (!token || !found) {
+        if (name !== undefined) this.#request.tokenRefused(name);
+
         return Response.json({ message: 'Unauthenticated.' }, { status: 401, headers: { 'www-authenticate': 'Bearer' } });
       }
 
+      // Checked twice: before `touch()`, so a refused request notes no use of the token, and after it, for a policy that judged while it
+      // was waiting. The gate switches only once the use is noted.
+      if (name === undefined) this.#request.appTokenAuthenticated(found.user);
       await this.#tokens.touch(token);
+      if (name === undefined) this.#request.appTokenAuthenticated(found.user);
+      // Again, too: a second attempt on this request may have been refused in between, and a policy judged the session after it.
+      else this.#request.tokenAuthenticated(name);
       // The policies of this request see the token's user — the api group has no session to ask (`abilities()` still checks the token).
       authenticatedByToken(this.#gate, found.user, name);
       if (name !== undefined) markPackageUser(found.user, name);
@@ -377,7 +386,7 @@ export function tokenGuardFor(whose: TokenGuard | undefined): MiddlewareClass<{}
     value: name === undefined ? 'authenticate:api' : `authenticateToken:${name}`,
   });
   markNamingMiddleware(AuthenticateToken, () => name ?? 'api');
-  if (name !== undefined) markTokenMiddleware(AuthenticateToken, name);
+  markTokenMiddleware(AuthenticateToken, name ?? 'api');
 
   return AuthenticateToken;
 }

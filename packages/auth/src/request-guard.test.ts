@@ -172,6 +172,23 @@ describe('the guard of a request', () => {
     expect(() => newRequestGuard().claim('office', 'guest()')).not.toThrow();
   });
 
+  it("refuses the app's token for another user than a policy of the app judged, comparing ids as text", () => {
+    expect(() => newRequestGuard().appTokenAuthenticated({ id: 1 })).not.toThrow();
+
+    const same = newRequestGuard();
+
+    same.appSessionJudged({ id: 1 });
+    expect(() => same.appTokenAuthenticated({ id: '1' })).not.toThrow();
+    expect(() => same.appTokenAuthenticated({ id: 2 })).toThrow(/A9.*token belongs to another user/);
+
+    const two = newRequestGuard();
+
+    two.appSessionJudged({ id: 1 });
+    two.appSessionJudged({ id: 2 });
+    expect(() => two.appTokenAuthenticated({ id: 1 })).toThrow(/A9/);
+    expect(() => two.appTokenAuthenticated({ id: 2 })).toThrow(/A9/);
+  });
+
   it('stamps once, and again as the same guard, but never as another', () => {
     const request = newRequestGuard();
 

@@ -160,6 +160,9 @@ function projection<T>(compute: () => Promise<T>): Projection<T> {
 /** The guard of a policy that names none: the app's. */
 const APP_GUARD = 'web';
 
+/** The name the app's token middleware puts on its route. */
+const APP_TOKEN_GUARD = 'api';
+
 /** The route guards each policy class was already warned about, per process. */
 const WARNED = new WeakMap<object, Set<string>>();
 
@@ -169,8 +172,8 @@ let setTokenUser: (gate: Gate, user: object, guard: string | undefined) => void;
 /**
  * Asks policies for this request: explicitly named and type-checked, no string gates —
  * `await this.#gate.authorize(ProfilePolicy, 'update', profile)`. A policy judges the users of its own guard (`static guard`, the app's
- * without one): the session's user, or on a route behind `authenticate('api')` the token's, or the signed-in user of its package guard;
- * guests are denied before any policy runs. See `docs/authorization.md#the-gate` and `docs/authorization.md#policies-of-a-guard`.
+ * without one): the session's user, or on a route behind `authenticate('api')` the token's (a policy that a middleware asks before it in
+ * the route's list answers no), or the signed-in user of its package guard; guests are denied before any policy runs. See `docs/authorization.md#the-gate` and `docs/authorization.md#policies-of-a-guard`.
  */
 export class Gate {
   readonly #auth: Auth;
@@ -212,13 +215,31 @@ export class Gate {
       return undefined;
     }
 
-    if (guard === undefined) return this.#tokenUser ?? (await this.#auth.user());
+    if (guard === undefined) {
+      if (this.#tokenUser) return this.#tokenUser;
+      // A token route whose token middleware has not run yet: the request does not act for anyone, so the answer is no.
+      if (request.tokenRouteGuard === APP_TOKEN_GUARD) return undefined;
+      const user = await this.#auth.user();
+
+      // The token may have been read while the session's user was loading.
+      if (this.#tokenUser) return this.#tokenUser;
+
+      // A token middleware the route's list does not show may still follow and make the request act as another user (A9).
+      if (user) request.appSessionJudged(user);
+
+      return user;
+    }
+
     // The token's user, never the session's: a request that carries a token has no sign-in of this guard to ask.
     if (this.#guardTokenUser?.guard === guard.name) return this.#guardTokenUser.user;
     // A token route whose token middleware has not run yet: the session's user is not who the request acts for, so the answer is no.
     if (request.tokenRouteGuard === guard.name) return undefined;
 
     const user = await this.#resolve(guard.Auth).user();
+
+    // The guard's token middleware may have started while the session's user was loading: the answer is for the token's user, or no.
+    if (this.#guardTokenUser?.guard === guard.name) return this.#guardTokenUser.user;
+    if (request.tokenReadingGuard === guard.name) return undefined;
 
     // The session's user was judged: a token middleware of this guard that runs afterwards would make the request act as another user (A9).
     if (user) request.sessionJudged(guard.name);

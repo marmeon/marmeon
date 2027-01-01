@@ -12,6 +12,7 @@ import {
   Auth,
   AuthServiceProvider,
   authenticate,
+  confirmedPassword,
   Gate,
   guest,
   Hasher,
@@ -540,6 +541,15 @@ describe('a route whose middleware name two guards', () => {
       (Route: Parameters<Parameters<typeof openRoutes>[0]>[0]) => {
         Route.middleware(authenticate()).group((Inner) => void Inner.get('/fine', () => 'x'));
         Route.middleware(OfficeGuard.guest(OFFICE)).get('/fine-too', () => 'x');
+      },
+    ],
+    [
+      "the app's confirmedPassword() next to its token guard",
+      (Route: Parameters<Parameters<typeof openRoutes>[0]>[0]) => {
+        Route.get('/confirm', () => 'x').name('auth.password.confirm');
+        Route.middleware(authenticate('api'))
+          .middleware(confirmedPassword())
+          .get('/fine', () => 'x');
       },
     ],
     ['no guard middleware at all', (Route: Parameters<Parameters<typeof openRoutes>[0]>[0]) => Route.get('/fine', () => 'x')],

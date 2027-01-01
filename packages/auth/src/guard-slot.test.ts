@@ -660,6 +660,59 @@ describe('the same code with the slot bound to the app', () => {
     expect(errors).toEqual([]);
   });
 
+  it("answers a policy of the app no before the token middleware, where the route is stamped 'web' by the slot", async () => {
+    class AppPolicy {
+      view() {
+        return true;
+      }
+    }
+
+    class AsksAppPolicy {
+      static readonly inject = [Gate] as const;
+      readonly #gate: Gate;
+      constructor(gate: Gate) {
+        this.#gate = gate;
+      }
+
+      async handle(_ctx: HttpContext, next: () => Promise<Response>) {
+        await this.#gate.authorize(AppPolicy, 'view');
+
+        return next();
+      }
+    }
+
+    mode = 'web';
+    current = policies();
+    const routes = routeList(
+      current,
+      (Route) =>
+        void Route.middleware(AsksAppPolicy)
+          .middleware(EditorSlot.guest(EDITOR))
+          .middleware(authenticate('api'))
+          .get('/s/early', () => 'x'),
+    );
+    const { did } = await running({ routes });
+    const browser = await did('app-login');
+
+    expect((await browser.call('/s/early', { authorization: 'Bearer tok' })).status).toBe(403);
+  });
+
+  it("starts with the slot's confirmedPassword() next to the token middleware", async () => {
+    mode = 'web';
+    current = policies();
+    const routes = routeList(
+      current,
+      (Route) =>
+        void Route.middleware(authenticate('api'))
+          .middleware(EditorSlot.confirmedPassword(EDITOR))
+          .get('/s/token-sudo', () => 'x'),
+    );
+    const { application, start } = await running({ routes });
+
+    expect(start).not.toThrow();
+    expect(application.container.make(Router).pipelineProblems()).toEqual([]);
+  });
+
   it("asks the token's user on a route behind the token guard", async () => {
     mode = 'web';
     current = policies();

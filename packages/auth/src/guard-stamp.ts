@@ -1,5 +1,6 @@
 import { withCode } from '@marmeon/core/internal';
 import { routeLabel, type LabeledRoute } from '@marmeon/router/internal';
+import { idOf } from './user.ts';
 
 /** The names an app guard stamps: the session guard and the token guard of the app. A package guard can have neither name. */
 const APP_STAMPS: readonly string[] = ['web', 'api'];
@@ -43,12 +44,16 @@ export class RequestGuard {
   #authenticated: string | undefined;
   /** The guard whose `authenticateToken()` has run: a token proves no password and no second factor of a session. */
   #tokenAuthenticated: string | undefined;
-  /** The guard whose `authenticateToken()` is on the route's list: known before any middleware runs. */
+  /** The guard whose `authenticateToken()` is reading the token or has read it: not set any more once it answered 401. */
+  #tokenReading: string | undefined;
+  /** The guard whose token middleware is on the route's list (`api` for the app's `authenticate('api')`): known before any middleware runs. */
   #tokenRoute: string | undefined;
-  /** The guards whose policies judged the session's user on this request. */
+  /** The package guards whose policies judged the session's user on this request. */
   readonly #sessionJudged = new Set<string>();
   /** The guards whose policies decided on this request while the route had no stamp. */
   readonly #judged = new Set<string>();
+  /** The session users the app's policies judged on this request. */
+  readonly #appJudged = new Set<object>();
   #served: ServedRoute | undefined;
 
   // The container builds a class nobody bound, on its own and for every caller: a gate and a middleware would each get an empty stamp and
@@ -156,7 +161,7 @@ export class RequestGuard {
     this.#authenticated = guard;
   }
 
-  /** The route's list has `guard`'s `authenticateToken()`: until it has run, a policy of that guard has no user to judge. */
+  /** The route's list has `guard`'s token middleware (`api` for the app's `authenticate('api')`): until it has run, a policy of that guard has no user to judge. */
   tokenRoute(guard: string): void {
     this.#tokenRoute = guard;
   }
@@ -164,6 +169,16 @@ export class RequestGuard {
   /** The guard whose token route this is, or `undefined`. */
   get tokenRouteGuard(): string | undefined {
     return this.#tokenRoute;
+  }
+
+  /** The guard whose token is being read or has been read, or `undefined`: a policy of that guard has no session user to judge. */
+  get tokenReadingGuard(): string | undefined {
+    return this.#tokenReading;
+  }
+
+  /** `guard`'s `authenticateToken()` answers 401: whoever goes on acts for the session again. */
+  tokenRefused(guard: string): void {
+    if (this.#tokenReading === guard) this.#tokenReading = undefined;
   }
 
   /** A policy of `guard` judged that guard's session user on this request: a token that authenticates afterwards would act as someone else. */
@@ -178,6 +193,22 @@ export class RequestGuard {
         `authenticateToken() of the guard '${guard}' runs after a policy of '${guard}' judged the session's user on this request: the token's user may be someone else.`,
       );
     this.#tokenAuthenticated = guard;
+    this.#tokenReading = guard;
+  }
+
+  /** A policy of the app judged the session's user on this request. */
+  appSessionJudged(user: object): void {
+    this.#appJudged.add(user);
+  }
+
+  /** The app's token middleware found `user`. A9 when a policy of the app has judged another user's session before it; the same user passes. */
+  appTokenAuthenticated(user: object): void {
+    for (const judged of this.#appJudged) {
+      if (String(idOf(judged)) !== String(idOf(user)))
+        refuse(
+          "authenticate('api') runs after a policy of the app judged the session's user on this request, and the token belongs to another user.",
+        );
+    }
   }
 
   /** A package guard's middleware that needs a user already checked: A9 unless that guard's own `authenticate()` has run before it (the stamp alone is set ahead of every middleware), and always after its `authenticateToken()`. */
