@@ -73,6 +73,26 @@ describe('openSonic — on the sonic-boom pino loads', () => {
     expect(takeUnwritten()?.toString()).toBe('b\n');
   });
 
+  it('does not give the rest of a partly written line whose retry is under way', () => {
+    const { stream, takeUnwritten, timers, left } = open(['EAGAIN', 3, 'EAGAIN', 'under way']);
+
+    for (const line of ['first\n', 'b\n']) stream.write(line);
+    for (const run of timers.splice(0)) run();
+    for (const run of timers.splice(0)) run();
+
+    expect(left).toEqual([]);
+    expect(takeUnwritten()?.toString()).toBe('b\n');
+  });
+
+  it('writes again at once after a write that took no byte', () => {
+    const { stream, takeUnwritten, left } = open([0, 'under way']);
+
+    for (const line of ['a\n', 'b\n']) stream.write(line);
+
+    expect(left).toEqual([]);
+    expect(takeUnwritten()?.toString()).toBe('b\n');
+  });
+
   it('gives a line that waits for its retry whichever timer fires before the retry', () => {
     const { stream, takeUnwritten, timers } = open(['EAGAIN']);
 
