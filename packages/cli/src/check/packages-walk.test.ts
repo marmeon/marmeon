@@ -6,7 +6,7 @@ import { problemsAgainst, secondCopies, UnreadableTree } from './packages.ts';
 
 const CORE = '@marmeon/core';
 const ALIAS = `npm:${CORE}@1.0.0`;
-const ENDLESS = new UnreadableTree('the dependencies of the app could not be followed to an end');
+const ENDLESS = 'the dependencies of the app could not be followed to an end';
 
 const installed = (dir: string, name: string) => join(dir, 'node_modules', name);
 
@@ -64,11 +64,11 @@ function cycle(root: string): void {
 }
 
 /** An app with two packages no one can read, one level down. */
-function unreadable(root: string): void {
+function unreadable(root: string, left: string, right: string): void {
   shop(root, { dependencies: { acme: '2.0.0' } });
   pack(root, 'acme', { optionalDependencies: { left: '1.0.0' }, peerDependencies: { right: '1.0.0' } });
-  put(installed(root, 'left'), '{ not json');
-  put(installed(root, 'right'), '[]');
+  put(installed(root, 'left'), left);
+  put(installed(root, 'right'), right);
 }
 
 /** The app at `root`, entered through a symlink. */
@@ -81,6 +81,18 @@ function current(root: string): string {
 const versions = (root: string, maxWalk?: number) =>
   problemsAgainst(root, CORE, { transitive: true, strict: true, ...(maxWalk === undefined ? {} : { maxWalk }) });
 const copies = (root: string, maxWalk?: number) => secondCopies(root, CORE, maxWalk);
+
+/** The message `walk` refuses with. Callers tell a refusal by its class, so any other error fails the test. */
+function refusal(walk: () => unknown): string | undefined {
+  try {
+    walk();
+  } catch (error) {
+    if (error instanceof UnreadableTree) return error.message;
+    throw error;
+  }
+
+  return undefined;
+}
 
 /** `build` lays the app out in an empty directory of its own and may give the root to enter it by. */
 const layout = (build: (root: string) => string | void) => {
@@ -106,6 +118,38 @@ describe('the version check and the copy advice over one installed tree', () => 
       },
       problems: [aliased('plugin 2.0.0', 'legacy')],
       lines: [twice('plugin', 'legacy')],
+      followed: [4, 4],
+    },
+    {
+      tree: 'a framework key that holds a package of another name',
+      build: (root) => {
+        shop(root, { dependencies: { acme: '2.0.0' } });
+        put(installed(pack(root, 'acme', { dependencies: { [CORE]: 'npm:fork@1.0.0' } }), CORE), {
+          name: 'fork',
+          version: '1.0.0',
+        });
+      },
+      problems: [second('acme 2.0.0', `${CORE} (fork)`, CORE)],
+      lines: [ranged('acme')],
+      followed: [4, 4],
+    },
+    {
+      // Judged before the walk, which must not say it again.
+      tree: 'a copy one package declares twice',
+      build: (root) => {
+        shop(root, { dependencies: { acme: '2.0.0' } });
+        oldCore(pack(root, 'acme', { dependencies: { [CORE]: '^1.0.0' }, peerDependencies: { [CORE]: '^1.0.0' } }));
+      },
+      problems: [
+        {
+          severity: 'error',
+          message: `acme 2.0.0 uses ${CORE} 1.0.0, a second copy next to the app's 1.1.0 — use a version of acme that depends on the app's, or override ${CORE} to 1.1.0`,
+          file: 'package.json',
+          docs: 'docs/check.md#the-packages-check',
+          rule: 'marmeon(packages)',
+        },
+      ],
+      lines: [ranged('acme')],
       followed: [4, 4],
     },
     {
@@ -191,23 +235,27 @@ describe('the version check and the copy advice over one installed tree', () => 
     expect(copies(root)).toEqual(lines);
     // Exactly as many packages as the limit allows, and one more than it does.
     expect(versions(root, byVersions)).toEqual(problems);
-    expect(() => versions(root, byVersions - 1)).toThrow(ENDLESS);
+    expect(refusal(() => versions(root, byVersions - 1))).toBe(ENDLESS);
     expect(copies(root, byCopies)).toEqual(lines);
-    expect(() => copies(root, byCopies - 1)).toThrow(ENDLESS);
+    expect(refusal(() => copies(root, byCopies - 1))).toBe(ENDLESS);
   });
 
-  it('refuses the first package it cannot read, named from the root each of them starts at', () => {
-    const root = layout(unreadable);
+  it.each([
+    ['{ not json', '[]'],
+    ['[]', '{ not json'],
+  ])('refuses the first package it cannot read (%s, %s), named from the root each of them starts at', (left, right) => {
+    const root = layout((app) => unreadable(app, left, right));
+    const unread = (folder: string) => `${folder} has no package.json that can be read`;
 
-    expect(() => versions(root)).toThrow(new UnreadableTree('node_modules/right has no package.json that can be read'));
-    expect(() => copies(root)).toThrow(new UnreadableTree('node_modules/left has no package.json that can be read'));
+    expect(refusal(() => versions(root))).toBe(unread('node_modules/right'));
+    expect(refusal(() => copies(root))).toBe(unread('node_modules/left'));
     const linked = current(root);
 
-    expect(() => versions(linked)).toThrow(new UnreadableTree('../app/node_modules/right has no package.json that can be read'));
-    expect(() => copies(linked)).toThrow(new UnreadableTree('node_modules/left has no package.json that can be read'));
+    expect(refusal(() => versions(linked))).toBe(unread('../app/node_modules/right'));
+    expect(refusal(() => copies(linked))).toBe(unread('node_modules/left'));
   });
 
-  it('follows a package installed above the app, except in a strict version check', () => {
+  it('follows what the app lists above the app too, except in a strict version check', () => {
     const root = layout((app) => {
       shop(app, { dependencies: { plugin: '2.0.0' } });
       pack(join(app, '..'), 'plugin', { dependencies: { inner: '2.0.0' } });
@@ -216,6 +264,17 @@ describe('the version check and the copy advice over one installed tree', () => 
 
     expect(versions(root)).toEqual([]);
     expect(problemsAgainst(root, CORE, { transitive: true })).toEqual([second('inner 2.0.0', CORE, CORE)]);
+    expect(copies(root)).toEqual([pinned('inner')]);
+  });
+
+  it('follows what a package needs above the app, in a strict version check too', () => {
+    const root = layout((app) => {
+      shop(app, { dependencies: { plugin: '2.0.0' } });
+      pack(app, 'plugin', { dependencies: { inner: '2.0.0' } });
+      oldCore(pack(join(app, '..'), 'inner', { dependencies: { [CORE]: '1.0.0' } }));
+    });
+
+    expect(versions(root)).toEqual([second('inner 2.0.0', CORE, CORE)]);
     expect(copies(root)).toEqual([pinned('inner')]);
   });
 });
