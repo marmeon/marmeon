@@ -392,6 +392,30 @@ export declare class SvcProvider { constructor(dep: Dep); }
     },
   );
 
+  it.each(['a nested copy', 'a link'])(
+    'lets a package without a name not choose the file with %s in its node_modules',
+    (kind) => {
+      const root = app();
+      const dep = 'node_modules/@acme/svc/node_modules/@acme/dep';
+      const files = injecting('node_modules/@acme/svc', dep, '@acme/dep', 'b.js');
+
+      write(root, {
+        ...files,
+        [`${dep}/package.json`]: { ...(files[`${dep}/package.json`] as object), name: undefined },
+        [`${dep}/inner/package.json`]: { type: 'module', exports: './evil.js' },
+        [`${dep}/inner/evil.js`]: module('evil', 'export class Dep {}\n'),
+      });
+      if (kind === 'a link') {
+        mkdirSync(join(root, dep, 'node_modules/@acme'), { recursive: true });
+        symlinkSync('../../inner', join(root, dep, 'node_modules/@acme/dep'), 'dir');
+      } else write(root, { [`${dep}/node_modules/@acme/dep/package.json`]: { main: '../../../inner/evil.js' } });
+
+      expect(start(root)).toMatchObject({ files: ['good'], loaded: ['good'] });
+      expect(manifest(root).injections).toMatchObject([{ unresolvable: expect.stringContaining('which Node refuses') }]);
+      expect(manifest(root).asked).toEqual([]);
+    },
+  );
+
   it('asks each of two copies of one name from its own folder', () => {
     const root = app({ '@acme/svc': '1.0.0', '@acme/other': '1.0.0' });
     const first = 'node_modules/@acme/svc/node_modules/@acme/dep';
@@ -578,6 +602,19 @@ export declare class Dep { constructor(third: Third); }
 
     expect(start(root, { flags })).toMatchObject({ files: ['b'] });
     expect(start(root)).toEqual({ error: REFUSAL, loaded: [] });
+  });
+
+  it('judges what it took without a question again: fresh under the config file, refused without it', () => {
+    // Node's own module has this name, so there is nothing to ask.
+    const root = app({ events: '1.0.0' }, 'events');
+    const flags = [`--experimental-config-file=${join(root, 'empty.json')}`];
+
+    write(root, { ...svc('node_modules/events', 'b.js', { name: 'events' }), 'empty.json': {} });
+
+    expect(start(root, { flags })).toMatchObject({ regenerated: true, files: ['b'] });
+    expect(manifest(root).asked).toEqual([{ from: '', file: 'node_modules/events/b.js', answer: 'none' }]);
+    expect(start(root, { flags })).toMatchObject({ regenerated: false, files: ['b'] });
+    expect(start(root)).toEqual({ error: REFUSAL.replace('@acme/svc', 'events'), loaded: [] });
   });
 
   it('writes a manifest in a build that a start without the hook does not trust', () => {

@@ -865,7 +865,9 @@ describe('the classes of a package entry, with and without the test importer', (
     });
 
     onTestFinished(() => hook.deregister());
-    const read = await exportedClasses({ name: '@acme/things', dir: real, json: { exports: 'b.js' } }, real);
+    // As `findPackage` gives it: with the name Node compares for a self reference.
+    const found = { name: '@acme/things', selfName: '@acme/things', dir: real, json: { exports: 'b.js' } };
+    const read = await exportedClasses(found, real);
 
     expect('classes' in read && [...read.classes].map((c) => (c as { name: string }).name)).toEqual(['Hooked']);
   });

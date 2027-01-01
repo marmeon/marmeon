@@ -57,10 +57,10 @@ export function answerMark(answer: NodeAnswer | undefined): string {
   return 'code' in answer ? answer.code : createHash('sha256').update(answer.url).digest('hex').slice(0, 16);
 }
 
-/** What Node is asked: the folder (absolute) and the specifier. */
+/** What Node is asked: the folder (absolute) and the specifier; without one there is no name Node can be asked for. */
 export interface Question {
   readonly from: string;
-  readonly specifier: string;
+  readonly specifier?: string;
 }
 
 /**
@@ -74,8 +74,7 @@ export interface TakenEntry extends Question {
 
 /** The questions of one generation: each is asked once. */
 export interface NodeQuestions {
-  /** `undefined` for a package without a name Node can be asked for. */
-  question(pkg: PackageInfo, subpath: string): Question | undefined;
+  question(pkg: PackageInfo, subpath: string): Question;
   answer(question: Question): NodeAnswer | undefined;
   readonly taken: Map<string, TakenEntry>;
 }
@@ -83,6 +82,8 @@ export interface NodeQuestions {
 /**
  * Security invariant: only a package name becomes a specifier. `name` may be the text of a foreign package.json, and a path, a `#` import or
  * a subpath there would let the package choose the file Node answers with, past its `exports`. A built-in names Node's own module.
+ * A package asked from its own folder is asked only by the name Node compares for a self reference: for any other name Node looks into the
+ * package's own `node_modules`, whose content the package chooses too.
  */
 function askable(name: string | undefined): name is string {
   return name !== undefined && PACKAGE_NAME.test(name) && !isBuiltin(name);
@@ -95,13 +96,13 @@ export function nodeQuestions(from: (pkg: PackageInfo) => string = (pkg) => pkg.
     taken: new Map(),
     question(pkg, subpath) {
       const folder = from(pkg);
-      // A package asked from itself is a self reference, for which Node compares the name the package gives itself.
       const { selfName } = pkg as PackageInfo & { readonly selfName?: string };
-      const name = folder === pkg.dir && askable(selfName) ? selfName : pkg.name;
+      const name = folder === pkg.dir ? selfName : pkg.name;
 
-      return askable(name) ? { from: folder, specifier: name + subpath.slice(1) } : undefined;
+      return askable(name) ? { from: folder, specifier: name + subpath.slice(1) } : { from: folder };
     },
     answer({ from: folder, specifier }) {
+      if (specifier === undefined) return undefined;
       const key = `${folder}\0${specifier}`;
 
       if (!answers.has(key)) answers.set(key, askNode(specifier, folder));

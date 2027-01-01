@@ -2267,7 +2267,8 @@ function foldersFresh(root: string, manifest: Manifest): boolean {
 
 /**
  * Whether Node still answers for every entry in `asked` as it did: with its file, or, for one taken as written, with the same
- * other answer and still under a config file. Anything else, a broken entry or other `conditions` than this process's included, leaves the manifest stale.
+ * other answer (none for an entry without a specifier) and still under a config file. Anything else, a broken entry or other `conditions`
+ * than this process's included, leaves the manifest stale.
  */
 function askedFresh(root: string, manifest: Manifest, conditions: readonly string[]): boolean {
   const asked: unknown = manifest.asked;
@@ -2280,8 +2281,9 @@ function askedFresh(root: string, manifest: Manifest, conditions: readonly strin
   return asked.every((entry: unknown) => {
     const { from, specifier, file, answer } = (entry ?? {}) as Record<string, unknown>;
 
-    if (typeof from !== 'string' || typeof specifier !== 'string' || typeof file !== 'string') return false;
-    const said = askNode(specifier, resolvePath(app, from));
+    if (typeof from !== 'string' || typeof file !== 'string') return false;
+    if (specifier !== undefined && typeof specifier !== 'string') return false;
+    const said = specifier === undefined ? undefined : askNode(specifier, resolvePath(app, from));
 
     if (answer !== undefined) return readsConfigFile(process.execArgv) && answerMark(said) === answer;
 

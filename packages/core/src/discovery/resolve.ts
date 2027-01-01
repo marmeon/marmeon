@@ -1373,13 +1373,11 @@ export function resolveNodeEntry(
 
   const question = questions.question(pkg, subpath);
   // Node answers with the conditions of this process, whatever `conditions` says (a build resolves for a start without its flags).
-  const answer = question && sameConditions(conditions, runtimeConditions()) ? questions.answer(question) : undefined;
+  const answer = sameConditions(conditions, runtimeConditions()) ? questions.answer(question) : undefined;
   const take = (file: string, mark?: string): string => {
-    if (question) {
-      const entry = { ...question, file, ...(mark === undefined ? {} : { answer: mark }) };
+    const entry = { ...question, file, ...(mark === undefined ? {} : { answer: mark }) };
 
-      questions.taken.set(`${question.from}\0${question.specifier}`, entry);
-    }
+    questions.taken.set([question.from, question.specifier, pkg.dir, subpath].join('\0'), entry);
 
     return file;
   };
