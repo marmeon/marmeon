@@ -234,8 +234,10 @@ the error.
 
 Keys are not encrypted: a `unique` key, and the key of `withoutOverlapping()`, `job.once()`, `rateLimited()` or the `by` of
 `throttleExceptions()`. They name locks, markers and counters in the [cache](cache.md), and a unique key is also stored with
-the job. The queue puts none of them into its log lines or error messages. Only a failing `unique` assertion of the queue fake
-in your tests prints unique keys. Use an id in a key, never a secret or personal data.
+the job. The queue's own log lines and error messages leave them out. An error of the cache can name its cache key, and your
+key is part of it. The [`queue.dispatch` message](observability.md#the-channels) carries the unique key, and the
+[devtools](devtools.md#what-they-record) record it while you develop. A failing `unique` assertion of the queue fake in your
+tests prints unique keys too. Use an id in a key, never a secret or personal data.
 
 ## Writing jobs
 

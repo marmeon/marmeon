@@ -1,5 +1,5 @@
 import { inspect } from 'node:util';
-import { Cache, CacheServiceProvider } from '@marmeon/cache';
+import { Cache, CacheServiceProvider, Limit } from '@marmeon/cache';
 import {
   Clock,
   createApplication,
@@ -26,6 +26,8 @@ import {
   JobOnceBusyError,
   Queue,
   QueueServiceProvider,
+  rateLimited,
+  throttleExceptions,
   withoutOverlapping,
   type JobContext,
   type JobPayload,
@@ -402,6 +404,26 @@ class SealedWrappedOnceJob extends WrappedOnceJob {
   static readonly encrypted = true;
 }
 
+class RateLimitedJob {
+  static readonly job = 'test.rate-limited';
+  static readonly schema = v.object({ who: v.string() });
+  static readonly middleware = [rateLimited<typeof RateLimitedJob>((payload) => Limit.perMinute(1).by(payload.who))];
+  handle(): void {}
+}
+
+/** Its first error opens the breaker, so the retry is held back. */
+class ThrottledJob {
+  static readonly job = 'test.throttled';
+  static readonly schema = v.object({ who: v.string() });
+  static readonly tries = 2;
+  static readonly backoff = [0];
+  static readonly middleware = [throttleExceptions<typeof ThrottledJob>({ allow: 1, decay: 60, by: (payload) => payload.who })];
+
+  handle(): never {
+    throw new Error('the mail server said no');
+  }
+}
+
 class Collecting implements ErrorReporter {
   static readonly inject = [Queue];
   readonly #queue: Queue;
@@ -460,6 +482,8 @@ async function boot(env: Record<string, string> = {}): Promise<Application & { c
             SealedOnceJob,
             WrappedOnceJob,
             SealedWrappedOnceJob,
+            RateLimitedJob,
+            ThrottledJob,
           ],
           listeners: [listen(Answered, NoteAnswered), listen(JobFailed, NoteFailed)],
         },
@@ -871,7 +895,25 @@ describe('the keys of a job', () => {
     expect(failed!.exception).toContain('job.once() found its key running in another attempt.');
     expect(failed!.exception).not.toContain(key);
     expect(logged.join('\n')).not.toContain(key);
+    expect(reports).toMatchObject([{ error: { message: 'could not send' } }]);
+    expect(failures.map((error) => error.message)).toEqual(['could not send']);
     expect(inspect([reports, failures], { depth: 8 })).not.toContain(key);
+  });
+
+  it.each([
+    { name: 'a rateLimited() key', job: RateLimitedJob, dispatches: 2, why: 'rate limited' },
+    { name: 'the by of throttleExceptions()', job: ThrottledJob, dispatches: 1, why: 'paused after errors' },
+  ])('leaves the key out of the line of an attempt that is held back: $name', async (one) => {
+    await using application = await boot();
+    const who = marker();
+
+    for (let i = 0; i < one.dispatches; i++) await application.container.make(Queue).dispatch(one.job, { who });
+    await work(application);
+
+    expect(logged.filter((entry) => entry.startsWith('Released')).map((entry) => entry.split(' {"')[0])).toEqual([
+      `Released ${one.job.job} (${one.why}), again in 60s, without using up a try`,
+    ]);
+    expect(logged.join('\n')).not.toContain(who);
   });
 
   it.each([
