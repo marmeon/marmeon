@@ -991,9 +991,9 @@ sign-in page with a general message for a guest; a signed-in person goes back wi
 | `invalid-account`, a flow that expired or failed, an unusable answer of the provider | The sign-in page, with a general message; a signed-in person whose flow expired or failed goes back with it (below), and `invalid-account` reaches only a guest. No provider text, query or address is shown or logged. |
 | An unknown or inactive provider | 404. |
 
-After a link, and after a refused link or confirmation, the person goes back to the page they came from, or to `home` when there is none. After a successful confirmation they
-land on the page that sent them to confirm (`redirect().intended()`), or on `home`. The provider's request has another site as its `Referer`, so in practice
-the person lands on `home` with a message. A signed-in person whose flow fails before its intent is known (it was cancelled, expired, or belonged to another user) goes back the same way,
+After a link, and after a refused link or confirmation, the person goes back to the page they came from, or to `home` when there is none. The provider's request has another site as its `Referer`, so in practice
+the person lands on `home` with a message. After a successful confirmation they land on the page they asked for when they were sent to confirm (`redirect().intended()`), or on `home` when none is
+remembered. A refused form remembers its page only with [`returnToReferer`](authentication.md#back-to-a-forms-page), a refused JSON write [never](authentication.md#a-json-clients-write). A signed-in person whose flow fails before its intent is known (it was cancelled, expired, or belonged to another user) goes back to where they came from, or to `home`,
 with a message of its own; a guest ends on the sign-in page. The answer of a link, a removal or a confirmation is one of these:
 
 | Outcome | Message |
@@ -1080,7 +1080,7 @@ import { Island } from '@marmeon/react';
 <Island route="oauth.confirm-options" />
 ```
 
-A confirmation sends the person back to the page that asked for it (`redirect().intended()`), as a password does. The texts of both islands are `accounts.*` and `confirm.*` in `modules/oauth/lang/en.ts`,
+Like a password, a confirmation sends the person to the page that is remembered (`redirect().intended()`). When there is none, this one ends on `home`. The texts of both islands are `accounts.*` and `confirm.*` in `modules/oauth/lang/en.ts`,
 and the messages after each action are `messages.*`.
 
 When an account is linked, by `link()`, by signing in or by registering, the owner gets a mail (`NotifyAboutSocialAccountLinked`): the provider, the nickname or address of the provider account and the time, with the

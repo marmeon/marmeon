@@ -168,7 +168,7 @@ one, and its upgrade migration fills the `NULL` keys of existing accounts with r
 
 ## Protecting routes
 
-The package brings four middleware for the routes of the `web` group:
+The package brings these middleware for the routes of the `web` group:
 
 | Middleware | Lets through | Everyone else |
 | --- | --- | --- |
@@ -176,8 +176,8 @@ The package brings four middleware for the routes of the `web` group:
 | `guest(home)` or `guest({ homeRoute })` | Guests. For the login and registration pages. | A redirect to the path `home`, `/` by default, or to the named route `homeRoute` (no path parameters). |
 | `verified()` | A user whose `email_verified_at` is set. After `authenticate()`. | A browser goes to the notice, `auth.verification.notice`. A JSON client gets 403. |
 | `confirmedPassword()` | A user who confirmed within 15 minutes by default (typed the password, proved a passkey, or [confirmed with a linked provider](oauth.md#confirming-with-a-provider)) ([how long](#how-long-a-sign-in-lasts)). After `authenticate()`. | A browser goes to `auth.password.confirm`, a JSON client gets 423. With `{ afterAuthorize: true }`, only after the route's checks ([below](#sudo-mode-after-the-checks)). |
-| `confirmedSecondFactor({ verify })` | A user whose account has no second factor, or whose session proved one within 15 minutes by default ([how long](#how-long-a-sign-in-lasts)). After `confirmedPassword()`, on routes that change factors, the e-mail address or API tokens. | A browser goes to `verify`, a JSON client gets 403. See [changing the factors](two-factor-authentication.md#changing-the-factors). |
-| `twoFactor({ setup, verify, maxAge? })` | A user whose session proved a second factor. After `authenticate()`; never installed by the framework. | A browser goes to `setup` or `verify`, a JSON client gets 403. See [requiring it](two-factor-authentication.md#requiring-it). |
+| `confirmedSecondFactor({ verify, returnToReferer? })` | A user whose account has no second factor, or whose session proved one within 15 minutes by default ([how long](#how-long-a-sign-in-lasts)). After `confirmedPassword()`, on routes that change factors, the e-mail address or API tokens. | A browser goes to `verify`, a JSON client gets 403. See [changing the factors](two-factor-authentication.md#changing-the-factors). |
+| `twoFactor({ setup, verify, maxAge?, returnToReferer? })` | A user whose session proved a second factor. After `authenticate()`; never installed by the framework. | A browser goes to `setup` or `verify`, a JSON client gets 403. See [requiring it](two-factor-authentication.md#requiring-it). |
 
 `authenticate('api')` checks an API token instead of the session. The [API tokens](api-tokens.md) page covers it, and the
 [middleware](middleware.md#middleware-of-the-framework) page lists the middleware of every package.
@@ -1920,14 +1920,18 @@ export default defineRoutes((Route) => {
   and user 1 of the app never share a count.
 
 The middleware that names a guard sets whose route this is: `authenticate()` for `web`, `authenticate('api')` for `api`,
-`OfficeGuard.authenticate()` and `OfficeGuard.authenticateToken()` for `office`. The app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` stamp `web` when nothing has stamped yet, so a guard's `authenticate()` after them fails too. Every middleware that acts for a guard checks it, and a route that mixes two
-guards fails with error [A9](errors.md#server-error-codes) (a 500 whose log line names both guards):
+`OfficeGuard.authenticate()` and `OfficeGuard.authenticateToken()` for `office`. The app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` stamp `web` when nothing has stamped yet, so a guard's `authenticate()` after them fails too. Every middleware that acts for a guard checks it. A route that mixes two
+guards fails with error [A9](errors.md#server-error-codes) (a 500 whose log line says what clashes or is missing), and so do some combinations of a session and a token. A session and a token of two users are
+no error on their own ([a token's user under another name](authorization.md#a-tokens-user-under-another-name)). The cases at run time:
 
 - the app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` on a route of a package guard (`verified()` also refuses a user of a package guard when an app built it by hand);
-- the guard's `confirmedPassword()` on a route of the app, or on one where its own `authenticate()` has not run before it;
+- the guard's `confirmedPassword()`, `twoFactor()` or `confirmedSecondFactor()` on a route of the app, or on one where its own `authenticate()` has not run before it;
 - the guard's `abilities()` behind the app's `authenticate('api')` or the `authenticateToken()` of another guard, and the app's `abilities()` behind a guard's `authenticateToken()`;
 - the guard's `confirmedPassword()`, `twoFactor()` or `confirmedSecondFactor()` called from another middleware after its own `authenticateToken()` (on a route that lists both, or lists a guard slot bound to the guard, the start refuses it), and one that let the session through before `authenticateToken()`, when the token belongs to another user;
-- a guard's `authenticate()` or `guest()`, the app's included, that another middleware calls after a policy of another guard decided on the request;
+- the app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` or `verified()` next to `authenticate('api')`, in either order, when it would let the request through but the user it judged is not the token's ([authenticating requests](api-tokens.md#authenticating-requests));
+- `confirmedPassword()`, the app's or the guard's, when it let the request through and its sign-in or confirmation is ended before the token is read;
+- the app's `authenticate('api')` that another middleware calls after a policy of the app judged the session of another user than the token's, and a guard's `authenticateToken()` called that way after a policy of the guard judged the session's user ([policies and API tokens](authorization.md#policies-and-api-tokens));
+- the app's `authenticate()` or `authenticate('api')`, or a guard's `authenticate()`, `authenticateToken()` or `guest()`, that another middleware calls after a policy of another guard decided on the request;
 - the app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` or `verified()` after a policy of a package guard decided on a public route.
 
 The guard of a route is known before its first middleware runs, global middleware included: the router reads it from the route's whole
@@ -2020,7 +2024,8 @@ export class EditorServiceProvider implements ServiceProvider {
 Everything else names the slot and follows the binding:
 
 - A policy names the slot with `static guard = EditorSlot` and judges the bound mode's users: the editors' table in the first mode,
-  the signed-in app user (or the API token's user on a route behind `authenticate('api')`) in the second. Its abilities take an `EditorUser`.
+  the signed-in app user (or the API token's user on a route behind `authenticate('api')`) in the second. Asked by a middleware before `authenticate('api')` in the
+  route's list, it answers no. Its abilities take an `EditorUser`.
   [Policies of a guard](authorization.md#policies-of-a-guard) has the two rules that say which policy may decide on which route.
 - A controller takes `EditorSlot.Auth`: the guard's `Auth` in the first mode, the app's `Auth` in the second, typed with `EditorUser`.
 - `EditorSlot.Settings` is [the guard's `Settings`](#reading-a-guards-settings) in the first mode. In the second it holds the app's `AUTH_*`
@@ -2428,7 +2433,8 @@ session that ends in between would keep what was stored.
 Call them before your transaction or after it, or from [`afterCommit()`](transactions.md#after-the-commit). `afterCommit()` does not hand
 back what its callback returns, so handle the `Result`, and show or keep the recovery codes, inside the callback. A listener that runs
 during the dispatch is in the transaction of the code that dispatches, so the same holds for it. `EmailChange.confirm()` takes no claim
-and joins your transaction. A transaction that you begin with Kysely's `db.transaction()` or `db.startTransaction()` is not
+and joins your transaction. `TwoFactor.challenge()` and `TwoFactor.stepUp()` take no claim either and are not refused; [MySQL](#mysql) says
+what a recovery code locks there. A transaction that you begin with Kysely's `db.transaction()` or `db.startTransaction()` is not
 seen, also not through a repository bound to it with `using(trx)`, and the call does not join it; on SQLite the call then
 [waits forever](transactions.md#transactions-you-control-yourself). In a test,
 `database: 'refresh'` does not count as a transaction of yours ([how the database is reset](database-testing.md#how-the-database-is-reset)).

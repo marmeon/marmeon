@@ -463,7 +463,7 @@ deferred with `AfterResponse` are dropped.
 
 Take a value that must work only once, or count the attempts at it, in a `POST` route with [`.block()`](#requests-that-must-not-overlap).
 It is never an event stream, and the blocked requests of one session run one at a time. Give every route that takes the value
-`.block()`. A `GET` route with `.block()` is no event stream either, but a layer that names the route as its `base` still renders it as
+`.block()`. [`OAuth.callback()`](oauth.md#the-callback) needs none: it takes its flow out of the stored session itself, with one limit that page names. A `GET` route with `.block()` is no event stream either, but a layer that names the route as its `base` still renders it as
 a request that only reads.
 
 ## A store of your own
