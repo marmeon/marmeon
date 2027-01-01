@@ -163,6 +163,16 @@
       "package": "@marmeon/oauth",
       "version": "1.1.0"
     },
+    "@marmeon/oauth:stubs/migrations": {
+      "files": {
+        "modules/system/migrations/2026_11_18_120815_create_social_accounts_table.ts": {
+          "sha256": "sha256:bd64f4264b7b8258da46314e5bfbdc3222b302fd9984951a97e5d83e640d8fec",
+          "stub": "stubs/migrations/0001_01_01_000000_create_social_accounts_table.ts"
+        }
+      },
+      "package": "@marmeon/oauth",
+      "version": "1.5.1"
+    },
     "@marmeon/queue:stubs/migrations": {
       "files": {
         "modules/system/migrations/2026_10_02_211222_create_jobs_table.ts": {

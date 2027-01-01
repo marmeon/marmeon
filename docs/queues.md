@@ -722,13 +722,15 @@ pnpm marmeon make:queue-table
 pnpm marmeon migrate
 ```
 
-`make:queue-table` writes into the `system` module, or the module that `--module` names. It is `marmeon publish @marmeon/queue`: it writes every
-migration of the queue that your app lacks, so an app that has the first two writes the migration of the batch tables alone, and when your app has
-them all, it writes nothing and ends with exit code 0. Run `migrate` before you deploy the code of a release that ships a new one: the processes of
-the release before keep claiming and writing as they did. Without the priority column or the batch tables the queue stays ready (`/up/ready` does not ask for them). An app that records the
-queue's migrations with `publish` sees `marmeon check` name the missing migration. The migration of the tables runs on
-`QUEUE_DATABASE_CONNECTION` (`queueTablesConnection`), the ones of the priority column and the batch tables on the same connection whatever `QUEUE_FAILED_CONNECTION` says (`queueJobsConnection`), and the [migrations](migrations.md#the-frameworks-tables) page says what to do when `failed_jobs` goes
-elsewhere.
+`make:queue-table` writes into the `system` module, or the module that `--module` names. It is `marmeon publish @marmeon/queue`:
+it writes every migration of the queue that your app lacks, so an app that has the first two writes the migration of the batch
+tables alone, and when your app has them all, it writes nothing and ends with exit code 0. Run `migrate` before you deploy the
+code of a release that ships a new one: the processes of the release before keep claiming and writing as they did. Without the
+priority column or the batch tables the queue stays ready (`/up/ready` does not ask for them). `marmeon check` names the missing
+migration when your `package.json` lists `@marmeon/queue` and your app keeps its migrations in `system` or has them recorded in
+`marmeon-stubs.json`. The migration of the tables runs on `QUEUE_DATABASE_CONNECTION` (`queueTablesConnection`), the ones of the
+priority column and the batch tables on the same connection whatever `QUEUE_FAILED_CONNECTION` says (`queueJobsConnection`), and
+the [migrations](migrations.md#the-frameworks-tables) page says what to do when `failed_jobs` goes elsewhere.
 
 The `database` driver keeps job batches, flows and stored job results in `job_batches`, `job_batch_members` and `job_results`, on the connection of `jobs`. It writes the count of a job and its result in the transaction that ends the job's claim, and only while the worker still holds the claim. A job therefore counts once, and a `then`, `catch`, `finally` or parent is queued once, however many workers run and however often a job is delivered. The count of one job reads and writes its own row and the counters of its batch, so it does not grow with the size of the batch. The tables keep a job name of at most 255 characters: creating a flow with a member whose job name is longer is refused with a `QueueError`, and so is the settlement of a job whose stored result names a longer one, which then stays claimed. An expired result stays in `job_results` until [`queue:prune-batches`](#pruning-batches-and-results) removes it: `queue.result()` skips it, but the row and its value stay on disk until then.
 

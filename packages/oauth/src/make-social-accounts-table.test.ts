@@ -1,6 +1,7 @@
 import { MIGRATIONS_LINKED_OUT, migrationsLinkedOut, tree } from '../../../scripts/test/link-refusal.js';
 import { createApplication } from '@marmeon/core';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readStubManifest, stubHash } from '@marmeon/core/internal';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
@@ -69,9 +70,11 @@ describe('make:social-accounts-table', () => {
     },
   );
 
-  it('writes into an existing system module, leaving its index and the stub record alone, for a package that is a link (workspace:*)', async () => {
+  it('writes into an existing system module, leaving its index alone, and records the migration, for a package that is a link (workspace:*)', async () => {
     const { root, lines, run } = app({ '@marmeon/oauth': 'workspace:*' });
 
+    mkdirSync(join(root, 'node_modules/@marmeon'), { recursive: true });
+    symlinkSync(join(import.meta.dirname, '..'), join(root, 'node_modules/@marmeon/oauth'), 'dir');
     mkdirSync(join(root, 'modules/system/migrations'), { recursive: true });
     writeFileSync(join(root, 'modules/system/index.ts'), 'export default {};\n');
     const index = readFileSync(join(root, 'modules/system/index.ts'), 'utf8');
@@ -86,8 +89,18 @@ describe('make:social-accounts-table', () => {
     // Behind the migration that makes `users`.
     expect([...files].sort().at(-1)).toBe(migration);
     expect(readFileSync(join(root, 'modules/system/index.ts'), 'utf8')).toBe(index);
-    // The command of a package does not record what it writes.
-    expect(existsSync(join(root, 'marmeon-stubs.json'))).toBe(false);
+    const manifest = readStubManifest(root);
+
+    expect(manifest.ok && manifest.value?.sets['@marmeon/oauth:stubs/migrations']?.files).toEqual({
+      [`modules/system/migrations/${migration}`]: {
+        stub: 'stubs/migrations/0001_01_01_000000_create_social_accounts_table.ts',
+        sha256: stubHash(readFileSync(SOCIAL_ACCOUNTS_MIGRATION)),
+      },
+    });
+    // The index above has no definition to register the migrations in; nothing is said about the record.
+    expect(lines.filter((line) => line.startsWith('!'))).toEqual([
+      '! Not registered — modules/system/index.ts has no defineModule({ … }) call',
+    ]);
   });
 
   it('puts the migration into the module --module names', async () => {

@@ -11,7 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Application, ServiceProviderClass } from '@marmeon/core';
 import { readStubManifest, recordStubSet, STUB_MANIFEST, stubHash } from '@marmeon/core/internal';
@@ -2015,7 +2015,7 @@ describe('publishOwnMigrations: the make:*-table command of a package', () => {
     expect(written(root)).toEqual([]);
   });
 
-  it('neither reads nor writes marmeon-stubs.json: the package of a make command is not one the app can accept', async () => {
+  it('neither reads nor writes marmeon-stubs.json for a package the app does not list', async () => {
     const root = makeApp({ name: '@acme/other' });
 
     expect((await own(root, packageRoot('@marmeon/a'))).code).toBe(0);
@@ -2030,7 +2030,7 @@ describe('publishOwnMigrations: the make:*-table command of a package', () => {
     expect(readFileSync(join(broken, STUB_MANIFEST), 'utf8')).toBe('{ not json');
   });
 
-  it('leaves a recorded, changed package alone, and copies one without a version', async () => {
+  it('leaves the record of a package the app does not list alone, and copies one without a version', async () => {
     const root = makeApp({ name: '@acme/other' });
     const source = packageRoot('@marmeon/a');
 
@@ -2196,6 +2196,278 @@ describe('publishOwnMigrations: the make:*-table command of a package', () => {
     expect(code).toBe(1);
     expect(lines).toEqual(['✗ The package.json of the package that runs this command cannot be read.']);
   });
+
+  const A = '@marmeon/a';
+  const A_SET = `${A}:stubs/migrations`;
+  const A_STUB = 'stubs/migrations/2026_01_01_000000_create_a_table.ts';
+  const B_STUB = 'stubs/migrations/2026_01_01_000001_create_b_table.ts';
+  const TWO = { ...ONE, 'stubs/migrations/create_b_table.ts': STUB('b') };
+  const CHANGED = { 'stubs/migrations/create_a_table.ts': STUB('changed') };
+
+  /** Installs `@marmeon/a` in the app, as its command finds it there, and returns its package root. */
+  function inApp(root: string, files: Record<string, string> = ONE, extra: Parameters<typeof install>[3] = {}): URL {
+    install(root, A, files, { module: 'system', ...extra });
+
+    return pathToFileURL(`${join(root, 'node_modules', A)}/`);
+  }
+
+  /** A new release of `@marmeon/a` in place of the installed one. */
+  function release(root: string, files: Record<string, string>): void {
+    rmSync(join(root, 'node_modules', A, 'stubs'), { recursive: true });
+    inApp(root, files, { dependency: false, version: '1.1.0' });
+  }
+
+  const warnings = (lines: readonly string[]) => lines.filter((line) => line.startsWith('!'));
+  const checked = async (root: string) => (await run(root)) as readonly CheckProblem[];
+  const copyOf = (root: string, migration: string, module = 'system') =>
+    `modules/${module}/migrations/${readdirSync(join(root, `modules/${module}/migrations`)).find((file) => file.endsWith(`_${migration}.ts`))}`;
+
+  const recordedFiles = (root: string) => {
+    const read = readStubManifest(root);
+
+    if (!read.ok) throw new Error(read.error.message);
+
+    return read.value?.sets[A_SET]?.files;
+  };
+
+  const withoutRecord = (name: string) =>
+    `! ${name} does not run from a copy that marmeon publish can read in your app's node_modules, so its migrations are not recorded and a later change will not be noticed.`;
+
+  it.each([
+    ['^1.0.0', 'dependencies'],
+    ['workspace:*', 'dependencies'],
+    ['link:../a', 'dependencies'],
+    ['^1.0.0', 'devDependencies'],
+  ])(
+    'records what it writes for a package the app lists and runs from its node_modules, so a later change is reported (%s in %s)',
+    async (spec, key) => {
+      const root = makeApp({ name: '@acme/other' });
+      const source = inApp(root, ONE, { spec });
+
+      if (key === 'devDependencies') {
+        const file = join(root, 'package.json');
+        const json = JSON.parse(readFileSync(file, 'utf8'));
+        const { [A]: listed, ...dependencies } = json.dependencies;
+
+        writeFileSync(file, JSON.stringify({ dependencies, devDependencies: { [A]: listed } }));
+      }
+
+      const first = await own(root, source);
+
+      expect(first.code).toBe(0);
+      expect(warnings(first.lines)).toEqual([]);
+      const read = readStubManifest(root);
+
+      expect(read.ok && read.value?.sets[A_SET]).toEqual({
+        package: A,
+        version: '1.0.0',
+        files: { [copyOf(root, 'create_a_table')]: { stub: A_STUB, sha256: stubHash(STUB('a')) } },
+      });
+      const manifest = readFileSync(join(root, STUB_MANIFEST), 'utf8');
+      const second = await own(root, source);
+
+      expect(second.code).toBe(0);
+      expect(warnings(second.lines)).toEqual([]);
+      expect(readFileSync(join(root, STUB_MANIFEST), 'utf8')).toBe(manifest);
+      release(root, CHANGED);
+      expect(await checked(root)).toEqual([expect.objectContaining({ severity: 'warning', code: 'D27' })]);
+      const checkedByPublish = await publish(root, [], { check: true });
+
+      expect(checkedByPublish.code).toBe(1);
+      expect(checkedByPublish.lines).toEqual([expect.stringContaining('[marmeon:D27]')]);
+    },
+  );
+
+  it('reports a migration a later release adds, when --module named a module the app had', async () => {
+    const root = makeApp({ name: '@acme/other' });
+    const source = inApp(root);
+
+    mkdirSync(join(root, 'modules/billing'), { recursive: true });
+    writeFileSync(
+      join(root, 'modules/billing/index.ts'),
+      "import { defineModule } from '@marmeon/core';\n\nexport default defineModule({ name: 'billing', migrations: new URL('./migrations/', import.meta.url) });\n",
+    );
+    expect((await own(root, source, { module: 'billing' })).code).toBe(0);
+    expect(await checked(root)).toEqual([]);
+    release(root, TWO);
+    expect(await checked(root)).toEqual([
+      expect.objectContaining({ severity: 'error', message: expect.stringContaining('modules/billing') }),
+    ]);
+  });
+
+  it('records the copy that equals the package and not the one the app edited, when an app that ran it before runs it again', async () => {
+    const root = makeApp({ name: '@acme/other' });
+    const source = inApp(root, TWO);
+
+    expect((await own(root, source)).code).toBe(0);
+    rmSync(join(root, STUB_MANIFEST));
+    writeFileSync(join(root, copyOf(root, 'create_b_table')), 'export default { edited: true };\n');
+    expect(await checked(root)).toEqual([]);
+    expect((await publish(root, [], { check: true })).code).toBe(0);
+    expect((await own(root, source)).code).toBe(0);
+    expect(recordedFiles(root)).toEqual({
+      [copyOf(root, 'create_a_table')]: { stub: A_STUB, sha256: stubHash(STUB('a')) },
+    });
+    release(root, { ...ONE, 'stubs/migrations/create_b_table.ts': STUB('changed') });
+    expect(await checked(root)).toEqual([]);
+  });
+
+  it('warns about a recorded migration the package changed, writes the new one and keeps the recorded hash', async () => {
+    const root = makeApp({ name: '@acme/other' });
+    const source = inApp(root);
+
+    expect((await own(root, source)).code).toBe(0);
+    release(root, { ...TWO, ...CHANGED });
+    const { code, lines } = await own(root, source);
+
+    expect(code).toBe(0);
+    expect(warnings(lines)).toEqual([
+      expect.stringMatching(/^! \[marmeon:D27\] @marmeon\/a changed create_a_table since you published it — /),
+    ]);
+    expect(recordedFiles(root)).toEqual({
+      [copyOf(root, 'create_a_table')]: { stub: A_STUB, sha256: stubHash(STUB('a')) },
+      [copyOf(root, 'create_b_table')]: { stub: B_STUB, sha256: stubHash(STUB('b')) },
+    });
+    expect(await checked(root)).toEqual([expect.objectContaining({ code: 'D27' })]);
+    expect((await publish(root, [A], { accept: true })).code).toBe(0);
+    expect(await checked(root)).toEqual([]);
+  });
+
+  it('records the hash of what it writes again after the copy of a recorded migration was deleted', async () => {
+    const root = makeApp({ name: '@acme/other' });
+    const source = inApp(root);
+
+    expect((await own(root, source)).code).toBe(0);
+    rmSync(join(root, copyOf(root, 'create_a_table')));
+    release(root, CHANGED);
+    expect((await own(root, source)).code).toBe(0);
+    const read = readStubManifest(root);
+
+    expect(read.ok && read.value?.sets[A_SET]).toEqual({
+      package: A,
+      version: '1.1.0',
+      files: { [copyOf(root, 'create_a_table')]: { stub: A_STUB, sha256: stubHash(STUB('changed')) } },
+    });
+    expect(await checked(root)).toEqual([]);
+  });
+
+  it('says only that it records nothing, and leaves the record as it is, when another copy runs in an app that has one', async () => {
+    const root = makeApp({ name: '@acme/other' });
+
+    expect((await own(root, inApp(root))).code).toBe(0);
+    const manifest = readFileSync(join(root, STUB_MANIFEST), 'utf8');
+    const { code, lines } = await own(root, packageRoot(A, CHANGED), {}, undefined, providersOf(root));
+
+    expect(code).toBe(0);
+    expect(warnings(lines)).toEqual([withoutRecord(A)]);
+    expect(readFileSync(join(root, STUB_MANIFEST), 'utf8')).toBe(manifest);
+  });
+
+  it('neither records nor mentions a package the app does not list, though it is in node_modules', async () => {
+    const root = makeApp({ name: '@acme/other' });
+    const { code, lines } = await own(root, inApp(root, ONE, { dependency: false }));
+
+    expect(code).toBe(0);
+    expect(warnings(lines)).toEqual([]);
+    expect(existsSync(join(root, STUB_MANIFEST))).toBe(false);
+  });
+
+  it.each(['another copy is installed', 'nothing is installed', 'the installed folder has no package.json'])(
+    'copies and warns, without a record, when another copy than the app’s runs: %s',
+    async (installed) => {
+      const root = makeApp({ name: '@acme/other' });
+      const source = packageRoot(A, CHANGED);
+
+      inApp(root);
+      if (installed === 'nothing is installed') rmSync(join(root, 'node_modules', A), { recursive: true });
+      if (installed === 'the installed folder has no package.json') rmSync(join(root, 'node_modules', A, 'package.json'));
+      const others = installed === 'another copy is installed' ? providersOf(root) : [];
+      const { code, lines } = await own(root, source, {}, undefined, others);
+
+      expect(code).toBe(0);
+      expect(readFileSync(join(root, copyOf(root, 'create_a_table')), 'utf8')).toBe(STUB('changed'));
+      expect(warnings(lines)).toEqual([withoutRecord(A)]);
+      expect(existsSync(join(root, STUB_MANIFEST))).toBe(false);
+    },
+  );
+
+  it('copies and warns, without a record, when the listed package has no version of the form 1.2.3', async () => {
+    const root = makeApp({ name: '@acme/other' });
+    const source = inApp(root);
+    const json = join(fileURLToPath(source), 'package.json');
+
+    writeFileSync(json, JSON.stringify({ ...JSON.parse(readFileSync(json, 'utf8')), version: undefined }));
+    const { code, lines } = await own(root, source);
+
+    expect(code).toBe(0);
+    expect(warnings(lines)).toEqual([
+      '! @marmeon/a has no version of the form 1.2.3, so its migrations are not recorded and a later change will not be noticed.',
+    ]);
+    expect(existsSync(join(root, STUB_MANIFEST))).toBe(false);
+    expect(await checked(root)).toEqual([]);
+  });
+
+  const UNRECORDED = 'The migrations of @marmeon/a are not recorded, so a later change will not be noticed.';
+
+  it.each([
+    ['is no JSON', '{ not json', `! marmeon-stubs.json is not valid JSON. ${UNRECORDED}`],
+    [
+      'has a newer format',
+      '{"format":2,"sets":{}}',
+      `! marmeon-stubs.json was written by a newer Marmeon — update the packages. ${UNRECORDED}`,
+    ],
+    [
+      'is a link out of the project',
+      'out',
+      `! marmeon-stubs.json leads out of the project, and publish would read and write through it. Replace the link with a real file, then run publish again. ${UNRECORDED}`,
+    ],
+    [
+      'is a link to nothing',
+      'nothing',
+      '! marmeon-stubs.json is a link to nothing. Remove the link. The migrations of @marmeon/a are not recorded, so a later change will not be noticed.',
+    ],
+  ])('copies and warns when marmeon-stubs.json %s, and leaves it as it is', async (_kind, content, warning) => {
+    const root = makeApp({ name: '@acme/other' });
+    const source = inApp(root);
+    const file = join(root, STUB_MANIFEST);
+    // A link to nothing stays in the project: one that leads out is refused as such.
+    const target = join(content === 'nothing' ? root : tempDir('marmeon-own-outside-'), 'linked.json');
+
+    if (content === 'out') writeFileSync(target, '{"format":1,"sets":{}}');
+    if (content === 'out' || content === 'nothing') symlinkSync(target, file);
+    else writeFileSync(file, content);
+    const before = content === 'nothing' ? undefined : readFileSync(file, 'utf8');
+    const { code, lines } = await own(root, source);
+
+    expect(code).toBe(0);
+    expect(readdirSync(join(root, 'modules/system/migrations'))).toHaveLength(1);
+    expect(warnings(lines)).toEqual([warning]);
+    if (before !== undefined) expect(readFileSync(file, 'utf8')).toBe(before);
+    else expect(existsSync(target)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'ends with 0 and says so when marmeon-stubs.json cannot be written',
+    async () => {
+      const root = makeApp({ name: '@acme/other' });
+      const source = inApp(root);
+      const file = join(root, STUB_MANIFEST);
+
+      writeFileSync(file, '{"format":1,"sets":{}}');
+      chmodSync(file, 0o444);
+      const { code, lines } = await own(root, source);
+
+      expect(code).toBe(0);
+      expect(readdirSync(join(root, 'modules/system/migrations'))).toHaveLength(1);
+      expect(warnings(lines)).toEqual([
+        expect.stringMatching(
+          /^! The migrations of @marmeon\/a could not be recorded in marmeon-stubs\.json: EACCES.* A later change will not be noticed\.$/,
+        ),
+      ]);
+      expect(lines.at(-1)).toBe('Then: marmeon migrate');
+      expect(readFileSync(file, 'utf8')).toBe('{"format":1,"sets":{}}');
+    },
+  );
 });
 
 describe('marmeon publish: the record of what it published', () => {
@@ -2266,6 +2538,44 @@ describe('marmeon publish: the record of what it published', () => {
     ]);
     expect(stubHash(STUB('permissions'))).not.toBe(stubHash(STUB('roles')));
   });
+
+  it('records the hash of what it writes again after the copy of a recorded migration was deleted', async () => {
+    const root = await published();
+
+    rmSync(rolesPath(root));
+    release(root, changedRoles);
+    expect((await publish(root)).code).toBe(0);
+    const set = manifestOf(root)!.sets[SET]!;
+
+    expect(set.version).toBe('1.1.0');
+    expect(set.files[relative(root, rolesPath(root))]?.sha256).toBe(stubHash(STUB('changed')));
+    expect(await problemsOf(root)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'fails, naming what it had written, when the record cannot be written',
+    async () => {
+      const root = makeApp({ files: FILES });
+      const file = join(root, STUB_MANIFEST);
+      const lines: string[] = [];
+      const push = (line = '') => lines.push(line);
+      const output = { success: push, warn: push, error: push, line: push };
+
+      writeFileSync(file, '{"format":1,"sets":{}}');
+      chmodSync(file, 0o444);
+      await expect(
+        commandOf(root).handle({
+          root,
+          args: [PACKAGE],
+          options: {},
+          output,
+          prompt: fakePrompt(false),
+        } as unknown as CommandInput),
+      ).rejects.toThrow('EACCES');
+      expect(lines).toContainEqual(expect.stringMatching(/^Written before it failed: .*create_roles_table\.ts/));
+      expect(readFileSync(file, 'utf8')).toBe('{"format":1,"sets":{}}');
+    },
+  );
 
   it('reports a recorded file the package changed as a warning that names the fix, never as an error', async () => {
     const root = await published();

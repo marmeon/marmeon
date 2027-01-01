@@ -1495,9 +1495,14 @@ pnpm marmeon migrate
 
 Both ways do the same: a `make:*-table` command is [`publish`](#publishing-the-migrations-of-a-package) for its own package. It
 writes every migration of the package that your app lacks, with the rules of `publish` (a name that another package ships, a gap
-and the choice of the module), and ends with exit code 0 and "Nothing to publish" when they are all there. The package need not be
-in the `dependencies` of your app: the command comes from it. `marmeon publish <package>` also works for every package that
-[declares its migrations](package-tables.md#declaring-the-migrations-a-package-ships).
+and the choice of the module), and ends with exit code 0 and "Nothing to publish" when they are all there. It records them in
+`marmeon-stubs.json` as `publish` does, when your `package.json` lists the package and the command runs from the copy in your
+app's `node_modules`. Commit that file with the migration. Two things that stop `publish` are warnings here, and the command still
+writes what your app lacks: a recorded migration the package changed (`D27`; the record keeps the old hash), and a
+`marmeon-stubs.json` that cannot be read or written (the file stays as it is). The package need not be in the `dependencies` or
+`devDependencies` of your app: the command comes from it. Without it there, nothing is recorded and `marmeon check` does not look
+at the package. `marmeon publish <package>` also works for every package that [declares its
+migrations](package-tables.md#declaring-the-migrations-a-package-ships).
 
 Each writes into the `system` module, or the module that `--module` names. The command creates the `system` module and adds it
 to `bootstrap/app.ts` when it does not exist yet; it adds `migrations` to an existing module that lacks it. A `make:*-table`
@@ -1571,23 +1576,29 @@ before one that has run. A package that adds a migration in a later release need
 touch the database; run `marmeon migrate` after it. To move the tables to another module later, move the files with the same
 names and change their rows in `migrations.module`.
 
-`marmeon publish --check` writes nothing and ends with exit code 1 when a package your app publishes from (see below) lacks
-a migration, or when `publish` would refuse it. A package counts as published from when `publish` made a module for it, when it
-is a package of the framework with a migration in `system`, or when `marmeon-stubs.json` records one of its migrations that your app still has; a migration of your own that has the name of a file of a package
-does not make it one, so packages you have not published from are left out. A package taken into an existing module with
-`--module` has no line of its own there, so `marmeon check` checks it only once `publish` has recorded a file of it that still lies in your app; run `marmeon publish --check <package>` for it. With a package
-(`marmeon publish --check <package>`) it checks that package. [`marmeon check`](check.md#the-app-checks) runs the same test
-as `package-migrations`. Put one of them in CI after you update the packages.
+`marmeon publish --check` writes nothing and ends with exit code 1 when a package your app publishes from (see below) lacks a
+migration, or when `publish` would refuse it. A package counts as published from when `publish` made a module for it, when it is a
+package of the framework with a migration in `system`, or when `marmeon-stubs.json` records one of its migrations that your app
+still has; a migration of your own that has the name of a file of a package does not make it one, so packages you have not
+published from are left out. A package taken into an existing module with `--module` has no line of its own there, so `marmeon
+check` checks it only once a file of it is recorded that still lies in your app; run `marmeon publish --check <package>` for it.
+With a package (`marmeon publish --check <package>`) it checks that package. [`marmeon check`](check.md#the-app-checks) runs the
+same test as `package-migrations`. Put one of them in CI after you update the packages.
 
-Every migration `publish` writes goes into `marmeon-stubs.json` in your app's root, and so does every migration of the package that
-your app already has and that equals the package's file: one set per package and directory (`@acme/permissions:stubs/migrations`) with
-the package's version and, per file, its path in the package and the hash of the package's file. Commit it with the app. It is the
-starting point for the next release. An app that published before the record existed gets one with the next `marmeon publish <package>`,
-for the files whose copy still equals the package's; a copy that `publish` never recorded is not judged. `publish` records the packages
-your `package.json` lists; the `make:*-table` commands do not record. If `marmeon-stubs.json` cannot be read (broken JSON, a format of a
-newer Marmeon) or is a link out of your project, `publish` refuses and writes nothing (with or without a package, it names the file and ends with exit code 1), and `marmeon check` reports it as an error. The record also says which packages your app
-publishes from: a package with a recorded migration that your app still has counts, whatever module it is in. `publish` writes only migration entries into a set of its own; a set that also holds other files (the starter kit's) is never rewritten.
-A package whose version is not of the form `1.2.3` (a `workspace:` package often has none), or whose set `marmeon-stubs.json` cannot take, is copied as before, with one line saying that its migrations are not recorded, so a later change is not compared. `--accept` refuses it, unless it was recorded earlier: then `--accept` removes its migration entries and says so.
+Every migration `publish` or a `make:*-table` command writes goes into `marmeon-stubs.json` in your app's root, and so does every
+migration of the package that your app already has and that equals the package's file: one set per package and directory
+(`@acme/permissions:stubs/migrations`) with the package's version and, per file, its path in the package and the hash of the
+package's file. Commit it with the app. It is the starting point for the next release. An app that published before the record
+existed gets one with the next `marmeon publish <package>` or `make:*-table` command, for the files whose copy still equals the
+package's; a copy without a record is not judged. Only packages your `package.json` lists are recorded. If `marmeon-stubs.json`
+cannot be read (broken JSON, a format of a newer Marmeon) or is a link out of your project, `publish` refuses and writes nothing
+(with or without a package, it names the file and ends with exit code 1; a `make:*-table` command warns instead, see [the
+framework's tables](#the-frameworks-tables)), and `marmeon check` reports it as an error. The record also says which packages your
+app publishes from: a package with a recorded migration that your app still has counts, whatever module it is in. `publish` writes
+only migration entries into a set of its own; a set that also holds other files (the starter kit's) is never rewritten. A package
+whose version is not of the form `1.2.3` (a `workspace:` package often has none), or whose set `marmeon-stubs.json` cannot take,
+is copied as before, with one line saying that its migrations are not recorded, so a later change is not compared. `--accept`
+refuses it, unless it was recorded earlier: then `--accept` removes its migration entries and says so.
 
 A migration that your database has run must never change, and a package that rewrites one in a later release breaks that. The record
 finds a migration by its name, wherever the release puts the file. When the file of the package differs from the record, `publish`
