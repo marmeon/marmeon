@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { createServer, type InlineConfig, type ViteDevServer } from 'vite';
 import { describe, expect, it, vi } from 'vitest';
 import { marmeon, type MarmeonOptions } from './plugin.ts';
+import { requestedFiles } from './server-requests.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // A file that exists and can be read, but whose real path cannot be found, as for a folder the process may not search.
@@ -232,6 +233,32 @@ describe('a request for a server file in development', () => {
     await serving((server) => expectFailed(server, path(server.root), rel, script));
   });
 
+  // The `/@fs/` middleware finds no such absolute file, rewrites the URL to the rest and passes it on.
+  it.each<[string, (root: string) => string, InlineConfig?, Record<string, string>?]>([
+    ['a script', () => '/@fs/config/app.ts', {}, document],
+    ['a .sql', () => `/@fs/${MIGRATION}`],
+    ['a .sql with ?raw', () => `/@fs/${MIGRATION}?raw`],
+    ['a folder that has an index file', () => '/@fs/modules/demo/jobs'],
+    ['a doubled slash', () => '/@fs//config/app.ts', {}, document],
+    ['a percent-encoded letter', () => '/@fs/config/%61pp.ts', {}, document],
+    ['a parent segment after the prefix', () => '/@fs/../abcd/config/app.ts', {}, document],
+    ['a parent segment inside', () => '/@fs/public/../config/app.ts', {}, document],
+    ['a string alias', () => '/@fs/al/0001.sql'],
+    ['a RegExp alias', () => '/@fs/re/migrations/0001.sql'],
+    ['an alias to a path below the root', () => '/@fs/rel/0001.sql'],
+    ['a base', () => `/b/@fs/${MIGRATION}`, { base: '/b/' }],
+    ['a folder with an HTML index', () => '/@fs/config/', { appType: 'spa' }],
+    ['a second prefix', (root) => `/@fs/@fs${root}/config/index.html`, { appType: 'spa' }, { accept: 'text/css' }],
+  ])('is refused behind /@fs/ for %s', async (_, path, config, headers) => {
+    await serving((server) => expectRefused(server, path(server.root), 403, headers), config);
+  });
+
+  it('is judged in linear time for a URL of many /@fs/ prefixes', async () => {
+    await serving(async ({ vite }) => {
+      expect(requestedFiles('/@fs'.repeat(3000), vite.config).length).toBeLessThan(100);
+    });
+  });
+
   it.skipIf(!ignoresCase())('is refused for another letter case', async () => {
     await serving(async (server) => {
       await expectRefused(server, '/Modules/demo/migrations/0001.sql');
@@ -375,6 +402,30 @@ describe('a request the dev server still answers', () => {
       expect(answer.status).toBe(200);
       expect(answer.body).toContain(content);
     });
+  });
+
+  it('sends a client file, and a package file outside the root that Vite allows, through /@fs/', async () => {
+    const outside = realpathSync(tempDir('marmeon-server-requests-'));
+
+    writeFileSync(join(outside, 'index.js'), "export default 'from-a-package';\n");
+    const root = app();
+
+    await serving(
+      async ({ get }) => {
+        for (const [path, content] of [
+          [`/@fs${root}/modules/demo/views/Home.tsx`, 'the-page'],
+          [`/@fs${outside}/index.js`, 'from-a-package'],
+        ] as const) {
+          const answer = await get(path, script);
+
+          expect({ path, status: answer.status }).toEqual({ path, status: 200 });
+          expect(answer.body).toContain(content);
+        }
+      },
+      { server: { fs: { allow: [root, outside] } } },
+      {},
+      root,
+    );
   });
 
   it.each(['/config', '/config/app', '/config/sub'])('leaves the route %s to the app', async (path) => {

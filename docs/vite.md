@@ -67,7 +67,8 @@ Before you change `server` in `vite.config.ts`, know what the app relies on:
   `server.fs` says, and fails a module request for one with an error in the overlay. `!glob` takes a file out. A file in
   `publicDir` with the same path as a server file, such as `public/config/data.json` beside `config/data.json`, is refused
   in development too, so give one of them another name. A server file that a style sheet names in `url()` with `?inline`, or
-  pulls in with `@import`, reaches the browser; `marmeon build` refuses the first.
+  pulls in with `@import`, reaches the browser; `marmeon build` refuses the first. A `server.proxy` entry whose `bypass`
+  returns a path is not checked either.
 - **Styles and the policy.** The stylesheets the client entry imports are linked in development with a `<link>` to the
   app's own origin that carries the response's CSP nonce; the `<style>` elements Vite adds later carry it too. A
   Content-Security-Policy with `styleSrc: ["'self'", NONCE]` therefore holds in development too. The
@@ -394,6 +395,8 @@ Vite publishes every file of [`publicDir`](https://vite.dev/config/shared-option
 
 - `marmeon dev` checks no output. It refuses a request for a server file, but a server file that a style sheet names in
   `url()` with `?inline`, or pulls in with `@import`, reaches the browser there.
+- A [`server.proxy`](https://vite.dev/config/server-options#server-proxy) entry whose `bypass` returns a path is answered
+  without the check, because Vite rewrites the URL after it. Return only paths of files the browser may have.
 - `publicDir` is checked as a whole once, when `marmeon build` or `marmeon dev` starts. The dev server still refuses a request
   for a server file added to it later; the build checks again.
 - CSS that `@import`, a preprocessor's `@use`, or `composes … from` and `@value … from` in CSS Modules pull into a style sheet

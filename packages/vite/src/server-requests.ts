@@ -1,5 +1,5 @@
 import { realpathSync, statSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, posix } from 'node:path';
 import type { Connect, ResolvedConfig, ViteDevServer } from 'vite';
 import type { ServerCode } from './server-code.ts';
 import { refusal } from './server-imports.ts';
@@ -45,13 +45,18 @@ export function requestedFiles(url: string, config: Config): RequestedFile[] {
       for (const form of new Set([raw, normalized(raw)])) {
         for (const decoded of new Set([decode(decodeURI, form), decode(decodeURIComponent, form)])) {
           for (const path of new Set([decoded, decoded.replaceAll('\\', '/')])) {
-            if (fsRequest || path.startsWith('/@fs/')) found(join('/', path.slice('/@fs/'.length)), false);
-            found(join(root, path), false);
-            if (publicDir !== '') found(join(publicDir, path), true);
-            const aliased = staticAlias(path, config.resolve.alias);
+            const { files: absolute, urls } = fsReadings(path, fsRequest);
 
-            // Vite takes the replacement as a path below the root unless it starts with the root.
-            if (aliased !== undefined) found(aliased.startsWith(`${root}/`) ? aliased : join(root, aliased), false);
+            for (const file of absolute) found(file, false);
+
+            for (const read of urls) {
+              found(join(root, read), false);
+              if (publicDir !== '') found(join(publicDir, read), true);
+              const aliased = staticAlias(read, config.resolve.alias);
+
+              // Vite takes the replacement as a path below the root unless it starts with the root.
+              if (aliased !== undefined) found(aliased.startsWith(`${root}/`) ? aliased : join(root, aliased), false);
+            }
           }
         }
       }
@@ -59,6 +64,29 @@ export function requestedFiles(url: string, config: Config): RequestedFile[] {
   }
 
   return [...files.values()];
+}
+
+/**
+ * What the `/@fs/` prefix of a path can stand for: the absolute file after it, and the rest read as a URL path again. Vite's
+ * middlewares hand a rewritten URL on: the `/@fs/` middleware that finds no such absolute file leaves `/<rest>` to the static
+ * and HTML ones, and the HTML one reads a `/@fs/` of that rest once more. No third reading exists, so a URL of many prefixes
+ * costs no more than one with two.
+ */
+function fsReadings(path: string, fsRequest: boolean): { files: string[]; urls: string[] } {
+  const files: string[] = [];
+  const urls = [path];
+  let rest = path;
+
+  for (const first of [true, false]) {
+    if (!(first && fsRequest) && !rest.startsWith('/@fs/')) break;
+    const tail = rest.slice('/@fs/'.length);
+
+    files.push(join('/', tail));
+    rest = posix.normalize(`/${tail}`);
+    urls.push(rest);
+  }
+
+  return { files, urls };
 }
 
 /** The path as `new URL()` reads it, which Vite's static middlewares do: dot segments and backslashes are resolved first. */
