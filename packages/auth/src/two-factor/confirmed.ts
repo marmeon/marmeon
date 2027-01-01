@@ -40,7 +40,9 @@ export interface ConfirmedSecondFactorOptions<V extends string = string> {
  * its first factor needs only the password — so the setup page stays reachable; use `twoFactor()` to require a factor. A stale
  * session is sent to `verify`; a visit comes back afterwards, a form's request goes to the fallback of the controller that
  * finishes the step, or to the form's page with `returnToReferer`; JSON clients get 403 with `{ error: 'two_factor_unverified' }`.
- * A refused write of such a client drops a page remembered earlier and remembers none.
+ * A refused write of such a client drops a page remembered earlier and remembers none. Next to a token of `authenticate('api')` the
+ * session's pass counts only for the token's user: a request it would let through fails with error A9 when the session is not signed
+ * in as that user, one it turns away gets the usual answer.
  *
  * The methods that change factors refuse the same sessions by themselves; this middleware makes the route say so instead of
  * answering 500. See `docs/two-factor-authentication.md#changing-the-factors`.
@@ -90,16 +92,22 @@ export function confirmedSecondFactorFor(
         return this.#redirect(ctx, loginRoute, returnToReferer);
       }
 
-      if ((await this.#guard.factors().factors(idOf(user))).length === 0) return next();
+      // An account without a factor passes too: that opens the route for this user only, so it is compared like a proof.
       if (
+        (await this.#guard.factors().factors(idOf(user))).length === 0 ||
         secondFactorProvenWithin(
           this.#session,
           FACTOR_CHANGE_MAX_AGE_SECONDS,
           Math.floor(this.#guard.clock().now() / 1000),
           this.#guard.names,
         )
-      )
+      ) {
+        // It cannot answer `false`: the user is loaded.
+        if (whose.name === undefined) await this.#request.appProofPassed('confirmedSecondFactor()', () => user);
+
         return next();
+      }
+
       if (ctx.expectsJson()) {
         dropIntendedForJson(ctx.request, this.#session, this.#guard.names.session.intended);
 

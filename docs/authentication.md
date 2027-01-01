@@ -616,7 +616,7 @@ another time, a [`Duration`](time.md#spans-of-time) (`{ minutes: 5 }`; a number 
 back, or asks only [after the route's checks](#sudo-mode-after-the-checks). The resolved `AuthConfig` carries the
 variables as `passwordTimeoutSeconds`, `resetMinutes`, `resetThrottleSeconds` and `emailChangeThrottleSeconds`; the unit is in the name.
 
-In your own code, `auth.passwordRecentlyConfirmed(within?)` answers the same question for the current session: `true` when a password, a passkey or a [linked provider](oauth.md#confirming-with-a-provider) confirmed inside the sign-in and within `within`, a [`Duration`](time.md#spans-of-time) (default `AUTH_PASSWORD_TIMEOUT_SECONDS`). A session with no usable confirmation time is `false`, never `true`.
+In your own code, `auth.passwordRecentlyConfirmed(within?)` answers the same question for the current session: `true` when a password, a passkey or a [linked provider](oauth.md#confirming-with-a-provider) confirmed inside the sign-in and within `within`, a [`Duration`](time.md#spans-of-time) (default `AUTH_PASSWORD_TIMEOUT_SECONDS`). A session with no usable confirmation time is `false`, never `true`. Behind `authenticate('api')` it still answers for the session, which may belong to another user than the token does (see [Authenticating requests](api-tokens.md#authenticating-requests)).
 
 A method that needs a recent confirmation (`updatePassword()`, `endSignIn()`) throws error [A13](errors.md#server-error-codes) on a route without `confirmedPassword()`, and its message names the route and the middleware it misses.
 

@@ -215,13 +215,18 @@ export interface ConfirmedPasswordOptions<N extends string = string> {
  * `Route.middleware(authenticate()).middleware(confirmedPassword())`. Without a recent confirmation,
  * JSON clients get 423, browsers the confirmation page. Afterwards a visit comes back to its page, a form's request to the fallback of
  * the confirmation's controller, or to the form's page with `returnToReferer`. A JSON client's refused write of a signed-in account
- * drops a page remembered earlier and remembers none.
+ * drops a page remembered earlier and remembers none. Next to a token of `authenticate('api')` the confirmation counts only for
+ * the token's user: a request it would let through fails with error A9 when the session is not signed in as that user, one it turns
+ * away gets the usual answer.
  */
 export function confirmedPassword<const N extends RouteNameInput = never>(
   options: ConfirmedPasswordOptions<N> = {},
 ): MiddlewareClass<Authenticated, {}> {
   return confirmedPasswordFor(APP_MIDDLEWARE_GUARD, options.confirmRoute ?? 'auth.password.confirm', options);
 }
+
+/** As an age for `passwordRecentlyConfirmed()`: asks only whether the present sign-in holds a confirmation. */
+const ANY_AGE = Number.MAX_SAFE_INTEGER;
 
 /** `confirmedPassword()` for `whose`: the password window of the guard's own `Auth`, and A9 on a route that belongs to another guard. @internal */
 export function confirmedPasswordFor(
@@ -263,7 +268,7 @@ export function confirmedPasswordFor(
       // The window is the guard's own: one that the other guard opened is no confirmation here.
       if (whose.name === undefined) this.#request.requireApp('confirmedPassword()');
       else this.#request.requireGuard(whose.name, 'confirmedPassword()');
-      if (this.#guard.auth().passwordRecentlyConfirmed(maxAgeSeconds)) return next();
+      if (this.#guard.auth().passwordRecentlyConfirmed(maxAgeSeconds) && (await this.#opens())) return next();
 
       const json = ctx.expectsJson();
       // Asked here, where `afterAuthorize` or a write that may drop the wish needs it, and only once: `answer()` cannot wait for it. A form
@@ -304,6 +309,20 @@ export function confirmedPasswordFor(
       if (afterAuthorize && signedIn && answerAfterAuthorize(ctx, answer)) return next();
 
       return answer();
+    }
+
+    /** Whether the open window may open the route. The app's is compared with the user of the app's token (see `RequestGuard`). */
+    async #opens(): Promise<boolean> {
+      if (whose.name !== undefined) return true;
+      const auth = this.#guard.auth();
+
+      return this.#request.appProofPassed('confirmedPassword()', async () => {
+        // The user first: loading it can end the sign-in, or make a new one, and either drops the confirmation. The age was judged
+        // when this middleware ran, so a window that runs out before the token is read refuses nobody.
+        const user = await auth.user();
+
+        return auth.passwordRecentlyConfirmed(ANY_AGE) ? user : undefined;
+      });
     }
   };
 
@@ -376,7 +395,11 @@ export function tokenGuardFor(whose: TokenGuard | undefined): MiddlewareClass<{}
 
       // Checked twice: before `touch()`, so a refused request notes no use of the token, and after it, for a policy that judged while it
       // was waiting. The gate switches only once the use is noted.
-      if (name === undefined) this.#request.appTokenAuthenticated(found.user);
+      if (name === undefined) {
+        this.#request.appTokenAuthenticated(found.user);
+        await this.#request.appTokenRead(found.user);
+      }
+
       await this.#tokens.touch(token);
       if (name === undefined) this.#request.appTokenAuthenticated(found.user);
       // Again, too: a second attempt on this request may have been refused in between, and a policy judged the session after it.

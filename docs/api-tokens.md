@@ -149,6 +149,15 @@ found by the hash of its secret, which a sender cannot choose, so the lookup tel
 matters: a policy that a middleware asks before `authenticate('api')` in the route's list answers no. The
 [authorization](authorization.md#policies-and-api-tokens) page shows both on one route.
 
+A token proves no password and no second factor. A route with a session may also have `confirmedPassword()`,
+`twoFactor()` or `confirmedSecondFactor()`. The proof is then the session's, and it counts only for the token's user. A
+request that the middleware would let through fails with error [A9](errors.md#server-error-codes) when the session is not
+signed in as that user. With `confirmedPassword()` before `authenticate('api')` it also fails this way when the
+session's sign-in has ended in the meantime. A request that the middleware turns away gets its usual answer. A client
+causes this 500 with an ended sign-in or with one user's session and another user's token, so it can appear in your error
+log without a mistake in the route. The check covers the middleware only: in a handler,
+`auth.passwordRecentlyConfirmed()` answers for the session, not for `ctx.user`.
+
 ## Abilities
 
 A token carries a list of abilities, strings your app chooses, such as `notes:read`. `abilities(...names)` after

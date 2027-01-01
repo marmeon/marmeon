@@ -281,6 +281,119 @@ describe('describing the route a request is served by', () => {
   });
 });
 
+describe("the session proofs of the app next to the app's token", () => {
+  /** A promise and what resolves it. */
+  const gated = () => {
+    let open!: () => void;
+    const passed = new Promise<void>((resolve) => (open = resolve));
+
+    return { open, passed };
+  };
+  const ada = { id: 1 };
+  const alan = { id: 2 };
+  const A9 =
+    /\[marmeon:A9\].*confirmedPassword\(\) let the browser session through, but that does not count for the user of the token/s;
+
+  it('passes a token with no proof', async () => {
+    await expect(newRequestGuard().appTokenRead(ada)).resolves.toBeUndefined();
+  });
+
+  it('refuses a proof of another user, in both orders', async () => {
+    const proofFirst = newRequestGuard();
+
+    expect(await proofFirst.appProofPassed('confirmedPassword()', () => ada)).toBe(true);
+    await expect(proofFirst.appTokenRead(alan)).rejects.toThrow(A9);
+
+    const tokenFirst = newRequestGuard();
+
+    await tokenFirst.appTokenRead(alan);
+    await expect(tokenFirst.appProofPassed('confirmedPassword()', () => ada)).rejects.toThrow(A9);
+  });
+
+  it("compares the ids 1 and '1' as one user", async () => {
+    const request = newRequestGuard();
+
+    await request.appProofPassed('confirmedPassword()', () => ({ id: '1' }));
+    await request.appTokenRead(ada);
+    expect(await request.appProofPassed('confirmedPassword()', () => ({ id: '1' }))).toBe(true);
+  });
+
+  it('compares a proof that passes while the token read waits for an earlier one', async () => {
+    const request = newRequestGuard();
+    const slow = gated();
+
+    await request.appProofPassed('twoFactor()', async () => {
+      await slow.passed;
+
+      return ada;
+    });
+    const read = request.appTokenRead(ada);
+
+    expect(await request.appProofPassed('confirmedPassword()', () => alan)).toBe(true);
+    slow.open();
+    await expect(read).rejects.toThrow(A9);
+  });
+
+  it('compares a proof that passes after the token read, and keeps no note of one that is nobody’s', async () => {
+    const request = newRequestGuard();
+    let asked = 0;
+
+    await request.appTokenRead(ada);
+
+    expect(
+      await request.appProofPassed('confirmedPassword()', () => {
+        asked++;
+
+        return undefined;
+      }),
+    ).toBe(false);
+    // A second token finds no proof left to ask.
+    await request.appTokenRead(alan);
+    expect(asked).toBe(1);
+  });
+
+  it('refuses a proof that is nobody’s when the token is read', async () => {
+    const request = newRequestGuard();
+
+    await request.appProofPassed('confirmedPassword()', () => undefined);
+    await expect(request.appTokenRead(ada)).rejects.toThrow(A9);
+  });
+
+  it('refuses when one of two proofs is another user’s', async () => {
+    const request = newRequestGuard();
+
+    await request.appProofPassed('twoFactor()', () => ada);
+    await request.appProofPassed('confirmedPassword()', () => alan);
+    await expect(request.appTokenRead(ada)).rejects.toThrow(A9);
+  });
+
+  it('compares every proof with each token', async () => {
+    const request = newRequestGuard();
+
+    await request.appProofPassed('confirmedPassword()', () => ada);
+    await request.appTokenRead(ada);
+    await expect(request.appTokenRead(alan)).rejects.toThrow(A9);
+  });
+
+  it('compares a later proof with every token read before it', async () => {
+    const request = newRequestGuard();
+
+    await request.appTokenRead(ada);
+    await request.appTokenRead(alan);
+    await expect(request.appProofPassed('confirmedPassword()', () => alan)).rejects.toThrow(A9);
+    await expect(request.appProofPassed('confirmedPassword()', () => ada)).rejects.toThrow(A9);
+  });
+
+  it('throws the failure of loading a proof’s user, so nothing passes', async () => {
+    const request = newRequestGuard();
+
+    await request.appProofPassed('confirmedPassword()', async () => {
+      throw new Error('The user store is down.');
+    });
+    await expect(request.appTokenRead(ada)).rejects.toThrow('The user store is down.');
+  });
+});
+
 describe('the error of a missing middleware', () => {
   it('names the call, what it needs, the route and the middleware, with the code A13', () => {
     const error = missingMiddleware('auth.endSignIn()', 'a signed-in user', 'authenticate()', 'POST /x (y)');

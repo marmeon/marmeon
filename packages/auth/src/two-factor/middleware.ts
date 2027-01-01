@@ -52,7 +52,9 @@ export interface TwoFactorMiddlewareOptions<S extends string = string, V extends
  * finishes it calls `redirect().intended()`; a form's request goes to the fallback of the controller that finishes the step, or to
  * the form's page with `returnToReferer`.
  * JSON clients get 403 with `{ error: 'two_factor_required' }` or `{ error: 'two_factor_unverified' }`. Their refused write drops a
- * page remembered earlier and remembers none. Nobody passes by default: whatever is unclear is refused.
+ * page remembered earlier and remembers none. Nobody passes by default: whatever is unclear is refused. Next to a token of
+ * `authenticate('api')` the session's factor counts only for the token's user: a request it would let through fails with error A9
+ * when the session is not signed in as that user, one it turns away gets the usual answer.
  *
  * Provided, never installed: nothing in the framework or in a new app adds it to a route. It reads the session, so it belongs
  * to the `web` group; the stateless `api` group has no session and answers 401. See `docs/two-factor-authentication.md#requiring-it`.
@@ -114,6 +116,8 @@ export function twoFactorFor(
         !secondFactorProvenWithin(this.#session, maxAgeSeconds, Math.floor(this.#guard.clock().now() / 1000), this.#guard.names)
       )
         return this.#refuse(ctx, 'two_factor_unverified', options.verify);
+      // It cannot answer `false`: the user is loaded.
+      if (whose.name === undefined) await this.#request.appProofPassed('twoFactor()', () => user);
 
       return next();
     }
