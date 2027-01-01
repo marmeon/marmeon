@@ -88,6 +88,12 @@ async function act(
       return { ok: done.ok };
     }
 
+    case 'codes': {
+      const done = await factor.regenerateRecoveryCodes('secret');
+
+      return { codes: done.ok ? done.value : [] };
+    }
+
     default:
       return { error: 'unknown' };
   }
@@ -228,6 +234,70 @@ class OfficeConfirm extends Controller {
   }
 }
 
+/** The verify page's own submit with a recovery code: the proof, then the wish. */
+class AppStepUp extends Controller {
+  static readonly inject = [TwoFactor] as const;
+  readonly #factor: TwoFactor;
+  constructor(factor: TwoFactor) {
+    super();
+    this.#factor = factor;
+  }
+
+  async handle(ctx: HttpContext) {
+    const { recoveryCode } = (await ctx.input()) as { recoveryCode: string };
+
+    return (await this.#factor.stepUp({ recoveryCode })).ok ? this.redirect('/fallback').intended() : { ok: false };
+  }
+}
+
+/** A setup controller that follows the wish, unlike one that only shows the recovery codes. */
+class AppFinishSetup extends Controller {
+  static readonly inject = [TwoFactor] as const;
+  readonly #factor: TwoFactor;
+  constructor(factor: TwoFactor) {
+    super();
+    this.#factor = factor;
+  }
+
+  async handle(ctx: HttpContext) {
+    const { code } = (await ctx.input()) as { code: string };
+
+    return (await this.#factor.confirm(code, 'secret')).ok ? this.redirect('/fallback').intended() : { ok: false };
+  }
+}
+
+/** The verify page's own submit with a recovery code: the proof, then the wish. */
+class OfficeStepUp extends Controller {
+  static readonly inject = [OfficeTwoFactor] as const;
+  readonly #factor: OfficeTwoFactor;
+  constructor(factor: OfficeTwoFactor) {
+    super();
+    this.#factor = factor;
+  }
+
+  async handle(ctx: HttpContext) {
+    const { recoveryCode } = (await ctx.input()) as { recoveryCode: string };
+
+    return (await this.#factor.stepUp({ recoveryCode })).ok ? this.redirect('/fallback').intended() : { ok: false };
+  }
+}
+
+/** A setup controller that follows the wish, unlike one that only shows the recovery codes. */
+class OfficeFinishSetup extends Controller {
+  static readonly inject = [OfficeTwoFactor] as const;
+  readonly #factor: OfficeTwoFactor;
+  constructor(factor: OfficeTwoFactor) {
+    super();
+    this.#factor = factor;
+  }
+
+  async handle(ctx: HttpContext) {
+    const { code } = (await ctx.input()) as { code: string };
+
+    return (await this.#factor.confirm(code, 'secret')).ok ? this.redirect('/fallback').intended() : { ok: false };
+  }
+}
+
 const OFFICE = { loginRoute: 'office.login', homeRoute: 'office.home', confirmRoute: 'office.confirm' } as const;
 
 const routes = openRoutes((Route) => {
@@ -307,6 +377,34 @@ const routes = openRoutes((Route) => {
   Route.middleware(confirmedSecondFactor({ verify: 'app.verify' }) as never).post('/r/app-confirmed-open', () => 'open');
   Route.middleware(confirmedPassword() as never).post('/r/app-guest-sudo', () => 'open');
   Route.middleware(confirmedPassword({ returnToReferer: true }) as never).post('/r/app-guest-back', () => 'open');
+  const appFactorBack = twoFactor({ setup: 'app.setup', verify: 'app.verify', returnToReferer: true });
+  const appConfirmedBack = confirmedSecondFactor({ verify: 'app.verify', returnToReferer: true });
+  const officeFactorBack = OfficeGuard.twoFactor({ setup: 'office.setup', verify: 'office.verify', returnToReferer: true });
+  const officeConfirmedBack = OfficeGuard.confirmedSecondFactor({ verify: 'office.verify', returnToReferer: true });
+
+  appOnly.middleware(appFactorBack).post('/r/app-factor-form', () => 'app form');
+  appOnly.middleware(appFactorBack).get('/r/app-factor-back', () => 'app back');
+  appOnly.middleware(appConfirmedBack).post('/r/app-confirmed-form', () => 'app form');
+  appOnly.post('/r/app-step-up', AppStepUp);
+  appOnly.post('/r/app-finish-setup', AppFinishSetup);
+  officeOnly.middleware(officeFactorBack).post('/r/office-factor-form', () => 'office form');
+  officeOnly.middleware(officeFactorBack).get('/r/office-factor-back', () => 'office back');
+  officeOnly.middleware(officeConfirmedBack).post('/r/office-confirmed-form', () => 'office form');
+  officeOnly.post('/r/office-step-up', OfficeStepUp);
+  officeOnly.post('/r/office-finish-setup', OfficeFinishSetup);
+  Route.middleware(appFactorBack as never).post('/r/app-factor-open-back', () => 'open');
+  Route.middleware(appConfirmedBack as never).post('/r/app-confirmed-open-back', () => 'open');
+  appOnly
+    .middleware(appBack)
+    .middleware(appConfirmedBack)
+    .post('/r/app-stack-form', () => 'stack');
+  const appGuestBack = Route.middleware(authenticate({ returnToReferer: true }));
+  const officeGuestBack = Route.middleware(OfficeGuard.authenticate({ ...OFFICE, returnToReferer: true }));
+
+  appGuestBack.post('/r/app-guest-form', () => 'app form');
+  appGuestBack.get('/r/app-guest-back', () => 'app back');
+  officeGuestBack.post('/r/office-guest-form', () => 'office form');
+  officeGuestBack.get('/r/office-guest-back', () => 'office back');
   Route.middleware(confirmedPassword({ afterAuthorize: true }) as never)
     .authorize(() => true)
     .post('/r/app-guest-after', () => 'open');
@@ -746,32 +844,50 @@ describe("confirmedPassword({ returnToReferer }): back to the form's page", () =
   });
 });
 
+type Browser = Awaited<ReturnType<typeof signedIn>>;
+
+const other = { app: 'office', office: 'app' } as const;
+
+/** Lets the other guard keep a wish first: it must survive, which shows that the session is still there. */
+async function otherWish(b: Browser, who: Who) {
+  expect(await b.visit(`/r/${other[who]}-page`)).toBe(LOGIN[other[who]]);
+}
+
+const wished = (who: Who, page: string | undefined) => ({ [who]: page, [other[who]]: `/r/${other[who]}-page` });
+
+/** Signed in at `who`, with a second factor that this session has not proven for too long, and an unused recovery code. */
+async function unprovenWithCode(who: Who) {
+  const { browser } = await boot();
+  const b = browser();
+
+  expect(await b.send(who, 'login')).toEqual({ ok: true });
+  const setup = await b.send(who, 'begin');
+
+  expect(await b.send(who, 'confirm', { code: twoFactorCode(setup.secret as string) })).toEqual({ ok: true });
+  const [recoveryCode] = (await b.send(who, 'codes')).codes as string[];
+
+  expect(recoveryCode).toBeDefined();
+  await b.forget(NAMES[who].session.twoFactorAt);
+
+  return { b, recoveryCode: recoveryCode! };
+}
+
+const unproven = async (who: Who) => (await unprovenWithCode(who)).b;
+
+/** A prefetch and a HEAD request to `path` are turned away to `to` and leave the wishes as `expected`. */
+async function lookedAt(b: Browser, path: string, to: string, expected: Record<string, string | undefined>) {
+  for (const [method, headers] of [
+    ['GET', { 'sec-purpose': 'prefetch' }],
+    ['HEAD', {}],
+  ] as const) {
+    const response = await b.formResponse(method, path, headers);
+
+    expect([response.status, response.headers.get('location')], method).toEqual([302, to]);
+    expect(await b.wishes(), `${method} ${path}`).toEqual(expected);
+  }
+}
+
 describe("a form's request that is turned away, and the page wished for earlier", () => {
-  type Browser = Awaited<ReturnType<typeof signedIn>>;
-
-  const other = { app: 'office', office: 'app' } as const;
-
-  /** Lets the other guard keep a wish first: it must survive, which shows that the session is still there. */
-  async function otherWish(b: Browser, who: Who) {
-    expect(await b.visit(`/r/${other[who]}-page`)).toBe(LOGIN[other[who]]);
-  }
-
-  const wished = (who: Who, page: string | undefined) => ({ [who]: page, [other[who]]: `/r/${other[who]}-page` });
-
-  /** Signed in at `who`, with a second factor that this session has not proven for too long. */
-  async function unproven(who: Who) {
-    const { browser } = await boot();
-    const b = browser();
-
-    expect(await b.send(who, 'login')).toEqual({ ok: true });
-    const setup = await b.send(who, 'begin');
-
-    expect(await b.send(who, 'confirm', { code: twoFactorCode(setup.secret as string) })).toEqual({ ok: true });
-    await b.forget(NAMES[who].session.twoFactorAt);
-
-    return b;
-  }
-
   it.each(['app', 'office'] as const)(
     'drops the page of an abandoned GET without returnToReferer, and the confirmation takes its fallback (%s)',
     async (who) => {
@@ -908,19 +1024,6 @@ describe("a form's request that is turned away, and the page wished for earlier"
     expect((await b.wishes()).app).toBeUndefined();
   });
 
-  /** A prefetch and a HEAD request to `path` are turned away to `to` and leave the wishes as `expected`. */
-  async function lookedAt(b: Browser, path: string, to: string, expected: Record<string, string | undefined>) {
-    for (const [method, headers] of [
-      ['GET', { 'sec-purpose': 'prefetch' }],
-      ['HEAD', {}],
-    ] as const) {
-      const response = await b.formResponse(method, path, headers);
-
-      expect([response.status, response.headers.get('location')], method).toEqual([302, to]);
-      expect(await b.wishes(), `${method} ${path}`).toEqual(expected);
-    }
-  }
-
   it.each(['app', 'office'] as const)(
     'leaves the page alone for a prefetch and a HEAD behind confirmedPassword() (%s)',
     async (who) => {
@@ -987,4 +1090,250 @@ describe("a form's request that is turned away, and the page wished for earlier"
       expect(await b.signInTo('app')).toBe('/r/app-page');
     },
   );
+});
+
+describe("returnToReferer behind the second factor: back to the form's page", () => {
+  const both = ['app', 'office'] as const;
+  const guarded = [
+    ['twoFactor', 'factor'],
+    ['confirmedSecondFactor', 'confirmed'],
+  ] as const;
+  const cases = guarded.flatMap(([name, path]) => both.map((who) => [name, who, path] as const));
+
+  /** The verify page's submit with `recoveryCode`: where it goes. */
+  const stepUp = async (b: Browser, who: Who, recoveryCode: string) =>
+    (await b.call('POST', `/r/${who}-step-up`, { recoveryCode })).headers.get('location');
+
+  it.each(cases)("remembers the form's page when %s() asks for the factor (%s)", async (_name, who, path) => {
+    const b = await unproven(who);
+
+    await otherWish(b, who);
+    expect(await b.form('POST', `/r/${who}-${path}-form`, { referer: `${base}/r/${who}-page?tab=2` })).toBe(`/${who}-verify`);
+    expect(await b.wishes()).toEqual(wished(who, `/r/${who}-page?tab=2`));
+  });
+
+  it.each(both)("comes back to the form's page after the step-up (%s)", async (who) => {
+    const { b, recoveryCode } = await unprovenWithCode(who);
+
+    await otherWish(b, who);
+    expect(await b.form('POST', `/r/${who}-confirmed-form`, { referer: `${base}/r/${who}-page?tab=2` })).toBe(`/${who}-verify`);
+    expect(await stepUp(b, who, recoveryCode)).toBe(`/r/${who}-page?tab=2`);
+    expect(await b.wishes()).toEqual(wished(who, undefined));
+    expect((await b.formResponse('POST', `/r/${who}-confirmed-form`)).status).toBe(200);
+  });
+
+  it.each(both)("comes back to the form's page after a setup whose controller follows intended() (%s)", async (who) => {
+    const { browser } = await boot();
+    const b = browser();
+
+    expect(await b.send(who, 'login')).toEqual({ ok: true });
+    await otherWish(b, who);
+    expect(await b.form('POST', `/r/${who}-factor-form`, { referer: `${base}/r/${who}-page?tab=2` })).toBe(`/${who}-setup`);
+    const { secret } = await b.send(who, 'begin');
+    const done = await b.call('POST', `/r/${who}-finish-setup`, { code: twoFactorCode(secret as string) });
+
+    expect(done.headers.get('location')).toBe(`/r/${who}-page?tab=2`);
+    expect(await b.wishes()).toEqual(wished(who, undefined));
+  });
+
+  it.each(both)('never comes back to the page that answers (%s)', async (who) => {
+    const b = await unproven(who);
+
+    await otherWish(b, who);
+    for (const path of ['factor', 'confirmed'])
+      for (const answering of [`/${who}-verify?x=1`, `/${who}-%76erify`]) {
+        expect(await b.visit(`/r/${who}-confirmed?from=link`)).toBe(`/${who}-verify`);
+        expect(await b.wishes()).toEqual(wished(who, `/r/${who}-confirmed?from=link`));
+        expect(await b.form('POST', `/r/${who}-${path}-form`, { referer: `${base}${answering}` })).toBe(`/${who}-verify`);
+        expect(await b.wishes(), `${path} ${answering}`).toEqual(wished(who, undefined));
+      }
+
+    const without = await signedIn(who);
+
+    await otherWish(without, who);
+    expect(await without.visit(`/r/${who}-factor`)).toBe(`/${who}-setup`);
+    expect(await without.wishes()).toEqual(wished(who, `/r/${who}-factor`));
+    expect(await without.form('POST', `/r/${who}-factor-form`, { referer: `${base}/${who}-setup` })).toBe(`/${who}-setup`);
+    expect(await without.wishes()).toEqual(wished(who, undefined));
+  });
+
+  it.each(both)('keeps the setup page as the way back when only the proof is missing (%s)', async (who) => {
+    const b = await unproven(who);
+
+    await otherWish(b, who);
+    expect(await b.form('POST', `/r/${who}-factor-form`, { referer: `${base}/${who}-setup` })).toBe(`/${who}-verify`);
+    expect(await b.wishes()).toEqual(wished(who, `/${who}-setup`));
+  });
+
+  it.each(both)('drops the older page without a usable Referer (%s)', async (who) => {
+    const { b, recoveryCode } = await unprovenWithCode(who);
+    const unusable: Record<string, string>[] = [
+      { referer: 'https://evil.example/r/x' },
+      { referer: `${base}/r/${who}-page`, 'sec-fetch-site': 'cross-site' },
+      {},
+    ];
+
+    await otherWish(b, who);
+    for (const path of ['factor', 'confirmed'])
+      for (const headers of unusable) {
+        expect(await b.visit(`/r/${who}-confirmed?from=link`)).toBe(`/${who}-verify`);
+        expect(await b.wishes()).toEqual(wished(who, `/r/${who}-confirmed?from=link`));
+        expect(await b.form('POST', `/r/${who}-${path}-form`, headers)).toBe(`/${who}-verify`);
+        expect(await b.wishes(), `${path} ${JSON.stringify(headers)}`).toEqual(wished(who, undefined));
+      }
+
+    expect(await stepUp(b, who, recoveryCode)).toBe('/fallback');
+  });
+
+  it.each(both)('leaves the older page alone for a JSON client, a prefetch and a HEAD (%s)', async (who) => {
+    const b = await unproven(who);
+
+    await otherWish(b, who);
+    expect(await b.visit(`/r/${who}-confirmed?from=link`)).toBe(`/${who}-verify`);
+    const expected = wished(who, `/r/${who}-confirmed?from=link`);
+
+    for (const path of ['factor', 'confirmed']) {
+      const response = await b.formResponse('POST', `/r/${who}-${path}-form`, {
+        accept: 'application/json',
+        referer: `${base}/r/${who}-page`,
+      });
+
+      expect(response.status).toBe(403);
+      expect(await b.wishes()).toEqual(expected);
+    }
+
+    await lookedAt(b, `/r/${who}-factor-back`, `/${who}-verify`, expected);
+    // A visit is remembered as itself, whatever it was sent from.
+    expect(await b.form('GET', `/r/${who}-factor-back`, { referer: `${base}/r/${who}-page` })).toBe(`/${who}-verify`);
+    expect(await b.wishes()).toEqual(wished(who, `/r/${who}-factor-back`));
+  });
+
+  it.each(['/r/app-factor-open-back', '/r/app-confirmed-open-back'])(
+    "remembers the page of a guest's form that reaches %s itself, and the sign-in follows it",
+    async (path) => {
+      const { browser } = await boot();
+      const b = browser();
+
+      expect(await b.visit('/r/app-page')).toBe(LOGIN.app);
+      expect(await b.form('POST', path, { referer: `${base}${LOGIN.app}` })).toBe(LOGIN.app);
+      expect((await b.wishes()).app).toBeUndefined();
+      expect(await b.form('POST', path, { referer: `${base}/r/app-form-page` })).toBe(LOGIN.app);
+      expect((await b.wishes()).app).toBe('/r/app-form-page');
+      expect(await b.signInTo('app')).toBe('/r/app-form-page');
+    },
+  );
+
+  it('asks twice in a stack and comes back twice', async () => {
+    const { b, recoveryCode } = await unprovenWithCode('app');
+    const headers = { referer: `${base}/r/app-page` };
+
+    await b.forget(NAMES.app.session.confirmedAt);
+    expect(await b.form('POST', '/r/app-stack-form', headers)).toBe(confirmPage.app);
+    expect(await b.form('POST', '/r/app-confirm')).toBe('/r/app-page');
+    expect(await b.form('POST', '/r/app-stack-form', headers)).toBe('/app-verify');
+    expect(await stepUp(b, 'app', recoveryCode)).toBe('/r/app-page');
+    expect((await b.formResponse('POST', '/r/app-stack-form', headers)).status).toBe(200);
+  });
+});
+
+describe("authenticate({ returnToReferer }): back to a guest's form", () => {
+  const both = ['app', 'office'] as const;
+  const unusable = (who: Who): Record<string, string>[] => [
+    { referer: 'https://evil.example/r/x' },
+    { referer: `${base}/r/${who}-page`, 'sec-fetch-site': 'cross-site' },
+    {},
+  ];
+
+  async function guestBrowser() {
+    const { browser } = await boot();
+
+    return browser();
+  }
+
+  it.each(both)("comes back to the page of a guest's form after the sign-in (%s)", async (who) => {
+    const b = await guestBrowser();
+
+    const response = await b.formResponse('POST', `/r/${who}-guest-form`, { referer: `${base}/open?topic=2` });
+
+    expect(response.headers.get('location')).toBe(LOGIN[who]);
+    // A browser without a cookie gets a session only when something is written.
+    expect(response.headers.getSetCookie().join()).toContain('marmeon_session=');
+    expect(await b.wishes()).toEqual({ app: undefined, office: undefined, [who]: '/open?topic=2' });
+    expect(await b.signInTo(who)).toBe('/open?topic=2');
+  });
+
+  it.each(both)("comes back after a sign-in that ends on the form's own request (%s)", async (who) => {
+    const b = await guestBrowser();
+
+    expect(await b.send(who, 'login')).toEqual({ ok: true });
+    (who === 'app' ? app : office).rows.get(1)!.key = 'ended-elsewhere';
+    expect(await b.form('POST', `/r/${who}-guest-form`, { referer: `${base}/open?topic=2` })).toBe(LOGIN[who]);
+    expect(await b.wishes()).toEqual({ app: undefined, office: undefined, [who]: '/open?topic=2' });
+    expect(await b.signInTo(who)).toBe('/open?topic=2');
+  });
+
+  it.each(both)('lets the form replace the page kept earlier (%s)', async (who) => {
+    const b = await guestBrowser();
+
+    await otherWish(b, who);
+    expect(await b.visit(`/r/${who}-page`)).toBe(LOGIN[who]);
+    expect(await b.wishes()).toEqual(wished(who, `/r/${who}-page`));
+    expect(await b.form('POST', `/r/${who}-guest-form`, { referer: `${base}/open?topic=2` })).toBe(LOGIN[who]);
+    expect(await b.wishes()).toEqual(wished(who, '/open?topic=2'));
+    expect(await b.signInTo(who)).toBe('/open?topic=2');
+  });
+
+  it.each(both)('drops it without a usable Referer (%s)', async (who) => {
+    for (const headers of unusable(who)) {
+      const b = await guestBrowser();
+
+      await otherWish(b, who);
+      expect(await b.visit(`/r/${who}-page`)).toBe(LOGIN[who]);
+      expect(await b.wishes()).toEqual(wished(who, `/r/${who}-page`));
+      expect(await b.form('POST', `/r/${who}-guest-form`, headers)).toBe(LOGIN[who]);
+      expect(await b.wishes(), JSON.stringify(headers)).toEqual(wished(who, undefined));
+      expect(await b.signInTo(who)).toBe(`/${who}-home`);
+    }
+  });
+
+  it.each(both)('never comes back to the login page (%s)', async (who) => {
+    const b = await guestBrowser();
+
+    await otherWish(b, who);
+    for (const login of [`${LOGIN[who]}?x=1`, LOGIN[who].replace('login', '%6Cogin')]) {
+      expect(await b.visit(`/r/${who}-page`)).toBe(LOGIN[who]);
+      expect(await b.wishes()).toEqual(wished(who, `/r/${who}-page`));
+      expect(await b.form('POST', `/r/${who}-guest-form`, { referer: `${base}${login}` })).toBe(LOGIN[who]);
+      expect(await b.wishes(), login).toEqual(wished(who, undefined));
+    }
+  });
+
+  it.each(both)('leaves the page kept earlier alone for a JSON client, a prefetch and a HEAD (%s)', async (who) => {
+    const b = await guestBrowser();
+
+    await otherWish(b, who);
+    expect(await b.visit(`/r/${who}-page`)).toBe(LOGIN[who]);
+    const expected = wished(who, `/r/${who}-page`);
+    const response = await b.formResponse('POST', `/r/${who}-guest-form`, {
+      accept: 'application/json',
+      referer: `${base}/open`,
+    });
+
+    expect(response.status).toBe(401);
+    expect(await b.wishes()).toEqual(expected);
+    await lookedAt(b, `/r/${who}-guest-back`, LOGIN[who], expected);
+    // A visit is remembered as itself, whatever it was sent from.
+    expect(await b.form('GET', `/r/${who}-guest-back`, { referer: `${base}/open` })).toBe(LOGIN[who]);
+    expect(await b.wishes()).toEqual(wished(who, `/r/${who}-guest-back`));
+  });
+
+  it.each(both)('remembers nothing for a signed-in user (%s)', async (who) => {
+    const b = await guestBrowser();
+
+    expect(await b.send(who, 'login')).toEqual({ ok: true });
+    const response = await b.formResponse('POST', `/r/${who}-guest-form`, { referer: `${base}/open` });
+
+    expect(response.status).toBe(200);
+    expect(await b.wishes()).toEqual({ app: undefined, office: undefined });
+  });
 });

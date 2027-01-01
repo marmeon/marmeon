@@ -237,12 +237,12 @@ function ownOptions(name: string, kind: Kind, given: unknown): Readonly<Record<s
         : maxAge;
   }
 
-  if (kind === 'confirmedPassword') {
+  if (kind !== 'guest') {
     const returnToReferer = (given as Record<string, unknown>).returnToReferer;
 
     if (returnToReferer !== undefined) {
       if (typeof returnToReferer !== 'boolean')
-        throw new TypeError(`Guard slot '${name}'.confirmedPassword({ returnToReferer }) takes true or false.`);
+        throw new TypeError(`Guard slot '${name}'.${kind}({ returnToReferer }) takes true or false.`);
       options.returnToReferer = returnToReferer;
     }
   }

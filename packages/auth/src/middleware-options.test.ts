@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { confirmedPassword } from './middleware.ts';
+import { authenticate, confirmedPassword } from './middleware.ts';
+import { confirmedSecondFactor, twoFactor } from './two-factor/index.ts';
 
 describe('confirmedPassword() options', () => {
   it('refuses the old `seconds` for an untyped caller instead of using the default window', () => {
@@ -34,5 +35,19 @@ describe('confirmedPassword() options', () => {
       );
     expect(() => confirmedPassword({ afterAuthorize: true })).not.toThrow();
     expect(() => confirmedPassword({ afterAuthorize: false })).not.toThrow();
+  });
+});
+
+describe.each([
+  ['authenticate', (returnToReferer: never) => authenticate({ returnToReferer })],
+  ['twoFactor', (returnToReferer: never) => twoFactor({ setup: 'a', verify: 'b', returnToReferer })],
+  ['confirmedSecondFactor', (returnToReferer: never) => confirmedSecondFactor({ verify: 'b', returnToReferer })],
+])('%s() options', (name, make) => {
+  it('takes true or false for returnToReferer, and nothing else', () => {
+    for (const value of ['yes', 1, null])
+      expect(() => make(value as never), String(value)).toThrow(
+        new TypeError(`${name}({ returnToReferer }) takes true or false.`),
+      );
+    for (const value of [true, false, undefined]) expect(() => make(value as never), String(value)).not.toThrow();
   });
 });

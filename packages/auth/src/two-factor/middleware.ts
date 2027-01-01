@@ -15,8 +15,9 @@ import {
 import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from '../guard-context.ts';
-import { formMayChangeIntended } from '../intended.ts';
+import { rememberFormPage } from '../intended.ts';
 import { APP_MIDDLEWARE_GUARD, type MiddlewareGuard } from '../middleware.ts';
+import { returnsToReferer } from '../referer-page.ts';
 import { markSessionProof, RequestGuard } from '../request-guard.ts';
 import { idOf, type Authenticated } from '../user.ts';
 import { secondFactorProvenWithin } from './proof.ts';
@@ -33,6 +34,13 @@ export interface TwoFactorMiddlewareOptions<S extends string = string, V extends
   readonly verify: CheckRouteName<V>;
   /** How long a proven second factor counts, a {@link Duration} above zero (a number is seconds); after that the session is asked again. Default: 24 hours. */
   readonly maxAge?: Duration;
+  /**
+   * A form's request — POST, PUT, PATCH, DELETE — comes back, after the factor, to the page of this site it was sent from (its
+   * `Referer`) instead of the fallback. Default `false`; anything but `true` or `false` throws a `TypeError`. See
+   * `docs/authentication.md#back-to-a-forms-page`. After `setup` only if the controller that finishes it calls
+   * `redirect().intended()`.
+   */
+  readonly returnToReferer?: boolean;
   /** Named route of the login page for a request without a user (default `auth.login`) — put `authenticate()` before this middleware, which makes it unreachable. */
   readonly loginRoute?: CheckRouteName<L>;
 }
@@ -41,7 +49,8 @@ export interface TwoFactorMiddlewareOptions<S extends string = string, V extends
  * Opens a route group only to sessions that have proven a second factor: `Route.middleware(authenticate()).middleware(twoFactor({ setup, verify }))`.
  * A user without a factor is sent to `setup`, one whose session has not proven it (a session from before the factor, or older
  * than `maxAge`, 24 hours by default) to `verify`. A visit comes back after `verify`, and after `setup` only if the controller that
- * finishes it calls `redirect().intended()`; a form's request goes to the fallback of the controller that finishes the step.
+ * finishes it calls `redirect().intended()`; a form's request goes to the fallback of the controller that finishes the step, or to
+ * the form's page with `returnToReferer`.
  * JSON clients get 403 with `{ error: 'two_factor_required' }` or `{ error: 'two_factor_unverified' }`. Nobody passes by
  * default: whatever is unclear is refused.
  *
@@ -60,12 +69,13 @@ export function twoFactor<
 export function twoFactorFor(
   whose: MiddlewareGuard,
   loginRoute: string | undefined,
-  options: { readonly setup: string; readonly verify: string; readonly maxAge?: Duration },
+  options: { readonly setup: string; readonly verify: string; readonly maxAge?: Duration; readonly returnToReferer?: boolean },
 ): MiddlewareClass<Authenticated, {}> {
   const maxAgeSeconds = durationToSeconds(options.maxAge ?? DEFAULT_MAX_AGE);
 
   if (!(Number.isFinite(maxAgeSeconds) && maxAgeSeconds > 0))
     throw new Error('twoFactor({ maxAge }) takes a Duration above zero.');
+  const returnToReferer = returnsToReferer('twoFactor', options.returnToReferer);
   const RequireTwoFactor = class {
     // Written out: the generated list cannot name a package guard's context.
     static readonly inject = [whose.context, Session, Router, RequestGuard] as const;
@@ -95,7 +105,7 @@ export function twoFactorFor(
         // of its own and must never fall back to the app's `auth.login`: a browser gets the 401 page.
         if (loginRoute === undefined) throw new HttpError(401, undefined, VARY);
 
-        return this.#redirect(ctx, loginRoute);
+        return this.#redirect(ctx, loginRoute, returnToReferer);
       }
 
       if ((await this.#guard.factors().factors(idOf(user))).length === 0)
@@ -110,18 +120,26 @@ export function twoFactorFor(
 
     #refuse(ctx: HttpContext<Authenticated>, error: 'two_factor_required' | 'two_factor_unverified', route: string): Response {
       if (ctx.expectsJson()) return Response.json({ error }, { status: 403, headers: VARY });
-      // An older wish must not steer where this form's step-up ends. Not in `#redirect()`: a guest is still on the way to theirs.
-      if (formMayChangeIntended(ctx.request, this.#session)) this.#session.forget(this.#guard.names.session.intended);
 
-      return this.#redirect(ctx, route);
+      return this.#redirect(ctx, route, true);
     }
 
-    #redirect(ctx: HttpContext<Authenticated>, route: string): Response {
-      // Only a visit is remembered, to come back to after the factor: not a prefetch, not a form post, not a read-only island request.
+    /** `formDecides`: whether a turned-away form changes the wished page. */
+    #redirect(ctx: HttpContext<Authenticated>, route: string, formDecides: boolean): Response {
+      // A visit is remembered as itself, to come back to after the factor: not a prefetch and not a read-only island request. A form is
+      // decided below.
       if (ctx.request.method === 'GET' && this.#session.started && !this.#session.readOnly && !isPrefetch(ctx.request)) {
         const url = new URL(ctx.request.url);
 
         this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
+      }
+      // A guest is still on the way to their page: without the option their form leaves it.
+      else if (formDecides) {
+        rememberFormPage(ctx.request, this.#session, this.#router, {
+          key: this.#guard.names.session.intended,
+          answer: route,
+          returnToReferer,
+        });
       }
 
       return ownResponse(new Response(null, { status: 302, headers: { location: urlFor(this.#router, route), ...VARY } }));

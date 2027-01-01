@@ -16,8 +16,8 @@ import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from './guard-context.ts';
 import { authenticatedByToken, Gate } from './gate.ts';
-import { formMayChangeIntended } from './intended.ts';
-import { refererPage } from './referer-page.ts';
+import { formMayChangeIntended, rememberFormPage } from './intended.ts';
+import { returnsToReferer } from './referer-page.ts';
 import { refuse } from './guard-stamp.ts';
 import { markNamingMiddleware, markPackageUser, markSessionProof, markTokenMiddleware, RequestGuard } from './request-guard.ts';
 import { AccessTokenStore, isGuardToken, tokenCan, type WithToken } from './tokens.ts';
@@ -29,12 +29,18 @@ const VARY = addVary(undefined, EXPECTS_JSON_VARY);
 export interface AuthenticateOptions<N extends string = string> {
   /** Named route of the login page, where browsers are sent (default `auth.login`). */
   readonly loginRoute?: CheckRouteName<N>;
+  /**
+   * A guest's form — POST, PUT, PATCH, DELETE — comes back, after the sign-in, to the page of this site it was sent from (its
+   * `Referer`); a page kept earlier is dropped. Default `false`: the form remembers nothing and leaves that page. Anything but `true`
+   * or `false` throws a `TypeError`. Not for the sign-out route. See `docs/authentication.md#a-guests-form`.
+   */
+  readonly returnToReferer?: boolean;
 }
 
 /**
  * Only for signed-in users: `Route.middleware(authenticate())` — then `ctx.user` is the user.
  * Others get 401 (JSON clients) or are sent to the login page, which brings them back afterwards
- * (`redirect().intended()`).
+ * (`redirect().intended()`): to the page of a visit, or to a form's page with `returnToReferer`.
  *
  * `authenticate('api')` is the token guard of the stateless `api` group: `Authorization: Bearer <token>`,
  * then `ctx.user` and `ctx.token` (its abilities), and `can()` and the `Gate` ask their policies about the token's user; a policy
@@ -50,7 +56,7 @@ export function authenticate(
 ): MiddlewareClass<{}, Authenticated> | MiddlewareClass<{}, Authenticated & WithToken> {
   if (options === 'api') return tokenGuardFor(undefined);
 
-  return authenticateFor(APP_MIDDLEWARE_GUARD, options.loginRoute ?? 'auth.login');
+  return authenticateFor(APP_MIDDLEWARE_GUARD, options.loginRoute ?? 'auth.login', options);
 }
 
 /**
@@ -69,7 +75,12 @@ export interface MiddlewareGuard {
 export const APP_MIDDLEWARE_GUARD: MiddlewareGuard = { context: GuardContext, name: undefined };
 
 /** `authenticate()` for `whose`: the class is the same, only the context it is injected with and the stamp differ. @internal */
-export function authenticateFor(whose: MiddlewareGuard, loginRoute: string): MiddlewareClass<{}, Authenticated> {
+export function authenticateFor(
+  whose: MiddlewareGuard,
+  loginRoute: string,
+  options: { readonly returnToReferer?: boolean } = {},
+): MiddlewareClass<{}, Authenticated> {
+  const returnToReferer = returnsToReferer('authenticate', options.returnToReferer);
   const Authenticate = class {
     /** Read by `marmeon check`: a guest never gets past. See docs/middleware.md#declaring-what-a-middleware-ensures. */
     static readonly ensures = ['authenticated'] as const;
@@ -102,12 +113,20 @@ export function authenticateFor(whose: MiddlewareGuard, loginRoute: string): Mid
       }
 
       if (ctx.expectsJson()) return Response.json({ message: 'Unauthenticated.' }, { status: 401, headers: VARY });
-      // A prefetch (a hovered link) is not where the guest wanted to go — only a visit is remembered (an island's request,
-      // read-only, is no visit either: it gets its `unauthorized` fallback).
+      // A visit is remembered as itself, but a prefetch (a hovered link) is not where the guest wanted to go, and an island's read-only
+      // request is no visit either: it gets its `unauthorized` fallback. A form is decided below.
       if (ctx.request.method === 'GET' && this.#session.started && !this.#session.readOnly && !isPrefetch(ctx.request)) {
         const url = new URL(ctx.request.url);
 
         this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
+      }
+      // Without the option a guest's form leaves the page they are on the way to.
+      else if (returnToReferer) {
+        rememberFormPage(ctx.request, this.#session, this.#router, {
+          key: this.#guard.names.session.intended,
+          answer: loginRoute,
+          returnToReferer,
+        });
       }
 
       return ownResponse(new Response(null, { status: 302, headers: { location: urlFor(this.#router, loginRoute), ...VARY } }));
@@ -218,10 +237,7 @@ export function confirmedPasswordFor(
 
   if (maxAgeSeconds !== undefined && !(Number.isFinite(maxAgeSeconds) && maxAgeSeconds > 0))
     throw new TypeError('confirmedPassword({ maxAge }) takes a Duration above zero.');
-  // An untyped `'yes'` must not switch the option on silently.
-  if (options.returnToReferer !== undefined && typeof options.returnToReferer !== 'boolean')
-    throw new TypeError('confirmedPassword({ returnToReferer }) takes true or false.');
-  const returnToReferer = options.returnToReferer === true;
+  const returnToReferer = returnsToReferer('confirmedPassword', options.returnToReferer);
 
   // An untyped `'yes'` must not silently pick an order.
   if (options.afterAuthorize !== undefined && typeof options.afterAuthorize !== 'boolean')
@@ -240,18 +256,6 @@ export function confirmedPasswordFor(
       this.#session = session;
       this.#router = router;
       this.#request = request;
-    }
-
-    /** Whether the router answers the page with the confirmation route, however its path is spelled (`/%63onfirm`, an optional parameter). */
-    #isConfirmPage(page: string): boolean {
-      try {
-        const claim = this.#router.claimedBy(decodeURI(page.split('?', 1)[0]!));
-
-        return claim?.by === 'route' && claim.route.routeName === confirmRoute;
-      } catch {
-        // A path that cannot be decoded cannot be judged: it is not kept as the way back.
-        return true;
-      }
     }
 
     async handle(ctx: HttpContext<Authenticated>, next: Next<{}>): Promise<Response> {
@@ -276,14 +280,12 @@ export function confirmedPasswordFor(
           const url = new URL(ctx.request.url);
 
           this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
-        } else if (!keepsWish && formMayChangeIntended(ctx.request, this.#session)) {
-          const key = this.#guard.names.session.intended;
-          const page = returnToReferer ? refererPage(ctx.request) : undefined;
-
-          // An older wish (an abandoned GET, which a link on another site can plant) must not steer where this form's confirmation
-          // ends. The confirmation page itself is no page to return to: a form sent from it would send the user back to it.
-          if (page === undefined || this.#isConfirmPage(page)) this.#session.forget(key);
-          else this.#session.put(key, page);
+        } else if (!keepsWish) {
+          rememberFormPage(ctx.request, this.#session, this.#router, {
+            key: this.#guard.names.session.intended,
+            answer: confirmRoute,
+            returnToReferer,
+          });
         }
 
         return ownResponse(

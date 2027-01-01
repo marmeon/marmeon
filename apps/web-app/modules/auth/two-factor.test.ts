@@ -389,6 +389,63 @@ describe('two-factor authentication', () => {
         .assertRedirect();
       await app.assertDatabaseHas('email_changes', { user_id: ada.id, email: 'new@example.com' });
     });
+
+    it('brings a form back to its page once the factor is proven', async () => {
+      const forms = [
+        ['post', '/settings/tokens', 'http://localhost/settings/tokens', '/settings/tokens'],
+        ['put', '/settings/email', 'http://localhost/settings/security', '/settings/security'],
+      ] as const;
+
+      for (const [method, path, referer, page] of forms) {
+        const { as } = await passwordOnly();
+        await as()[method](path, { headers: { referer } }).assertRedirect('/settings/two-factor/verify');
+        await as()
+          .post('/settings/two-factor/verify', { form: { code: twoFactorCode(KEY) } })
+          .assertRedirect(page);
+      }
+    });
+
+    it('comes back twice when the password window closed as well', async () => {
+      const { cookie } = await passwordOnly();
+      app.travel({ minutes: 16 });
+      const headers = { referer: 'http://localhost/settings/tokens' };
+      await app.withCookie(SESSION, cookie).post('/settings/tokens', { headers }).assertRedirect('/confirm-password');
+      const confirmed = await app
+        .withCookie(SESSION, cookie)
+        .post('/confirm-password', { form: { password: 'password' } })
+        .assertRedirect('/settings/tokens');
+      const renewed = confirmed.cookie(SESSION) ?? cookie;
+      await app.withCookie(SESSION, renewed).post('/settings/tokens', { headers }).assertRedirect('/settings/two-factor/verify');
+      await app
+        .withCookie(SESSION, renewed)
+        .post('/settings/two-factor/verify', { form: { code: twoFactorCode(KEY, inSeconds(16 * 60)) } })
+        .assertRedirect('/settings/tokens');
+    });
+
+    it('brings the form for a new address back to its page after the password', async () => {
+      const { cookie } = await passwordOnly();
+      app.travel({ minutes: 16 });
+      // The query tells the form's page from the confirmation's own fallback, the security page without one.
+      const page = '/settings/security?from=email';
+      await app
+        .withCookie(SESSION, cookie)
+        .put('/settings/email', { headers: { referer: `http://localhost${page}` } })
+        .assertRedirect('/confirm-password');
+      await app
+        .withCookie(SESSION, cookie)
+        .post('/confirm-password', { form: { password: 'password' } })
+        .assertRedirect(page);
+    });
+
+    it('ends on the fallback when the form came from another origin', async () => {
+      const { as } = await passwordOnly();
+      await as()
+        .post('/settings/tokens', { headers: { referer: 'https://evil.example/settings/tokens' } })
+        .assertRedirect('/settings/two-factor/verify');
+      await as()
+        .post('/settings/two-factor/verify', { form: { code: twoFactorCode(KEY) } })
+        .assertRedirect('/settings/sensitive');
+    });
   });
 
   describe('a page behind the twoFactor() middleware', () => {

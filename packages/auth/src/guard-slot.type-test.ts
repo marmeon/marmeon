@@ -86,6 +86,12 @@ export function twoFactorMiddleware() {
   expectTypeOf(StaffSlot.confirmedSecondFactor({ verify: 'b' })).toEqualTypeOf<
     MiddlewareClass<{ readonly user: EditorUser }, {}>
   >();
+  StaffSlot.twoFactor({ setup: 'a', verify: 'b', returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  StaffSlot.twoFactor({ setup: 'a', verify: 'b', returnToReferer: 'yes' });
+  StaffSlot.confirmedSecondFactor({ verify: 'b', returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  StaffSlot.confirmedSecondFactor({ verify: 'b', returnToReferer: 'yes' });
   // @ts-expect-error a slot made without `twoFactor: true` has no two-factor middleware
   EditorSlot.twoFactor({ setup: 'a', verify: 'b' });
   // @ts-expect-error nor a second-factor confirmation
@@ -97,6 +103,9 @@ export async function slotTypes(gate: Gate) {
   expectTypeOf(EditorSlot.authenticate({ loginRoute: 'editor.login' })).toEqualTypeOf<
     MiddlewareClass<{}, { readonly user: EditorUser }>
   >();
+  EditorSlot.authenticate({ loginRoute: 'editor.login', returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  EditorSlot.authenticate({ loginRoute: 'editor.login', returnToReferer: 'yes' });
   expectTypeOf(EditorSlot.confirmedPassword({ confirmRoute: 'editor.confirm' })).toEqualTypeOf<
     MiddlewareClass<{ readonly user: EditorUser }, {}>
   >();

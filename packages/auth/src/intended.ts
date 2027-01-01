@@ -1,8 +1,10 @@
 import type { Container } from '@marmeon/core';
 import { INTENDED_KEY, IntendedKey } from '@marmeon/http/internal';
+import type { Router } from '@marmeon/router';
 import { Session } from '@marmeon/session';
 import { guardNames } from './guard-names.ts';
 import { RequestGuard } from './guard-stamp.ts';
+import { refererPage } from './referer-page.ts';
 import { guardsThatActed } from './session-keys.ts';
 
 const FORM_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -13,6 +15,37 @@ const FORM_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
  */
 export function formMayChangeIntended(request: Request, session: Session): boolean {
   return FORM_METHODS.has(request.method) && session.started && !session.readOnly;
+}
+
+/** Whether the router answers `page` with the route `name`, however its path is spelled (`/%63onfirm`, an optional parameter). */
+function isPageOf(router: Router, page: string, name: string): boolean {
+  try {
+    const claim = router.claimedBy(decodeURI(page.split('?', 1)[0]!));
+
+    return claim?.by === 'route' && claim.route.routeName === name;
+  } catch {
+    // A path that cannot be decoded cannot be judged: it is not kept as the way back.
+    return true;
+  }
+}
+
+/**
+ * Lets a turned-away form decide the page `key` remembers: the page it was sent from with `returnToReferer`, else none. Ask
+ * `expectsJson()` first; a request that is no form's, or a session that may not change, changes nothing. @internal
+ */
+export function rememberFormPage(
+  request: Request,
+  session: Session,
+  router: Router,
+  { key, answer, returnToReferer }: { readonly key: string; readonly answer: string; readonly returnToReferer: boolean },
+): void {
+  if (!formMayChangeIntended(request, session)) return;
+  const page = returnToReferer ? refererPage(request) : undefined;
+
+  // An older wish (an abandoned GET, which a link on another site can plant) must not steer where this form's step ends. The page
+  // that answers the refusal is no page to return to: a form sent from it would send the user back to it.
+  if (page === undefined || isPageOf(router, page, answer)) session.forget(key);
+  else session.put(key, page);
 }
 
 /** The key of `guard`'s wished page: the app's (`web`) or a package guard's. */

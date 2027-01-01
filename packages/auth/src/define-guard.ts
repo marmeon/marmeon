@@ -193,6 +193,12 @@ export type GuardPasswordBroker<U> = Omit<
 export interface GuardAuthenticateOptions<N extends string = string> {
   /** Named route of the guard's login page, where browsers are sent. Required: the app's `auth.login` is the app's page. */
   readonly loginRoute: CheckRouteName<N>;
+  /**
+   * A guest's form — POST, PUT, PATCH, DELETE — comes back, after the sign-in, to the page of this site it was sent from (its
+   * `Referer`); a page kept earlier is dropped. Default `false`: the form remembers nothing and leaves that page. Anything but `true`
+   * or `false` throws a `TypeError`. Not for the sign-out route. See `docs/authentication.md#a-guests-form`.
+   */
+  readonly returnToReferer?: boolean;
 }
 
 export interface GuardGuestOptions<N extends string = string> {
@@ -226,11 +232,24 @@ export interface GuardTwoFactorOptions<S extends string = string, V extends stri
   readonly verify: CheckRouteName<V>;
   /** How long a proven second factor counts, a {@link Duration} above zero (a number is seconds). Default: 24 hours. */
   readonly maxAge?: Duration;
+  /**
+   * A form's request — POST, PUT, PATCH, DELETE — comes back, after the factor, to the page of this site it was sent from (its
+   * `Referer`) instead of the fallback. Default `false`; anything but `true` or `false` throws a `TypeError`. See
+   * `docs/authentication.md#back-to-a-forms-page`. After `setup` only if the controller that finishes it calls
+   * `redirect().intended()`.
+   */
+  readonly returnToReferer?: boolean;
 }
 
 export interface GuardConfirmedSecondFactorOptions<V extends string = string> {
   /** Named route of the page that asks this session for its second factor. */
   readonly verify: CheckRouteName<V>;
+  /**
+   * A form's request — POST, PUT, PATCH, DELETE — comes back, after the factor, to the page of this site it was sent from (its
+   * `Referer`) instead of the fallback. Default `false`; anything but `true` or `false` throws a `TypeError`. See
+   * `docs/authentication.md#back-to-a-forms-page`.
+   */
+  readonly returnToReferer?: boolean;
 }
 
 /** What the type `TwoFactor` has, for the users of a guard: `U` instead of the app's user. */
@@ -730,7 +749,7 @@ export class Guard {
   }
 
   authenticate(options: GuardAuthenticateOptions): MiddlewareClass<{}, { readonly user: unknown }> {
-    return authenticateFor(this.#acting, this.#route('authenticate', 'loginRoute', options?.loginRoute, true)) as never;
+    return authenticateFor(this.#acting, this.#route('authenticate', 'loginRoute', options?.loginRoute, true), options) as never;
   }
 
   guest(options: GuardGuestOptions): MiddlewareClass<{}, {}> {

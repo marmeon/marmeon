@@ -21,6 +21,7 @@ import {
 } from './define-guard.ts';
 import { can } from './gate.ts';
 import { authenticate, confirmedPassword } from './middleware.ts';
+import { confirmedSecondFactor, twoFactor } from './two-factor/index.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import type { AccessToken, GuardAccessToken, GuardAccessTokens } from './tokens.ts';
 import type { PasswordBroker } from './password-reset.ts';
@@ -112,9 +113,21 @@ defineGuard('office', { users: OfficeUsers });
 defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', settings: { rememberDay: 1 } });
 
 export function guardMiddlewareTypes() {
+  authenticate({ returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  authenticate({ returnToReferer: 'yes' });
+  OfficeGuard.authenticate({ loginRoute: 'office.login', returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  OfficeGuard.authenticate({ loginRoute: 'office.login', returnToReferer: 'yes' });
   confirmedPassword({ returnToReferer: true });
   // @ts-expect-error the option is a boolean
   confirmedPassword({ returnToReferer: 'yes' });
+  twoFactor({ setup: 'a', verify: 'b', returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  twoFactor({ setup: 'a', verify: 'b', returnToReferer: 'yes' });
+  confirmedSecondFactor({ verify: 'b', returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  confirmedSecondFactor({ verify: 'b', returnToReferer: 'yes' });
   expectTypeOf(OfficeGuard.authenticate({ loginRoute: 'office.login' })).toEqualTypeOf<
     MiddlewareClass<{}, { readonly user: OfficeUser }>
   >();
@@ -161,6 +174,12 @@ export async function twoFactorTypes(factor: GuardTwoFactor<OfficeUser>) {
   TwoFactorGuard.twoFactor({ setup: 'a', verify: 'b', loginRoute: 'c' });
   // @ts-expect-error the guard's login page is `authenticate()`'s to send to
   TwoFactorGuard.confirmedSecondFactor({ verify: 'b', loginRoute: 'c' });
+  TwoFactorGuard.twoFactor({ setup: 'a', verify: 'b', returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  TwoFactorGuard.twoFactor({ setup: 'a', verify: 'b', returnToReferer: 'yes' });
+  TwoFactorGuard.confirmedSecondFactor({ verify: 'b', returnToReferer: true });
+  // @ts-expect-error the option is a boolean
+  TwoFactorGuard.confirmedSecondFactor({ verify: 'b', returnToReferer: 'yes' });
 }
 
 export function aGuardWithoutTwoFactorHasNone() {
