@@ -6,9 +6,12 @@ import {
   isNamespace,
   isViewName,
   missingEntryError,
+  PACKAGE_ENTRIES_FILE,
+  packageEntriesText,
   packageJsonText,
   type PackageSurface,
   packageSurfaces,
+  ssrEntryName,
   workspaceRoot,
 } from '@marmeon/core/internal';
 import { parseSync } from 'oxc-parser';
@@ -298,9 +301,6 @@ export function packageScan(
   };
 }
 
-/** The file that tells the server which manifest key starts each package entry and holds each package page (docs/vite.md#building). */
-export const ENTRIES_FILE = '.vite/marmeon-entries.json';
-
 /** The packages whose entry the client build takes as an input of its own. */
 export function entryPackages(packages: readonly PackageSurface[]): PackageSurface[] {
   return packages.filter((surface) => surface.entry !== undefined);
@@ -363,7 +363,7 @@ export function serverInputs(
     const file = serverEntries.get(surface.namespace);
 
     if (file === undefined) throw new Error(`${surface.package} has no server entry for the build.`);
-    input[`ssr-${surface.namespace}`] = entryModuleId(surface, file, 'server', root);
+    input[ssrEntryName(surface.namespace)] = entryModuleId(surface, file, 'server', root);
   }
 
   return input;
@@ -392,14 +392,14 @@ export function entriesFile(root: () => string, packages: () => readonly Package
         }
       }
 
-      const entries: Record<string, { client: string }> = {};
+      const entries: Record<string, string> = {};
       const pages: Record<string, string> = {};
 
       for (const surface of [...withEntry].sort((a, b) => (a.namespace < b.namespace ? -1 : 1))) {
         const client = keys.get(moduleId(surface.entry!.client));
 
         if (client === undefined) this.error(`${surface.package} has a client entry that the build left out.`);
-        entries[surface.namespace] = { client };
+        entries[surface.namespace] = client;
         for (const [view, file] of Object.entries(surface.views)) {
           const key = keys.get(moduleId(file));
 
@@ -409,8 +409,8 @@ export function entriesFile(root: () => string, packages: () => readonly Package
 
       this.emitFile({
         type: 'asset',
-        fileName: ENTRIES_FILE,
-        source: `${JSON.stringify({ format: 1, entries, pages }, null, 2)}\n`,
+        fileName: PACKAGE_ENTRIES_FILE,
+        source: packageEntriesText({ entries, pages }),
       });
     },
   };

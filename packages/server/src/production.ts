@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isNamespace, withCode } from '@marmeon/core/internal';
+import { PACKAGE_ENTRIES_FILE, type PackageEntries, parsePackageEntries, ssrEntryName, withCode } from '@marmeon/core/internal';
 import type { SsrRender } from '@marmeon/http';
 import { packageTemplate } from './documents.ts';
 import { assetPreloads, baseOf, parseManifest, type ViteManifest } from './preloads.ts';
@@ -38,7 +38,11 @@ export async function createProductionRenderer({
   const { render } = (await import(pathToFileURL(join(root, ssrBundle)).href)) as { render: SsrRender };
 
   // Without package entries this file is absent: one document, preloaded from every entry of the manifest.
-  const entries = await readEntries(join(root, clientDir, ENTRIES_FILE), `${clientDir}/${ENTRIES_FILE}`, manifest);
+  const entries = await readEntries(
+    join(root, clientDir, PACKAGE_ENTRIES_FILE),
+    `${clientDir}/${PACKAGE_ENTRIES_FILE}`,
+    manifest,
+  );
   const packages = new Map<string, EntryDocumentOptions>();
   const appEntry = entries === undefined ? undefined : 'index.html';
 
@@ -46,20 +50,17 @@ export async function createProductionRenderer({
     if (!Object.hasOwn(manifest!, 'index.html'))
       throw entryError(`${clientDir}/.vite/manifest.json has no chunk for index.html.`);
     for (const [namespace, client] of Object.entries(entries.entries)) {
-      const file = join(root, dirname(ssrBundle), `ssr-${namespace}.js`);
+      const bundle = join(dirname(ssrBundle), `${ssrEntryName(namespace)}.js`);
+      const file = join(root, bundle);
       const found = await stat(file).then(
         (info) => info.isFile(),
         () => false,
       );
 
-      if (!found)
-        throw entryError(
-          `${join(dirname(ssrBundle), `ssr-${namespace}.js`)} is missing for the package entry "${namespace}" — run \`marmeon build\` again.`,
-        );
+      if (!found) throw entryError(`${bundle} is missing for the package entry "${namespace}" — run \`marmeon build\` again.`);
       const { render: packageRender } = (await import(pathToFileURL(file).href)) as { render?: unknown };
 
-      if (typeof packageRender !== 'function')
-        throw entryError(`${join(dirname(ssrBundle), `ssr-${namespace}.js`)} does not export \`render\`.`);
+      if (typeof packageRender !== 'function') throw entryError(`${bundle} does not export \`render\`.`);
       const pages = Object.fromEntries(Object.entries(entries.pages).filter(([view]) => view.startsWith(`${namespace}::`)));
       const preloads = assetPreloads(manifest!, { base, entry: client, pages });
       const document = packageTemplate({
@@ -87,70 +88,24 @@ export async function createProductionRenderer({
   });
 }
 
-/** Where the build lists the package entries and pages, below the client directory. */
-const ENTRIES_FILE = '.vite/marmeon-entries.json';
-
 function entryError(message: string): Error {
   return new Error(withCode('H16', message));
 }
 
-interface Entries {
-  readonly entries: Readonly<Record<string, string>>;
-  readonly pages: Readonly<Record<string, string>>;
-}
-
-/**
- * The package entries the build recorded, or `undefined` for a build without any. Anything but the exact format stops the boot: an
- * unknown `format`, a namespace that is none, a key the manifest lacks.
- */
-async function readEntries(path: string, where: string, manifest: ViteManifest | undefined): Promise<Entries | undefined> {
+/** The package entries the build recorded, or `undefined` for a build without any. A file `parsePackageEntries` refuses stops the boot. */
+async function readEntries(path: string, where: string, manifest: ViteManifest | undefined): Promise<PackageEntries | undefined> {
   const text = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return undefined;
     throw error;
   });
 
   if (text === undefined) return undefined;
-  const invalid = () =>
-    entryError(
-      `${where} is not a list of package entries this server reads — run \`marmeon build\` again with the same version of Marmeon.`,
-    );
-  const json = parseJson(text);
 
-  if (typeof json !== 'object' || json === null || Array.isArray(json)) throw invalid();
-  const { format, entries, pages } = json as Record<string, unknown>;
-
-  if (format !== 1) throw invalid();
-  if (!isRecord(entries) || !isRecord(pages)) throw invalid();
-  if (!manifest) throw entryError(`${where} needs the build's .vite/manifest.json, which is missing.`);
-  const clients: Record<string, string> = {};
-
-  for (const [namespace, entry] of Object.entries(entries)) {
-    const client = isRecord(entry) ? entry.client : undefined;
-
-    if (!isNamespace(namespace) || typeof client !== 'string') throw invalid();
-    if (!Object.hasOwn(manifest, client))
-      throw entryError(
-        `${where} names a client entry for "${namespace}" that .vite/manifest.json does not have — run \`marmeon build\` again.`,
-      );
-    clients[namespace] = client;
-  }
-
-  const keys: Record<string, string> = {};
-
-  for (const [view, key] of Object.entries(pages)) {
-    const at = view.indexOf('::');
-
-    if (at === -1 || typeof key !== 'string' || !Object.hasOwn(clients, view.slice(0, at))) throw invalid();
-    if (!Object.hasOwn(manifest, key))
-      throw entryError(`${where} lists a page that .vite/manifest.json does not have — run \`marmeon build\` again.`);
-    keys[view] = key;
-  }
-
-  return { entries: clients, pages: keys };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  return parsePackageEntries(text, {
+    where,
+    hasChunk: manifest && ((key) => Object.hasOwn(manifest, key)),
+    refuse: entryError,
+  });
 }
 
 /** The parsed `text`, or `undefined` — which `parseManifest` then rejects with its message. */
