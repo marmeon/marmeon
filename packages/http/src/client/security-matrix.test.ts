@@ -228,6 +228,7 @@ const probeVisit = (url: string): PendingVisit => ({
   layer: false,
   keeps: false,
   leaving: () => true,
+  ignored: [],
   url,
   partial: false,
   takes: true,

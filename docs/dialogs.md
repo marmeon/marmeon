@@ -206,9 +206,9 @@ deferred props and islands are not asked for again. Forward opens the layer agai
 when the layer was opened right over what is beneath, and replaces the entry otherwise.
 
 A layer with unsaved changes asks before it closes, as a page does before the user leaves it, also when the server closes it
-with `closeLayer()` and the request did not ask about it before it went. The
-[navigation](navigation.md#leaving-with-unsaved-changes) page explains the guard. A visit to another page takes every layer off the
-screen, and signing out drops them with the pages.
+with `closeLayer()` and the request did not ask about it before it went. So does a visit that mounts the dialog anew, such
+as a partial reload without `preserveState`. The [navigation](navigation.md#leaving-with-unsaved-changes) page explains the
+guard. A visit to another page takes every layer off the screen, and signing out drops them with the pages.
 
 ## The frame
 

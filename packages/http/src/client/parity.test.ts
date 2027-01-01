@@ -475,6 +475,79 @@ describe('the asset-version reload — cancelable; signing in or out is not', ()
     expect(win.loads).toEqual(['assign https://app.test/people']);
   });
 
+  it('a partial reload that asked before it went asks no second time for a new build — it loads', async () => {
+    const asked: ConfirmRequest[] = [];
+    const { win, navigator } = tab(page('/users/1'), { confirm: async (request) => (asked.push(request), true) });
+    let askedAtRequest = 0;
+
+    navigator.use(guard).add({ message: 'Unsaved changes — leave?' });
+    win.handler = () => {
+      askedAtRequest = asked.length;
+
+      return versionConflict('/users/1');
+    };
+
+    await navigator.visit('/users/1', { only: ['activity'] });
+    expect(askedAtRequest).toBe(1);
+    expect(asked.length).toBe(1);
+    expect(win.loads).toEqual(['assign https://app.test/users/1']);
+  });
+
+  it('under a dialog with its own guard, a new build asks about the dialog only — the page’s was asked before', async () => {
+    const asked: ConfirmRequest[] = [];
+    const { win, navigator } = tab(page('/users/1'), { confirm: async (request) => (asked.push(request), true) });
+
+    win.handler = () => pageResponse({ ...page('/users/1/edit'), layer: { key: 'edit', base: '/users/1' } });
+    await navigator.visit('/users/1/edit', { layer: true });
+    navigator.use(guard).add({ message: 'Page.' });
+    navigator.use(guard).add({ message: 'Dialog.', layer: navigator.layers[0]! });
+    win.handler = () => versionConflict('/users/1');
+    await navigator.visit('/users/1', { only: ['activity'] });
+    expect(asked.map((request) => request.message)).toEqual(['Page.', 'Dialog.']);
+    expect(win.loads).toEqual(['assign https://app.test/users/1']);
+  });
+
+  it('after a postponed build, a plain GET from a dialog asks about the page beneath — Stay loads nothing', async () => {
+    const asked: ConfirmRequest[] = [];
+    const { win, navigator } = tab(page('/users/1'), { confirm: async (request) => (asked.push(request), false) });
+
+    win.handler = () => pageResponse({ ...page('/users/1/edit'), layer: { key: 'edit', base: '/users/1' } });
+    await navigator.visit('/users/1/edit', { layer: true });
+    navigator.on('version', (event) => event.preventDefault());
+    win.handler = () => versionConflict('/users/1');
+    await navigator.reload({ only: ['activity'], async: true });
+    expect(navigator.newVersion).toBe('https://app.test/users/1');
+    navigator.use(guard).add({ message: 'Page.' });
+    expect(await navigator.layers[0]!.visit('/users/1/links')).toBeUndefined();
+    expect(asked.map((request) => request.message)).toEqual(['Page.']);
+    expect(win.loads).toEqual([]);
+  });
+
+  it('after a postponed build, a partial reload asks once and loads', async () => {
+    const asked: ConfirmRequest[] = [];
+    const { win, navigator } = tab(page('/users/1'), { confirm: async (request) => (asked.push(request), true) });
+
+    navigator.on('version', (event) => event.preventDefault());
+    win.handler = () => versionConflict('/users/1');
+    await navigator.reload({ only: ['activity'], async: true });
+    navigator.use(guard).add({ message: 'Unsaved changes — leave?' });
+    await navigator.visit('/users/1', { only: ['activity'] });
+    expect(asked).toHaveLength(1);
+    expect(win.loads).toEqual(['assign https://app.test/users/1']);
+  });
+
+  it('a partial reload that passes its own guard asks nothing for a new build — it loads', async () => {
+    const asked: ConfirmRequest[] = [];
+    const { win, navigator } = tab(page('/users/1'), { confirm: async (request) => (asked.push(request), false) });
+    const own = { message: 'Own.' };
+
+    navigator.use(guard).add(own);
+    win.handler = () => versionConflict('/users/1');
+    await navigator.visit('/users/1', { only: ['activity'], ignoreGuards: [own] });
+    expect(asked).toEqual([]);
+    expect(win.loads).toEqual(['assign https://app.test/users/1']);
+  });
+
   it('signing out with unsaved changes never asks — the full load wins over the guard', async () => {
     const asked: ConfirmRequest[] = [];
     const { win, navigator } = tab(page('/users/1'), { confirm: async (request) => (asked.push(request), false) });

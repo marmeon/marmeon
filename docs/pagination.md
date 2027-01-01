@@ -301,7 +301,8 @@ export default function Feed({ notes }: PageProps<FeedController>) {
 ```
 
 A paginator merges its `data` and takes the new `meta`, and `matchOn('data.id')` keeps an item from showing twice. `preserveUrl`
-keeps the list's URL in the address bar, so a reload starts at the top. Without JavaScript the link is a plain link to the next
+keeps the list's URL in the address bar, so a reload starts at the top. `preserveState` keeps what the user typed on the page.
+Without JavaScript the link is a plain link to the next
 page. The [deferred props](deferred-props.md#merged-props) page explains merging, and infinite scroll with `<WhenVisible always>`.
 
 ## Reloads replace, load more appends
@@ -310,7 +311,7 @@ Whether a reload merges depends on where it comes from, never on what it brings:
 
 | Reload | Merged props |
 | --- | --- |
-| "Load more": a visit or reload with `query` or `data`, such as `<Link query={{ cursor }} only preserveUrl>` | appended |
+| "Load more": a visit or reload with `query` or `data`, such as `<Link query={{ cursor }} only preserveUrl preserveState>` | appended |
 | A revalidation: the reload after an [action](actions.md#reloading-after-an-action), a live update, a reload on Back | replaced |
 | A visit with `reset: ['notes']`, such as a new sort or filter, which is another list | replaced |
 | `useQueryState()` | replaced, for the props of `only` |

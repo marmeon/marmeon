@@ -51,13 +51,20 @@ export class Guards {
    * off the screen — a promise only when something is asked, so a visit nobody guards starts at once.
    * @internal
    */
-  check({ options: { ignoreGuards }, keeps, leaving }: PendingVisit): boolean | Promise<boolean> {
-    return (
-      keeps ||
-      ignoreGuards === true ||
-      this.blocking(leaving, ignoreGuards).length === 0 ||
-      this.#core.mayLeave(leaving, ignoreGuards)
-    );
+  check(visit: PendingVisit): boolean | Promise<boolean> {
+    const {
+      options: { ignoreGuards },
+      leaving,
+    } = visit;
+
+    if (ignoreGuards === true || visit.ignored === true) return true;
+    const blocking = this.blocking(leaving, ignoreGuards);
+
+    if (blocking.length === 0) return true;
+    // Exactly those the question is about: the visit does not ask about them again.
+    visit.ignored = [...visit.ignored, ...blocking];
+
+    return this.#core.mayLeave(leaving, ignoreGuards);
   }
 
   /**

@@ -23,6 +23,7 @@ import { actionHost } from './action-host.ts';
 import { defineFeature } from './feature.ts';
 import { prefetch } from './features/prefetch.ts';
 import { guard } from './features/guard.ts';
+import { hooks } from './features/hooks.ts';
 
 /** Flash, state attributes, the navigation guard and confirm in the client core. */
 
@@ -814,7 +815,9 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
             ...dialog('/users/1/other'),
             layer: { key: '/users/1/edit', base: '/users/1' },
           });
-        await layer.visit('/users/1/edit', { only: ['x'] });
+        const sent = win.requests.length;
+
+        await layer.visit('/users/1/edit', { only: ['x'], preserveState: true });
         expect(asked).toHaveLength(1);
         // Another component at the address the visit asked for.
         win.handler = () =>
@@ -822,8 +825,9 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
             ...page('/users/1/edit', {}, 'other/Page'),
             layer: dialog('/users/1/edit').layer,
           });
-        await layer.visit('/users/1/edit', { only: ['x'] });
+        await layer.visit('/users/1/edit', { only: ['x'], preserveState: true });
         expect(asked).toHaveLength(2);
+        expect(win.requests).toHaveLength(sent + 2);
       });
 
       it('a layer’s partial reload answered with another key of the same component is still in place — it asks about that layer', async () => {
@@ -838,7 +842,10 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
 
         navigator.use(guard).add({ message: 'Layer.', layer });
         win.handler = () => pageResponse(dialog('/users/1/other'));
-        await layer.visit('/users/1/edit', { only: ['x'] });
+        const sent = win.requests.length;
+
+        await layer.visit('/users/1/edit', { only: ['x'], preserveState: true });
+        expect(win.requests).toHaveLength(sent + 1);
         expect(asked).toEqual([{ kind: 'leave', message: 'Layer.' }]);
       });
 
@@ -907,13 +914,13 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
         // opens over the first and dismisses the second: only that one is asked.
         win.handler = () =>
           pageResponse({ ...page('/users/1/other', {}, 'other/Page'), layer: { key: '/users/1/other', base: '/users/1' } });
-        await first!.visit('/users/1/edit', { only: ['x'] });
+        await first!.visit('/users/1/edit', { only: ['x'], preserveState: true });
         expect(win.requests.length, 'the request did not run').toBe(sent + 1);
         expect(asked).toEqual([{ kind: 'leave', message: 'Second.' }]);
         expect(navigator.layers).toHaveLength(2);
         // Answered with a page: every level goes, the page's guard first.
         win.handler = () => pageResponse(page('/', {}, 'Home'));
-        await first!.visit('/users/1/edit', { only: ['x'] });
+        await first!.visit('/users/1/edit', { only: ['x'], preserveState: true });
         expect(win.requests.length, 'the request did not run').toBe(sent + 2);
         expect(asked).toEqual([
           { kind: 'leave', message: 'Second.' },
@@ -975,6 +982,7 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
         win.handler = () => pageResponse(page('/users?page=3', { users: [4] }, 'users/Index'));
         await navigator.visit('/users?page=3', {
           preserveUrl: true,
+          preserveState: true,
           only: ['users'],
         });
         expect(asked).toEqual([]);
@@ -1008,10 +1016,13 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
         expect(navigator.layers).toHaveLength(2);
         navigator.use(guard).add({ message: 'Nested.', layer: navigator.layers[1]! });
         win.handler = () => pageResponse(dialog('/users/1/edit'));
-        await navigator.layers[0]!.visit('/users/1/edit', { async: true, only: ['x'] });
+        const sent = win.requests.length;
+
+        await navigator.layers[0]!.visit('/users/1/edit', { async: true, only: ['x'], preserveState: true });
         expect(asked).toEqual([]);
         expect(navigator.layers).toHaveLength(2);
-        await navigator.layers[0]!.visit('/users/1/edit', { only: ['x'] });
+        await navigator.layers[0]!.visit('/users/1/edit', { only: ['x'], preserveState: true });
+        expect(win.requests).toHaveLength(sent + 2);
         expect(asked).toEqual([{ kind: 'leave', message: 'Nested.' }]);
         expect(navigator.layers).toHaveLength(2);
       });
@@ -1066,7 +1077,7 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
 
         win.handler = () => pageResponse(page('/users/1/edit', { title: 'Polled' }, 'user-profile/Edit'));
         navigator.use(guard).add({ message: 'Unsaved.' });
-        await navigator.visit('/users/1/edit', { async: true, only: ['title'] });
+        await navigator.visit('/users/1/edit', { async: true, only: ['title'], preserveState: true });
         expect(asked).toEqual([]);
         expect(visible().props).toEqual({ title: 'Polled' });
       });
@@ -1244,7 +1255,10 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
 
         navigator.use(guard).add({ message: 'Second.', layer: second });
         win.handler = () => closing(1);
-        await second.visit('/users/1/links', { only: ['x'] });
+        const sent = win.requests.length;
+
+        await second.visit('/users/1/links', { only: ['x'], preserveState: true });
+        expect(win.requests).toHaveLength(sent + 1);
         expect(asked).toEqual([{ kind: 'leave', message: 'Second.' }]);
         expect(navigator.layers).toHaveLength(2);
       });
@@ -1501,6 +1515,514 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
       expect(win.loads).toEqual(['replace https://app.test/login']);
       expect(asked).toEqual([]);
       expect(win.unload()).toBe(false);
+    });
+  });
+
+  describe('a visit that rebuilds the view asks before it goes', () => {
+    const asking = (answers: boolean[]) => {
+      const asked: ConfirmRequest[] = [];
+
+      return { asked, confirm: (request: ConfirmRequest) => (asked.push(request), answers.shift() ?? false) };
+    };
+    const list = (url = '/users', title = 'Old') => page(url, { title }, 'users/Index');
+    const dialog = (url: string, title = 'Old') => ({
+      ...page(url, { title }, 'user-profile/Edit'),
+      layer: { key: url.split('?')[0]!, base: '/users' },
+    });
+    const VISITS = [
+      { name: 'only', url: '/users?page=2', options: { only: ['title'] } },
+      { name: 'except', url: '/users?page=2', options: { except: ['x'] } },
+      { name: 'preserveUrl', url: '/users?page=2', options: { preserveUrl: true } },
+      {
+        name: 'a partial POST without state',
+        url: '/media',
+        options: { method: 'post', data: {}, only: [], preserveState: false },
+      },
+    ] as const;
+    const answering = (url: string) => {
+      const { pathname, search } = new URL(url);
+
+      return pageResponse(list(pathname === '/media' ? '/users' : pathname + search, 'New'));
+    };
+    /** The page with one dialog over it. */
+    const opened = async (confirm: (request: ConfirmRequest) => boolean) => {
+      const it = tab(list(), undefined, { confirm });
+
+      it.win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+      await it.navigator.visit('/users/1/edit', { layer: true });
+
+      return it;
+    };
+
+    it.each(VISITS)('$name: Stay sends nothing, Leave sends the request and asks no second time', async ({ url, options }) => {
+      const { asked, confirm } = asking([false, true]);
+      const { win, navigator, visible } = tab(list(), undefined, { confirm });
+
+      win.handler = answering;
+      navigator.use(guard).add({ message: 'Unsaved.' });
+      expect(await navigator.visit(url, options)).toBeUndefined();
+      expect(asked).toEqual([{ kind: 'leave', message: 'Unsaved.' }]);
+      expect(win.requests).toEqual([]);
+      await navigator.visit(url, options);
+      expect(win.requests).toHaveLength(1);
+      expect(asked).toHaveLength(2);
+      expect(visible().props).toEqual({ title: 'New' });
+    });
+
+    it.each(VISITS)('$name with preserveState: true asks nothing and lands', async ({ url, options }) => {
+      const { asked, confirm } = asking([]);
+      const { win, navigator, visible } = tab(list(), undefined, { confirm });
+
+      win.handler = answering;
+      navigator.use(guard).add({ message: 'Unsaved.' });
+      await navigator.visit(url, { ...options, preserveState: true });
+      expect(asked).toEqual([]);
+      expect(win.requests).toHaveLength(1);
+      expect(visible().props).toEqual({ title: 'New' });
+    });
+
+    it.each(VISITS)('$name with an inactive guard asks nothing and sends the request', async ({ url, options }) => {
+      const { asked, confirm } = asking([]);
+      const { win, navigator, visible } = tab(list(), undefined, { confirm });
+
+      win.handler = answering;
+      navigator.use(guard).add({ message: 'Unsaved.', active: () => false });
+      await navigator.visit(url, options);
+      expect(asked).toEqual([]);
+      expect(win.requests).toHaveLength(1);
+      expect(visible().props).toEqual({ title: 'New' });
+    });
+
+    it('the visit’s own guard passes and another one asks; ignoreGuards: true asks nothing', async () => {
+      const { asked, confirm } = asking([false]);
+      const { win, navigator } = tab(list(), undefined, { confirm });
+      const own = { message: 'Own.' };
+
+      win.handler = answering;
+      navigator.use(guard).add(own);
+      navigator.use(guard).add({ message: 'Other.' });
+      await navigator.visit('/users?page=2', { only: ['title'], ignoreGuards: [own] });
+      expect(asked).toEqual([{ kind: 'leave', message: 'Other.' }]);
+      expect(win.requests).toEqual([]);
+      await navigator.visit('/users?page=2', { only: ['title'], ignoreGuards: true });
+      expect(asked).toHaveLength(1);
+      expect(win.requests).toHaveLength(1);
+    });
+
+    it.each([
+      { name: 'only', options: { only: ['title'] } },
+      { name: 'plain', options: {} },
+    ])('in the background, $name: nothing asked, the answer is dropped while the guard holds', async ({ options }) => {
+      const { asked, confirm } = asking([]);
+      const { win, navigator, visible } = tab(list(), undefined, { confirm });
+      let dirty = true;
+
+      win.handler = () => pageResponse(list('/users', 'New'));
+      navigator.use(guard).add({ message: 'Unsaved.', active: () => dirty });
+      await navigator.visit('/users', { ...options, async: true });
+      expect(asked).toEqual([]);
+      expect(win.requests).toHaveLength(1);
+      expect(visible().props).toEqual({ title: 'Old' });
+      dirty = false;
+      await navigator.visit('/users', { ...options, async: true });
+      expect(visible().props).toEqual({ title: 'New' });
+    });
+
+    it('a background reload() of some props lands with a guard active — on the page and in a dialog, which stays the same', async () => {
+      const { asked, confirm } = asking([]);
+      const { win, navigator, visible } = tab(list(), undefined, { confirm });
+
+      navigator.use(guard).add({ message: 'Page.' });
+      win.handler = () => pageResponse(list('/users', 'New'));
+      await navigator.reload({ only: ['title'], async: true });
+      expect(visible().props).toEqual({ title: 'New' });
+      win.handler = () => pageResponse(dialog('/users/1/edit'));
+      await navigator.visit('/users/1/edit', { layer: true });
+      const layer = navigator.layers[0]!;
+
+      navigator.use(guard).add({ message: 'Dialog.', layer });
+      win.handler = () => pageResponse(dialog('/users/1/edit', 'New'));
+      await layer.reload({ only: ['title'], async: true });
+      expect(asked).toEqual([]);
+      expect(navigator.layers[0]).toBe(layer);
+      expect(layer.page.props).toEqual({ title: 'New' });
+    });
+
+    it.each([
+      { name: 'only', options: { only: ['title'] } },
+      { name: 'preserveUrl', options: { preserveUrl: true } },
+      { name: 'its own address with preserveState', options: { preserveState: true } },
+    ])('a dialog, $name: asks before the request — Stay keeps the dialog, Leave asks once', async ({ options }) => {
+      const { asked, confirm } = asking([false, true]);
+      const { win, navigator } = await opened(confirm);
+      const layer = navigator.layers[0]!;
+      const sent = win.requests.length;
+
+      navigator.use(guard).add({ message: 'Dialog.', layer });
+      win.handler = () => pageResponse(dialog('/users/1/edit', 'New'));
+      await layer.visit('/users/1/edit', options);
+      expect(asked).toEqual([{ kind: 'leave', message: 'Dialog.' }]);
+      expect(win.requests).toHaveLength(sent);
+      expect(navigator.layers[0]).toBe(layer);
+      await layer.visit('/users/1/edit', options);
+      expect(asked).toHaveLength(2);
+      expect(win.requests).toHaveLength(sent + 1);
+    });
+
+    it('a dialog’s own address with preserveState and replace asks nothing and keeps the dialog', async () => {
+      const { asked, confirm } = asking([]);
+      const { win, navigator } = await opened(confirm);
+      const layer = navigator.layers[0]!;
+
+      navigator.use(guard).add({ message: 'Dialog.', layer });
+      win.handler = () => pageResponse(dialog('/users/1/edit', 'New'));
+      await layer.visit('/users/1/edit', { preserveState: true, replace: true });
+      expect(asked).toEqual([]);
+      expect(navigator.layers[0]).toBe(layer);
+      expect(layer.page.props).toEqual({ title: 'New' });
+    });
+
+    it('a dialog in the background with only: the answer is dropped while the guard holds', async () => {
+      const { asked, confirm } = asking([]);
+      const { win, navigator } = await opened(confirm);
+      const layer = navigator.layers[0]!;
+      const sent = win.requests.length;
+
+      navigator.use(guard).add({ message: 'Dialog.', layer });
+      win.handler = () => pageResponse(dialog('/users/1/edit', 'New'));
+      await layer.visit('/users/1/edit', { only: ['title'], async: true });
+      expect(asked).toEqual([]);
+      expect(win.requests).toHaveLength(sent + 1);
+      expect(navigator.layers[0]).toBe(layer);
+    });
+
+    it('the page under a dialog, only, answered with another page: the page’s guard asks before, the dialog’s for the answer', async () => {
+      const { asked, confirm } = asking([true, false]);
+      const { win, navigator, visible } = await opened(confirm);
+      let askedAtRequest: ConfirmRequest[] = [];
+
+      navigator.use(guard).add({ message: 'Page.' });
+      navigator.use(guard).add({ message: 'Dialog.', layer: navigator.layers[0]! });
+      win.handler = () => {
+        askedAtRequest = [...asked];
+
+        return pageResponse(page('/', {}, 'Home'));
+      };
+
+      await navigator.visit('/users', { only: ['title'] });
+      expect(askedAtRequest).toEqual([{ kind: 'leave', message: 'Page.' }]);
+      expect(asked).toEqual([
+        { kind: 'leave', message: 'Page.' },
+        { kind: 'leave', message: 'Dialog.' },
+      ]);
+      expect(visible().url).toBe('/users');
+      expect(navigator.layers).toHaveLength(1);
+    });
+
+    it('a lower dialog’s only visit asks about the dialog over it before the request', async () => {
+      const { asked, confirm } = asking([false]);
+      const { win, navigator } = await opened(confirm);
+
+      await navigator.layers[0]!.visit('/users/1/links');
+      const [first, second] = navigator.layers;
+      const sent = win.requests.length;
+
+      navigator.use(guard).add({ message: 'Upper.', layer: second! });
+      win.handler = () => pageResponse(dialog('/users/1/edit', 'New'));
+      await first!.visit('/users/1/edit', { only: ['title'] });
+      expect(win.requests).toHaveLength(sent);
+      expect(asked).toEqual([{ kind: 'leave', message: 'Upper.' }]);
+      expect(navigator.layers).toHaveLength(2);
+    });
+
+    it('reload({ preserveState: false }) under a dialog asks nothing about the dialog, which stays', async () => {
+      const { asked, confirm } = asking([]);
+      const { win, navigator } = await opened(confirm);
+      const layer = navigator.layers[0]!;
+
+      navigator.use(guard).add({ message: 'Dialog.', layer });
+      win.handler = () => pageResponse(list('/users', 'New'));
+      await navigator.reload({ preserveState: false });
+      expect(asked).toEqual([]);
+      expect(navigator.layers[0]).toBe(layer);
+      expect(navigator.page.props).toEqual({ title: 'New' });
+    });
+
+    it('closeLayer answering a dialog’s only visit: asked once, before the request, then it closes', async () => {
+      const { asked, confirm } = asking([true]);
+      const { win, navigator } = await opened(confirm);
+      let askedAtRequest = 0;
+
+      navigator.use(guard).add({ message: 'Dialog.', layer: navigator.layers[0]! });
+      win.handler = () => {
+        askedAtRequest = asked.length;
+
+        return new Response(JSON.stringify({ close: { layers: 1 } }), {
+          headers: { 'content-type': 'application/json', [LAYER_CLOSE_HEADER]: 'true' },
+        });
+      };
+
+      await navigator.layers[0]!.visit('/users/1/edit', { only: ['title'] });
+      await settle();
+      expect(askedAtRequest).toBe(1);
+      expect(asked).toHaveLength(1);
+      expect(navigator.layers).toHaveLength(0);
+    });
+
+    const newBuild = () =>
+      new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/users', [RELOAD_HEADER]: 'version' } });
+    const noPage = () =>
+      new Response(JSON.stringify({ message: 'Unauthenticated.' }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      });
+
+    it.each([
+      { name: 'a new build', answer: newBuild },
+      { name: 'another page', answer: () => pageResponse(page('/', {}, 'Home')) },
+      { name: 'no page', answer: noPage },
+      { name: 'the same page', answer: () => pageResponse(list('/users', 'New')) },
+    ])('input typed while a partial reload is out is asked about for $name — Stay keeps the page', async ({ answer }) => {
+      const { asked, confirm } = asking([false]);
+      const { win, navigator, visible } = tab(list(), undefined, { confirm });
+      let dirty = false;
+
+      navigator.use(guard).add({ message: 'Typed.', active: () => dirty });
+      win.handler = () => {
+        dirty = true;
+
+        return answer();
+      };
+
+      await navigator.visit('/users', { only: ['title'] });
+      expect(asked).toEqual([{ kind: 'leave', message: 'Typed.' }]);
+      expect(win.loads).toEqual([]);
+      expect(visible().url).toBe('/users');
+      expect(visible().props).toEqual({ title: 'Old' });
+    });
+
+    it.each([
+      {
+        name: 'closeLayer()',
+        options: { only: ['title'] },
+        url: '/users/1/edit',
+        answer: () =>
+          new Response(JSON.stringify({ close: { layers: 1 } }), {
+            headers: { 'content-type': 'application/json', [LAYER_CLOSE_HEADER]: 'true' },
+          }),
+      },
+      { name: 'a new build', options: {}, url: '/users/1/links', answer: newBuild },
+    ])('input typed in a dialog while its request is out is asked about for $name — Stay keeps it', async (it) => {
+      const { asked, confirm } = asking([false]);
+      const { win, navigator } = await opened(confirm);
+      const layer = navigator.layers[0]!;
+      let dirty = false;
+
+      navigator.use(guard).add({ message: 'Typed.', layer, active: () => dirty });
+      win.handler = () => {
+        dirty = true;
+
+        return it.answer();
+      };
+
+      await layer.visit(it.url, it.options);
+      await settle();
+      expect(asked).toEqual([{ kind: 'leave', message: 'Typed.' }]);
+      expect(win.loads).toEqual([]);
+      expect(navigator.layers[0]).toBe(layer);
+    });
+
+    it('input typed while a background partial reload is out: nothing asked, the answer is dropped', async () => {
+      const { asked, confirm } = asking([]);
+      const { win, navigator, visible } = tab(list(), undefined, { confirm });
+      let dirty = false;
+
+      navigator.use(guard).add({ message: 'Typed.', active: () => dirty });
+      win.handler = () => {
+        dirty = true;
+
+        return pageResponse(list('/users', 'New'));
+      };
+
+      await navigator.visit('/users', { only: ['title'], async: true });
+      expect(win.requests).toHaveLength(1);
+      expect(asked).toEqual([]);
+      expect(visible().props).toEqual({ title: 'Old' });
+    });
+
+    it('a guard a `before` listener makes clean was not asked about: input typed in flight is asked about at the answer', async () => {
+      const { asked, confirm } = asking([false]);
+      const { win, navigator, visible } = tab(list(), undefined, { confirm });
+      let dirty = true;
+
+      navigator.use(guard).add({ message: 'Typed.', active: () => dirty });
+      navigator.use(hooks).on('before', () => void (dirty = false));
+      win.handler = () => {
+        dirty = true;
+
+        return pageResponse(page('/', {}, 'Home'));
+      };
+
+      await navigator.visit('/users', { only: ['title'] });
+      expect(win.requests).toHaveLength(1);
+      expect(asked).toEqual([{ kind: 'leave', message: 'Typed.' }]);
+      expect(visible().url).toBe('/users');
+    });
+
+    it('a guard a `before` listener makes dirty is asked about once — not again at the answer', async () => {
+      const { asked, confirm } = asking([true]);
+      const { win, navigator, visible } = tab(list(), undefined, { confirm });
+      let dirty = false;
+
+      navigator.use(guard).add({ message: 'Typed.', active: () => dirty });
+      navigator.use(hooks).on('before', () => void (dirty = true));
+      win.handler = () => pageResponse(page('/', {}, 'Home'));
+      await navigator.visit('/users', { only: ['title'] });
+      expect(asked).toEqual([{ kind: 'leave', message: 'Typed.' }]);
+      expect(visible().url).toBe('/');
+    });
+
+    it('a guard that starts to hold inside the visit’s own confirm is asked about next', async () => {
+      const asked: string[] = [];
+      let dirty = false;
+      const { win, navigator } = tab(list(), undefined, {
+        confirm: (request) => {
+          asked.push(request.message);
+          dirty = true;
+
+          return asked.length === 1;
+        },
+      });
+
+      navigator.use(guard).add({ message: 'Typed.', active: () => dirty });
+      await navigator.visit('/users', { only: ['title'], confirm: 'Sure?' });
+      expect(asked).toEqual(['Sure?', 'Typed.']);
+      expect(win.requests).toEqual([]);
+    });
+
+    it('reload({ preserveState: false }) under a guarded dialog, answered with a new build: asks about the dialog once', async () => {
+      const { asked, confirm } = asking([false]);
+      const { win, navigator } = await opened(confirm);
+
+      navigator.use(guard).add({ message: 'Dialog.', layer: navigator.layers[0]! });
+      win.handler = newBuild;
+      await navigator.reload({ preserveState: false });
+      expect(asked).toEqual([{ kind: 'leave', message: 'Dialog.' }]);
+      expect(win.loads).toEqual([]);
+    });
+
+    it('opening a dialog over a guarded page, answered with a new build: asks about the page — Stay loads nothing', async () => {
+      const { asked, confirm } = asking([false]);
+      const { win, navigator } = tab(list(), undefined, { confirm });
+
+      navigator.use(guard).add({ message: 'Page.' });
+      win.handler = newBuild;
+      await navigator.visit('/users/1/edit', { layer: true });
+      expect(asked).toEqual([{ kind: 'leave', message: 'Page.' }]);
+      expect(win.loads).toEqual([]);
+    });
+
+    it('input typed while a plain page change is out, answered with a new build: nothing asked, it loads', async () => {
+      const { asked, confirm } = asking([]);
+      const { win, navigator } = tab(list(), undefined, { confirm });
+      let dirty = false;
+
+      navigator.use(guard).add({ message: 'Typed.', active: () => dirty });
+      win.handler = () => {
+        dirty = true;
+
+        return newBuild();
+      };
+
+      await navigator.visit('/people');
+      expect(asked).toEqual([]);
+      expect(win.loads).toHaveLength(1);
+    });
+
+    it('a partial reload the user chose to leave for, answered with no page: one question, one load', async () => {
+      const { asked, confirm } = asking([true]);
+      const { win, navigator } = tab(list(), undefined, { confirm });
+
+      navigator.use(guard).add({ message: 'Unsaved.' });
+      win.handler = noPage;
+      await navigator.visit('/users', { only: ['title'] });
+      expect(asked).toHaveLength(1);
+      expect(win.loads).toHaveLength(1);
+    });
+
+    it('input typed while a plain page change is out is not asked about', async () => {
+      const { asked, confirm } = asking([]);
+      const { win, navigator, visible } = tab(list(), undefined, { confirm });
+      let dirty = false;
+
+      navigator.use(guard).add({ message: 'Typed.', active: () => dirty });
+      win.handler = () => {
+        dirty = true;
+
+        return pageResponse(page('/', {}, 'Home'));
+      };
+
+      await navigator.visit('/');
+      expect(asked).toEqual([]);
+      expect(visible().url).toBe('/');
+    });
+
+    it('another site, only with preserveState from a dialog: the guarded page beneath asks — Stay loads nothing', async () => {
+      const { asked, confirm } = asking([false, true]);
+      const { win, navigator } = await opened(confirm);
+      const options = { only: ['title'], preserveState: true } as const;
+
+      navigator.use(guard).add({ message: 'Page.' });
+      await navigator.layers[0]!.visit('https://other.example/x', options);
+      expect(asked).toEqual([{ kind: 'leave', message: 'Page.' }]);
+      expect(win.loads).toEqual([]);
+      await navigator.layers[0]!.visit('https://other.example/x', options);
+      expect(asked).toHaveLength(2);
+      expect(win.loads).toEqual(['assign https://other.example/x']);
+    });
+
+    it('another site in the background is dropped while a guard holds — nothing asked, nothing loaded', async () => {
+      const { asked, confirm } = asking([]);
+      const { win, navigator } = await opened(confirm);
+
+      navigator.use(guard).add({ message: 'Page.' });
+      await navigator.layers[0]!.visit('https://other.example/x', { async: true });
+      expect(asked).toEqual([]);
+      expect(win.loads).toEqual([]);
+    });
+
+    it('a plain visit of another site asks once', async () => {
+      const { asked, confirm } = asking([true]);
+      const { win, navigator } = tab(list(), undefined, { confirm });
+
+      navigator.use(guard).add({ message: 'Unsaved.' });
+      await navigator.visit('https://other.example/x');
+      expect(asked).toHaveLength(1);
+      expect(win.loads).toEqual(['assign https://other.example/x']);
+    });
+
+    it.each([
+      { name: 'a POST', options: { method: 'post', data: {} } },
+      { name: 'a GET with preserveState', options: { preserveState: true } },
+    ] as const)('$name to another address asks before the request', async ({ options }) => {
+      const { asked, confirm } = asking([false]);
+      const { win, navigator } = tab(list(), undefined, { confirm });
+
+      navigator.use(guard).add({ message: 'Unsaved.' });
+      await navigator.visit('/people', options);
+      expect(asked).toHaveLength(1);
+      expect(win.requests).toEqual([]);
+    });
+
+    it('replace to another address from the page under a guarded dialog asks before the request', async () => {
+      const { asked, confirm } = asking([false]);
+      const { win, navigator } = await opened(confirm);
+      const sent = win.requests.length;
+
+      navigator.use(guard).add({ message: 'Dialog.', layer: navigator.layers[0]! });
+      await navigator.visit('/people', { replace: true });
+      expect(asked).toEqual([{ kind: 'leave', message: 'Dialog.' }]);
+      expect(win.requests).toHaveLength(sent);
     });
   });
 });

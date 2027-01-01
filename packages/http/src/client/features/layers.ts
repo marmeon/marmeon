@@ -263,10 +263,10 @@ export class LayerStack {
     const keep = Math.max(0, index + 1 - Math.max(1, close.layers));
     const asked = pending.keeps ? () => false : (at: number) => pending.leaving(at);
     const unasked = (at: number) => at > keep && !asked(at);
-    const { ignoreGuards } = pending.options;
+    const { ignored } = pending;
 
-    if (ignoreGuards !== true && this.#core.blocking(unasked, ignoreGuards).length > 0) {
-      if (pending.options.async === true || !(await this.#core.mayLeave(unasked, ignoreGuards))) return undefined;
+    if (ignored !== true && this.#core.blocking(unasked, ignored).length > 0) {
+      if (pending.options.async === true || !(await this.#core.mayLeave(unasked, ignored))) return undefined;
       // Escape, Back or a newer visit meanwhile: what is on screen now is not this close's to take.
       if (visitSignal.aborted || from.layer.closed || this.#core.left) return undefined;
     }
