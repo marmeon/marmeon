@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFile
 import { join } from 'node:path';
 import { defineRoutes, Router } from '@marmeon/router';
 import { describe, expect, it } from 'vitest';
-import { BROWSER_ROUTES_FILE, browserRoutes, writeBrowserRoutes } from './browser-routes.ts';
+import { BROWSER_ROUTES_FILE, browserRoutes, pageNamesRoute, writeBrowserRoutes } from './browser-routes.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const web = defineRoutes((Route) => {
@@ -52,6 +52,33 @@ describe('browserRoutes', () => {
     expect(Object.keys(without.routes)).toEqual(['users.show']);
     expect(without.hidden['admin.secret']).toBe('except');
     expect(without.hidden['api.users.index']).toBe('except');
+  });
+
+  it('pageNamesRoute agrees with the browser’s table for every route', () => {
+    for (const options of [undefined, { include: ['*'] }, { except: ['admin.*'] }, { include: ['*'], except: ['admin.*'] }]) {
+      const { routes, hidden } = browserRoutes(router.routes, options);
+
+      for (const route of router.routes) {
+        const name = route.routeName;
+        const expected = name !== undefined && (Object.hasOwn(routes, name) || hidden[name] === 'api');
+
+        expect(pageNamesRoute(route, options), `${route.path} ${JSON.stringify(options)}`).toBe(expected);
+      }
+    }
+
+    const named = (name: string | undefined, options?: Parameters<typeof pageNamesRoute>[1]) =>
+      pageNamesRoute(
+        router.routes.find((route) => route.routeName === name)!,
+        options,
+      );
+
+    expect(named('users.show')).toBe(true);
+    expect(named('api.users.index')).toBe(true);
+    expect(named('api.users.index', { except: ['api.*'] })).toBe(false);
+    expect(named('admin.secret')).toBe(true);
+    expect(named('admin.secret', { include: ['*'], except: ['admin.*'] })).toBe(false);
+    expect(named('verification.verify', { include: ['*'] })).toBe(false);
+    expect(named(undefined)).toBe(false);
   });
 
   it('is written to .marmeon/routes.json only when it changed', () => {

@@ -423,9 +423,10 @@ client code is a compile error:
 'auth.verification.verify' is not sent to the browser — API routes, .internal() routes and clientRoutes.except stay on the server
 ```
 
-`Route.internal()` on a registrar makes every route registered through it internal. API routes stay on the server too, and
-`clientRoutes.except` in `defineApplication()` keeps more names out by pattern. The [URL
-generation](urls.md#which-routes-the-browser-knows) page explains both.
+`Route.internal()` on a registrar makes every route registered through it internal. `clientRoutes.except` in
+`defineApplication()` keeps more names out by pattern. Client code cannot name an API route either, unless
+`clientRoutes.include` lists it, but a page that an API route answers still names the route until `except` lists it. The [URL
+generation](urls.md#which-routes-the-browser-knows) page explains the rules.
 
 ## Route groups
 

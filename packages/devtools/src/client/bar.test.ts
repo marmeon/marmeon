@@ -5,7 +5,7 @@
  * anywhere — the client core, a dozen lines that render a page as text, and the bar beside it. What it records comes from the
  * core's own requests; what it shows of the server comes from the devtools' JSON API.
  */
-import { devtools, islands, type DevtoolsFeature, type DevtoolsGlobal } from '@marmeon/http/client/adapter';
+import { devtools, islands, layers, type DevtoolsFeature, type DevtoolsGlobal } from '@marmeon/http/client/adapter';
 import { Navigator } from '@marmeon/http/client/adapter';
 import {
   LOCATION_HEADER,
@@ -17,13 +17,36 @@ import {
 } from '@marmeon/http/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DevtoolsBar, SHORTCUT, STATE_KEY } from './bar.ts';
-import type { AnyEntry } from '../entry.ts';
+import type { AnyEntry, RequestEntryContent } from '../entry.ts';
 import { installDevtoolsHook } from './hook.ts';
 
 const CANARY = 'CANARY-signed-in';
 const requests: { method: string; url: string }[] = [];
 const editors: string[] = [];
 let ids = 0;
+/** What the server recorded, in place of the usual record. */
+let recorded: AnyEntry[] | undefined;
+
+/** One request of a record, as far as the Page tab reads it. */
+const requestEntry = (id: string, content: Partial<RequestEntryContent>): AnyEntry => ({
+  id,
+  type: 'request',
+  at: 1,
+  batch: 'b1',
+  requestId: 'req-document',
+  tags: [],
+  content: {
+    method: 'GET',
+    url: '/users/1',
+    path: '/users/1',
+    status: 200,
+    inProcess: false,
+    headers: {},
+    query: {},
+    ...content,
+  },
+});
+const answered = (kind: 'page' | 'layer', component: string) => ({ kind, component, props: {}, bytes: 0 });
 
 const page = (component: string, url: string, props: Record<string, unknown>, extra: Partial<PageObject> = {}): PageObject => ({
   component,
@@ -46,6 +69,8 @@ async function server(input: string, init: RequestInit = {}): Promise<Response> 
   requests.push({ method: init.method ?? 'GET', url: url.pathname + url.search });
   if (url.pathname.startsWith('/_marmeon/devtools/api/requests/')) {
     const requestId = decodeURIComponent(url.pathname.split('/').at(-1)!);
+
+    if (recorded) return json({ requestId, batches: ['b1'], entries: recorded });
 
     return json({
       requestId,
@@ -196,7 +221,7 @@ async function server(input: string, init: RequestInit = {}): Promise<Response> 
 }
 
 /** The whole adapter: a page as text, its islands as text — and the bar the dev hook attaches. */
-function app() {
+function app(extra: Partial<PageObject> = {}) {
   let attached: { navigator: Navigator; api: DevtoolsFeature; bar: DevtoolsBar } | undefined;
   const uninstall = installDevtoolsHook(globalThis as DevtoolsGlobal, ({ navigator, api }) => {
     api.record.document(navigator.page.url, 'req-document');
@@ -215,6 +240,7 @@ function app() {
       mergeProps: ['activity'],
       onceProps: { bell: { key: 'bell' } },
       live: [{ channel: 'users.1', only: ['secret'], token: 't' }],
+      ...extra,
     },
   );
   const navigator = new Navigator({
@@ -223,6 +249,9 @@ function app() {
       root.textContent = `${next.component} ${JSON.stringify(next.props)}`;
     },
   });
+  // Before the start: a deep link's layers are adopted as the navigator takes over the history.
+
+  if (extra.layers) navigator.use(layers);
   const stop = navigator.start();
   const { api, bar } = attached!;
   const text = () => bar.root.querySelector('.marmeon-devtools')?.textContent ?? '';
@@ -243,6 +272,7 @@ beforeEach(() => {
 afterEach(() => {
   requests.length = 0;
   editors.length = 0;
+  recorded = undefined;
   vi.restoreAllMocks();
 });
 
@@ -368,6 +398,110 @@ describe('the in-page bar on a plain-DOM adapter', () => {
     await flush();
     expect(requests.map((request) => request.url)).toContain('/_marmeon/devtools/api/source?view=users%2FShow');
     stop();
+  });
+
+  it('Page: shows the route the page does not name, marked', async () => {
+    const unnamed = app();
+
+    unnamed.bar.show('page');
+    await flush();
+    expect(unnamed.text()).toContain('route users.show · not sent to the browser');
+    unnamed.stop();
+
+    const named = app({ route: 'users.show' });
+
+    named.bar.show('page');
+    await flush();
+    expect(named.text()).toContain('route users.show');
+    expect(named.text()).toContain('controller ShowUserController');
+    expect(named.text()).not.toContain('not sent to the browser');
+    named.stop();
+  });
+
+  it('Page: marks the name of a deep link’s base, never the one its layer was sent with', async () => {
+    recorded = [
+      requestEntry('e1', { route: 'note.show', page: answered('layer', 'note/Show') }),
+      requestEntry('e2', { route: 'users.show', inProcess: true, page: answered('page', 'users/Show') }),
+    ];
+    const layered = app({
+      layers: [page('note/Show', '/note', {}, { route: 'note.show', layer: { key: 'n', base: '/users/1' } })],
+    });
+
+    layered.bar.show('page');
+    await flush();
+    expect(layered.text()).toContain('Layer 1: note/Show');
+    expect(layered.text()).toContain('route users.show · not sent to the browser');
+    expect(layered.text()).not.toContain('note.show · not sent to the browser');
+    layered.stop();
+  });
+
+  it('Page: marks no name on an error page of a named route', async () => {
+    recorded = [
+      requestEntry('e1', {
+        route: 'users.show',
+        status: 403,
+        controller: 'ShowUserController',
+        page: answered('page', 'users/Show'),
+      }),
+    ];
+    const refused = app();
+
+    refused.bar.show('page');
+    await flush();
+    expect(refused.text()).toContain('controller ShowUserController');
+    expect(refused.text()).not.toContain('not sent to the browser');
+    refused.stop();
+  });
+
+  it('Page: marks nothing when the record has no route', async () => {
+    recorded = [requestEntry('e1', { controller: 'ShowUserController', page: answered('page', 'users/Show') })];
+    const bare = app();
+
+    bare.bar.show('page');
+    await flush();
+    expect(bare.text()).toContain('controller ShowUserController');
+    expect(bare.text()).not.toContain('route undefined');
+    expect(bare.text()).not.toContain('not sent to the browser');
+    bare.stop();
+  });
+
+  it('Page: takes the withheld name from the record of the page’s own view, not of another one answered before it', async () => {
+    recorded = [
+      requestEntry('e0', { route: 'other.show', inProcess: true, page: answered('page', 'other/Show') }),
+      requestEntry('e1', { route: 'users.show', page: answered('page', 'users/Show') }),
+    ];
+    const bar = app();
+
+    bar.bar.show('page');
+    await flush();
+    expect(bar.text()).toContain('route users.show · not sent to the browser');
+    bar.stop();
+  });
+
+  it('Page: takes a page’s withheld name from a page answer, not from a layer of the same view', async () => {
+    recorded = [
+      requestEntry('e1', { route: 'note.show', page: answered('layer', 'users/Show') }),
+      requestEntry('e2', { route: 'users.show', inProcess: true, page: answered('page', 'users/Show') }),
+    ];
+    const bar = app();
+
+    bar.bar.show('page');
+    await flush();
+    expect(bar.text()).toContain('route users.show · not sent to the browser');
+    bar.stop();
+  });
+
+  it('Page: marks the name a layer itself was sent without', async () => {
+    recorded = [
+      requestEntry('e1', { route: 'note.show', page: answered('layer', 'note/Show') }),
+      requestEntry('e2', { route: 'users.show', inProcess: true, page: answered('page', 'users/Show') }),
+    ];
+    const bar = app({ layers: [page('note/Show', '/users/1', {}, { layer: { key: 'n', base: '/users/1' } })] });
+
+    bar.bar.show('page');
+    await flush();
+    expect(bar.text()).toContain('route note.show · not sent to the browser');
+    bar.stop();
   });
 
   it('Page: same-named controllers on two routes are two lookups — the answer for one route is not reused for the other', async () => {

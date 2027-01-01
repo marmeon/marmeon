@@ -28,7 +28,7 @@ import {
   type RegionResult,
   type SsrRender,
 } from '@marmeon/http';
-import { FORM_NAME_FIELD, formNameOf, IntendedKey, ReadOnly } from '@marmeon/http/internal';
+import { FORM_NAME_FIELD, formNameOf, IntendedKey, pageNamesRoute, ReadOnly } from '@marmeon/http/internal';
 import {
   ACTION_HEADER,
   assertStatus,
@@ -91,6 +91,7 @@ import {
   EXPECTS_JSON_VARY,
   ownResponse,
   RequestNonce,
+  Router,
   type ResponseContext,
 } from '@marmeon/router';
 import {
@@ -522,6 +523,13 @@ export function createResponseFactory(
   // What the error lines below mask their text with: the app's (the names its packages add — the session cookie — count too).
   const redactor = app?.container.has(Redactor) ? app.container.make(Redactor) : new Redactor();
   const describe = (error: unknown) => errorFields(error, redactor);
+  // The routes whose page may name them, decided once for those the kernel serves. A route that is not in the set names
+  // nothing, and without an app or its router none does.
+  const namedByPage = new Set(
+    app?.container.has(Router)
+      ? app.container.make(Router).routes.filter((route) => pageNamesRoute(route, app.definition.clientRoutes))
+      : [],
+  );
   // An island's or a layer base's route as its error line names it: as declared, never the URL the page asked for.
   const routeAtUrl = (url: string, parent: PageParent): string => {
     const route = routeOf?.(url, parent);
@@ -1007,12 +1015,12 @@ export function createResponseFactory(
     // The page of a localized route in each locale (set by `SetLocale`), for the language switcher and `hreflang`.
     const alternates = scope?.has(PageAlternates) ? scope.make(PageAlternates).paths : undefined;
     const layer = isLayerResult(result) ? layerInfo(result, ctx.request) : undefined;
-    // The route that answered (`<Link activeMatch>`): its name and the path values of its match — never an internal one's, and none
-    // for an error page: it has no matched route, so no params.
-    const matched = (ctx as { route?: { routeName?: string | undefined; isInternal?: boolean } }).route;
+    // The route that answered (`<Link activeMatch>`): its name and the path values of its match — never an internal one's nor one
+    // `clientRoutes.except` lists, and none for an error page: it has no matched route, so no params.
+    const matched = ctx.route;
     const matchedParams = ctx.routeParams;
     const route =
-      matched?.routeName !== undefined && !matched.isInternal
+      matched?.routeName !== undefined && namedByPage.has(matched)
         ? {
             route: matched.routeName,
             ...(matchedParams && Object.keys(matchedParams).length > 0 ? { routeParams: { ...matchedParams } } : {}),

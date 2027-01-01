@@ -138,8 +138,7 @@ export interface PageObject {
   flash?: FlashMessage[];
   /**
    * The name of the route that answered — what `<Link activeMatch="user-profile.*">` compares against. Only for a named
-   * route that is not `.internal()` (a route left out by `clientRoutes.except` still sends it), and only on its own answer
-   * (an error page names none).
+   * route that is neither `.internal()` nor in `clientRoutes.except`, and only on its own answer (an error page names none).
    * Its path parameters are in `routeParams`.
    */
   route?: string;

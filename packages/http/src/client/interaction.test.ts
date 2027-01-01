@@ -521,6 +521,15 @@ describe('state attributes in the core', () => {
     expect(isCurrentLink({ url: '/x', route: 'cms.entries.edit' }, '/elsewhere', { name: 'cms.*', params: {} })).toBe(true);
   });
 
+  it('a page that names no route is current by its URL only', () => {
+    const unnamed = { url: '/admin/users' };
+
+    for (const activeMatch of ['*', 'admin.*', { name: 'admin.users.index', params: {} }]) {
+      expect(isCurrentLink(unnamed, '/admin/users/7', activeMatch)).toBe(false);
+      expect(isCurrentLink(unnamed, '/admin/users', activeMatch)).toBe(true);
+    }
+  });
+
   it('`activeMatch` of a JS caller that is no pattern matches nothing — and never throws', () => {
     const entry = { url: '/a', route: 'cms.entries.edit', routeParams: {} as Record<string, string> };
     const match = (activeMatch: unknown) => isCurrentLink(entry, '/elsewhere', activeMatch as never);

@@ -117,9 +117,10 @@ The browser learns only the routes it needs:
 - **`.internal()` routes** never go, whatever the lists say.
 - **`clientRoutes.except`** keeps more names out, and wins over `include`.
 
-A page that an excepted route answers still names its route and its path parameters, for
-[`activeMatch`](navigation.md#the-current-link); its URL holds the parameters anyway. Only an `.internal()` route names
-nothing.
+A page names the route that answered it, for [`activeMatch`](navigation.md#the-current-link) and
+[`usePage().route`](pages.md#reading-the-page). A page of an `.internal()` route or of one in `clientRoutes.except` names neither
+the route nor its path parameters. Its URL and the name of its view stay visible. A page of an API route, or of a group of your own,
+names its route until `except` lists it.
 
 `defineApplication()` takes both lists. A `*` in a pattern matches anything:
 
