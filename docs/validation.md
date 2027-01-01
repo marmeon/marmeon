@@ -254,7 +254,7 @@ r.object({ kind: r.in(['person', 'company']), name: r.string().required() })
   are written, and leaves them out otherwise. The condition is synchronous: one that returns a promise, or any object with a `then` method, is a `TypeError`. A truthy answer
   that is not `true`, such as `1` or a text, is a `TypeError` too, while a falsy one means the block does not apply. While
   the rules of a field of the object or of an earlier `.when()` refuse its value, and in the [live validation](#never-in-a-live-validation) of a
-  body when the object has an `async` rule, such an answer only leaves the block out, because the condition may have read a value that no rule has
+  body when a field of the object or of one of its `.when()`s has an `async` rule, such an answer only leaves the block out, because the condition may have read a value that no rule has
   checked. A condition runs before `confirmed()`, the zone check of `r.localDateTime({ field })` and the object's own `custom()`, and before the
   checks of a list or an object around it. So check a value it reads at its field. A block's fields are checked alongside the other fields, not after them.
 

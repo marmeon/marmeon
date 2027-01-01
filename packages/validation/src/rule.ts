@@ -1044,7 +1044,7 @@ export class ObjectRule<S extends Shape, When extends Shape = {}> extends Rule<
   /**
    * Fields checked only when `condition` holds for the fields the object always has and those of the `.when()`s before it, else
    * left out. Synchronous: a promise is a `TypeError`, and so is a truthy answer that is not `true` once the fields before it are
-   * valid (the live validation of a body with an async rule skips the block instead). An error it throws over valid fields passes on,
+   * valid (the live validation of a body with an async field rule skips the block instead). An error it throws over valid fields passes on,
    * except in a live validation. See `docs/validation.md#objects`:
    *
    * ```ts

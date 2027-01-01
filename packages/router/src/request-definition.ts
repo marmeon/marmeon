@@ -696,7 +696,7 @@ function runsLive(schema: StandardSchemaV1): boolean {
 /**
  * Runs the rules of the query that may run live, and tells whether the live validation goes on to the body. A rule that throws
  * ends it in every mode, as on a submit, unless the rule was left out. A `.when()` condition that throws does not: its block is left
- * out, and only the submit fails. Only `onInvalid: 'reject'` also ends it for what the
+ * out, so under `'reject'` a key of that block is unknown (400). Only `onInvalid: 'reject'` also ends it for what the
  * rules refuse (400).
  * SECURITY: false under `'reject'` with a key in the URL when a rule, or another library's whole schema, was left out. What
  * follows may rely on a query that passed, and an answer that differs would tell what the lookup found. Without a key there is
