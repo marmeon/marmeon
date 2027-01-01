@@ -392,11 +392,13 @@ export class Connections {
       const directory = dirname(this.#sqlitePath(options.database));
 
       if (!existsSync(directory)) {
+        // A server's URL in the place of the file: joined to the root it is no URL any more, so nothing would mask its password.
+        const where = /:\/\/|@/.test(options.database)
+          ? '. The path is not shown, because it looks like the URL of a server and may hold a password. For a server, set DB_DRIVER to pgsql or mysql and the URL in DB_URL (the driver and url of a connection definition)'
+          : `: ${directory} (${describeConnection(options)})`;
+
         throw new DatabaseConnectionError(
-          withCode(
-            'D11',
-            `The directory of the SQLite database for connection "${name}" does not exist: ${directory} (${describeConnection(options)}).`,
-          ),
+          withCode('D11', `The directory of the SQLite database for connection "${name}" does not exist${where}.`),
         );
       }
     }

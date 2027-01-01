@@ -448,6 +448,30 @@ describe('connection errors', () => {
     await connections.destroy();
   });
 
+  it.each(['postgres://app:hunter2@db/shop', 'app:hunter2@db/shop'])(
+    'report a missing SQLite directory without the path when it looks like the URL of a server: %s',
+    (database) => {
+      const connections = new Connections({
+        connections: { default: { driver: 'sqlite', database } },
+        root: tmpdir(),
+        logger: silent,
+      });
+      let message = '';
+
+      try {
+        connections.verify();
+      } catch (error) {
+        message = (error as Error).message;
+      }
+
+      expect(message).toContain(
+        'The directory of the SQLite database for connection "default" does not exist. The path is not shown',
+      );
+      expect(message).toContain('set DB_DRIVER to pgsql or mysql and the URL in DB_URL');
+      expect(message).not.toContain('hunter2');
+    },
+  );
+
   it('report a missing SQLite directory at boot, and unknown connections by name', () => {
     const connections = new Connections({
       connections: { default: { driver: 'sqlite', database: 'nope/db.sqlite' } },
