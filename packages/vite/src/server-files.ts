@@ -1,8 +1,9 @@
-import { readFileSync } from 'node:fs';
-import { basename, extname, relative, resolve, sep } from 'node:path';
-import type { Plugin } from 'vite';
+import { relative, resolve, sep } from 'node:path';
+import type { Plugin, ResolvedConfig } from 'vite';
 import { fileOf, inlinedServerFiles, inlineLimit, type Seen } from './inlined-files.ts';
-import { readings, serverCode, walkFiles, type ServerCode } from './server-code.ts';
+import { packageProblems } from './package-output.ts';
+import { mailViewScript, realFile, type ListedPackage, type Resolve } from './package-server-code.ts';
+import { namedIn, serverCode, walkFiles, type ServerCode } from './server-code.ts';
 import type { ServerImportsOptions } from './server-imports.ts';
 import { refuseServerFiles } from './server-requests.ts';
 
@@ -14,8 +15,17 @@ const wrappers = new WeakMap<object, Seen>();
  * asset of a client environment is judged by the files it came from, and what the build inlines by its content. It also
  * refuses a `publicDir` that holds a server file, and the dev server's requests for one. See
  * docs/vite.md#server-code-in-the-browser.
+ *
+ * It also refuses a build whose output holds what a package declares as server code (`packages`, empty unless the client is
+ * built). See docs/vite.md#server-code-of-a-package.
  */
-export function serverFiles(options: Pick<ServerImportsOptions, 'serverModules'>): Plugin {
+export function serverFiles(
+  options: Pick<ServerImportsOptions, 'serverModules'> & { readonly packages?: () => readonly ListedPackage[] },
+): Plugin {
+  const packages = options.packages ?? (() => []);
+  let resolveImport: Resolve | undefined;
+  let inWorker = false;
+  let logger: ResolvedConfig['logger'] | undefined;
   let code: ServerCode | undefined;
   let root = '';
   let seen: Seen = new Map();
@@ -37,6 +47,21 @@ export function serverFiles(options: Pick<ServerImportsOptions, 'serverModules'>
       root = config.root;
       building = config.command === 'build';
       code = serverCode(config, options.serverModules);
+      resolveImport = config.createResolver();
+      inWorker = config.isWorker;
+      logger = config.logger;
+      const app = code;
+      // A small mail view of a package stays a file of its own, so that its name refuses it.
+      const judged = {
+        serverFile: (path: string) => {
+          const hit = app.serverFile(path);
+
+          if (hit || packages().length === 0) return hit;
+          const real = realFile(path);
+
+          return real === undefined ? undefined : mailViewScript(packages(), real);
+        },
+      };
 
       // A build that copies nothing publishes nothing; the dev server serves the folder whatever that option says.
       const copies =
@@ -61,7 +86,7 @@ export function serverFiles(options: Pick<ServerImportsOptions, 'serverModules'>
           continue;
         }
 
-        const limit = inlineLimit(build.assetsInlineLimit, code, seen);
+        const limit = inlineLimit(build.assetsInlineLimit, judged, seen);
 
         wrappers.set(limit, seen);
         build.assetsInlineLimit = limit;
@@ -84,7 +109,7 @@ export function serverFiles(options: Pick<ServerImportsOptions, 'serverModules'>
     generateBundle: {
       // After every plugin that emits: Vite adds index.html in its own `generateBundle`.
       order: 'post',
-      handler(_, bundle) {
+      async handler(written, bundle) {
         // The SSR build's assets are not served.
         if (!code || this.environment.config.consumer !== 'client') return;
         const judge = code;
@@ -141,7 +166,7 @@ export function serverFiles(options: Pick<ServerImportsOptions, 'serverModules'>
             ...(written.size > 0 ? [`writes it to the browser's assets as ${[...written].join(', ')}`] : []),
             ...(inlined.size > 0 ? [`inlines it as a data: URL in ${[...inlined].join(', ')}`] : []),
           ].join(' and ');
-          const named = namedIn(judge, ids, rel);
+          const named = namedIn(ids, rel, (path) => judge.own(path, true));
           const where = named.length > 0 ? ` Named in ${named.join(', ')}.` : '';
           const remedy =
             inlined.size > 0
@@ -150,6 +175,31 @@ export function serverFiles(options: Pick<ServerImportsOptions, 'serverModules'>
 
           return `[marmeon] ${rel} — ${what} is server code, and the build ${ships}.${where} Ask the server for what the page needs (a prop, a route) instead.${remedy}`;
         });
+
+        const listed = packages();
+
+        if (listed.length > 0) {
+          const checked = await packageProblems(bundle, listed, {
+            root,
+            outDir: written.dir,
+            code: judge,
+            resolve: resolveImport!,
+            ids,
+            info: (id) => this.getModuleInfo(id),
+          });
+
+          problems.push(...checked.problems);
+
+          // The build of a worker asks the same question: the app's build says it once. The logger, not `this.warn`: an app's
+          // `onwarn` may throw, and this line must not stop a build.
+          for (const { package: name, provider, destructured } of inWorker ? [] : checked.unchecked) {
+            const why = destructured
+              ? 'which it takes out of an object or an array, so the build checks a use of that name, but not a class kept under another name.'
+              : "but its code cannot be found from the package's entry (a CommonJS or unresolvable entry, or no such export), so the build does not check it.";
+
+            logger!.warn(`[marmeon] the package ${name} lists the provider ${provider}, ${why}`);
+          }
+        }
 
         for (const { folder, fileNames } of unlisted) {
           problems.push(
@@ -187,27 +237,4 @@ interface Problem {
   readonly what: string;
   readonly written: Set<string>;
   readonly inlined: Set<string>;
-}
-
-/** Where a developer may look: up to three of the app's modules whose text has the file's name. A help, not a proof. */
-function namedIn(code: ServerCode, ids: readonly string[], file: string): string[] {
-  const name = basename(file, extname(file));
-  const found = new Set<string>();
-
-  for (const id of ids) {
-    if (found.size === 3) break;
-    if (id.startsWith('\0')) continue;
-    const path = readings(id)[0]!;
-    const rel = code.own(path, true);
-
-    if (rel === undefined || rel === file) continue;
-
-    try {
-      if (readFileSync(path, 'utf8').includes(name)) found.add(rel);
-    } catch {
-      // A module that is no file on disk.
-    }
-  }
-
-  return [...found];
 }

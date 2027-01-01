@@ -391,6 +391,40 @@ Vite publishes every file of [`publicDir`](https://vite.dev/config/shared-option
 `modules/`, may match `**/*Repository.ts` or `**/*ServiceProvider.ts`, such as a sample you publish. A build with
 `build.copyPublicDir: false` skips the check.
 
+### Server code of a package
+
+A package your app lists declares some of its code as server code in its
+[`"marmeon"` field](package-development.md#the-marmeon-field):
+
+- the scripts in its `mailViews` folders, except a file that one of its `browser` globs names;
+- the classes it lists in `providers`, but not the other exports of their files;
+- `render` of its `ssr` entry, where the entry's file declares it itself, unless that file is also its client entry or one
+  of its views. A `browser` glob does not take it out.
+
+`marmeon build` refuses such code in the browser's output. It does not matter who imports it: a view of the package, a page of
+yours or another package. A provider that a re-export passes on from another file or package counts too.
+
+```text
+✗ [marmeon] @acme/board/src/mail/Welcome.tsx — a file of its "mailViews" is server code of the package @acme/board, and the build bundles it into the browser: @acme/board/src/area/client.ts → @acme/board/src/views/Index.tsx → @acme/board/src/mail/Welcome.tsx. Fix it in the package: move what its browser code needs into a module outside "mailViews", or name the file in the package's "browser" globs if the browser may have it.
+```
+
+Only what is in the output counts. A script of a `mailViews` folder counts as a whole, so any value of it that stays in the
+output is refused. Beside a provider class or `render`, another export of the same file builds when the bundler drops the class
+or function.
+
+A [source map](#source-maps) carries the whole text of each file it is made from. With source maps on (`build.sourcemap`, or
+`output.sourcemap` in `build.rolldownOptions`), a value that you import from the file of a provider class or of `render` is
+therefore refused too. Turn the source maps off, or move the value into a module of its own.
+
+You fix a package of your workspace yourself. An installed package its authors fix. When a file of your app leads to the
+package's server code, the message names the file: import what you need from a module without server code, or report it to the
+authors.
+
+The build warns once when it cannot find a provider that a package lists, such as one in a CommonJS entry. It does not check
+that provider. It also warns when the package takes a provider out of an object
+(`export const { BoardServiceProvider } = registry`). It then checks a use of that name, but not a class that the package keeps
+under another name.
+
 ### What the checks miss
 
 - `marmeon dev` checks no output. It refuses a request for a server file, but a server file that a style sheet names in
@@ -409,6 +443,26 @@ Vite publishes every file of [`publicDir`](https://vite.dev/config/shared-option
 - A server folder or file that is itself a link, such as `modules/billing/jobs -> ../../shared`: Vite follows the link before
   the checks see the path. Name the real folder in `serverModules` too. A target outside the app cannot be named. The dev server
   still refuses a request that names the file by its path in the server folder.
+- `marmeon dev` does not check [a package's server code](#server-code-of-a-package). Only `marmeon build` does.
+- Of a package, only `mailViews`, the classes in `providers` and `render` of the `ssr` entry count. A controller, a
+  repository, a route file or a configuration class that its browser code imports is not refused unless the provider comes
+  with it. A `render` that the `ssr` entry passes on from another file is not judged.
+- A package your app does not list is not checked, nor is a provider or `render` in a CommonJS entry.
+- A mail view is judged by the folder it lies in. A view that the package's own bundler moved out of its `mailViews`
+  folders is not covered, nor is a copy of the provider class that it wrote into another file.
+- With an old [`build.target`](https://vite.dev/config/build-options#build-target) such as `es2020`, the `static {}` block of a
+  class and the initialiser of a private static field are moved out of it. That code can ship unseen when the class itself is
+  dropped.
+- A plugin that loads a package's own source maps puts the package's original sources into the app's map. Such a source
+  counts only when its path leads to the server file or its text is the file's.
+- With [`output.sourcemapPathTransform`](https://rollupjs.org/configuration-options/#output-sourcemappathtransform), a file
+  that a transform rewrites is not seen in a source map: neither its path nor its text matches. Neither is such a file when it is
+  imported with a query of your own, as in `./provider.ts?x`.
+- A provider class that only a side effect keeps in the output is not seen when its entry exports it through an expression such as
+  `export default Board as typeof Board`, `<typeof Board>Board` or `(classes as Classes).Board`. A use of the exported name is.
+- A short constant that the bundler writes into the importing module, and a small file of a provider or a server entry that
+  you name with `new URL()`, are not seen.
+- `?inline` in a style sheet and `publicDir` are checked for the files of your app only.
 
 ### Server folders of your own
 

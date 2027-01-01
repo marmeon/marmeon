@@ -36,7 +36,9 @@ app's workspace can lead `@marmeon/source` to `src/views/*.tsx` while the publis
 ([set up as described here](package-workspace.md#a-package-in-your-apps-workspace)).
 
 - `entry.client` and `entry.ssr` are exact subpaths: `"./area/client"` needs the key `"./area/client"` in `exports`. The client entry is
-  resolved with the browser's conditions and the server entry with the server's, so `"./area/ssr"` may have a `node` target alone.
+  resolved with the browser's conditions and the server entry with the server's, so `"./area/ssr"` may have a `node` target alone. Client code
+  must not import a `render` that the server entry's file declares: [`marmeon build` refuses it](vite.md#server-code-of-a-package),
+  unless that file is also the client entry or a view. Put what both need into a module of its own.
 - `views` and `lang` name a folder: `"./views"` needs the pattern `"./views/*"`, whose target ends in `/*` and an extension
   (`./dist/views/*.js`). The files below that directory are the package's views, and its texts for `lang`. The `lang` pattern must resolve under the
   server's conditions, because the server loads the texts: a `"./lang/*"` with only a `browser` target stops the start with `K7`.

@@ -69,14 +69,14 @@ The tables below list every part.
 
 | Key | What it holds |
 | --- | --- |
-| `providers` | The names of service provider classes that the package's entry exports, each a JavaScript identifier. |
-| `browser` | Globs of the package's files that run only in the browser, relative to the package, such as `["src/client/**"]`. |
+| `providers` | The names of service provider classes that the package's entry exports, each a JavaScript identifier. These classes are server code: `marmeon build` [refuses them in the browser](vite.md#server-code-of-a-package). |
+| `browser` | Globs of the package's files that run only in the browser, relative to the package, such as `["src/client/**"]`. A file of a `mailViews` folder that a glob names is browser code. A glob exempts neither a provider nor the `ssr` entry from the [check](vite.md#server-code-of-a-package). |
 | `experimental` | `true`, or a list of the package's `exports` subpaths: marks the package, or those entries, as [experimental](releases.md#experimental). |
 | `namespace` | The prefix of the package's pages and texts, such as `"status"`: lowercase letters, digits and single hyphens, starting with a letter, at most 32 characters, and not `app` or `marmeon`. Required with `entry`, `views` or `lang`; alone it marks a package whose code is user interface. See [Pages of a package](package-pages.md#pages-of-a-package). |
 | `entry` | `{ "client": "./area/client", "ssr": "./area/ssr" }`: two subpaths of the package's `exports` that start its own document. Only with `views`. |
 | `views` | The subpath of the package's pages, such as `"./views"`. Its `exports` holds the pattern `"./views/*"`. Only with `entry`. |
 | `lang` | The subpath of the package's texts, such as `"./lang"`, with the pattern `"./lang/*"` in `exports`. |
-| `mailViews` | Folders of the package, relative to it, that hold the package's mail views, such as `["src/mail"]`. The server compiles their `.tsx` files when the package runs from its sources: [mail views of a package](mail.md#mail-views-of-a-package). |
+| `mailViews` | Folders of the package, relative to it, that hold the package's mail views, such as `["src/mail"]`. The server compiles their `.tsx` files when the package runs from its sources: [mail views of a package](mail.md#mail-views-of-a-package). Their scripts are server code: `marmeon build` [refuses them in the browser](vite.md#server-code-of-a-package), except files a `browser` glob names. |
 | `serverModules` | Only in the app's own package.json: globs of server code beyond the conventions. Ignored in a dependency. See [Server folders of your own](vite.md#server-folders-of-your-own). |
 
 The field is an object with these keys and no others. The app reads the field of the packages it lists, the dev dependencies

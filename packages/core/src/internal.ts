@@ -21,6 +21,8 @@ export { migrationTimestamp, newestMigration, stampsBehind } from './migration-s
 export { loadDiscoveredPackages, writeManifest } from './discovery/discover.ts';
 export { packageServerEntries, packageSurfaces, packageTexts, workspaceRoot } from './discovery/discover.ts';
 export { missingEntryError } from './discovery/unbuilt.ts';
+export { packageServerCode } from './discovery/server-code.ts';
+export type { PackageServerCode } from './discovery/server-code.ts';
 export { importPackage } from './discovery/import-package.ts';
 export { isNamespace, isViewName } from './discovery/surface.ts';
 export type { PackageSurface } from './discovery/surface.ts';
