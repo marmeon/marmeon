@@ -27,7 +27,7 @@ export interface OpenSonic {
    * which keeps its bytes. A write under way is left to finish, as sonic-boom does: its chunk is not among the bytes.
    */
   takeUnwritten(): Buffer | undefined;
-  /** Drops what the stream holds. Never throws. */
+  /** Drops what the stream holds; a sonic-boom of another shape keeps its bytes. Never throws. */
   discard(): void;
 }
 
@@ -43,7 +43,10 @@ function hasState(sonic: Sonic): sonic is Sonic & SonicState {
   );
 }
 
-/** Opens sonic-boom on `fd`, through pino. A full pipe (`EAGAIN`) is retried by sonic-boom itself, for as long as it takes. */
+/**
+ * Opens sonic-boom on `fd`, through pino. A full pipe (`EAGAIN`) is retried by sonic-boom itself: an asynchronous stream for as
+ * long as it takes, a synchronous one until its retry recursion overflows.
+ */
 export function openSonic(options: { fd: number; sync: boolean; maxLength?: number }): OpenSonic {
   // True from an `EAGAIN` until sonic-boom starts the retry. `_writing` is true all that time, but nothing is under way.
   let waiting = false;

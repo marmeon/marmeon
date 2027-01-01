@@ -47,6 +47,7 @@ describe('openSonic — on the sonic-boom pino loads', () => {
 
     expect(left).toEqual([]);
     expect(takeUnwritten()?.toString()).toBe('b\nc\n');
+    expect((stream as unknown as { _len: number })._len).toBe(2);
     expect(takeUnwritten()?.toString()).toBe('');
   });
 
@@ -83,25 +84,53 @@ describe('openSonic — on the sonic-boom pino loads', () => {
   });
 
   it('counts the bytes it holds in _len', () => {
-    const { stream, takeUnwritten, discard } = open(['EAGAIN']);
+    const { stream, takeUnwritten } = open(['EAGAIN']);
     const held = () => (stream as unknown as { _len: number })._len;
 
     for (const line of ['ä\n', 'b\n']) stream.write(line);
     expect(held()).toBe(5);
     takeUnwritten();
     expect(held()).toBe(0);
-    discard();
   });
 
   it.each(['_bufs', '_writingBuf', '_writing', '_len'])(
     'takes nothing from a sonic-boom whose %s has another type: undefined, and its bytes stay',
     (field) => {
-      const sonic = open([]);
+      const { stream, takeUnwritten } = open(['under way']);
+      const fields = stream as unknown as Record<string, unknown>;
 
-      Object.defineProperty(sonic.stream, field, { value: null, writable: true });
-      expect(sonic.takeUnwritten()).toBeUndefined();
+      for (const line of ['a\n', 'b\n']) stream.write(line);
+      Object.defineProperty(stream, field, { value: null, writable: true });
+
+      expect(takeUnwritten()).toBeUndefined();
+      expect({ _bufs: fields._bufs, _writingBuf: fields._writingBuf, _writing: fields._writing, _len: fields._len }).toEqual({
+        _bufs: ['b\n'],
+        _writingBuf: 'a\n',
+        _writing: true,
+        _len: 4,
+        [field]: null,
+      });
     },
   );
+
+  it('discard() drops what the stream holds', () => {
+    const { stream, takeUnwritten, discard } = open(['EAGAIN']);
+
+    for (const line of ['a\n', 'b\n']) stream.write(line);
+    discard();
+
+    expect((stream as unknown as { _len: number })._len).toBe(0);
+    expect(takeUnwritten()?.toString()).toBe('');
+  });
+
+  it('takes nothing when the start of a write cannot be observed', () => {
+    const refused = vi.spyOn(Reflect, 'defineProperty').mockReturnValueOnce(false);
+
+    onTestFinished(() => refused.mockRestore());
+    const { takeUnwritten } = open([]);
+
+    expect(takeUnwritten()).toBeUndefined();
+  });
 
   it('discard() does not throw for fields that cannot be set', () => {
     const { stream, discard, takeUnwritten } = open([]);

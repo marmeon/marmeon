@@ -939,6 +939,7 @@ describe('a log write that fails', () => {
 
       expect(threw).toEqual({ threw: 1 });
       expect(notices.map((line) => NOTICE.exec(line)?.[1])).toEqual(['EIO']);
+      expect(ended.stdout).toBe('');
     }, 30_000);
 
     // `createPinoLogger` for stdout reads `process.stderr` (that opens fd 2 as a stream, which makes a pipe non-blocking), whatever
