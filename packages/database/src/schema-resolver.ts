@@ -43,6 +43,7 @@ import {
   RELATION,
   SOFT_DELETE,
   SOFT_DELETE_FILTER,
+  splitMarks,
   sourcesOf,
   TOUCH_COLUMN,
   WITH_TRASHED,
@@ -609,21 +610,7 @@ function withoutNothing<N extends { readonly where?: WhereNode }>(node: N): N {
  */
 function isolated<N extends { readonly where?: WhereNode }>(node: N): N {
   if (!node.where) return node;
-  const operands: OperationNode[] = [];
-  const flatten = (operand: OperationNode): void => {
-    if (AndNode.is(operand)) {
-      flatten(operand.left);
-      flatten(operand.right);
-    } else operands.push(operand);
-  };
-
-  flatten(node.where.where);
-  const marks = operands.filter(
-    (operand) =>
-      FunctionNode.is(operand) &&
-      (operand.func === SOFT_DELETE_FILTER || operand.func === WITH_TRASHED || operand.func === SOFT_DELETE),
-  );
-  const rest = operands.filter((operand) => !marks.includes(operand));
+  const { marks, rest } = splitMarks(node.where.where);
 
   if (marks.length === 0 || rest.length === 0) return node;
   const conditions = rest.reduce((left, right) => AndNode.create(left, right));

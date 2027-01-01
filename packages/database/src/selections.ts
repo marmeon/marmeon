@@ -1,12 +1,17 @@
 import {
   AliasNode,
+  AndNode,
   IdentifierNode,
+  ParensNode,
+  SelectQueryNode,
   type Expression,
   type KyselyPlugin,
   type OperationNode,
   type RootOperationNode,
+  type SqlBool,
 } from 'kysely';
-import { isSecretSelection } from './secret-guard.ts';
+import { splitMarks } from './placeholders.ts';
+import { isSecretSelection, outputName } from './secret-guard.ts';
 import type { SelectQuery } from './builder.ts';
 
 /**
@@ -46,6 +51,68 @@ export function selectedExpression(query: SelectQuery<any, any, any>, name: stri
   const [node] = found;
 
   return found.length === 1 && node !== undefined ? { expressionType: undefined, toOperationNode: () => node } : undefined;
+}
+
+/**
+ * The parts of a query that a condition or a limit added from outside does not respect: `limits` are its own `limit()`, `offset()` and
+ * `fetch()`, which a second limit replaces; `shapes` are `distinctOn()` and the set operations, which a `where()` runs before or past.
+ * `distinct()` is neither: a condition added to it narrows the same rows. `groupBy()` is not listed either; whether a condition
+ * narrows a grouped query depends on the columns it reads.
+ */
+export function rowBoundsOf(query: SelectQuery<any, any, any>): {
+  readonly limits: readonly string[];
+  readonly shapes: readonly string[];
+} {
+  const node = query.toOperationNode();
+
+  return {
+    limits: (['limit', 'offset', 'fetch'] as const).filter((part) => node[part] !== undefined).map((part) => `${part}()`),
+    shapes: [
+      ...(node.distinctOn !== undefined ? ['distinctOn()'] : []),
+      ...(node.setOperations ?? []).map(({ operator, all }) => `${operator}${all ? 'All' : ''}()`),
+    ],
+  };
+}
+
+/**
+ * The names each part of a set operation gives its columns, by position, the query's own part first, a part's own parts after it —
+ * nothing without a set operation. `undefined` stands for a name that cannot be read: `selectAll()`, or an expression without an alias.
+ */
+export function partNamesOf(query: SelectQuery<any, any, any>): readonly (readonly (string | undefined)[])[] {
+  const node = query.toOperationNode();
+
+  if (!node.setOperations?.length) return [];
+  const parts = (part: OperationNode): (readonly (string | undefined)[])[] => {
+    if (ParensNode.is(part)) return parts(part.node);
+    if (!SelectQueryNode.is(part)) return [[undefined]];
+
+    return [
+      (part.selections ?? []).map(({ selection }) => outputName(selection)),
+      ...(part.setOperations ?? []).flatMap(({ expression }) => parts(expression)),
+    ];
+  };
+
+  return parts(node);
+}
+
+/**
+ * The query with its `where()` in parentheses, so that a condition added after it narrows all of it: raw SQL with an `or` would else
+ * take the condition into its last alternative. A soft-delete placeholder stays outside them: `SchemaResolver` looks for it in the
+ * top-level AND chain and brackets the conditions next to it.
+ */
+export function groupWhere<Q extends SelectQuery<any, any, any>>(query: Q): Q {
+  const where = query.toOperationNode().where?.where;
+
+  if (where === undefined) return query;
+  const { marks, rest } = splitMarks(where);
+
+  if (rest.length === 0) return query;
+  const conditions = ParensNode.create(rest.reduce((left, right) => AndNode.create(left, right)));
+  const operands: OperationNode[] = [...marks, conditions];
+  const node = operands.reduce((left, right) => AndNode.create(left, right));
+  const grouped: Expression<SqlBool> = { expressionType: undefined, toOperationNode: () => node };
+
+  return query.clearWhere().where(grouped) as Q;
 }
 
 /** The query without the values it selects under these names — whatever builds on it, as a subquery too. */

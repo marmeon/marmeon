@@ -1,7 +1,9 @@
-import { DummyDriver, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler } from 'kysely';
+import { DummyDriver, Kysely, sql, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { secret, type Secret } from './index.ts';
-import { leaveOutSelections, selectedExpression, selectionsOf } from './selections.ts';
+import { SOFT_DELETE_FILTER } from './placeholders.ts';
+import { softDeleteFilter } from './schema-resolver.ts';
+import { groupWhere, leaveOutSelections, partNamesOf, rowBoundsOf, selectedExpression, selectionsOf } from './selections.ts';
 
 interface Tables {
   accounts: { id: number; email: string; password: Secret<string> };
@@ -40,6 +42,80 @@ describe('selectionsOf', () => {
     const { selected, secret: secrets } = selectionsOf(db.selectFrom('accounts').select(['id', 'email']));
 
     expect(selected.size + secrets.size).toBe(0);
+  });
+});
+
+describe('rowBoundsOf', () => {
+  const accounts = () => db.selectFrom('accounts').select('id');
+
+  it('names a limit of the query, each one apart from the shapes', () => {
+    expect(rowBoundsOf(accounts().limit(1))).toEqual({ limits: ['limit()'], shapes: [] });
+    expect(rowBoundsOf(accounts().offset(1))).toEqual({ limits: ['offset()'], shapes: [] });
+    expect(rowBoundsOf(accounts().fetch(1))).toEqual({ limits: ['fetch()'], shapes: [] });
+  });
+
+  it('names distinctOn() and each set operation', () => {
+    expect(rowBoundsOf(accounts().distinctOn('id'))).toEqual({ limits: [], shapes: ['distinctOn()'] });
+    expect(rowBoundsOf(accounts().union(accounts()))).toEqual({ limits: [], shapes: ['union()'] });
+    expect(rowBoundsOf(accounts().unionAll(accounts()))).toEqual({ limits: [], shapes: ['unionAll()'] });
+    expect(rowBoundsOf(accounts().intersect(accounts()))).toEqual({ limits: [], shapes: ['intersect()'] });
+    expect(rowBoundsOf(accounts().intersectAll(accounts()))).toEqual({ limits: [], shapes: ['intersectAll()'] });
+    expect(rowBoundsOf(accounts().except(accounts()))).toEqual({ limits: [], shapes: ['except()'] });
+    expect(rowBoundsOf(accounts().exceptAll(accounts()))).toEqual({ limits: [], shapes: ['exceptAll()'] });
+  });
+
+  it('finds no bound in where(), orderBy(), groupBy() or distinct()', () => {
+    const plain = accounts().where('id', '>', 1).orderBy('id').groupBy('id').distinct();
+
+    expect(rowBoundsOf(plain)).toEqual({ limits: [], shapes: [] });
+  });
+});
+
+describe('partNamesOf', () => {
+  const accounts = () => db.selectFrom('accounts').select(['id', 'email as address']);
+
+  it('gives the names of each part by position', () => {
+    // Parts whose names differ, which the types refuse and a cast lets through.
+    const union = accounts().union(db.selectFrom('posts').select(['posts.account_id as id', 'title']) as never);
+
+    expect(partNamesOf(union)).toEqual([
+      ['id', 'address'],
+      ['id', 'title'],
+    ]);
+  });
+
+  it('gives no name for selectAll() or an expression without an alias', () => {
+    const union = accounts().union(db.selectFrom('posts').selectAll() as never);
+    const unnamed = db.selectFrom('posts').select([sql<string>`upper(title)` as never, 'id']);
+    const computed = accounts().union(unnamed as never);
+
+    expect(partNamesOf(union)[1]).toEqual([undefined]);
+    expect(partNamesOf(computed)[1]).toEqual([undefined, 'id']);
+  });
+
+  it('gives nothing for a query without a set operation', () => {
+    expect(partNamesOf(accounts())).toEqual([]);
+  });
+});
+
+describe('groupWhere', () => {
+  it('puts the whole where() in parentheses, so a later condition narrows all of it', () => {
+    const query = db
+      .selectFrom('accounts')
+      .select('id')
+      .where('id', '=', 1)
+      .where(sql<boolean>`id = 2 or id = 3`);
+
+    expect(groupWhere(query).where('id', '=', 4).compile()).toMatchObject({
+      sql: 'select "id" from "accounts" where ("id" = ? and id = 2 or id = 3) and "id" = ?',
+      parameters: [1, 4],
+    });
+  });
+
+  it('gives the same query back without a where()', () => {
+    const query = db.selectFrom('accounts').select('id');
+
+    expect(groupWhere(query)).toBe(query);
   });
 });
 
@@ -97,5 +173,33 @@ describe('leaveOutSelections', () => {
     const query = base();
 
     expect(leaveOutSelections(query, new Set())).toBe(query);
+  });
+});
+
+describe('groupWhere beside a soft-delete filter', () => {
+  it('keeps the filter next to the parentheses, where the resolver looks for it', () => {
+    const query = db
+      .selectFrom('accounts')
+      .select('id')
+      .where(softDeleteFilter('accounts'))
+      .where(sql<boolean>`id = 2 or id = 3`);
+    const { sql: text } = groupWhere(query).where('id', '=', 1).compile();
+
+    expect(text).toContain(`${SOFT_DELETE_FILTER}(`);
+    expect(text).toMatch(/where __marmeon_unresolved_soft_delete_filter__\([^)]*\) and \(id = 2 or id = 3\) and "id" = \?$/);
+  });
+
+  it('leaves a query with nothing but the filter as it is', () => {
+    const query = db.selectFrom('accounts').select('id').where(softDeleteFilter('accounts'));
+
+    expect(groupWhere(query)).toBe(query);
+  });
+});
+
+describe('partNamesOf over nested set operations', () => {
+  it('lists the parts inside a part too', () => {
+    const part = (column: 'id' | 'email') => db.selectFrom('accounts').select(column);
+
+    expect(partNamesOf(part('id').union(part('email').union(part('id') as never)))).toEqual([['id'], ['email'], ['id']]);
   });
 });

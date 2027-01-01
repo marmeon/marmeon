@@ -80,6 +80,60 @@ query: (db: Database<'members'>, ctx: TableContext<Authenticated, { team: Row<'t
 
 The restriction is a type, as everywhere else: at runtime the table passes the app's connection.
 
+#### Queries the table cannot narrow
+
+The table adds conditions and limits of its own to this query. It refuses a call whose condition or limit some part of your query
+would not respect, instead of showing or changing rows the query leaves out. The error names the part.
+
+In the table below, a condition is a filter, the search, a row action or the chosen rows of a bulk action.
+
+| Your query has | Refused |
+| --- | --- |
+| `limit()`, `offset()`, `fetch()` | every condition, an offset page, a bulk action over all matching rows |
+| `distinctOn()` | every condition |
+| `union()`, `intersect()`, `except()` | every condition |
+| a set operation whose parts end up naming different columns | every call that reads rows |
+| `groupBy()` and `having()` | a filter or the search on a column that may differ within a group |
+| on SQLite, a `groupBy()` or `having()` that does not give one row per key | every condition |
+
+A column has one value in a group when `groupBy()` names it, or names the whole primary key of its table. Postgres and MySQL
+refuse a row action or a chosen key without that guarantee themselves. The key reaches them as a bound parameter; MySQL accepts
+a literal in its place. A `has` filter counts as a condition on the column its relation matches on.
+
+Add the column to `groupBy()` when each group has one value of it. This is also how a key that is not the primary key gets
+through on SQLite: `.groupBy(['users.id', 'users.uuid'])`. In a query with a join, the column and the key name their table, such
+as `teams.name`.
+
+The parts of a set operation match by position, and the table adds its columns to the first part only. To read a set operation
+directly, let the first part select nothing. Let every other part select the key and all columns under their names in `columns`,
+in that order (`'users.created_at as joined'`), without `selectAll()`. The key needs a `column()` of its own. The table refuses
+such a query when a column is hidden for the user, and when a page or an export holds fewer columns than the parts select. A
+table with an `exportOnly()` column therefore needs a derived table. So does an offset page over a set operation and, on MySQL, a
+bulk action over all matching rows.
+
+The table does not see a bound written as raw SQL with `modifyEnd()` or `modifyFront()`, nor an aggregate selected without
+`groupBy()`.
+
+The way out is always a derived table. Select from your query with `db.selectFrom(…as('rows'))`, and name the key and the columns
+after it:
+
+```ts
+query: (db: Database<'members'>, ctx: TableContext<Authenticated>) => {
+  const newest = db.selectFrom('users').where('users.team_id', '=', ctx.user.team_id).orderBy('users.id', 'desc').limit(100);
+
+  return db.selectFrom(newest.select(['users.id', 'users.name']).as('rows'));
+},
+key: 'rows.id',
+columns: { name: column('rows.name').sortable().searchable() },
+```
+
+- Select every column that the table and its filters use inside the derived table.
+- Over a set operation, let every part select all of them under the same names, then use `db.selectFrom(query.as('rows'))`.
+- Over a grouped query, the derived table can hold only grouped columns and aggregates.
+- [`filter.has()`](#filtering-by-a-relation) needs a table with relations, so it does not work on a derived table.
+
+#### What the query receives
+
 The base query gets the connection, the request's context and the request's `resolve`, the same one the table's checks get. A
 service of the container, such as the `Clock` or a class that knows the tenant, is therefore one call away, and the page and every
 endpoint (rows, actions, bulk actions, exports and their counts) build the query with it. Only `tables.exports()` never runs the

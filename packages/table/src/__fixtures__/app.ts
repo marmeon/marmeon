@@ -1,7 +1,7 @@
 import { can, Gate, type Auth, type Authenticated } from '@marmeon/auth';
 import { withRequestGuard } from '@marmeon/auth/internal';
 import { Clock, createApplication, defineModule, Logger, Translator, Application } from '@marmeon/core';
-import { Connections, DatabaseServiceProvider, Repository, sql, type QueryEvent } from '@marmeon/database';
+import { Connections, DatabaseServiceProvider, Repository, sql, type Connection, type QueryEvent } from '@marmeon/database';
 import { runMigration } from '@marmeon/database/internal';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import { conflict, Controller, defineRequest, HttpServiceProvider, type ContextOf, type MiddlewareClass } from '@marmeon/http';
@@ -46,7 +46,8 @@ export type TestDriver = (typeof drivers)[number];
 export const ansi = (sql: string): string => sql.replaceAll('`', '"');
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
-const silent: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent } as unknown as Logger;
+
+export const silent: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent } as unknown as Logger;
 
 export interface TestUser {
   id: number;
@@ -836,6 +837,376 @@ export const ProbedTable = defineTable({
   export: { csv: exportCsv().authorize(MemberPolicy, 'export').onExport(RecordExport) },
 });
 
+/** A table whose user decides the scope, with a column and a filter only admins may see — Edsger may not see the table at all. */
+export const ProtectedTable = defineTable({
+  name: 'protected',
+  query: (db, _ctx: TeamContext, resolve) => db.selectFrom('members').where('members.team_id', '=', resolve(TeamScope).teamOf()),
+  key: 'members.id',
+  columns: {
+    id: column('members.id').sortable(),
+    name: column('members.name').sortable().searchable(),
+    email: column('members.email').visible(MemberPolicy, 'viewEmails').sortable().searchable(),
+  },
+  filters: {
+    role: filter.select('members.role', ['admin', 'member']),
+    joined: filter.dateRange('members.created_at').visible(MemberPolicy, 'viewEmails'),
+  },
+  authorize: (ctx) => (ctx as unknown as { user: { id: number } }).user.id !== 4,
+  defaultSort: 'id',
+  pagination: { perPage: [50, 2] },
+  actions: { deactivate: action(Deactivate).authorize(MemberPolicy, 'act') },
+  bulk: { touch: bulk(DeactivateMany).authorize(MemberPolicy, 'act').max(50) },
+  export: {
+    csv: exportCsv()
+      .authorize(() => true)
+      .onExport(RecordExport),
+  },
+});
+
+/** A table over a base query with one shape, with everything that reads or changes its rows. `overrides` replaces parts of the definition. */
+function bounded(
+  name: string,
+  query: (db: Connection<any>, ctx: TeamContext) => unknown,
+  overrides: Record<string, unknown> = {},
+): DataTable {
+  return defineTable({
+    name,
+    query,
+    key: 'members.id',
+    columns: { id: column('members.id').sortable(), name: column('members.name').sortable().searchable() },
+    filters: { role: filter.select('members.role', ['admin', 'member']) },
+    defaultSort: 'id',
+    actions: { deactivate: action(Deactivate).authorize(MemberPolicy, 'act') },
+    bulk: { touch: bulk(DeactivateMany).authorize(MemberPolicy, 'act').max(50) },
+    export: {
+      csv: exportCsv()
+        .authorize(() => true)
+        .onExport(RecordExport),
+    },
+    ...overrides,
+  } as never) as unknown as DataTable;
+}
+
+/** The members of the request's team — the base of every shape below. */
+const teamMembers = (db: Connection<any>, ctx: TeamContext) => db.selectFrom('members').where('members.team_id', '=', ctx.team);
+
+/** Base queries with a part of their own that the table's conditions or limits would get past. */
+export const BOUNDED = {
+  limit: bounded('bounded-limit', (db, ctx) => teamMembers(db, ctx).orderBy('members.id').limit(2)),
+  offset: bounded('bounded-offset', (db, ctx) => teamMembers(db, ctx).orderBy('members.id').limit(10).offset(2)),
+  distinctOn: bounded('bounded-distinct-on', (db, ctx) =>
+    teamMembers(db, ctx).distinctOn('members.team_id').orderBy('members.team_id').orderBy('members.id'),
+  ),
+  // Both selects aliased: the key is `id`, and a condition added to the query lands on the first select only.
+  union: bounded(
+    'bounded-union',
+    (db, ctx) => {
+      const one = () => teamMembers(db, ctx).select(['members.id as id', 'members.name as name']);
+
+      return one().union(one());
+    },
+    { key: 'id', columns: { id: column('id' as never).sortable(), name: column('name' as never).sortable() } },
+  ),
+  cursor: bounded('bounded-cursor', (db, ctx) => teamMembers(db, ctx).orderBy('members.id').limit(2), {
+    pagination: { perPage: 10, cursor: true },
+  }),
+  /** What the refusal's message advises: the bounded query as a derived table. */
+  derived: bounded(
+    'bounded-derived',
+    (db, ctx) =>
+      db.selectFrom(
+        teamMembers(db, ctx).orderBy('members.id').limit(2).select(['members.id', 'members.name', 'members.role']).as('rows'),
+      ),
+    {
+      key: 'rows.id',
+      columns: {
+        id: column('rows.id' as never).sortable(),
+        name: column('rows.name' as never)
+          .sortable()
+          .searchable(),
+      },
+      filters: { role: filter.select('rows.role' as never, ['admin', 'member']) },
+    },
+  ),
+  // Read as `(a and b) or c` by SQL, so a condition added without parentheses would bind to `c` alone.
+  rawOr: bounded(
+    'bounded-raw-or',
+    (db, ctx) =>
+      db.selectFrom('members').where(sql<boolean>`members.team_id = ${ctx.team} and members.id < ${4} or members.id = ${9}`),
+    {
+      columns: {
+        id: column('members.id').sortable(),
+        name: column('members.name').sortable().searchable(),
+        email: column('members.email').searchable(),
+      },
+    },
+  ),
+  /** A join made unique with `distinct()`: an ordinary base query, whose export is limited too. */
+  distinct: bounded(
+    'bounded-distinct',
+    (db, ctx) => teamMembers(db, ctx).innerJoin('teams', 'teams.id', 'members.team_id').distinct(),
+    {
+      export: {
+        small: exportCsv()
+          .max(2)
+          .authorize(() => true)
+          .onExport(RecordExport),
+        csv: exportCsv()
+          .authorize(() => true)
+          .onExport(RecordExport),
+      },
+    },
+  ),
+} as const;
+
+/** Teams with their members, one row per team — the base of the grouped shapes. */
+const teamsWithMembers = (db: Connection<any>) =>
+  db.selectFrom('teams').innerJoin('members', 'members.team_id', 'teams.id').groupBy('teams.id');
+
+/** `having()` on the number of members: only the teams with fewer than three. */
+const smallTeams = (db: Connection<any>) => teamsWithMembers(db).having((eb) => eb(eb.fn.count('members.id'), '<', 3));
+
+const teamColumns = { id: column('teams.id').sortable(), name: column('teams.name').sortable().searchable() };
+
+const teamFilters = {
+  role: filter.select('members.role', ['admin', 'member']),
+  name: filter.select('teams.name', ['Team one', 'Team two']),
+  owns: filter.has('members', ['admin'], { column: 'role' }),
+};
+
+const grouped = (name: string, query: (db: Connection<any>, ctx: TeamContext) => unknown, overrides = {}) =>
+  bounded(name, query, { key: 'teams.id', columns: teamColumns, filters: teamFilters, ...overrides });
+
+/** Grouped base queries: a condition is harmless only where it keeps or drops whole groups. */
+export const GROUPED = {
+  having: grouped('grouped-having', smallTeams),
+  plain: grouped('grouped-plain', teamsWithMembers),
+  // A searched column of the joined table: only SQLite reads such a query, from any row of the group.
+  searchJoined: grouped('grouped-search', smallTeams, {
+    columns: { ...teamColumns, member: column('members.name').searchable() },
+  }),
+  // A `has` filter whose relation belongs to the joined table, over a join where it differs within a group.
+  hasJoined: grouped(
+    'grouped-has',
+    (db) =>
+      db
+        .selectFrom('teams')
+        .innerJoin('members', (join) => join.on('members.id', '>', 0))
+        .groupBy('teams.id')
+        .having((eb) => eb(eb.fn.count('members.id'), '<', 5)),
+    { filters: { team: filter.has('team', ['Team one'], { column: 'name' }) } },
+  ),
+  // Grouped by another column than the key.
+  byRole: bounded('grouped-role', (db, ctx) => teamMembers(db, ctx).groupBy('members.role'), {
+    filters: { name: filter.select('members.name', ['Ada', 'Alan', 'Grace', 'Edsger']) },
+  }),
+  // Grouped by another column than the key, under `having()`.
+  keyInGroup: bounded(
+    'grouped-key-in-group',
+    (db, ctx) =>
+      teamMembers(db, ctx)
+        .groupBy('members.team_id')
+        .having((eb) => eb(eb.fn.countAll(), '>', 0)),
+    { columns: { team: column('members.team_id').sortable() }, filters: {}, defaultSort: 'team' },
+  ),
+  // A `with()` under the name of a table: `teams.id` is a column of its rows, not the table's primary key.
+  cte: grouped(
+    'grouped-cte',
+    (db) =>
+      db
+        .with('teams', (inner) => inner.selectFrom('members').select(['members.team_id as id', 'members.name']))
+        .selectFrom('teams')
+        .groupBy('teams.id')
+        .having((eb) => eb(eb.fn.countAll(), '<', 3)),
+    { filters: { name: filter.select('teams.name', ['Team one', 'Team two']) } },
+  ),
+  // Grouped by a column that is no primary key: the key is on its own table, and yet not one row per group.
+  perTeam: bounded(
+    'grouped-per-team',
+    (db) =>
+      db
+        .selectFrom('members')
+        .groupBy('members.team_id')
+        .having((eb) => eb(eb.fn.countAll(), '<', 3)),
+    {
+      key: 'members.team_id',
+      columns: { id: column('members.team_id').sortable() },
+      filters: { role: filter.select('members.role', ['admin', 'member']) },
+    },
+  ),
+  // A key that is not the grouped column, though the group determines it.
+  byName: grouped('grouped-by-name', smallTeams, { key: { column: 'teams.name', type: 'string' } }),
+  aliased: grouped(
+    'grouped-aliased',
+    (db) =>
+      db
+        .selectFrom('teams as t')
+        .innerJoin('members', 'members.team_id', 't.id')
+        .groupBy('t.id')
+        .having((eb) => eb(eb.fn.count('members.id'), '<', 3)),
+    {
+      key: 't.id',
+      columns: { id: column('t.id' as never).sortable(), name: column('t.name' as never).sortable() },
+      filters: {
+        name: filter.select('t.name' as never, ['Team one', 'Team two']),
+        owns: filter.has('members', ['admin'], { column: 'role' }),
+      },
+    },
+  ),
+  // The key and a filtered column without a table, in a query with a join.
+  unqualified: grouped(
+    'grouped-unqualified',
+    (db) =>
+      db
+        .selectFrom('teams')
+        .innerJoin(
+          db.selectFrom('members').select(['members.team_id as member_team', 'members.role']).as('m'),
+          'm.member_team',
+          'teams.id',
+        )
+        .groupBy('teams.id')
+        .having((eb) => eb(eb.fn.count('m.member_team'), '<', 3)),
+    {
+      key: 'id',
+      columns: { id: column('id' as never).sortable(), name: column('teams.name').sortable() },
+      filters: { role: filter.select('role' as never, ['admin', 'member']) },
+    },
+  ),
+  twoFroms: grouped(
+    'grouped-two-froms',
+    (db) =>
+      db
+        .selectFrom(['teams', 'members'])
+        .whereRef('members.team_id', '=', 'teams.id')
+        .groupBy('teams.id')
+        .having((eb) => eb(eb.fn.count('members.id'), '<', 3)),
+    { filters: { name: filter.select('teams.name', ['Team one', 'Team two']), role: filter.select('role' as never, ['admin']) } },
+  ),
+  // `member_tags` has the primary key `(team_id, tag)`: one of the two names no row, both do.
+  partOfKey: bounded(
+    'grouped-part-of-key',
+    (db) =>
+      db
+        .selectFrom('member_tags')
+        .groupBy('member_tags.team_id')
+        .having((eb) => eb(eb.fn.countAll(), '<', 3)),
+    {
+      key: 'member_tags.team_id',
+      columns: { id: column('member_tags.team_id' as never).sortable() },
+      filters: { note: filter.select('member_tags.note' as never, ['a', 'b']) },
+    },
+  ),
+  wholeKey: bounded(
+    'grouped-whole-key',
+    (db) =>
+      db
+        .selectFrom('member_tags')
+        .groupBy(['member_tags.team_id', 'member_tags.tag'])
+        .having((eb) => eb(eb.fn.countAll(), '<', 3)),
+    {
+      key: { column: 'member_tags.tag', type: 'string' },
+      columns: { id: column('member_tags.team_id' as never).sortable(), tag: column('member_tags.tag' as never) },
+      filters: { note: filter.select('member_tags.note' as never, ['a', 'b']) },
+    },
+  ),
+  // A to-one join whose primary key is grouped by too.
+  toOne: bounded(
+    'grouped-to-one',
+    (db, ctx) =>
+      teamMembers(db, ctx)
+        .innerJoin('teams', 'teams.id', 'members.team_id')
+        .groupBy(['members.id', 'teams.id'])
+        .having((eb) => eb(eb.fn.countAll(), '>', 0)),
+    { filters: { team: filter.select('teams.name', ['Team one', 'Team two']) } },
+  ),
+  // MySQL alone takes a `having()` that reads single rows without `groupBy()` — on a column the statement selects.
+  rowHaving: bounded(
+    'grouped-row-having',
+    (db, ctx) => teamMembers(db, ctx).having('members.role' as never, '=', 'member' as never),
+    {
+      columns: {
+        id: column('members.id').sortable(),
+        name: column('members.name').sortable(),
+        role: column('members.role'),
+      },
+      filters: { name: filter.select('members.name', ['Ada', 'Alan', 'Grace']) },
+    },
+  ),
+  // `having()` without `groupBy()`: all rows are one group.
+  ungrouped: bounded('grouped-none', (db, ctx) => teamMembers(db, ctx).having((eb) => eb(eb.fn.countAll(), '>', 0))),
+} as const;
+
+/** A `union()` of the admins and the members, both selecting the key and the e-mail as values. */
+const roleUnion = (name: string, columns: Record<string, unknown>) =>
+  bounded(
+    name,
+    (db, ctx) => {
+      const part = (role: string) =>
+        teamMembers(db, ctx).where('members.role', '=', role).select(['members.id as id', 'members.email as email']);
+
+      return part('admin').union(part('member'));
+    },
+    { key: 'id', columns, pagination: { perPage: 10, cursor: true } },
+  );
+
+const roleColumns = {
+  id: column('id' as never).sortable(),
+  email: column('email' as never).visible(MemberPolicy, 'viewEmails'),
+};
+
+/** Set operations whose other parts do not follow what the table changes in the first one. */
+export const ROLE_UNIONS = {
+  // For a user who may not see e-mails, one value goes and `name` comes: the other part's e-mail lands under `name`.
+  added: roleUnion('union-added', { ...roleColumns, name: column('members.name') }),
+  // The table gives the first part its names, which are the other part's: nothing is changed by position.
+  firstSelectsNothing: bounded(
+    'union-first-selects-nothing',
+    (db, ctx) => teamMembers(db, ctx).union(teamMembers(db, ctx).select(['members.id', 'members.name'])),
+    {
+      columns: { id: column('members.id').sortable(), name: column('members.name') },
+      pagination: { perPage: 10, cursor: true },
+    },
+  ),
+  // Nothing to add: only the hidden value goes.
+  leftOut: roleUnion('union-left-out', roleColumns),
+} as const;
+
+/** The page of one bounded table. */
+function boundedPage(table: DataTable) {
+  const request = defineRequest({ query: table.query });
+
+  return class extends Controller {
+    static request = request;
+    static inject = [DataTables] as const;
+    readonly #tables: DataTables;
+
+    constructor(tables: DataTables) {
+      super();
+      this.#tables = tables;
+    }
+
+    async handle(ctx: ContextOf<typeof request> & Authenticated & { team: number }) {
+      return this.json({ table: await this.#tables.resolve(table, ctx as never) });
+    }
+  };
+}
+
+export const ProtectedRequest = defineRequest({ query: ProtectedTable.query });
+
+export class ProtectedPage extends Controller {
+  static request = ProtectedRequest;
+  readonly #tables: DataTables;
+
+  constructor(tables: DataTables) {
+    super();
+    this.#tables = tables;
+  }
+
+  async handle(ctx: ContextOf<typeof ProtectedRequest> & Authenticated & { team: number }) {
+    return this.json({ table: await this.#tables.resolve(ProtectedTable, ctx) });
+  }
+}
+
 export const MembersRequest = defineRequest({ query: MembersTable.query });
 export const FeedRequest = defineRequest({ query: FeedTable.query });
 export const LeakyRequest = defineRequest({ query: LeakyTable.query });
@@ -1073,6 +1444,12 @@ const PAGE_PATHS: Readonly<Record<string, string>> = {
   input: '/input',
   probed: '/probed',
   'admin-only': '/admin-only',
+  protected: '/protected',
+  ...Object.fromEntries(
+    [BOUNDED, GROUPED, ROLE_UNIONS]
+      .flatMap((tables) => Object.values(tables))
+      .map(({ definition }) => [definition.name, `/${definition.name}`]),
+  ),
 };
 
 /** The URL of an endpoint of `table` in the app, for the page the table is attached to: `endpoint(MembersTable, 'action', 'deactivate')`. */
@@ -1127,6 +1504,9 @@ const routes = openRoutes((Route) => {
     .get('/members', MembersPage)
     .attach(MembersTable.endpoints());
   team.get('/admin-only', AdminOnlyPage).attach(AdminOnlyTable.endpoints());
+  team.get('/protected', ProtectedPage).attach(ProtectedTable.endpoints());
+  for (const table of [BOUNDED, GROUPED, ROLE_UNIONS].flatMap((tables) => Object.values(tables)))
+    team.get(`/${table.definition.name}`, boundedPage(table)).attach(table.endpoints());
   team
     .middleware(traced('registrar'))
     .get('/probed', StubPage)
@@ -1171,7 +1551,7 @@ export interface TableTestApp {
 }
 
 /** A fresh database per app: SQLite in memory, or a new Postgres or MySQL database (dropped by `close()`). */
-async function freshDatabase(
+export async function freshDatabase(
   driver: TestDriver,
 ): Promise<{ env: Record<string, string>; drop: () => Promise<void>; url?: string }> {
   if (driver === 'sqlite')
@@ -1379,6 +1759,12 @@ export async function tableApp(
         table.string('formula');
       }),
   });
+  // A composite primary key, for the grouped shapes: by hand, the schema builder declares one column.
+  for (const statement of [
+    sql`create table member_tags (team_id integer not null, tag varchar(20) not null, note varchar(20) not null, primary key (team_id, tag))`,
+    sql`insert into member_tags (team_id, tag, note) values (1, 'x', 'a'), (1, 'y', 'b'), (1, 'z', 'b'), (2, 'x', 'a')`,
+  ])
+    await statement.execute(connections.get());
   const queries: QueryEvent[] = [];
 
   connections.onQuery((query) => void queries.push(query));
