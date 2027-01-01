@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Output, rawWriter, terminalText } from './output.ts';
+import { Output, printError, rawWriter, terminalText } from './output.ts';
+import { Redactor } from '@marmeon/core';
+import { showInstead } from '@marmeon/core/internal';
 
 const OSC_52 = '\x1b]52;c;aGk=\x07';
 const hostile = `a${OSC_52}b\x1b[2Kc\rd\u202ee\x9bf`;
@@ -109,5 +111,20 @@ describe('Output writes control characters out', () => {
     new Output().json({ format: 1, value });
     expect(stdout.join('')).not.toMatch(/[\u202e\x9b\x7f\u2028]/u);
     expect(JSON.parse(stdout.join(''))).toEqual({ format: 1, value });
+  });
+});
+
+describe('printError()', () => {
+  it('prints an error the framework shows another way as shown', () => {
+    const { stdout, stderr } = capture();
+    const error = new Error('got payload-secret-77');
+
+    showInstead(error, new Error('left out'));
+    printError(new Output(), error, new Redactor());
+
+    const text = [...stdout, ...stderr].join('');
+
+    expect(text).toContain('left out');
+    expect(text).not.toContain('payload-secret-77');
   });
 });

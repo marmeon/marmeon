@@ -10,7 +10,7 @@ import {
   type Solution,
 } from '@marmeon/core';
 import { channels, type SsrRenderMessage } from '@marmeon/core/diagnostics';
-import { guardedLog, messageBase, trace } from '@marmeon/core/internal';
+import { guardedLog, messageBase, trace, shownFor } from '@marmeon/core/internal';
 import {
   HttpError,
   isActionRequest,
@@ -1458,7 +1458,9 @@ function regionOutcome(status: number): RegionOutcomeStatus {
 }
 
 /** An error's name, message and stack for a log line's context — its text masked by `redactor` (the app's). */
-function errorFields(error: unknown, redactor: Redactor): { exception: string; message: string; stack?: string } {
+function errorFields(original: unknown, redactor: Redactor): { exception: string; message: string; stack?: string } {
+  const error = shownFor(original) ?? original;
+
   // Total: a getter or a proxy trap that throws gives the fixed text, so the line still names the failure.
   try {
     if (!(error instanceof Error)) return { exception: 'Error', message: redactor.text(printable(error)) };

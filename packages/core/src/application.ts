@@ -1,3 +1,4 @@
+import { shownFor } from './shown-errors.ts';
 import cluster from 'node:cluster';
 import { ConfigError, invalidConfiguration, loadEnv, validateConfig, type ConfigDefinition } from './config/config.ts';
 import { EnvironmentConfig } from './config/environment-config.ts';
@@ -246,14 +247,15 @@ export class Application {
     settled.catch((error: unknown) => {
       if (!timedOut) return;
       guardedLog(() => {
+        const shown = shownFor(error) ?? error;
         // Like a failing error reporter: the message through the redactor, the class name beside it — never the error object, its stack or its cause chain.
         const redactor = this.container.has(Redactor) ? this.container.make(Redactor) : new Redactor();
 
         return this.container
           .make(Logger)
           .warn(
-            `${name}.shutdown() failed after its time limit: ${redactor.text(error instanceof Error ? error.message : String(error))}`,
-            { exception: error instanceof Error && /^[A-Za-z_$][\w$]*$/.test(error.name) ? error.name : 'Error' },
+            `${name}.shutdown() failed after its time limit: ${redactor.text(shown instanceof Error ? shown.message : String(shown))}`,
+            { exception: shown instanceof Error && /^[A-Za-z_$][\w$]*$/.test(shown.name) ? shown.name : 'Error' },
           );
       });
     });

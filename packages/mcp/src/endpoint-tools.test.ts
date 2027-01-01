@@ -1,5 +1,6 @@
 import { Gate } from '@marmeon/auth';
 import { err, ok, token, type StandardSchemaV1 } from '@marmeon/core';
+import { showInstead } from '@marmeon/core/internal';
 import { describe, expect, it } from 'vitest';
 import { AppServer, bootMcpApp, modernRequest, OfficePolicy, OfficeServer, type BootOptions } from './test-helpers/app.ts';
 import { everyToken } from './index.ts';
@@ -305,6 +306,43 @@ describe('what a handler may return', () => {
       input: anyInput,
       handle: value as never,
     });
+
+  it('logs what stands for an error of a handler or an input check, not the error itself', async () => {
+    const error = new Error('got payload-secret-77');
+
+    showInstead(error, new Error('left out'));
+
+    const fail = () => {
+      throw error;
+    };
+    const tools = [
+      OfficeServer.tool({
+        name: 'handler_fails',
+        description: 'Fails.',
+        scopes: everyToken,
+        inputSchema: emptySchema,
+        input: anyInput,
+        handle: fail,
+      }),
+      OfficeServer.tool({
+        name: 'check_fails',
+        description: 'Fails.',
+        scopes: everyToken,
+        inputSchema: emptySchema,
+        input: { '~standard': { version: 1, vendor: 'test', validate: fail } },
+        handle: () => ok({}),
+      }),
+    ];
+    const { call, errors } = await started({ office: { tools } });
+
+    await call('handler_fails', {});
+    await call('check_fails', {});
+    expect(errors).toHaveLength(2);
+
+    for (const line of errors) expect(line).toContain('"error":"left out"');
+
+    expect(errors.join()).not.toContain('payload-secret-77');
+  });
 
   it('answers a thrown error with { "error": "failed" }, sends none of its message and logs it', async () => {
     const throwing = returning('throwing', () => {

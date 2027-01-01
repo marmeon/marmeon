@@ -14,6 +14,9 @@ import {
   guardedLog,
   isThrown,
   messageOf,
+  showInstead,
+  shownFor,
+  standsFor,
   thrownName,
   withCode,
   withoutCode,
@@ -23,6 +26,7 @@ import { isCompositionId } from './composition.ts';
 import { addToBatch, compositionReads, type CompositionSource } from './composition-access.ts';
 import { DatabaseFailedJobStore, noStoreReason } from './drivers/database.ts';
 import { MemoryFailedJobStore } from './drivers/memory.ts';
+import { JobResultError } from './results.ts';
 import { batchGateOf, FlowFailedError, flowGateOf, readState } from './batches.ts';
 import {
   BatchRefusedError,
@@ -45,6 +49,9 @@ import {
   FOREIGN_LIMIT_SECONDS,
   nextInChain,
   parseRecord,
+  isEncryptedJob,
+  handedError,
+  isRefusal,
   schemaMismatch,
   type JobRunner,
   type Prepared,
@@ -2718,9 +2725,17 @@ export class Worker {
     }
   }
 
-  /** A job event to the app's listeners — whose errors are logged, never the job's. */
-  async #emit(event: JobQueued | JobProcessing | JobProcessed | JobFailed | JobReleased): Promise<void> {
+  /**
+   * A job event to the app's listeners — whose errors are logged, never the job's. `encrypted`: it carries the error of an encrypted
+   * job, which a listener may throw on. `thrown`: what the job threw, where `event.error` may be a new error made of it.
+   */
+  async #emit(
+    event: JobQueued | JobProcessing | JobProcessed | JobFailed | JobReleased,
+    encrypted = false,
+    thrown?: unknown,
+  ): Promise<void> {
     if (!this.#deps.events) return;
+    if (event instanceof JobFailed) showReducedEvent(event, thrown, encrypted);
     try {
       await this.#deps.events(event);
     } catch (error) {
@@ -2730,8 +2745,10 @@ export class Worker {
           ? { dispatched: event.job, dispatchedId: event.jobId }
           : { job: event.job, jobId: event.jobId, attempt: event.attempt };
 
+      const shown = shownError(event.job, encrypted && event instanceof JobFailed, error);
+
       guardedLog(() =>
-        this.#deps.logger.child(bindings).warn(`A listener of ${event.constructor.name} failed: ${this.#message(error)}`),
+        this.#deps.logger.child(bindings).warn(`A listener of ${event.constructor.name} failed: ${this.#message(shown)}`),
       );
     }
   }
@@ -2996,6 +3013,8 @@ export class Worker {
   ): Promise<Outcome> {
     const { record } = prepared;
     const context = { queue: reserved.queue, ...(ms === undefined ? {} : { ms }) };
+    const encrypted = record.encrypted === true || isEncryptedJob(prepared.job);
+    const text = (thrown: unknown) => this.#message(shownError(record.job, encrypted, thrown));
     const { maxExceptions } = prepared.job;
     // Read from the stored record; a driver that keeps no count starts from 0 on every attempt.
     const exceptions = (record.exceptions ?? 0) + 1;
@@ -3021,13 +3040,10 @@ export class Worker {
         prepared.job,
         record,
         reserved.attempts,
-        error,
+        handedError(record, prepared.job, error),
         (problem, cause) =>
           guardedLog(() =>
-            child().warn(
-              `Retry delay of ${record.job}: ${problem}${cause === undefined ? '' : `: ${this.#message(cause)}`}`,
-              context,
-            ),
+            child().warn(`Retry delay of ${record.job}: ${problem}${cause === undefined ? '' : `: ${text(cause)}`}`, context),
           ),
         (uuid) => !this.#warnedCappedAbout(uuid),
       );
@@ -3055,7 +3071,7 @@ export class Worker {
       });
       guardedLog(() =>
         child().warn(
-          `Attempt ${reserved.attempts} of ${record.tries} of ${record.job} failed, again in ${delay}s: ${this.#message(error)}`,
+          `Attempt ${reserved.attempts} of ${record.tries} of ${record.job} failed, again in ${delay}s: ${text(error)}`,
           context,
         ),
       );
@@ -3101,6 +3117,9 @@ export class Worker {
   ): Promise<void> {
     const name = record?.job ?? identity?.job ?? '?';
     const uuid = record?.uuid ?? identity?.uuid ?? crypto.randomUUID();
+    const encrypted = record?.encrypted === true || (final !== undefined && isEncryptedJob(final.prepared.job));
+    // What is logged and stored of it; the limits: docs/queues.md#secrets-in-payloads.
+    const shown = shownError(name, encrypted, error);
 
     // Recorded first, then removed: a crash in between runs the job once more (at-least-once), it never vanishes. A member of a batch says it failed, whether
     // or not its store counts the failure: a retry that meets its batch cancelled is then counted as failed and keeps this entry, instead of being skipped.
@@ -3110,7 +3129,7 @@ export class Worker {
       queue: reserved.queue,
       job: name,
       payload: record?.batch === undefined ? reserved.payload : withOutcome(reserved.payload, 'failed'),
-      exception: describeError(error, this.#redactor),
+      exception: describeError(shown, this.#redactor),
       failedAt: this.#deps.clock.now(),
     });
     // A member that fails for good ends for its batch in the same step; only a connection that keeps batches takes the settlement.
@@ -3147,7 +3166,7 @@ export class Worker {
     const dropped = record?.chain?.length ? ` — the ${record.chain.length} job(s) chained after it will not run` : '';
     const bindings = { job: name, ...(record || identity?.uuid ? { jobId: uuid } : {}), attempt: reserved.attempts };
     const fields = { queue: reserved.queue, ...(ms === undefined ? {} : { ms }) };
-    const line = `Failed ${name}${how}${dropped}: ${this.#message(error)}`;
+    const line = `Failed ${name}${how}${dropped}: ${this.#message(shown)}`;
 
     guardedLog(() => {
       if (this.#deps.errors && record?.fromReporter !== true) {
@@ -3160,7 +3179,7 @@ export class Worker {
           attempt: String(reserved.attempts),
         };
 
-        this.#deps.errors.report(reported ?? withoutValues(name, error), {
+        this.#deps.errors.report(reported ?? shownError(name, true, error), {
           source: 'job',
           context,
           log: { message: line, bindings, fields: { channel: 'queue', ...fields } },
@@ -3184,6 +3203,8 @@ export class Worker {
         attempt: reserved.attempts,
         error: errorOf(error),
       }),
+      encrypted,
+      error,
     );
   }
 
@@ -3220,7 +3241,11 @@ export class Worker {
       )
       .then(
         () => undefined,
-        (thrown: unknown) => log(`failed() of ${name} threw: ${this.#message(thrown)}`),
+        (thrown: unknown) => {
+          const encrypted = prepared.record.encrypted === true || isEncryptedJob(prepared.job);
+
+          log(`failed() of ${name} threw: ${this.#message(shownError(name, encrypted, thrown))}`);
+        },
       );
     const wait = (ms: number) => pause(ms, timers.signal);
     const late = wait(timeout * 1000)
@@ -3264,18 +3289,317 @@ export class Worker {
 }
 
 /**
- * An error that carries schema issues (a payload that no longer matches, a notification's data) is reported by its fields only: the
- * issues quote the values. By its job and class when the issues cannot be read. @internal
+ * What the framework records of a `JobFailed` whose error holds values to keep out: a copy with the reduced error. The listeners
+ * get the event as it is. @internal
  */
-export function withoutValues(job: string, error: unknown): unknown {
-  try {
-    const issues = typeof error === 'object' && error !== null ? (error as { issues?: unknown }).issues : undefined;
+export function showReducedEvent(event: JobFailed, thrown: unknown, encrypted: boolean): void {
+  const reduced = shownError(event.job, encrypted, thrown);
 
-    return Array.isArray(issues) && issues.length > 0 ? schemaMismatch(job, issues) : error;
+  if (reduced === thrown) return;
+  const error = errorOf(reduced);
+
+  // `event.error` is a new error where the thrown value was none: it quotes that value, so it is shown reduced too.
+  if (event.error !== thrown) showInstead(event.error, error);
+  showInstead(event, new JobFailed({ ...event, error }));
+}
+
+/**
+ * What the framework shows of a value a job threw, or of what was made of it: what already stands for it, else the error without
+ * what has to stay out. @internal
+ */
+export function shownError(job: string, encrypted: boolean, error: unknown): unknown {
+  return markOf(error, encrypted) ?? withoutValues(job, error, encrypted);
+}
+
+/** The errors whose stand-in a plain job made: it keeps their own text, so it answers no question of an encrypted one. */
+const plainMarks = new WeakSet<object>();
+
+/** What already stands for `error`, for an `encrypted` job or a plain one. */
+function markOf(error: unknown, encrypted: boolean): unknown {
+  return encrypted && plainMarks.has(error as object) ? undefined : shownFor(error);
+}
+
+/**
+ * For a job that fails on `sync`: what the framework shows of the error from here on, in the dispatch's entry and in the
+ * request, task or command that lets it through. For an encrypted one, each error it holds that is left out gets its own
+ * stand-in too, as code may throw it on. The caller gets the errors themselves. @internal
+ */
+export function keepShown(job: string, encrypted: boolean, error: unknown): void {
+  // An error already reduced keeps the name of the job that threw it.
+  if (markOf(error, encrypted) !== undefined) return;
+  const reduced = withoutValues(job, error, encrypted, encrypted);
+
+  if (reduced === error) return;
+  showInstead(error as object, reduced as object);
+
+  if (encrypted) plainMarks.delete(error as object);
+  else plainMarks.add(error as object);
+}
+
+/** How far {@link shownError} looks into the errors an error holds; for an encrypted job, what lies beyond is left out. */
+const WALK_LEVELS = 10;
+const WALK_OBJECTS = 1000;
+const MAY_QUOTE = 'it may quote an error that is left out';
+
+/**
+ * An error without what an encrypted job must not show. For an `encrypted` job that is every value its schema issues quote: an
+ * error that carries `issues` is named by its fields, also where another one holds it (`cause`, `errors`, `error`,
+ * `suppressed`), or by its job and class when that cannot be read. For a plain job it is only what an encrypted one let through
+ * on `sync`, which is shown by the stand-in registered for it. With nothing of the kind (and, for an encrypted job, nothing beyond the
+ * limits), the error itself is returned. Otherwise the result is a new chain along `cause`, and a message, stack, name, `code`
+ * or string cause in it that quotes a left-out message whole is dropped. {@link originalOf} knows what it stands for. The errors
+ * of the app are never changed. `keep` registers each stand-in of an error held inside.
+ */
+function withoutValues(job: string, error: unknown, encrypted: boolean, keep = false): unknown {
+  const standIn = (reduced: Error): Error => {
+    standsFor(reduced, error);
+
+    return reduced;
+  };
+  /** What stands for an object that is left out, made only where the new chain meets it: a stack for each would add up. */
+  const withheld = new Map<unknown, () => Error>();
+  const seen = new Set<unknown>();
+  /** The messages of the errors left out: another error may quote one. */
+  const quoted = new Set<string>();
+  /** A message that may be quoted cannot be read or is not looked for, so no text can be checked. */
+  let unchecked = false;
+  let found = false;
+
+  const quotes = (text: string): boolean => unchecked || [...quoted].some((message) => text.includes(message));
+  const collect = (node: object): void => {
+    try {
+      const { message, name } = node as { message?: unknown; name?: unknown };
+      const own = message === undefined ? '' : String(message);
+      const whole = String(node);
+
+      // The message, and what a text that takes the object in would say. Without a message that is the name alone, which every
+      // stack holds.
+      for (const text of [own, own === '' && whole === name ? '' : whole])
+        if (text !== '' && text !== '[object Object]') quoted.add(text);
+    } catch {
+      unchecked = true;
+    }
+  };
+  const withhold = (node: object, standsFor: () => Error): void => {
+    found = true;
+    withheld.set(node, standsFor);
+    collect(node);
+  };
+
+  /** What a left-out error holds is never shown, but another text may quote it. Searched last, so it hides nothing from the walk above. */
+  const collectInside = (left: (readonly [object, number])[]): void => {
+    const inside = new Set<unknown>();
+    const queue: (readonly [unknown, number])[] = [];
+    const open = (node: object, level: number): void => {
+      try {
+        for (const held of heldBy(node)) queue.push([held, level + 1]);
+      } catch {
+        unchecked = true;
+      }
+    };
+
+    for (const [node, level] of left) open(node, level);
+
+    for (const [node, level] of queue) {
+      if (typeof node !== 'object' || node === null || seen.has(node) || inside.has(node)) continue;
+
+      if (level >= WALK_LEVELS || seen.size + inside.size >= WALK_OBJECTS) {
+        unchecked = true;
+        continue;
+      }
+
+      inside.add(node);
+
+      try {
+        const { issues } = node as { issues?: unknown };
+
+        const invalid = Array.isArray(issues) && issues.length > 0;
+
+        if (isThrown(node, Error) || invalid) collect(node);
+
+        if (invalid && !isRefusal(node))
+          withheld.set(node, () => schemaMismatch(job, issues, isThrown(node, JobResultError) ? 'result' : 'data'));
+      } catch {
+        unchecked = true;
+        withheld.set(node, () => unreadable(job, node, 'its issues cannot be read'));
+      }
+
+      open(node, level);
+    }
+  };
+
+  /** Finds everything to leave out, nearest first, before any text is judged. */
+  const search = (): void => {
+    const queue: (readonly [unknown, number])[] = [[error, 0]];
+    const left: (readonly [object, number])[] = [];
+
+    for (const [node, level] of queue) {
+      if (typeof node !== 'object' || node === null || seen.has(node)) continue;
+      const stand = markOf(node, encrypted);
+
+      // What an encrypted job let through on `sync`: it keeps the name of that job.
+      if (stand !== undefined) {
+        seen.add(node);
+        withhold(node, () => stand as Error);
+        left.push([node, level]);
+        continue;
+      }
+
+      if (level >= WALK_LEVELS || seen.size >= WALK_OBJECTS) {
+        // For a plain job neither a limit nor an unreadable object is a find, but no text can be checked against what it hides.
+        if (!encrypted) {
+          unchecked = true;
+          continue;
+        }
+
+        found = true;
+
+        if (isThrown(node, Error)) withhold(node, () => unreadable(job, node, MAY_QUOTE));
+        // What it holds is never met, so no text can be checked against it. An error that holds nothing hides nothing.
+        unchecked ||= !isThrown(node, Error) || holdsMore(node);
+
+        continue;
+      }
+
+      seen.add(node);
+      let why = 'its issues cannot be read';
+
+      try {
+        const { issues } = encrypted ? (node as { issues?: unknown }) : {};
+
+        // The queue's own refusal of an encrypted payload has issues, and its text shows no value.
+        if (Array.isArray(issues) && issues.length > 0 && !isRefusal(node)) {
+          // Made here: a path that cannot be read is this object's failure.
+          const mismatch = schemaMismatch(job, issues, isThrown(node, JobResultError) ? 'result' : 'data');
+
+          withhold(node, () => mismatch);
+          left.push([node, level]);
+          continue;
+        }
+
+        why = 'its causes cannot be read';
+        for (const held of heldBy(node)) queue.push([held, level + 1]);
+      } catch {
+        if (!encrypted) {
+          unchecked = true;
+          continue;
+        }
+
+        const reason = why;
+
+        withhold(node, () => unreadable(job, node, reason));
+        left.push([node, level]);
+      }
+    }
+
+    collectInside(left);
+  };
+
+  /** One chain of new errors along `cause`; it ends at what is left out and at an error met before. */
+  const rebuild = (node: object, met: Set<unknown>): Error => {
+    const standsFor = withheld.get(node);
+
+    if (standsFor) return standsFor();
+    met.add(node);
+    const { cause } = node as { cause?: unknown };
+    let next: unknown;
+
+    // An error the search did not meet (a getter that gives another one on each read) is not judged, so it is dropped.
+    if (isThrown(cause, Error))
+      next = !met.has(cause) && (seen.has(cause) || withheld.has(cause)) ? rebuild(cause, met) : undefined;
+    // Of what is no error, only text and other plain values stay: an object would bring the app's own along.
+    else if (typeof cause === 'object' || typeof cause === 'function') next = withheld.get(cause)?.();
+    else if (typeof cause !== 'string' || !quotes(cause)) next = cause;
+
+    return copyOf(job, node, next, quotes);
+  };
+
+  /** The root is the caller's to register; a mark stays unless a plain job made it. */
+  const register = (): void => {
+    for (const [node, make] of withheld) {
+      if (node === error || markOf(node, true) !== undefined) continue;
+      let stand: Error;
+
+      try {
+        stand = make();
+      } catch {
+        stand = unreadable(job, node, 'its issues cannot be read');
+      }
+
+      standsFor(stand, node);
+      showInstead(node as object, stand);
+      plainMarks.delete(node as object);
+    }
+  };
+
+  try {
+    search();
+
+    if (keep) register();
+
+    return found ? standIn(rebuild(error as object, new Set())) : error;
   } catch {
-    // Issues that cannot be read may quote values, as may the error's own text. The reporters and the line of a sync batch member get
-    // the job and the class only; the worker's own log line and the failed jobs keep the redacted text.
-    return new Error(`${job} threw (${thrownName(error)}). The error's text is left out: its issues cannot be read.`);
+    return encrypted || found ? standIn(unreadable(job, error, 'its issues cannot be read')) : error;
+  }
+}
+
+/** What an object holds that may be or hold an error: of an error these four properties, of another object its values and those four. */
+function heldBy(node: object): unknown[] {
+  const named = (): unknown[] => {
+    const { cause, errors, error, suppressed } = node as unknown as Record<string, unknown>;
+
+    return [cause, errors, error, suppressed];
+  };
+
+  if (isThrown(node, Error)) return named();
+
+  if (ArrayBuffer.isView(node)) return [];
+  if (node instanceof Map) return [...node.keys(), ...node.values()];
+  if (node instanceof Set || Array.isArray(node)) return [...node];
+
+  // The reporters read `cause` from any object, and an error of another realm is no `Error` here and does not enumerate it.
+  return [...Object.values(node), ...named()];
+}
+
+/** Whether an error holds an object, which may be another error; also when that cannot be read. */
+function holdsMore(error: Error): boolean {
+  try {
+    return heldBy(error).some((held) => typeof held === 'object' && held !== null);
+  } catch {
+    return true;
+  }
+}
+
+/** What stands for an error whose text cannot be judged: the job and the class only. */
+function unreadable(job: string, error: unknown, why: string): Error {
+  return new Error(`${job} threw (${thrownName(error)}). The error's text is left out: ${why}.`);
+}
+
+/** A copy of an error with its name, text, stack, `code` and `status`, as far as they quote nothing left out, and `cause`. */
+function copyOf(job: string, error: object, cause: unknown, quotes: (text: string) => boolean): Error {
+  const options = cause === undefined ? undefined : { cause };
+
+  try {
+    const source = error as { name?: unknown; stack?: unknown; code?: unknown; status?: unknown };
+    const name = typeof source.name === 'string' ? source.name : 'Error';
+    const message = messageOf(error);
+    const stack = typeof source.stack === 'string' ? source.stack : `${name}: ${message}`;
+    const quoting = quotes(message) || quotes(stack);
+    const copy = new Error(quoting ? unreadable(job, error, MAY_QUOTE).message : message, options);
+
+    Object.defineProperty(copy, 'name', { value: quotes(name) ? 'Error' : name, configurable: true, writable: true });
+    if (!quoting) copy.stack = stack;
+
+    for (const key of ['code', 'status'] as const) {
+      if (!Object.hasOwn(error, key)) continue;
+      const value = source[key];
+
+      if (typeof value === 'number' || (typeof value === 'string' && !quotes(value))) Object.assign(copy, { [key]: value });
+    }
+
+    return copy;
+  } catch {
+    return new Error(unreadable(job, error, 'it cannot be read').message, options);
   }
 }
 

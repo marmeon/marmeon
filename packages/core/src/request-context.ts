@@ -21,6 +21,11 @@ export interface CurrentJob {
    * @internal
    */
   readonly fromReporter?: true;
+  /**
+   * What the channels show of an error thrown in this job, without what must stay out. Not in the log context.
+   * @internal
+   */
+  readonly shown?: (error: unknown) => unknown;
 }
 
 // The one deliberate piece of ambient state: the unit of work being handled — a request or a job — for

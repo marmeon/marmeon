@@ -1,5 +1,6 @@
 import { styleText } from 'node:util';
 import { ConfigError, type Redactor } from '@marmeon/core';
+import { shownFor } from '@marmeon/core/internal';
 
 type Style = Parameters<typeof styleText>[0];
 
@@ -134,7 +135,9 @@ export function style(format: Style, text: string): string {
  * A failed command: its error and where it came from — not Node's dump of every property of every cause. The text is masked with
  * `redactor` (a message may quote a secret) and, like all output, written without control characters.
  */
-export function printError(output: Output, error: unknown, redactor: Redactor): void {
+export function printError(output: Output, thrown: unknown, redactor: Redactor): void {
+  const error = shownFor(thrown) ?? thrown;
+
   if (!(error instanceof Error)) {
     output.error(redactor.text(String(error)));
 

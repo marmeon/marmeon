@@ -10,6 +10,7 @@ import {
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { AfterResponse, defer, HttpError, HttpServiceProvider, view, type HttpContext, type SsrRender } from '@marmeon/http';
 import type { Next } from '@marmeon/router';
+import { showInstead } from '@marmeon/core/internal';
 import { describe, expect, it } from 'vitest';
 import { FALLBACK_TEMPLATE } from './html.ts';
 import { createHttpKernel } from './kernel.ts';
@@ -38,10 +39,12 @@ class Collecting implements ErrorReporter {
   }
 }
 const errorLines: string[] = [];
+const errorFields: unknown[] = [];
 
 class CountingLogger extends ConsoleLogger {
-  override error(message: string): void {
+  override error(message: string, context?: object): void {
     errorLines.push(message);
+    errorFields.push(context);
   }
 
   override child(): Logger {
@@ -165,6 +168,16 @@ const routes = openRoutes((Route) => {
       }),
     }),
   ).name('page.show');
+  Route.get('/shown', () =>
+    view('pages/Show', {
+      report: defer(() => {
+        const error = new Error(`got ${SECRET_PROP}`);
+
+        showInstead(error, new Error('left out'));
+        throw error;
+      }),
+    }),
+  );
   Route.get('/page-ok', () => view('pages/Show', { report: defer(() => 'fine') }));
   Route.get('/after', AfterResponseFails).name('after');
   Route.post('/after-body', AfterResponseFails);
@@ -218,6 +231,16 @@ describe('createHttpKernel — errors after the response goes to the error repor
 
     for (const secret of [PASSWORD, COOKIE_SECRET, HEADER_SECRET]) expect(seen).not.toContain(secret);
     expect(Object.keys(reports[0]!.context).sort()).toEqual(['method', 'path', 'phase', 'route']);
+  });
+
+  it('names an error the framework shows another way in its line as shown', async () => {
+    errorFields.length = 0;
+    const { kernel } = await boot();
+
+    await (await kernel.request('/shown')).text();
+    await kernel.settle();
+    expect(JSON.stringify(errorFields)).toContain('left out');
+    expect(JSON.stringify(errorFields)).not.toContain(SECRET_PROP);
   });
 
   it('reports no group that succeeds', async () => {

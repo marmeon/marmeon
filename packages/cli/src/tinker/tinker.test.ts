@@ -24,6 +24,7 @@ import {
   type Key,
   type ServiceProviderClass,
 } from '@marmeon/core';
+import { showInstead } from '@marmeon/core/internal';
 import { defineRoutes, Router } from '@marmeon/router';
 import { TinkerCommand } from '../commands/tinker.ts';
 import { completer, interactive } from './repl.ts';
@@ -212,6 +213,21 @@ describe('a tinker session (in-process)', () => {
       chmodSync(wide, 0o644);
       await sit(wide);
       expect(mode(wide)).toBe(0o600);
+    });
+
+    it('--execute prints what stands for the error the code threw', async () => {
+      const error = new Error('got payload-secret-77');
+
+      showInstead(error, new Error('left out'));
+      Object.assign(globalThis, { marmeonShownError: error });
+      onTestFinished(() => void delete (globalThis as { marmeonShownError?: Error }).marmeonShownError);
+      const printed: string[] = [];
+      const output = { line() {}, warn() {}, error: (text: string) => void printed.push(text) } as never;
+      const options = { execute: 'throw globalThis.marmeonShownError' };
+
+      expect(await new TinkerCommand(app).handle({ options, output, root: tempDir('marmeon-tinker-shown-') } as never)).toBe(1);
+      expect(printed.join()).toContain('left out');
+      expect(printed.join()).not.toContain('payload-secret-77');
     });
 
     it('is left alone by --execute', async () => {

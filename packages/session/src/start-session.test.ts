@@ -9,6 +9,7 @@ import {
   type ModuleDefinition,
   type ServiceProviderClass,
 } from '@marmeon/core';
+import { showInstead } from '@marmeon/core/internal';
 import { AesGcmEncrypter, Encrypter, EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { abort, cacheControl, Controller, HttpServiceProvider } from '@marmeon/http';
 import { defineSchedule, SchedulerServiceProvider } from '@marmeon/scheduler';
@@ -1212,6 +1213,44 @@ describe('when the store fails while the session is settled', () => {
 
     expect(logged).toContain('warn The route failed as well, after the session could not be saved');
     expect(heard).toEqual([sessionScope(id)]);
+  });
+
+  it('logs what stands for the error of a failed route or clean-up, not the error itself', async () => {
+    const error = new Error('got payload-secret-77');
+
+    showInstead(error, new Error('left out'));
+
+    const logged: string[] = [];
+    const capture: Logger = {
+      debug() {},
+      info() {},
+      warn: (message, context) => logged.push(`${message}: ${String(context?.exception)}`),
+      error() {},
+      child: () => capture,
+    };
+    const { send, application } = await boot(
+      { SESSION_LOTTERY: '1/1' },
+      {},
+      {
+        providers: [
+          class {
+            register = (container: Container) => container.instance(Logger, capture);
+          },
+        ],
+      },
+    );
+    const store = application.container.make(SessionStore);
+
+    store.gc = () => Promise.reject(error);
+    await send('/count');
+    await application.kernel.settle();
+    vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+    const { outcome } = await callDirectly(application, 'a'.repeat(40), (session) => session.put('visits', 1), error);
+
+    await expect(outcome).rejects.toThrow('store down');
+    expect(logged).toContain('Session garbage collection failed: Error: left out');
+    expect(logged).toContain('The route failed as well, after the session could not be saved: Error: left out');
+    expect(logged.join()).not.toContain('payload-secret-77');
   });
 
   it('throws the route error after the session is saved when the store is fine', async () => {

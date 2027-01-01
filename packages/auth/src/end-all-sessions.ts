@@ -1,3 +1,4 @@
+import { shownFor } from '@marmeon/core/internal';
 import { hostname, userInfo } from 'node:os';
 import { CommandArgumentsError, environment, escapeControls, Logger, Redactor } from '@marmeon/core';
 import type { CommandInput } from 'marmeon';
@@ -93,7 +94,9 @@ export class EndAllSessionsCommand {
       ended = await this.#accounts.endEveryone({ accessTokens, resetTokens });
     } catch (error) {
       // The message says which steps finished and whether to run it again or fix the user provider first; it quotes the cause, which may hold a secret.
-      output.error(escapeControls(this.#redactor.text(error instanceof Error ? error.message : String(error))));
+      const shown = shownFor(error) ?? error;
+
+      output.error(escapeControls(this.#redactor.text(shown instanceof Error ? shown.message : String(shown))));
 
       return 1;
     }

@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { createServer, type Server, type Socket } from 'node:net';
 import { createApplication, env, Redactor, resolveConfig, type Logger } from '@marmeon/core';
+import { showInstead } from '@marmeon/core/internal';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { defineRedisScript, describeRedisUrl, RedisConnection, RedisConnections } from './connections.ts';
 import { defineRedisConnection, RedisConfig, RedisServiceProvider } from './index.ts';
@@ -1073,6 +1074,28 @@ describe.runIf(REDIS_URL)('RedisConnections on Redis', () => {
       await redis.close();
       await redis.close();
       await expect(stop()).resolves.toBeUndefined();
+    });
+
+    it('logs what stands for the error of a listener, not the error itself', async () => {
+      const errors: string[] = [];
+      const logger: Logger = {
+        ...silent,
+        error: (_message, context) => void errors.push(String((context as { error: string }).error)),
+        child: () => logger,
+      };
+      const redis = connections(undefined, undefined, logger);
+
+      onTestFinished(() => redis.close());
+      const publisher = redis.get();
+      const channel = publisher.key('shown');
+      const error = new Error('got payload-secret-77');
+
+      showInstead(error, new Error('left out'));
+      await publisher.duplicate().subscribe(channel, () => {
+        throw error;
+      });
+      await publishUntil(publisher, channel, 'x', () => errors.length > 0);
+      expect(errors[0]).toBe('left out');
     });
 
     it('keeps the other listeners receiving when one throws or rejects, and logs it without the secrets in it', async () => {

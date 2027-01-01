@@ -1,3 +1,4 @@
+import { shownFor } from './shown-errors.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { resultMark, withoutCommit, type Err } from './result.ts';
 
@@ -763,7 +764,7 @@ function throwFailures(error: unknown, failures: readonly unknown[], label: stri
   throw new SuppressedError(
     cause,
     error,
-    `After-rollback work failed (the transaction on "${label}" is rolled back): ${messageOf(cause)}`,
+    `After-rollback work failed (the transaction on "${label}" is rolled back): ${messageOf(shownFor(cause) ?? cause)}`,
   );
 }
 

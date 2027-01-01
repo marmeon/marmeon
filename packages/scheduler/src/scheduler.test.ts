@@ -4,6 +4,7 @@ import { Cache, CacheServiceProvider, type LockStore } from '@marmeon/cache';
 import { CACHE_MIGRATION, MemoryStore, StoreCache } from '@marmeon/cache/internal';
 import { CliServiceProvider, DevProcesses, type CommandInput } from 'marmeon';
 import { CommandRegistry } from 'marmeon/internal';
+import { showInstead } from '@marmeon/core/internal';
 import {
   Clock,
   createApplication,
@@ -25,6 +26,7 @@ import {
 } from '@marmeon/core';
 import { EventFake, TestClock } from '@marmeon/core/testing';
 import { channels, type ScheduleTaskMessage } from '@marmeon/core/diagnostics';
+import { shownFor } from '@marmeon/core/internal';
 import { Connections, DatabaseServiceProvider, type Migration } from '@marmeon/database';
 import { runMigration } from '@marmeon/database/internal';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
@@ -2277,6 +2279,28 @@ describe('events', () => {
     await app.shutdown();
   });
 
+  it('logs what stands for the error of a tick, not the error itself', async () => {
+    const error = new Error('got payload-secret-77');
+
+    showInstead(error, new Error('left out'));
+    const exceptions: unknown[] = [];
+    const log = { error: (_message: string, context: { exception: unknown }) => void exceptions.push(context.exception) };
+    const stop = new AbortController();
+    const failing = { tick: () => Promise.reject(error) } as unknown as Scheduler;
+
+    const clock = new TestClock();
+    let sleeps = 0;
+
+    await new ScheduleWorker(failing, clock, log as unknown as Logger, new Redactor()).run({
+      signal: stop.signal,
+      sleep: async (ms) => {
+        if (++sleeps > 1) stop.abort();
+        clock.travel({ milliseconds: ms });
+      },
+    });
+    expect(exceptions).toEqual(['Error: left out']);
+  });
+
   it("masks a task's name in every line about its run and in the task field: running, done, failed, caught up, skipped", async () => {
     const secret = 'marmeon_session=s3ss10nvalue';
     const masked = 'marmeon_session=[redacted]';
@@ -3751,5 +3775,99 @@ describe('s.job() next to a job named <job>:schedule', () => {
     expect((await run!.done).outcome).toBe('ran');
     expect(await app.container.make(Queue).size()).toBe(1);
     await app.shutdown();
+  });
+});
+
+describe('a task that lets the error of an encrypted sync job through', () => {
+  const VALUE = 'payload-secret-77';
+
+  class EncryptedFailingJob {
+    static readonly job = 'fixture.encrypted-failing';
+    static readonly schema = v.object({});
+    static readonly encrypted = true;
+    handle(): never {
+      throw Object.assign(new Error(`bad token ${VALUE}`), {
+        issues: [{ message: `got ${VALUE}`, path: [{ key: 'token' }] }],
+      });
+    }
+  }
+
+  class DispatchingTask {
+    static readonly inject = [Queue];
+    readonly #queue: Queue;
+    constructor(queue: Queue) {
+      this.#queue = queue;
+    }
+
+    async handle() {
+      await this.#queue.dispatch(EncryptedFailingJob, {});
+    }
+  }
+
+  it('names the fields only in its channel, report, log lines, event and command output', async () => {
+    const failed: ScheduledTaskFailed[] = [];
+    const { app, schedule, log } = await boot(
+      defineSchedule((s) => void s.call(DispatchingTask).everyMinute().name('dispatching')),
+      {
+        providers: [EncryptionServiceProvider, DatabaseServiceProvider, QueueServiceProvider, ReportingProvider],
+        modules: [defineModule({ name: 'jobs', jobs: [EncryptedFailingJob] })],
+        env: { APP_KEY: generateKey(), DB_MANAGED: 'false', DB_DATABASE: ':memory:', QUEUE_DRIVER: 'sync' },
+        listeners: [
+          listen(ScheduledTaskFailed, (event) => {
+            failed.push(event);
+            throw event.error;
+          }),
+        ],
+      },
+    );
+
+    try {
+      const messages: ScheduleTaskMessage[] = [];
+
+      channels.subscribe(app, 'schedule.task', { end: (message) => void messages.push(message) });
+      reported.length = 0;
+      const [result] = await schedule.run();
+
+      expect(result).toMatchObject({ outcome: 'failed' });
+      await app.container.make(ErrorReports).flush();
+      // The listener was handed the error itself, and threw it on.
+      expect((failed[0]!.error as Error).message).toBe(`bad token ${VALUE}`);
+      expect((shownFor(failed[0]) as ScheduledTaskFailed).error).toMatchObject({ message: expect.stringContaining('fields') });
+      expect(JSON.stringify(log.entries.filter((entry) => entry.message.startsWith('A listener of')))).toContain('fields: token');
+      expect(JSON.stringify(log.entries)).not.toContain(VALUE);
+
+      const out: string[] = [];
+      const write = (text: unknown) => (out.push(String(text)), true);
+      const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(write);
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(write);
+
+      try {
+        const Command = app.container.make(CommandRegistry).get('schedule:test')!;
+
+        await (app.container.make(Command) as { handle(input: unknown): Promise<number> }).handle({
+          args: ['dispatching'],
+          options: {},
+          output: new Output(),
+          root: app.root,
+        });
+      } finally {
+        stdout.mockRestore();
+        stderr.mockRestore();
+      }
+
+      expect(out.join('')).toContain('fields: token');
+      expect(out.join('')).not.toContain(VALUE);
+
+      const line = JSON.stringify(log.entries.filter((entry) => entry.level === 'error'));
+
+      expect((messages[0]!.error as Error).message).toContain('fields: token');
+      expect((messages[0]!.error as Error).stack).not.toContain(VALUE);
+      expect(line).toContain('fields: token');
+      expect(line).not.toContain(VALUE);
+      expect(JSON.stringify(reported)).toContain('fields: token');
+      expect(JSON.stringify(reported)).not.toContain(VALUE);
+    } finally {
+      await app.shutdown();
+    }
   });
 });

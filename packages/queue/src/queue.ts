@@ -18,6 +18,7 @@ import {
   isThrown,
   messageBase,
   messageOf,
+  shownFor,
   startedByReporter,
   trace,
 } from '@marmeon/core/internal';
@@ -108,7 +109,7 @@ import {
 } from './runner.ts';
 import { fetchResult, pollResult, waitSeconds, type JobResultOptions } from './results.ts';
 import { longTimeout } from './timers.ts';
-import { JobTimeoutError, withoutValues } from './worker.ts';
+import { JobTimeoutError, keepShown, shownError, showReducedEvent } from './worker.ts';
 
 /**
  * Settings of one queued record that the framework's own jobs take from elsewhere — a queued listener's `tries` and
@@ -565,6 +566,7 @@ export class QueueManager implements Queue {
       (ended, id) => {
         ended.jobIds = id === undefined ? [] : [id];
       },
+      shownOfDispatch,
     ) as Promise<DispatchResult<O>>;
   }
 
@@ -627,6 +629,7 @@ export class QueueManager implements Queue {
       (ended, ids) => {
         ended.jobIds = ids;
       },
+      shownOfDispatch,
     );
   }
 
@@ -657,6 +660,7 @@ export class QueueManager implements Queue {
       (ended, ids) => {
         ended.jobIds = ids;
       },
+      shownOfDispatch,
     );
   }
 
@@ -680,6 +684,7 @@ export class QueueManager implements Queue {
         ended.jobIds = [...batch.jobIds];
         ended.batchId = batch.id;
       },
+      shownOfDispatch,
     );
   }
 
@@ -805,6 +810,7 @@ export class QueueManager implements Queue {
         ended.jobIds = queuedIdsOf(flow);
         ended.batchId = flow.id;
       },
+      shownOfDispatch,
     );
   }
 
@@ -1306,6 +1312,7 @@ export class QueueManager implements Queue {
         const run = await this.#runOnce(runner, ready, { connection, queue });
 
         if (run.outcome === 'failed') {
+          keepValuesOut(ready, run.error);
           try {
             await this.#reportFailed(runner, ready, { connection, queue }, run.error);
           } finally {
@@ -1438,6 +1445,8 @@ export class QueueManager implements Queue {
   ): Promise<void> {
     const { connection, queue } = where;
     const { record } = ready;
+    // What is logged of an error; the limits: docs/queues.md#secrets-in-payloads.
+    const encrypted = record.encrypted === true || isEncryptedJob(ready.job);
 
     await withTimeout(timeoutOf(ready.job), `failed() of ${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) =>
       runner.failed(
@@ -1446,10 +1455,12 @@ export class QueueManager implements Queue {
         error,
       ),
     ).catch((thrown: unknown) => {
+      const shown = shownError(record.job, encrypted, thrown);
+
       guardedLog(() =>
         this.#deps.logger
           .child({ job: record.job, jobId: record.uuid, attempt: 1 })
-          .error(`failed() of ${record.job} threw: ${this.#redactor.text(messageOf(thrown))}`, { queue }),
+          .error(`failed() of ${record.job} threw: ${this.#redactor.text(messageOf(shown))}`, { queue }),
       );
     });
     await this.#emit(
@@ -1461,6 +1472,8 @@ export class QueueManager implements Queue {
         attempt: 1,
         error: errorOf(error),
       }),
+      encrypted,
+      error,
     );
   }
 
@@ -1557,13 +1570,14 @@ export class QueueManager implements Queue {
       // (the parent of a nested flow is a member of the flow around it).
       const fail = async (error: unknown): Promise<void> => {
         failures.set(record.uuid, error);
+        keepValuesOut(ready, error);
         const thrown = record.batch === undefined || record.follows !== undefined;
 
         if (thrown && first === undefined) first = { error };
         await driver.fail(reserved, settle('failed'));
         if (!thrown) {
           // Never the payload: a schema error quotes values, so only its fields are named.
-          const safe = withoutValues(record.job, error);
+          const safe = shownError(record.job, true, error);
 
           guardedLog(() =>
             this.#deps.logger
@@ -1603,6 +1617,7 @@ export class QueueManager implements Queue {
           const error = new FlowFailedError(gate.message, gate.ids);
 
           if (child !== undefined) error.cause = failures.get(child);
+
           await fail(error);
           continue;
         }
@@ -1667,8 +1682,10 @@ export class QueueManager implements Queue {
     return this.#deps.cache();
   };
 
-  async #emit(event: JobQueued | JobProcessing | JobProcessed | JobFailed): Promise<void> {
+  /** `encrypted`: the event carries the error of an encrypted job, which a listener may throw on. */
+  async #emit(event: JobQueued | JobProcessing | JobProcessed | JobFailed, encrypted = false, thrown?: unknown): Promise<void> {
     if (!this.#deps.events) return;
+    if (event instanceof JobFailed) showReducedEvent(event, thrown, encrypted);
     try {
       await this.#deps.events(event);
     } catch (error) {
@@ -1678,10 +1695,12 @@ export class QueueManager implements Queue {
           ? { dispatched: event.job, dispatchedId: event.jobId }
           : { job: event.job, jobId: event.jobId, attempt: event.attempt };
 
+      const shown = shownError(event.job, encrypted && event instanceof JobFailed, error);
+
       guardedLog(() =>
         this.#deps.logger
           .child(bindings)
-          .warn(`A listener of ${event.constructor.name} failed: ${this.#redactor.text(messageOf(error))}`),
+          .warn(`A listener of ${event.constructor.name} failed: ${this.#redactor.text(messageOf(shown))}`),
       );
     }
   }
@@ -1696,6 +1715,16 @@ export class QueueManager implements Queue {
 
     return options;
   }
+}
+
+/** {@link keepShown} for a prepared job. */
+function keepValuesOut({ record, job }: Extract<RunnerPrepared, { kind: 'ready' }>, error: unknown): void {
+  keepShown(record.job, record.encrypted === true || isEncryptedJob(job), error);
+}
+
+/** A dispatch's entry is about the dispatched job: its reduced error, also inside a plain job, else what the job around it shows. */
+function shownOfDispatch(error: unknown): unknown {
+  return currentJob()?.shown?.(error) ?? shownFor(error) ?? error;
 }
 
 /**

@@ -26,6 +26,7 @@ import {
   type ScheduleTaskMessage,
   type SsrRenderMessage,
 } from '@marmeon/core/diagnostics';
+import { originalOf, shownFor, thrownName } from '@marmeon/core/internal';
 import { ignoresPath, type ResolvedDevtoolsOptions } from './config.ts';
 import {
   EntryIds,
@@ -318,12 +319,16 @@ export class Recorder {
 
   #error(error: unknown): ErrorDetails | undefined {
     if (error === undefined) return undefined;
-    if (error instanceof Error)
+    if (error instanceof Error) {
+      // A stand-in without the values of the error it stands for is listed under that error's class.
+      const original = originalOf(error);
+
       return {
-        class: error.name || error.constructor.name,
+        class: original === undefined ? error.name || error.constructor.name : thrownName(original),
         message: this.#redactor.text(error.message),
         ...(error.stack ? { stack: this.#redactor.text(error.stack) } : {}),
       };
+    }
 
     return { class: typeof error, message: this.#redactor.text(String(error)) };
   }
@@ -853,7 +858,7 @@ export class Recorder {
       {
         name: message.name,
         class: message.event.constructor?.name ?? 'Object',
-        payload: this.#redactor.value(message.event),
+        payload: this.#redactor.value(shownFor(message.event) ?? message.event),
         listeners: [...message.listeners],
       },
       [`event:${message.name}`],

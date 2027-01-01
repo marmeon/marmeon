@@ -1,4 +1,5 @@
 import { Logger } from '@marmeon/core';
+import { shownFor } from '@marmeon/core/internal';
 import { INVALID_PARAMS } from '../protocol/constants.ts';
 import { quoted, rpcError } from '../protocol/errors.ts';
 import type { JsonObject, JsonValue } from '../json.ts';
@@ -76,7 +77,7 @@ const callTool: Method = async (input) => {
   try {
     checked = await tool.input['~standard'].validate(given ?? {});
   } catch (error) {
-    log(input, tool, "An MCP tool's input check threw.", { error });
+    log(input, tool, "An MCP tool's input check threw.", { error: shownFor(error) ?? error });
 
     return answered(failureResult('failed'));
   }
@@ -101,7 +102,7 @@ const callTool: Method = async (input) => {
     outcome = await tool.handle(checked.value as never, input.call as never);
   } catch (error) {
     // The message may hold what the app must not say (a password in a driver's error): it is logged, never sent.
-    log(input, tool, "An MCP tool's handler threw.", { error });
+    log(input, tool, "An MCP tool's handler threw.", { error: shownFor(error) ?? error });
 
     return answered(failureResult('failed'));
   }

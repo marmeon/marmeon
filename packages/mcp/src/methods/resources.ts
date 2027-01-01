@@ -1,4 +1,5 @@
 import { Logger } from '@marmeon/core';
+import { shownFor } from '@marmeon/core/internal';
 import { INTERNAL_ERROR, INVALID_PARAMS, LEGACY_RESOURCE_NOT_FOUND, METHOD_NOT_FOUND } from '../protocol/constants.ts';
 import { quoted, rpcError } from '../protocol/errors.ts';
 import { isJson, type JsonObject } from '../json.ts';
@@ -130,7 +131,7 @@ const readResource: Method = async (input) => {
     outcome = await resource.read(input.call as never);
   } catch (error) {
     // The message may hold what the app must not say (a password in a driver's error): it is logged, never sent.
-    log(input, resource, "An MCP resource's read() threw.", { error });
+    log(input, resource, "An MCP resource's read() threw.", { error: shownFor(error) ?? error });
 
     return internalError(input, { error: 'failed' });
   }

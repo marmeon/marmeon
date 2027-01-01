@@ -9,6 +9,7 @@ import {
   type TransactionFrame,
   type TransactionOutcome,
 } from './transaction-context.ts';
+import { showInstead } from './shown-errors.ts';
 
 const owner = {};
 const boom = new Error('rolled back');
@@ -440,5 +441,24 @@ describe('afterTransactionEnds', () => {
     });
 
     expect(calls).toEqual([{ outcome: 'committed', inside: false }]);
+  });
+});
+
+describe('failed after-rollback work with an error the framework shows another way', () => {
+  it('quotes the shown one in the text of the SuppressedError, whose cause stays the failure', async () => {
+    const failure = new Error('got payload-secret-77');
+
+    showInstead(failure, new Error('left out'));
+    const caught = await inTransactionOn(async () => {
+      await afterRollback(() => {
+        throw failure;
+      });
+      throw boom;
+    }).catch((error: unknown) => error as SuppressedError);
+
+    expect(caught).toBeInstanceOf(SuppressedError);
+    expect((caught as SuppressedError).message).toContain('left out');
+    expect((caught as SuppressedError).message).not.toContain('payload-secret-77');
+    expect((caught as SuppressedError).error).toBe(failure);
   });
 });

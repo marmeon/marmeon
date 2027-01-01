@@ -1,3 +1,5 @@
+import { showInstead } from '@marmeon/core/internal';
+import { logQuietly } from './quiet-log.ts';
 import { Redactor, type Logger, type LogContext } from '@marmeon/core';
 import { describe, expect, it } from 'vitest';
 import { AccountSessions } from './account-sessions.ts';
@@ -64,5 +66,19 @@ describe('errors that quote a secret stay out of the log', () => {
     await accounts.endEveryone({ accessTokens: false, resetTokens: false });
     expect(entries.some((entry) => entry.includes('could not be told'))).toBe(true);
     for (const entry of entries) expect(entry).not.toContain('s3ss10nvalue');
+  });
+});
+
+describe('logQuietly()', () => {
+  it('writes a field the framework shows another way as shown, and the others as they are', () => {
+    const written: LogContext[] = [];
+    const logger = { error: (_message: string, context: LogContext) => void written.push(context) } as unknown as Logger;
+    const error = new Error('got payload-secret-77');
+    const shown = new Error('left out');
+
+    showInstead(error, shown);
+    logQuietly(logger, 'error', 'A listener failed', { error, step: 'sign-ins' });
+    expect(written[0]).toEqual({ error: shown, step: 'sign-ins' });
+    expect(written[0]!.error).toBe(shown);
   });
 });

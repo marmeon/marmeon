@@ -1,6 +1,6 @@
 import type { CommandInput } from 'marmeon';
 import { Application, Clock, CommandArgumentsError, environment, escapeControls, Logger, Redactor } from '@marmeon/core';
-import { environmentChecks, exitAfterShutdown } from '@marmeon/core/internal';
+import { environmentChecks, exitAfterShutdown, shownFor } from '@marmeon/core/internal';
 import { ScheduleError } from '../cron.ts';
 import { warnJobNames } from '../job-names.ts';
 import { Scheduler, type TaskResult } from '../scheduler.ts';
@@ -15,7 +15,9 @@ function shown(redactor: Redactor, text: string): string {
 function describe(result: TaskResult, redactor: Redactor): string {
   if (result.outcome === 'ran') return `ran (${result.ms} ms)`;
   if (result.outcome === 'failed') {
-    return `failed: ${shown(redactor, result.error instanceof Error ? `${result.error.name}: ${result.error.message}` : String(result.error))}`;
+    const error = shownFor(result.error) ?? result.error;
+
+    return `failed: ${shown(redactor, error instanceof Error ? `${error.name}: ${error.message}` : String(error))}`;
   }
 
   const why = {

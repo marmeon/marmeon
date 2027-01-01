@@ -12,7 +12,7 @@ import {
   Redactor,
   type Container,
 } from '@marmeon/core';
-import { messageBase, runWithTask, trace } from '@marmeon/core/internal';
+import { messageBase, runWithTask, showInstead, shownFor, trace } from '@marmeon/core/internal';
 import { channels, type ScheduleTaskMessage } from '@marmeon/core/diagnostics';
 import type { JobClass } from '@marmeon/queue';
 import { ScheduleConfig } from './config.ts';
@@ -752,8 +752,10 @@ export class Scheduler {
           try {
             await scope.make(EventDispatcher).dispatch(event);
           } catch (error) {
+            const shown = shownFor(error) ?? error;
+
             logger.warn(
-              `A listener of ${event.constructor.name} failed: ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`,
+              `A listener of ${event.constructor.name} failed: ${this.#redactor.text(shown instanceof Error ? shown.message : String(shown))}`,
             );
           }
         };
@@ -832,7 +834,8 @@ export class Scheduler {
             }
           }
         } catch (error) {
-          const exception = this.#redactor.text(error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+          const shown = shownFor(error) ?? error;
+          const exception = this.#redactor.text(shown instanceof Error ? `${shown.name}: ${shown.message}` : String(shown));
 
           if (this.#container.has(ErrorReports)) {
             this.#container.make(ErrorReports).report(error, {
@@ -850,7 +853,12 @@ export class Scheduler {
 
           const failed = result('failed', { error });
 
-          await emit(new ScheduledTaskFailed({ ...about, error, ms: failed.ms }));
+          const event = new ScheduledTaskFailed({ ...about, error, ms: failed.ms });
+          const reduced = shownFor(error);
+
+          // What the devtools record of the event; the listeners get it as it is.
+          if (reduced !== undefined) showInstead(event, new ScheduledTaskFailed({ ...about, error: reduced, ms: failed.ms }));
+          await emit(event);
 
           return failed;
         }

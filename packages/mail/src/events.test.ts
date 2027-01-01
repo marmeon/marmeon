@@ -1,3 +1,4 @@
+import { showInstead } from '@marmeon/core/internal';
 import {
   Clock,
   createApplication,
@@ -424,6 +425,28 @@ describe('the MailSent reporter', () => {
     const mailer = new TransportMailer(new Recording(), 'from@app.test', undefined, undefined, report);
 
     expect((await mailer.send(new ResetMail())).messageId).toBe('provider-id-1');
+  });
+
+  it('logs a listener that lets through an error the framework shows another way as shown', async () => {
+    const warned: string[] = [];
+    const logger = { warn: (message: string) => void warned.push(message) } as unknown as Logger;
+    const error = new Error('got payload-secret-77');
+
+    showInstead(error, new Error('left out'));
+    const reporter = mailSentReporter(
+      'log',
+      () => ({ dispatch: async () => Promise.reject(error) }) as unknown as EventDispatcher,
+      () => logger,
+      () => new Redactor(),
+    );
+
+    await reporter({
+      mailable: 'ResetMail',
+      message: { to: [], cc: [], bcc: [], subject: 's' } as unknown as MailMessage,
+      messageId: undefined,
+      queued: false,
+    });
+    expect(warned).toEqual(['A listener of MailSent failed: left out']);
   });
 
   it('logs a listener that throws a value without a string form', async () => {

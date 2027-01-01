@@ -1,4 +1,5 @@
 import { err, ok } from '@marmeon/core';
+import { showInstead } from '@marmeon/core/internal';
 import { describe, expect, it } from 'vitest';
 import { bootMcpApp, modernRequest, OfficeServer, type BootOptions } from './test-helpers/app.ts';
 import { everyToken } from './index.ts';
@@ -186,6 +187,25 @@ describe('resources/read of an MCP endpoint', () => {
       [400, -32020],
     ]);
     expect(reads).toEqual({ notes: 0, secret: 0, open: 0 });
+  });
+
+  it('logs what stands for an error of read(), not the error itself', async () => {
+    const error = new Error('got payload-secret-77');
+
+    showInstead(error, new Error('left out'));
+
+    const failing = OfficeServer.resource({
+      uri: 'app://c/shown',
+      name: 'Shown',
+      scopes: everyToken,
+      read: () => Promise.reject(error),
+    });
+    const { read, json, errors } = await started({ tools: [], resources: [failing] });
+
+    await json(read('app://c/shown'));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('"error":"left out"');
+    expect(errors[0]).not.toContain('payload-secret-77');
   });
 
   it('answers err() with its kind, and every malformed or throwing read() as failed without its message, each for its own reason', async () => {
