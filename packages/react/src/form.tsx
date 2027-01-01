@@ -519,6 +519,8 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       }
 
       saved.current = { sent: resetOnSuccess ? undefined : sent };
+      // Saved: what was touched before it is not checked again when it is left.
+      live?.reset();
       setWasSuccessful(true);
       setRecentlySuccessful(true);
       clearTimeout(timer.current);

@@ -2,7 +2,7 @@
 // @vitest-environment-options { "url": "https://app.test/users/1/edit" }
 import { loadHistoryFallback } from '@marmeon/http/client/adapter';
 import type { RouteManifest } from '@marmeon/http/page';
-import { PAGE_HEADER, type PageObject, PROTOCOL_VERSION } from '@marmeon/http/protocol';
+import { PAGE_HEADER, type PageObject, PROTOCOL_VERSION, VALIDATE_HEADER } from '@marmeon/http/protocol';
 import { act, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -204,6 +204,15 @@ function Resubmits({ name }: { name: string }) {
   );
 }
 
+function Validated({ name }: { name: string }) {
+  return (
+    <Form route="profile.update" validate data-testid="form" {...callbacks}>
+      <input name="name" defaultValue={name} data-testid="name" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
 function Create({ name }: { name: string }) {
   return (
     <Form route="profile.update" guard resetOnSuccess data-testid="form" {...callbacks}>
@@ -246,6 +255,7 @@ const pages: Record<string, PageComponent> = {
   Emptied,
   Remembered,
   Resubmits,
+  Validated,
   People,
 };
 const resolve = resolveModulePages(
@@ -645,5 +655,51 @@ describe('what a successful submit of <Form> saves', () => {
     expect(dirty()).toBe(true);
     await type('name', 'Ada');
     expect(dirty()).toBe(false);
+  });
+});
+
+describe('<Form validate> after a submit', () => {
+  /** The live checks asked for so far, by the fields they name. */
+  let checks: string[];
+
+  beforeEach(() => {
+    checks = [];
+    const submits = vi.mocked(window.fetch).getMockImplementation()!;
+
+    vi.mocked(window.fetch).mockImplementation((input, init) => {
+      const fields = new Headers(init?.headers).get(VALIDATE_HEADER);
+
+      if (fields === null) return submits(input, init);
+      checks.push(fields);
+
+      return new Promise<Response>(() => {});
+    });
+  });
+
+  const leave = () => act(async () => void $('name').dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+  /** Long enough for a check that was going to be asked: its code loads on the form's first use. */
+  const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 50))));
+  const save = async (props: Record<string, unknown>) => {
+    await mount(page('Validated', { name: 'Ada' }));
+    await type('name', 'Mine');
+    await submit();
+    await answer(json(page('Validated', props)));
+  };
+
+  it('asks nothing when a field typed into before a success is left, and checks it once typed into again', async () => {
+    await save({ name: 'Mine' });
+    await leave();
+    await settle();
+    expect(log).toEqual(['success', 'finish']);
+    expect(checks).toEqual([]);
+    await type('name', 'Again');
+    await leave();
+    await until(() => expect(checks).toEqual(['name']));
+  });
+
+  it('still asks when the field is left after a rejected submit', async () => {
+    await save({ name: 'Ada', errors: { name: ['Taken.'] } });
+    await leave();
+    await until(() => expect(checks).toEqual(['name']));
   });
 });
