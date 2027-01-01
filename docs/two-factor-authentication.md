@@ -414,7 +414,7 @@ guard's user in the result of `challenge()`. The guard's `Auth` answers `two-fac
 `OfficeTwoFactor.challenge()` finishes that sign-in.
 
 The package ships the migration of two tables with the guard's prefix, in the shape of the app's tables
-[above](#setting-up): `office_two_factor_authentications` and `office_two_factor_recovery_codes`. `user_id` is the type of the guard's user id. The
+[above](#setting-up): `office_two_factor_authentications` and `office_two_factor_recovery_codes`. `user_id` is the type of the guard's user id, constrained to the package's users table with `cascadeOnDelete()`. The
 readiness check waits for both with every column, as it does for the guard's other tables.
 
 Everything is apart from the app's factors, and from the factors of another guard:

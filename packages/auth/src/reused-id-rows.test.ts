@@ -844,3 +844,138 @@ describe('the API tokens of a deleted account', () => {
     expect(await tokens.find(plainText)).toBeUndefined();
   });
 });
+
+/**
+ * The way to give a chosen id out again: `forget()` in the transaction that creates the account, before the insert. An account deleted
+ * without `forget()` (the row is gone from the users in memory, which join no transaction) has left its rows behind.
+ */
+describe.each(['app', 'office'] as const)('a chosen id that the %s guard gives out again', (who) => {
+  /** Creates `user` as the recipe does: forget() and the insert in one transaction. */
+  const createAgain = (booted: Awaited<ReturnType<typeof boot>>, user: AuthUser, password: string) =>
+    booted.application.container.make(Connections).transaction(async () => {
+      expect(await booted.accounts(who).forget({ id: user.id, email: null })).toEqual({ ok: true, value: undefined });
+      await booted.accountOf(who, user, password);
+    });
+
+  it('signs the new account in without the second factor of the deleted one', async () => {
+    const booted = await boot();
+    const { totp, codes } = booted.tables(who);
+
+    await booted.accountOf(who, OLD, 'old password');
+    await booted.enableTotp(who, OLD, 'old password');
+    usersOf(who).rows.delete(7);
+    await booted.accountOf(who, NEW, 'new password');
+    expect(
+      await booted.browser().send(who, 'login', { email: NEW.email, password: 'new password' }),
+      'without the recipe the old factor holds the new account',
+    ).toMatchObject({ ok: false, kind: 'two-factor-required' });
+    usersOf(who).rows.delete(7);
+
+    await createAgain(booted, NEW, 'new password');
+
+    expect(await booted.browser().send(who, 'login', { email: NEW.email, password: 'new password' })).toEqual({ ok: true });
+    expect([await booted.count(totp), await booted.count(codes)]).toEqual([0, 0]);
+  });
+
+  it('refuses the passkey of the deleted account to the new one', async () => {
+    const booted = await boot();
+    const { passkeys } = booted.tables(who);
+    const authenticator = device();
+
+    await booted.accountOf(who, OLD, 'old password');
+    const b = booted.browser();
+
+    expect(await b.send(who, 'login', { email: OLD.email, password: 'old password' })).toEqual({ ok: true });
+    await booted.registerPasskey(b, who, authenticator, 'old password');
+    usersOf(who).rows.delete(7);
+    await booted.accountOf(who, NEW, 'new password');
+    expect((await booted.passkeySignIn(who, authenticator)).result, 'without the recipe the old passkey opens it').toEqual({
+      ok: true,
+      id: 7,
+    });
+    usersOf(who).rows.delete(7);
+
+    await createAgain(booted, NEW, 'new password');
+
+    expect((await booted.passkeySignIn(who, authenticator)).result).toEqual({ ok: false, kind: 'invalid' });
+    expect(await booted.count(passkeys)).toBe(0);
+  });
+
+  it('keeps the factors and tokens of an account the provider hides when the insert is refused', async () => {
+    const booted = await boot();
+    const { totp, codes, passkeys } = booted.tables(who);
+    const tokens = who === 'app' ? booted.application.container.make(AccessTokenStore) : undefined;
+    const marker = new Error('the id is taken');
+
+    await booted.accountOf(who, OLD, 'old password');
+    const { b } = await booted.enableTotp(who, OLD, 'old password');
+
+    await booted.registerPasskey(b, who, device(), 'old password');
+    const token = await tokens?.create(7, 'ci', { abilities: ['*'], expiresIn: null } as never);
+
+    usersOf(who).rows.delete(7); // the account lives, but the provider does not find it (suspended, soft-deleted)
+    const counts = async () => [await booted.count(totp), await booted.count(codes), await booted.count(passkeys)];
+
+    await expect(
+      booted.application.container.make(Connections).transaction(async () => {
+        expect(await booted.accounts(who).forget({ id: 7, email: null })).toEqual({ ok: true, value: undefined });
+        expect(await counts(), 'inside the transaction').toEqual([0, 0, 0]);
+        if (tokens) expect(await tokens.find(token!.plainText), 'inside the transaction').toBeUndefined();
+        throw marker; // the insert fails on the taken id
+      }),
+    ).rejects.toBe(marker);
+
+    expect(await counts()).toEqual([1, 10, 1]);
+    if (tokens) expect(await tokens.find(token!.plainText)).toBeDefined();
+  });
+});
+
+describe('an API token and a chosen id that is given out again', () => {
+  const boots = async () => {
+    const booted = await boot();
+
+    return {
+      ...booted,
+      tokens: booted.application.container.make(AccessTokenStore),
+      connections: booted.application.container.make(Connections),
+    };
+  };
+  const issue = (tokens: AccessTokenStore) => tokens.create(7, 'ci', { abilities: ['*'], expiresIn: null } as never);
+
+  it('does not find the token of the deleted account once the recipe ran', async () => {
+    const booted = await boots();
+
+    await booted.accountOf('app', OLD, 'old password');
+    const { plainText } = await issue(booted.tokens);
+
+    app.rows.delete(7);
+    await booted.accountOf('app', NEW, 'new password');
+    expect(await booted.tokens.find(plainText), "without the recipe the old token is the new account's").toMatchObject({
+      userId: 7,
+    });
+    app.rows.delete(7);
+
+    await booted.connections.transaction(async () => {
+      expect((await booted.accounts('app').forget({ id: 7, email: null })).ok).toBe(true);
+      await booted.accountOf('app', NEW, 'new password');
+    });
+
+    expect(await booted.tokens.find(plainText)).toBeUndefined();
+  });
+
+  it('takes what the creating transaction stored as well', async () => {
+    const booted = await boots();
+
+    const plainText = await booted.connections.transaction(async () => {
+      expect((await booted.accounts('app').forget({ id: 7, email: null })).ok).toBe(true);
+      await booted.accountOf('app', NEW, 'new password');
+      const token = await issue(booted.tokens);
+
+      expect(await booted.tokens.find(token.plainText), 'stored in the transaction').toBeDefined();
+
+      return token.plainText;
+    });
+
+    expect(await booted.tokens.find(plainText)).toBeUndefined();
+  });
+});

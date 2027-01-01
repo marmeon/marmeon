@@ -1243,6 +1243,49 @@ Inside a transaction of your own, make a new link for the same address only afte
 
 A guard of your own has no stored sessions to end, so its sessions end at their next request, when the lookup finds nobody. A session or remember-me token of a deleted account does not open an account created later under the same id either, because each account gets its own session key at its first sign-in.
 
+### When an id is used again
+
+An id that the database generated for a stored account (`id()`, `uuidId()`) is not given out a second time unless you reset the counter, so normally
+you have nothing to do there.
+
+An id your code writes itself can come back: a user name, or a number that an import sets. It is best never to reuse one. Keep the foreign key
+with `cascadeOnDelete()` on every table of the stores that has a `user_id`.
+
+Rows stay when an account is deleted without `forget()` and no cascade removes them. That happens when the table has no such key, or when foreign
+keys are off (the default of the `sqlite3` shell, `foreign_key_checks = 0` on MySQL). A new account with the id then gets the rows. The old
+passkeys, API tokens and provider accounts open it, and the old second factor stops its sign-in. The framework does not detect this.
+
+To give such an id out again, call `forget()` in the transaction that creates the account, before the insert:
+
+```ts
+return this.#connections.transaction(async () => {
+  // `name` is in the one spelling you store. No address: `email` is unproven here, and its reset links may belong to somebody else.
+  const forgotten = await this.#accounts.forget({ id: name, email: null });
+  if (!forgotten.ok) return err({ kind: 'taken' as const });
+  // Your own insert. A refused one throws or returns an err, so that the transaction rolls back.
+  return this.#users.create({ id: name, email });
+});
+```
+
+- **`exists` means that the id is taken.** Nothing is removed then.
+- **Compare ids exactly.** `forget()` removes the rows whose `user_id` the database calls equal to the id you pass. `users.id` and every `user_id` must
+  therefore compare byte for byte, as in the tables of Marmeon's migrations. `findById()` must compare exactly too, because it also gets ids from
+  stored rows: if it treats `Bob` and `bob` as the same account, the rows of `Bob` stay and open the new account `bob`.
+- **Store one spelling.** Bring what people type into one form, such as lower case, before `forget()`, the insert and the lookup of the sign-in. Ids
+  that were ever stored in another spelling need converting first, in `users.id` and every `user_id`. If you cannot, never give them out again.
+- **Stay inside the transaction.** Your provider may hide a living account from `findById()`, such as a suspended one. `forget()` then removes its
+  factors and tokens, and the insert fails on the taken id. The rollback brings back what `forget()` removed from the stores that write in your
+  transaction.
+- **Sign the user in after the commit.** The commit runs a second pass of `forget()`, which removes the sign-ins, API tokens, pending change of
+  address and provider links that the transaction stored. Create the first token after the commit too.
+- **Not in `SocialUserProvider.create()`.** It runs in the transaction that stores the link, and the second pass would remove that link. Do not
+  give chosen ids out again there.
+
+You know a generated id only after the insert, so the call cannot help there. If you empty `users` with foreign keys off, or reset its
+counter, empty the tables of the stores too.
+
+`forget()` does not clear your own tables, nor the inbox of `@marmeon/notifications` ([notifications](notifications.md)).
+
 ## Ending every session of every account
 
 After a leak, such as a copy of the database, a leaked `APP_KEY`, a compromised admin account or cookies stolen in bulk, every
@@ -1656,7 +1699,7 @@ and `/up/ready` is red until each has every column, naming the migration that is
 
 The selector, both validators and the token hash are `secret()` columns, as in the app's tables (see [the tables of the
 stores](#the-tables-of-the-stores)). The columns are those of `sign_ins`, `password_reset_tokens` and `personal_access_tokens`, which the starter kit's
-migrations create. Constrain `user_id` of `office_personal_access_tokens` to the package's users table with `cascadeOnDelete()`, so a deleted user takes the tokens along. Copy a migration into the package's stubs under the guard's table names and never change it afterwards. On MySQL the same checks apply to a guard's tables as to the app's ([MySQL](#mysql)): each must be InnoDB, and `office_password_reset_tokens` needs a unique index on `email` and `office_personal_access_tokens` one on `token_hash`.
+migrations create. Constrain `user_id` of every table of the guard that has one to the package's users table with `cascadeOnDelete()`, so a deleted user takes the rows along ([when an id is used again](#when-an-id-is-used-again)). Copy a migration into the package's stubs under the guard's table names and never change it afterwards. On MySQL the same checks apply to a guard's tables as to the app's ([MySQL](#mysql)): each must be InnoDB, and `office_password_reset_tokens` needs a unique index on `email` and `office_personal_access_tokens` one on `token_hash`.
 
 ### API tokens of a guard
 

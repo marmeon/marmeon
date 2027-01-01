@@ -453,7 +453,8 @@ patterns work, and [UUID keys](migrations.md#uuid-keys) weighs them:
   the routes you bind to `UserRepository`, such as a profile at `/users/:user`, then take the UUID. A route that takes the integer id answers 404. SQLite adds
   such a column only when the table is created, so make the change before the first migration or run `migrate:fresh`.
 - **A UUID as the primary key.** Replace `table.id()` with `table.uuidId()` in the `users` migration, before the first
-  migration, and make the tables that reference users use `foreignUuid()`: `sign_ins` and `personal_access_tokens` use
+  migration, and make the tables that reference users use `foreignUuid()`. `sign_ins`, `personal_access_tokens`,
+  `two_factor_authentications`, `two_factor_recovery_codes`, `passkeys`, `email_changes` and, with `@marmeon/oauth`, `social_accounts` use
   `foreignId('user_id')`. Code that types a user id as a `number`, such as `UserRepository.findById(id: number)`, has to follow.
   Sessions, notifications and `AuthUserId` already allow a string.
 
