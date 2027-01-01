@@ -1,11 +1,24 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Container } from '@marmeon/core';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { runCommand } from './command.ts';
 import { AddCommand } from './commands/add.ts';
+import { lackingMigrations } from './framework/migration-hint.ts';
 import { PackageManagerProcess, type PackageManagerName } from './framework/package-manager.ts';
+import { FRAMEWORK_PACKAGES } from './framework/packages.ts';
 import { Output } from './output.ts';
 import { noPrompt } from './prompt.ts';
 
@@ -376,6 +389,256 @@ describe('marmeon add', () => {
     expect(fake.calls).toEqual([]);
     expect(spawns).toEqual([]);
     expect(text).toContain('@marmeon/http is already installed (1.1.0)');
+  });
+
+  describe('a package the app has', () => {
+    const NOT_IN = 'Not in modules/*/migrations';
+    const DATABASE = '@marmeon/database';
+    const file = (name: string, index = 0) => `0001_01_01_00000${index}_${name}.ts`;
+    const installed = (name: string) => `${name} is already installed (1.1.0).\n`;
+    const hint = (names: string, name: string) =>
+      `  ${NOT_IN}: ${names}. If your app uses the database tables of this package, run \`marmeon publish ${name}\`.\n`;
+
+    /** Adds `name` to `group` of package.json and to `node_modules`, with empty files of `migrations` in its `stubs/migrations`. */
+    function list(root: string, name: string, migrations: readonly string[] = [], group = 'dependencies'): void {
+      const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
+
+      (manifest[group] ??= {})[name] = '1.1.0';
+      write(join(root, 'package.json'), manifest);
+      write(join(root, 'node_modules', name, 'package.json'), { name, version: '1.1.0' });
+      for (const migration of migrations) write(join(root, 'node_modules', name, 'stubs/migrations', migration), '');
+    }
+
+    /** An app with `@marmeon/database` and each of `packages` with its migration names. */
+    function having(packages: Record<string, readonly string[]>, options?: Parameters<typeof app>[0]): string {
+      const root = app(options);
+
+      list(root, DATABASE);
+      for (const [name, names] of Object.entries(packages))
+        list(
+          root,
+          name,
+          names.map((migration, index) => file(migration, index)),
+        );
+
+      return root;
+    }
+
+    const own = (root: string, module: string, migration: string) =>
+      write(join(root, 'modules', module, 'migrations', migration), '');
+
+    it('names the migrations no module has and the publish command, exits with 0 and runs nothing', async () => {
+      const root = having({ '@marmeon/queue': ['create_jobs_table', 'add_priority_to_jobs_table', 'create_job_batch_tables'] });
+      const { code, fake, spawns, text } = await add(root, ['queue']);
+
+      expect(text).toBe(
+        installed('@marmeon/queue') +
+          hint('create_jobs_table, add_priority_to_jobs_table, create_job_batch_tables', '@marmeon/queue'),
+      );
+      expect(code).toBe(0);
+      expect(fake.calls).toEqual([]);
+      expect(spawns).toEqual([]);
+    });
+
+    it('says nothing more once the app has them all, under any timestamp, extension and module', async () => {
+      const root = having({ '@marmeon/queue': ['create_jobs_table', 'add_priority_to_jobs_table', 'create_job_batch_tables'] });
+
+      expect((await add(root, ['queue'])).text).toContain(NOT_IN);
+      vi.restoreAllMocks();
+      own(root, 'system', '2026_05_04_120000_create_jobs_table.js');
+      own(root, 'shop', '2027_01_01_000000_add_priority_to_jobs_table.mts');
+      own(root, 'auth', '0001_01_01_000000_create_job_batch_tables.mjs');
+      const { code, text } = await add(root, ['queue']);
+
+      expect(text).toBe(installed('@marmeon/queue'));
+      expect(code).toBe(0);
+    });
+
+    it('names only the ones that are missing', async () => {
+      const root = having({ '@marmeon/queue': ['create_jobs_table', 'add_priority_to_jobs_table'] });
+
+      own(root, 'system', file('create_jobs_table'));
+
+      expect((await add(root, ['queue'])).text).toBe(
+        installed('@marmeon/queue') + hint('add_priority_to_jobs_table', '@marmeon/queue'),
+      );
+    });
+
+    it('offers make:auth or publish for auth, and not both', async () => {
+      const root = having({ '@marmeon/auth': ['create_sign_ins_table'] });
+
+      expect((await add(root, ['auth'])).text).toBe(
+        installed('@marmeon/auth') +
+          `  ${NOT_IN}: create_sign_ins_table. Run \`marmeon make:auth\` for the auth module, which brings it, or \`marmeon publish @marmeon/auth\` if you write the sign-in yourself. Do not run both.\n`,
+      );
+    });
+
+    it('offers only a publish into modules/auth when the app has that module, which make:auth would refuse', async () => {
+      const root = having({ '@marmeon/auth': ['create_sign_ins_table'] });
+
+      own(root, 'auth', file('create_profiles_table'));
+      const { text } = await add(root, ['auth']);
+
+      expect(text).toBe(installed('@marmeon/auth') + hint('create_sign_ins_table', '@marmeon/auth --module=auth'));
+      expect(text).not.toContain('make:auth');
+    });
+
+    it('does not offer make:auth when modules/auth is a link to nothing', async () => {
+      const root = having({ '@marmeon/auth': ['create_sign_ins_table'] });
+
+      mkdirSync(join(root, 'modules'), { recursive: true });
+      symlinkSync('nowhere', join(root, 'modules/auth'));
+
+      expect((await add(root, ['auth'])).text).toBe(
+        installed('@marmeon/auth') + hint('create_sign_ins_table', '@marmeon/auth --module=auth'),
+      );
+    });
+
+    it('names the migrations when both packages are development dependencies', async () => {
+      const root = app();
+
+      list(root, DATABASE, [], 'devDependencies');
+      list(root, '@marmeon/cache', [file('create_cache_table')], 'devDependencies');
+
+      expect((await add(root, ['cache'])).text).toBe(installed('@marmeon/cache') + hint('create_cache_table', '@marmeon/cache'));
+    });
+
+    it('gives each listed package its own line', async () => {
+      const root = having({ '@marmeon/cache': ['create_cache_table'], '@marmeon/session': ['create_sessions_table'] });
+
+      expect((await add(root, ['cache', 'session'])).text).toBe(
+        installed('@marmeon/cache') +
+          hint('create_cache_table', '@marmeon/cache') +
+          installed('@marmeon/session') +
+          hint('create_sessions_table', '@marmeon/session'),
+      );
+    });
+
+    it.each([
+      ['success', 0, 'pnpm-lock.yaml', [], {}],
+      ['--dry-run', 0, 'pnpm-lock.yaml', ['--dry-run'], {}],
+      ['a yarn lockfile', 1, 'yarn.lock', [], {}],
+      ['a failed install', 1, 'pnpm-lock.yaml', [], { mode: 'fail' }],
+      ['a failed discover', 1, 'pnpm-lock.yaml', [], { spawned: { discover: 1 } }],
+    ] as const)('prints the hint once in a mixed call: %s', async (_, expected, lockfile, flags, options) => {
+      const root = having({ '@marmeon/cache': ['create_cache_table'] }, { lockfile });
+      const { code, text } = await add(root, ['cache', 'redis', ...flags], options);
+
+      expect(text.split(NOT_IN)).toHaveLength(2);
+      expect(code).toBe(expected);
+    });
+
+    it('takes an app without modules, and a file or a link to nothing among them, as having none', async () => {
+      const root = having({ '@marmeon/cache': ['create_cache_table'] });
+      const expected = installed('@marmeon/cache') + hint('create_cache_table', '@marmeon/cache');
+
+      expect((await add(root, ['cache'])).text).toBe(expected);
+      vi.restoreAllMocks();
+      write(join(root, 'modules/.DS_Store'), 'x');
+      symlinkSync('nowhere', join(root, 'modules/gone'));
+
+      expect((await add(root, ['cache'])).text).toBe(expected);
+    });
+
+    it('says nothing when a folder cannot be read', async () => {
+      const root = having({ '@marmeon/cache': ['create_cache_table'] });
+
+      mkdirSync(join(root, 'modules'));
+      expect((await add(root, ['cache'])).text).toContain(NOT_IN);
+      vi.restoreAllMocks();
+      // A link to itself: ELOOP, which root gets too.
+      symlinkSync('loop', join(root, 'modules/loop'));
+      const { code, text } = await add(root, ['cache']);
+
+      expect(text).toBe(installed('@marmeon/cache'));
+      expect(code).toBe(0);
+    });
+
+    it.each([
+      ['no @marmeon/database', false, 'dependencies'],
+      ['the package in optionalDependencies', true, 'optionalDependencies'],
+    ])('says nothing when publish could not run: %s', async (_, database, group) => {
+      const control = having({ '@marmeon/cache': ['create_cache_table'] });
+
+      expect((await add(control, ['cache'])).text).toContain(NOT_IN);
+      vi.restoreAllMocks();
+      const root = app();
+
+      if (database) list(root, DATABASE);
+      list(root, '@marmeon/cache', [file('create_cache_table')], group);
+      const { code, text } = await add(root, ['cache']);
+
+      expect(text).toBe(installed('@marmeon/cache'));
+      expect(code).toBe(0);
+    });
+
+    it('names the migrations when the same call adds @marmeon/database', async () => {
+      const root = app();
+
+      list(root, '@marmeon/cache', [file('create_cache_table')]);
+
+      expect((await add(root, ['cache', 'database', '--dry-run'])).text).toContain(hint('create_cache_table', '@marmeon/cache'));
+    });
+
+    it('prints no migration whose file name is not one', async () => {
+      const root = having({ '@marmeon/cache': ['create_cache_table'] });
+
+      list(root, '@marmeon/cache', [file(`create_${String.fromCharCode(27)}[2J_table`, 1)]);
+
+      expect((await add(root, ['cache'])).text).toBe(installed('@marmeon/cache') + hint('create_cache_table', '@marmeon/cache'));
+    });
+
+    it('reads the names of every framework package as publish does', async () => {
+      const source = new URL('../../database/src/commands/publish-migration.ts', import.meta.url).href;
+      const { appMigrations } = (await import(source)) as {
+        appMigrations(modules: string): { byName: Map<string, unknown> };
+      };
+      const names = (files: readonly string[]) =>
+        files.map((migration) => migration.replace(/^\d{4}_\d{2}_\d{2}_\d{6}_/, '').replace(/\.ts$/, ''));
+      const packages = [...FRAMEWORK_PACKAGES].filter(([, entry]) => entry.migrations).map(([name]) => name);
+
+      expect(packages.length).toBeGreaterThan(0);
+      for (const name of packages) {
+        const directory = new URL(`../../${name.replace('@marmeon/', '')}/`, import.meta.url);
+        const { marmeon } = JSON.parse(readFileSync(new URL('package.json', directory), 'utf8')) as {
+          marmeon: { providers: string[] };
+        };
+        const entry = (await import(new URL('src/index.ts', directory).href)) as Record<string, { migrations?: { from: URL } }>;
+        const declared = marmeon.providers.flatMap((provider) => entry[provider]?.migrations?.from ?? []);
+
+        // The folder `publish` reads is the one the provider declares: the hint has to read the same one.
+        expect(
+          declared.map((from) => resolve(fileURLToPath(from))),
+          name,
+        ).toEqual([fileURLToPath(new URL('stubs/migrations', directory))]);
+        const files = readdirSync(declared[0]!).sort();
+        const root = app();
+
+        list(root, name, files);
+
+        expect(files.length, name).toBeGreaterThan(0);
+        expect(lackingMigrations(root, name), name).toEqual(names(files));
+      }
+
+      const shipped = ['a', 'b', 'c', 'd', 'e'];
+      const root = app();
+
+      list(
+        root,
+        '@marmeon/cache',
+        shipped.map((migration, index) => file(migration, index)),
+      );
+      own(root, 'system', '2026_01_01_000000_a.js');
+      own(root, 'shop', '2026_01_01_000000_b.mts');
+      own(root, 'system', '26_01_01_000000_c.ts');
+      own(root, 'system', '2026_01_01_000000_d.d.ts');
+      own(root, 'system', '2026_01_01_000000_E.ts');
+      const { byName } = appMigrations(join(root, 'modules'));
+      const lacking = lackingMigrations(root, '@marmeon/cache');
+
+      expect(lacking).toEqual(shipped.filter((migration) => !byName.has(migration)));
+      expect(lacking).toEqual(['c', 'd', 'e']);
+    });
   });
 
   it('installs only the packages the app lacks', async () => {
