@@ -7,6 +7,8 @@ import {
   bindRequestGuard,
   markNamingMiddleware,
   newRequestGuard,
+  notedRequestGuard,
+  noteRequestGuard,
   RequestGuard,
   routeGuardOf,
   withRequestGuard,
@@ -295,41 +297,41 @@ describe("the session proofs of the app next to the app's token", () => {
     /\[marmeon:A9\].*confirmedPassword\(\) let the browser session through, but that does not count for the user of the token/s;
 
   it('passes a token with no proof', async () => {
-    await expect(newRequestGuard().appTokenRead(ada)).resolves.toBeUndefined();
+    await expect(newRequestGuard().tokenRead(undefined, ada)).resolves.toBeUndefined();
   });
 
   it('refuses a proof of another user, in both orders', async () => {
     const proofFirst = newRequestGuard();
 
-    expect(await proofFirst.appProofPassed('confirmedPassword()', () => ada)).toBe(true);
-    await expect(proofFirst.appTokenRead(alan)).rejects.toThrow(A9);
+    expect(await proofFirst.proofPassed(undefined, 'confirmedPassword()', () => ada)).toBe(true);
+    await expect(proofFirst.tokenRead(undefined, alan)).rejects.toThrow(A9);
 
     const tokenFirst = newRequestGuard();
 
-    await tokenFirst.appTokenRead(alan);
-    await expect(tokenFirst.appProofPassed('confirmedPassword()', () => ada)).rejects.toThrow(A9);
+    await tokenFirst.tokenRead(undefined, alan);
+    await expect(tokenFirst.proofPassed(undefined, 'confirmedPassword()', () => ada)).rejects.toThrow(A9);
   });
 
   it("compares the ids 1 and '1' as one user", async () => {
     const request = newRequestGuard();
 
-    await request.appProofPassed('confirmedPassword()', () => ({ id: '1' }));
-    await request.appTokenRead(ada);
-    expect(await request.appProofPassed('confirmedPassword()', () => ({ id: '1' }))).toBe(true);
+    await request.proofPassed(undefined, 'confirmedPassword()', () => ({ id: '1' }));
+    await request.tokenRead(undefined, ada);
+    expect(await request.proofPassed(undefined, 'confirmedPassword()', () => ({ id: '1' }))).toBe(true);
   });
 
   it('compares a proof that passes while the token read waits for an earlier one', async () => {
     const request = newRequestGuard();
     const slow = gated();
 
-    await request.appProofPassed('twoFactor()', async () => {
+    await request.proofPassed(undefined, 'twoFactor()', async () => {
       await slow.passed;
 
       return ada;
     });
-    const read = request.appTokenRead(ada);
+    const read = request.tokenRead(undefined, ada);
 
-    expect(await request.appProofPassed('confirmedPassword()', () => alan)).toBe(true);
+    expect(await request.proofPassed(undefined, 'confirmedPassword()', () => alan)).toBe(true);
     slow.open();
     await expect(read).rejects.toThrow(A9);
   });
@@ -338,59 +340,121 @@ describe("the session proofs of the app next to the app's token", () => {
     const request = newRequestGuard();
     let asked = 0;
 
-    await request.appTokenRead(ada);
+    await request.tokenRead(undefined, ada);
 
     expect(
-      await request.appProofPassed('confirmedPassword()', () => {
+      await request.proofPassed(undefined, 'confirmedPassword()', () => {
         asked++;
 
         return undefined;
       }),
     ).toBe(false);
     // A second token finds no proof left to ask.
-    await request.appTokenRead(alan);
+    await request.tokenRead(undefined, alan);
     expect(asked).toBe(1);
   });
 
   it('refuses a proof that is nobody’s when the token is read', async () => {
     const request = newRequestGuard();
 
-    await request.appProofPassed('confirmedPassword()', () => undefined);
-    await expect(request.appTokenRead(ada)).rejects.toThrow(A9);
+    await request.proofPassed(undefined, 'confirmedPassword()', () => undefined);
+    await expect(request.tokenRead(undefined, ada)).rejects.toThrow(A9);
   });
 
   it('refuses when one of two proofs is another user’s', async () => {
     const request = newRequestGuard();
 
-    await request.appProofPassed('twoFactor()', () => ada);
-    await request.appProofPassed('confirmedPassword()', () => alan);
-    await expect(request.appTokenRead(ada)).rejects.toThrow(A9);
+    await request.proofPassed(undefined, 'twoFactor()', () => ada);
+    await request.proofPassed(undefined, 'confirmedPassword()', () => alan);
+    await expect(request.tokenRead(undefined, ada)).rejects.toThrow(A9);
   });
 
   it('compares every proof with each token', async () => {
     const request = newRequestGuard();
 
-    await request.appProofPassed('confirmedPassword()', () => ada);
-    await request.appTokenRead(ada);
-    await expect(request.appTokenRead(alan)).rejects.toThrow(A9);
+    await request.proofPassed(undefined, 'confirmedPassword()', () => ada);
+    await request.tokenRead(undefined, ada);
+    await expect(request.tokenRead(undefined, alan)).rejects.toThrow(A9);
   });
 
   it('compares a later proof with every token read before it', async () => {
     const request = newRequestGuard();
 
-    await request.appTokenRead(ada);
-    await request.appTokenRead(alan);
-    await expect(request.appProofPassed('confirmedPassword()', () => alan)).rejects.toThrow(A9);
-    await expect(request.appProofPassed('confirmedPassword()', () => ada)).rejects.toThrow(A9);
+    await request.tokenRead(undefined, ada);
+    await request.tokenRead(undefined, alan);
+    await expect(request.proofPassed(undefined, 'confirmedPassword()', () => alan)).rejects.toThrow(A9);
+    await expect(request.proofPassed(undefined, 'confirmedPassword()', () => ada)).rejects.toThrow(A9);
   });
 
   it('throws the failure of loading a proof’s user, so nothing passes', async () => {
     const request = newRequestGuard();
 
-    await request.appProofPassed('confirmedPassword()', async () => {
+    await request.proofPassed(undefined, 'confirmedPassword()', async () => {
       throw new Error('The user store is down.');
     });
-    await expect(request.appTokenRead(ada)).rejects.toThrow('The user store is down.');
+    await expect(request.tokenRead(undefined, ada)).rejects.toThrow('The user store is down.');
+  });
+
+  it('compares within one guard only', async () => {
+    const request = newRequestGuard();
+
+    await request.proofPassed('office', 'confirmedPassword()', () => ada);
+    await request.tokenRead(undefined, alan);
+    await request.tokenRead('desk', alan);
+    await expect(request.tokenRead('office', alan)).rejects.toThrow(
+      /\[marmeon:A9\].*confirmedPassword\(\) of the guard 'office' let the browser session through.*authenticateToken\(\) read/s,
+    );
+  });
+
+  it('compares within one guard only, the token first too', async () => {
+    const request = newRequestGuard();
+    const unasked = () => {
+      throw new Error('asked');
+    };
+
+    await request.tokenRead('desk', alan);
+    await request.tokenRead(undefined, alan);
+    expect(await request.proofPassed('office', 'confirmedPassword()', unasked)).toBe(true);
+
+    const own = newRequestGuard();
+
+    await own.tokenRead('desk', alan);
+    await own.tokenRead('office', ada);
+    expect(await own.proofPassed('office', 'confirmedPassword()', () => ada)).toBe(true);
+  });
+
+  it("compares a package guard's proof that passes while its token is being read", async () => {
+    const waiting = newRequestGuard();
+    const slow = gated();
+
+    await waiting.proofPassed('office', 'twoFactor()', async () => {
+      await slow.passed;
+
+      return ada;
+    });
+    const read = waiting.tokenRead('office', ada);
+
+    expect(await waiting.proofPassed('office', 'confirmedPassword()', () => alan)).toBe(true);
+    slow.open();
+    await expect(read).rejects.toThrow(/of the guard 'office'/);
+
+    const after = newRequestGuard();
+
+    await after.tokenRead('office', ada);
+    await expect(after.proofPassed('office', 'confirmedPassword()', () => alan)).rejects.toThrow(/of the guard 'office'/);
+  });
+});
+
+describe('the RequestGuard of a request', () => {
+  it('is found by the request itself', () => {
+    const guard = newRequestGuard();
+    const request = new Request('http://localhost/x');
+
+    noteRequestGuard(request, guard);
+
+    expect(notedRequestGuard(request)).toBe(guard);
+    expect(notedRequestGuard(new Request('http://localhost/x'))).toBeUndefined();
+    expect(notedRequestGuard(undefined)).toBeUndefined();
   });
 });
 

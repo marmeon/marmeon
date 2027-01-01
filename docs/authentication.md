@@ -1870,7 +1870,7 @@ The types catch a guard's `abilities()` behind the app's `authenticate('api')`. 
 `ctx.token` has `id`, `userId` (the guard's id type), `guard` (the guard's name), `name`, `abilities`, `lastUsedAt`, `expiresAt` and `createdAt`; `tokenCan(ctx.token, 'notes:read')` asks it in code. The `id` is unique within the guard's table only: the same number can be a token of the app or of another guard, so keep a token's `guard` next to its `id` wherever you refer to it.
 
 A token proves neither a password nor a second factor, and the route has no session to read them from. So the guard's `confirmedPassword()`, `twoFactor()` and `confirmedSecondFactor()` on a route with its `authenticateToken()` stop the start with error A9.
-The same middleware called from another middleware's `handle()` is not in the route's list. There it fails at run time with A9 instead of reading the window of a browser session that happens to be on the request.
+Another middleware can call any of them inside its `handle()`, where the route's list does not show it. After `authenticateToken()`, the guard's `confirmedPassword()`, `twoFactor()` and `confirmedSecondFactor()` then always fail with A9 at run time. When they run before it, they judge the session, and the token middleware fails with A9 when the token belongs to another user.
 The app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` fail at run time as well, as on any route of a package guard.
 A route behind both `authenticate('api')` and `authenticateToken()`, or behind the guard's `authenticate()` and `authenticateToken()`, stops the start too.
 
@@ -1926,7 +1926,7 @@ guards fails with error [A9](errors.md#server-error-codes) (a 500 whose log line
 - the app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` on a route of a package guard (`verified()` also refuses a user of a package guard when an app built it by hand);
 - the guard's `confirmedPassword()` on a route of the app, or on one where its own `authenticate()` has not run before it;
 - the guard's `abilities()` behind the app's `authenticate('api')` or the `authenticateToken()` of another guard, and the app's `abilities()` behind a guard's `authenticateToken()`;
-- the guard's `confirmedPassword()`, `twoFactor()` or `confirmedSecondFactor()` called from another middleware after its own `authenticateToken()` (on a route that lists both, or lists a guard slot bound to the guard, the start refuses it);
+- the guard's `confirmedPassword()`, `twoFactor()` or `confirmedSecondFactor()` called from another middleware after its own `authenticateToken()` (on a route that lists both, or lists a guard slot bound to the guard, the start refuses it), and one that let the session through before `authenticateToken()`, when the token belongs to another user;
 - a guard's `authenticate()` or `guest()`, the app's included, that another middleware calls after a policy of another guard decided on the request;
 - the app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` or `verified()` after a policy of a package guard decided on a public route.
 

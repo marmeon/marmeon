@@ -443,6 +443,8 @@ They take no `loginRoute`, because the redirect is `authenticate()`'s.
 If a middleware between `authenticate()` and these middleware signs the user out, the request is not redirected. A JSON request gets 401, and a browser gets the [error page](errors.md#your-own-error-page) for 401.
 On a route of another guard, or one without the guard's `authenticate()`, they fail with error [A9](errors.md#server-error-codes), as the app's middleware does on
 a route of the guard.
+A token of the guard proves no factor, and a route that lists these middleware together with the guard's `authenticateToken()` stops
+the start, see [Authenticating a request with a token](authentication.md#authenticating-a-request-with-a-token).
 
 ```ts title="office/src/routes.ts"
 import { defineRoutes } from '@marmeon/http';

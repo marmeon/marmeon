@@ -45,6 +45,34 @@ describe('Router.beforeMiddleware', () => {
     expect(seen).toEqual([['global']]);
   });
 
+  it.each(['GET', 'HEAD'])('gets the very request the middleware see as ctx.request (%s)', async (method) => {
+    const router = new Router();
+    let hooked: Request | undefined;
+    let seen: Request | undefined;
+
+    router.middleware.append(
+      GLOBAL,
+      defineMiddleware('sees', (ctx, next) => {
+        seen = ctx.request;
+
+        return next();
+      }),
+    );
+    router.load(
+      { group: 'web' },
+      openRoutes((Route) => void Route.get('/page', () => 'page').name('page')),
+    );
+    router.beforeMiddleware((_route, _pipeline, _resolve, dispatched) => {
+      hooked = dispatched;
+    });
+    const dispatched = new Request('http://app.test/page', { method });
+
+    await router.dispatch(router.findByName('page')!, { request: dispatched, params: {} });
+
+    expect(hooked).toBe(dispatched);
+    expect(seen).toBe(hooked);
+  });
+
   it('refuses an onError answer kept from one request for the next, and one that is no Response', async () => {
     const { router } = setup();
     const kept = new Response('alice', { status: 500, headers: { 'set-cookie': 'e=alice' } });

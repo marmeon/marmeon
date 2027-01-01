@@ -29,6 +29,9 @@ export default defineRoutes((Route) => {
 `verified({ noticeRoute })` names another notice page. The user type needs the column `email_verified_at`; a user whose provider
 did not load it counts as unconfirmed.
 
+On a route that also reads an API token with `authenticate('api')`, the confirmed address counts only for the token's user (see
+[Authenticating requests](api-tokens.md#authenticating-requests)).
+
 The starter kit puts its own middleware, `ConfirmedAddress`, on the pages of the auth module. While the registration is private,
 the default, it is `verified()`. With `AUTH_PRIVATE_REGISTRATION=false` it lets every signed-in user through.
 

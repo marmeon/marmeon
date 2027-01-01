@@ -155,6 +155,19 @@ export function refusePackageUser(user: unknown, by: string): void {
     refuse(`${by} asks the app's guard, but ctx.user is a user of the guard '${guard}': use the middleware of '${guard}'.`);
 }
 
+// Keyed by the request, not the user: a provider may hand one user object to two requests at once.
+const REQUEST_GUARDS = new WeakMap<Request, RequestGuard>();
+
+/** Notes `guard` as the `RequestGuard` of `request`, for a middleware of the app that was built by hand and got none. @internal */
+export function noteRequestGuard(request: Request, guard: RequestGuard): void {
+  REQUEST_GUARDS.set(request, guard);
+}
+
+/** The `RequestGuard` noted for `request`, or `undefined`. @internal */
+export function notedRequestGuard(request: Request | undefined): RequestGuard | undefined {
+  return request === undefined ? undefined : REQUEST_GUARDS.get(request);
+}
+
 /** A `RequestGuard` for a test that builds a middleware or a gate by hand. @internal */
 export function newRequestGuard(): RequestGuard {
   return makeRequestGuard();
@@ -176,11 +189,13 @@ const WIRED = new WeakSet<Router>();
 export function stampRoutes(router: Router, start: ClassResolver = NO_RESOLVER): void {
   if (WIRED.has(router)) return;
   WIRED.add(router);
-  router.beforeMiddleware((route, pipeline, resolve) => {
+  router.beforeMiddleware((route, pipeline, resolve, request) => {
     const found = routeGuardOf(pipeline, resolve);
 
-    // Before the early return: a route with no naming middleware is the case a missing-middleware error (A13) describes.
+    // Before the early return: a route with no naming middleware is the case a missing-middleware error (A13) describes, and a
+    // middleware the app builds by hand needs the noted guard there too.
     resolve(RequestGuard).served(route);
+    noteRequestGuard(request, resolve(RequestGuard));
 
     if (found === undefined) return;
     if ('conflict' in found) return refuse(found.conflict);

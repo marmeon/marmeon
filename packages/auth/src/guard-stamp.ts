@@ -27,19 +27,28 @@ export function missingMiddleware(call: string, needs: string, middleware: strin
   );
 }
 
-/** A session proof of the app that opened the route: its middleware, and the user it is of, `undefined` once it is nobody's. */
-interface AppProof {
+/** A session proof that opened the route: its guard (`undefined`: the app), its middleware, and the user it is of, `undefined` once it is nobody's. */
+interface SessionProof {
+  readonly guard: string | undefined;
   readonly by: string;
   readonly whose: () => object | undefined | Promise<object | undefined>;
 }
 
-const sameUser = (a: object, b: object): boolean => String(idOf(a)) === String(idOf(b));
+// Identity first: an id that is neither a string nor a number must not fail a user compared with itself.
+const sameUser = (a: object, b: object): boolean => a === b || String(idOf(a)) === String(idOf(b));
 
 /** One text for both orders. It names no id, token or path. */
-const refuseProof = (by: string): never =>
-  refuse(
-    `${by} let the browser session through, but that does not count for the user of the token that authenticate('api') read: the session is not signed in as that user, or its sign-in or confirmation ended on this request. A password or a second factor counts only for the user who proved it. Put the route behind authenticate() instead of authenticate('api'), or take ${by} off it.`,
+const refuseProof = ({ guard, by }: SessionProof): never => {
+  const call = guard === undefined ? by : `${by} of the guard '${guard}'`;
+  const token = guard === undefined ? "authenticate('api')" : 'authenticateToken()';
+  // Unqualified, `authenticate()` reads as the app's.
+  const alone =
+    guard === undefined ? `authenticate() without ${token}` : "the guard's authenticate() without its authenticateToken()";
+
+  return refuse(
+    `${call} let the browser session through, but that does not count for the user of the token that ${token} read: the session is not signed in as that user, or its sign-in or confirmation ended on this request. A password, a second factor or a confirmed address counts only for the user it belongs to. Authenticate the route with the session alone (${alone}), or take ${by} off it.`,
   );
+};
 
 /** The part of a route definition the label of {@link RequestGuard.describeRoute} reads. */
 type ServedRoute = LabeledRoute;
@@ -68,10 +77,10 @@ export class RequestGuard {
   readonly #judged = new Set<string>();
   /** The session users the app's policies judged on this request. */
   readonly #appJudged = new Set<object>();
-  /** The app's session proofs that passed on this request. */
-  readonly #appProofs = new Set<AppProof>();
-  /** The users of the app's tokens read on this request, each once the proofs were compared with it. */
-  readonly #appTokenUsers = new Set<object>();
+  /** The session proofs that passed on this request. */
+  readonly #proofs = new Set<SessionProof>();
+  /** The users of the tokens read on this request, each once the proofs of its guard were compared with it. */
+  readonly #tokenUsers = new Set<{ readonly guard: string | undefined; readonly user: object }>();
   #served: ServedRoute | undefined;
 
   // The container builds a class nobody bound, on its own and for every caller: a gate and a middleware would each get an empty stamp and
@@ -230,42 +239,43 @@ export class RequestGuard {
   }
 
   /**
-   * A session proof of the app is about to open the route: its middleware `by`, and `whose` it is. A9 when the app's token is another
-   * user's. `false` when the proof turns out to be nobody's: the middleware then refuses as without it. Before a token is read it
-   * only notes the proof, for {@link RequestGuard.appTokenRead}.
+   * A session proof of `guard` (`undefined`: the app) is about to open the route: its middleware `by`, and `whose` it is. A9 when a
+   * token of the same guard is another user's. `false` when the proof turns out to be nobody's: the middleware then refuses as without
+   * it. Before a token is read it only notes the proof, for {@link RequestGuard.tokenRead}.
    */
-  async appProofPassed(by: string, whose: AppProof['whose']): Promise<boolean> {
-    const proof: AppProof = { by, whose };
+  async proofPassed(guard: string | undefined, by: string, whose: SessionProof['whose']): Promise<boolean> {
+    const proof: SessionProof = { guard, by, whose };
 
     // Noted before anything is awaited, so that a token read meanwhile compares it.
-    this.#appProofs.add(proof);
+    this.#proofs.add(proof);
 
-    if (this.#appTokenUsers.size === 0) return true;
+    if (![...this.#tokenUsers].some((owner) => owner.guard === guard)) return true;
     const user = await whose();
 
     if (user === undefined) {
-      this.#appProofs.delete(proof);
+      this.#proofs.delete(proof);
 
       return false;
     }
 
-    for (const owner of this.#appTokenUsers) if (!sameUser(user, owner)) refuseProof(by);
+    for (const owner of this.#tokenUsers) if (owner.guard === guard && !sameUser(user, owner.user)) refuseProof(proof);
 
     return true;
   }
 
-  /** The app's token middleware found `user`: A9 unless every session proof that has passed is this user's. */
-  async appTokenRead(user: object): Promise<void> {
+  /** The token middleware of `guard` found `user`: A9 unless every session proof of the guard that has passed is this user's. */
+  async tokenRead(guard: string | undefined, user: object): Promise<void> {
     // The loop walks the live set, so a proof noted during an `await` is visited too, and one noted after the last visit sees
-    // `#appTokenUsers`, which is extended with no `await` in between. No proof falls through.
-    for (const { by, whose } of this.#appProofs) {
-      const proven = await whose();
+    // `#tokenUsers`, which is extended with no `await` in between. No proof falls through.
+    for (const proof of this.#proofs) {
+      if (proof.guard !== guard) continue;
+      const proven = await proof.whose();
 
       // A proof that is nobody's by now cannot be judged: refused.
-      if (proven === undefined || !sameUser(proven, user)) refuseProof(by);
+      if (proven === undefined || !sameUser(proven, user)) refuseProof(proof);
     }
 
-    this.#appTokenUsers.add(user);
+    this.#tokenUsers.add({ guard, user });
   }
 
   /** A package guard's middleware that needs a user already checked: A9 unless that guard's own `authenticate()` has run before it (the stamp alone is set ahead of every middleware), and always after its `authenticateToken()`. */
