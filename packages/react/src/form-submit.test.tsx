@@ -3,7 +3,7 @@
 import { loadHistoryFallback } from '@marmeon/http/client/adapter';
 import type { RouteManifest } from '@marmeon/http/page';
 import { PAGE_HEADER, type PageObject, PROTOCOL_VERSION, VALIDATE_HEADER } from '@marmeon/http/protocol';
-import { act, useRef, useState } from 'react';
+import { act, createElement, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -266,6 +266,89 @@ function Picks() {
   );
 }
 
+/** A key pressed after `onFinish`, before React has committed the end of the request. */
+function TypedAfterFinish({ name }: { name: string }) {
+  return (
+    <Form
+      route="profile.update"
+      guard
+      data-testid="form"
+      {...callbacks}
+      onFinish={() => {
+        log.push('finish');
+        queueMicrotask(() => {
+          log.push($('form').hasAttribute('data-pending') ? 'typed before the commit' : 'typed after the commit');
+          input('name', 'Latest');
+        });
+      }}
+    >
+      <input name="name" defaultValue={name} data-testid="name" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+/** A field whose element carries its `name` as an attribute only, as a form-associated custom element may. */
+function Picker({ name }: { name: string }) {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      <input name="name" hidden defaultValue={name} data-testid="name" />
+      {createElement('x-picker', { name: 'name', 'data-testid': 'picker' })}
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+function FinishSets({ name }: { name: string }) {
+  const secret = useRef<HTMLInputElement>(null);
+
+  return (
+    <Form
+      route="profile.update"
+      guard
+      data-testid="form"
+      {...callbacks}
+      onFinish={() => {
+        log.push('finish');
+        secret.current!.value = '';
+      }}
+    >
+      <input name="name" defaultValue={name} data-testid="name" />
+      <input name="secret" ref={secret} data-testid="secret" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+function ValidatedEmptied({ name }: { name: string }) {
+  const field = useRef<HTMLInputElement>(null);
+
+  return (
+    <Form
+      route="profile.update"
+      validate
+      data-testid="form"
+      {...callbacks}
+      onSuccess={() => {
+        log.push('success');
+        field.current!.value = '';
+      }}
+    >
+      <input name="name" ref={field} defaultValue={name} data-testid="name" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+function ValidatedCreate({ name }: { name: string }) {
+  return (
+    <Form route="profile.update" validate resetOnSuccess data-testid="form" {...callbacks}>
+      <input name="name" defaultValue={name} data-testid="name" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
 function Create({ name }: { name: string }) {
   return (
     <Form route="profile.update" guard resetOnSuccess data-testid="form" {...callbacks}>
@@ -311,6 +394,11 @@ const pages: Record<string, PageComponent> = {
   Flushes,
   RemembersAndFlushes,
   Picks,
+  TypedAfterFinish,
+  Picker,
+  FinishSets,
+  ValidatedEmptied,
+  ValidatedCreate,
   Validated,
   People,
 };
@@ -378,13 +466,14 @@ async function mount(initial: PageObject) {
 const $ = (id: string) => container.querySelector(`[data-testid="${id}"]`)! as HTMLElement;
 const value = (id: string) => ($(id) as HTMLInputElement).value;
 const click = (id: string) => act(async () => $(id).click());
-const type = (id: string, text: string) =>
-  act(async () => {
-    const element = $(id) as HTMLInputElement;
+/** What a keystroke does: the value, then the `input` event. */
+const input = (id: string, text: string) => {
+  const element = $(id) as HTMLInputElement;
 
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(element, text);
-    element.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(element, text);
+  element.dispatchEvent(new Event('input', { bubbles: true }));
+};
+const type = (id: string, text: string) => act(async () => input(id, text));
 const dirty = () => $('form').hasAttribute('data-dirty');
 
 /** Whether closing the tab would get the browser's question. */
@@ -721,6 +810,39 @@ describe('what a successful submit of <Form> saves', () => {
     expect(dirty()).toBe(false);
   });
 
+  it('keeps a key pressed between the success and its commit unsaved: the guard asks', async () => {
+    await saveWhileTyping('TypedAfterFinish', 'Later');
+    expect(log).toContain('typed before the commit');
+    expect(value('name')).toBe('Latest');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('counts an edit of an element that has its name as an attribute only', async () => {
+    await mount(page('Picker', { name: 'Ada' }));
+    await submit();
+    await act(async () => {
+      ($('name') as HTMLInputElement).value = 'Picked';
+      $('picker').dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await answer(json(page('Picker', { name: 'Ada' })));
+    expect(value('name')).toBe('Picked');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('is clean for a field edited during the request that onFinish then sets', async () => {
+    await mount(page('FinishSets', { name: 'Ada' }));
+    await type('secret', 'hunter2');
+    await submit();
+    await type('secret', 'typed later');
+    await answer(json(page('FinishSets', { name: 'Ada' })));
+    expect(log).toEqual(['success', 'finish']);
+    expect(value('secret')).toBe('');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
   it('forgets the edits made during the request on reset()', async () => {
     await mount(page('Resettable', { name: 'Ada' }));
     await type('name', 'Sent');
@@ -819,6 +941,22 @@ describe('<Form validate> after a submit', () => {
     await leave();
     await until(() => expect(checks).toEqual(['name']));
     expect(log).toEqual(['success', 'finish']);
+  });
+
+  it.each([
+    ['that onSuccess then empties', 'ValidatedEmptied'],
+    ['with resetOnSuccess', 'ValidatedCreate'],
+  ])('asks nothing when a field typed into during the request %s is left', async (_case, view) => {
+    await mount(page(view, { name: '' }));
+    await type('name', 'Mine');
+    await submit();
+    await type('name', 'Later');
+    await answer(json(page(view, { name: '' })));
+    await leave();
+    await settle();
+    expect(log).toEqual(['success', 'finish']);
+    expect(value('name')).toBe('');
+    expect(checks).toEqual([]);
   });
 
   it('still asks when the field is left after a conflict', async () => {

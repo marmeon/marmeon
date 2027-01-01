@@ -398,7 +398,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
   // Saved: the form starts over at what it shows once the request is over (fields disabled meanwhile are back), values the answer's
   // page, `onSuccess` or `onFinish` set included. A field edited while the request was under way was not sent: it starts at what
-  // was sent, unless a callback has set it since.
+  // was sent, unless a callback has changed it since, and live validation counts it as touched again.
   // An edit is what fires `input`/`change`: a control outside the form or a button that adds a row fires neither at the form.
   // Remembered input is written again: a callback that renders at once (`flushSync`) had it written against the old start.
   useLayoutEffect(() => {
@@ -414,6 +414,8 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     baseline.current = sent && [...now.filter(([name]) => !unsent.has(name)), ...sent.filter(([name]) => unsent.has(name))];
     measure();
     keep(errors);
+    // Here and not at the success: a field `onSuccess` emptied would show an error on the saved form.
+    if (sent) for (const name of unsent) if (name !== '') live?.changed(fieldPath(name));
   });
 
   // An effect: the `aria-invalid` marks of `form.field()` render in the commit after `setErrors`.
@@ -525,9 +527,8 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       }
 
       saved.current = { sent: resetOnSuccess ? undefined : sent, before: formEntries(form) };
-      // Saved: what was touched before it is not checked again when it is left — what was typed while it was under way still is.
+      // Saved: what was touched before it is not checked again when it is left.
       live?.reset();
-      if (!resetOnSuccess) for (const name of edited.current) if (name !== '') live?.changed(fieldPath(name));
       setWasSuccessful(true);
       setRecentlySuccessful(true);
       clearTimeout(timer.current);
@@ -541,9 +542,22 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   };
 
   const edit = (event: FormEvent<HTMLFormElement>) => {
-    const { name } = event.target as { name?: unknown };
+    // The attribute: a form-associated custom element need not have a `name` property.
+    const name = (event.target as Element).getAttribute('name');
 
-    if (typeof name === 'string') edited.current.add(name);
+    if (name !== null) {
+      edited.current.add(name);
+      const form = element.current;
+      const pending = saved.current;
+
+      // Between a success and its commit this is still the user's key, not a callback's change: the snapshot takes it over.
+      if (form && pending) {
+        const before = pending.before.filter(([n]) => n !== name);
+
+        saved.current = { ...pending, before: [...before, ...formEntries(form).filter(([n]) => n === name)] };
+      }
+    }
+
     measure();
     keep(errors);
   };

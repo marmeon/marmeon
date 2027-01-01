@@ -249,7 +249,7 @@ while a field differs. A form with an upload field needs `useForm()` instead, as
 
 After a successful submit, the form starts over at what it shows when the request is over, so it is no longer dirty. A value that
 the answer's page, `onSuccess` or `onFinish` sets is not an edit. A field the user edits while the request is under way was not
-sent. It stays dirty, and the guard still asks. It counts as saved if `onSuccess` or `onFinish` then sets it.
+sent. It stays dirty, and the guard still asks. It counts as saved if `onSuccess` or `onFinish` then changes it.
 
 An edit counts when the field itself fires `input` or `change` inside the form while the request runs. These changes count as
 saved:
