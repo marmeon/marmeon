@@ -43,7 +43,7 @@ export const ServerConfig = defineConfig('server', {
       .check(
         (entries) => entries.every(isProxyEntry),
         (entries) =>
-          `Expected addresses or ranges like 10.0.0.0/8, or *: ${entries.filter((entry) => !isProxyEntry(entry)).join(', ')} is not one (use * if every peer is your proxy)`,
+          `Expected addresses or ranges like 10.0.0.0/8, or *: ${entries.flatMap((entry, index) => (isProxyEntry(entry) ? [] : `entry ${index + 1}`)).join(', ')} is not one (use * if every peer is your proxy)`,
       )
       .default([]),
     /** Overrides the asset version derived from the build — e.g. the git commit of the deployment. */

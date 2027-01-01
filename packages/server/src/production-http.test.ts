@@ -45,9 +45,7 @@ describe('SERVER_TRUSTED_PROXIES', async () => {
         { root: import.meta.dirname, discover: false, providers: [ServerServiceProvider] },
         { env: { SERVER_TRUSTED_PROXIES: '10.0.0.0/8, proxy.internal' } },
       ),
-    ).rejects.toThrow(
-      'server: SERVER_TRUSTED_PROXIES — Expected addresses or ranges like 10.0.0.0/8, or *: proxy.internal is not one',
-    );
+    ).rejects.toThrow('server: SERVER_TRUSTED_PROXIES — Expected addresses or ranges like 10.0.0.0/8, or *: entry 2 is not one');
   });
 
   it('refuses a range that is every peer — /0 in any spelling, and an IPv4-mapped range that covers all of IPv4 — and points to *', async () => {

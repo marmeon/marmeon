@@ -569,10 +569,17 @@ describe('APP_TIMEZONE', () => {
     expect('timeZone' in (await page(await send('/hello', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } })))).toBe(false);
   });
 
-  it('stops the start for a zone that does not exist, and names it', async () => {
-    await expect(boot({ env: { APP_TIMEZONE: 'Mars/Olympus' } })).rejects.toThrow(ConfigError);
-    await expect(boot({ env: { APP_TIMEZONE: 'Mars/Olympus' } })).rejects.toThrow(/Mars\/Olympus/);
-    await expect(boot({ env: { APP_TIMEZONE: '+01:00' } })).rejects.toThrow(/\+01:00/);
+  it('stops the start for a zone that does not exist, and names the variable, not the value', async () => {
+    for (const zone of ['Mars/Olympus', '+01:00']) {
+      const error = await boot({ env: { APP_TIMEZONE: zone } }).then(
+        () => undefined,
+        (e: unknown) => e as Error,
+      );
+
+      expect(error).toBeInstanceOf(ConfigError);
+      expect(error!.message).toContain('APP_TIMEZONE — Expected an IANA time zone — e.g. Europe/Berlin or UTC');
+      expect(error!.message).not.toContain(zone);
+    }
   });
 
   it('keeps the canonical name — what the browser gets is a name it formats with', async () => {

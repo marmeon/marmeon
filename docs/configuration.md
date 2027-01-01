@@ -292,11 +292,18 @@ other problem:
 import { ConfigError, defineConfig, env } from '@marmeon/core';
 
 function plansFrom(text: string): string[] {
+  const refusal = new ConfigError('BILLING_PLANS must be a JSON object, one key for each plan.');
+  let plans: unknown;
+
   try {
-    return Object.keys(JSON.parse(text));
+    plans = JSON.parse(text);
   } catch {
-    throw new ConfigError('BILLING_PLANS must be a JSON object, one key for each plan.');
+    throw refusal;
   }
+
+  if (typeof plans !== 'object' || plans === null || Array.isArray(plans)) throw refusal;
+
+  return Object.keys(plans);
 }
 
 export const PlansConfig = defineConfig('plans', {
@@ -317,8 +324,8 @@ rejection of it is an unhandled rejection that Node reports with its text.
 ### Messages of another library
 
 A schema of Zod, Valibot or another library writes its own messages, and many of them quote the value. The start does not print
-them. It shows the variable, the library and the kind of check that failed. It names only the variable, not the keys inside
-its value:
+them. It shows the variable, the library and the kind of check that failed. Of the path of an issue, it names at most the first
+part: a variable that is set, or a name formed like one that no value contains:
 
 ```text
   • vendor: VENDOR_URL — refused by valibot (url). The library's message is hidden, because it may quote the value (docs/configuration.md#messages-of-another-library).

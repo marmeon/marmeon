@@ -104,7 +104,7 @@ export async function importMysql2(
 export const MYSQL_URL_PARAMETERS = ['ssl-mode', 'ssl-ca', 'ssl-cert', 'ssl-key', 'connect_timeout', 'socket'] as const;
 
 /** The options of `mysql2` a URL could try to set, the ones a refusal may name. */
-const MYSQL2_OPTIONS = [
+export const MYSQL2_OPTIONS = [
   'multipleStatements',
   'flags',
   'charset',

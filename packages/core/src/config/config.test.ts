@@ -249,6 +249,22 @@ describe('resolveConfig — what is thrown, and the messages of another library'
     expect(await lineOf(path)).toMatch(/^ {2}• vendor: refused by valibot\./);
   });
 
+  it('names no unset key that a value holds, even when it is formed like a variable name', async () => {
+    const environment = { ACCOUNTS: '{"HUNTER2_SECRET":1}' };
+
+    expect(await lineOf(['HUNTER2_SECRET'], 'valibot', environment)).toMatch(/^ {2}• vendor: refused by valibot\./);
+  });
+
+  it('asks to set variables only when a line names something to set', async () => {
+    const threw = defineConfig('vendor', { env: env({}), resolve: throwing });
+    const advice = 'Set or rename these variables in the environment or in .env (see .env.example).';
+    const alone = await failure([threw]);
+
+    expect(alone.message).toMatch(/\n {2}• vendor: its env schema or resolve\(\) threw \(SyntaxError\)\..+\)\.$/);
+    expect(alone.message).not.toContain(advice);
+    expect((await failure([threw, MailConfig])).message.endsWith(`\n${advice}`)).toBe(true);
+  });
+
   it('names a variable that is missing, and a set one whatever its form', async () => {
     expect(await lineOf(['API_KEY'])).toMatch(/^ {2}• vendor: API_KEY — refused/);
     expect(await lineOf(['npm_config_key'], 'valibot', { npm_config_key: 'x' })).toMatch(

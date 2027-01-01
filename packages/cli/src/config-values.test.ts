@@ -84,7 +84,11 @@ describe('a start that fails on a variable never prints its value', { timeout: 6
 
       expect(code).toBe(1);
       expect(printed).toContain('Invalid configuration');
-      expect(printed).toContain('• vendor: ');
+      expect(printed).toContain(
+        name === 'an issue of Valibot'
+          ? "• vendor: VENDOR_ACCOUNT — refused by valibot (url). The library's message is hidden, because it may quote the value (docs/configuration.md#messages-of-another-library)."
+          : '• vendor: ',
+      );
       expect(printed).not.toContain(VALUE);
     });
 

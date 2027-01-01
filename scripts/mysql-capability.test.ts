@@ -19,7 +19,6 @@ import { Connections } from '../packages/database/src/connections.ts';
 import type { Migrator } from '../packages/database/src/migrations/migrator.ts';
 import { DatabaseServiceProvider } from '../packages/database/src/provider.ts';
 import { MYSQL_QUERY_REFUSAL, readOnlyQuery } from '../packages/database/src/read-only-query.ts';
-import { UnsupportedDriverError } from '../packages/database/src/supported-driver.ts';
 import { AUTH_STORE_DRIVERS } from '../packages/auth/src/store-drivers.ts';
 import { DATABASE_LIVE_DRIVERS } from '../packages/live/src/database.ts';
 import { NOTIFICATION_STORE_DRIVERS } from '../packages/notifications/src/store.ts';
@@ -740,7 +739,7 @@ describe('the capability matrix: the places that refuse a driver', () => {
     );
     // Refusals of a whole driver: an unknown one at the door, the feature checks, the one-statement tools.
     const driver = {
-      'packages/database/src/config.ts': { unsupported: 1, d29: 1, q9: 0 }, // defineConnection: a driver that is none of sqlite, pgsql and mysql
+      'packages/database/src/config.ts': { unsupported: 0, d29: 1, q9: 0 }, // defineConnection: a driver that is none of sqlite, pgsql and mysql
       'packages/database/src/read-only-query.ts': { unsupported: 0, d29: 1, q9: 0 }, // db:query and the MCP query
       'packages/database/src/supported-driver.ts': { unsupported: 2, d29: 2, q9: 0 }, // requireDriver() and unknownDriver()
       'packages/cli/src/tinker/session.ts': { unsupported: 0, d29: 1, q9: 0 }, // a driver tinker does not know
@@ -902,9 +901,9 @@ describe('the capability matrix: the places that refuse a driver', () => {
     // A driver that is none of the three is still refused, with D29.
     const unknown = defineConnection('reporting', { env: env({}), resolve: () => ({ driver: 'mariadb' as never, url }) });
 
-    expect(() => unknown.resolve({})).toThrow(UnsupportedDriverError);
+    expect(() => unknown.resolve({})).toThrow(ConfigError);
     expect(() => unknown.resolve({})).toThrow(
-      /^\[marmeon:D29\] The connection "reporting" names the driver "mariadb"; use sqlite, pgsql or mysql\./,
+      /^\[marmeon:D29\] The connection "reporting" names a driver that Marmeon does not know; use sqlite, pgsql or mysql\./,
     );
   });
 

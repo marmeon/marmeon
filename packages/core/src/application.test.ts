@@ -640,6 +640,26 @@ describe('createApplication({ phase: "build" })', () => {
     expect(error!.message).not.toContain('hunter2');
   });
 
+  it('ends at a throw in a definition that also misses a variable, listing the throw only', async () => {
+    const Vendor = defineConfig('vendor', {
+      env: env({
+        VENDOR_KEY: env.string(),
+        ACCOUNT: env.string().check((value) => JSON.parse(value) !== null, 'bad'),
+      }),
+      resolve: (e) => e,
+    });
+    const error = await createApplication(
+      { root: import.meta.dirname, discover: false, config: [Vendor] },
+      { env: { NODE_ENV: 'production', ACCOUNT: 'hunter2-secret' }, phase: 'build' },
+    ).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+
+    expect(error!.message).toContain('vendor: ACCOUNT — its check threw (SyntaxError).');
+    expect(error!.message).not.toContain('VENDOR_KEY');
+  });
+
   it('ends at a thrown ConfigError with that error', async () => {
     const own = new ConfigError('the text of the app');
     const Vendor = defineConfig('vendor', {

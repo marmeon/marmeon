@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { readEnvFile } from '../env-file.ts';
 import { ConfigError } from '../environment.ts';
 import type { Token } from '../token.ts';
-import { hiddenThrow, isConfigError, isThrownIssue, VARIABLE_NAME } from './env.ts';
+import { DEFINITION_THREW, hiddenThrow, isConfigError, isThrownIssue, VARIABLE_NAME } from './env.ts';
 import { issuePath, type InferOutput, type StandardIssue, type StandardSchemaV1 } from './standard-schema.ts';
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -92,13 +92,16 @@ function refusal(vendor: unknown, issue: StandardIssue): string {
 
 /**
  * The variable an issue of another library is about. Keys below it can come from the value (a record in parsed JSON), and
- * so can a first key that is neither set nor formed like a variable's name.
+ * so can a first key that is not set: it is named only when it is formed like a variable's name and no value holds it.
  */
 function variableOf(issue: StandardIssue, env: Env): string {
   const segment = issue.path?.[0];
   const key = typeof segment === 'object' ? segment.key : segment;
 
-  return typeof key === 'string' && (Object.hasOwn(env, key) || VARIABLE_NAME.test(key)) ? key : '';
+  if (typeof key !== 'string') return '';
+  if (Object.hasOwn(env, key)) return key;
+
+  return VARIABLE_NAME.test(key) && !Object.values(env).some((value) => value?.includes(key)) ? key : '';
 }
 
 /**
@@ -158,12 +161,13 @@ export async function validateConfig(
 
 /** The error a start fails with: every problem of every definition at once. */
 export function invalidConfiguration(problems: ReadonlyMap<ConfigDefinition<unknown>, readonly string[]>): ConfigError {
+  const lines = [...problems.values()].flat();
+  // A definition that threw names no variable, so with nothing else listed there is none to set.
+  const advice = lines.every((line) => line.includes(DEFINITION_THREW))
+    ? ''
+    : '\nSet or rename these variables in the environment or in .env (see .env.example).';
   const error = new ConfigError(
-    withCode(
-      'K6',
-      `Invalid configuration — the application cannot start:\n${[...problems.values()].flat().join('\n')}\n` +
-        'Set or rename these variables in the environment or in .env (see .env.example).',
-    ),
+    withCode('K6', `Invalid configuration — the application cannot start:\n${lines.join('\n')}${advice}`),
   );
 
   error.stack = `${error.name}: ${error.message}`; // the location of the throw is noise here

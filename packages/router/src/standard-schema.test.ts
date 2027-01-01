@@ -90,7 +90,13 @@ describe("another library's Standard Schema (Zod-like) works where rules do", ()
     const ServerConfig = defineConfig('server', { env: zodLike({ PORT: port }), resolve: (env) => ({ port: env.PORT }) });
 
     expect((await resolveConfig([ServerConfig], { PORT: '8080' })).get(ServerConfig)).toEqual({ port: 8080 });
-    await expect(resolveConfig([ServerConfig], { PORT: 'eighty' })).rejects.toThrow('• server: PORT — Expected a port');
+    const error = await resolveConfig([ServerConfig], { PORT: 'eighty' }).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+
+    expect(error!.message).toContain("• server: PORT — refused by zod. The library's message is hidden");
+    expect(error!.message).not.toContain('Expected a port');
   });
 });
 

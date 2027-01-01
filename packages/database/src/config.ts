@@ -10,7 +10,7 @@ import {
 import { maskUrlPasswords, withCode } from '@marmeon/core/internal';
 import { isIPv4, isIPv6 } from 'node:net';
 import { domainToASCII } from 'node:url';
-import { parseMysqlUrl } from './mysql.ts';
+import { MYSQL2_OPTIONS, parseMysqlUrl } from './mysql.ts';
 import { unknownDriver } from './supported-driver.ts';
 
 /**
@@ -325,10 +325,15 @@ function connectionOptions(name: string, options: ConnectionDefinitionOptions): 
   if (driver === 'mysql') {
     // A key Marmeon does not read is a setting that would silently not apply: `user`, `ssl`, `socketPath` are what `mysql2` calls them.
     for (const key of Object.keys(options)) {
-      if (!MYSQL_KEYS.has(key))
-        throw new ConfigError(
-          `The MySQL connection "${name}" has an option ${JSON.stringify(key)} that Marmeon does not read${Object.hasOwn(MYSQL_KEY_HINTS, key) ? `; ${MYSQL_KEY_HINTS[key]}` : ''}.`,
-        );
+      if (MYSQL_KEYS.has(key)) continue;
+      const hint = Object.hasOwn(MYSQL_KEY_HINTS, key) ? MYSQL_KEY_HINTS[key] : undefined;
+      // A key is quoted only when it is a known name: a `resolve` can make keys from the value of a variable.
+      const named = hint !== undefined || MYSQL2_OPTIONS.includes(key);
+      const advice = hint ?? (named ? undefined : `it takes ${[...MYSQL_KEYS].join(', ')}`);
+
+      throw new ConfigError(
+        `The MySQL connection "${name}" has an option${named ? ` ${JSON.stringify(key)}` : ''} that Marmeon does not read${advice === undefined ? '' : `; ${advice}`}.`,
+      );
     }
   }
 
