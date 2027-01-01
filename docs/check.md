@@ -82,8 +82,13 @@ running, instead of ending the process. One that no running check owns (it comes
 check ran out of time, after the app checks ended, or while `tsc` and oxlint still run) is a warning, masked the same way, and the
 run ends with exit `3` unless a check found an error. Once the report is written, a failure of app code changes neither the report
 nor the exit code, and its message is not shown.
+
+When your app does not shut down cleanly after the checks, because a `shutdown()` throws or does not finish within
+`APP_SHUTDOWN_TIMEOUT_SECONDS` ([shutting down](providers.md#shutting-down)), the report says so in `warnings`, each different error text once, masked the same way.
+It belongs to no check and changes no result; the run ends with exit `3` unless a check found an error. The same holds for `marmeon doctor`.
+
 When the event loop runs empty while your app code still waits (a top-level `await` or a `boot()` that waits on a timer whose callback threw, for example), the run ends there: the report holds the checks that were done by then, names the failure it held, masked and with the check that was running when there was one, says so in `warnings`, and ends with exit `3` unless one of them found an error.
-When `marmeon check` or `marmeon doctor` fails itself, for example because app code throws while the command inspects the app, even after every check has its report, it still ends with a report: the checks that were done by then, and a warning `marmeon check failed: …` (`marmeon doctor failed: …` for doctor) that carries the error, masked the same way and without a stack, after the unhandled failures it caught, also those that came while a check ran. The exit code is `1` when a finished check found an error, else `3`. A wrong call stays exit `2`, also when the `shutdown()` of your app throws while the usage message is written: stderr then says that failure, masked, before the message.
+When `marmeon check` or `marmeon doctor` fails itself, for example because app code throws while the command inspects the app, even after every check has its report, it still ends with a report: the checks that were done by then, and a warning `marmeon check failed: …` (`marmeon doctor failed: …` for doctor) that carries the error, masked the same way and without a stack, after the unhandled failures it caught, also those that came while a check ran. The exit code is `1` when a finished check found an error, else `3`. A wrong call stays exit `2`, also when your app does not shut down cleanly: stderr then says that failure, masked, after the usage message.
 
 ## Checks from packages
 
@@ -108,7 +113,7 @@ Each check ends in one status:
 | `0` | Every check that ran passed. Warnings are allowed, and so is a skipped check. |
 | `1` | At least one check found an error. |
 | `2` | `marmeon check` or `marmeon doctor` was called wrongly, for example `--only=bogus`. See the [console](console.md#exit-codes). |
-| `3` | At least one check could not run (status `error`), or something failed outside every check (an unhandled rejection or exception that belongs to no check, said in `warnings`), or the command itself failed, and none found an error. |
+| `3` | At least one check could not run (status `error`), or something failed outside every check (an unhandled rejection or exception that belongs to no check, or a shutdown of the app that failed, said in `warnings`), or the command itself failed, and none found an error. |
 
 A finding is more useful than a missing tool, so `1` wins over `3`.
 
@@ -145,7 +150,7 @@ wrong (exit `2`), stdout stays empty and the message is on stderr. The format fo
   `file` (relative to the app, with `/`), `line` and `column` (from 1), `code` (a [Marmeon error code](errors.md#server-error-codes)),
   `rule` (the tool's name for it; for `readiness`, the name of the health check), `fix` (a command to run, never run by `check`) and `docs`.
 - `silenced` lists the findings a [comment silenced](#silencing-a-finding), each a problem with the `reason` the comment gives; it is `[]` for a check with none. They do not count towards `status`.
-- `warnings` is a list of texts: the app did not load so its own checks are not in the report, a name `--only`/`--skip` gave that nobody knows (only then, otherwise it is exit `2`), or an unhandled failure outside any check.
+- `warnings` is a list of texts: the app did not load so its own checks are not in the report, a name `--only`/`--skip` gave that nobody knows (only then, otherwise it is exit `2`), a shutdown of the app that failed, or an unhandled failure outside any check.
 - `reason` says why a check was `skipped` or ended in `error`; it is `null` otherwise. The app's own directory is written as `.`.
 - A new field is no new format. In CI, run `marmeon check` and read the exit code; use the document when a tool needs the findings.
 

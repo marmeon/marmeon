@@ -9,6 +9,7 @@ import { nodeCheck } from '../check/node.ts';
 import { migrationsCheck, statusCommandOf, type MigrationsInput, type StatusCommand } from '../check/migrations.ts';
 import { packagesCheck } from '../check/packages.ts';
 import { printReports } from '../check/print.ts';
+import { releaseApp } from '../check/release.ts';
 import { strayWindow } from '../check/strays.ts';
 import { exitCodeOf, reportJson, unrunReport, type CheckReport, type TextMask } from '../check/report.ts';
 import type { CheckRun } from '../check/tools.ts';
@@ -158,7 +159,7 @@ export class DoctorCommand {
           // Read before the checks shut the build app down.
           status = statusCommandOf(build);
           // Only the registry is needed from it: the child of `migrations` loads the app again.
-          if (appNames.length === 0 && build instanceof Application) await build.shutdown().catch(() => undefined);
+          if (appNames.length === 0 && build instanceof Application) await releaseApp(build, strays.hold);
         }
 
         if (build !== undefined && appNames.length > 0) {
@@ -236,7 +237,7 @@ export class DoctorCommand {
           const check = CHECKS[name];
 
           if (check.kind === 'status' && status !== undefined)
-            tools.set(name, await check.run(root, { status, boot: appReports.get('boot'), onBooted }));
+            tools.set(name, await check.run(root, { status, boot: appReports.get('boot'), onBooted, hold: strays.hold }));
         }
       },
       async () => both ?? used ?? (await redactorAfter(build instanceof Application ? build : undefined, root)),

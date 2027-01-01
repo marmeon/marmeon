@@ -7,7 +7,8 @@ import { CommandRegistry, type CommandClass } from '../command.ts';
 import { appRedactor, loadApplication, safeRedactor } from '../load.ts';
 import { readMigrationStatus, type MigrationStatus } from '../migration-status.ts';
 import { describeFailure } from './app.ts';
-import { reportOf, unrunReport, type CheckProblem, type CheckReport } from './report.ts';
+import { releaseApp } from './release.ts';
+import { reportOf, unrunReport, type CheckProblem, type CheckReport, type StrayHold } from './report.ts';
 import type { CheckRun } from './tools.ts';
 
 const DOCS = 'docs/migrations.md#running-migrations';
@@ -36,6 +37,8 @@ export interface MigrationsInput {
   readonly boot?: CheckReport;
   /** Called with the redactor of the app the check boots, as soon as it booted, for the failures that belong to no check. */
   readonly onBooted?: (redactor: Redactor) => void;
+  /** Gets what the shutdown of the app the check boots failed with. */
+  readonly hold: StrayHold;
 }
 
 /** Whether `command` is the one `DatabaseServiceProvider` of the app's own copy of @marmeon/database brings: an app may register any class under any name. */
@@ -63,7 +66,7 @@ const INTERRUPTS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
  * or the command does not answer (it fails, cannot start, runs out of time, prints what this version does not read, or is
  * interrupted with doctor). See docs/check.md#the-environment-marmeon-doctor.
  */
-export async function migrationsCheck(root: string, { status, boot, onBooted }: MigrationsInput): Promise<CheckRun> {
+export async function migrationsCheck(root: string, { status, boot, onBooted, hold }: MigrationsInput): Promise<CheckRun> {
   const started = performance.now();
   const ms = () => Math.round(performance.now() - started);
   const unrun = (state: 'skipped' | 'error', reason: string): CheckRun => ({
@@ -115,11 +118,7 @@ export async function migrationsCheck(root: string, { status, boot, onBooted }: 
     // App code threw (a registry a `boot()` bound).
     return unrun('error', `the app's commands could not be read: ${describeFailure(error, redactor, root)}`);
   } finally {
-    try {
-      await booted.shutdown();
-    } catch {
-      // The answer was read; a shutdown that fails must not take the report with it.
-    }
+    await releaseApp(booted, hold);
   }
 
   if (bootedCommand === undefined || !(await isOwnStatus(root, bootedCommand))) {

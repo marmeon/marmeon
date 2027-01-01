@@ -33,7 +33,7 @@ const answer = (over: Partial<JsonRun>): JsonRun => ({
   tooLarge: false,
   ...over,
 });
-const check = async () => (await migrationsCheck(blank, { status })).report;
+const check = async () => (await migrationsCheck(blank, { status, hold: { strays: [], shutdowns: [] } })).report;
 
 describe('migrationsCheck on the answer of migrate:status', () => {
   // The check boots the app once itself, to read its registry as the child will find it.

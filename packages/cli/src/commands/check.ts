@@ -7,6 +7,7 @@ import { BUILT_IN_CHECKS } from '../check/registry.ts';
 import { innerHtmlCheck, rawSqlCheck } from '../check/source-rules.ts';
 import { packagesCheck } from '../check/packages.ts';
 import { agentsCheck, internalImportsCheck, lintCheck, TOOL_CHECKS, typesCheck, type CheckRun } from '../check/tools.ts';
+import { releaseApp } from '../check/release.ts';
 import { strayWindow } from '../check/strays.ts';
 import { loadApplication, redactorAfter } from '../load.ts';
 
@@ -70,14 +71,9 @@ export class CheckCommand {
           return EXIT_USAGE;
         };
         const warnings = held;
-        // A wrong call stays exit 2: a `shutdown()` that throws is said, masked, and does not replace the usage message.
+        // A wrong call stays exit 2: a shutdown that fails is a warning of the window, said after the usage message.
         const release = async () => {
-          if (!(build instanceof Application)) return;
-          try {
-            await build.shutdown();
-          } catch (error) {
-            output.warn(indentLines(describeFailure(error, await redactorAfter(build, root), root)));
-          }
+          if (build instanceof Application) await releaseApp(build, strays.hold);
         };
         // An app that did not load cannot say which checks it adds: a name nobody knows is then no wrong call but a warning, and `boot` runs
         // so that the failure of the app is the result.
@@ -152,7 +148,7 @@ export class CheckCommand {
             ({ unowned, redactor: used } = await strays.aside(() =>
               runAppChecks({ root, build, selected: appNames, reports: appReports, warnings, hold: strays.hold }),
             ));
-          else if (build instanceof Application) await build.shutdown();
+          else if (build instanceof Application) await releaseApp(build, strays.hold);
         } catch (error) {
           // Whatever the run of the app's checks threw: the reports it finished stay, the others could not say.
           // With what the app that booted knew, when `runAppChecks` got that far; else the loaded build app's.
@@ -166,7 +162,7 @@ export class CheckCommand {
               said = true;
             }
 
-          // No report is left to carry it (every selected check had one, or none was selected and the shutdown threw): it is a failure that belongs to no check.
+          // No report is left to carry it (every selected check had one): it is a failure that belongs to no check.
           if (!said) {
             warnings.push(`marmeon check failed: ${describeFailure(error, redactor, root)}`);
             unowned += 1;
