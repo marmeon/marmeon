@@ -10,10 +10,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Result, ServiceProviderClass } from '@marmeon/core';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import {
   assignMigrations,
@@ -852,6 +853,21 @@ describe('the classes of a package entry, with and without the test importer', (
     const read = await exportedClasses({ ...pkg, dir: real, json: { exports: ['a.js', './index.js'] } }, real);
 
     expect('classes' in read && [...read.classes].map((c) => (c as { name: string }).name)).toEqual(['Plain']);
+  });
+
+  it('exports the classes of the file a module hook makes an "exports" form resolve to', async () => {
+    const pkg = makePackage({ 'index.js': 'export class Hooked {}\n' });
+    const real = realpathSync(pkg.dir);
+    const url = pathToFileURL(join(real, 'index.js')).href;
+    const hook = registerHooks({
+      resolve: (specifier, context, next) =>
+        specifier === '@acme/things' ? { url, shortCircuit: true } : next(specifier, context),
+    });
+
+    onTestFinished(() => hook.deregister());
+    const read = await exportedClasses({ name: '@acme/things', dir: real, json: { exports: 'b.js' } }, real);
+
+    expect('classes' in read && [...read.classes].map((c) => (c as { name: string }).name)).toEqual(['Hooked']);
   });
 
   it('imports with its own import() without an importer: fresh classes after vi.resetModules()', async () => {

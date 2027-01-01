@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withCode } from '../error-codes.ts';
-import { nodeQuestions, type NodeQuestions } from './ask-node.ts';
+import { answerMark, nodeQuestions, type NodeQuestions } from './ask-node.ts';
 import { belongsTo, entryInside, isInside } from './contain.ts';
 import { appOwner, distrust, type Distrust } from './trusted-folders.ts';
 
@@ -62,6 +62,14 @@ export function runtimeConditions(
   const { addons, moduleSync } = conditionFlags(execArgv, nodeOptions);
 
   return [...user, 'node', 'import', ...(moduleSync ? ['module-sync'] : []), ...(addons ? ['node-addons'] : [])];
+}
+
+/** Whether the two lists name the same conditions: only for those of this process does Node's answer say anything. */
+export function sameConditions(a: readonly string[], b: readonly string[]): boolean {
+  const left = new Set(a);
+  const right = new Set(b);
+
+  return left.size === right.size && [...left].every((condition) => right.has(condition));
 }
 
 /**
@@ -1007,7 +1015,7 @@ export class SubpathRefusal extends Error {}
 /**
  * The K7 for an `exports` that Node refuses for a subpath: a target it refuses as written or cannot load, keys that mix subpaths and
  * conditions, a numeric condition key. Discovery turns it into a `DiscoveryError`; other callers (tinker, package migrations) treat the
- * entry as unusable. The `DiscoveryError` stops the start at the entry `.` of a listed package; a search over subpaths skips it,
+ * entry as unusable. So is such a form for which Node, asked, names something discovery cannot take. The `DiscoveryError` stops the start at the entry `.` of a listed package; a search over subpaths skips it,
  * like {@link SubpathRefusal}.
  */
 export class ExportsRefusal extends Error {}
@@ -1231,7 +1239,7 @@ const CONFIG_FILE_FLAGS = new Set(['--experimental-config-file', '--config-file'
  * Whether this process runs with a Node configuration file. Discovery does not read it, so it cannot know which conditions Node applies
  * and refuses a form only when Node does. The flags are not allowed in `NODE_OPTIONS`, so only the command line counts.
  */
-function readsConfigFile(execArgv: readonly string[]): boolean {
+export function readsConfigFile(execArgv: readonly string[]): boolean {
   return execArgv.some((arg) => {
     const equals = arg.indexOf('=');
 
@@ -1326,11 +1334,24 @@ function fileOfPackage(pkg: PackageInfo, url: string): string | undefined {
 }
 
 /** The codes with which Node refuses an `exports` form. */
-const NODE_REFUSALS = new Set(['ERR_INVALID_PACKAGE_TARGET', 'ERR_INVALID_PACKAGE_CONFIG', 'ERR_UNSUPPORTED_DIR_IMPORT']);
+const NODE_REFUSALS = new Set([
+  'ERR_INVALID_PACKAGE_TARGET',
+  'ERR_INVALID_PACKAGE_CONFIG',
+  'ERR_INVALID_MODULE_SPECIFIER',
+  'ERR_UNSUPPORTED_DIR_IMPORT',
+]);
+
+/** `refusal` for a form where Node did name something, which is not shown. */
+function unbindable(refusal: ExportsRefusal): ExportsRefusal {
+  return new ExportsRefusal(
+    `${refusal.message} Asked in this process, Node resolves it to something discovery cannot take: it must be an existing file inside the package, without a query.`,
+  );
+}
 
 /**
  * The file Node imports for `subpath` of a package (see {@link selectNodeTarget}); refuses a package whose package.json Node refuses to
- * load. A form discovery refuses is asked of Node first, and a file it takes on Node's word is noted in `questions.taken`.
+ * load. A form discovery refuses is asked of Node first, if `conditions` are this process's, and a file taken all the same is noted in
+ * `questions.taken`.
  */
 export function resolveNodeEntry(
   pkg: PackageInfo,
@@ -1352,22 +1373,27 @@ export function resolveNodeEntry(
     refusal = cause;
   }
 
-  const answer = questions.answer(pkg, subpath);
-  const take = (file: string): string => {
-    const from = questions.from(pkg);
-    const specifier = pkg.name + subpath.slice(1);
+  const question = questions.question(pkg, subpath);
+  // Node answers with the conditions of this process, whatever `conditions` says (a build resolves for a start without its flags).
+  const answer = sameConditions(conditions, runtimeConditions()) ? questions.answer(question) : undefined;
+  const take = (file: string, mark?: string): string => {
+    const entry = { ...question, file, ...(mark === undefined ? {} : { answer: mark }) };
 
-    questions.taken.set(`${from}\0${specifier}`, { from, specifier, file });
+    questions.taken.set(`${question.from}\0${question.specifier}`, entry);
 
     return file;
   };
-  const named = answer !== undefined && 'url' in answer ? fileOfPackage(pkg, answer.url) : undefined;
+  const url = answer !== undefined && 'url' in answer ? answer.url : undefined;
+  const named = url === undefined ? undefined : fileOfPackage(pkg, url);
 
   if (named !== undefined) return take(named);
-  const nodeRefuses = answer !== undefined && 'code' in answer && NODE_REFUSALS.has(answer.code);
+  if (!readsConfigFile(process.execArgv)) throw url === undefined ? refusal : unbindable(refusal);
+  const code = answer !== undefined && 'code' in answer ? answer.code : undefined;
 
-  if (nodeRefuses || !readsConfigFile(process.execArgv)) throw refusal;
+  if (code !== undefined && NODE_REFUSALS.has(code)) throw refusal;
+  // Node exports nothing here, as for a `null` target.
+  if (code === 'ERR_PACKAGE_PATH_NOT_EXPORTED') return undefined;
   const target = selectNodeTarget(pkg, subpath, conditions);
 
-  return target ? take(resolve(pkg.dir, target)) : undefined;
+  return target ? take(resolve(pkg.dir, target), answerMark(answer)) : undefined;
 }

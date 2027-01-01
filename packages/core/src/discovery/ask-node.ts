@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -17,8 +18,8 @@ export function askNode(specifier: string, from: string): NodeAnswer | undefined
   let answer: NodeAnswer | undefined;
 
   try {
-    // `import.meta.resolve(specifier)` takes no parent and hides what a hook does, so a hook asks instead. It is the last one registered,
-    // so it runs first and `next` is everything else.
+    // `import.meta.resolve(specifier)` takes no parent, and returns a URL for a missing file or a folder instead of the error, so a hook
+    // asks instead. It is the last one registered, so it runs first and `next` is everything else.
     const hook = registerHooks({
       resolve(asked, context, next) {
         if (asked !== MARKER) return next(asked, context);
@@ -48,30 +49,48 @@ export function askNode(specifier: string, from: string): NodeAnswer | undefined
   return answer;
 }
 
-/** A file discovery took on Node's word, with the folder and specifier Node was asked for (absolute paths). */
-export interface TakenEntry {
+/** What a manifest keeps of an answer that gave no file to take: the code, `'none'`, or a digest of the URL, never the URL itself. */
+export function answerMark(answer: NodeAnswer | undefined): string {
+  if (answer === undefined) return 'none';
+
+  return 'code' in answer ? answer.code : createHash('sha256').update(answer.url).digest('hex').slice(0, 16);
+}
+
+/** What Node is asked: the folder (absolute) and the specifier. */
+export interface Question {
   readonly from: string;
   readonly specifier: string;
+}
+
+/**
+ * A file discovery took although its own reading refuses the form: on Node's word, or, with `answer` set ({@link answerMark}), as
+ * written under a config file when Node named no file to take.
+ */
+export interface TakenEntry extends Question {
   readonly file: string;
+  readonly answer?: string;
 }
 
 /** The questions of one generation: each is asked once. */
 export interface NodeQuestions {
-  answer(pkg: PackageInfo, subpath: string): NodeAnswer | undefined;
+  question(pkg: PackageInfo, subpath: string): Question;
+  answer(question: Question): NodeAnswer | undefined;
   readonly taken: Map<string, TakenEntry>;
-  /** The folder the question for `pkg` is asked from. */
-  from(pkg: PackageInfo): string;
 }
 
 export function nodeQuestions(from: (pkg: PackageInfo) => string = (pkg) => pkg.dir): NodeQuestions {
   const answers = new Map<string, NodeAnswer | undefined>();
 
   return {
-    from,
     taken: new Map(),
-    answer(pkg, subpath) {
+    question(pkg, subpath) {
       const folder = from(pkg);
-      const specifier = pkg.name + subpath.slice(1);
+      // A package asked from itself is a self reference, for which Node compares the name the package gives itself.
+      const name = folder === pkg.dir ? ((pkg as PackageInfo & { readonly selfName?: string }).selfName ?? pkg.name) : pkg.name;
+
+      return { from: folder, specifier: name + subpath.slice(1) };
+    },
+    answer({ from: folder, specifier }) {
       const key = `${folder}\0${specifier}`;
 
       if (!answers.has(key)) answers.set(key, askNode(specifier, folder));

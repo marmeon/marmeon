@@ -6,7 +6,7 @@
  * imported: `node --watch` never sees it, so regenerating it never restarts a dev server.
  */
 import { withoutCode } from '../error-codes.ts';
-import { askNode, nodeQuestions, type NodeQuestions } from './ask-node.ts';
+import { answerMark, askNode, nodeQuestions, type NodeQuestions, type TakenEntry } from './ask-node.ts';
 import { belongsTo, entryInside, isInside } from './contain.ts';
 import { ConfigError } from '../environment.ts';
 import { unreadableGeneratedPath, unsafeGeneratedPath } from '../paths.ts';
@@ -61,6 +61,8 @@ import {
   refusalMessage,
   installedPackage,
   resolveNodeEntry,
+  readsConfigFile,
+  sameConditions,
   slotHolder,
   slotState,
   resolveTypes,
@@ -261,11 +263,11 @@ export interface Manifest {
    */
   readonly watched: readonly WatchedPackage[];
   /**
-   * Every entry discovery took on Node's word although its own reading refuses the `exports` form; `from` (the folder asked from) and
-   * `file` are relative to the app's real path, `/`-separated (`''` for the app itself). Each is asked again at every start. Empty for
-   * almost every app.
+   * Every entry discovery took although its own reading refuses the `exports` form (see {@link TakenEntry}); `from` (the folder asked
+   * from) and `file` are relative to the app's real path, `/`-separated (`''` for the app itself). Node is asked again at every start.
+   * Empty for almost every app.
    */
-  readonly asked: readonly { readonly from: string; readonly specifier: string; readonly file: string }[];
+  readonly asked: readonly TakenEntry[];
 }
 
 /** A package whose `package.json` the manifest watches although it declares no mail views. */
@@ -546,10 +548,10 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     ),
     ...judgedFolders(root, judged),
     ...probedSlots(root, slots),
-    asked: [...questions.taken.values()].map(({ from, specifier, file }) => ({
-      from: relative(bound.app, from).split(sep).join('/'),
-      specifier,
-      file: relative(bound.app, file).split(sep).join('/'),
+    asked: [...questions.taken.values()].map((entry) => ({
+      ...entry,
+      from: relative(bound.app, entry.from).split(sep).join('/'),
+      file: relative(bound.app, entry.file).split(sep).join('/'),
     })),
   };
   const unresolvable = injections.filter((entry) => 'unresolvable' in entry).length;
@@ -2263,20 +2265,27 @@ function foldersFresh(root: string, manifest: Manifest): boolean {
   return current !== undefined && current === manifest.foldersHash;
 }
 
-/** Whether Node still gives the file of every entry in `asked`; anything else, a broken entry included, leaves the manifest stale. */
-function askedFresh(root: string, manifest: Manifest): boolean {
+/**
+ * Whether Node still answers for every entry in `asked` as it did: with its file, or, for one taken as written, the same otherwise and
+ * still under a config file. Anything else, a broken entry or other `conditions` than this process's included, leaves the manifest stale.
+ */
+function askedFresh(root: string, manifest: Manifest, conditions: readonly string[]): boolean {
   const asked: unknown = manifest.asked;
 
   if (!Array.isArray(asked)) return false;
+  if (asked.length === 0) return true;
+  if (!sameConditions(conditions, runtimeConditions())) return false;
   const app = realRoot(root);
 
   return asked.every((entry: unknown) => {
-    const { from, specifier, file } = (entry ?? {}) as Record<string, unknown>;
+    const { from, specifier, file, answer } = (entry ?? {}) as Record<string, unknown>;
 
     if (typeof from !== 'string' || typeof specifier !== 'string' || typeof file !== 'string') return false;
-    const answer = askNode(specifier, resolvePath(app, from));
+    const said = askNode(specifier, resolvePath(app, from));
 
-    return answer !== undefined && 'url' in answer && answer.url === pathToFileURL(resolvePath(app, file)).href;
+    if (answer !== undefined) return readsConfigFile(process.execArgv) && answerMark(said) === answer;
+
+    return said !== undefined && 'url' in said && said.url === pathToFileURL(resolvePath(app, file)).href;
   });
 }
 
@@ -2402,7 +2411,7 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     !foldersFresh(options.root, manifest) ||
     !slotsFresh(options.root, manifest) ||
     // Last: a manifest that is stale anyway asks Node nothing.
-    !askedFresh(options.root, manifest);
+    !askedFresh(options.root, manifest, conditions);
 
   // Use what was just generated — re-reading the file could see another process's write.
   if (regenerated) manifest = discover();

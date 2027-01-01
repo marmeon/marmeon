@@ -9,6 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -392,6 +393,28 @@ describe('the jobs a provider lists in a tinker session', () => {
     expect(calls).toEqual(['transaction']);
     expect(availability(tinker)).toMatchObject({ db: true, repos: true, jobs: true, mail: true });
     await expect(tinker.close()).resolves.toBeUndefined();
+  });
+
+  it('finds an own package through the file a module hook makes its "exports" resolve to', async () => {
+    const root = tempDir('marmeon-tinker-own-');
+    const { Mailer } = await installOwnPackage(root, 'mail', ['Mailer']);
+    const dir = join(root, 'node_modules/@marmeon/mail');
+    const url = pathToFileURL(realpathSync(join(dir, 'index.js'))).href;
+
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@marmeon/mail', type: 'module', exports: 'b.js' }));
+    // Only the question discovery asks: nothing else the process resolves changes.
+    const hook = registerHooks({
+      resolve: (specifier, context, next) =>
+        specifier === '@marmeon/mail' && context.parentURL?.includes('marmeon-question')
+          ? { url, shortCircuit: true }
+          : next(specifier, context),
+    });
+
+    onTestFinished(() => hook.deregister());
+    const tinker = new TinkerSession(await ownApp(root, (container) => container.instance(Mailer, {})));
+
+    await tinker.open();
+    expect(availability(tinker).mail).toBe(true);
   });
 
   it('reads the package.json of the app with a byte order mark: its dependencies and its name', async () => {
