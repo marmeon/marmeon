@@ -22,6 +22,9 @@ export default {
     greeting: 'Willkommen, {name}.',
     own: 'Du bist mit deinem Konto im Back Office angemeldet.',
     app: 'Du bist mit deinem Konto der App angemeldet.',
+    lasts: 'Eine Anmeldung gilt höchstens {hours, plural, one {# Stunde} other {# Stunden}}.',
+    remembered:
+      'Hast du „Angemeldet bleiben“ gewählt, kann dich dieser Browser danach wieder anmelden, bis {days, plural, one {# Tag} other {# Tage}} nach deiner Anmeldung.',
     publish: 'Veröffentlichen',
     readOnly: 'Du kannst ansehen, aber nicht veröffentlichen.',
     sessions: 'Deine Anmeldungen',

@@ -8,6 +8,7 @@ export { DeleteEditorAccount } from './DeleteEditorAccount.ts';
 export { EditorSignInLog, type EditorSignIn } from './EditorSignInLog.ts';
 export { EndSessionController } from './EndSessionController.ts';
 export {
+  EditorSettings,
   EditorSlot,
   OfficeAccessTokens,
   OfficeAccountSessions,

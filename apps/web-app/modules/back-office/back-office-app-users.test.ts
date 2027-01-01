@@ -1,5 +1,6 @@
 import { UserRepository, type User } from '#modules/auth';
 import { EditorSignInLog, OfficeAccess } from '@fixtures/back-office';
+import { AuthConfig } from '@marmeon/auth';
 import { Connections, SchemaRequirements } from '@marmeon/database';
 import { Router } from '@marmeon/router';
 import { createTestApp, type TestApp } from '@marmeon/testing';
@@ -34,7 +35,18 @@ describe('the back office with the app’s users', () => {
     await app.get('/office').assertRedirect('/login');
     const customer = browser();
     await signIn(customer, ada).assertRedirect();
-    expect(await propsOf(customer, '/office')).toMatchObject({ name: 'Ada Lovelace', users: 'app', canPublish: true });
+    // The app's limit, which differs from the guard's eight hours.
+    const { rememberDays, sessionMaxSeconds } = app.make(AuthConfig);
+    const sessionMaxHours = sessionMaxSeconds / 3600;
+    expect(sessionMaxHours).not.toBe(8);
+    expect(rememberDays * 24).toBeGreaterThan(sessionMaxHours);
+    expect(await propsOf(customer, '/office')).toMatchObject({
+      name: 'Ada Lovelace',
+      users: 'app',
+      canPublish: true,
+      sessionMaxHours,
+      rememberDays,
+    });
   });
 
   it('carries the customer’s own shared props on the overview: the editor is that app user, so the route is the app’s', async () => {

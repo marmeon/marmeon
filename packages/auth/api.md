@@ -1400,6 +1400,7 @@ export interface GuardSlotBase<U extends {
 }> {
     readonly name: string;
     readonly Auth: Token<GuardAuth<U>>;
+    readonly Settings: Token<EffectiveGuardSettings>;
     authenticate<const N extends RouteNameInput>(options: GuardAuthenticateOptions<N>): MiddlewareClass<{}, {
         readonly user: U;
     }>;
@@ -2250,6 +2251,7 @@ export interface GuardSlotBase<U extends {
 }> {
     readonly name: string;
     readonly Auth: Token<GuardAuth<U>>;
+    readonly Settings: Token<EffectiveGuardSettings>;
     authenticate<const N extends RouteNameInput>(options: GuardAuthenticateOptions<N>): MiddlewareClass<{}, {
         readonly user: U;
     }>;

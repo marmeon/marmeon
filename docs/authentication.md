@@ -1700,6 +1700,8 @@ or a command, and not while a provider registers: an early read fixes the guard'
 can change them. Before `OfficeGuard.register(container)` the container has no binding for it and refuses with error [K1](errors.md#server-error-codes). A `settings` function that returns a value outside its limits is error
 [A8](errors.md#server-error-codes) when the token is resolved, as it is at boot: the token never falls back to the app's value.
 
+A package that runs in two modes reads these settings from its guard slot: see [using the app's users instead](#using-the-apps-users-instead).
+
 ### Signing out
 
 `signOut()` of any guard ends the browser's session, so the browser is signed out of every guard. So does every other end of a guard's sign-in that the guard notices: an ended sign-in row, `AccountSessions.end()`, a new password, a passkey that looks copied, `sessionMaxHours` running out. The user of another guard in that browser is signed out with it; the same user in another browser is not. The remember-me cookie and the sign-in rows a guard could not delete are the
@@ -2002,6 +2004,8 @@ Everything else names the slot and follows the binding:
   the signed-in app user (or the API token's user on a route behind `authenticate('api')`) in the second. Its abilities take an `EditorUser`.
   [Policies of a guard](authorization.md#policies-of-a-guard) has the two rules that say which policy may decide on which route.
 - A controller takes `EditorSlot.Auth`: the guard's `Auth` in the first mode, the app's `Auth` in the second, typed with `EditorUser`.
+- `EditorSlot.Settings` is [the guard's `Settings`](#reading-a-guards-settings) in the first mode. In the second it holds the app's `AUTH_*`
+  values in the same nine-key shape, with `APP_NAME` as `twoFactorIssuer`. It is a frozen copy in both.
 - `EditorSlot.authenticate()`, `guest()` and `confirmedPassword()` hand each request to the middleware of the bound guard, with the same
   options as the guard's own. `authenticate()` and `guest()` name the route's guard before the first middleware runs: the guard's name in
   the first mode, `web` in the second. A middleware of another guard on such a route is error [A9](errors.md#server-error-codes) at the start.
@@ -2037,6 +2041,22 @@ export class PagePolicy {
 }
 ```
 
+A class takes the slot's settings in its constructor, as with `OfficeSettings` above, and never asks which mode it runs in. Add a type alias and a
+constant beside the slot:
+
+```ts title="editor/src/slot.ts"
+import { defineGuardSlot, type EffectiveGuardSettings } from '@marmeon/auth';
+import type { EditorUser } from './EditorUser.ts';
+
+export const EditorSlot = defineGuardSlot<EditorUser>('editor');
+
+export type EditorSettings = EffectiveGuardSettings;
+export const EditorSettings = EditorSlot.Settings;
+```
+
+Unlike `EditorSlot.Auth`, the settings need no request, so a singleton, a job or a command reads them too. Read them from `boot()` on. A package
+that binds its slot in its own `boot()` reads them after that.
+
 A package that wants two-factor authentication defines its slot with `defineGuardSlot<EditorUser>('editor', { twoFactor: true })`. Only that
 slot has `twoFactor()` and `confirmedSecondFactor()`, and it can be bound to `'web'` or to a guard defined with `twoFactor` only: the
 types refuse another guard, and `bind()` throws error A8 for one that slips through.
@@ -2054,13 +2074,13 @@ with error A9 otherwise. In the second it is the app's `confirmedPassword()`, wh
 Used before `authenticate()`, it finds no sign-in time to count from, so the request fails with 423 or a redirect, and with `afterAuthorize` it does so at once, ahead of the bindings and checks.
 
 A slot forwards `authenticate()`, `guest()` and `confirmedPassword()` (with its `afterAuthorize` option), and with `twoFactor: true` also `twoFactor()` and
-`confirmedSecondFactor()`, and nothing else. `returnToReferer` (on `authenticate()`, `confirmedPassword()`, `twoFactor()` and
+`confirmedSecondFactor()`, and no other middleware. Its services are `Auth` and `Settings`, and nothing else. `returnToReferer` (on `authenticate()`, `confirmedPassword()`, `twoFactor()` and
 `confirmedSecondFactor()`) and `afterAuthorize` refuse a value that is no boolean at the call. `throttle()`, `PasswordBroker` and `AccountSessions` stay with the guard: a package that
 runs in both modes takes them from the guard in the first mode and from the app in the second.
 
-A slot nobody bound has no default. The gate, `EditorSlot.Auth` and the slot's middleware all refuse it with error
-[A8](errors.md#server-error-codes), and so does a slot bound to a guard that no provider registered: the boot stops on a binding made by the time the auth provider boots. A provider may bind later, in its own `boot()`, but it registers the guard in its `register()`: a guard registered after the auth provider has booted is error A8 too. A late binding to a guard nobody registered is not refused at that point: `EditorSlot.Auth` and the gate check the guard each time they are used (A8), and the start does for routes that use the slot's middleware. A route that uses a slot
-nobody bound stops the start with A8, and the start runs after every provider has booted.
+A slot nobody bound has no default. The gate, `EditorSlot.Auth`, `EditorSlot.Settings` and the slot's middleware all refuse it with error
+[A8](errors.md#server-error-codes), and so does a slot bound to a guard that no provider registered: the boot stops on a binding made by the time the auth provider boots. A provider may bind later, in its own `boot()`, but it registers the guard in its `register()`: a guard registered after the auth provider has booted is error A8 too. A late binding to a guard nobody registered is not refused at that point: `EditorSlot.Auth`, `EditorSlot.Settings` and the gate check the guard each time they are used (A8), and the start does for routes that use the slot's middleware. A route that uses a slot
+nobody bound stops the start with A8, and the start runs after every provider has booted. `EditorSlot.Settings` never answers with the app's values or the defaults for a slot like that.
 [`marmeon check`](check.md#the-app-checks) registers the app without booting it, so it cannot know a slot a provider binds in `boot()`: it leaves
 out a slot that is not bound yet, or bound to a guard nobody has registered yet, and still reports everything else in the route's list. The start also asks the bound
 guard for each slot middleware on a route, so options it refuses are error A8 at the start and never a 500 per request. A slot that no route uses and

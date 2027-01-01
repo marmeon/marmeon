@@ -85,7 +85,8 @@ export interface GuardSettings {
 
 /**
  * The settings a package guard ends up with: its own over the app's `AUTH_*` values, as the guard's services use them. Read through
- * the guard's `Settings` token. See `docs/authentication.md#reading-a-guards-settings`.
+ * the guard's `Settings` token, and through a guard slot's `Settings`, where a slot bound to `'web'` gives the app's values.
+ * See `docs/authentication.md#reading-a-guards-settings`.
  */
 export interface EffectiveGuardSettings {
   /** Days "Keep me signed in" lasts, 0 when it is off. */
@@ -420,8 +421,8 @@ function overlay(name: string, base: AuthConfig, given: unknown): AuthConfig {
   return out;
 }
 
-/** A new, frozen object of exactly the guard's settings: never a spread of `config`, so no other setting of the app leaks and none can be written back. */
-function effectiveSettings(config: AuthConfig): EffectiveGuardSettings {
+/** A new, frozen object of exactly the guard's settings: never a spread of `config`, so no other setting of the app leaks and none can be written back. @internal */
+export function effectiveSettings(config: AuthConfig): EffectiveGuardSettings {
   return Object.freeze({
     rememberDays: config.rememberDays,
     sessionMaxHours: config.sessionMaxSeconds / 3600,
