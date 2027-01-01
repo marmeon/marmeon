@@ -497,6 +497,7 @@ The Kind column says which rule a variable falls under: `driver`, `connection`, 
 | `DB_PASSWORD` | database | value | `""` | [Database: Getting Started](database.md#configuration) |
 | `DB_POOL_MAX` | database | value | `10` | [Database: Getting Started](database.md#configuration) |
 | `DB_PORT` | database | value | optional | [Database: Getting Started](database.md#configuration) |
+| `DB_QUERY_ROLE` | database | value | optional | [Database: Getting Started](database.md#configuration) |
 | `DB_URL` | database | value | optional | [Database: Getting Started](database.md#configuration) |
 | `DB_USERNAME` | database | value | optional | [Database: Getting Started](database.md#configuration) |
 | `DEVTOOLS_ENABLED` | devtools | switch | optional | [Devtools](devtools.md#only-in-development) |

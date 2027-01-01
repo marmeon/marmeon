@@ -1,6 +1,7 @@
 import type { Client, FieldDef } from 'pg';
 import { err, ok, type Result } from '@marmeon/core';
 import { pinned } from './catalog-path.ts';
+import { roleProblem, type ExpectedRole } from './expected-role.ts';
 import { fold } from './secret-guard.ts';
 import { calledNames, checkPlan, readPlan, refusedBeforePlanning, type FunctionFact, type PlanFacts } from './pg-plan-guard.ts';
 import { importPg, postgresConnection } from './postgres.ts';
@@ -30,12 +31,13 @@ const JSONB = 3802;
  * Runs `sql` on a connection of its own to the Postgres database at `url`. Postgres keeps it read-only (a read-only transaction, rolled back),
  * the wrapper `SELECT * FROM (…) LIMIT $1` makes it one query (the extended protocol takes one statement, and a statement that starts
  * so can only be a query), and the plan Postgres deparsed is checked for functions that have effects and for secret columns before the
- * query itself runs.
+ * query itself runs. With `expected`, nothing is planned unless the connection is signed in as that role.
  */
 export async function queryReadOnlyPgsql(
   url: string,
   sql: string,
   options: ReadOnlyQueryOptions,
+  expected: ExpectedRole | undefined,
 ): Promise<Result<ReadOnlyQueryResult, ReadOnlyQueryRefusal>> {
   const invalid = limitProblem(options.limit);
 
@@ -88,7 +90,7 @@ export async function queryReadOnlyPgsql(
   const phase = { inspecting: true };
 
   try {
-    return await run(client, sql, options, phase);
+    return await run(client, sql, options, phase, expected);
   } catch (error) {
     return err(refusalOf(error, sql, options, phase.inspecting));
   } finally {
@@ -111,6 +113,7 @@ async function run(
   sql: string,
   options: ReadOnlyQueryOptions,
   phase: { inspecting: boolean },
+  expected: ExpectedRole | undefined,
 ): Promise<Result<ReadOnlyQueryResult, ReadOnlyQueryRefusal>> {
   // One snapshot for the inspection and the query. The limits are settings of this transaction, over whatever the URL asked for.
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -127,6 +130,16 @@ async function run(
 
   // A trailing `;` is the one thing a caller may add. Own line, so that a `--` comment at the end cannot take the `)` with it.
   const query = `SELECT * FROM (\n${sql.replace(/;\s*$/, '')}\n) AS marmeon_query LIMIT $1`;
+
+  // Before EXPLAIN, since planning already evaluates stable functions. The login is compared too: a function can undo a `set role`.
+  // Both words are SQL keywords, so the search path cannot replace them.
+  if (expected) {
+    await remaining();
+    const who = await client.query('SELECT current_user AS role, session_user AS login');
+    const wrong = roleProblem(who.rows[0], expected);
+
+    if (wrong) return err({ kind: 'refused', message: wrong });
+  }
 
   await remaining();
   const plan = await client.query({ text: `EXPLAIN (VERBOSE, COSTS OFF, FORMAT JSON) ${query}`, values: [options.limit + 1] });

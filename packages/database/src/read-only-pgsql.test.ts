@@ -25,7 +25,7 @@ describe.runIf(process.env.MARMEON_TEST_PGSQL_URL)('a read-only query on Postgre
   let close: () => Promise<void>;
   let url: string;
   const run = (query: string, more: Partial<ReadOnlyQueryOptions> = {}) =>
-    queryReadOnlyPgsql(url, query, { ...options, ...more });
+    queryReadOnlyPgsql(url, query, { ...options, ...more }, undefined);
   const scalar = async <T>(query: string): Promise<T> => {
     const { rows } = await sql<{ value: T }>`${sql.raw(query)}`.execute(connections.get());
 
@@ -570,6 +570,7 @@ describe.runIf(process.env.MARMEON_TEST_PGSQL_URL)('a read-only query on Postgre
           withSetting.href,
           `select id from users where id = (case when substr(current_setting('app.secret'), 1, 1) = '${character}' then 'x' else '1' end)::int`,
           options,
+          undefined,
         );
       const [right, wrong] = [await probe('h'), await probe('z')];
 
@@ -596,6 +597,7 @@ describe.runIf(process.env.MARMEON_TEST_PGSQL_URL)('a read-only query on Postgre
           withSetting.href,
           String.raw`select id from users where id = (case when substr(U&"\0063urrent_setting"('app.secret'), 1, 1) = '${character}' then 'x' else '1' end)::int`,
           options,
+          undefined,
         );
       const [right, wrong] = [await probe('h'), await probe('z')];
 
@@ -626,10 +628,15 @@ describe.runIf(process.env.MARMEON_TEST_PGSQL_URL)('a read-only query on Postgre
       const lifted = new URL(url);
 
       lifted.searchParams.set('statement_timeout', '0');
-      const result = await queryReadOnlyPgsql(lifted.href, 'select count(*) from generate_series(1, 1e10)', {
-        ...options,
-        timeoutMs: 200,
-      });
+      const result = await queryReadOnlyPgsql(
+        lifted.href,
+        'select count(*) from generate_series(1, 1e10)',
+        {
+          ...options,
+          timeoutMs: 200,
+        },
+        undefined,
+      );
 
       expect(result).toMatchObject({ ok: false, error: { kind: 'failed' } });
     });
@@ -639,7 +646,7 @@ describe.runIf(process.env.MARMEON_TEST_PGSQL_URL)('a read-only query on Postgre
     });
 
     it('does not name the host when it cannot connect', async () => {
-      const result = await queryReadOnlyPgsql('postgres://someone:pw@127.0.0.1:1/none', 'select 1', options);
+      const result = await queryReadOnlyPgsql('postgres://someone:pw@127.0.0.1:1/none', 'select 1', options, undefined);
 
       expect(result).toMatchObject({ ok: false, error: { kind: 'failed' } });
       expect(JSON.stringify(result)).not.toMatch(/127\.0\.0\.1|someone/);

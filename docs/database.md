@@ -53,6 +53,7 @@ The default connection reads these variables, checked when the app starts like a
 | `DB_POOL_MAX` | `10` | Postgres and MySQL: the most connections the app's pool opens. |
 | `DB_INFRA_POOL_MAX` | `4` | Postgres and MySQL: the most connections of the small pool the cache, the sessions and uploads use. See [infrastructure connections](#infrastructure-connections). |
 | `DB_MANAGED` | `true` | `false` when another tool manages the database's tables. See [a database another tool manages](#a-database-another-tool-manages). |
+| `DB_QUERY_ROLE` | none | Postgres: the role `marmeon db:query` must be signed in as; signed in as another, it refuses. The app does not use it. See [a role that cannot read secret columns](#a-role-that-cannot-read-secret-columns). |
 
 The database stores of the framework's packages (the cache, sessions, queue, live updates, authentication, the social accounts of OAuth, notifications, uploads and search) run on all three drivers, except the `database` driver of search, which does not run on MySQL ([the cache](cache.md#mysql), [the sessions](session.md#the-database-driver), [live updates](realtime.md#mysql), [authentication](authentication.md#mysql), [social accounts](oauth.md#mysql), [the queue](queues.md#mysql), [notifications](notifications.md#mysql), [uploads](storage.md#mysql)). A connection with a driver Marmeon does not know is refused with `D29`, before the first statement; the `database` driver of search stops the start with [Q9](errors.md#server-error-codes) on MySQL instead.
 
@@ -351,6 +352,8 @@ export class MonthlyReport {
 }
 ```
 
+A Postgres definition can set `queryRole`, the role [`marmeon db:query`](#a-role-that-cannot-read-secret-columns) must be signed in as.
+
 Without a type argument, `get()` types the connection with your app's tables. A name that no definition has throws at once, with
 the names it knows:
 
@@ -426,7 +429,7 @@ Pass the SQL as one argument or, with `--stdin`, on standard input (at most 64 K
 row more is read to tell whether there were others. `--timeout` is the seconds Postgres may work on the query, 1 to 60, 10 without
 it. A wrong call (both or neither of the SQL and `--stdin`, a value out of range) ends with exit code 2; a query the database
 cannot run ends with exit code 1, and a query the command refuses (a write, a secret column, a connection that `--managed-only` rules
-out, a record of migrations that cannot say which columns are secret) with exit code 3 — in both the reason is on stderr and nothing on
+out, a role other than the expected one, a record of migrations that cannot say which columns are secret) with exit code 3 — in both the reason is on stderr and nothing on
 stdout, with `--json` as well. The reason of a refusal is one line, the last that starts with `db:query refused:`.
 
 A connection with `managed: false` has no known secret columns, so every column of it is readable. `--managed-only` makes the
@@ -543,8 +546,34 @@ no row means the block did not run in this database, and an entry that starts wi
 To run `db:query` as the role, put the role's address into `DB_URL` in the real environment of the command, which wins over `.env`
 ([the environment files](configuration.md#the-environment-files)). `DB_URL` is the address of the connection `default`; another
 connection reads its own variables, so `--database` reaches a connection the role does not cover unless you set those too. A missing
-or empty `DB_URL` falls back to `.env` without a message, and the command then runs as the app's role: `select current_user` tells
-which role ran. A query of a secret column as the role fails with the database's `permission denied`. On SQLite there are no roles: the check is all there is.
+`DB_URL` falls back to the `DB_URL` of `.env` without a message. An empty `DB_URL` does not: it hides that one, and `DB_HOST` and the
+other parts of `.env` are used. A query of a secret column as the role fails with the database's `permission denied`. On SQLite there
+are no roles: the check is all there is.
+
+Make `db:query` refuse any other role. Put this line into `.env`, next to the app's address:
+
+```bash
+DB_QUERY_ROLE=app_reader
+```
+
+Do not set it only in the environment of the agent or the command: there it is missing together with `DB_URL`. Add the line to
+`.env.example`, so that your colleagues get it. For a named connection, add `queryRole` to what the `resolve` of its
+[definition](#more-connections) returns, as a literal:
+
+```ts
+queryRole: 'reporting_reader',
+```
+
+`db:query` compares the login and the current role with the value, exactly as `select current_user` writes them. A role that the
+URL or a setting of the login or the database (`alter role … set role`, `alter database … set role`) switches to is refused. Test
+the setting once for each connection: run `db:query` without the variable that holds the role's address, with `--database=<name>`
+for a named connection. It must refuse, and the refusal must name `DB_QUERY_ROLE` or `queryRole`. Another refusal, such as one
+about the record of migrations, proves nothing.
+
+An empty `DB_QUERY_ROLE`, a misspelt variable name or a misspelt key in a definition of a Postgres connection turns the check off
+without a message. An empty one in the environment of the command or in `.env.{NODE_ENV}` hides the line in `.env`, so leave it
+out there. An empty `queryRole` stops the start. The setting is help against a wrong connection; the guarantee is the role and its
+missing grants. A SQLite connection with the setting is refused, and `db:query` refuses MySQL anyway.
 
 What the role does not cover:
 

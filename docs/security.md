@@ -522,7 +522,7 @@ Your responsibility:
 - raw SQL and views: `` sql`select * from users` `` returns the hash;
 - a value you read with `secret()`: it is an ordinary field of its row, so pass it no further than the code that needs it.
 
-When a person or an agent must not read the secret columns with `db:query`, give the command a database role that cannot read them:
+When a person or an agent must not read the secret columns with `db:query`, give the command a database role that cannot read them, and name it in `DB_QUERY_ROLE` for the default connection and in `queryRole` for every other Postgres connection, so that `db:query` refuses any other:
 see [a role that cannot read secret columns](database.md#a-role-that-cannot-read-secret-columns).
 
 A process that runs older code against a newer database selects only the columns it knows, so a column a newer migration marks

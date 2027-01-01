@@ -83,24 +83,28 @@ export type ConnectionDefinitionOptions = {
     readonly driver: 'sqlite';
     readonly database: string;
     readonly managed?: boolean | undefined;
+    readonly queryRole?: string | undefined;
 } | PostgresConnectionOptions | MysqlConnectionOptions;
 // ConnectionOptions
 export type ConnectionOptions = {
     readonly driver: 'sqlite';
     readonly database: string;
     readonly managed?: boolean;
+    readonly queryRole?: string;
 } | {
     readonly driver: 'pgsql';
     readonly url: string;
     readonly poolMax?: number;
     readonly infrastructurePoolMax?: number;
     readonly managed?: boolean;
+    readonly queryRole?: string;
 } | {
     readonly driver: 'mysql';
     readonly url: string;
     readonly poolMax?: number;
     readonly infrastructurePoolMax?: number;
     readonly managed?: boolean;
+    readonly queryRole?: string;
 };
 // Connections
 export declare class Connections {
@@ -357,6 +361,7 @@ export interface MysqlConnectionOptions {
     readonly poolMax?: number | undefined;
     readonly infrastructurePoolMax?: number | undefined;
     readonly managed?: boolean | undefined;
+    readonly queryRole?: string | undefined;
 }
 // NewRow
 export type NewRow<T extends keyof Tables> = NewRowOf<Tables[T]>;
@@ -403,6 +408,7 @@ export interface PostgresConnectionOptions {
     readonly poolMax?: number | undefined;
     readonly infrastructurePoolMax?: number | undefined;
     readonly managed?: boolean | undefined;
+    readonly queryRole?: string | undefined;
 }
 // PrimaryKeyOf
 export type PrimaryKeyOf<T extends keyof DB, DB = Tables> = T extends keyof PrimaryKeys ? PrimaryKeys[T] extends infer C extends string ? C extends keyof RowOf<DB[T]> ? RowOf<DB[T]>[C] : never : never : never;
@@ -1394,18 +1400,21 @@ export type ConnectionOptions = {
     readonly driver: 'sqlite';
     readonly database: string;
     readonly managed?: boolean;
+    readonly queryRole?: string;
 } | {
     readonly driver: 'pgsql';
     readonly url: string;
     readonly poolMax?: number;
     readonly infrastructurePoolMax?: number;
     readonly managed?: boolean;
+    readonly queryRole?: string;
 } | {
     readonly driver: 'mysql';
     readonly url: string;
     readonly poolMax?: number;
     readonly infrastructurePoolMax?: number;
     readonly managed?: boolean;
+    readonly queryRole?: string;
 };
 // Counted
 type Counted = Value<unknown> & NoRows & {
@@ -2161,6 +2170,8 @@ type Written<C> = C extends {
 `DB_POOL_MAX` = `10`
 // DB_PORT
 `DB_PORT` — optional
+// DB_QUERY_ROLE
+`DB_QUERY_ROLE` — optional
 // DB_URL
 `DB_URL` — optional
 // DB_USERNAME

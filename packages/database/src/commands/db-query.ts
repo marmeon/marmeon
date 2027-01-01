@@ -2,6 +2,7 @@ import { CommandArgumentsError, environment, Redactor } from '@marmeon/core';
 import { printable } from '@marmeon/core/internal';
 import type { CommandInput } from 'marmeon';
 import { Connections } from '../connections.ts';
+import { roleOnSqlite } from '../expected-role.ts';
 import { Migrator, UnknownSecretsError } from '../migrations/migrator.ts';
 import { MYSQL_QUERY_REFUSAL, readOnlyQuery } from '../read-only-query.ts';
 import type { Driver } from '../schema/blueprint.ts';
@@ -18,6 +19,7 @@ const USAGE =
  * Answers one read-only query as a table or a `--json` document. The database itself keeps the query read-only, on a connection
  * of its own and never through the app's pool, and the columns the migrations mark `secret()` are refused where its check sees them:
  * help, not a guarantee (docs/database.md#a-role-that-cannot-read-secret-columns). Runs only with `NODE_ENV` development or test.
+ * A connection with an expected role (`DB_QUERY_ROLE`, `queryRole`) is queried only when signed in as that role.
  * See docs/database.md#querying-a-connection.
  */
 export class DbQueryCommand {
@@ -78,6 +80,8 @@ export class DbQueryCommand {
 
       driver = connection.driver;
       if (connection.driver === 'mysql') return refuse(output, MYSQL_QUERY_REFUSAL);
+      if (connection.driver === 'sqlite' && connection.queryRole !== undefined)
+        return refuse(output, this.#redactor.text(roleOnSqlite({ connection: name, role: connection.queryRole })));
       // No secret column is known on such a connection, so a caller that cannot vouch for its reader (the MCP tool) asks for it to be refused.
       if (connection.managed === false && options['managed-only'] === true) {
         return refuse(
