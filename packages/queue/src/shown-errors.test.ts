@@ -18,7 +18,15 @@ import * as v from 'valibot';
 import { afterEach, describe, expect, it } from 'vitest';
 import { migrate } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
-import { FlowFailedError, JobFailed, JobProcessed, Queue, QueueServiceProvider, type JobPayload } from './index.ts';
+import {
+  FlowFailedError,
+  JobFailed,
+  JobProcessed,
+  Queue,
+  QueueServiceProvider,
+  type JobContext,
+  type JobPayload,
+} from './index.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
@@ -177,6 +185,324 @@ class ForwardingJob {
   }
 }
 
+/** A plain job that lets the error of an encrypted `sync` job through, as it is or inside one of its own. */
+class PlainOuterJob {
+  static readonly job = 'test.plain-outer';
+  static readonly schema = v.object({ wrap: v.optional(v.picklist(['quoting', 'unquoted'])) });
+  static readonly tries = 2;
+  static readonly backoff = [0];
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle({ wrap }: JobPayload<typeof PlainOuterJob>): Promise<void> {
+    await this.#queue.dispatch(EncryptedJob, {}, { connection: 'sync' }).catch((error: Error) => {
+      if (wrap === undefined) throw error;
+      raise(new Error(wrap === 'quoting' ? `import failed: ${error.message}` : 'import failed', { cause: error }));
+    });
+  }
+
+  failed(_payload: unknown, error: Error): void {
+    handed.failed.push(error);
+  }
+}
+
+/** What `AfterJob` threw of its own. */
+const own: Error[] = [];
+
+const ownErrors = {
+  issues: () => new TokenError(),
+  'unreadable cause': () =>
+    Object.defineProperty(new Error(`bad token ${SECRET}`), 'cause', {
+      get: () => {
+        throw new Error('no');
+      },
+    }),
+  'beyond the limits': () => {
+    let error: Error = new TokenError();
+
+    for (let level = 0; level < 12; level++) error = new Error(`level ${level}`, { cause: error });
+
+    return error;
+  },
+};
+
+/** A plain job that fails with an error of its own, after it caught the one of an encrypted job or without dispatching it. */
+class AfterJob {
+  static readonly job = 'test.after';
+  static readonly schema = v.object({ dispatch: v.boolean(), kind: v.string() });
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle({ dispatch, kind }: JobPayload<typeof AfterJob>): Promise<never> {
+    const error = ownErrors[kind as keyof typeof ownErrors]();
+
+    own.push(error);
+    if (dispatch) await this.#queue.dispatch(EncryptedJob, {}, { connection: 'sync' }).catch(() => {});
+    throw error;
+  }
+}
+
+const OWN = 'own-secret-88';
+
+/** A plain job that wraps the error of an encrypted `sync` job in one of its own, which has issues. */
+class WrappingJob {
+  static readonly job = 'test.wrapping';
+  static readonly schema = v.object({});
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle(): Promise<void> {
+    await this.#queue.dispatch(EncryptedJob, {}, { connection: 'sync' }).catch((cause: unknown) => {
+      const issues = [{ message: `got ${OWN}`, path: [{ key: 'own' }] }];
+
+      throw Object.assign(new Error(`import failed: ${OWN}`, { cause }), { issues });
+    });
+  }
+}
+
+/** Lets the error of `WrappingJob` through: an encrypted job, or a plain one. */
+class EncryptedAroundJob {
+  static readonly job = 'test.encrypted-around';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle(): Promise<void> {
+    await this.#queue.dispatch(WrappingJob, {}, { connection: 'sync' });
+  }
+}
+
+class PlainAroundJob {
+  static readonly job = 'test.plain-around';
+  static readonly schema = v.object({});
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle(): Promise<void> {
+    await this.#queue.dispatch(WrappingJob, {}, { connection: 'sync' });
+  }
+}
+
+class EncryptedCauseJob {
+  static readonly job = 'test.encrypted-cause';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  handle(): never {
+    throw new Error('enc failed', { cause: new TokenError() });
+  }
+}
+
+class EncryptedSlowJob {
+  static readonly job = 'test.encrypted-slow';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  static readonly timeout = 0.05;
+  async handle(_payload: object, job: JobContext): Promise<never> {
+    await new Promise((resolve) => job.signal.addEventListener('abort', resolve, { once: true }));
+    throw new TokenError();
+  }
+}
+
+const inners = { cause: EncryptedCauseJob, timeout: EncryptedSlowJob };
+
+/** A plain job that throws the cause of an encrypted job's error, as it is or inside an error of its own. */
+class UnwrappingJob {
+  static readonly job = 'test.unwrapping';
+  static readonly schema = v.object({ from: v.picklist(['cause', 'timeout']), wrap: v.boolean() });
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle({ from, wrap }: JobPayload<typeof UnwrappingJob>): Promise<void> {
+    await this.#queue.dispatch(inners[from], {}, { connection: 'sync' }).catch(({ cause }: Error) => {
+      raise(wrap ? new Error('again', { cause }) : (cause as Error));
+    });
+  }
+}
+
+/** A plain job whose `failed()` throws on the error it let through. */
+class RethrowingFailedJob {
+  static readonly job = 'test.rethrowing-failed';
+  static readonly schema = v.object({});
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle(): Promise<void> {
+    await this.#queue.dispatch(EncryptedJob, {}, { connection: 'sync' });
+  }
+
+  failed(_payload: unknown, error: Error): never {
+    throw error;
+  }
+}
+
+class OtherError extends Error {
+  readonly issues = [{ message: `got ${OWN}`, path: [{ key: 'own' }] }];
+}
+
+class EncryptedOtherJob {
+  static readonly job = 'test.encrypted-other';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  handle(): never {
+    throw new OtherError(`other ${OWN}`);
+  }
+}
+
+const hidden = {
+  'beyond the limits': (error: Error) => {
+    let chain = error;
+
+    for (let level = 0; level < 12; level++) chain = new Error(`level ${level}`, { cause: chain });
+
+    return chain;
+  },
+  'behind a property that cannot be read': () =>
+    Object.defineProperty(new Error('row'), 'cause', {
+      get: () => {
+        throw new Error('no');
+      },
+    }),
+};
+
+/** A plain job whose error has one encrypted job's error as `cause` and quotes a second one it holds out of sight. */
+class HidingJob {
+  static readonly job = 'test.hiding';
+  static readonly schema = v.object({ where: v.string() });
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle({ where }: JobPayload<typeof HidingJob>): Promise<void> {
+    const failure = (job: typeof EncryptedJob | typeof EncryptedOtherJob) =>
+      this.#queue.dispatch(job, {}, { connection: 'sync' }).then(
+        () => undefined,
+        (error: Error) => error,
+      );
+    const cause = await failure(EncryptedJob);
+    const second = (await failure(EncryptedOtherJob))!;
+    const errors = [hidden[where as keyof typeof hidden](second)];
+
+    throw Object.assign(new Error(`import failed: ${second.message}`, { cause }), { errors });
+  }
+}
+
+class EncryptedWrappingJob {
+  static readonly job = 'test.encrypted-wrapping';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle(): Promise<void> {
+    await this.#queue.dispatch(EncryptedJob, {}).catch((cause: unknown) => {
+      throw new Error('the import failed', { cause });
+    });
+  }
+}
+
+const throwing = () => {
+  throw new Error('no');
+};
+
+const unreadables = {
+  issues: () => Object.defineProperty(new Error(`hidden ${SECRET}`), 'issues', { get: throwing }),
+  path: () =>
+    Object.assign(new Error(`hidden ${SECRET}`), {
+      issues: [Object.defineProperty({ message: `got ${SECRET}` }, 'path', { get: throwing })],
+    }),
+};
+
+/** An encrypted job whose error with issues holds, out of the way of the search, errors to be read and not. */
+class EncryptedHoldingJob {
+  static readonly job = 'test.encrypted-holding';
+  static readonly schema = v.object({ what: v.picklist(['issues', 'path']) });
+  static readonly encrypted = true;
+  handle({ what }: JobPayload<typeof EncryptedHoldingJob>): never {
+    const issues = [{ message: 'outer', path: [{ key: 'outer' }] }];
+    const errors = [new TokenError()];
+
+    throw Object.assign(new Error('outer', { cause: unreadables[what]() }), { issues, errors });
+  }
+}
+
+/** A plain job that throws one of the errors the one of `EncryptedHoldingJob` holds. */
+class TakingJob {
+  static readonly job = 'test.taking';
+  static readonly schema = v.object({ what: v.picklist(['issues', 'path']), held: v.picklist(['cause', 'errors']) });
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle({ what, held }: JobPayload<typeof TakingJob>): Promise<void> {
+    await this.#queue.dispatch(EncryptedHoldingJob, { what }).catch((error: Error & { errors: Error[] }) => {
+      raise(held === 'cause' ? (error.cause as Error) : error.errors[0]!);
+    });
+  }
+}
+
+/** An encrypted job that wraps the error of `WrappingJob` in one of its own. */
+class EncryptedWrapsWrappingJob {
+  static readonly job = 'test.encrypted-wraps-wrapping';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle(): Promise<void> {
+    await this.#queue.dispatch(WrappingJob, {}).catch((cause: unknown) => {
+      throw new Error('o failed', { cause });
+    });
+  }
+}
+
+class TakingWrappingJob {
+  static readonly job = 'test.taking-wrapping';
+  static readonly schema = v.object({});
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle(): Promise<void> {
+    await this.#queue.dispatch(EncryptedWrapsWrappingJob, {}).catch(({ cause }: Error) => {
+      raise(cause as Error);
+    });
+  }
+}
+
 const marked = (): Error => {
   const error = new Error(`listener got ${SECRET}`);
 
@@ -246,7 +572,33 @@ async function boot(env: Record<string, string> = {}): Promise<Application> {
       modules: [
         {
           name: 'test',
-          jobs: [EncryptedJob, PlainJob, QuietJob, OuterJob, ObjectJob, ComposingJob, StrictJob, LeakingJob, ForwardingJob],
+          jobs: [
+            EncryptedJob,
+            PlainJob,
+            QuietJob,
+            OuterJob,
+            ObjectJob,
+            ComposingJob,
+            StrictJob,
+            LeakingJob,
+            ForwardingJob,
+            PlainOuterJob,
+            AfterJob,
+            WrappingJob,
+            EncryptedAroundJob,
+            PlainAroundJob,
+            EncryptedCauseJob,
+            EncryptedSlowJob,
+            UnwrappingJob,
+            RethrowingFailedJob,
+            EncryptedOtherJob,
+            HidingJob,
+            EncryptedWrappingJob,
+            EncryptedHoldingJob,
+            TakingJob,
+            EncryptedWrapsWrappingJob,
+            TakingWrappingJob,
+          ],
           listeners: [
             listen(JobFailed, FailedRecorder),
             listen(JobFailed, LeakingFailedListener),
@@ -298,6 +650,7 @@ afterEach(() => {
   handed.thrown.length = 0;
   handed.failed.length = 0;
   handed.events.length = 0;
+  own.length = 0;
 });
 
 describe('what the channels carry of a failed job', () => {
@@ -375,7 +728,7 @@ describe('an encrypted job that fails on sync', () => {
     },
   );
 
-  it('is reduced in the dispatch entry inside a plain job, whose own error stays as it was', async () => {
+  it("is reduced in the dispatch entry inside a plain job, and in that job's entry when it lets the error through", async () => {
     await using application = await boot({ QUEUE_DRIVER: 'sync' });
     const dispatches = errorsOf(application, 'queue.dispatch');
     const jobs = errorsOf(application, 'queue.job');
@@ -388,7 +741,7 @@ describe('an encrypted job that fails on sync', () => {
     // The dispatch of the encrypted job, then the one of the plain job around it.
     expect(text(dispatches[0])).not.toContain(SECRET);
     expect(text(jobs[0])).not.toContain(SECRET);
-    expect(jobs[1]).toBe(handed.thrown[0]);
+    expect(text(jobs[1])).toContain('fields: token');
   });
 });
 
@@ -486,5 +839,262 @@ describe('dispatches from inside a job on sync', () => {
     expect(text(error)).toContain('fields: token');
     expect(text(error)).not.toContain(SECRET);
     expect((event.error.cause as Error).message).toBe(`bad token ${SECRET}`);
+  });
+});
+
+const failedJobs = async (application: Application): Promise<string[]> =>
+  (await application.container.make(QueueConnections).failed().all()).map((job) => job.exception);
+
+describe('a plain job that lets the error of an encrypted sync job through', () => {
+  it.each(
+    (['database', 'sync'] as const).flatMap((connection) =>
+      ([undefined, 'quoting', 'unquoted'] as const).map((wrap) => ({ connection, wrap })),
+    ),
+  )('shows no value, on $connection (wrapper: $wrap)', async ({ connection, wrap }) => {
+    await using application = await boot({ QUEUE_DRIVER: connection });
+    const errors = errorsOf(application, 'queue.job');
+    const reporting = application.container.make(ErrorReports);
+
+    rethrowing = connection === 'database' && wrap === 'quoting';
+    const caught = await application.container
+      .make(Queue)
+      .dispatch(PlainOuterJob, { wrap })
+      .catch((error: unknown) => error);
+
+    if (connection === 'database') await work(application);
+    else {
+      expect(caught).toBe(handed.thrown.at(-1));
+      reporting.report(caught, { source: 'request' });
+    }
+
+    await reporting.flush();
+    expect(text(errors.at(-1))).toContain('fields: token');
+    expect(errors.map(text).join()).not.toContain(SECRET);
+    expect(JSON.stringify(reports)).toContain('fields: token');
+    expect(JSON.stringify({ reports, logged })).not.toContain(SECRET);
+    expect(handed.failed.at(-1)).toBe(handed.thrown.at(-1));
+    expect(handed.events.at(-1)).toBe(handed.thrown.at(-1));
+    expect(text((shownFor(failedEvents.at(-1)) as JobFailed).error)).toContain('fields: token');
+
+    if (wrap === 'quoting' && connection === 'database') {
+      const listener = logged.filter((line) => line.startsWith('A listener of JobFailed') && line.includes('test.plain-outer'));
+
+      expect(listener).toHaveLength(1);
+    }
+
+    if (connection === 'database') {
+      const [exception] = await failedJobs(application);
+
+      expect(exception).toContain('fields: token');
+      expect(exception).not.toContain(SECRET);
+      expect(logged.filter((line) => line.startsWith('Attempt 1 of 2 of test.plain-outer failed'))).toHaveLength(1);
+    }
+  });
+});
+
+describe('a plain job that fails with its own error after it caught the one of an encrypted sync job', () => {
+  it.each(Object.keys(ownErrors))('is recorded as without that dispatch: %s', async (kind) => {
+    const run = async (dispatch: boolean) => {
+      await using application = await boot();
+      const errors = errorsOf(application, 'queue.job');
+
+      logged.length = 0;
+      own.length = 0;
+      await application.container.make(Queue).dispatch(AfterJob, { dispatch, kind });
+      await work(application);
+      expect(errors.at(-1)).toBe(own[0]);
+      // The encrypted job ran and its error was registered, or it did not run at all.
+      expect(handed.thrown).toHaveLength(dispatch ? 1 : 0);
+      if (dispatch) expect(shownFor(handed.thrown[0])).toBeDefined();
+
+      return {
+        exceptions: await failedJobs(application),
+        lines: logged.filter((line) => line.startsWith('Failed test.after')).map((line) => line.split(' {"')[0]),
+      };
+    };
+    const without = await run(false);
+
+    expect(without.lines).toHaveLength(1);
+    expect(without.exceptions).toHaveLength(1);
+    expect(await run(true)).toEqual(without);
+  });
+});
+
+describe("a plain job's error around an encrypted one, where an encrypted job or a report of fields asks", () => {
+  const reported = async (application: Application, error: unknown): Promise<void> => {
+    const reporting = application.container.make(ErrorReports);
+
+    reports.length = 0;
+    reporting.report(error, { source: 'request' });
+    await reporting.flush();
+  };
+
+  it('names its fields for an encrypted job around it, and keeps its own text for the plain job', async () => {
+    await using application = await boot({ QUEUE_DRIVER: 'sync' });
+    const errors = errorsOf(application, 'queue.job');
+    const caught = await application.container
+      .make(Queue)
+      .dispatch(EncryptedAroundJob, {})
+      .catch((error: unknown) => error);
+
+    // The encrypted job inside, the plain one, the encrypted one around it.
+    expect(errors).toHaveLength(3);
+    expect(text(errors[1])).toContain(OWN);
+    expect(text(errors[2])).toContain('fields: own');
+    expect(text(errors[2])).not.toContain(OWN);
+    await reported(application, caught);
+    expect(JSON.stringify(reports)).toContain('fields: own');
+    expect(JSON.stringify(reports)).not.toContain(OWN);
+  });
+
+  it('names its fields in the report of an encrypted flow parent', async () => {
+    await using application = await boot({ QUEUE_DRIVER: 'sync' });
+    const caught = await application.container
+      .make(Queue)
+      .flow(EncryptedJob, {}, [[WrappingJob, {}]])
+      .catch((error: unknown) => error);
+
+    await reported(application, caught);
+    expect(JSON.stringify(reports)).toContain('fields: own');
+    expect(JSON.stringify(reports)).not.toContain(OWN);
+  });
+
+  it('names its fields in the line of a failed sync batch member', async () => {
+    await using application = await boot({ QUEUE_DRIVER: 'sync' });
+
+    await application.container.make(Queue).batch([[WrappingJob, {}]]);
+    const lines = logged.filter((line) => line.startsWith('Failed test.wrapping'));
+
+    expect(lines).toEqual([expect.stringContaining('fields: own')]);
+    expect(lines.join()).not.toContain(OWN);
+  });
+
+  it('names its fields in the reports of a plain worker job that lets it through', async () => {
+    await using application = await boot();
+
+    await application.container.make(Queue).dispatch(PlainAroundJob, {});
+    await work(application);
+    await application.container.make(ErrorReports).flush();
+    expect(JSON.stringify(reports)).toContain('fields: own');
+    expect(JSON.stringify(reports)).not.toContain(OWN);
+  });
+});
+
+describe('an error held by the one of an encrypted sync job', () => {
+  it.each(
+    (['database', 'sync'] as const).flatMap((connection) =>
+      (['cause', 'timeout'] as const).flatMap((from) => [false, true].map((wrap) => ({ connection, from, wrap }))),
+    ),
+  )('stays reduced in a plain job that throws it, on $connection ($from, wrapped: $wrap)', async (way) => {
+    await using application = await boot({ QUEUE_DRIVER: way.connection });
+    const errors = errorsOf(application, 'queue.job');
+    const reporting = application.container.make(ErrorReports);
+    const caught = await application.container
+      .make(Queue)
+      .dispatch(UnwrappingJob, { from: way.from, wrap: way.wrap })
+      .catch((error: unknown) => error);
+
+    if (way.connection === 'database') await work(application);
+    else reporting.report(caught, { source: 'request' });
+
+    await reporting.flush();
+    expect(handed.thrown).toHaveLength(1);
+    expect(text(errors.at(-1))).toContain('fields: token');
+    expect(errors.map(text).join()).not.toContain(SECRET);
+    expect(JSON.stringify(reports)).toContain('fields: token');
+    expect(JSON.stringify({ reports, logged })).not.toContain(SECRET);
+
+    if (way.connection === 'database') {
+      const [exception] = await failedJobs(application);
+
+      expect(exception).toContain('fields: token');
+      expect(exception).not.toContain(SECRET);
+      expect(logged.filter((line) => line.startsWith('Failed test.unwrapping'))).toHaveLength(1);
+    }
+  });
+});
+
+describe('a plain job around the errors of encrypted sync jobs', () => {
+  it.each(['database', 'sync'])('logs what its failed() threw reduced, on %s', async (connection) => {
+    await using application = await boot({ QUEUE_DRIVER: connection });
+
+    await application.container
+      .make(Queue)
+      .dispatch(RethrowingFailedJob, {})
+      .catch(() => {});
+    if (connection === 'database') await work(application);
+    const lines = logged.filter((line) => line.startsWith('failed() of test.rethrowing-failed threw'));
+
+    expect(lines).toEqual([expect.stringContaining('fields: token')]);
+    expect(lines.join()).not.toContain(SECRET);
+  });
+
+  it.each(Object.keys(hidden))('leaves out a text that may quote an error %s', async (where) => {
+    await using application = await boot();
+
+    await application.container.make(Queue).dispatch(HidingJob, { where });
+    await work(application);
+    const [exception] = await failedJobs(application);
+    const lines = logged.filter((line) => line.startsWith('Failed test.hiding'));
+
+    expect(lines).toHaveLength(1);
+    expect(exception).toContain('fields: token');
+    expect(`${exception} ${lines.join()}`).not.toContain(OWN);
+  });
+
+  it('keeps the name of the job that threw for an error that an encrypted job wraps', async () => {
+    await using application = await boot({ QUEUE_DRIVER: 'sync' });
+    const errors = errorsOf(application, 'queue.job');
+
+    await application.container
+      .make(Queue)
+      .dispatch(EncryptedWrappingJob, {})
+      .catch(() => {});
+    const shown = errors.at(-1) as Error;
+
+    expect(shown.message).toBe('the import failed');
+    expect((shown.cause as Error).message).toBe('The data of test.encrypted does not match its schema (fields: token).');
+  });
+});
+
+describe('an error held by the one of an encrypted sync job, thrown on by a plain job', () => {
+  const thrownOn = async (dispatch: (queue: Queue) => Promise<unknown>) => {
+    const application = await boot({ QUEUE_DRIVER: 'sync' });
+    const errors = errorsOf(application, 'queue.job');
+    const reporting = application.container.make(ErrorReports);
+    const caught = await dispatch(application.container.make(Queue)).catch((error: unknown) => error);
+
+    reporting.report(caught, { source: 'request' });
+    await reporting.flush();
+    await application.shutdown();
+
+    return errors;
+  };
+
+  it.each(['issues', 'path'] as const)('is named by job and class when its %s cannot be read', async (what) => {
+    const errors = await thrownOn(async (queue) => queue.dispatch(TakingJob, { what, held: 'cause' }));
+
+    // The encrypted job's own error keeps its fields.
+    expect(text(errors[0])).toContain('fields: outer');
+    expect(text(errors.at(-1))).toContain('test.encrypted-holding threw (Error)');
+    expect(JSON.stringify(reports)).toContain('its issues cannot be read');
+    expect(`${errors.map(text).join()} ${JSON.stringify({ reports, logged })}`).not.toContain(SECRET);
+  });
+
+  it('is named by its fields though another one next to it cannot be read', async () => {
+    const errors = await thrownOn(async (queue) => queue.dispatch(TakingJob, { what: 'path', held: 'errors' }));
+
+    expect(text(errors.at(-1))).toContain('fields: token');
+    expect(JSON.stringify(reports)).toContain('fields: token');
+    expect(`${errors.map(text).join()} ${JSON.stringify({ reports, logged })}`).not.toContain(SECRET);
+  });
+
+  it('is named by its fields when a plain job had wrapped it before', async () => {
+    const errors = await thrownOn(async (queue) => queue.dispatch(TakingWrappingJob, {}));
+
+    expect(text(errors.at(-1))).toContain('fields: own');
+    expect(text(errors.at(-1))).not.toContain(OWN);
+    expect(JSON.stringify(reports)).toContain('fields: own');
+    expect(JSON.stringify(reports)).not.toContain(OWN);
   });
 });

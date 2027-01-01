@@ -35,7 +35,7 @@ import {
 } from './locks.ts';
 import { MAX_DELAY_SECONDS, PRIORITY_LIMIT, QueueError, QueueSetupError, timeoutOf, type JobRegistry } from './registry.ts';
 import { JobResultError, writeResult } from './results.ts';
-import { withoutValues } from './worker.ts';
+import { shownError } from './worker.ts';
 
 /** Encrypts and decrypts encrypted payloads (`static encrypted`) — the app's `Encrypter`. */
 export interface PayloadCipher {
@@ -289,9 +289,11 @@ export interface RecordIdentity {
 
 const attempts = channels.tracing('queue.job');
 
-/** In the context of an encrypted job: what the channels show of its errors and of what it does. */
-function shownBy(record: JobRecord, job: unknown): { readonly shown?: (error: unknown) => unknown } {
-  return record.encrypted === true || isEncryptedJob(job) ? { shown: (error) => withoutValues(record.job, error) } : {};
+/** In the context of a job: what the channels show of its errors and of what it does. */
+function shownBy(record: JobRecord, job: unknown): { readonly shown: (error: unknown) => unknown } {
+  const encrypted = record.encrypted === true || isEncryptedJob(job);
+
+  return { shown: (error) => shownError(record.job, encrypted, error) };
 }
 
 /**
@@ -302,7 +304,7 @@ export function handedError(record: JobRecord, job: unknown, thrown: unknown): E
   const error = errorOf(thrown);
   const reduce = shownBy(record, job).shown;
 
-  if (reduce && error !== thrown) {
+  if (error !== thrown) {
     const reduced = reduce(thrown);
 
     if (reduced !== thrown) showInstead(error, reduced as object);
@@ -310,9 +312,6 @@ export function handedError(record: JobRecord, job: unknown, thrown: unknown): E
 
   return error;
 }
-
-/** A plain job's error is shown as it is, also when it runs inside an encrypted one. */
-const unchanged = (error: unknown): unknown => error;
 
 /** What the worker or the `sync` connection tells the runner about one attempt. */
 export interface RunAttempt {
@@ -570,7 +569,7 @@ export class JobRunner {
                 ? 'released'
                 : 'failed';
       },
-      shownBy(record, prepared.job).shown ?? unchanged,
+      shownBy(record, prepared.job).shown,
     );
   }
 
@@ -622,7 +621,7 @@ export class JobRunner {
             throw error;
           }),
         undefined,
-        info.shown ?? unchanged,
+        info.shown,
       );
     } catch (thrown) {
       if (thrown !== error || !result) throw thrown;

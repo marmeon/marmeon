@@ -568,7 +568,7 @@ export function messageBase(app: Application): MessageBase {
  * Runs `fn` traced on `channel`: start → end → (error) → asyncStart → asyncEnd, with `durationMs` set before the
  * operation counts as ended, and `fn` inside the start channel's bound stores (a tracer's context). `finish` fills in what
  * the result says (a status, an outcome) before the `end` handlers run. `shown` gives what the message says of a failure (by
- * default what the current job says, outside a job {@link shownFor}); the promise rejects with the error `fn` threw.
+ * default what the current job says, else {@link shownFor}); the promise rejects with the error `fn` threw.
  */
 export function trace<M extends MessageBase & Ended, T>(
   channel: TracingChannel<M>,
@@ -579,18 +579,17 @@ export function trace<M extends MessageBase & Ended, T>(
 ): Promise<T> {
   const started = performance.now();
   const job = currentJob();
-  const show = shown ?? (job ? job.shown : (error: unknown) => shownFor(error) ?? error);
+  const show = shown ?? ((error: unknown) => (job?.shown ? job.shown(error) : (shownFor(error) ?? error)));
   let failure: { readonly error: unknown } | undefined;
   const traced = channel.tracePromise(async () => {
     try {
       const result = await within(channel, message, fn);
 
       finish?.(message, result);
-      if (show && message.error !== undefined) message.error = show(message.error);
+      if (message.error !== undefined) message.error = show(message.error);
 
       return result;
     } catch (error) {
-      if (!show) throw error;
       // Node puts what is thrown here into the message, so the shown error is thrown and the original restored outside.
       failure = { error };
       throw show(error);
@@ -598,8 +597,6 @@ export function trace<M extends MessageBase & Ended, T>(
       message.durationMs = performance.now() - started;
     }
   }, message);
-
-  if (!show) return traced;
 
   return traced.catch((error: unknown) => {
     throw failure ? failure.error : error;

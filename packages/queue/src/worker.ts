@@ -2735,7 +2735,7 @@ export class Worker {
     thrown?: unknown,
   ): Promise<void> {
     if (!this.#deps.events) return;
-    if (encrypted && event instanceof JobFailed) showReducedEvent(event, thrown, encrypted);
+    if (event instanceof JobFailed) showReducedEvent(event, thrown, encrypted);
     try {
       await this.#deps.events(event);
     } catch (error) {
@@ -2745,7 +2745,7 @@ export class Worker {
           ? { dispatched: event.job, dispatchedId: event.jobId }
           : { job: event.job, jobId: event.jobId, attempt: event.attempt };
 
-      const shown = encrypted && event instanceof JobFailed ? reducedFor(event.job, error) : (shownFor(error) ?? error);
+      const shown = shownError(event.job, encrypted && event instanceof JobFailed, error);
 
       guardedLog(() =>
         this.#deps.logger.child(bindings).warn(`A listener of ${event.constructor.name} failed: ${this.#message(shown)}`),
@@ -3014,7 +3014,7 @@ export class Worker {
     const { record } = prepared;
     const context = { queue: reserved.queue, ...(ms === undefined ? {} : { ms }) };
     const encrypted = record.encrypted === true || isEncryptedJob(prepared.job);
-    const text = (thrown: unknown) => this.#message(encrypted ? reducedFor(record.job, thrown) : thrown);
+    const text = (thrown: unknown) => this.#message(shownError(record.job, encrypted, thrown));
     const { maxExceptions } = prepared.job;
     // Read from the stored record; a driver that keeps no count starts from 0 on every attempt.
     const exceptions = (record.exceptions ?? 0) + 1;
@@ -3118,8 +3118,8 @@ export class Worker {
     const name = record?.job ?? identity?.job ?? '?';
     const uuid = record?.uuid ?? identity?.uuid ?? crypto.randomUUID();
     const encrypted = record?.encrypted === true || (final !== undefined && isEncryptedJob(final.prepared.job));
-    // An encrypted job's error is logged and stored through `withoutValues()`; its limits: docs/queues.md#secrets-in-payloads.
-    const shown = encrypted ? withoutValues(name, error) : error;
+    // What is logged and stored of it; the limits: docs/queues.md#secrets-in-payloads.
+    const shown = shownError(name, encrypted, error);
 
     // Recorded first, then removed: a crash in between runs the job once more (at-least-once), it never vanishes. A member of a batch says it failed, whether
     // or not its store counts the failure: a retry that meets its batch cancelled is then counted as failed and keeps this entry, instead of being skipped.
@@ -3179,7 +3179,7 @@ export class Worker {
           attempt: String(reserved.attempts),
         };
 
-        this.#deps.errors.report(reported ?? withoutValues(name, error), {
+        this.#deps.errors.report(reported ?? shownError(name, true, error), {
           source: 'job',
           context,
           log: { message: line, bindings, fields: { channel: 'queue', ...fields } },
@@ -3244,7 +3244,7 @@ export class Worker {
         (thrown: unknown) => {
           const encrypted = prepared.record.encrypted === true || isEncryptedJob(prepared.job);
 
-          log(`failed() of ${name} threw: ${this.#message(encrypted ? reducedFor(name, thrown) : thrown)}`);
+          log(`failed() of ${name} threw: ${this.#message(shownError(name, encrypted, thrown))}`);
         },
       );
     const wait = (ms: number) => pause(ms, timers.signal);
@@ -3293,7 +3293,7 @@ export class Worker {
  * get the event as it is. @internal
  */
 export function showReducedEvent(event: JobFailed, thrown: unknown, encrypted: boolean): void {
-  const reduced = encrypted ? reducedFor(event.job, thrown) : (shownFor(thrown) ?? thrown);
+  const reduced = shownError(event.job, encrypted, thrown);
 
   if (reduced === thrown) return;
   const error = errorOf(reduced);
@@ -3303,24 +3303,54 @@ export function showReducedEvent(event: JobFailed, thrown: unknown, encrypted: b
   showInstead(event, new JobFailed({ ...event, error }));
 }
 
-/** What a log line says of a value an encrypted job threw, or of what was made of it. @internal */
-export function reducedFor(job: string, thrown: unknown): unknown {
-  return shownFor(thrown) ?? withoutValues(job, thrown);
+/**
+ * What the framework shows of a value a job threw, or of what was made of it: what already stands for it, else the error without
+ * what has to stay out. @internal
+ */
+export function shownError(job: string, encrypted: boolean, error: unknown): unknown {
+  return markOf(error, encrypted) ?? withoutValues(job, error, encrypted);
 }
 
-/** How far {@link withoutValues} looks into the errors an error holds; what lies beyond is left out. */
+/** The errors whose stand-in a plain job made: it keeps their own text, so it answers no question of an encrypted one. */
+const plainMarks = new WeakSet<object>();
+
+/** What already stands for `error`, for an `encrypted` job or a plain one. */
+function markOf(error: unknown, encrypted: boolean): unknown {
+  return encrypted && plainMarks.has(error as object) ? undefined : shownFor(error);
+}
+
+/**
+ * For a job that fails on `sync`: what the framework shows of the error from here on, in the dispatch's entry and in the
+ * request, task or command that lets it through. For an encrypted one, each error it holds that is left out gets its own
+ * stand-in too, as code may throw it on. The caller gets the errors themselves. @internal
+ */
+export function keepShown(job: string, encrypted: boolean, error: unknown): void {
+  // An error already reduced keeps the name of the job that threw it.
+  if (markOf(error, encrypted) !== undefined) return;
+  const reduced = withoutValues(job, error, encrypted, encrypted);
+
+  if (reduced === error) return;
+  showInstead(error as object, reduced as object);
+
+  if (encrypted) plainMarks.delete(error as object);
+  else plainMarks.add(error as object);
+}
+
+/** How far {@link shownError} looks into the errors an error holds; for an encrypted job, what lies beyond is left out. */
 const WALK_LEVELS = 10;
 const WALK_OBJECTS = 1000;
 const MAY_QUOTE = 'it may quote an error that is left out';
 
 /**
- * An error without the values its schema issues quote: one that carries `issues` is named by its fields, also where another error
- * holds it (`cause`, `errors`, `error`, `suppressed`), or by its job and class when that cannot be read. With nothing of the kind,
- * and nothing beyond the limits, the error itself is returned. Otherwise the result is a new chain along `cause`, and a message,
- * stack, name, `code` or string cause in it that quotes a left-out message whole is dropped. {@link originalOf} knows what it
- * stands for. The errors of the app are never changed. @internal
+ * An error without what an encrypted job must not show. For an `encrypted` job that is every value its schema issues quote: an
+ * error that carries `issues` is named by its fields, also where another one holds it (`cause`, `errors`, `error`,
+ * `suppressed`), or by its job and class when that cannot be read. For a plain job it is only what an encrypted one let through
+ * on `sync`, which is shown by the stand-in registered for it. With nothing of the kind (and, for an encrypted job, nothing beyond the
+ * limits), the error itself is returned. Otherwise the result is a new chain along `cause`, and a message, stack, name, `code`
+ * or string cause in it that quotes a left-out message whole is dropped. {@link originalOf} knows what it stands for. The errors
+ * of the app are never changed. `keep` registers each stand-in of an error held inside.
  */
-export function withoutValues(job: string, error: unknown): unknown {
+function withoutValues(job: string, error: unknown, encrypted: boolean, keep = false): unknown {
   const standIn = (reduced: Error): Error => {
     standsFor(reduced, error);
 
@@ -3383,9 +3413,15 @@ export function withoutValues(job: string, error: unknown): unknown {
       try {
         const { issues } = node as { issues?: unknown };
 
-        if (isThrown(node, Error) || (Array.isArray(issues) && issues.length > 0)) collect(node);
+        const invalid = Array.isArray(issues) && issues.length > 0;
+
+        if (isThrown(node, Error) || invalid) collect(node);
+
+        if (invalid && !isRefusal(node))
+          withheld.set(node, () => schemaMismatch(job, issues, isThrown(node, JobResultError) ? 'result' : 'data'));
       } catch {
         unchecked = true;
+        withheld.set(node, () => unreadable(job, node, 'its issues cannot be read'));
       }
 
       open(node, level);
@@ -3399,8 +3435,23 @@ export function withoutValues(job: string, error: unknown): unknown {
 
     for (const [node, level] of queue) {
       if (typeof node !== 'object' || node === null || seen.has(node)) continue;
+      const stand = markOf(node, encrypted);
+
+      // What an encrypted job let through on `sync`: it keeps the name of that job.
+      if (stand !== undefined) {
+        seen.add(node);
+        withhold(node, () => stand as Error);
+        left.push([node, level]);
+        continue;
+      }
 
       if (level >= WALK_LEVELS || seen.size >= WALK_OBJECTS) {
+        // For a plain job neither a limit nor an unreadable object is a find, but no text can be checked against what it hides.
+        if (!encrypted) {
+          unchecked = true;
+          continue;
+        }
+
         found = true;
 
         if (isThrown(node, Error)) withhold(node, () => unreadable(job, node, MAY_QUOTE));
@@ -3414,7 +3465,7 @@ export function withoutValues(job: string, error: unknown): unknown {
       let why = 'its issues cannot be read';
 
       try {
-        const { issues } = node as { issues?: unknown };
+        const { issues } = encrypted ? (node as { issues?: unknown }) : {};
 
         // The queue's own refusal of an encrypted payload has issues, and its text shows no value.
         if (Array.isArray(issues) && issues.length > 0 && !isRefusal(node)) {
@@ -3429,6 +3480,11 @@ export function withoutValues(job: string, error: unknown): unknown {
         why = 'its causes cannot be read';
         for (const held of heldBy(node)) queue.push([held, level + 1]);
       } catch {
+        if (!encrypted) {
+          unchecked = true;
+          continue;
+        }
+
         const reason = why;
 
         withhold(node, () => unreadable(job, node, reason));
@@ -3458,12 +3514,32 @@ export function withoutValues(job: string, error: unknown): unknown {
     return copyOf(job, node, next, quotes);
   };
 
+  /** The root is the caller's to register; a mark stays unless a plain job made it. */
+  const register = (): void => {
+    for (const [node, make] of withheld) {
+      if (node === error || markOf(node, true) !== undefined) continue;
+      let stand: Error;
+
+      try {
+        stand = make();
+      } catch {
+        stand = unreadable(job, node, 'its issues cannot be read');
+      }
+
+      standsFor(stand, node);
+      showInstead(node as object, stand);
+      plainMarks.delete(node as object);
+    }
+  };
+
   try {
     search();
 
+    if (keep) register();
+
     return found ? standIn(rebuild(error as object, new Set())) : error;
   } catch {
-    return standIn(unreadable(job, error, 'its issues cannot be read'));
+    return encrypted || found ? standIn(unreadable(job, error, 'its issues cannot be read')) : error;
   }
 }
 

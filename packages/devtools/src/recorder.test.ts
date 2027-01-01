@@ -1127,6 +1127,33 @@ class PlainFailingJob {
   }
 }
 
+class PlainOuterJob {
+  static readonly job = 'test.plain-outer';
+  static readonly schema = v.object({});
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle(): Promise<void> {
+    await this.#queue.dispatch(EncryptedFailingJob, {});
+  }
+}
+
+class OuterSyncFailController {
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle() {
+    await this.#queue.dispatch(PlainOuterJob, {});
+
+    return { ok: true };
+  }
+}
+
 class PlainSyncFailController {
   readonly #queue: Queue;
   constructor(queue: Queue) {
@@ -1172,10 +1199,11 @@ describe("what the recorder keeps of a job's error with issues", () => {
       {
         test: true,
         providers: [DevtoolsServiceProvider, ReportingProvider],
-        jobs: [EncryptedFailingJob, PlainFailingJob],
+        jobs: [EncryptedFailingJob, PlainFailingJob, PlainOuterJob],
         routes: openRoutes((Route) => {
           Route.get('/sync-fail', SyncFailController);
           Route.get('/plain-fail', PlainSyncFailController);
+          Route.get('/outer-fail', OuterSyncFailController);
         }),
       },
     );
@@ -1209,6 +1237,32 @@ describe("what the recorder keeps of a job's error with issues", () => {
       expect(JSON.stringify(reported)).toContain('fields: token');
       expect(JSON.stringify(reported)).not.toContain(VALUE);
       expect(tester!.entries('exception').map((entry) => entry.content.class)).toEqual(['TokenError', 'TokenError']);
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('is the fields in a plain job that lets the error of an encrypted one through', async () => {
+    const { app, kernel, tester } = await failing();
+
+    try {
+      reported.length = 0;
+      await kernel.fetch(new Request('http://localhost/outer-fail'));
+      await app.container.make(ErrorReports).flush();
+      await tester!.settled();
+
+      // Both dispatches and both attempts.
+      expect(recorded(tester!, 'job')).toHaveLength(4);
+
+      for (const type of ['job', 'exception', 'event'] as const) {
+        const entries = recorded(tester!, type);
+
+        expect(entries.length, type).toBeGreaterThan(0);
+        for (const entry of entries) expect(entry, type).toContain('fields: token');
+      }
+
+      expect(recorded(tester!, 'event')).toHaveLength(2);
+      expect(JSON.stringify({ entries: tester!.entries(), reported })).not.toContain(VALUE);
     } finally {
       await app.shutdown();
     }

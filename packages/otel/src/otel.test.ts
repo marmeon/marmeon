@@ -732,6 +732,20 @@ class PlainFailingJob {
   }
 }
 
+class PlainOuterJob {
+  static readonly job = 'test.plain-outer';
+  static readonly schema = v.object({});
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle(): Promise<void> {
+    await this.#queue.dispatch(EncryptedFailingJob, {});
+  }
+}
+
 describe("@marmeon/otel: the spans of a job's error with issues", () => {
   /** The spans of one dispatch on `sync` that failed: the job's and the dispatch's. */
   async function failed(job: JobClass) {
@@ -743,7 +757,7 @@ describe("@marmeon/otel: the spans of a job's error with issues", () => {
         modules: [
           defineModule({
             name: 'failing',
-            jobs: [EncryptedFailingJob, EncryptedTimedOutJob, EncryptedCodedJob, PlainFailingJob],
+            jobs: [EncryptedFailingJob, EncryptedTimedOutJob, EncryptedCodedJob, PlainFailingJob, PlainOuterJob],
           }),
         ],
       },
@@ -789,6 +803,18 @@ describe("@marmeon/otel: the spans of a job's error with issues", () => {
       expect(attempt!.events[0]!.attributes!['exception.type']).toBe('TokenError');
     },
   );
+
+  it('names the fields only in a plain job that lets the error of an encrypted one through', async () => {
+    const list = await failed(PlainOuterJob);
+
+    expect(list).toHaveLength(4);
+
+    for (const span of list) {
+      expect(dump(span)).toContain('fields: token');
+      expect(dump(span)).not.toContain(SECRET);
+      expect(span.attributes['error.type']).toBe('TokenError');
+    }
+  });
 
   it('takes error.type from the class of the error, not from its code or name', async () => {
     const list = await failed(EncryptedCodedJob);

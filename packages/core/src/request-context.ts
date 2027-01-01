@@ -22,7 +22,7 @@ export interface CurrentJob {
    */
   readonly fromReporter?: true;
   /**
-   * What the channels show of an error thrown in this job, set for an encrypted one: its values stay out. Not in the log context.
+   * What the channels show of an error thrown in this job, without what must stay out. Not in the log context.
    * @internal
    */
   readonly shown?: (error: unknown) => unknown;

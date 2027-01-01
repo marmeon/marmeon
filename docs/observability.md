@@ -87,9 +87,9 @@ that throws is reported as a process warning, and the operation goes on. A subsc
 > query's SQL with its parameters masked, and none at all when `secret` is true. The
 > [logging](logging.md#keeping-secrets-out-of-the-log) page explains the redaction.
 >
-> One error is reduced before you get it: an encrypted job's error with a non-empty `issues` array. The traced channels and `exception`
-> carry an error that names the fields, not the original ([queues](queues.md#secrets-in-payloads)). The `event` channel carries the
-> event itself, with the original error.
+> One error is reduced before you get it: an encrypted job's error with a non-empty `issues` array. That also applies to it inside
+> an error that a job wraps around it. The traced channels and `exception` carry an error that names the fields, not the original
+> ([queues](queues.md#secrets-in-payloads)). The `event` channel carries the event itself, with the original error.
 
 ### Queries and secret columns
 

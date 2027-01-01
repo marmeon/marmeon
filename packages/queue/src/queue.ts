@@ -18,7 +18,6 @@ import {
   isThrown,
   messageBase,
   messageOf,
-  showInstead,
   shownFor,
   startedByReporter,
   trace,
@@ -110,7 +109,7 @@ import {
 } from './runner.ts';
 import { fetchResult, pollResult, waitSeconds, type JobResultOptions } from './results.ts';
 import { longTimeout } from './timers.ts';
-import { JobTimeoutError, reducedFor, showReducedEvent, withoutValues } from './worker.ts';
+import { JobTimeoutError, keepShown, shownError, showReducedEvent } from './worker.ts';
 
 /**
  * Settings of one queued record that the framework's own jobs take from elsewhere — a queued listener's `tries` and
@@ -1446,7 +1445,7 @@ export class QueueManager implements Queue {
   ): Promise<void> {
     const { connection, queue } = where;
     const { record } = ready;
-    // An encrypted job's error is logged through `withoutValues()`; its limits: docs/queues.md#secrets-in-payloads.
+    // What is logged of an error; the limits: docs/queues.md#secrets-in-payloads.
     const encrypted = record.encrypted === true || isEncryptedJob(ready.job);
 
     await withTimeout(timeoutOf(ready.job), `failed() of ${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) =>
@@ -1456,7 +1455,7 @@ export class QueueManager implements Queue {
         error,
       ),
     ).catch((thrown: unknown) => {
-      const shown = encrypted ? reducedFor(record.job, thrown) : thrown;
+      const shown = shownError(record.job, encrypted, thrown);
 
       guardedLog(() =>
         this.#deps.logger
@@ -1578,7 +1577,7 @@ export class QueueManager implements Queue {
         await driver.fail(reserved, settle('failed'));
         if (!thrown) {
           // Never the payload: a schema error quotes values, so only its fields are named.
-          const safe = withoutValues(record.job, error);
+          const safe = shownError(record.job, true, error);
 
           guardedLog(() =>
             this.#deps.logger
@@ -1618,15 +1617,6 @@ export class QueueManager implements Queue {
           const error = new FlowFailedError(gate.message, gate.ids);
 
           if (child !== undefined) error.cause = failures.get(child);
-          const shownCause = shownFor(error.cause);
-
-          // The cause is an encrypted child's error, so a parent that is not encrypted shows it reduced too.
-          if (shownCause !== undefined) {
-            const replacement = new FlowFailedError(gate.message, gate.ids);
-
-            replacement.cause = shownCause;
-            showInstead(error, replacement);
-          }
 
           await fail(error);
           continue;
@@ -1695,9 +1685,7 @@ export class QueueManager implements Queue {
   /** `encrypted`: the event carries the error of an encrypted job, which a listener may throw on. */
   async #emit(event: JobQueued | JobProcessing | JobProcessed | JobFailed, encrypted = false, thrown?: unknown): Promise<void> {
     if (!this.#deps.events) return;
-    // A flow's parent carries its child's error, which may be an encrypted job's though the parent is not.
-    if (event instanceof JobFailed && (encrypted || isThrown(event.error, FlowFailedError)))
-      showReducedEvent(event, thrown, encrypted);
+    if (event instanceof JobFailed) showReducedEvent(event, thrown, encrypted);
     try {
       await this.#deps.events(event);
     } catch (error) {
@@ -1707,7 +1695,7 @@ export class QueueManager implements Queue {
           ? { dispatched: event.job, dispatchedId: event.jobId }
           : { job: event.job, jobId: event.jobId, attempt: event.attempt };
 
-      const shown = encrypted && event instanceof JobFailed ? reducedFor(event.job, error) : (shownFor(error) ?? error);
+      const shown = shownError(event.job, encrypted && event instanceof JobFailed, error);
 
       guardedLog(() =>
         this.#deps.logger
@@ -1729,21 +1717,14 @@ export class QueueManager implements Queue {
   }
 }
 
-/**
- * For an encrypted job that fails on `sync`: what the framework shows of the error from here on, in the dispatch's entry and in the
- * request, task or command that lets it through. The caller gets the error itself.
- */
+/** {@link keepShown} for a prepared job. */
 function keepValuesOut({ record, job }: Extract<RunnerPrepared, { kind: 'ready' }>, error: unknown): void {
-  // An error already reduced keeps the name of the job that threw it.
-  if (!(record.encrypted === true || isEncryptedJob(job)) || shownFor(error) !== undefined) return;
-  const reduced = withoutValues(record.job, error);
-
-  if (reduced !== error) showInstead(error as object, reduced as object);
+  keepShown(record.job, record.encrypted === true || isEncryptedJob(job), error);
 }
 
 /** A dispatch's entry is about the dispatched job: its reduced error, also inside a plain job, else what the job around it shows. */
 function shownOfDispatch(error: unknown): unknown {
-  return shownFor(error) ?? currentJob()?.shown?.(error) ?? error;
+  return currentJob()?.shown?.(error) ?? shownFor(error) ?? error;
 }
 
 /**

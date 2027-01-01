@@ -17,7 +17,11 @@ const SECRET = 'payload-secret-77';
 
 const thrown: Error[] = [];
 
+/** Set: what the mail and the notification throw instead of an error of their own. */
+let forced: Error | undefined;
+
 function raise(): never {
+  if (forced) throw forced;
   const error = Object.assign(new Error(`bad token ${SECRET}`), {
     issues: [{ message: `got ${SECRET}`, path: [{ key: 'token' }] }],
   });
@@ -72,8 +76,40 @@ class SendingJob {
   }
 }
 
+class EncryptedRaisingJob {
+  static readonly job = 'test.raising';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  handle(): never {
+    return raise();
+  }
+}
+
+/** A plain job whose mail and notification fail with the error of an encrypted `sync` job. */
+class PlainSendingJob {
+  static readonly job = 'test.plain-sending';
+  static readonly schema = v.object({});
+  static readonly inject = [Queue, Mailer, Notifications];
+  readonly #queue: Queue;
+  readonly #mailer: Mailer;
+  readonly #notifications: Notifications;
+  constructor(queue: Queue, mailer: Mailer, notifications: Notifications) {
+    this.#queue = queue;
+    this.#mailer = mailer;
+    this.#notifications = notifications;
+  }
+
+  async handle(): Promise<void> {
+    forced = await this.#queue.dispatch(EncryptedRaisingJob, {}).then(
+      () => undefined,
+      (error: Error) => error,
+    );
+    await send(this.#mailer, this.#notifications);
+  }
+}
+
 describe('mail.send and notification.send inside an encrypted job', () => {
-  it('carry a reduced error there and the original outside a job', async () => {
+  it('carry a reduced error there and in a plain job, and the original outside a job', async () => {
     await using application = await createApplication(
       {
         root: tempDir('marmeon-notifications-shown-'),
@@ -86,7 +122,12 @@ describe('mail.send and notification.send inside an encrypted job', () => {
           NotificationServiceProvider,
         ],
         modules: [
-          { name: 'shop', jobs: [SendingJob], notifications: [BadNotification as never], recipients: { member: Members } },
+          {
+            name: 'shop',
+            jobs: [SendingJob, EncryptedRaisingJob, PlainSendingJob],
+            notifications: [BadNotification as never],
+            recipients: { member: Members },
+          },
         ],
       },
       {
@@ -116,6 +157,16 @@ describe('mail.send and notification.send inside an encrypted job', () => {
 
     await application.container.make(Queue).dispatch(SendingJob, {});
     expect(errors.map((entry) => entry.channel)).toEqual(['mail.send', 'notification.send']);
+    for (const { error } of errors) {
+      expect((error as Error).message).toContain('fields: token');
+      expect(`${(error as Error).message} ${(error as Error).stack}`).not.toContain(SECRET);
+    }
+
+    errors.length = 0;
+    await application.container.make(Queue).dispatch(PlainSendingJob, {});
+    forced = undefined;
+    expect(errors).toHaveLength(2);
+
     for (const { error } of errors) {
       expect((error as Error).message).toContain('fields: token');
       expect(`${(error as Error).message} ${(error as Error).stack}`).not.toContain(SECRET);
