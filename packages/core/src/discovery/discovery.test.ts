@@ -45,6 +45,7 @@ import {
   packageTexts,
   writeManifest,
 } from './discover.ts';
+import type { NodeAnswer, NodeQuestions } from './ask-node.ts';
 import {
   ExportsRefusal,
   findFoundPackage,
@@ -5640,16 +5641,25 @@ console.log(JSON.stringify(out));
 
       expect(answers).toHaveLength(rows.length);
       expect(rows.length).toBeGreaterThan(0);
+      // Only discovery's own reading is compared with Node's answers, so it asks nothing.
+      const silent: NodeQuestions = {
+        question: () => ({ from: root, specifier: '' }),
+        answer: () => undefined,
+        taken: new Map(),
+      };
+
       rows.forEach((row, index) => {
         const answer = answers[index]!;
         const info = { name: `p${index}`, dir: join(root, 'node_modules', `p${index}`), json: { exports: row.exports } };
 
         if (row.code !== undefined) {
           expect(answer, row.name).toEqual({ code: row.code });
-          expect(() => resolveNodeEntry(info, row.subpath, PROD), row.name).toThrow(ExportsRefusal);
+          expect(() => resolveNodeEntry(info, row.subpath, PROD, silent), row.name).toThrow(ExportsRefusal);
         } else {
           expect(answer, row.name).toHaveProperty('file');
-          expect(realpathSync(resolveNodeEntry(info, row.subpath, PROD)!), row.name).toBe((answer as { file: string }).file);
+          expect(realpathSync(resolveNodeEntry(info, row.subpath, PROD, silent)!), row.name).toBe(
+            (answer as { file: string }).file,
+          );
         }
       });
     });
@@ -5726,6 +5736,13 @@ console.log(JSON.stringify(out));
           { flags: [], options: '--no-require-module' },
         ];
 
+        // Without an answer from Node: this process runs under other flags than the row, and only the reading of the conditions is compared.
+        const silent: NodeQuestions = {
+          question: () => ({ from: root, specifier: '' }),
+          answer: () => undefined,
+          taken: new Map(),
+        };
+
         for (const { flags, options = '' } of rows) {
           // Under `--permission` Node needs a read grant for the script itself; with `--no-permission` after it, none.
           const permitted =
@@ -5743,7 +5760,7 @@ console.log(JSON.stringify(out));
             const info = { name, dir: join(root, 'node_modules', name), json: { exports } };
 
             try {
-              return basename(resolveNodeEntry(info, '.', conditions) ?? '');
+              return basename(resolveNodeEntry(info, '.', conditions, silent) ?? '');
             } catch (cause) {
               if (cause instanceof ExportsRefusal) return 'refused';
               throw cause;
@@ -5775,14 +5792,58 @@ console.log(JSON.stringify(out));
       expect(() => selectNodeTarget(pkg('b.js'), '.', PROD, [])).toThrow(ExportsRefusal);
     });
 
-    it('starts for a package whose exports Node would refuse when Node runs with a configuration file', () => {
+    /** `resolveNodeEntry` on `exports: 'b.js'` with Node answering `answer`, under a config file flag or without one. */
+    function asked(answer: NodeAnswer | undefined, configured: boolean) {
       const before = process.execArgv.length;
 
-      process.execArgv.push('--experimental-config-file');
+      if (configured) process.execArgv.push('--experimental-config-file');
       onTestFinished(() => {
         process.execArgv.length = before;
       });
-      expect(svcModules(appWith('b.js'))).toEqual(['node_modules/@acme/svc/b.js']);
+      const questions: NodeQuestions = {
+        question: () => ({ from: '/app', specifier: '@acme/svc' }),
+        answer: () => answer,
+        taken: new Map(),
+      };
+
+      // Node is asked only under the conditions of the process.
+      return { questions, take: () => resolveNodeEntry(pkg('b.js'), '.', runtimeConditions(), questions) };
+    }
+
+    it.each<[string, NodeAnswer | undefined, string]>([
+      ['no answer', undefined, 'none'],
+      ['ERR_MODULE_NOT_FOUND', { code: 'ERR_MODULE_NOT_FOUND' }, 'ERR_MODULE_NOT_FOUND'],
+    ])('takes the target as written and records it under a config file when Node gives %s', (_name, answer, mark) => {
+      const { questions, take } = asked(answer, true);
+
+      expect(take()).toBe('/pkg/b.js');
+      expect([...questions.taken.values()]).toEqual([{ from: '/app', specifier: '@acme/svc', file: '/pkg/b.js', answer: mark }]);
+    });
+
+    it('takes nothing under a config file when Node gives ERR_PACKAGE_PATH_NOT_EXPORTED', () => {
+      const { questions, take } = asked({ code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' }, true);
+
+      expect(take()).toBeUndefined();
+      expect(questions.taken.size).toBe(0);
+    });
+
+    it.each([
+      'ERR_INVALID_PACKAGE_TARGET',
+      'ERR_INVALID_PACKAGE_CONFIG',
+      'ERR_INVALID_MODULE_SPECIFIER',
+      'ERR_UNSUPPORTED_DIR_IMPORT',
+    ])('refuses under a config file when Node refuses with %s', (code) => {
+      const { questions, take } = asked({ code }, true);
+
+      expect(take).toThrow(ExportsRefusal);
+      expect(questions.taken.size).toBe(0);
+    });
+
+    it('refuses without a config file when Node gives no answer', () => {
+      const { questions, take } = asked(undefined, false);
+
+      expect(take).toThrow(ExportsRefusal);
+      expect(questions.taken.size).toBe(0);
     });
 
     it('reads the flags that remove "node-addons" and "module-sync" by their name, as Node does, and ignores their value', () => {
