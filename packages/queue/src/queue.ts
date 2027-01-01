@@ -1438,6 +1438,8 @@ export class QueueManager implements Queue {
   ): Promise<void> {
     const { connection, queue } = where;
     const { record } = ready;
+    // The log of an encrypted job never shows the values a schema issue quotes.
+    const encrypted = record.encrypted === true || isEncryptedJob(ready.job);
 
     await withTimeout(timeoutOf(ready.job), `failed() of ${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) =>
       runner.failed(
@@ -1446,10 +1448,12 @@ export class QueueManager implements Queue {
         error,
       ),
     ).catch((thrown: unknown) => {
+      const shown = encrypted ? withoutValues(record.job, thrown) : thrown;
+
       guardedLog(() =>
         this.#deps.logger
           .child({ job: record.job, jobId: record.uuid, attempt: 1 })
-          .error(`failed() of ${record.job} threw: ${this.#redactor.text(messageOf(thrown))}`, { queue }),
+          .error(`failed() of ${record.job} threw: ${this.#redactor.text(messageOf(shown))}`, { queue }),
       );
     });
     await this.#emit(
@@ -1461,6 +1465,7 @@ export class QueueManager implements Queue {
         attempt: 1,
         error: errorOf(error),
       }),
+      encrypted,
     );
   }
 
@@ -1667,7 +1672,8 @@ export class QueueManager implements Queue {
     return this.#deps.cache();
   };
 
-  async #emit(event: JobQueued | JobProcessing | JobProcessed | JobFailed): Promise<void> {
+  /** `encrypted`: the event carries the error of an encrypted job, which a listener may throw on. */
+  async #emit(event: JobQueued | JobProcessing | JobProcessed | JobFailed, encrypted = false): Promise<void> {
     if (!this.#deps.events) return;
     try {
       await this.#deps.events(event);
@@ -1678,10 +1684,12 @@ export class QueueManager implements Queue {
           ? { dispatched: event.job, dispatchedId: event.jobId }
           : { job: event.job, jobId: event.jobId, attempt: event.attempt };
 
+      const shown = encrypted && event instanceof JobFailed ? withoutValues(event.job, error) : error;
+
       guardedLog(() =>
         this.#deps.logger
           .child(bindings)
-          .warn(`A listener of ${event.constructor.name} failed: ${this.#redactor.text(messageOf(error))}`),
+          .warn(`A listener of ${event.constructor.name} failed: ${this.#redactor.text(messageOf(shown))}`),
       );
     }
   }
