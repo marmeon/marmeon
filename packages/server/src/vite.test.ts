@@ -363,6 +363,8 @@ describe('createViteDevRenderer', () => {
       '.env.production': 'KEY=secret',
       'bootstrap/client.ts': 'export {};',
       'public/robots.txt': 'User-agent: *',
+      'modules/demo/migrations/0001.sql': 'select 1;',
+      'config/app.ts': 'export default {};',
     };
 
     for (const [path, content] of Object.entries(files)) {
@@ -388,6 +390,12 @@ describe('createViteDevRenderer', () => {
       ]) {
         expect(await status(path), path).toBe(403);
       }
+
+      // Server files, which `server.fs.deny` does not list.
+      expect(await status('/modules/demo/migrations/0001.sql')).toBe(403);
+      expect((await fetch(`http://127.0.0.1:${port}/config/app.ts`, { headers: { 'sec-fetch-dest': 'document' } })).status).toBe(
+        403,
+      );
 
       // Vite's own deny list stays in force.
       expect(await status('/.env')).toBe(403);

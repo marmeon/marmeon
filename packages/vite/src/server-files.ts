@@ -4,6 +4,7 @@ import type { Plugin } from 'vite';
 import { fileOf, inlinedServerFiles, inlineLimit, type Seen } from './inlined-files.ts';
 import { readings, serverCode, walkFiles, type ServerCode } from './server-code.ts';
 import type { ServerImportsOptions } from './server-imports.ts';
+import { refuseServerFiles } from './server-requests.ts';
 
 /** What each wrapped `assetsInlineLimit` has let Vite inline. */
 const wrappers = new WeakMap<object, Seen>();
@@ -11,7 +12,8 @@ const wrappers = new WeakMap<object, Seen>();
 /**
  * `marmeon:server-files` — refuses a build that writes a server file to the browser's assets, whatever named the file: every
  * asset of a client environment is judged by the files it came from, and what the build inlines by its content. It also
- * refuses a `publicDir` that holds a server file. See docs/vite.md#server-code-in-the-browser.
+ * refuses a `publicDir` that holds a server file, and the dev server's requests for one. See
+ * docs/vite.md#server-code-in-the-browser.
  */
 export function serverFiles(options: Pick<ServerImportsOptions, 'serverModules'>): Plugin {
   let code: ServerCode | undefined;
@@ -49,7 +51,8 @@ export function serverFiles(options: Pick<ServerImportsOptions, 'serverModules'>
 
       // A worker's build reads the same objects as the app's, so it finds the limit wrapped and shares what was seen.
       for (const environment of Object.values(config.environments)) {
-        if (environment.consumer !== 'client') continue;
+        // A server environment of the dev server inlines into what it renders, and so into the document.
+        if (building && environment.consumer !== 'client') continue;
         const { build } = environment;
         const wrapped = typeof build.assetsInlineLimit === 'function' ? wrappers.get(build.assetsInlineLimit) : undefined;
 
@@ -63,6 +66,10 @@ export function serverFiles(options: Pick<ServerImportsOptions, 'serverModules'>
         wrappers.set(limit, seen);
         build.assetsInlineLimit = limit;
       }
+    },
+    configureServer(server) {
+      // In the body, not in a returned function: before every file middleware of Vite.
+      server.middlewares.use(refuseServerFiles(server, () => code!));
     },
     transform: {
       // Before `new URL()` is rewritten.
