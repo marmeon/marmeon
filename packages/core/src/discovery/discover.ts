@@ -24,7 +24,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { isBuiltin } from 'node:module';
-import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse as parsePath, relative, resolve as resolvePath, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DeclarationReader, type Location, type ParamInfo } from './declarations.ts';
 import { DiscoveryError } from './error.ts';
@@ -1563,6 +1563,53 @@ function untrustedMessage(name: string, bound: LookupBound, untrusted: { at: str
       : 'whoever can write there can change the code the app runs, so discovery does not load it';
 
   return `${name} lies in ${shownFolder(bound, untrusted.at)}, ${distrustReason(untrusted.because)}: ${effect}. Make the folder readable, writable only by you, and owned by you, root or the owner of the app, or install the package elsewhere.`;
+}
+
+/**
+ * Why discovery would not load the package `name` from its real folder `dir` for the app at `root`: the K7 error of the start, or
+ * `undefined` when every folder passes. It judges `dir` and, for an entry `node_modules/<name>` above the app's workspace, where the
+ * start never looks, the folder that holds the entry: a link there can lead anywhere. A folder it cannot look into and an entry that
+ * does not lead to `dir` are refusals. For a command that imports a package itself: ask right before the import, because the start judges only what it
+ * loads itself (a listed package with a `marmeon` field, the home of an injected class), and no listed package with `discover: false`.
+ */
+export function packageFolderRefusal(name: string, dir: string, root: string): DiscoveryError | undefined {
+  const bound: LookupBound = { app: realRoot(root), limit: workspaceRoot(root) };
+  let untrusted: ReturnType<typeof untrustedPackageFolder>;
+
+  try {
+    for (const folder of [...entryFolders(name, dir, bound), dir]) {
+      untrusted = untrustedPackageFolder(folder, bound);
+      if (untrusted) break;
+    }
+  } catch (error) {
+    const { code = 'unknown', dir: at = dir } = error as NodeJS.ErrnoException & { dir?: string };
+
+    untrusted = { at, because: { kind: 'unreadable', code } };
+  }
+
+  return untrusted && new DiscoveryError(untrustedMessage(name, bound, untrusted));
+}
+
+/**
+ * The real folders to judge for the entry `node_modules/<name>` Node finds from the app, which leads to `dir`: the one that holds it, and
+ * the one that holds each link among its `node_modules` and `@scope` folders. None for an entry in the workspace, which the start does not
+ * judge either. A link that leads through further links is judged by its ends only. Throws when the entry does not lead to `dir`.
+ */
+function entryFolders(name: string, dir: string, { app, limit }: LookupBound): string[] {
+  const entry = nodeModulesWithin(name, app, parsePath(app).root, { withStop: true });
+
+  if (entry?.dir !== dir) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT', dir });
+  const { at } = entry;
+
+  if (isInside(limit, at)) return [];
+  const folders = [realpathSync.native(dirname(at))];
+  let part = dirname(at);
+
+  for (let left = name.split('/').length; left > 0; left--, part = dirname(part)) {
+    if (lstatSync(part).isSymbolicLink()) folders.push(realpathSync.native(dirname(part)));
+  }
+
+  return folders;
 }
 
 /** Why a folder is not trusted, as the end of a sentence about it: it starts with `which` or `whose`, as in `which everyone can write to`. */

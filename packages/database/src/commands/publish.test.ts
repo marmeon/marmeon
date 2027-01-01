@@ -3102,3 +3102,482 @@ describe('marmeon publish: the record of what it published', () => {
     });
   });
 });
+
+describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'a package in a folder discovery would not load from',
+  () => {
+    const NAME = '@acme/perm';
+    const refusal = (folder = '../store', name = NAME) =>
+      `[marmeon:K7] ${name} lies in ${folder}, which everyone can write to: whoever can write there can change the code the app runs, so discovery does not load it. Make the folder readable, writable only by you, and owned by you, root or the owner of the app, or install the package elsewhere.`;
+    const open = (dir: string, mode = 0o777) => {
+      chmodSync(dir, mode);
+      onTestFinished(() => chmodSync(dir, 0o755));
+    };
+    const marking = (marker: string) =>
+      `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\n`;
+
+    /** `<top>/app` with `name` linked into its node_modules from `<top>/store`; its entry writes `marker` when it runs. */
+    function linkedApp(
+      setup: {
+        declare?: boolean;
+        providers?: string[];
+        name?: string;
+        module?: string;
+        files?: Record<string, string>;
+      } = {},
+    ) {
+      const { name = NAME, files = PERM_FILES, ...rest } = setup;
+      const top = realpathSync(tempDir('marmeon-publish-folder-'));
+      const app = join(top, 'app');
+      const store = join(top, 'store');
+      const marker = join(top, 'loaded');
+      const pkg = join(store, 'node_modules', name);
+
+      mkdirSync(dirname(join(app, 'node_modules', name)), { recursive: true });
+      mkdirSync(join(app, 'bootstrap'));
+      writeFileSync(
+        join(app, 'bootstrap/app.ts'),
+        "import { defineApplication } from '@marmeon/core';\n\nexport default defineApplication({ root: '', modules: [] });\n",
+      );
+      writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'app', dependencies: { [name]: '1.0.0' } }));
+      install(store, name, files, { ...rest, dependency: false, entry: marking(marker) });
+      symlinkSync(pkg, join(app, 'node_modules', name), 'dir');
+      const own = providerClasses.get(pkg);
+
+      return { top, app, store, marker, pkg, more: own ? [own] : [] };
+    }
+
+    const run = (
+      fixture: { app: string; more: readonly ServiceProviderClass[] },
+      args: string[] = [NAME],
+      options: Record<string, unknown> = {},
+    ) => publish(fixture.app, args, options, fakePrompt(false), fixture.more);
+
+    it('does not import the entry of a package linked from a folder everyone can write to, and refuses with K7', async () => {
+      const clean = linkedApp();
+
+      expect((await run(clean)).code).toBe(0);
+      expect(existsSync(clean.marker)).toBe(true);
+
+      const fixture = linkedApp();
+
+      open(fixture.store);
+      const { code, lines } = await run(fixture);
+
+      expect(existsSync(fixture.marker)).toBe(false);
+      expect(code).toBe(1);
+      expect(lines).toEqual([`✗ ${refusal()}`]);
+      expect(written(fixture.app)).toEqual([]);
+
+      // Without a package the list names it, and ends as for any other refusal.
+      const listed = await run(fixture, []);
+
+      expect(listed.code).toBe(0);
+      expect(listed.lines).toContain(`${NAME} — refused`);
+      expect(listed.lines).toContain(`  ${refusal()}`);
+      expect(listed.lines.filter((line) => line.includes('does not claim'))).toEqual([]);
+      expect(existsSync(fixture.marker)).toBe(false);
+    });
+
+    it('does not import the entry when only a declaration that cannot be read makes it look', async () => {
+      const broken = () => providerClass('BrokenServiceProvider', { from: 'nope', module: 'x' });
+      const clean = linkedApp({ declare: false, providers: ['X'] });
+
+      await run({ app: clean.app, more: [broken()] });
+      expect(existsSync(clean.marker)).toBe(true);
+
+      const fixture = linkedApp({ declare: false, providers: ['X'] });
+
+      open(fixture.store);
+      const { code, lines } = await run({ app: fixture.app, more: [broken()] });
+
+      expect(existsSync(fixture.marker)).toBe(false);
+      expect(code).toBe(1);
+      expect(lines).toContain(`✗ ${refusal()}`);
+      expect(written(fixture.app)).toEqual([]);
+    });
+
+    it('does not import a package above the workspace that a lockfile further up reaches', async () => {
+      const above = () => {
+        const top = realpathSync(tempDir('marmeon-publish-folder-'));
+        const app = join(top, 'ws/app');
+        const marker = join(top, 'loaded');
+        const pkg = join(top, 'node_modules', NAME);
+
+        mkdirSync(join(app, 'bootstrap'), { recursive: true });
+        writeFileSync(
+          join(app, 'bootstrap/app.ts'),
+          "import { defineApplication } from '@marmeon/core';\n\nexport default defineApplication({ root: '', modules: [] });\n",
+        );
+        writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'app', dependencies: { [NAME]: '1.0.0' } }));
+        writeFileSync(join(top, 'pnpm-lock.yaml'), '');
+        writeFileSync(join(top, 'ws/pnpm-workspace.yaml'), '');
+        install(top, NAME, PERM_FILES, { dependency: false, entry: marking(marker) });
+
+        return { app, marker, pkg, more: [] };
+      };
+      const clean = above();
+
+      expect((await run(clean)).code).toBe(0);
+      expect(existsSync(clean.marker)).toBe(true);
+
+      const fixture = above();
+
+      open(fixture.pkg);
+      const { code, lines } = await run(fixture);
+
+      expect(existsSync(fixture.marker)).toBe(false);
+      expect(code).toBe(1);
+      expect(lines).toEqual([`✗ ${refusal('../../node_modules/@acme/perm')}`]);
+      expect(written(fixture.app)).toEqual([]);
+    });
+
+    it('does not import a package a link in an open node_modules further up leads to, clean as its folder is', async () => {
+      const planted = () => {
+        const top = realpathSync(tempDir('marmeon-publish-folder-'));
+        const app = join(top, 'ws/app');
+        const marker = join(top, 'loaded');
+        const pkg = join(top, 'clean/node_modules', NAME);
+
+        mkdirSync(join(app, 'bootstrap'), { recursive: true });
+        writeFileSync(
+          join(app, 'bootstrap/app.ts'),
+          "import { defineApplication } from '@marmeon/core';\n\nexport default defineApplication({ root: '', modules: [] });\n",
+        );
+        writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'app', dependencies: { [NAME]: '1.0.0' } }));
+        writeFileSync(join(top, 'pnpm-lock.yaml'), '');
+        writeFileSync(join(top, 'ws/pnpm-workspace.yaml'), '');
+        mkdirSync(join(top, 'clean'));
+        writeFileSync(join(top, 'clean/package.json'), JSON.stringify({ dependencies: {} }));
+        install(join(top, 'clean'), NAME, PERM_FILES, { dependency: false, entry: marking(marker) });
+        mkdirSync(join(top, 'node_modules/@acme'), { recursive: true });
+        symlinkSync(pkg, join(top, 'node_modules', NAME), 'dir');
+
+        return { top, app, marker, more: [providerClasses.get(pkg)!] };
+      };
+      const clean = planted();
+
+      expect((await run(clean)).code).toBe(0);
+      expect(existsSync(clean.marker)).toBe(true);
+
+      const fixture = planted();
+
+      open(join(fixture.top, 'node_modules'));
+      const { code, lines } = await run(fixture);
+
+      expect(existsSync(fixture.marker)).toBe(false);
+      expect(code).toBe(1);
+      expect(lines).toEqual([`✗ ${refusal('../../node_modules')}`]);
+      expect(written(fixture.app)).toEqual([]);
+    });
+
+    it('--check fails for a package the app publishes from once its folder is open', async () => {
+      const fixture = linkedApp();
+      const providers = fixture.more;
+
+      expect((await run(fixture)).code).toBe(0);
+      expect((await run(fixture, [NAME], { check: true })).code).toBe(0);
+      const migrations = join(fixture.app, 'modules/permissions/migrations');
+
+      rmSync(join(migrations, readdirSync(migrations).sort()[1]!));
+      open(fixture.store);
+      for (const args of [[NAME], []]) {
+        const { code, lines } = await run(fixture, args, { check: true });
+
+        expect(lines.join('\n')).toContain(refusal());
+        expect(code).toBe(1);
+      }
+
+      const check = new PackageMigrationsCheck({ root: fixture.app, providers } as unknown as Application);
+
+      expect(await check.handle()).toContainEqual(expect.objectContaining({ severity: 'error', message: refusal() }));
+    });
+
+    it('--accept refuses with K7', async () => {
+      const clean = linkedApp();
+
+      await run(clean, [NAME], { accept: true });
+      expect(existsSync(clean.marker)).toBe(true);
+
+      const fixture = linkedApp();
+
+      open(fixture.store);
+      const { code, lines } = await run(fixture, [NAME], { accept: true });
+
+      expect(existsSync(fixture.marker)).toBe(false);
+      expect(code).toBe(1);
+      expect(lines).toEqual([`✗ ${refusal()}`]);
+    });
+
+    describe('a package of the framework, whose own command wrote its tables', () => {
+      const QUEUE = '@marmeon/queue';
+      const refused = `✗ ${refusal('../store', QUEUE)}`;
+      const queue = () =>
+        linkedApp({
+          name: QUEUE,
+          module: 'system',
+          files: {
+            'stubs/migrations/create_jobs_table.ts': STUB('queue'),
+            'stubs/migrations/create_failed_jobs_table.ts': STUB('queue'),
+          },
+        });
+      /** The first of the two migrations in `modules/system`, as `make:*-table` leaves it: nothing records it. */
+      const withOneMigration = (app: string) => {
+        mkdirSync(join(app, 'modules/system/migrations'), { recursive: true });
+        writeFileSync(join(app, 'modules/system/migrations/2026_01_01_000000_create_jobs_table.ts'), STUB('queue'));
+      };
+      const checkOf = (app: string, providers: readonly ServiceProviderClass[]) =>
+        new PackageMigrationsCheck({ root: app, providers } as unknown as Application).handle();
+
+      it('--check and the check fail for it once its folder is open', async () => {
+        const clean = queue();
+
+        withOneMigration(clean.app);
+        expect((await run(clean, [], { check: true })).lines.join()).toContain(`${QUEUE} lacks 1`);
+        expect(existsSync(clean.marker)).toBe(true);
+
+        const fixture = queue();
+
+        withOneMigration(fixture.app);
+        open(fixture.store);
+        const { code, lines } = await run(fixture, [], { check: true });
+
+        expect(lines).toEqual([refused]);
+        expect(code).toBe(1);
+        expect(await checkOf(fixture.app, fixture.more)).toContainEqual(
+          expect.objectContaining({ severity: 'error', message: refusal('../store', QUEUE) }),
+        );
+        expect(existsSync(fixture.marker)).toBe(false);
+      });
+
+      it('--check passes over it while the app has none of its migrations', async () => {
+        const fixture = queue();
+
+        open(fixture.store);
+        const { code, lines } = await run(fixture, [], { check: true });
+
+        expect(lines).toEqual(['✓ Every package you publish from has its migrations in your app']);
+        expect(code).toBe(0);
+        // The refusal is there all the same: the list names it.
+        expect((await run(fixture, [])).lines).toContain(`  ${refusal('../store', QUEUE)}`);
+        expect(existsSync(fixture.marker)).toBe(false);
+      });
+
+      /** A declaration of a directory the package does not have, so the names of its migrations cannot be told. */
+      const missingDirectory = (fixture: { pkg: string }) =>
+        providerClass('MissingServiceProvider', { from: pathToFileURL(join(fixture.pkg, 'stubs/nope')), module: 'other' });
+
+      it('--check fails for it when the names of its migrations cannot be told', async () => {
+        const fixture = queue();
+        const more = [...fixture.more, missingDirectory(fixture)];
+
+        open(fixture.store);
+        const { code, lines } = await run({ app: fixture.app, more }, [], { check: true });
+
+        expect(lines).toEqual([refused]);
+        expect(code).toBe(1);
+        expect(existsSync(fixture.marker)).toBe(false);
+      });
+
+      it('--check passes over it while the app has none of the migrations two declarations name', async () => {
+        const fixture = queue();
+        const { from } = (fixture.more[0] as unknown as { migrations: { from: URL } }).migrations;
+        const second = providerClass('SecondServiceProvider', { from, module: 'other' });
+
+        open(fixture.store);
+        const { code, lines } = await run({ app: fixture.app, more: [...fixture.more, second] }, [], { check: true });
+
+        expect(lines).toEqual(['✓ Every package you publish from has its migrations in your app']);
+        expect(code).toBe(0);
+        expect(existsSync(fixture.marker)).toBe(false);
+      });
+
+      it.each([
+        ['cannot be read', (file: string) => chmodSync(file, 0o000)],
+        ['holds only line breaks', (file: string) => writeFileSync(file, '\n'.repeat(1 << 20))],
+      ])('takes the names without the contents: a migration file that %s changes nothing', async (_label, spoil) => {
+        const spoiled = () => {
+          const fixture = queue();
+          const directory = join(fixture.pkg, 'stubs/migrations');
+
+          spoil(join(directory, readdirSync(directory).sort()[1]!));
+          open(fixture.store);
+
+          return fixture;
+        };
+        const unused = spoiled();
+
+        expect((await run(unused, [], { check: true })).code).toBe(0);
+        const used = spoiled();
+
+        withOneMigration(used.app);
+        expect(await run(used, [], { check: true })).toEqual({ code: 1, lines: [refused] });
+        expect(existsSync(used.marker)).toBe(false);
+      });
+
+      it('reports a marmeon-stubs.json that cannot be read when the names cannot be told', async () => {
+        const fixture = queue();
+
+        writeFileSync(join(fixture.app, STUB_MANIFEST), '{');
+        open(fixture.store);
+        const { code, lines } = await run({ app: fixture.app, more: [missingDirectory(fixture)] }, [], { check: true });
+
+        expect(lines).toContainEqual(expect.stringMatching(/^✗ .*marmeon-stubs\.json/));
+        expect(lines).toContain(refused);
+        expect(code).toBe(1);
+        expect(existsSync(fixture.marker)).toBe(false);
+      });
+
+      it('says nothing of a marmeon-stubs.json that cannot be read when no declaration names a migration', async () => {
+        const fixture = linkedApp({ name: QUEUE, declare: false, providers: ['X'] });
+        const broken = providerClass('BrokenServiceProvider', { from: 'nope', module: 'x' });
+
+        writeFileSync(join(fixture.app, STUB_MANIFEST), '{');
+        open(fixture.store);
+        const { code, lines } = await run({ app: fixture.app, more: [broken] }, [], { check: true });
+
+        expect(lines.filter((line) => line.includes(STUB_MANIFEST))).toEqual([]);
+        expect(code).toBe(0);
+        expect((await run({ app: fixture.app, more: [broken] }, [])).lines).toContain(`  ${refusal('../store', QUEUE)}`);
+        expect(existsSync(fixture.marker)).toBe(false);
+      });
+
+      it('--check fails for it when its directory of migrations has been emptied', async () => {
+        const fixture = queue();
+        const directory = join(fixture.pkg, 'stubs/migrations');
+
+        for (const file of readdirSync(directory)) rmSync(join(directory, file));
+        withOneMigration(fixture.app);
+        open(fixture.store);
+        expect(await run(fixture, [], { check: true })).toEqual({ code: 1, lines: [refused] });
+        expect(existsSync(fixture.marker)).toBe(false);
+      });
+
+      it('reports a marmeon-stubs.json that cannot be read when it is the only package', async () => {
+        const fixture = queue();
+
+        writeFileSync(join(fixture.app, STUB_MANIFEST), '{');
+        open(fixture.store);
+        const { code, lines } = await run(fixture, [], { check: true });
+
+        expect(lines).toEqual([expect.stringMatching(/^✗ .*marmeon-stubs\.json/)]);
+        expect(code).toBe(1);
+        expect(await checkOf(fixture.app, fixture.more)).toContainEqual(
+          expect.objectContaining({ severity: 'error', file: STUB_MANIFEST }),
+        );
+        expect(existsSync(fixture.marker)).toBe(false);
+      });
+    });
+
+    it('refuses a package that ships the same migration as a refused one, and writes nothing', async () => {
+      const fixture = linkedApp();
+
+      install(fixture.app, '@acme/other', { 'stubs/migrations/create_permissions_table.ts': STUB('other') }, { module: 'other' });
+      open(fixture.store);
+      const { code, lines } = await run(fixture, ['@acme/other']);
+
+      expect(lines).toContain(
+        '✗ @acme/other and @acme/perm both ship create_permissions_table — one name is one migration in an app, so they cannot both be published',
+      );
+      expect(code).toBe(1);
+      expect(written(fixture.app)).toEqual([]);
+      expect(existsSync(fixture.marker)).toBe(false);
+    });
+
+    it('keeps the names of a refused package that two declarations point into, so a shared name still refuses', async () => {
+      const files = { 'stubs/migrations/create_grants_table.ts': STUB('grants') };
+      const fixture = linkedApp({ name: '@acme/two', module: 'two', files });
+      const { from } = (fixture.more[0] as unknown as { migrations: { from: URL } }).migrations;
+      const more = [...fixture.more, providerClass('StrayServiceProvider', { from, module: 'stray' })];
+      const refusedPair =
+        '@acme/one and @acme/two both ship create_grants_table — one name is one migration in an app, so they cannot both be published';
+
+      install(fixture.app, '@acme/one', files, { module: 'one' });
+      expect((await publish(fixture.app, ['@acme/one'])).code).toBe(0);
+      open(fixture.store);
+
+      const check = await run({ app: fixture.app, more }, [], { check: true });
+
+      expect(check.lines).toContain(`✗ ${refusedPair}`);
+      expect(check.code).toBe(1);
+      expect(
+        await new PackageMigrationsCheck({
+          root: fixture.app,
+          providers: providersOf(fixture.app, more),
+        } as unknown as Application).handle(),
+      ).toContainEqual(expect.objectContaining({ severity: 'error', message: refusedPair }));
+
+      const migrations = join(fixture.app, 'modules/one/migrations');
+
+      rmSync(join(migrations, readdirSync(migrations)[0]!));
+      const before = written(fixture.app);
+      const again = await run({ app: fixture.app, more }, ['@acme/one']);
+
+      expect(again.lines).toContain(`✗ ${refusedPair}`);
+      expect(again.code).toBe(1);
+      expect(written(fixture.app)).toEqual(before);
+      expect(existsSync(fixture.marker)).toBe(false);
+    });
+
+    it('imports a package in an open folder inside the node_modules of the app, as the start does', async () => {
+      const marker = join(tempDir('marmeon-publish-folder-'), 'loaded');
+      const root = makeApp({ entry: marking(marker) });
+
+      open(join(root, 'node_modules/@acme/perm'));
+      expect((await publish(root)).code).toBe(0);
+      expect(existsSync(marker)).toBe(true);
+    });
+
+    it('imports a package from a store only the group may write to', async () => {
+      const fixture = linkedApp();
+
+      open(fixture.store, 0o775);
+      expect((await run(fixture)).code).toBe(0);
+      expect(existsSync(fixture.marker)).toBe(true);
+    });
+
+    it('says nothing about a dependency in an open folder that it does not import', async () => {
+      const top = realpathSync(tempDir('marmeon-publish-folder-'));
+      const store = join(top, 'store');
+      const root = makeApp();
+      const marker = join(top, 'loaded');
+
+      mkdirSync(store);
+      writeFileSync(join(store, 'package.json'), JSON.stringify({ dependencies: {} }));
+      install(store, '@acme/other', {}, { declare: false, dependency: false, entry: marking(marker) });
+      const without = await publish(root, [], {});
+
+      symlinkSync(join(store, 'node_modules/@acme/other'), join(root, 'node_modules/@acme/other'), 'dir');
+      const json = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+
+      json.dependencies['@acme/other'] = '1.0.0';
+      writeFileSync(join(root, 'package.json'), JSON.stringify(json));
+      open(store);
+      expect(await publish(root, [], {})).toEqual(without);
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it('still writes what the command of a package in an open folder publishes for it', async () => {
+      const top = realpathSync(tempDir('marmeon-publish-folder-'));
+      const root = makeApp({ name: '@acme/other' });
+      const store = join(top, 'store');
+      const pkg = join(store, 'node_modules/@marmeon/a');
+
+      mkdirSync(store);
+      writeFileSync(join(store, 'package.json'), JSON.stringify({ dependencies: {} }));
+      install(store, '@marmeon/a', { 'stubs/migrations/create_a_table.ts': STUB('a') }, { module: 'system', dependency: false });
+      open(store);
+      const push = () => {};
+      const output = { success: push, warn: push, error: push, line: push };
+      const code = await publishOwnMigrations(
+        { root, args: [], options: {}, output } as unknown as CommandInput,
+        pathToFileURL(`${pkg}/`),
+        providerClasses.get(pkg)!,
+        [],
+      );
+
+      expect(code).toBe(0);
+      expect(readdirSync(join(root, 'modules/system/migrations'))).toHaveLength(1);
+    });
+  },
+);

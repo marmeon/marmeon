@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -14,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import type { Application, ServiceProviderClass } from '@marmeon/core';
 import { stubHash } from '@marmeon/core/internal';
 import type { CommandInput } from 'marmeon';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { tree } from '../../../../scripts/test/link-refusal.js';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import { DE, EN, installLangPackage } from '../__fixtures__/lang-packages.ts';
@@ -442,3 +443,69 @@ describe('publish --only=lang without a package', () => {
     expect(read(app.root, 'lang/marmeon/de.ts')).toBe(DE);
   });
 });
+
+describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'publish --only=lang: a package in a folder discovery would not load from',
+  () => {
+    const K7 =
+      '✗ [marmeon:K7] @marmeon/i18n lies in ../store, which everyone can write to: whoever can write there can change the code the app runs, so discovery does not load it. Make the folder readable, writable only by you, and owned by you, root or the owner of the app, or install the package elsewhere.';
+    /** `<top>/app` with `@marmeon/i18n` linked from `<top>/store`; its entry writes `marker` when it runs. */
+    const linked = (extra: Parameters<typeof installLangPackage>[3] = {}) => {
+      const top = realpathSync(tempDir('marmeon-publish-lang-folder-'));
+      const root = join(top, 'app');
+      const store = join(top, 'store');
+      const marker = join(top, 'loaded');
+
+      mkdirSync(join(root, 'node_modules/@marmeon'), { recursive: true });
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', dependencies: { '@marmeon/i18n': '1.2.3' } }));
+      const { dir, Provider } = installLangPackage(store, '@marmeon/i18n', FILES, { ...extra, dependency: false });
+      const entry = readFileSync(join(dir, 'index.js'), 'utf8');
+
+      writeFileSync(
+        join(dir, 'index.js'),
+        `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\n${entry}`,
+      );
+      symlinkSync(dir, join(root, 'node_modules/@marmeon/i18n'), 'dir');
+
+      return { root, store, marker, providers: [Provider] };
+    };
+    const open = (dir: string) => {
+      chmodSync(dir, 0o777);
+      onTestFinished(() => chmodSync(dir, 0o755));
+    };
+
+    it('does not import @marmeon/i18n from a folder everyone can write to, and refuses with K7', async () => {
+      const clean = linked();
+
+      expect((await publish(clean)).code).toBe(0);
+      expect(existsSync(clean.marker)).toBe(true);
+
+      const app = linked();
+
+      open(app.store);
+      const { code, lines } = await publish(app);
+
+      expect(existsSync(app.marker)).toBe(false);
+      expect(code).toBe(1);
+      expect(lines).toEqual([K7]);
+      expect(existsSync(join(app.root, 'lang'))).toBe(false);
+    });
+
+    it('does not import it when only a declaration that cannot be read makes it look', async () => {
+      const unreadable = { publishes: () => ({ lang: 'nope' }), json: { marmeon: { providers: ['X'] } } };
+      const clean = linked(unreadable);
+
+      await publish(clean);
+      expect(existsSync(clean.marker)).toBe(true);
+
+      const app = linked(unreadable);
+
+      open(app.store);
+      const { code, lines } = await publish(app);
+
+      expect(existsSync(app.marker)).toBe(false);
+      expect(lines).toContain(K7);
+      expect(code).toBe(1);
+    });
+  },
+);

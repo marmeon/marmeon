@@ -822,7 +822,7 @@ describe('the jobs a provider lists in a tinker session', () => {
       expect(secondCopies(current, NAME)).toEqual([line('acme', '1.0.0').slice(2)]);
     });
 
-    it('counts the copy a package resolves from its real directory as a second one, next to the copy tinker loads through a symlinked root', async () => {
+    it("takes the copy above the real path of a symlinked app root as the app's, as tinker does, not the one beside the link", async () => {
       const top = realpathSync(tempDir('marmeon-tinker-release-'));
       const release = join(top, 'releases/42');
 
@@ -835,7 +835,12 @@ describe('the jobs a provider lists in a tinker session', () => {
       put(join(top, 'node_modules/@marmeon/database'), { name: NAME, version: '1.0.0' });
       put(join(top, 'releases/node_modules/@marmeon/database'), { name: NAME, version: '1.0.1' });
       symlinkSync(release, join(top, 'current'), 'dir');
-      expect(secondCopies(join(top, 'current'), NAME)).toEqual([line('@marmeon/auth', '1.0.1').slice(2)]);
+      // Every import of the app resolves from `releases/42`, so the copy in `<top>/node_modules` is nobody's.
+      expect(secondCopies(join(top, 'current'), NAME)).toEqual([]);
+      put(join(release, 'node_modules/@marmeon/auth/node_modules/@marmeon/database'), { name: NAME, version: '1.0.2' });
+      expect(secondCopies(join(top, 'current'), NAME)).toEqual([
+        line('@marmeon/auth', '1.0.2').slice(2).replace('has 1.0.0', 'has 1.0.1'),
+      ]);
     });
 
     it('never follows a dependency key that is no package name', async () => {
@@ -1416,3 +1421,231 @@ describe('the database line of the tinker banner', () => {
     );
   });
 });
+
+describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'a package of the app in a folder discovery would not load from',
+  () => {
+    const open = (dir: string) => {
+      chmodSync(dir, 0o777);
+      onTestFinished(() => chmodSync(dir, 0o755));
+    };
+
+    /**
+     * An app at `<top>/app` that lists `@marmeon/<name>`, installed by `place`. Its entry writes `marker` when it runs and exports
+     * `entry`, a class the test binds without importing the package.
+     */
+    async function fixture(
+      name: 'queue' | 'database',
+      entry: 'Queue' | 'Connections',
+      place: 'above' | 'linked' | 'inside' | 'planted',
+      options: { open: boolean; discover?: boolean; files?: Record<string, string> },
+    ) {
+      const top = realpathSync(tempDir('marmeon-tinker-folder-'));
+      const root = join(top, 'app');
+      const marker = join(top, 'loaded');
+      const calls: string[] = [];
+      // Named like the export: the banner looks a bound key up by that name.
+      const Bound = { [entry]: class {} }[entry]!;
+      const key = `tinker-folder:${top}`;
+
+      (globalThis as Record<string, unknown>)[key] = Bound;
+      mkdirSync(root);
+      writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'app', type: 'module', dependencies: { [`@marmeon/${name}`]: '*' } }),
+      );
+      const at = { above: top, linked: join(top, 'store'), inside: root, planted: join(top, 'store') }[place];
+
+      await installOwnPackage(root, name, [], {
+        at,
+        listed: false,
+        code: `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\nexport const ${entry} = globalThis[${JSON.stringify(key)}];\n`,
+      });
+      if (place === 'linked') {
+        mkdirSync(join(root, 'node_modules/@marmeon'), { recursive: true });
+        symlinkSync(join(at, 'node_modules/@marmeon', name), join(root, 'node_modules/@marmeon', name), 'dir');
+      }
+
+      // A link above the workspace, to a package in a folder of its own: only the folder that holds the link gives it away.
+      if (place === 'planted') {
+        mkdirSync(join(top, 'node_modules/@marmeon'), { recursive: true });
+        symlinkSync(join(at, 'node_modules/@marmeon', name), join(top, 'node_modules/@marmeon', name), 'dir');
+      }
+
+      for (const [path, source] of Object.entries(options.files ?? {})) {
+        mkdirSync(join(root, path, '..'), { recursive: true });
+        writeFileSync(join(root, path), source);
+      }
+
+      if (options.open) {
+        const opened = { above: 'node_modules', planted: 'node_modules', linked: 'store', inside: 'app/node_modules/@marmeon' }[
+          place
+        ];
+
+        open(place === 'inside' ? join(top, opened, name) : join(top, opened));
+      }
+
+      const app = await createApplication(
+        { root, modules: [], ...(options.discover === false ? { discover: false } : {}) },
+        {
+          env: {},
+          override: (container) =>
+            container.instance(Bound, {
+              transaction: async (callback: () => Promise<unknown>) => {
+                calls.push('transaction');
+
+                return callback();
+              },
+            }),
+        },
+      );
+
+      return { app, marker, calls, Bound };
+    }
+
+    const jobs = (tinker: TinkerSession) => tinker.helpers().find((helper) => helper.name === 'jobs')!;
+
+    const K7 = (label: string, pkg: string, folder: string) =>
+      `[marmeon:K7] ${label} is not available: ${pkg} lies in ${folder}, which everyone can write to: whoever can write there can change the code the app runs, so discovery does not load it. Make the folder readable, writable only by you, and owned by you, root or the owner of the app, or install the package elsewhere.`;
+
+    const refusedJobs = async (place: 'above' | 'linked' | 'planted', discover?: boolean) => {
+      const clean = await fixture('queue', 'Queue', place, { open: false, discover });
+      const usable = new TinkerSession(clean.app);
+
+      await usable.open();
+      expect(existsSync(clean.marker)).toBe(true);
+      expect(jobs(usable).available).toBe(true);
+
+      const { app, marker } = await fixture('queue', 'Queue', place, { open: true, discover });
+      const tinker = new TinkerSession(app);
+
+      await tinker.open();
+      expect(existsSync(marker)).toBe(false);
+      expect(jobs(tinker)).toMatchObject({ available: false, problem: 'unloadable' });
+      expect(() => jobs(tinker).value()).toThrow(
+        new Error(K7('jobs', '@marmeon/queue', place === 'linked' ? '../store' : '../node_modules')),
+      );
+    };
+
+    it('never imports a listed package that lies above the workspace in a folder everyone can write to', () =>
+      refusedJobs('above'));
+
+    it('never imports a listed package linked from a folder everyone can write to, with discover: false', () =>
+      refusedJobs('linked', false));
+
+    it('never imports a package a link in an open node_modules above the workspace leads to, clean as its folder is', () =>
+      refusedJobs('planted', false));
+
+    it('does not look for a listed package beside a link the app is reached through', async () => {
+      const top = realpathSync(tempDir('marmeon-tinker-folder-'));
+      const marker = join(top, 'loaded');
+      const real = join(top, 'real/app');
+
+      mkdirSync(real, { recursive: true });
+      mkdirSync(join(top, 'alias'));
+      symlinkSync(real, join(top, 'alias/app'), 'dir');
+      await installOwnPackage(real, 'queue', [], {
+        at: join(top, 'clean'),
+        code: `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\nexport const Queue = class {};\n`,
+      });
+      mkdirSync(join(top, 'alias/node_modules/@marmeon'), { recursive: true });
+      symlinkSync(join(top, 'clean/node_modules/@marmeon/queue'), join(top, 'alias/node_modules/@marmeon/queue'), 'dir');
+      open(join(top, 'alias/node_modules'));
+      const tinker = new TinkerSession(
+        await createApplication({ root: join(top, 'alias/app'), discover: false, modules: [] }, { env: {} }),
+      );
+
+      await tinker.open();
+      expect(existsSync(marker)).toBe(false);
+      expect(jobs(tinker)).toMatchObject({ available: false, problem: 'missing' });
+    });
+
+    it('loads no repository while the database package lies in such a folder, and still lists and completes', async () => {
+      const files = {
+        'modules/shop/UserRepository.ts':
+          "import '@marmeon/database';\nexport class UserRepository { static table = 'users'; query() {} find() {} }\n",
+      };
+      const clean = await fixture('database', 'Connections', 'linked', { open: false, discover: false, files });
+      const usable = new TinkerSession(clean.app);
+
+      await usable.open();
+      expect(await usable.repositoryNames()).toEqual(['users']);
+      expect(existsSync(clean.marker)).toBe(true);
+
+      const { app, marker } = await fixture('database', 'Connections', 'linked', { open: true, discover: false, files });
+      const tinker = new TinkerSession(app);
+      const refusal = new Error(K7('repos', '@marmeon/database', '../store'));
+
+      await tinker.open();
+      await expect(tinker.repositoryNames()).rejects.toThrow(refusal);
+      expect(existsSync(marker)).toBe(false);
+      await expect(tinker.evaluate('repos.users', async () => 'ran')).rejects.toThrow(refusal);
+      const complete = completer(tinker, (line, callback) => callback(null, [['(fallback)'], line]));
+      const run = (line: string) =>
+        new Promise<unknown>((resolve) => complete(line, (error, result) => resolve(error ?? result)));
+
+      expect(await run('repos.')).toEqual(refusal);
+      expect(await run('make(App')).toEqual([['Application'], 'App']);
+      const input = new PassThrough();
+      const output = new PassThrough();
+      let text = '';
+      const listed = Promise.withResolvers<void>();
+
+      output.on('data', (chunk: Buffer) => {
+        text += chunk.toString();
+        if (text.includes('Names (')) listed.resolve();
+      });
+      const done = interactive(tinker, { history: undefined, input, output });
+
+      input.write('.ls\n');
+      await listed.promise;
+      input.end('.exit\n');
+      await done;
+      expect(text).toContain(`Repositories could not be loaded: ${refusal.message}`);
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it('refuses --sandbox for a database package in such a folder, calling no transaction', async () => {
+      const clean = await fixture('database', 'Connections', 'linked', { open: false, discover: false });
+      const usable = new TinkerSession(clean.app, { sandbox: true });
+
+      await usable.open();
+      await usable.close();
+      expect(existsSync(clean.marker)).toBe(true);
+      expect(clean.calls).toEqual(['transaction']);
+
+      const { app, marker, calls } = await fixture('database', 'Connections', 'linked', { open: true, discover: false });
+      const tinker = new TinkerSession(app, { sandbox: true });
+      const refused = await tinker.open().then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      );
+
+      await tinker.close();
+      expect(existsSync(marker)).toBe(false);
+      expect(calls).toEqual([]);
+      expect(refused).toBe(K7('--sandbox', '@marmeon/database', '../store'));
+    });
+
+    it('says in the banner why the bound database of such a folder is not shown', async () => {
+      const { app, marker } = await fixture('database', 'Connections', 'linked', { open: true, discover: false });
+      const tinker = new TinkerSession(app);
+
+      await tinker.open();
+      expect(existsSync(marker)).toBe(false);
+      expect(tinker.databaseWarning()).toBe(
+        "db not shown (@marmeon/database lies in a folder discovery would not load from; make('Connections') may still reach one)",
+      );
+    });
+
+    it('uses a package in an open folder inside the node_modules of the app, as the start does', async () => {
+      const { app, marker } = await fixture('queue', 'Queue', 'inside', { open: true, discover: false });
+      const tinker = new TinkerSession(app);
+
+      await tinker.open();
+      expect(existsSync(marker)).toBe(true);
+      expect(jobs(tinker).available).toBe(true);
+    });
+  },
+);

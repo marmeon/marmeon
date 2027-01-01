@@ -20,6 +20,7 @@ import {
 import type { CommandInput } from 'marmeon';
 import {
   assignMigrations,
+  type FolderRefused,
   migrationDeclarations,
   type PackageMigrationFile,
   type PackageMigrations,
@@ -162,7 +163,16 @@ type Entry =
   | { readonly kind: 'ok'; readonly pkg: Package; readonly manifest: PackageMigrations }
   | { readonly kind: 'none' }
   | { readonly kind: 'absent' }
-  | { readonly kind: 'error'; readonly message: string; readonly pkg?: Package };
+  | {
+      readonly kind: 'error';
+      readonly message: string;
+      readonly pkg?: Package;
+      /**
+       * Set when the package was refused for its folder: `names` are the migrations its declarations name, `unknown` says that a
+       * directory of them cannot be told. Both are empty when no readable declaration points into the package.
+       */
+      readonly folderRefused?: FolderRefused;
+    };
 
 interface Context {
   readonly root: string;
@@ -226,11 +236,12 @@ async function inspect(root: string, providers: readonly ServiceProviderClass[],
   let warnings: string[] = [];
   let failed: string | undefined;
   let results: Awaited<ReturnType<typeof assignMigrations>>['results'] | undefined;
+  let refusedFolders: Awaited<ReturnType<typeof assignMigrations>>['folderRefused'] = new Map();
 
   try {
-    const assigned = await assignMigrations([...installed.values()], declarations);
+    const assigned = await assignMigrations([...installed.values()], declarations, root);
 
-    ({ results } = assigned);
+    ({ results, folderRefused: refusedFolders } = assigned);
     warnings = [...assigned.unclaimed, ...assigned.unattributed];
   } catch (error) {
     // Every package has its own guard inside, so this is a safety net only.
@@ -242,12 +253,16 @@ async function inspect(root: string, providers: readonly ServiceProviderClass[],
   if (results) {
     for (const [name, pkg] of installed) {
       const read = results.get(pkg)!;
+      const folderRefused = refusedFolders.get(pkg);
+      const ships = (migration: string) => shippers.set(migration, [...(shippers.get(migration) ?? []), name]);
 
-      if (!read.ok) entries.set(name, { kind: 'error', message: read.error.message, pkg });
+      // Its migrations still count for the collision check.
+      for (const migration of folderRefused?.names ?? []) ships(migration);
+      if (!read.ok) entries.set(name, { kind: 'error', message: read.error.message, pkg, folderRefused });
       else if (!read.value) entries.set(name, { kind: 'none' });
       else {
         entries.set(name, { kind: 'ok', pkg, manifest: read.value });
-        for (const file of read.value.files) shippers.set(file.name, [...(shippers.get(file.name) ?? []), name]);
+        for (const file of read.value.files) ships(file.name);
       }
     }
   }
@@ -550,7 +565,8 @@ interface Own {
 async function ownEntry(context: Context, own: Own): Promise<Entry> {
   try {
     const pkg: Package = { name: own.name, dir: realpathSync.native(own.dir), json: own.json };
-    const assigned = await assignMigrations([pkg], migrationDeclarations([own.Provider]));
+    // The command of this package is running: its entry is loaded, so its folder is not judged.
+    const assigned = await assignMigrations([pkg], migrationDeclarations([own.Provider]), undefined);
     const read = assigned.results.get(pkg)!;
 
     if (!read.ok) return { kind: 'error', message: read.error.message, pkg };
@@ -698,7 +714,8 @@ export async function planPublish(
 /**
  * Whether the app publishes from the package: `publish` made a module for it, or it is a package of the framework with a
  * migration in `system`, or a file of it that still lies in the app is recorded. A migration of the app that happens to have a
- * name of the package does not make it used.
+ * name of the package does not make it used. A package of the framework refused for its folder whose migration names cannot be told
+ * counts as used.
  */
 function used(context: Context, name: string, entry: Entry): boolean {
   if (ownedModule(context.modules, name) !== undefined) return true;
@@ -715,10 +732,23 @@ function used(context: Context, name: string, entry: Entry): boolean {
   }
 
   // A package of the framework, by its own package.json: the allowlist of specifications is for opening `system`, not for checking it.
-  if (entry.kind !== 'ok' || !name.startsWith('@marmeon/') || entry.pkg.json.name !== name) return false;
+  const folderRefused = entry.kind === 'error' ? entry.folderRefused : undefined;
+  const pkg = entry.kind === 'ok' || entry.kind === 'error' ? entry.pkg : undefined;
 
-  return entry.manifest.files.some((file) => findMigration(context.modules, file.name, SYSTEM_MODULE) !== undefined);
+  if ((entry.kind !== 'ok' && !folderRefused) || !name.startsWith('@marmeon/') || pkg?.json.name !== name) return false;
+  // Names that cannot be told count as used: the check fails closed.
+  if (folderRefused?.unknown) return true;
+  const names = entry.kind === 'ok' ? entry.manifest.files.map((file) => file.name) : folderRefused!.names;
+
+  return names.some((file) => findMigration(context.modules, file, SYSTEM_MODULE) !== undefined);
 }
+
+/** Whether the package of `entry` ships migrations, or may: one refused for its folder with names that cannot be told. */
+const shipsMigrations = (entry: Entry) =>
+  entry.kind === 'ok' ||
+  (entry.kind === 'error' &&
+    entry.folderRefused !== undefined &&
+    (entry.folderRefused.unknown || entry.folderRefused.names.length > 0));
 
 /**
  * Where every installed direct dependency that declares migrations stands in the app, by package name. `warnings` are declarations
@@ -766,9 +796,7 @@ export async function packageStatus(
     statuses,
     warnings: context.warnings,
     manifestError:
-      context.stubs.ok || ![...context.entries.values()].some((entry) => entry.kind === 'ok')
-        ? undefined
-        : context.stubs.error.message,
+      context.stubs.ok || ![...context.entries.values()].some(shipsMigrations) ? undefined : context.stubs.error.message,
   };
 }
 
@@ -998,7 +1026,7 @@ export class PublishCommand {
       return 1;
     }
 
-    const { found, errors, warnings } = await readLangPackages(this.#app.providers, dependencies.installed);
+    const { found, errors, warnings } = await readLangPackages(input.root, this.#app.providers, dependencies.installed);
 
     for (const warning of warnings) output.warn(warning);
 

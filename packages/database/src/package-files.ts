@@ -2,7 +2,7 @@ import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { err, ok, type Result, type ServiceProviderClass } from '@marmeon/core';
-import { belongsTo, withCode } from '@marmeon/core/internal';
+import { belongsTo, packageFolderRefusal, withCode } from '@marmeon/core/internal';
 import {
   discoverable,
   exportedClasses,
@@ -270,11 +270,15 @@ export type PublishingPackage = ProviderPackage & { readonly json: { readonly na
  * real directory that holds the declared directory, and only when one of the classes carrying it is exported by that package's
  * main entry. A package that is not {@link LANG_PACKAGE} (by its own `package.json`) gets a warning and publishes nothing.
  * `warnings` never change a result: declarations a package does not claim, and unreadable ones no package exports.
+ * `app` is the root of the app the packages were looked up for; `undefined` only for a package whose code already runs, which is
+ * not judged. A package whose folder discovery would not load from is an error with code K7 only when its entry would be imported,
+ * which then does not happen.
  * @internal
  */
 export async function assignPublishes(
   packages: readonly PublishingPackage[],
   declarations: readonly PublishDeclaration[],
+  app: string | undefined,
 ): Promise<{ results: Map<ProviderPackage, Result<PackageLang | undefined, PackageFilesError>>; warnings: string[] }> {
   const results = new Map<ProviderPackage, Result<PackageLang | undefined, PackageFilesError>>();
   const warnings: string[] = [];
@@ -323,8 +327,15 @@ export async function assignPublishes(
     if (root === undefined) continue;
     try {
       const here = located.get(pkg) ?? [];
-      const exported =
-        here.length > 0 || (unreadable.length > 0 && discoverable(pkg)) ? await exportedClasses(pkg, root) : undefined;
+      const asked = here.length > 0 || (unreadable.length > 0 && discoverable(pkg));
+      const refused = asked && app !== undefined ? packageFolderRefusal(pkg.name, root, app) : undefined;
+
+      if (refused) {
+        results.set(pkg, err({ kind: 'invalid-package-files', message: refused.message }));
+        continue;
+      }
+
+      const exported = asked ? await exportedClasses(pkg, root) : undefined;
       const exports = (declaration: PublishDeclaration) =>
         exported !== undefined && 'classes' in exported && declaration.classes.some((Provider) => exported.classes.has(Provider));
       const mine = here.filter((declaration) => {

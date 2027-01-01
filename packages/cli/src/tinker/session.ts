@@ -9,10 +9,12 @@ import {
   findPackage,
   importPackage,
   isInside,
+  packageFolderRefusal,
   packageJsonText,
   resolveNodeEntry,
   runtimeConditions,
   withCode,
+  withoutCode,
 } from '@marmeon/core/internal';
 import { Router } from '@marmeon/router';
 import { appListedProviders, providerJobsOf } from '../app-providers.ts';
@@ -44,9 +46,19 @@ type RepositoryClass = (new (...args: any[]) => object) & { readonly table: stri
 
 /**
  * A class or token of the app's own copy of a package — or why there is none: `missing` (the app does not list the package, or it is not
- * installed) or `unloadable` (installed, but its entry leads out of it, does not load or lacks the export).
+ * installed), `unloadable` (installed, but its entry leads out of it, does not load or lacks the export) or `Refused` (discovery
+ * would not load from its folder).
  */
-type Own = Key | 'missing' | 'unloadable';
+type Own = Key | 'missing' | 'unloadable' | Refused;
+
+/** A package whose folder discovery would not load from, with the message that says why. */
+class Refused {
+  readonly message: string;
+
+  constructor(message: string) {
+    this.message = message;
+  }
+}
 
 /** The classes and tokens of the app's own packages the helpers and the sandbox resolve — by identity, never by a name. */
 interface OwnExports {
@@ -81,14 +93,19 @@ function listedDependencies(root: string): Set<string> {
  * app root, which walks `node_modules` directories only — never `NODE_PATH` — and the entry through `exports` under the process's
  * conditions), and only a copy the app lists, never one that only another package depends on. The entry must lie in the package, by its path
  * and by its real path (no `node_modules` of the package below it either), so a package cannot make tinker run another one's code. A class (`Connections`) or a token (`Database`, `Queue`,
- * `Mailer`) of that copy; a class or token of the same name anywhere else is no stand-in. See {@link Own} for the two ways there is none.
+ * `Mailer`) of that copy; a class or token of the same name anywhere else is no stand-in. The folder of the copy is judged before
+ * anything of it is imported. See {@link Own} for the ways there is none.
  */
 async function ownExport(root: string, listed: ReadonlySet<string>, pkg: string, name: string): Promise<Own> {
   if (!listed.has(pkg)) return 'missing';
   try {
-    const found = findPackage(pkg, root);
+    // From the real path, as discovery and Node look: a link the app is reached through has neighbours of its own.
+    const found = findPackage(pkg, realpathSync.native(root));
 
     if (!found) return 'missing';
+    const refused = packageFolderRefusal(pkg, found.dir, root);
+
+    if (refused) return new Refused(refused.message);
     const entry = resolveNodeEntry(found, '.', runtimeConditions());
 
     if (!entry || !belongsTo(resolve(found.dir), resolve(entry))) return 'unloadable';
@@ -295,9 +312,14 @@ export class TinkerSession {
   /**
    * Finds the app's repositories: every `*Repository.ts` under the app root (not in `node_modules`, `dist`, `storage`),
    * imported once; each exported class with `static table` is one. They are named by their table (`repos.users`), or —
-   * where two share a table — by their class name. Their class names join the names `make` and the context know.
+   * where two share a table — by their class name. Their class names join the names `make` and the context know. It rejects and
+   * imports nothing while @marmeon/database lies in a folder discovery would not load from: the repositories import it.
    */
   loadRepositories(): Promise<Map<string, RepositoryClass>> {
+    const connections = this.#resolved?.Connections;
+
+    if (connections instanceof Refused)
+      return Promise.reject(new Error(this.#problem(connections, 'repos', '@marmeon/database', 'Connections')!.message));
     this.#loading ??= this.#findRepositories().then(
       (found) => {
         this.#repositories = found;
@@ -385,7 +407,7 @@ export class TinkerSession {
   /**
    * Resolves the app's own classes and tokens of the helpers and, with `--sandbox`, opens the transaction; call it before anything
    * else — the helpers and the banner refuse until it ran. With `--sandbox` it throws when the app's @marmeon/database cannot be used (not listed,
-   * not loadable, its provider not registered) and when the installed tree holds a second copy of it, or cannot be checked for one.
+   * not loadable, in a folder discovery would not load from, its provider not registered) and when the installed tree holds a second copy of it, or cannot be checked for one.
    */
   async open(): Promise<void> {
     await this.#resolveOwn();
@@ -441,11 +463,14 @@ export class TinkerSession {
     const problem = this.#problem(this.#own().Connections, 'db', '@marmeon/database', 'Connections');
 
     if (!problem || !this.app.container.keys().some((key) => key.name === 'Connections')) return undefined;
-    const reason = {
-      missing: '@marmeon/database is not in your package.json, or not installed',
-      unloadable: '@marmeon/database could not be loaded',
-      unregistered: 'its provider is not registered',
-    }[problem.kind];
+    const reason =
+      this.#own().Connections instanceof Refused
+        ? '@marmeon/database lies in a folder discovery would not load from'
+        : {
+            missing: '@marmeon/database is not in your package.json, or not installed',
+            unloadable: '@marmeon/database could not be loaded',
+            unregistered: 'its provider is not registered',
+          }[problem.kind];
 
     return `db not shown (${reason}; make('Connections') may still reach one)`;
   }
@@ -553,6 +578,8 @@ export class TinkerSession {
     pkg: string,
     name: string,
   ): { readonly kind: 'missing' | 'unloadable' | 'unregistered'; readonly message: string } | undefined {
+    if (key instanceof Refused)
+      return { kind: 'unloadable', message: withCode('K7', `${label} is not available: ${withoutCode(key.message)}`) };
     if (key === 'missing')
       return {
         kind: 'missing',
@@ -575,7 +602,7 @@ export class TinkerSession {
   #connections(): SandboxConnections | undefined {
     const key = this.#own().Connections;
 
-    return typeof key !== 'string' && this.app.container.has(key)
+    return typeof key !== 'string' && !(key instanceof Refused) && this.app.container.has(key)
       ? (this.scope.make(key as Key<SandboxConnections>) as SandboxConnections)
       : undefined;
   }

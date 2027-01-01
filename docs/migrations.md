@@ -1497,9 +1497,10 @@ Both ways do the same: a `make:*-table` command is [`publish`](#publishing-the-m
 writes every migration of the package that your app lacks, with the rules of `publish` (a name that another package ships, a gap
 and the choice of the module), and ends with exit code 0 and "Nothing to publish" when they are all there. It records them in
 `marmeon-stubs.json` as `publish` does, when your `package.json` lists the package and the command runs from the copy in your
-app's `node_modules`. Commit that file with the migration. Two things that stop `publish` are warnings here, and the command still
-writes what your app lacks: a recorded migration the package changed (`D27`; the record keeps the old hash), and a
-`marmeon-stubs.json` that cannot be read or written (the file stays as it is). The package need not be in the `dependencies` or
+app's `node_modules`. Commit that file with the migration. Three things that stop `publish` are warnings here, and the command
+still writes what your app lacks: a recorded migration the package changed (`D27`; the record keeps the old hash), a
+`marmeon-stubs.json` that cannot be read or written (the file stays as it is), and a package in a folder that `publish` refuses
+with `K7` (nothing is recorded). The package need not be in the `dependencies` or
 `devDependencies` of your app: the command comes from it. Without it there, nothing is recorded and `marmeon check` does not look
 at the package. `marmeon publish <package>` also works for every package that [declares its
 migrations](package-tables.md#declaring-the-migrations-a-package-ships).
@@ -1623,5 +1624,7 @@ without following a symlink (a hard link to a file outside the package, which `r
 declaration that a package does not claim, because its provider is not exported from the package's main entry, or that cannot be
 read and no direct dependency exports, is printed as a warning and changes nothing else. One that cannot be read and that a direct
 dependency exports is that package's: `publish` refuses it, and the check fails when the app publishes from the package. Like every command of your app, `marmeon` boots your app first. Read the files of a package you do not know before you run `migrate`: they are code.
+
+Before it imports a package's entry, `publish` judges the package's folder and the folders above it, as [discovery](modules.md#marmeon-discover) does. For a package it finds above your workspace, where discovery does not look, it also judges the `node_modules` folder that holds it. It refuses the package with `K7` when everyone can write to one of them, another user owns it, or it cannot be judged. As in discovery, a package in your app's folder or in your workspace's `node_modules` is not judged. Unlike the start, `publish` also judges with `discover: false` and a package without a `marmeon` field.
 
 An app with a console command named `publish` of its own does not start (K8): rename it.

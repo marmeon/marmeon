@@ -14,6 +14,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,6 +37,7 @@ import {
   distrustReason,
   fileDigest,
   generateManifest,
+  packageFolderRefusal,
   jsEntryOf,
   loadDiscoveredPackages,
   manifestHash,
@@ -1559,6 +1561,167 @@ describe('where discovery looks for packages', () => {
           expect(() => generateManifest({ root, conditions: PROD })).toThrow(K7('pa', '../store/a'));
         },
       );
+
+      it.skipIf(unavailable)('stops the start for a package listed only in devDependencies', () => {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+        const root = stored(top);
+
+        write(root, { name: 'app', type: 'module', devDependencies: { pa: '1.0.0' } });
+        expect(listed(root)).toEqual(['pa']);
+        open(join(top, 'store/a'));
+        expect(() => generateManifest({ root, conditions: PROD })).toThrow(K7('pa', '../store/a'));
+      });
+
+      it.skipIf(unavailable)('packageFolderRefusal gives the error the start throws, and none for a vetted folder', () => {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+        const root = stored(top);
+        const dir = join(top, 'store/a/node_modules/pa');
+
+        expect(packageFolderRefusal('pa', dir, root)).toBeUndefined();
+        open(join(top, 'store/a'), 0o1777);
+        expect(packageFolderRefusal('pa', dir, root)).toBeUndefined();
+        open(join(top, 'store/a'));
+        let thrown: unknown;
+
+        try {
+          generateManifest({ root, conditions: PROD });
+        } catch (error) {
+          thrown = error;
+        }
+
+        expect(packageFolderRefusal('pa', dir, root)?.message).toBe((thrown as Error).message);
+        expect((thrown as Error).message).toMatch(K7('pa', '../store/a'));
+      });
+
+      it.skipIf(unavailable)('packageFolderRefusal trusts up to the workspace of the app, not only the app folder', () => {
+        const ws = join(realpathSync(tempDir('marmeon-bounded-')), 'ws');
+        const root = join(ws, 'apps/web');
+        const inPackages = join(ws, 'packages/x');
+        const inModules = join(ws, 'node_modules/y');
+
+        write(root, { name: 'app' });
+        write(inPackages, { name: '@acme/x' });
+        write(inModules, { name: 'y' });
+        writeFileSync(join(ws, 'pnpm-workspace.yaml'), '');
+        writeFileSync(join(ws, 'pnpm-lock.yaml'), '');
+        mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+        symlinkSync(inPackages, join(root, 'node_modules/@acme/x'), 'dir');
+        open(join(ws, 'packages'));
+        open(inModules);
+        expect(packageFolderRefusal('@acme/x', inPackages, root)?.message).toMatch(K7('@acme/x', '../../packages'));
+        expect(packageFolderRefusal('y', inModules, root)).toBeUndefined();
+      });
+
+      it.skipIf(unavailable)('packageFolderRefusal judges the folder that holds the entry of a link, not only its target', () => {
+        /** An app at `<top>/<holder>/ws/app` and a link `<top>/<holder>/node_modules/@acme/q` to a package in `<top>/clean`. */
+        const planted = (holder = '.') => {
+          const top = realpathSync(tempDir('marmeon-bounded-'));
+          const root = join(top, holder, 'ws/app');
+          const dir = join(top, 'clean/q');
+          const modules = join(top, holder, 'node_modules');
+
+          write(root, { name: 'app' });
+          writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+          write(dir, { name: '@acme/q' });
+          mkdirSync(join(modules, '@acme'), { recursive: true });
+          symlinkSync(dir, join(modules, '@acme/q'), 'dir');
+
+          return { top, root, dir, modules };
+        };
+        const refusal = ({ dir, root }: { dir: string; root: string }) => packageFolderRefusal('@acme/q', dir, root)?.message;
+        const clean = planted();
+
+        expect(refusal(clean)).toBeUndefined();
+        open(clean.modules);
+        expect(refusal(clean)).toMatch(K7('@acme/q', '../../node_modules'));
+
+        const sticky = planted();
+
+        open(sticky.top, 0o1777);
+        expect(refusal(sticky)).toBeUndefined();
+
+        // `node_modules` itself is a link, so who can replace it is who can write the folder that holds it.
+        const linked = planted('holder');
+
+        mkdirSync(join(linked.top, 'kept'));
+        renameSync(linked.modules, join(linked.top, 'kept/node_modules'));
+        symlinkSync(join(linked.top, 'kept/node_modules'), linked.modules, 'dir');
+        expect(refusal(linked)).toBeUndefined();
+        open(join(linked.top, 'holder'));
+        expect(refusal(linked)).toMatch(K7('@acme/q', '../..'));
+
+        const scope = planted();
+
+        mkdirSync(join(scope.top, 'kept'));
+        renameSync(join(scope.modules, '@acme'), join(scope.top, 'kept/@acme'));
+        symlinkSync(join(scope.top, 'kept/@acme'), join(scope.modules, '@acme'), 'dir');
+        expect(refusal(scope)).toBeUndefined();
+        open(scope.modules);
+        expect(refusal(scope)).toMatch(K7('@acme/q', '../../node_modules'));
+
+        // Reached through a link, the app is still looked at from where it lies, as Node does.
+        const aliased = planted('real');
+
+        mkdirSync(join(aliased.top, 'alias'));
+        symlinkSync(aliased.root, join(aliased.top, 'alias/app'), 'dir');
+        open(aliased.modules);
+        expect(refusal({ dir: aliased.dir, root: join(aliased.top, 'alias/app') })).toMatch(K7('@acme/q', '../../node_modules'));
+      });
+
+      it.skipIf(unavailable)('packageFolderRefusal refuses an entry it cannot look at, or that leads elsewhere', () => {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+        const root = join(top, 'app');
+        const dir = join(top, 'clean/q');
+        const scope = join(top, 'node_modules/@acme');
+
+        write(root, { name: 'app' });
+        writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+        write(dir, { name: '@acme/q' });
+        write(join(top, 'clean/other'), { name: '@acme/q' });
+        mkdirSync(scope, { recursive: true });
+        symlinkSync(dir, join(scope, 'q'), 'dir');
+        expect(packageFolderRefusal('@acme/q', dir, root)).toBeUndefined();
+        open(scope, 0o000);
+        expect(packageFolderRefusal('@acme/q', dir, root)?.message).toContain(
+          '@acme/q lies in ../node_modules/@acme/q, whose owner and permissions cannot be read (EACCES)',
+        );
+        chmodSync(scope, 0o755);
+        unlinkSync(join(scope, 'q'));
+        expect(packageFolderRefusal('@acme/q', dir, root)?.message).toContain('cannot be read (ENOENT)');
+        symlinkSync(join(top, 'clean/other'), join(scope, 'q'), 'dir');
+        expect(packageFolderRefusal('@acme/q', dir, root)?.message).toContain('cannot be read (ENOENT)');
+      });
+
+      it.skipIf(unavailable)(
+        'packageFolderRefusal accepts what the start accepts for an entry between the app and its workspace',
+        () => {
+          const ws = join(realpathSync(tempDir('marmeon-bounded-')), 'ws');
+          const root = join(ws, 'apps/web');
+          const dir = join(ws, 'libs/q');
+
+          write(root, { name: 'app', dependencies: { q: '*' } });
+          write(dir, { name: 'q', marmeon: {} });
+          writeFileSync(join(ws, 'pnpm-workspace.yaml'), '');
+          mkdirSync(join(ws, 'apps/node_modules'));
+          symlinkSync(dir, join(ws, 'apps/node_modules/q'), 'dir');
+          open(join(ws, 'apps/node_modules'));
+          expect(listed(root)).toEqual(['q']);
+          expect(packageFolderRefusal('q', dir, root)).toBeUndefined();
+        },
+      );
+
+      it.skipIf(unavailable)("packageFolderRefusal passes a link in the app's own open node_modules to a clean store", () => {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+        const root = join(top, 'app');
+        const dir = join(top, 'clean/q');
+
+        write(root, { name: 'app' });
+        write(dir, { name: 'q' });
+        mkdirSync(join(root, 'node_modules'));
+        symlinkSync(dir, join(root, 'node_modules/q'), 'dir');
+        open(join(root, 'node_modules'));
+        expect(packageFolderRefusal('q', dir, root)).toBeUndefined();
+      });
 
       it.skipIf(unavailable)('stops the start when the folder of the package itself is open', () => {
         const top = realpathSync(tempDir('marmeon-bounded-'));

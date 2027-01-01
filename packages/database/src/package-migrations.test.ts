@@ -485,7 +485,7 @@ describe('readProviderMigrations', () => {
       expect(read.ok && read.value?.module).toBe('things');
       // alone, the evil one gives b nothing
       expect(await readProviderMigrations(b, declare(Evil))).toEqual({ ok: true, value: undefined });
-      const { unclaimed } = await assignMigrations([b], declarations);
+      const { unclaimed } = await assignMigrations([b], declarations, undefined);
 
       expect(unclaimed).toEqual([
         '"EvilAServiceProvider" declares migrations in "stubs/migrations" of @acme/b, which does not claim them: the package does not export that provider at its main entry.',
@@ -501,7 +501,7 @@ describe('readProviderMigrations', () => {
       const declarations = declare(Evil, Legit);
 
       expect(declarations).toHaveLength(2);
-      const { results, unclaimed } = await assignMigrations([b], declarations);
+      const { results, unclaimed } = await assignMigrations([b], declarations, undefined);
       const read = results.get(b)!;
 
       expect(read.ok && read.value?.module).toBe('things');
@@ -525,7 +525,7 @@ describe('readProviderMigrations', () => {
       const declarations = declare(Evil, Legit);
 
       expect(declarations).toHaveLength(2);
-      const { results, unclaimed } = await assignMigrations([b], declarations);
+      const { results, unclaimed } = await assignMigrations([b], declarations, undefined);
 
       expect(asked).toBe(0);
       const read = results.get(b)!;
@@ -550,7 +550,7 @@ describe('readProviderMigrations', () => {
         { from: pathToFileURL(join(tempDir('marmeon-package-migrations-app-'), 'modules/x')), module: 'x' },
         'AppServiceProvider',
       );
-      const { results, unclaimed, passedOver } = await assignMigrations([b], declare(Typo, Own));
+      const { results, unclaimed, passedOver } = await assignMigrations([b], declare(Typo, Own), undefined);
 
       expect(results.get(b)).toEqual({ ok: true, value: undefined });
       expect(unclaimed).toEqual([]);
@@ -577,7 +577,7 @@ describe('readProviderMigrations', () => {
 
       it('is outside it, nothing is imported and nothing claimed', async () => {
         const { pkg, counter } = nested('../outside.mjs', 'main');
-        const { results, unclaimed } = await assignMigrations([pkg], declare(claim(pkg)));
+        const { results, unclaimed } = await assignMigrations([pkg], declare(claim(pkg)), undefined);
 
         expect(counter.imports).toBe(0);
         expect(results.get(pkg)).toEqual({ ok: true, value: undefined });
@@ -588,7 +588,7 @@ describe('readProviderMigrations', () => {
         const { pkg, container, counter } = nested('./index.mjs');
 
         symlinkSync(join(container, 'outside.mjs'), join(pkg.dir, 'index.mjs'));
-        const { unclaimed } = await assignMigrations([pkg], declare(claim(pkg)));
+        const { unclaimed } = await assignMigrations([pkg], declare(claim(pkg)), undefined);
 
         expect(counter.imports).toBe(0);
         expect(unclaimed).toEqual([expect.stringContaining('its entry leads out of the package')]);
@@ -600,7 +600,7 @@ describe('readProviderMigrations', () => {
         mkdirSync(join(pkg.dir, 'node_modules/x'), { recursive: true });
         writeFileSync(join(pkg.dir, 'node_modules/x/index.mjs'), 'globalThis.__entryImports.imports++;\nexport {};\n');
         void container;
-        const { unclaimed } = await assignMigrations([pkg], declare(claim(pkg)));
+        const { unclaimed } = await assignMigrations([pkg], declare(claim(pkg)), undefined);
 
         expect(counter.imports).toBe(0);
         expect(unclaimed).toEqual([expect.stringContaining('its entry leads out of the package')]);
@@ -610,7 +610,7 @@ describe('readProviderMigrations', () => {
         const { pkg } = nested('./index.mjs');
 
         writeFileSync(join(pkg.dir, 'index.mjs'), "throw new Error('broken');\n");
-        const { results, unclaimed } = await assignMigrations([pkg], declare(claim(pkg)));
+        const { results, unclaimed } = await assignMigrations([pkg], declare(claim(pkg)), undefined);
 
         expect(results.get(pkg)).toEqual({ ok: true, value: undefined });
         expect(unclaimed).toEqual([expect.stringContaining('its entry could not be imported')]);
@@ -628,7 +628,7 @@ describe('readProviderMigrations', () => {
 
     entryOf(outer, Provider);
     entryOf(inner, Provider);
-    const { results, unclaimed } = await assignMigrations([outer, inner], declare(Provider));
+    const { results, unclaimed } = await assignMigrations([outer, inner], declare(Provider), undefined);
 
     expect(results.get(outer)).toEqual({ ok: true, value: undefined });
     const read = results.get(inner)!;

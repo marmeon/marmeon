@@ -29,14 +29,15 @@ export interface LangPackages {
   readonly warnings: string[];
 }
 
-/** Reads `static publishes` of `providers` for `installed`, assigned in one pass over all of them. */
+/** Reads `static publishes` of `providers` for `installed` of the app at `root`, assigned in one pass over all of them. */
 export async function readLangPackages(
+  root: string,
   providers: readonly ServiceProviderClass[],
   installed: readonly Installed[],
 ): Promise<LangPackages> {
   const found: LangPackages['found'] = new Map();
   const errors = new Map<string, string>();
-  const assigned = await assignPublishes(installed, publishDeclarations(providers));
+  const assigned = await assignPublishes(installed, publishDeclarations(providers), root);
 
   for (const pkg of installed) {
     const read = assigned.results.get(pkg);

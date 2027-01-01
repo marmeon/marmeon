@@ -473,8 +473,8 @@ function installedBelow(root: string, dir: string): boolean {
  * when the app has no copy of `name` or when the walk exceeds `maxWalk` directories, so a caller that must be sure refuses.
  */
 export function secondCopies(root: string, name: `@marmeon/${string}`, maxWalk = MAX_WALK): string[] {
-  // The walk starts at the real path of the app, so a root that is a symlink (a deploy's `current`) resolves as its packages do; the app's own copy is the one
-  // found from the root as given, which is what tinker loads.
+  // The walk starts at the real path of the app, so a root that is a symlink (a deploy's `current`) resolves as its packages do; the app's own copy is looked
+  // up from there too, as tinker does.
   let base: string;
 
   try {
@@ -489,7 +489,7 @@ export function secondCopies(root: string, name: `@marmeon/${string}`, maxWalk =
   let mine: ReturnType<typeof findPackage>;
 
   try {
-    mine = findPackage(name, root);
+    mine = findPackage(name, base);
   } catch (error) {
     throw new UnreadableTree(
       `the app's copy of ${name} cannot be read (${error instanceof Error ? plain(error.message) : 'unknown error'})`,
