@@ -10,6 +10,9 @@ const read = (file: string) =>
     private?: boolean;
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
+    peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+    marmeon?: { providers?: string[] };
   };
 
 /** The directory and manifest of every published package of the repository except the creator. */
@@ -29,6 +32,27 @@ describe('FRAMEWORK_PACKAGES', () => {
       expect(FRAMEWORK_PACKAGES.get(manifest.name)?.migrations, manifest.name).toBe(
         existsSync(join(repo, 'packages', dir, 'stubs/migrations')),
       );
+    }
+  });
+
+  it('names the packages with providers each package needs, at any depth', () => {
+    const manifests = new Map(published.map(({ manifest }) => [manifest.name, manifest]));
+    const edges = (name: string) => {
+      const { dependencies = {}, peerDependencies = {}, peerDependenciesMeta = {} } = manifests.get(name)!;
+      const peers = Object.keys(peerDependencies).filter((peer) => peerDependenciesMeta[peer]?.optional !== true);
+
+      return [...Object.keys(dependencies), ...peers].filter((dependency) => manifests.has(dependency));
+    };
+
+    for (const name of manifests.keys()) {
+      const reached = new Set(edges(name));
+
+      // A set is iterated over what is added to it on the way, too.
+      for (const dependency of reached) for (const next of edges(dependency)) reached.add(next);
+      reached.delete(name);
+      const needs = [...reached].filter((dependency) => manifests.get(dependency)!.marmeon?.providers?.length).sort();
+
+      expect(FRAMEWORK_PACKAGES.get(name)?.needs, name).toEqual(needs);
     }
   });
 

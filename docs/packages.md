@@ -74,36 +74,49 @@ pnpm marmeon add redis
 The command takes the short name (`redis`) or the full one (`@marmeon/redis`), and no version. It does four things:
 
 1. It installs the package with your package manager (pnpm or npm, by your lockfile) at exactly the version of your app, as a
-   development dependency for `devtools`, `testing` and `vite`.
+   development dependency for `devtools`, `testing` and `vite`. It also installs the framework packages with a service provider
+   that the package needs and your app does not list, into `dependencies`, and prints each with the package it is for:
+   `Also needed: @marmeon/session (for @marmeon/auth)`. Optional peers are not added. A package you list already stays as it is,
+   in whichever group it is. When a production package you name needs one that you list only under `devDependencies`, the
+   command tells you to move it to `dependencies`.
 2. It runs `marmeon discover`, so the app finds the package's provider.
-3. It copies the migrations of a package that ships some (`auth`, `cache`, `live`, `notifications`, `oauth`, `queue`, `search`, `session`, `storage`)
+3. It copies the migrations of a package you name that ships some (`auth`, `cache`, `live`, `notifications`, `oauth`, `queue`, `search`, `session`, `storage`)
    with `marmeon publish`. That boots the app, so it needs a `.env` the app boots with.
-4. It prints the next step: `marmeon migrate` after a publish, and the `marmeon docs` page of each package.
+4. It prints the next step: `marmeon migrate` after a publish, and the `marmeon docs` page of each package you name.
+
+The migrations of a package that is only needed are not copied, because your app may not use its tables: the cache and the
+session use files by default. After the install, the command names the ones that no `modules/*/migrations` folder has, and
+the command that copies them, if your app lists `@marmeon/database` or the call adds it. It names them when `discover` or
+`publish` fails, too.
 
 `marmeon add redis --dry-run` prints the commands and changes nothing. If the install fails or you press Ctrl-C, `package.json` and
 the lockfile are put back as they were; run `pnpm install` to bring `node_modules` back. A pnpm that stops because a dependency's
 build script is not approved (`ERR_PNPM_IGNORED_BUILDS`) needs `pnpm approve-builds` first.
 
-A package your app already lists is not installed again, and `marmeon add` copies no migrations for it. When the package ships
-migrations that no `modules/*/migrations` folder has, the command names them and the command that copies them, such as
-`marmeon publish @marmeon/cache`. It compares file names and does not read your configuration: an app that keeps its cache in
-Redis needs no cache table and can ignore the line. The command names no migrations when it cannot read one of the folders, when
-your `package.json` does not list `@marmeon/database` (even if another package brings it), or when you list the package under
-`optionalDependencies`. For `@marmeon/auth` in an app without `modules/auth`, choose between
-[`make:auth`](starter-kit.md#adding-the-module-to-an-existing-app) and `publish`: each writes the migration of the `sign_ins`
-table. In an app with `modules/auth` that uses the table, run `marmeon publish @marmeon/auth --module=auth`, which puts the
-migration where a later `make:auth --force` looks for it.
+A package your app already lists is not installed again, and `marmeon add` copies no migrations for it. If it needs a
+framework package with a service provider that your app does not list, the command names that package and the `marmeon add`
+that installs it. That `marmeon add` names the package itself, so it also copies its migrations. In an app without
+`modules/auth` where you want `make:auth`, install that package with `pnpm add -E @marmeon/auth@<version of your app>`
+instead, then run `marmeon make:auth`. When the package ships migrations that no `modules/*/migrations` folder has, the command names them
+and the command that copies them, such as `marmeon publish @marmeon/cache`. It compares file names and does not read your
+configuration: an app that keeps its cache in Redis needs no cache table and can ignore the line. The command names no
+migrations when it cannot read one of the folders, when your `package.json` does not list `@marmeon/database` (even if
+another package brings it), or when you list the package under `optionalDependencies`. For `@marmeon/auth` in an app without
+`modules/auth`, choose between [`make:auth`](starter-kit.md#adding-the-module-to-an-existing-app) and `publish`: each writes
+the migration of the `sign_ins` table. In an app with `modules/auth` that uses the table, run `marmeon publish @marmeon/auth
+--module=auth`, which puts the migration where a later `make:auth --force` looks for it.
 
 Once the install has finished, its files stay as it left them, even when a later step fails: when the package manager installed another
 version than your app's (a release the package manager holds back for its first day, for example), or when `discover` or `publish`
 fails. The command then says what to run.
 
-`marmeon add` refuses when it cannot be sure of the result: your framework packages are not all in one version, one comes from a
-workspace, a path or a patch rather than the registry, the package is listed only under `peerDependencies`, the app is part
-of a workspace or holds one, it has no lockfile or one of another package manager, `package.json` cannot be read, or anything else the command
-names. It then says what to change. With yarn or bun, or in a workspace, install the package yourself at the version of your
-app (`pnpm add -E @marmeon/redis@<version of your app>`) and run `marmeon discover`, and `marmeon publish <package>` for a package
-with migrations.
+`marmeon add` refuses when it cannot be sure of the result: your framework packages are not all in one version, one comes
+from a workspace, a path or a patch rather than the registry, the package is listed only under `peerDependencies`, the app is
+part of a workspace or holds one, it has no lockfile or one of another package manager, `package.json` cannot be read, or
+anything else the command names. It then says what to change. With yarn or bun, or in a workspace, install the package, and
+the packages the command names as needed, yourself at the version of your app (`pnpm add -E @marmeon/redis@<version of your
+app>`)
+and run `marmeon discover`, and `marmeon publish <package>` for a package you name that has migrations.
 
 A package that needs a library of its own names the exact install command when the library is missing. The
 [deployment](deployment.md#drivers-what-an-app-installs) page lists them.

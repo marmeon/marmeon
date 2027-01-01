@@ -79,13 +79,16 @@ function printRefusal(output: Output, state: Extract<FrameworkState, { ok: false
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
 /**
- * `marmeon add <package>...`: installs framework packages at exactly the version of the app, runs `discover` and copies the migrations
- * of a package that has some (`publish`); for a package the app already lists it only names the migrations the app lacks. Only the names
- * of the framework's own packages are accepted. See docs/packages.md#packages-you-add.
+ * `marmeon add <package>...`: installs framework packages at exactly the version of the app, together with the framework packages with
+ * providers that they need, runs `discover` and copies the migrations of the named packages (`publish`). The migrations of a package
+ * that is only needed, and what a package the app already lists lacks, are only named. Only the names of the framework's own packages
+ * are accepted. See docs/packages.md#packages-you-add.
  */
 export class AddCommand {
   static command = 'add';
-  static description = 'Install framework packages at the version of the app, discover them and publish their migrations';
+  static description =
+    'Install framework packages at the version of the app, discover them and publish the migrations of the ones you name';
+
   static usage = '<package>... [--dry-run]';
   static options = { 'dry-run': { type: 'boolean' } } as const;
   static boots = false;
@@ -122,6 +125,14 @@ export class AddCommand {
 
     if (!state.ok) {
       printRefusal(output, state);
+      // The answer to these two can be an install by hand (a workspace, a linked package), which has to list what the package needs as well.
+      if (state.reason === 'not-installed' || state.reason === 'not-from-registry')
+        for (const name of requested) {
+          const { needs } = FRAMEWORK_PACKAGES.get(name)!;
+
+          if (needs.length > 0)
+            output.line(`  If you install ${name} yourself, your package.json also has to list ${needs.join(', ')}.`);
+        }
 
       return 1;
     }
@@ -142,23 +153,51 @@ export class AddCommand {
 
     const listedAs = (name: string): ListedPackage | undefined => state.packages.find((listed) => listed.name === name);
 
-    const publishable = listedAs('@marmeon/database') !== undefined || requested.has('@marmeon/database');
-    const todo = [...requested].filter((name) => {
+    const needs = (name: string) => FRAMEWORK_PACKAGES.get(name)!.needs;
+    const unlisted = (name: string) => listedAs(name) === undefined;
+    const wanted = [...requested].filter(unlisted);
+    const needed = [...new Set(wanted.flatMap(needs))].filter((name) => unlisted(name) && !requested.has(name));
+    const todo = [...wanted, ...needed];
+    const publishable = !unlisted('@marmeon/database') || todo.includes('@marmeon/database');
+
+    for (const name of requested) {
       const listed = listedAs(name);
 
-      if (listed === undefined) return true;
+      if (listed === undefined) continue;
       output.line(`${name} is already installed (${listed.installed}).`);
+      const lacking = needs(name).filter((need) => unlisted(need) && !todo.includes(need));
+
+      if (lacking.length > 0)
+        output.line(`  Also needed, but not in package.json: ${lacking.join(', ')}. Run \`marmeon add ${lacking.join(' ')}\`.`);
       // `publish` comes with @marmeon/database and reads "dependencies" and "devDependencies" only: elsewhere it would be no help.
       if (publishable && FRAMEWORK_PACKAGES.get(name)!.migrations && listed.group !== 'optionalDependencies') {
         const hint = migrationHint(root, name);
 
         if (hint !== undefined) output.line(hint);
       }
+    }
 
-      return false;
-    });
+    // Discovery does not warn about a peer under "devDependencies", so the miss would first show in production.
+    const runtime = [...requested].filter(
+      (name) => !FRAMEWORK_PACKAGES.get(name)!.dev && listedAs(name)?.group !== 'devDependencies',
+    );
+
+    for (const need of new Set(runtime.flatMap(needs))) {
+      const listed = listedAs(need);
+
+      // A peer beside it is the package.json of a package, whose user provides the peer.
+      if (listed?.group !== 'devDependencies' || listed.peer === true) continue;
+      const by = runtime.filter((name) => needs(name).includes(need)).join(', ');
+
+      output.line(
+        `${need} is needed by ${by} but listed under "devDependencies", which a production install may leave out: move it to "dependencies".`,
+      );
+    }
 
     if (todo.length === 0) return 0;
+
+    for (const name of needed)
+      output.line(`Also needed: ${name} (for ${wanted.filter((other) => needs(other).includes(name)).join(', ')})`);
 
     const specs: GroupedInstallSpec[] = todo.map((name) => ({
       name,
@@ -185,7 +224,8 @@ export class AddCommand {
     }
 
     const lists = installArgs(pm.name, specs);
-    const publishes = todo.filter((name) => FRAMEWORK_PACKAGES.get(name)!.migrations);
+    // The tables of a package that is only needed are often unused, and `publish` boots the app: its migrations are named, not copied.
+    const publishes = wanted.filter((name) => FRAMEWORK_PACKAGES.get(name)!.migrations);
 
     if (options['dry-run'] === true) {
       for (const list of lists) output.line(`${pm.name} ${list.join(' ')}`);
@@ -280,6 +320,18 @@ export class AddCommand {
       return 1;
     }
 
+    const neededHint = (name: string) => (publishable && needed.includes(name) ? migrationHint(root, name) : undefined);
+    // After a failed step as well: a second run finds the packages listed and no longer names these.
+    const nameNeededMigrations = () => {
+      for (const name of needed) {
+        const hint = neededHint(name);
+
+        if (hint === undefined) continue;
+        output.line(`Also installed: ${name}@${state.version.text}`);
+        output.line(hint);
+      }
+    };
+
     if ((await spawn('discover')) !== 0) {
       output.error(`${todo.join(', ')} installed, but discovery failed. Run \`marmeon discover\` and read what it says.`);
       // Running `add` again stops early, the packages being installed: what is left has to be named here.
@@ -288,6 +340,8 @@ export class AddCommand {
         for (const name of publishes) output.line(`    marmeon publish ${name}`);
         output.line('    marmeon migrate');
       }
+
+      nameNeededMigrations();
 
       return 1;
     }
@@ -298,14 +352,21 @@ export class AddCommand {
           `${name} is installed, but publishing its migrations failed. Once the app boots (it needs a valid .env), run:`,
         );
         for (const rest of publishes.slice(index)) output.line(`  marmeon publish ${rest}`);
+        nameNeededMigrations();
 
         return 1;
       }
     }
 
-    for (const name of todo) output.success(`Added ${name}@${state.version.text}`);
+    for (const name of todo) {
+      output.success(`Added ${name}@${state.version.text}`);
+      const hint = neededHint(name);
+
+      if (hint !== undefined) output.line(hint);
+    }
+
     if (publishes.length > 0) output.line('Next: marmeon migrate');
-    for (const name of todo) output.line(`Read more: marmeon docs ${FRAMEWORK_PACKAGES.get(name)!.docs}`);
+    for (const name of wanted) output.line(`Read more: marmeon docs ${FRAMEWORK_PACKAGES.get(name)!.docs}`);
 
     return 0;
   }

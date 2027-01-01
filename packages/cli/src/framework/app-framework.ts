@@ -21,6 +21,8 @@ export interface ListedPackage {
   readonly group: 'dependencies' | 'devDependencies' | 'optionalDependencies' | 'peerDependencies';
   /** The version found in `node_modules`, or `undefined` when it is not installed. */
   readonly installed: string | undefined;
+  /** Listed under `peerDependencies` beside `group`, as the package.json of a package does for what it is developed with. */
+  readonly peer?: true;
 }
 
 export type FrameworkRefusal = 'no-manifest' | 'unreadable' | 'no-framework' | 'not-installed' | 'not-from-registry' | 'mixed';
@@ -157,6 +159,7 @@ export function readFrameworkState(root: string, { maxWalk }: { readonly maxWalk
         // A peer range beside the pin of a package's own repository is no contradiction: the peer spec is only validated, the other listing is judged.
         if (group === 'peerDependencies') {
           peerSpecs.push({ name, spec });
+          packages[packages.indexOf(before)] = { ...before, peer: true };
           continue;
         }
 
