@@ -946,6 +946,31 @@ describe('content that only a copy outside the build would explain', () => {
     await expect(run(root)).resolves.toBeUndefined();
   });
 
+  it('is refused in a style sheet whose name has no extension', async () => {
+    const root = app({ files: { [CONFIG]: SECRET, ...styled('../config.ts?inline') } });
+    const error =
+      (await run(root, {}, { build: { rolldownOptions: { output: { assetFileNames: 'assets/[hash]' } } } })) ?? 'built';
+
+    expect(error).toContain(`[marmeon] ${CONFIG} — `);
+    expect(error).toMatch(/inlines it as a data: URL in assets\/[\w-]+\. /);
+  });
+
+  it('builds for a client file, written as a file, whose own data: URL equals a mail’s image', async () => {
+    const picture = `<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/png;base64,${PNG.toString('base64')}"/><desc>${'x'.repeat(5000)}</desc></svg>\n`;
+    const root = binary(
+      {
+        files: {
+          'modules/demo/views/picture.svg': picture,
+          'modules/demo/views/Home.tsx': "export default () => new URL('./picture.svg', import.meta.url).href;\n",
+        },
+      },
+      { 'modules/demo/mail/pixel.png': PNG },
+    );
+
+    await expect(run(root)).resolves.toBeUndefined();
+    expect(output(join(root, 'dist/client')).filter((path) => path.endsWith('.svg'))).toHaveLength(1);
+  });
+
   it('gets one line for a file that is written and inlined', async () => {
     const root = app({
       files: {
@@ -991,6 +1016,30 @@ describe('an SVG compared with what the output holds', () => {
     expect((await run(root)) ?? 'built').toContain(`[marmeon] ${LOGO} — `);
   });
 
+  const EXPORTED = svg(`<g inkscape:export-filename="C:\\Users\\anna\\Documents\\tmp\\logo.png"/>`);
+
+  it.each([
+    ['a chunk', named('../mail/logo.svg?inline')],
+    ['a style sheet', styled('../mail/logo.svg?inline')],
+    ['index.html', { 'index.html': HTML('<link rel="icon" href="/modules/demo/mail/logo.svg?inline">') }],
+  ])('is refused when it holds a Windows path and is inlined in %s', async (_, files) => {
+    const root = app({ files: { [LOGO]: EXPORTED, ...files } });
+
+    expect((await run(root)) ?? 'built').toContain(`[marmeon] ${LOGO} — `);
+  });
+
+  it('is refused when it holds a Windows path and comes through a style sheet imported with ?inline', async () => {
+    const root = app({
+      files: {
+        [LOGO]: svg(`<g inkscape:export-filename="C:\\Users\\anna\\Documents\\x.png"/>`),
+        'modules/demo/views/style.css': ".a { background: url('../mail/logo.svg?inline'); }\n",
+        'modules/demo/views/Home.tsx': "import css from './style.css?inline';\nexport default () => css;\n",
+      },
+    });
+
+    expect((await run(root)) ?? 'built').toContain(`[marmeon] ${LOGO} — `);
+  });
+
   it('builds although the output holds an escape past the last code point', async () => {
     const root = app({
       files: {
@@ -1032,6 +1081,47 @@ describe('an SVG compared with what the output holds', () => {
         true,
       );
     }
+  });
+});
+
+describe('the bundle of a worker, which the build of the app sees as one asset', () => {
+  const page_ = {
+    'modules/demo/views/Home.tsx':
+      "export default () => new Worker(new URL('../worker.ts', import.meta.url), { type: 'module' });\n",
+  };
+
+  it('builds for a data: URL written by hand that equals a mail’s file', async () => {
+    const root = binary(
+      { files: { ...page_, 'modules/demo/worker.ts': `postMessage('${GIF_URL}');\n` } },
+      { 'modules/demo/mail/pixel.gif': GIF },
+    );
+
+    await expect(run(root)).resolves.toBeUndefined();
+  });
+
+  it('builds for an inlined client file that a server file equals', async () => {
+    const root = app({
+      files: {
+        ...page_,
+        'modules/demo/worker.ts': "import url from './views/a.txt?inline';\npostMessage(url);\n",
+        'modules/demo/views/a.txt': SMALL,
+        'modules/demo/jobs/a.txt': SMALL,
+      },
+    });
+
+    await expect(run(root)).resolves.toBeUndefined();
+  });
+
+  it('is still refused for a server file', async () => {
+    const root = app({
+      files: {
+        ...page_,
+        'modules/demo/worker.ts': "postMessage(new URL('./config.ts?inline' as const, import.meta.url).href);\n",
+        [CONFIG]: SECRET,
+      },
+    });
+
+    expect((await run(root)) ?? 'built').toContain(`[marmeon] ${CONFIG} — `);
   });
 });
 

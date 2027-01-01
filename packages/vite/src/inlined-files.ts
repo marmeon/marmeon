@@ -85,18 +85,31 @@ const unescapedJs = (text: string) =>
     },
   );
 
-/** The forms an SVG is compared in: with the escapes of CSS resolved, and with those of a JavaScript string. Either counts. */
-const forms = (text: string): readonly string[] => [bare(unescapedCss(text)), bare(unescapedJs(text))];
+/**
+ * The forms a text of the output is searched in: as written, with the escapes of CSS resolved, with those of a JavaScript
+ * string, and with both, for a style sheet that a chunk holds as a string.
+ */
+const forms = (text: string): readonly string[] => {
+  const js = unescapedJs(text);
+
+  return [bare(text), bare(unescapedCss(text)), bare(js), bare(unescapedCss(js))];
+};
+
+/**
+ * The texts a file is searched for: as written, and as CSS reads it, because a CSS minifier reads a backslash of the file
+ * (`C:\Users`) as an escape. Never as a JavaScript string reads it: no build step does that to a file.
+ */
+const needles = (text: string): readonly string[] => [bare(text), bare(unescapedCss(text))];
 
 const includesForm = (haystack: readonly string[], needle: readonly string[]) =>
-  needle.some((form, at) => form !== '' && haystack[at]!.includes(form));
+  needle.some((form) => form !== '' && haystack.some((text) => text.includes(form)));
 
 /** Every `%XX` decoded once; a sequence that is none stays. */
 const decoded = (text: string) =>
   text.replace(/(?:%[\da-f]{2})+/gi, (run) => Buffer.from(run.replaceAll('%', ''), 'hex').toString());
 
-/** How `seen` records the forms of an SVG, next to the base64 of every content. */
-const seenForm = (form: string, at: number) => `svg${at}:${form}`;
+/** How `seen` records the text of an SVG, next to the base64 of every content. */
+const seenForm = (form: string) => `svg:${form}`;
 
 type Limit = number | ((file: string, content: Buffer) => boolean | undefined);
 
@@ -114,7 +127,7 @@ export function inlineLimit(limit: Limit, code: ServerCode, seen: Set<string>): 
       seen.add(content.toString('base64'));
       // Vite rewrites an SVG it inlines, so another one that differs in quotes or line ends gives the same URL.
       if (extname(file).toLowerCase() === '.svg') {
-        for (const [at, form] of forms(content.toString()).entries()) seen.add(seenForm(form, at));
+        for (const form of needles(content.toString())) seen.add(seenForm(form));
       }
     };
 
@@ -139,7 +152,7 @@ export function inlineLimit(limit: Limit, code: ServerCode, seen: Set<string>): 
 interface Carried {
   readonly payload?: string;
   readonly content?: Buffer;
-  /** The forms of an SVG. */
+  /** The texts an SVG is searched for: the needles of a file, or the forms of what the output holds. */
   readonly svg?: readonly string[];
 }
 
@@ -157,16 +170,19 @@ export interface InlineCheck {
 }
 
 export interface InlineInput {
-  /** The chunks, style sheets and HTML files of the output. */
+  /** The chunks of the output, and its assets that may hold a `data:` URL. */
   readonly outputs: readonly { fileName: string; text: string }[];
   readonly code: ServerCode;
   readonly moduleIds: Iterable<string>;
+  /** The files that the assets of the output were written from. */
+  readonly assetSources: Iterable<string>;
   /** The source of a module that is no file on disk, as it was loaded: what Vite inlines into it later explains nothing. */
   readonly codeOf: (id: string) => string | null | undefined;
   readonly outDir: string;
   /** Set when the build publishes it. */
   readonly publicDir?: string | undefined;
-  readonly seen: ReadonlySet<string>;
+  /** Takes what this check explains, too: a worker's bundle reaches the app's build as one asset, without its modules. */
+  readonly seen: Set<string>;
 }
 
 /** The file on disk a module is read from; `undefined` for a virtual one. */
@@ -207,13 +223,15 @@ const holds = (text: string, { payload, svg }: Carried) =>
 /**
  * The server files that the output carries as `data:` URLs, and that nothing else explains: a URL that Vite inlines without
  * asking `assetsInlineLimit` (`?inline`, a library build) names no file, so it is judged by content. A match is explained by a
- * client file Vite inlined (`seen`), by a module of the graph that is no server file, or by a file of `publicDir`. An image,
+ * client file Vite inlined (`seen`), by a module of the graph or the source of a written asset that is no server file, or by a
+ * file of `publicDir`. An image,
  * a font, audio or video is also explained by a copy elsewhere in the app or in an installed package, whether the browser
  * gets that copy or not. See docs/vite.md#server-files-among-the-assets.
  */
 export function inlinedServerFiles(input: InlineInput): InlineCheck {
   const { outputs, code, codeOf, outDir, publicDir, seen } = input;
   const moduleIds = [...input.moduleIds];
+  const assetSources = [...input.assetSources];
   const payloads = new Map<string, Set<string>>();
   const svgOutputs: { fileName: string; text: string; forms: readonly string[] }[] = [];
 
@@ -252,10 +270,18 @@ export function inlinedServerFiles(input: InlineInput): InlineCheck {
 
   const isServer = (path: string, real = realOf(path)) => code.walkedFile(path, real) !== undefined || serverReals.has(real);
 
+  /** Remembers explained content for the build that takes this one's output. */
+  const explain = ({ payload, svg }: Carried) => {
+    if (payload !== undefined) seen.add(payload);
+    for (const form of svg ?? []) if (form !== '') seen.add(seenForm(form));
+  };
+
   /** Whether the build itself publishes the content without a server file. */
   const built = (carried: Carried): boolean => {
     if (carried.payload !== undefined && seen.has(carried.payload)) return true;
-    if (carried.svg?.some((form, at) => form !== '' && seen.has(seenForm(form, at)))) return true;
+    if (carried.svg?.some((form) => form !== '' && seen.has(seenForm(form)))) return true;
+    const inFile = (path: string) =>
+      !isServer(path) && (sameBytes(path, carried.content) || holds(read(path)?.toString() ?? '', carried));
 
     for (const id of moduleIds) {
       const path = fileOf(id);
@@ -264,10 +290,11 @@ export function inlinedServerFiles(input: InlineInput): InlineCheck {
         const text = codeOf(id);
 
         if (typeof text === 'string' && holds(text, carried)) return true;
-      } else if (!isServer(path)) {
-        if (sameBytes(path, carried.content) || holds(read(path)?.toString() ?? '', carried)) return true;
-      }
+      } else if (inFile(path)) return true;
     }
+
+    // A client file written as a file of its own may hold a data: URL itself.
+    if (assetSources.some(inFile)) return true;
 
     if (publicDir !== undefined) {
       for (const { path } of walkFiles(publicDir, () => true)) if (sameBytes(path, carried.content)) return true;
@@ -286,7 +313,7 @@ export function inlinedServerFiles(input: InlineInput): InlineCheck {
       if (carried.svg === undefined || extname(path).toLowerCase() !== '.svg') return false;
       const content = read(path);
 
-      return content !== undefined && forms(content.toString()).some((form, at) => form !== '' && form === carried.svg![at]);
+      return content !== undefined && needles(content.toString()).some((form) => form !== '' && carried.svg!.includes(form));
     };
     const copy = (path: string, real: string) => {
       if (basename(path).startsWith('.') || isServer(path, real)) return false;
@@ -322,13 +349,19 @@ export function inlinedServerFiles(input: InlineInput): InlineCheck {
     const carried: Carried = {
       content,
       payload: content.toString('base64'),
-      ...(isSvg ? { svg: forms(content.toString()) } : {}),
+      ...(isSvg ? { svg: needles(content.toString()) } : {}),
     };
     const fileNames = new Set(payloads.get(carried.payload!));
 
     for (const output of svgOutputs) if (carried.svg && includesForm(output.forms, carried.svg)) fileNames.add(output.fileName);
 
-    if (fileNames.size === 0 || built(carried) || copied(carried, path)) continue;
+    if (fileNames.size === 0) continue;
+
+    if (built(carried) || copied(carried, path)) {
+      explain(carried);
+      continue;
+    }
+
     inlined.push({ rel: hit.rel, server: hit.server, fileNames: [...fileNames] });
   }
 

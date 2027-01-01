@@ -394,6 +394,8 @@ Vite publishes every file of [`publicDir`](https://vite.dev/config/shared-option
 - A plugin's asset is seen only when its `originalFileName` names the server file, and when it is emitted before this check.
   Text of a server file that a plugin or `define` puts into a module is not seen.
 - A hidden file or folder, such as `config/.env`, is no server file.
+- With `?inline`, a server file that only its name makes one (such as `*Repository.ts`) is not seen in a folder that can be
+  entered but not listed.
 - A server folder or file that is itself a link, such as `modules/billing/jobs -> ../../shared`: Vite follows the link before
   the checks see the path. Name the real folder in `serverModules` too. A target outside the app cannot be named.
 

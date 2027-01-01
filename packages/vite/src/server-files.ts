@@ -83,6 +83,7 @@ export function serverFiles(options: Pick<ServerImportsOptions, 'serverModules'>
         const judge = code;
         const ids = [...this.getModuleIds()];
         const found = new Map<string, Problem>();
+        const writtenFrom: string[] = [];
         const problem = (hit: { rel: string; server: { what: string } }) => {
           const known = found.get(hit.rel) ?? { what: hit.server.what, written: new Set(), inlined: new Set() };
 
@@ -96,7 +97,10 @@ export function serverFiles(options: Pick<ServerImportsOptions, 'serverModules'>
 
           // Equal files are one asset with all their names, so a name is proof. Relative to the root, except index.html's.
           for (const name of output.originalFileNames) {
-            const hit = judge.serverFile(resolve(root, name));
+            const path = resolve(root, name);
+            const hit = judge.serverFile(path);
+
+            writtenFrom.push(path);
 
             if (hit) problem(hit).written.add(output.fileName);
           }
@@ -104,15 +108,19 @@ export function serverFiles(options: Pick<ServerImportsOptions, 'serverModules'>
 
         const texts = Object.values(bundle).flatMap((output) => {
           if (output.type === 'chunk') return [{ fileName: output.fileName, text: output.code }];
-          if (!/\.(?:css|html)$/.test(output.fileName)) return [];
-          const { source } = output;
+          // The app names its assets, so the bytes decide, not the name.
+          if (output.fileName.endsWith('.map')) return [];
+          const bytes = Buffer.from(output.source);
 
-          return [{ fileName: output.fileName, text: typeof source === 'string' ? source : Buffer.from(source).toString() }];
+          if (!bytes.includes(';base64,') && !bytes.includes('data:image/svg+xml,')) return [];
+
+          return [{ fileName: output.fileName, text: bytes.toString() }];
         });
         const { inlined, unlisted } = inlinedServerFiles({
           outputs: texts,
           code: judge,
           moduleIds: ids,
+          assetSources: writtenFrom,
           codeOf: (id) => sources.get(this.environment)?.get(id),
           outDir: resolve(root, this.environment.config.build.outDir),
           publicDir: published,

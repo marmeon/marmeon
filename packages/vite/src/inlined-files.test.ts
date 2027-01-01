@@ -80,6 +80,7 @@ describe('inlinedServerFiles()', () => {
       outputs: [{ fileName: 'assets/a.js', text }],
       code,
       moduleIds,
+      assetSources: [],
       codeOf: () => null,
       outDir: join(root, 'dist/client'),
       seen: new Set(),
