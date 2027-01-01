@@ -200,7 +200,10 @@ export type FormProps<N extends string> = {
    * that send to the same route and parameters (`form.old()`). A GET form sends nothing: it only skips those errors, and with a name it never refills. See `docs/forms.md#several-forms-on-one-page`.
    */
   formName?: string;
-  /** After it succeeded, back to the markup's values (a create form: empty again) — never to the input it was sent back with. */
+  /**
+   * After it succeeded, back to the markup's values (a create form: empty again) — never to the input it was sent back with.
+   * That clears what was typed while the request ran, too: disable the fields while `processing` to prevent it.
+   */
   resetOnSuccess?: boolean;
   /**
    * After the server rejects a submit, the focus moves to the first field marked `aria-invalid` — the first box of a group.
@@ -301,6 +304,10 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
   // Dirty: the entries now against where the form started — the markup's defaults, or what the last success sent.
   const baseline = useRef<[string, string][] | undefined>(undefined);
+  // The names an input or change event came for since the last submit was sent.
+  const edited = useRef(new Set<string>());
+  // Set by a success: what it sent (undefined after `resetOnSuccess`), until the commit that ends the request.
+  const saved = useRef<{ readonly sent: [string, string][] | undefined } | undefined>(undefined);
   const [dirtyNames, setDirtyNames] = useState<readonly string[]>([]);
   const measure = useCallback(() => {
     const form = element.current;
@@ -320,6 +327,24 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       current.length === names.length && current.every((name, index) => name === names[index]) ? current : names,
     );
   }, []);
+
+  // Saved: the form starts over at what it shows once the request is over (fields disabled meanwhile are back), values the answer's
+  // page or `onSuccess` set included. A field edited while the request was under way was not sent: it starts at what was sent.
+  // An edit is what fires `input`/`change`: a control outside the form or a button that adds a row fires neither at the form.
+  useLayoutEffect(() => {
+    const form = element.current;
+
+    if (!form || processing || !saved.current) return;
+    const { sent } = saved.current;
+    const late = edited.current;
+
+    saved.current = undefined;
+    baseline.current = sent && [
+      ...formEntries(form).filter(([name]) => !late.has(name)),
+      ...sent.filter(([name]) => late.has(name)),
+    ];
+    measure();
+  });
   const dirty = dirtyNames.length > 0 || refilled;
   const guard = useGuard(
     guardSetting !== undefined && guardSetting !== false && dirty,
@@ -436,11 +461,15 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       body = entries.some(([, value]) => value instanceof Blob) ? data : formObject(entries);
     }
 
+    const sent = formEntries(form);
+
+    edited.current.clear();
+    // A success still waiting for its commit (`onSuccess` sent again) would count what this request carries as saved.
+    saved.current = undefined;
     setProcessing(true);
     setWasSuccessful(false);
     setConflict(undefined);
     try {
-      const sent = baseline.current;
       const answer = await visit(url, {
         method,
         headers: submitHeaders(),
@@ -487,13 +516,9 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         // The refused input leaves the markup's defaults: the fields the reset cleared follow the page's own values when React commits.
         setOld({});
         form.reset();
-        baseline.current = sent;
-      } else {
-        // What was sent is where it starts over: not dirty any more (the guard lets go).
-        baseline.current = formEntries(form);
       }
 
-      measure();
+      saved.current = { sent: resetOnSuccess ? undefined : sent };
       setWasSuccessful(true);
       setRecentlySuccessful(true);
       clearTimeout(timer.current);
@@ -504,6 +529,14 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       setProgress(null);
       onFinish?.();
     }
+  };
+
+  const edit = (event: FormEvent<HTMLFormElement>) => {
+    const { name } = event.target as { name?: unknown };
+
+    if (typeof name === 'string') edited.current.add(name);
+    measure();
+    keep(errors);
   };
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -535,6 +568,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       setRefilled(false);
       element.current?.reset();
       baseline.current = undefined;
+      edited.current.clear();
       setErrors(errorRecord());
       setConflict(undefined);
       live?.reset();
@@ -561,16 +595,14 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       onSubmit={onSubmit}
       onInput={(event) => {
         attributes.onInput?.(event);
-        measure();
-        keep(errors);
+        edit(event);
         const name = (event.target as { name?: unknown }).name;
 
         if (typeof name === 'string' && name !== '') live?.changed(fieldPath(name));
       }}
       onChange={(event) => {
         attributes.onChange?.(event);
-        measure();
-        keep(errors);
+        edit(event);
       }}
       onBlur={(event) => {
         attributes.onBlur?.(event);

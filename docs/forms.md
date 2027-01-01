@@ -245,8 +245,14 @@ any input, a component library's included. `form.error(name)` is the field's fir
 
 The state has `errors`, `hasErrors`, `processing`, `progress`, `wasSuccessful`, `recentlySuccessful`, `isDirty(name)`,
 `validating(name)`, `old(name)`, `submit()`, `reset()` and `clearErrors()`. The form carries `data-pending` while it is sent and `data-dirty`
-while a field differs. `resetOnSuccess` empties the fields again after a success, as a create form wants. A form with an upload
-field needs `useForm()` instead, as [uploads](#uploads) explains.
+while a field differs. A form with an upload field needs `useForm()` instead, as [uploads](#uploads) explains.
+
+After a successful submit, the form starts over at what it shows when the request is over, so it is no longer dirty. A value that
+the answer's page or `onSuccess` sets is not an edit. A field you edit while the request is under way was not sent: it stays
+dirty, and the guard still asks.
+
+`resetOnSuccess` empties the fields again after a success, as a create form wants. It also clears what you typed while the request
+ran. Disable the fields while `form.processing` to prevent that.
 
 The button that sends the form adds its own `name` and `value`, so a row of buttons can be one field:
 
