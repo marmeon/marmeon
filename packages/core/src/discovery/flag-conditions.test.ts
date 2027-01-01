@@ -1106,7 +1106,8 @@ export class SvcProvider { static file = 'own'; }
 
   it('finds the manifest up to date in a copied app', () => {
     const root = built(MODULE_SYNC);
-    const copy = join(realpathSync(tempDir('marmeon-flag-conditions-')), 'app');
+    // As deep as the original: where the way up ends at an open folder such as `/tmp`, its distance is part of the hash.
+    const copy = realpathSync(tempDir('marmeon-flag-conditions-'));
 
     cpSync(root, copy, { recursive: true });
 
