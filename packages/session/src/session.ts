@@ -59,6 +59,21 @@ type SettledOutcome =
     };
 
 /**
+ * @internal What `claim()` did: `claimed` hands out the value, `none` has nothing for this request, `unwritable` could not take it
+ * out of the stored session and hands out nothing.
+ */
+export type SessionClaim =
+  | { readonly outcome: 'claimed'; readonly value: unknown }
+  | { readonly outcome: 'none' }
+  | { readonly outcome: 'unwritable' };
+
+/** What a read of the stored session after a lost race finds: `unreadable` is there, but not for this request to read or write. */
+type ReadAgain =
+  | { readonly kind: 'ok'; readonly data: SessionPayload; readonly json: string; readonly version: number }
+  | { readonly kind: 'gone' }
+  | { readonly kind: 'unreadable' };
+
+/**
  * Typed session keys, declared by apps and packages through declaration merging:
  * `declare module '@marmeon/session' { interface SessionData { user_id: string } }`. Declared keys are checked
  * (`put('user_id', 1)` is an error); other keys are `unknown`.
@@ -121,10 +136,11 @@ const OLD_INPUT = OLD_INPUT_KEY; // what `redirect().withInput()` flashes
  *
  * The number decides whether a write lands; time only sheds a flood. A flood of requests of one session stretches a write-back
  * to many seconds, so after {@link WRITE_BACK_CEILING_MS} no further round starts — or after {@link BLOCKED_WRITE_BACK_MS} on a
- * `block()` route, whose request holds its session's lock until it has saved: a flood must not keep the lock that long.
+ * `block()` route, whose request holds its session's lock until it has saved: a flood must not keep the lock that long. `claim()`
+ * has the same limits, counted for itself: a slow answer of a provider between the two must not use up the time of the save.
  */
 const WRITE_BACK_CONFLICTS = 64;
-/** How long (ms from the start of `settle()`) a write-back starts further rounds after a conflict: only a flood gets to it. Checked between rounds — one under way ends. */
+/** How long (ms from the start of `settle()`, or of a `claim()`) a write-back starts further rounds after a conflict: only a flood gets to it. Checked between rounds — one under way ends. */
 const WRITE_BACK_CEILING_MS = 10_000;
 /** The same on a `block()` route, whose request holds its session's lock until it has saved: a flood is shed sooner. */
 const BLOCKED_WRITE_BACK_MS = 2_000;
@@ -153,6 +169,8 @@ export class Session {
   #readAt: number | undefined;
   /** The session came from the store (it is not new in this request). */
   #loaded = false;
+  /** The key the session was loaded from: `regenerate()` leaves it, `claim()` writes there. */
+  #loadedKey: string | undefined;
   /** The version the store had when the session was loaded — what a write back compares. */
   #version: number | undefined;
   /** The session's JSON as loaded: what this request changed is measured against it when a write back meets a conflict. */
@@ -165,6 +183,8 @@ export class Session {
   #foreign = false;
   /** The id of that newer session, until `regenerate()` hands it to `save()` to destroy. */
   #foreignId: string | undefined;
+  /** `settle()` has begun: nothing is left to write a claim into, so `claim()` hands out nothing. */
+  #settling = false;
   /** The last `save()` met concurrent writes on every attempt and gave up. */
   #abandoned = false;
   #lease: SessionLease | undefined;
@@ -289,6 +309,7 @@ export class Session {
     }
 
     this.#loaded = data !== undefined;
+    this.#loadedKey = data ? key : undefined;
     this.#started = true;
     // No CSRF token yet: it is made when something needs it — `token()`, a page of a session that is kept, the
     // `XSRF-TOKEN` cookie. A guest's request that keeps no session never draws one.
@@ -337,6 +358,68 @@ export class Session {
     this.forget(key);
 
     return value;
+  }
+
+  /**
+   * Takes `key` out of the **stored** session with a conditional write, and hands the value out only once that write landed: of the
+   * requests that loaded the value, at most one is handed it (a value the store never had is handed out without a write). A request
+   * that loaded the value and gives the session a new id saves its own copy there. `pull()` changes only this request's copy until
+   * the session is saved, so two requests can both be handed the value. A throw of the store, the codec
+   * or a `block()` lock passes through, and the value is not handed out. After a throw or `unwritable` it can still be stored, and a
+   * later request can claim it. Once `settle()` has begun it is `unwritable`. What other requests stored meanwhile is not merged into
+   * this request's data here: `settle()` does that. Await one claim before the next: of two at once, one may find nothing.
+   * @internal
+   */
+  async claim(key: string): Promise<SessionClaim> {
+    const data = this.#ensureStarted();
+
+    if (this.#settling) return { outcome: 'unwritable' };
+    if (!Object.hasOwn(data, key) || !this.#may(`session.claim('${key}')`)) return { outcome: 'none' };
+    const value = data[key];
+
+    // Before the first await: a second claim of this request finds nothing.
+    delete data[key];
+    const loaded = this.#baseData();
+
+    // A value the store never had under this session: no other request can have seen it.
+    if (!this.#loaded || !Object.hasOwn(loaded, key)) return { outcome: 'claimed', value };
+    const storeKey = this.#loadedKey!;
+    const lifetime = this.#config.lifetimeMinutes * 60;
+    const deadline = performance.now() + (this.#lease ? BLOCKED_WRITE_BACK_MS : WRITE_BACK_CEILING_MS);
+    let current = { data: loaded, version: this.#version! };
+    // The key leaves the loaded payload too, before anything can fail: the merge of `settle()` then keeps what is stored under it —
+    // a new value of another request — instead of removing it. Nothing else is merged before `settle()`: merged earlier, another
+    // request's flash data would be aged away with this one's, and objects the route holds would be replaced.
+    const { [key]: _taken, ...base } = loaded;
+
+    this.#base = sealPayload(base);
+
+    for (let attempt = 1; ; attempt++) {
+      await this.#assertLease();
+      // The stored session without the value, and nothing else of this request: `settle()` writes the rest.
+      const { [key]: _claimed, ...rest } = current.data;
+      const json = sealPayload(rest);
+      const result = await this.#put(storeKey, json, userIdOf(rest), current.version, lifetime);
+
+      if (result === 'gone') return { outcome: 'none' };
+      if (result === 'written') {
+        // After a lost race the version stays the loaded one: `settle()` meets the conflict and merges.
+        if (attempt === 1) this.#version = current.version + 1;
+
+        return { outcome: 'claimed', value };
+      }
+
+      if (attempt >= WRITE_BACK_CONFLICTS || performance.now() >= deadline) return { outcome: 'unwritable' };
+      await sleep(Math.random() * Math.min(2 ** attempt, 64));
+      const stored = await this.#readAgain(storeKey);
+
+      if (stored.kind === 'gone') return { outcome: 'none' };
+      if (stored.kind === 'unreadable') return { outcome: 'unwritable' };
+      // Taken by another request, or replaced by a new value: that one is not this request's to remove.
+      if (!Object.hasOwn(stored.data, key) || !isDeepStrictEqual(stored.data[key], loaded[key])) return { outcome: 'none' };
+
+      current = stored;
+    }
   }
 
   forget(...keys: string[]): void {
@@ -982,6 +1065,7 @@ export class Session {
 
   async #settle(): Promise<SettledOutcome> {
     this.#ensureStarted();
+    this.#settling = true;
     this.#abandoned = false;
     this.#overtaken = false;
     this.#ended = [];
@@ -1103,35 +1187,57 @@ export class Session {
       }
 
       await sleep(Math.random() * Math.min(2 ** attempt, 64));
-      const stored = await this.#store.read(this.#key!);
-      const json = stored ? await this.#codec.open(stored.data, this.#key!) : undefined;
-      const payload = json === undefined ? undefined : openPayload(json);
+      const stored = await this.#readAgain(this.#key!);
 
       // Gone meanwhile — or rewritten in a format this release does not read (a newer process): not merged into, not overwritten.
-      if (payload?.kind !== 'ok') {
+      if (stored.kind !== 'ok') {
         // There, but not readable here: the session is no longer this request's to save.
-        this.#overtaken = stored !== undefined;
+        this.#overtaken = stored.kind === 'unreadable';
 
         return false;
       }
 
-      const theirs = payload.data;
+      const theirs = stored.data;
       const base = this.#baseData();
 
       // Nothing changed here: the newer session already is what this request would write.
       if (isDeepStrictEqual(base, this.#data)) return true;
       this.#data = mergeSession(base, this.#data, theirs, this.#flashedKeys);
-      this.#base = json!;
-      this.#version = stored!.version;
+      this.#base = stored.json;
+      this.#version = stored.version;
     }
+  }
+
+  /** The stored session under `key`, read and opened again. */
+  async #readAgain(key: string): Promise<ReadAgain> {
+    const stored = await this.#store.read(key);
+
+    if (!stored) return { kind: 'gone' };
+    const json = await this.#codec.open(stored.data, key);
+    const payload = json === undefined ? undefined : openPayload(json);
+
+    return payload?.kind === 'ok'
+      ? { kind: 'ok', data: payload.data, json: json!, version: stored.version }
+      : { kind: 'unreadable' };
   }
 
   async #write(expectedVersion: number | undefined, lifetimeSeconds: number): Promise<SessionWriteResult> {
     const key = (this.#key ??= sessionKey(this.#id));
-    const sealed = this.#codec.seal(sealPayload(this.#data), key);
+
+    return this.#put(key, sealPayload(this.#data), userIdOf(this.#data), expectedVersion, lifetimeSeconds);
+  }
+
+  async #put(
+    key: string,
+    json: string,
+    userId: string | null,
+    expectedVersion: number | undefined,
+    lifetimeSeconds: number,
+  ): Promise<SessionWriteResult> {
+    const sealed = this.#codec.seal(json, key);
     const data = sealed instanceof Promise ? await sealed : sealed;
 
-    return this.#store.write(key, data, { expectedVersion, lifetimeSeconds, userId: userIdOf(this.#data) });
+    return this.#store.write(key, data, { expectedVersion, lifetimeSeconds, userId });
   }
 
   /** The old ids the store confirmed destroyed in the last `save()`/`settle()` (every call sets the list anew): the session was regenerated (signed in) or invalidated (signed out). @internal */

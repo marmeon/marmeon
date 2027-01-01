@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Session, type SessionConfig } from '@marmeon/session';
+import { Session, sessionKey, type SessionConfig } from '@marmeon/session';
 import { MemorySessionStore, plainSessionCodec } from '@marmeon/session/internal';
 import { describe, expect, it } from 'vitest';
 import { FLOW_SECONDS, flowKey, issueFlow, takeFlow, type OpenFlow } from './flow.ts';
@@ -94,39 +94,39 @@ describe('issuing a flow', () => {
 });
 
 describe('taking a flow', () => {
-  it('hands the flow out once: the slot is emptied before anything is checked', () => {
+  it('hands the flow out once: the slot is emptied before anything is checked', async () => {
     const session = fakeSession();
     const issued = issue(session);
 
-    expect(takeFlow(session, 'idp', 1001)).toEqual({ ok: true, value: issued });
+    expect(await takeFlow(session, 'idp', 1001)).toEqual({ ok: true, value: issued });
     expect(session.data.size).toBe(0);
-    expect(takeFlow(session, 'idp', 1001)).toEqual({ ok: false, error: { kind: 'no-flow' } });
+    expect(await takeFlow(session, 'idp', 1001)).toEqual({ ok: false, error: { kind: 'no-flow' } });
     // An expired flow is spent too.
     issue(session);
-    expect(takeFlow(session, 'idp', 1000 + FLOW_SECONDS)).toEqual({ ok: false, error: { kind: 'expired' } });
+    expect(await takeFlow(session, 'idp', 1000 + FLOW_SECONDS)).toEqual({ ok: false, error: { kind: 'expired' } });
     expect(session.data.size).toBe(0);
   });
 
-  it('serves a flow for ten minutes and not a second longer', () => {
+  it('serves a flow for ten minutes and not a second longer', async () => {
     const session = fakeSession();
 
     issue(session);
-    expect(takeFlow(session, 'idp', 1000 + FLOW_SECONDS - 1).ok).toBe(true);
+    expect((await takeFlow(session, 'idp', 1000 + FLOW_SECONDS - 1)).ok).toBe(true);
     issue(session);
-    expect(takeFlow(session, 'idp', 1000 + FLOW_SECONDS)).toEqual({ ok: false, error: { kind: 'expired' } });
+    expect(await takeFlow(session, 'idp', 1000 + FLOW_SECONDS)).toEqual({ ok: false, error: { kind: 'expired' } });
   });
 
-  it('serves a provider only its own slot, and refuses a flow that names another provider', () => {
+  it('serves a provider only its own slot, and refuses a flow that names another provider', async () => {
     const session = fakeSession();
 
     issue(session, {}, 'other');
-    expect(takeFlow(session, 'idp', 1001)).toEqual({ ok: false, error: { kind: 'no-flow' } });
+    expect(await takeFlow(session, 'idp', 1001)).toEqual({ ok: false, error: { kind: 'no-flow' } });
     // A flow that was moved into another provider's slot.
     session.data.set(flowKey('idp'), session.data.get(flowKey('other')));
-    expect(takeFlow(session, 'idp', 1001)).toEqual({ ok: false, error: { kind: 'invalid' } });
+    expect(await takeFlow(session, 'idp', 1001)).toEqual({ ok: false, error: { kind: 'invalid' } });
   });
 
-  it('refuses what is not a flow, and a session that is not started', () => {
+  it('refuses what is not a flow, and a session that is not started', async () => {
     const valid = {
       provider: 'idp',
       state: 's',
@@ -168,7 +168,7 @@ describe('taking a flow', () => {
       const session = fakeSession();
 
       session.data.set(flowKey('idp'), value);
-      expect(takeFlow(session, 'idp', 1001), JSON.stringify(value)).toEqual({ ok: false, error: { kind: 'invalid' } });
+      expect(await takeFlow(session, 'idp', 1001), JSON.stringify(value)).toEqual({ ok: false, error: { kind: 'invalid' } });
       // Spent all the same: a flow that fails a check cannot be tried again.
       expect(session.data.size).toBe(0);
     }
@@ -176,14 +176,14 @@ describe('taking a flow', () => {
     const session = fakeSession();
 
     session.data.set(flowKey('idp'), valid);
-    expect(takeFlow(session, 'idp', 1001).ok).toBe(true);
+    expect((await takeFlow(session, 'idp', 1001)).ok).toBe(true);
     const idle = fakeSession({ started: false });
 
     idle.data.set(flowKey('idp'), valid);
-    expect(takeFlow(idle, 'idp', 1001)).toEqual({ ok: false, error: { kind: 'no-flow' } });
+    expect(await takeFlow(idle, 'idp', 1001)).toEqual({ ok: false, error: { kind: 'no-flow' } });
   });
 
-  it('serves a flow of 64 scopes of 255 characters, the most the start and redirect() let through', () => {
+  it('serves a flow of 64 scopes of 255 characters, the most the start and redirect() let through', async () => {
     const scopes = Array.from({ length: 64 }, (_, i) => `${i}`.padEnd(255, 'x'));
     const session = fakeSession();
 
@@ -195,10 +195,10 @@ describe('taking a flow', () => {
       issuedAt: 1000,
       until: 1000 + FLOW_SECONDS,
     });
-    expect(takeFlow(session, 'idp', 1001).ok).toBe(true);
+    expect((await takeFlow(session, 'idp', 1001)).ok).toBe(true);
   });
 
-  it('keeps only the fields of a flow', () => {
+  it('keeps only the fields of a flow', async () => {
     const session = fakeSession();
 
     session.data.set(flowKey('idp'), {
@@ -211,7 +211,7 @@ describe('taking a flow', () => {
       userId: 'u',
       admin: true,
     });
-    const result = takeFlow(session, 'idp', 1001);
+    const result = await takeFlow(session, 'idp', 1001);
 
     expect(result).toEqual({
       ok: true,
@@ -258,6 +258,20 @@ describe('the flow in a real session', () => {
     });
   });
 
+  it('is unwritable, not absent, when the session cannot be written', async () => {
+    const store = new MemorySessionStore();
+    const first = await request(store, undefined, (session) => void issue(session as never));
+    const session = new Session(store, { lifetimeMinutes: 120 } as SessionConfig, plainSessionCodec);
+
+    await session.start(first.id);
+    const key = sessionKey(first.id);
+    const stored = (await store.read(key))!;
+
+    // Another process wrote the session in a newer format since this request loaded it.
+    await store.write(key, JSON.stringify({ _v: 99 }), { expectedVersion: stored.version, lifetimeSeconds: 60, userId: null });
+    expect(await takeFlow(session, 'idp', 1001)).toEqual({ ok: false, error: { kind: 'unwritable' } });
+  });
+
   it('is not taken by a request that may not write the session, so it cannot serve twice', async () => {
     const store = new MemorySessionStore();
     const first = await request(store, undefined, (session) => void issue(session as never));
@@ -282,10 +296,10 @@ describe('the flow in a real session', () => {
 });
 
 describe('the time of a flow', () => {
-  it('is over when the time of the check is no number', () => {
+  it('is over when the time of the check is no number', async () => {
     const session = fakeSession();
 
     issue(session);
-    expect(takeFlow(session, 'idp', Number.NaN)).toEqual({ ok: false, error: { kind: 'expired' } });
+    expect(await takeFlow(session, 'idp', Number.NaN)).toEqual({ ok: false, error: { kind: 'expired' } });
   });
 });

@@ -18,12 +18,13 @@ export function fakeSession(state: { started?: boolean; readOnly?: boolean } = {
     started: state.started ?? true,
     readOnly: state.readOnly ?? false,
     put: (key: string, value: unknown) => void data.set(key, value),
-    pull: (key: string) => {
+    claim: async (key: string) => {
+      if (!data.has(key)) return { outcome: 'none' };
       const value = data.get(key);
 
       data.delete(key);
 
-      return value;
+      return { outcome: 'claimed', value };
     },
   } as unknown as Session & { data: Map<string, unknown> };
 }

@@ -380,9 +380,16 @@ describe('signing in at a provider', { timeout: 30_000 }, () => {
     expect((await app.withIp('203.0.113.51').post('/auth/github/redirect')).status).toBe(303);
   });
 
-  it('declares one callback per session at a time (block())', async () => {
-    const route = app.make(Router).findByName('oauth.callback')!;
-    expect(route.blocking).toEqual({ lockSeconds: 10, waitSeconds: 10 });
+  it('two callbacks that arrive together sign in once', async () => {
+    const oauth = fakeOAuth(app).user('github', { id: '42', email: 'ada@example.com', emailVerified: true });
+    const opened = await start(app.keepingCookies());
+    const cookie = opened.cookie(SESSION)!;
+    const url = oauth.callbackUrl(opened);
+    const answers = await Promise.all([1, 2].map(async () => app.withCookie(SESSION, cookie).get(url)));
+    expect(answers.map((answer) => answer.headers.get('location')).sort()).toEqual(['/login', '/users/me']);
+    // The one that found no flow sent no code.
+    expect(app.http.requests.filter((request) => request.url.endsWith('/token'))).toHaveLength(1);
+    expect(await linked()).toHaveLength(1);
   });
 
   it('counts a callback against its own session: strangers cannot use up the limit of somebody who is signing in', async () => {

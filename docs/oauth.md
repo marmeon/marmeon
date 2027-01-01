@@ -421,36 +421,38 @@ Pass `{ userId }` when somebody is signed in. A flow that was started with a `us
 `invalid`; a flow started without one serves only a guest. A confirmation is checked further once the profile is known: the account must be the one
 it was started for (`invalid`) and the ID token must prove a fresh sign-in (`not-reauthenticated`).
 
-Register it as a `GET` route with the same `everyone` rule as the start route, and put `.block()` on it:
+Register it as a `GET` route with the same `everyone` rule as the start route:
 
 ```ts title="modules/auth/routes.ts"
 import { defineRoutes, everyone } from '@marmeon/http';
 import { SocialCallbackController } from './controllers/SocialCallbackController.ts';
 
 export default defineRoutes((Route) => {
-  Route.authorize(everyone).get('/auth/:provider/callback', SocialCallbackController).name('auth.social.callback').block();
+  Route.authorize(everyone).get('/auth/:provider/callback', SocialCallbackController).name('auth.social.callback');
 });
 ```
 
-The code works once at the provider, but two callbacks that reach the server together can both take the flow from a session before either
-stores it. [`block()`](routing.md#one-request-at-a-time) runs the requests of one session one after another, so the second finds no flow. A
-second request waits up to `wait` (10 seconds by default) and then answers `423`. The lock needs the cache's atomic locks. A running
-callback renews its lock, so a slow token request, profile or discovery does not let the second request in. `lock` (10 seconds by
-default) only sets how long the lock of a callback that crashed keeps its session blocked.
+The flow leaves the stored session before `callback()` checks the answer or sends the code. Of two callbacks that arrive together, one goes
+on and the other gets `no-flow`. You need no cache for this, and [`block()`](routing.md#one-request-at-a-time) may stay on the route.
+
+One limit remains. A request of the same session that was already running when the callback took the flow, and that gives the session a new
+id, such as a password confirmation, saves the flow again under that id. A later callback can then find it.
 
 `callback()` throws, and does not answer, when the app is set up wrongly. It throws a `TypeError` for options of the wrong form. It throws an
 `OAuthSetupError` with the code `A10` ([error codes](errors.md#server-error-codes)) when there is no session package, or no usable callback
 address, or the provider's `profile()` asks `http` for an address that is not usable; the flow has left the session in the last two cases. An
 error thrown by your own `endpoints()` code passes through unchanged, and so does none from your `profile()` or `mapUser`: those end in
 `invalid-response`. A session that is not started, or that this request may not write, is not a setup error: it answers `invalid`, takes
-nothing and sends nothing.
+nothing and sends nothing. An error of the session store passes through unchanged, and `callback()` sends nothing to the provider then.
+With `SESSION_DRIVER=database` on the app's own SQLite file, do not call `callback()` inside a transaction: it writes the session, and
+that write throws there ([the `database` driver](session.md#the-database-driver)).
 
 `callback()` checks the answer in this order and stops at the first refusal:
 
 1. The provider is known and active (`unknown-provider`; the session is not touched).
 2. The session is started and this request may write it, or the answer is `invalid` and nothing is taken: a request that cannot write the
    session could not spend the flow.
-3. The flow leaves the session, before any check below, so a `state` works once even when a check fails (`no-flow` when there is none). A
+3. The flow leaves the stored session, before any check below, so a `state` works once even when a check fails (`no-flow` when there is none), but for the limit above. A
    record of another form, or with times that do not fit a flow, is `invalid`.
 4. The flow is not older than ten minutes (`expired`), and is the flow of this provider (`invalid`).
 5. The flow's user matches the `userId` you pass: both or neither, and the same (`invalid`).
@@ -468,7 +470,7 @@ milliseconds since the epoch, and `tokens.scopes` the scopes the provider names,
 | Error | Meaning |
 | --- | --- |
 | `unknown-provider` | The name is unknown, or the provider is inactive. |
-| `no-flow` | This session holds no flow of the provider: a second callback, another browser, or an expired session. |
+| `no-flow` | This session holds no flow of the provider: a second callback (also one that runs at the same time), another browser, or an expired session. |
 | `expired` | The ten minutes are over. |
 | `invalid` | The answer does not belong to the flow, or the session cannot be written. Start again. |
 | `cancelled` | The person refused at the provider. |
@@ -730,7 +732,7 @@ export class StartConfirmationController extends Controller {
 }
 ```
 
-The callback route (with `Route.block()`) completes the flow and opens the window:
+The callback route completes the flow and opens the window:
 
 ```ts title="modules/auth/controllers/ConfirmCallbackController.ts"
 import { Auth } from '@marmeon/auth';
@@ -964,7 +966,7 @@ It writes no migration either. Run `marmeon make:social-accounts-table`, which s
 | --- | --- | --- |
 | `GET /oauth/sign-in` | `oauth.sign-in` | The island with the buttons. Guests only. An island route answers only the request of `<Island>`: a direct visit is a 404 ([islands](deferred-props.md#islands)). |
 | `POST /auth/:provider/redirect` | `oauth.redirect` | Starts a sign-in. Guests only, 10 requests a minute and client. A `GET` to it is not a route. |
-| `GET /auth/:provider/callback` | `oauth.callback` | Where the provider sends the browser back. 20 requests a minute per browser session; a request without a session cookie counts against its client address, also 20 a minute. One callback per session at a time. |
+| `GET /auth/:provider/callback` | `oauth.callback` | Where the provider sends the browser back. 20 requests a minute per browser session; a request without a session cookie counts against its client address, also 20 a minute. |
 | `GET /oauth/accounts` | `oauth.accounts` | The island of the connected accounts. Signed-in people only. |
 | `POST /oauth/accounts/:provider` | `oauth.link` | Starts linking an account at a provider. Signed-in people with a confirmed address, 10 requests a minute and 20 a day per user. |
 | `POST /oauth/accounts/:provider/remove` | `oauth.unlink` | Removes the account at a provider. Signed-in people only. One removal per session at a time. |
