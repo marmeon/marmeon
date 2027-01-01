@@ -1,15 +1,15 @@
 import { REDACTED, type Application, type LogContextSources, type Redactor } from '@marmeon/core';
 import {
   channels,
-  type ChannelMessage,
   type DbQueryMessage,
+  type Ended,
   type HttpRequestMessage,
-  type QueueDispatchMessage,
-  type QueueJobMessage,
+  type MessageBase,
+  type TracingMessages,
   type TracingName,
 } from '@marmeon/core/diagnostics';
-import { originalOf, thrownName } from '@marmeon/core/internal';
-import type { Attributes, Context, Link, Span, SpanKind, SpanOptions } from '@opentelemetry/api';
+import { messageOf, originalOf, thrownName } from '@marmeon/core/internal';
+import type { Attributes, Context, Link, Span, SpanKind } from '@opentelemetry/api';
 import type { OtelApi } from './api.ts';
 
 /** What the instrumentation needs besides the API. */
@@ -51,6 +51,21 @@ const TARGET = /\b(?:from|into|update|table(?: if (?:not )?exists)?)\s+(?:"([^"]
 const DB_SYSTEMS: Readonly<Record<string, string>> = { sqlite: 'sqlite', pgsql: 'postgresql', mysql: 'mysql' };
 const MESSAGING_SYSTEM = 'marmeon';
 
+/** How one channel's operation becomes a span: what is known at its start, and what its end adds. */
+interface SpanOf<M> {
+  start(message: M): {
+    readonly name: string;
+    readonly kind: SpanKind;
+    readonly attributes: Attributes;
+    /** Default: the active context. */
+    readonly parent?: Context | undefined;
+    readonly links?: Link[] | undefined;
+  };
+  /** Runs once the span has started, before the operation's work. */
+  started?(span: Span, message: M): void;
+  end?(span: Span, message: M): void;
+}
+
 /** The W3C `traceparent` of a span's context (`00-<trace id>-<span id>-<flags>`). */
 export function traceparentOf(span: Span): string {
   const { traceId, spanId, traceFlags } = span.spanContext();
@@ -62,70 +77,43 @@ export function traceparentOf(span: Span): string {
  * Turns `app`'s channels into spans, following OpenTelemetry's semantic conventions — `{method} {route}` server
  * spans with `http.route` and `http.response.status_code`, `db.query.text` without parameters, messaging spans for jobs —
  * and puts each operation's work into its span's context (`channels.around`), so what happens inside (queries, dispatches,
- * log lines, the app's own spans) is its child. Returns `off`.
+ * log lines, the app's own spans) is its child. Returns `off`, which also ends the spans still in flight, as
+ * `marmeon.unfinished`.
  */
 export function instrument(app: Application, api: OtelApi, options: InstrumentOptions): () => void {
   const { redactor, recordQueryValues = false } = options;
   const tracer = api.trace.getTracer(options.tracerName ?? '@marmeon/otel');
   const requestHeaders = (options.requestHeaders ?? []).map((name) => name.toLowerCase()).filter(Boolean);
-  /** The span of each operation in flight — set in `start`, used by the operation's wrapper and its `end`. */
-  const spans = new WeakMap<object, Span>();
+  /** The span of each operation in flight, by its message: one whose end never comes goes with its message. */
+  const spans = new WeakMap<object, { readonly span: Span; readonly ref: WeakRef<Span> }>();
+  /** The same spans, for `off` — weakly, so a hanging operation is not kept. */
+  const open = new Set<WeakRef<Span>>();
+  /** Drops the ref of a collected span, so an operation that never settles leaves none behind. */
+  const collected = new FinalizationRegistry<WeakRef<Span>>((ref) => void open.delete(ref));
   /** Spans whose `error.type` an exception set already. */
   const typed = new WeakSet<Span>();
   const offs: (() => void)[] = [];
 
   const deployment: Attributes = options.environment === undefined ? {} : { 'deployment.environment.name': options.environment };
-  const start = (
-    message: object,
-    name: string,
-    kind: SpanKind,
-    attributes: Attributes,
-    parent: Context = api.context.active(),
-    extra: SpanOptions = {},
-  ): Span => {
-    const span = tracer.startSpan(
-      name,
-      {
-        kind,
-        startTime: (message as { startedAt: number }).startedAt,
-        attributes: clean({ ...deployment, ...attributes }),
-        ...extra,
-      },
-      parent,
-    );
-
-    spans.set(message, span);
-
-    return span;
+  /**
+   * Failed without an exception (`job.fail()`), or before it is recorded: the error status, and `error.type` as the conventions
+   * say when none is known.
+   */
+  const failedWithoutError = (span: Span) => {
+    span.setAttribute('error.type', OTHER_ERROR);
+    span.setStatus({ code: api.SpanStatusCode.ERROR });
   };
   const failed = (span: Span, error: unknown) => {
+    // Marked first: an error that cannot be read must not leave a span that looks like a success.
+    failedWithoutError(span);
     span.recordException(exceptionOf(error, redactor));
     span.setAttribute('error.type', errorType(error));
     typed.add(span);
     span.setStatus({
       code: api.SpanStatusCode.ERROR,
-      message: redactor.text(error instanceof Error ? error.message : String(error)),
+      message: redactor.text(messageOf(error)),
     });
   };
-  /** Failed without an exception (`job.fail()`): the error status, and `error.type` as the conventions say when none is known. */
-  const failedWithoutError = (span: Span) => {
-    span.setAttribute('error.type', OTHER_ERROR);
-    span.setStatus({ code: api.SpanStatusCode.ERROR });
-  };
-  /** Ends the span of `message` — after `finish` set what the end knows. */
-  const ender =
-    <M extends object>(finish?: (span: Span, message: M) => void) =>
-    (message: M) => {
-      const span = spans.get(message);
-
-      if (!span) return;
-      spans.delete(message);
-      finish?.(span, message);
-      const error = (message as { error?: unknown }).error;
-
-      if (error !== undefined && !typed.has(span)) failed(span, error);
-      span.end();
-    };
   /**
    * Where a request from outside starts: the caller's trace when it is trusted (`trustTraceparent`); otherwise a new root — the
    * caller's valid `traceparent` a link only (its sampled flag decides nothing here), its baggage dropped.
@@ -140,76 +128,117 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
       links: caller && api.isSpanContextValid(caller) ? [{ context: caller }] : undefined,
     };
   };
-  /** Every traced operation's work runs in its span's context. */
-  const wrap = (name: Exclude<TracingName, 'db.query'>) =>
+
+  /** A span per operation on channel `name`: started before its work, active while it runs, ended after it. `db.query` has its own path. */
+  function traced<N extends Exclude<TracingName, 'db.query'>>(name: N, operation: SpanOf<TracingMessages[N]>): void;
+  function traced(name: Exclude<TracingName, 'db.query'>, operation: SpanOf<MessageBase & Ended>): void {
     offs.push(
-      channels.around(app, name, (message: object, run) => {
-        const span = spans.get(message);
+      channels.subscribe(app, name, {
+        start: (message: MessageBase & Ended) => {
+          const { name: spanName, kind, attributes, parent = api.context.active(), links } = operation.start(message);
+          const span = tracer.startSpan(
+            spanName,
+            {
+              kind,
+              startTime: message.startedAt,
+              attributes: clean({ ...deployment, ...attributes }),
+              ...(links ? { links } : {}),
+            },
+            parent,
+          );
+
+          const ref = new WeakRef(span);
+
+          spans.set(message, { span, ref });
+          open.add(ref);
+          collected.register(span, ref);
+          operation.started?.(span, message);
+        },
+        end: (message: MessageBase & Ended) => {
+          const entry = spans.get(message);
+
+          if (!entry) return;
+          const { span, ref } = entry;
+
+          spans.delete(message);
+          open.delete(ref);
+
+          try {
+            operation.end?.(span, message);
+          } finally {
+            try {
+              if (message.error !== undefined && !typed.has(span)) failed(span, message.error);
+            } finally {
+              span.end();
+            }
+          }
+        },
+      }),
+      channels.around(app, name, (message, run) => {
+        const span = spans.get(message)?.span;
 
         if (span) api.context.with(api.trace.setSpan(api.context.active(), span), run);
         else run();
       }),
     );
+  }
 
   // ---- http.request: a server span per request; an in-process one (an island, a layer's base) is an internal child ----
-  offs.push(
-    channels.subscribe(app, 'http.request', {
-      start: (request) => {
-        const url = parseUrl(request.url);
-        const { parent, links } = request.inProcess
-          ? { parent: api.context.active(), links: undefined }
-          : incoming(request.headers);
-        const method = KNOWN_METHODS.has(request.method) ? request.method : '_OTHER';
+  traced('http.request', {
+    start: (request) => {
+      const url = parseUrl(request.url);
+      const { parent, links } = request.inProcess
+        ? { parent: api.context.active(), links: undefined }
+        : incoming(request.headers);
+      const method = KNOWN_METHODS.has(request.method) ? request.method : '_OTHER';
 
-        start(
-          request,
-          method === '_OTHER' ? 'HTTP' : method,
-          request.inProcess ? api.SpanKind.INTERNAL : api.SpanKind.SERVER,
-          {
-            'http.request.method': method,
-            'http.request.method_original': method === '_OTHER' ? request.method : undefined,
-            'url.scheme': url?.protocol.replace(/:$/, ''),
-            'server.address': url?.hostname,
-            'server.port': url?.port ? Number(url.port) : undefined,
-            'user_agent.original': nonEmpty(request.headers.get('user-agent'), (value) => redactor.text(value)),
-            'marmeon.request.id': request.requestId,
-            'marmeon.region': request.region,
-            ...capturedHeaders(request, requestHeaders, redactor),
-          },
-          parent,
-          links ? { links } : {},
-        );
-      },
-      end: ender<HttpRequestMessage>((span, request) => {
-        const url = parseUrl(request.url);
-        const status = request.status ?? 500;
-        const method = KNOWN_METHODS.has(request.method) ? request.method : 'HTTP';
+      return {
+        name: method === '_OTHER' ? 'HTTP' : method,
+        kind: request.inProcess ? api.SpanKind.INTERNAL : api.SpanKind.SERVER,
+        attributes: {
+          'http.request.method': method,
+          'http.request.method_original': method === '_OTHER' ? request.method : undefined,
+          'url.scheme': url?.protocol.replace(/:$/, ''),
+          'server.address': url?.hostname,
+          'server.port': url?.port ? Number(url.port) : undefined,
+          'user_agent.original': nonEmpty(request.headers.get('user-agent'), (value) => redactor.text(value)),
+          'marmeon.request.id': request.requestId,
+          'marmeon.region': request.region,
+          ...capturedHeaders(request, requestHeaders, redactor),
+        },
+        parent,
+        links,
+      };
+    },
+    end: (span, request) => {
+      const url = parseUrl(request.url);
+      const status = request.status ?? 500;
+      const method = KNOWN_METHODS.has(request.method) ? request.method : 'HTTP';
 
-        if (request.routePath !== undefined) span.updateName(`${method} ${request.routePath}`);
-        span.setAttributes(
-          clean({
-            'http.route': request.routePath,
-            'http.response.status_code': status,
-            'url.path': redactedPath(request.path, request.routePath, redactor),
-            'url.query':
-              url && url.search.length > 1
-                ? recordQueryValues
-                  ? redactor.queryText(url.search.slice(1))
-                  : redactor.text(queryKeys(url.search))
-                : undefined,
-            'marmeon.route.name': request.route,
-            'marmeon.controller': request.controller,
-          }),
-        );
-        // A server's 4xx is the client's mistake: the span stays unset (semantic conventions). Only a 5xx is an error.
-        if (status >= 500) {
-          if (!typed.has(span)) span.setAttribute('error.type', String(status));
-          span.setStatus({ code: api.SpanStatusCode.ERROR });
-        }
-      }),
-    }),
-  );
-  wrap('http.request');
+      // A server's 4xx is the client's mistake: the span stays unset (semantic conventions). Only a 5xx is an error.
+      if (status >= 500) {
+        if (!typed.has(span)) span.setAttribute('error.type', String(status));
+        span.setStatus({ code: api.SpanStatusCode.ERROR });
+      }
+
+      if (request.routePath !== undefined) span.updateName(`${method} ${request.routePath}`);
+      span.setAttributes(
+        clean({
+          'http.route': request.routePath,
+          'http.response.status_code': status,
+          'url.path': redactedPath(request.path, request.routePath, redactor),
+          'url.query':
+            url && url.search.length > 1
+              ? recordQueryValues
+                ? redactor.queryText(url.search.slice(1))
+                : redactor.text(queryKeys(url.search))
+              : undefined,
+          'marmeon.route.name': request.route,
+          'marmeon.controller': request.controller,
+        }),
+      );
+    },
+  });
 
   // ---- exception: the error a request ended in, on the request's span (a 5xx only) ----
   offs.push(
@@ -254,130 +283,98 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
           parent,
         );
 
-        if (query.error !== undefined) failed(span, query.error);
-        span.end(query.startedAt + query.durationMs);
+        try {
+          if (query.error !== undefined) failed(span, query.error);
+        } finally {
+          span.end(query.startedAt + query.durationMs);
+        }
       },
     }),
   );
 
   // ---- queue.dispatch: a producer span; its context goes with the job ----
-  offs.push(
-    channels.subscribe(app, 'queue.dispatch', {
-      start: (dispatch: QueueDispatchMessage) => {
-        const span = start(
-          dispatch,
-          dispatch.jobs.length === 1 ? `send ${dispatch.jobs[0]}` : dispatch.queue === '' ? 'send' : `send ${dispatch.queue}`,
-          api.SpanKind.PRODUCER,
-          {
-            'messaging.system': MESSAGING_SYSTEM,
-            'messaging.operation.type': 'send',
-            'messaging.operation.name': dispatch.kind,
-            'messaging.destination.name': dispatch.queue === '' ? undefined : dispatch.queue,
-            'messaging.batch.message_count': dispatch.jobs.length > 1 ? dispatch.jobs.length : undefined,
-            'marmeon.queue.connection': dispatch.connection,
-            'marmeon.queue.jobs': [...dispatch.jobs],
-            'marmeon.queue.delay': dispatch.delaySeconds > 0 ? dispatch.delaySeconds : undefined,
-          },
-        );
-
-        if (api.isSpanContextValid(span.spanContext())) dispatch.traceparent = traceparentOf(span);
+  traced('queue.dispatch', {
+    start: (dispatch) => ({
+      name: dispatch.jobs.length === 1 ? `send ${dispatch.jobs[0]}` : dispatch.queue === '' ? 'send' : `send ${dispatch.queue}`,
+      kind: api.SpanKind.PRODUCER,
+      attributes: {
+        'messaging.system': MESSAGING_SYSTEM,
+        'messaging.operation.type': 'send',
+        'messaging.operation.name': dispatch.kind,
+        'messaging.destination.name': dispatch.queue === '' ? undefined : dispatch.queue,
+        'messaging.batch.message_count': dispatch.jobs.length > 1 ? dispatch.jobs.length : undefined,
+        'marmeon.queue.connection': dispatch.connection,
+        'marmeon.queue.jobs': [...dispatch.jobs],
+        'marmeon.queue.delay': dispatch.delaySeconds > 0 ? dispatch.delaySeconds : undefined,
       },
-      end: ender<QueueDispatchMessage>((span, dispatch) => {
-        if (dispatch.jobs.length === 1 && dispatch.jobIds.length === 1)
-          span.setAttribute('messaging.message.id', dispatch.jobIds[0]!);
-        if (dispatch.batchId !== undefined) span.setAttribute('marmeon.queue.batch', dispatch.batchId);
-      }),
     }),
-  );
-  wrap('queue.dispatch');
+    started: (span, dispatch) => {
+      if (api.isSpanContextValid(span.spanContext())) dispatch.traceparent = traceparentOf(span);
+    },
+    end: (span, dispatch) => {
+      if (dispatch.jobs.length === 1 && dispatch.jobIds.length === 1)
+        span.setAttribute('messaging.message.id', dispatch.jobIds[0]!);
+      if (dispatch.batchId !== undefined) span.setAttribute('marmeon.queue.batch', dispatch.batchId);
+    },
+  });
 
   // ---- queue.job: a consumer span in the trace of whoever dispatched it — a request's, a task's, another job's ----
-  offs.push(
-    channels.subscribe(app, 'queue.job', {
-      start: (job: QueueJobMessage) => {
-        const dispatched = job.traceparent === undefined ? undefined : remoteContext(api, job.traceparent);
-
-        start(
-          job,
-          `process ${job.job}`,
-          api.SpanKind.CONSUMER,
-          {
-            'messaging.system': MESSAGING_SYSTEM,
-            'messaging.operation.type': 'process',
-            'messaging.destination.name': job.queue,
-            'messaging.message.id': job.jobId,
-            'marmeon.job': job.job,
-            'marmeon.job.attempt': job.attempt,
-            'marmeon.queue.connection': job.connection,
-            'marmeon.request.origin_id': job.originRequestId,
-          },
-          dispatched ?? api.context.active(),
-        );
+  traced('queue.job', {
+    start: (job) => ({
+      name: `process ${job.job}`,
+      kind: api.SpanKind.CONSUMER,
+      attributes: {
+        'messaging.system': MESSAGING_SYSTEM,
+        'messaging.operation.type': 'process',
+        'messaging.destination.name': job.queue,
+        'messaging.message.id': job.jobId,
+        'marmeon.job': job.job,
+        'marmeon.job.attempt': job.attempt,
+        'marmeon.queue.connection': job.connection,
+        'marmeon.request.origin_id': job.originRequestId,
       },
-      end: ender<QueueJobMessage>((span, job) => {
-        if (job.outcome !== undefined) span.setAttribute('marmeon.job.outcome', job.outcome);
-        if (job.outcome === 'failed' && job.error === undefined) failedWithoutError(span);
-      }),
+      parent: job.traceparent === undefined ? undefined : remoteContext(api, job.traceparent),
     }),
-  );
-  wrap('queue.job');
+    end: (span, job) => {
+      if (job.outcome !== undefined) span.setAttribute('marmeon.job.outcome', job.outcome);
+      if (job.outcome === 'failed' && job.error === undefined) failedWithoutError(span);
+    },
+  });
 
   // ---- the other operations: internal (mail: client) spans ----
-  const simple = <N extends 'schedule.task' | 'mail.send' | 'notification.send' | 'live.refresh' | 'render.ssr'>(
-    name: N,
-    kind: SpanKind,
-    describe: (message: ChannelMessage<N>) => { name: string; attributes: Attributes },
-    finish?: (span: Span, message: ChannelMessage<N>) => void,
-  ) => {
-    offs.push(
-      channels.subscribe(app, name, {
-        start: (message: ChannelMessage<N>) => {
-          const { name: spanName, attributes } = describe(message);
-
-          start(message, spanName, kind, attributes);
-        },
-        end: ender<ChannelMessage<N>>(finish),
-      } as never),
-    );
-    wrap(name);
-  };
-
-  simple(
-    'schedule.task',
-    api.SpanKind.INTERNAL,
-    (task) => ({
+  traced('schedule.task', {
+    start: (task) => ({
       name: `schedule ${task.task}`,
+      kind: api.SpanKind.INTERNAL,
       attributes: { 'marmeon.schedule.task': task.task, 'marmeon.schedule.reason': task.reason },
     }),
-    (span, task) => {
+    end: (span, task) => {
       span.setAttributes(clean({ 'marmeon.schedule.outcome': task.outcome, 'marmeon.schedule.skipped': task.skipped }));
       if (task.outcome === 'failed' && task.error === undefined) failedWithoutError(span);
     },
-  );
+  });
   // Mails: which mailable, how; recipients only counted — addresses and subjects are personal data.
-  simple(
-    'mail.send',
-    api.SpanKind.CLIENT,
-    (mail) => ({
+  traced('mail.send', {
+    start: (mail) => ({
       name: `mail ${mail.mailable}`,
+      kind: api.SpanKind.CLIENT,
       attributes: { 'marmeon.mail.mailable': mail.mailable, 'marmeon.mail.mode': mail.mode },
     }),
-    (span, mail) => {
+    end: (span, mail) => {
       if (mail.to !== undefined) span.setAttribute('marmeon.mail.recipients', mail.to.length);
     },
-  );
-  simple(
-    'notification.send',
-    api.SpanKind.INTERNAL,
-    (notification) => ({
+  });
+  traced('notification.send', {
+    start: (notification) => ({
       name: `notify ${notification.notification}`,
+      kind: api.SpanKind.INTERNAL,
       attributes: {
         'marmeon.notification': notification.notification,
         'marmeon.notification.queued': notification.queued,
         'marmeon.notification.recipient_type': notification.recipient.type,
       },
     }),
-    (span, notification) => {
+    end: (span, notification) => {
       span.setAttributes(
         clean({
           'marmeon.notification.channels': notification.channels ? [...notification.channels] : undefined,
@@ -385,22 +382,24 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
         }),
       );
     },
-  );
-  simple('live.refresh', api.SpanKind.PRODUCER, (refresh) => ({
-    name: 'live refresh',
-    attributes: { 'marmeon.live.channel': refresh.channel, 'marmeon.live.only': refresh.only ? [...refresh.only] : undefined },
-  }));
-  simple(
-    'render.ssr',
-    api.SpanKind.INTERNAL,
-    (render) => ({
+  });
+  traced('live.refresh', {
+    start: (refresh) => ({
+      name: 'live refresh',
+      kind: api.SpanKind.PRODUCER,
+      attributes: { 'marmeon.live.channel': refresh.channel, 'marmeon.live.only': refresh.only ? [...refresh.only] : undefined },
+    }),
+  });
+  traced('render.ssr', {
+    start: (render) => ({
       name: `render ${render.component}`,
+      kind: api.SpanKind.INTERNAL,
       attributes: { 'marmeon.view': render.component, 'marmeon.ssr.complete': render.complete },
     }),
-    (span, render) => {
+    end: (span, render) => {
       if (render.streamed !== undefined) span.setAttribute('marmeon.ssr.streamed', render.streamed);
     },
-  );
+  });
 
   // ---- the log: each entry written inside a span carries its ids ----
   if (options.logContext) {
@@ -424,6 +423,24 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
 
   return () => {
     for (const off of offs.splice(0)) off();
+
+    // Work the app did not wait for (a job given back at the stop timeout): its end is not heard any more, and a span that never
+    // ends is never exported. How it went is not known, so no outcome is made up.
+    for (const ref of open) {
+      const span = ref.deref();
+
+      try {
+        span?.setAttribute('marmeon.unfinished', true);
+        span?.end();
+      } catch {
+        process.emitWarning(
+          'A span that was open when the app shut down could not be ended: it is lost.',
+          'MarmeonDiagnosticsWarning',
+        );
+      }
+    }
+
+    open.clear();
   };
 }
 
@@ -537,9 +554,9 @@ function exceptionOf(error: unknown, redactor: Redactor): { name: string; messag
   if (error instanceof Error)
     return {
       name: errorType(error),
-      message: redactor.text(error.message),
-      ...(error.stack ? { stack: redactor.text(error.stack) } : {}),
+      message: redactor.text(messageOf(error)),
+      ...(typeof error.stack === 'string' && error.stack ? { stack: redactor.text(error.stack) } : {}),
     };
 
-  return { name: typeof error, message: redactor.text(String(error)) };
+  return { name: typeof error, message: redactor.text(messageOf(error)) };
 }

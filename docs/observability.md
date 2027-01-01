@@ -222,10 +222,12 @@ OTEL_SERVICE_NAME=notes OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318 NODE_O
   start warns.
 - **The propagator** reads a caller's `traceparent` header, which becomes a link, as [below](#a-callers-traceparent).
 - **No `SIGTERM` handler.** `marmeon` stops the server gracefully, and the provider flushes the SDK's spans when the app shuts
-  down, for at most two seconds. The spans of the last requests and jobs are exported. If the SDK fails to flush or needs
-  longer, the provider writes a warning to the `otel` logger, and the app keeps shutting down. The provider calls only
-  `forceFlush()`, never `shutdown()`: if you want your tracer provider to close its exporters, call its `shutdown()`
-  yourself, after the app has stopped.
+  down, for at most two seconds. The spans of the last requests and jobs are exported. The spans Marmeon records for work
+  that still runs then, such as a job the worker gave back at its [`--stop-timeout`](queues.md#stopping-a-worker), are
+  exported up to that moment, with `marmeon.unfinished` set to `true`. A span of your own that is still open is not. If the
+  SDK fails to flush or needs longer, the provider writes a warning to the `otel` logger, and the app keeps shutting down.
+  The provider calls only `forceFlush()`, never `shutdown()`: if you want your tracer provider to close its exporters, call
+  its `shutdown()` yourself, after the app has stopped.
 - **Without an SDK** the provider subscribes to nothing: no span, no cost, no error.
 
 `@opentelemetry/sdk-node` starts in one line with `new NodeSDK({ traceExporter }).start()`, which registers the context manager
@@ -273,6 +275,10 @@ and stack are redacted. For an encrypted job's error with a non-empty `issues` a
 `error.type` is still the class of the original error. A request that ends in a `5xx` without an exception gets the status code as its `error.type`. A job or a
 scheduled task that failed without throwing, such as a job that called `job.fail()`, gets the error status and `_OTHER` as its
 `error.type`, without an `exception` event.
+
+A span has `marmeon.unfinished` when its operation still ran as the app shut down. Its duration ends there, and it has only
+what was recorded until then: no outcome, and none of the attributes added at the end, such as the number of a mail's
+recipients.
 
 An island or a layer's base that the server resolves for a page is an internal child of the page's request. A statement outside
 every span, such as one of a command or a health check, is no trace of its own. `/up` and `/up/ready` are never traced, since they

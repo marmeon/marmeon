@@ -18,7 +18,7 @@ import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-ho
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider, type ReadableSpan } from '@opentelemetry/sdk-trace';
 import * as v from 'valibot';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { loadOtelApi } from './api.ts';
 import { OtelServiceProvider } from './index.ts';
 import { redactedPath } from './tracer.ts';
@@ -73,6 +73,18 @@ class MailedJob {
   static readonly schema = v.object({});
   static readonly queue = 'mail';
   handle() {}
+}
+
+/** Stops its own worker, then outlasts the stop timeout: it runs on after the worker gave it back. */
+const givenBack = { stop: new AbortController(), gate: Promise.withResolvers<void>() };
+
+class GivenBackJob {
+  static readonly job = 'test.given-back';
+  static readonly schema = v.object({});
+  async handle() {
+    givenBack.stop.abort();
+    await givenBack.gate.promise;
+  }
 }
 
 class PairJob {
@@ -155,7 +167,7 @@ function boot(env: Record<string, string> = {}, providers: ServiceProviderClass[
         QueueServiceProvider,
         ...providers,
       ],
-      modules: [defineModule({ name: 'people', routes, jobs: [ReportJob, RefusedJob, PairJob, MailedJob] })],
+      modules: [defineModule({ name: 'people', routes, jobs: [ReportJob, RefusedJob, PairJob, MailedJob, GivenBackJob] })],
     },
     {
       env: {
@@ -399,6 +411,53 @@ describe('@marmeon/otel', () => {
     expect(job.status.code).toBe(SpanStatusCode.ERROR);
     expect(job.attributes['error.type']).toBe('_OTHER');
     expect(job.events).toEqual([]);
+  });
+
+  it('a job given back at the stop timeout: its span is exported at the shutdown as unfinished, with no outcome and no error', async () => {
+    const { app: booting } = boot();
+
+    await using app = await booting;
+    givenBack.stop = new AbortController();
+    givenBack.gate = Promise.withResolvers<void>();
+    await spans();
+    await app.container.make(Queue).dispatch(GivenBackJob, {});
+
+    try {
+      expect(
+        await app.container
+          .make(QueueConnections)
+          .worker('database', 10)
+          .run({ queues: ['default'], signal: givenBack.stop.signal, stopTimeout: 0.05 }),
+      ).toMatchObject({ reason: 'interrupted' });
+      // What the SDK holds when the shutdown asks it to flush: a span ended after that would not be exported.
+      let flushed: ReadableSpan[] | undefined;
+      const forceFlush = provider.forceFlush.bind(provider);
+      const flush = vi.spyOn(provider, 'forceFlush').mockImplementation(() => {
+        flushed ??= [...exporter.getFinishedSpans()];
+
+        return forceFlush();
+      });
+
+      onTestFinished(() => flush.mockRestore());
+      await app.shutdown();
+      expect(byName(flushed ?? [], 'process test.given-back')?.attributes['marmeon.unfinished']).toBe(true);
+      const all = await spans();
+      const processes = all.filter((span) => span.name === 'process test.given-back');
+
+      expect(processes).toHaveLength(1);
+      const [job] = processes;
+
+      expect(job!.attributes['marmeon.unfinished']).toBe(true);
+      expect(job!.status.code).toBe(SpanStatusCode.UNSET);
+      expect(job!.attributes).not.toHaveProperty(['error.type']);
+      expect(job!.attributes).not.toHaveProperty(['marmeon.job.outcome']);
+      expect(parentOf(job)).toBe(byName(all, 'send test.given-back')!.spanContext().spanId);
+    } finally {
+      givenBack.gate.resolve();
+    }
+
+    await new Promise(setImmediate);
+    expect(await spans()).toEqual([]);
   });
 
   it('two jobs a worker runs at once are two `process` spans, each under its own dispatch and neither inside the other', async () => {
