@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { errorOf, isThrown, messageOf, thrownName } from './thrown-name.ts';
+import { errorOf, isThrown, messageOf, stackOf, thrownName } from './thrown-name.ts';
 
 class QuotaError extends RangeError {}
 
@@ -105,6 +105,49 @@ describe('messageOf', () => {
     { what: 'an error whose message getter throws', thrown: unreadable(), text: 'RangeError' },
   ])('gives a string for $what', ({ thrown, text }) => {
     expect(messageOf(thrown)).toBe(text);
+  });
+});
+
+describe('stackOf', () => {
+  const withStack = (stack: unknown) => Object.assign(new RangeError('said'), { stack });
+
+  it('gives exactly the stack of an ordinary error', () => {
+    const error = new Error('said');
+
+    expect(stackOf(error)).toBe(error.stack);
+  });
+
+  it.each([
+    { what: 'a stack getter that throws', thrown: () => Object.defineProperty(new Error('said'), 'stack', { get: boom }) },
+    { what: 'an undefined stack', thrown: () => withStack(undefined) },
+    { what: 'a stack that is a number', thrown: () => withStack(5) },
+    { what: 'a stack that is a symbol', thrown: () => withStack(Symbol('stack')) },
+    { what: 'a string', thrown: () => 'said' },
+  ])('gives the message for $what', ({ thrown }) => {
+    expect(stackOf(thrown())).toBe('said');
+  });
+
+  it.each([
+    { what: 'an object without a prototype', thrown: () => Object.create(null) as unknown, text: 'an error' },
+    {
+      what: 'a revoked proxy',
+      thrown: () => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+
+        revoke();
+
+        return proxy;
+      },
+      text: 'an error',
+    },
+    {
+      what: 'an error whose stack and message getters throw',
+      thrown: () => Object.defineProperties(new RangeError(), { stack: { get: boom }, message: { get: boom } }),
+      text: 'RangeError',
+    },
+  ])('gives a string for $what', ({ thrown, text }) => {
+    // The factory's value is not handed to `it.each` or `expect`: their printers would read it.
+    expect(stackOf(thrown())).toBe(text);
   });
 });
 

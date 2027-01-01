@@ -27,6 +27,7 @@ import { ConsoleLogger, LogContextSources, Logger } from './logger.ts';
 import { guardedLog, guardedWarn } from './log-guard.ts';
 import type { ModuleDefinition } from './module.ts';
 import { providerJobs, type ServiceProvider, type ServiceProviderClass } from './provider.ts';
+import { messageOf } from './thrown-name.ts';
 
 /**
  * What an app boots for. `run` — serving, working a queue, a command: every configuration validated, every provider
@@ -253,10 +254,9 @@ export class Application {
 
         return this.container
           .make(Logger)
-          .warn(
-            `${name}.shutdown() failed after its time limit: ${redactor.text(shown instanceof Error ? shown.message : String(shown))}`,
-            { exception: shown instanceof Error && /^[A-Za-z_$][\w$]*$/.test(shown.name) ? shown.name : 'Error' },
-          );
+          .warn(`${name}.shutdown() failed after its time limit: ${redactor.text(messageOf(shown))}`, {
+            exception: nameOf(shown),
+          });
       });
     });
     try {
@@ -283,6 +283,17 @@ export class Application {
 
   [Symbol.asyncDispose](): Promise<void> {
     return this.shutdown();
+  }
+}
+
+/** The `name` of an error for a log line; `Error` where it is none, is no identifier or cannot be read. */
+function nameOf(error: unknown): string {
+  try {
+    const name: unknown = error instanceof Error ? error.name : undefined;
+
+    return typeof name === 'string' && /^[A-Za-z_$][\w$]*$/.test(name) ? name : 'Error';
+  } catch {
+    return 'Error';
   }
 }
 

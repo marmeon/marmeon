@@ -1,5 +1,5 @@
 import { afterCommit, err, inTransaction, ok, type Resolver, type Result } from '@marmeon/core';
-import { addAfterCommitOf, withCode } from '@marmeon/core/internal';
+import { addAfterCommitOf, messageOf, withCode } from '@marmeon/core/internal';
 import { Connections, Database, sql, type PageMeta, type Paginated } from '@marmeon/database';
 import type { DriverQuery, SearchDriver, SearchFailure, SearchKey, StoredDocument } from './driver.ts';
 import { DocumentsTooLongError, SearchSetupError } from './errors.ts';
@@ -750,7 +750,7 @@ export class Search {
       const [first] = failed;
 
       throw new Error(
-        `search.index() could not build the documents of ${failed.length} of the keys of "${info.name}" after your transaction committed (keys ${failed.map((entry) => JSON.stringify(entry.key)).join(', ')}): ${first!.error instanceof Error ? first!.error.message : String(first!.error)} ${earlierText([], tooLong.keys)}Your transaction is committed: do not run it again. The index holds no document for those keys; fix the cause and call search.index() for them again, or run marmeon search:rebuild ${info.name}.`,
+        `search.index() could not build the documents of ${failed.length} of the keys of "${info.name}" after your transaction committed (keys ${failed.map((entry) => JSON.stringify(entry.key)).join(', ')}): ${messageOf(first!.error)} ${earlierText([], tooLong.keys)}Your transaction is committed: do not run it again. The index holds no document for those keys; fix the cause and call search.index() for them again, or run marmeon search:rebuild ${info.name}.`,
         {
           cause:
             tooLong.cause === undefined
@@ -801,14 +801,15 @@ export class Search {
 
       if (stored.length > 0) await this.#removeStored(info, driver, stored);
     } catch (error) {
-      cleanup = error;
+      // A rejection with `undefined` is a failure too: `undefined` means the removal worked.
+      cleanup = error ?? new Error('The delete failed.');
     }
 
     const count = rest.reduce((sum, batch) => sum + batch.length, 0) + stored.length;
     const outcome =
       cleanup === undefined
         ? `The documents of ${count === 1 ? '1 key was' : `${count} keys were`} removed from the index${call === 'index' ? '; call search.index() for them again, or run marmeon search:rebuild ' + info.name : ''}.`
-        : `Removing them failed too (${cleanup instanceof Error ? cleanup.message : String(cleanup)}), so the index may still hold their old documents: run marmeon search:rebuild ${info.name}.`;
+        : `Removing them failed too (${messageOf(cleanup)}), so the index may still hold their old documents: run marmeon search:rebuild ${info.name}.`;
     const earlier = failed.length > 0 || (tooLong?.keys.length ?? 0) > 0;
 
     throw new Error(

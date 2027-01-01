@@ -3,7 +3,7 @@ import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createApplication, Redactor, type Application, type ApplicationDefinition, type ApplicationPhase } from '@marmeon/core';
-import { redactorFor } from '@marmeon/core/internal';
+import { errorOf, redactorFor } from '@marmeon/core/internal';
 import { isLoaderCompileError, noteCompileFailure } from './load-failure.ts';
 
 /**
@@ -27,7 +27,7 @@ export async function loadApplication(root: string, phase: ApplicationPhase): Pr
 
     return await createApplication(module.default, phase === 'build' ? { phase } : {});
   } catch (error) {
-    return error instanceof Error ? error : new Error(String(error));
+    return errorOf(error);
   }
 }
 

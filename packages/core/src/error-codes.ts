@@ -25,11 +25,15 @@ export function withoutCode(message: string): string {
 export function errorCodeOf(error: unknown): ErrorCode | undefined {
   let current: unknown = error;
 
-  for (let depth = 0; current instanceof Error && depth < 5; depth++) {
-    const code = codeOfMessage(current.message);
+  try {
+    for (let depth = 0; current instanceof Error && depth < 5; depth++) {
+      const code = codeOfMessage(current.message);
 
-    if (code) return code;
-    current = current.cause;
+      if (code) return code;
+      current = current.cause;
+    }
+  } catch {
+    // A getter or the traps of a Proxy: an error that cannot be read has no code.
   }
 
   return undefined;

@@ -24,6 +24,31 @@ function query(app: Application, sql = 'select 1'): DbQueryMessage {
   return { ...messageBase(app), connection: 'default', driver: 'sqlite', sql, parameters: [], secret: false, durationMs: 1.5 };
 }
 
+const boom = (): never => {
+  throw new Error('unreadable');
+};
+
+/** What nobody can read, as factories: the printers of the test runner would read a value handed to them. */
+const UNREADABLE = [
+  { what: 'an object without a prototype', make: () => Object.create(null) as unknown, said: 'an error' },
+  {
+    what: 'an error whose stack and message getters throw',
+    make: () => Object.defineProperties(new Error(), { stack: { get: boom }, message: { get: boom } }) as unknown,
+    said: 'Error',
+  },
+  {
+    what: 'a revoked proxy',
+    make: () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+
+      revoke();
+
+      return proxy as unknown;
+    },
+    said: 'an error',
+  },
+];
+
 describe('channels.subscribe', () => {
   it("passes on only its own app's messages — two apps in one process never see each other's", async () => {
     const one = await boot();
@@ -116,6 +141,38 @@ describe('channels.subscribe', () => {
       warnings.some((warning) => warning.startsWith('A subscriber of marmeon:render.ssr failed: Error: the recorder is full')),
     ).toBe(true);
   });
+
+  it.each(UNREADABLE)(
+    'a subscriber that throws what cannot be read is a process warning — the operation goes on: $what',
+    async ({ make, said }) => {
+      const app = await boot();
+      const warnings: string[] = [];
+      const onWarning = (warning: Error) => void warnings.push(warning.message);
+
+      process.on('warning', onWarning);
+      const off = channels.subscribe(app, 'render.ssr', {
+        start: () => {
+          throw make();
+        },
+      });
+
+      try {
+        const result = await trace(
+          channels.tracing('render.ssr'),
+          { ...messageBase(app), component: 'Home', complete: false },
+          async () => 'html',
+        );
+
+        expect(result).toBe('html');
+        await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        off();
+        process.off('warning', onWarning);
+      }
+
+      expect(warnings).toContain(`A subscriber of marmeon:render.ssr failed: ${said}`);
+    },
+  );
 
   it('plain channels take one handler; unknown names and the wrong handler shape are errors', async () => {
     const app = await boot();
@@ -289,6 +346,49 @@ describe("channels.around: an operation's work in a context of the subscriber's"
     expect(
       warnings.filter((warning) => warning === 'A wrapper of marmeon:mail.send did not run the operation; it ran without it.'),
     ).toHaveLength(2);
+  });
+
+  describe.each(UNREADABLE)('a wrapper that throws $what', ({ make, said }) => {
+    it.each(['before', 'after'] as const)('does not touch the operation when it throws %s run()', async (when) => {
+      const app = await boot();
+      const warnings: string[] = [];
+      const onWarning = (warning: Error) => void warnings.push(warning.message);
+      let runs = 0;
+
+      process.on('warning', onWarning);
+      // A wrapper only runs while the channel has a subscriber.
+      const offs = [
+        channels.subscribe(app, 'mail.send', {}),
+        channels.around(app, 'mail.send', (_message, run) => {
+          if (when === 'after') void run();
+
+          throw make();
+        }),
+      ];
+
+      try {
+        const result = await trace(
+          channels.tracing('mail.send'),
+          { ...messageBase(app), mailable: 'WelcomeMail', mode: 'send' as const },
+          async () => {
+            runs++;
+
+            return 'sent';
+          },
+        );
+
+        expect(result).toBe('sent');
+        await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        offs.forEach((off) => off());
+        process.off('warning', onWarning);
+      }
+
+      expect(runs).toBe(1);
+      expect(warnings.filter((warning) => warning.startsWith('A wrapper of marmeon:mail.send failed'))).toEqual([
+        `A wrapper of marmeon:mail.send failed: ${said}`,
+      ]);
+    });
   });
 
   it('is typed per channel; db.query has none (it is published after the statement ran)', () => {

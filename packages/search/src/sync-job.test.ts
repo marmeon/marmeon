@@ -41,6 +41,9 @@ class PageIndex extends SearchIndex<PageRow> {
   }
 
   toDocument(row: PageRow): SearchDocument<typeof PageIndex> {
+    // A title "unreadable" throws what has no text.
+    if (row.title === 'unreadable') throw Object.create(null);
+
     // A title "broken" gives a locale that is no language tag, which the check of the document refuses.
     return { locale: row.title === 'broken' ? 'no locale' : null, fields: { title: row.title } };
   }
@@ -555,6 +558,18 @@ describe('the job marmeon.search.sync', () => {
     expect((await driver.documents('pages')).map((document) => [document.key, document.fields])).toEqual([
       [2, { title: 'Two again' }],
     ]);
+  });
+
+  it('names the keys when a document fails with what cannot be read', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'unreadable'), (2, 'Two')`.execute(connections.get());
+    const job = app.container.make(SyncSearchDocuments);
+
+    await expect(job.handle({ index: 'pages', keys: [1, 2] }, context())).rejects.toThrow(
+      /^1 of the keys of "pages" failed a check, .*\(keys 1\): an error$/,
+    );
+    expect((await driver.documents('pages')).map((document) => document.key)).toEqual([2]);
   });
 
   it('takes the matched row out too when a key has the other type of its column, and fails the attempt', async () => {
@@ -1264,6 +1279,14 @@ describe('failed()', () => {
     await expect(job.failed(payload, new Error('x'), last())).rejects.toThrow(/: a plain string$/);
   });
 
+  it('names a cause that cannot be read', async () => {
+    const { connections, driver, job } = await indexed(['Title']);
+
+    await sql`delete from pages where id = 1`.execute(connections.get());
+    driver.delete = () => Promise.reject(Object.create(null));
+    await expect(job.failed(payload, new Error('x'), last())).rejects.toThrow(/: an error$/);
+  });
+
   it('starts no write for a driver with swap() and a running target when its signal is already aborted', async () => {
     const { app, driver } = await start();
     const job = rebuilding(app, driver);
@@ -1464,6 +1487,36 @@ describe('failed()', () => {
         // failed() ran, with the error of the check, and left the good document.
         expect(failed).toHaveBeenCalledTimes(1);
         expect(failed.mock.calls[0]![1].message).toMatch(/failed a check/);
+      } finally {
+        failed.mockRestore();
+      }
+
+      expect((await driver.documents('pages')).map((document) => document.key)).toEqual([1]);
+    });
+
+    it('does not run again over the keys of a batch whose other row failed with what cannot be read', async () => {
+      const { connections, driver, search } = await start({ realQueue: true });
+
+      await sql`insert into pages (id, title) values (1, 'One'), (2, 'Two')`.execute(connections.get());
+      await search.index(PageIndex, [1, 2]);
+      await sql`update pages set title = 'unreadable' where id = 2`.execute(connections.get());
+      const writes = () => driver.calls.filter((call) => call.method === 'upsert' || call.method === 'delete').length;
+      const original = SyncSearchDocuments.prototype.failed;
+      let afterAttempt: number | undefined;
+      const failed = vi.spyOn(SyncSearchDocuments.prototype, 'failed').mockImplementation(function (
+        this: SyncSearchDocuments,
+        ...args
+      ) {
+        afterAttempt = writes();
+
+        return original.apply(this, args);
+      });
+
+      try {
+        await search.index(PageIndex, [1, 2]).catch(() => undefined);
+        expect(failed).toHaveBeenCalledTimes(1);
+        expect(failed.mock.calls[0]![1].message).toMatch(/failed a check, .*: an error$/);
+        expect(writes()).toBe(afterAttempt);
       } finally {
         failed.mockRestore();
       }

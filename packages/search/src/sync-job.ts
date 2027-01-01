@@ -1,4 +1,5 @@
 import type { Clock, StandardSchemaV1 } from '@marmeon/core';
+import { messageOf } from '@marmeon/core/internal';
 import type { JobContext } from '@marmeon/queue';
 import * as v from 'valibot';
 import type { SearchDriver, SearchKey } from './driver.ts';
@@ -161,7 +162,7 @@ export class SyncSearchDocuments {
       const [first] = found.failed;
 
       const error = new Error(
-        `${found.failed.length} of the keys of "${payload.index}" failed a check, and the index holds no document for them (keys ${found.failed.map((entry) => JSON.stringify(entry.key)).join(', ')}): ${first!.error instanceof Error ? first!.error.message : String(first!.error)}`,
+        `${found.failed.length} of the keys of "${payload.index}" failed a check, and the index holds no document for them (keys ${found.failed.map((entry) => JSON.stringify(entry.key)).join(', ')}): ${messageOf(first!.error)}`,
         { cause: first!.error },
       );
 
@@ -296,7 +297,7 @@ export class SyncSearchDocuments {
     if (failures.length === 0) return;
 
     // The worker logs only the message, so it names each cause.
-    const causes = failures.map((failure) => (failure instanceof Error ? failure.message : String(failure))).join('; ');
+    const causes = failures.map((failure) => messageOf(failure)).join('; ');
     const message = `The job for "${index}" failed for good and could not delete the documents it had to delete; ${wrote ? 'a document it wrote itself can stay, even one that a later job removed or that includes() refuses now, until the next search.index() of its row or a rebuild' : 'a document can stay until the next search.index() of its row, or a rebuild'} (for a deleted row only with a driver that has swap()): ${causes}`;
 
     if (failures.length === 1) throw new Error(message, { cause: failures[0] });

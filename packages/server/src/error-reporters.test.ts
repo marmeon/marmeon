@@ -7,6 +7,7 @@ import {
   type ErrorReport,
   type ErrorReporter,
 } from '@marmeon/core';
+import { channels } from '@marmeon/core/diagnostics';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { abort, DefaultExceptionHandler, ExceptionHandler, HttpServiceProvider, type HttpContext } from '@marmeon/http';
 import { describe, expect, it } from 'vitest';
@@ -42,7 +43,27 @@ class Throws {
   }
 }
 
+/** A factory, never a value: the printers of the test runner would read what is handed to them. */
+const throwRevoked = (): never => {
+  const { proxy, revoke } = Proxy.revocable({}, {});
+
+  revoke();
+  throw proxy;
+};
+
+class ThrowsRevoked {
+  handle(): never {
+    return throwRevoked();
+  }
+}
+
 const routes = openRoutes((Route) => {
+  Route.get('/revoked', () => throwRevoked());
+  Route.get(
+    '/islands/revoked',
+    islandRoute(() => throwRevoked()),
+  );
+  Route.middleware(ThrowsRevoked).post('/live-revoked', () => null);
   Route.middleware(Throws).post('/live-boom', () => null);
   Route.get('/boom', () => {
     throw new Error(`connect failed: postgres://app:${PASSWORD}@db.internal/shop`, {
@@ -195,6 +216,62 @@ describe('createHttpKernel — error reporters', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(reports).toHaveLength(1);
     expect(JSON.stringify(reports)).not.toContain(PASSWORD);
+  });
+
+  const requests: { what: string; path: string; init: () => RequestInit }[] = [
+    { what: 'a route', path: '/revoked', init: () => ({ headers: { accept: 'application/json' } }) },
+    {
+      what: 'an island request',
+      path: '/islands/revoked',
+      init: () => ({ headers: { ...protocolHeaders(), 'x-marmeon-region': 'island', accept: 'application/json' } }),
+    },
+    {
+      what: 'a live validation request',
+      path: '/live-revoked',
+      init: () => ({
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          'content-type': 'application/json',
+          ...protocolHeaders(),
+          [VALIDATE_HEADER]: 'email',
+        },
+        body: '{}',
+      }),
+    },
+  ];
+
+  describe.each([false, true])('with a subscriber on the exception channel: %s', (subscribed) => {
+    it.each(requests)('answers 500 for a revoked proxy thrown by $what, and reports it once', async ({ path, init }) => {
+      reports.length = 0;
+      const application = await createApplication(
+        {
+          root: import.meta.dirname,
+          discover: false,
+          providers: [EncryptionServiceProvider, HttpServiceProvider, ReportingProvider],
+          modules: [defineModule({ name: 'revoked', routes })],
+        },
+        { env: { APP_KEY: generateKey() } },
+      );
+      const app = createHttpKernel(application);
+      const statuses: number[] = [];
+      const off = subscribed
+        ? channels.subscribe(application, 'exception', ({ status }) => void statuses.push(status))
+        : undefined;
+
+      try {
+        const response = await app.request(path, init());
+
+        expect(response.status).toBe(500);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      } finally {
+        off?.();
+      }
+
+      expect(reports).toHaveLength(1);
+      expect(reports[0]!.error.message).toBe('Unprintable error');
+      expect(statuses).toEqual(subscribed ? [500] : []);
+    });
   });
 
   it('warns once about an exception handler that still has report()', async () => {

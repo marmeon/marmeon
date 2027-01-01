@@ -205,8 +205,8 @@ function recorded() {
 }
 
 /** Makes every lock release of the memory cache fail, from now on. */
-function failReleases(): void {
-  const spy = vi.spyOn(MemoryStore.prototype, 'unlock').mockRejectedValue(new Error('cache down'));
+function failReleases(error: unknown = new Error('cache down')): void {
+  const spy = vi.spyOn(MemoryStore.prototype, 'unlock').mockRejectedValue(error);
 
   onTestFinished(() => spy.mockRestore());
 }
@@ -494,6 +494,22 @@ describe('a cache that cannot free a lock after the job ran', () => {
           line.message.includes('withoutOverlapping() could not free its lock'),
       ),
     ).toBe(true);
+  });
+
+  it('warns that withoutOverlapping() could not free its lock when the cache failed with what cannot be read', async () => {
+    const { lines, logger } = recorded();
+    const application = await app({}, logger);
+
+    await using _ = application;
+    expect(await application.container.make(Queue).dispatch(HeldByOverlapJob, {})).toEqual(expect.any(String));
+    failReleases(Object.create(null));
+    expect(await work(application)).toMatchObject({ processed: 1, released: 0, failed: 0 });
+    const warned = lines.filter(
+      (line) => line.level === 'warn' && line.message.includes('withoutOverlapping() could not free its lock'),
+    );
+
+    expect(warned).toHaveLength(1);
+    expect(warned[0]!.message).toMatch(/: an error$/);
   });
 
   it('keeps the error of a job that failed inside withoutOverlapping()', async () => {

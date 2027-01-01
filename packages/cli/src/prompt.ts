@@ -42,7 +42,12 @@ const CANCELLED = Symbol.for('marmeon.prompt.cancelled');
 
 /** Whether `error` is Ctrl-C or the end of input at a question of `prompt.choose()`. */
 export function isPromptCancelled(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as Record<symbol, unknown>)[CANCELLED] === true;
+  try {
+    return typeof error === 'object' && error !== null && (error as Record<symbol, unknown>)[CANCELLED] === true;
+  } catch {
+    // A revoked Proxy: a value that cannot be read is no cancellation.
+    return false;
+  }
 }
 
 /** Control characters (escape sequences, line breaks) in text a package or the app supplied would redraw or fake the question. */

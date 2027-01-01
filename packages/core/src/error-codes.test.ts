@@ -26,6 +26,18 @@ describe('error codes', () => {
     expect(errorCodeOf(new Error('[marmeon:K1]no space'))).toBeUndefined();
   });
 
+  it('finds nothing in an error that cannot be read, and does not throw', () => {
+    const boom = (): never => {
+      throw new Error('unreadable');
+    };
+    const { proxy, revoke } = Proxy.revocable({}, {});
+
+    revoke();
+    expect(errorCodeOf(Object.defineProperty(new Error(), 'message', { get: boom }))).toBeUndefined();
+    expect(errorCodeOf(Object.defineProperty(new Error('outer'), 'cause', { get: boom }))).toBeUndefined();
+    expect(errorCodeOf(proxy)).toBeUndefined();
+  });
+
   it('knows the browser codes too', () => {
     expect(errorCodeOf(new Error('[marmeon:C1] x'))).toBe('C1');
   });
