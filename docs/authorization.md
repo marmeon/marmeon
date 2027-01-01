@@ -1041,7 +1041,7 @@ policy can allow what only the token's user may do, while `ctx.user` is somebody
 
 On such a route, do not act as `ctx.user` because `can()` or the gate said yes. Do one of these instead:
 
-- Let the route accept only one of the two, the session or the token. `ctx.user` is then the user the policies judge.
+- List `authenticate()` or `authenticate('api')` alone (or the guard's own), without your middleware. `ctx.user` is then the user the policies judge.
 - Act as the token's user, `ctx.apiUser` in the example, wherever a policy decided.
 - When the handler has to act as `ctx.user`, refuse the request unless `ctx.user.id` and `ctx.apiUser.id` are the same.
 

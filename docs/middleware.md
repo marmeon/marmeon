@@ -401,6 +401,7 @@ These middleware come with the framework's packages. Add them to routes with `Ro
 | `guest(home)` or `guest({ homeRoute })` | `@marmeon/auth` | Only guests. A signed-in user is sent to the path `home`, by default `/`, or to the named route `homeRoute`, which takes no path parameters. |
 | `verified()` | `@marmeon/auth` | Only users with a confirmed address. Needs `authenticate()` before it. |
 | `confirmedPassword()` | `@marmeon/auth` | Asks for the password again unless the user confirmed it within the last 15 minutes. `{ afterAuthorize: true }` asks only after the route's checks ([sudo mode](authentication.md#sudo-mode-after-the-checks)). |
+| `confirmedSecondFactor({ verify, returnToReferer? })` | `@marmeon/auth/two-factor` | Only users without a second factor, or whose session proved one within the last 15 minutes. Goes beside `confirmedPassword()`. A browser goes to `verify`, a JSON client gets 403. See [changing the factors](two-factor-authentication.md#changing-the-factors). |
 | `twoFactor({ setup, verify, maxAge?, returnToReferer? })` | `@marmeon/auth/two-factor` | Only sessions that proved a second factor. Needs `authenticate()` before it; the framework never installs it. A browser goes to `setup` or `verify`, a JSON client gets 403. See [two-factor authentication](two-factor-authentication.md#requiring-it). |
 | `abilities(...names)` | `@marmeon/auth` | The API token must grant every ability. Needs `authenticate('api')` before it. |
 | `throttle(name)` | `@marmeon/cache` | A rate limit of a named limiter. Answers 429 once it is used up. |

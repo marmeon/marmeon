@@ -168,7 +168,7 @@ one, and its upgrade migration fills the `NULL` keys of existing accounts with r
 
 ## Protecting routes
 
-The package brings four middleware for the routes of the `web` group:
+The package brings these middleware for the routes of the `web` group:
 
 | Middleware | Lets through | Everyone else |
 | --- | --- | --- |
@@ -1921,16 +1921,17 @@ export default defineRoutes((Route) => {
 
 The middleware that names a guard sets whose route this is: `authenticate()` for `web`, `authenticate('api')` for `api`,
 `OfficeGuard.authenticate()` and `OfficeGuard.authenticateToken()` for `office`. The app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` stamp `web` when nothing has stamped yet, so a guard's `authenticate()` after them fails too. Every middleware that acts for a guard checks it. A route that mixes two
-guards, or a request whose session and token can belong to different users, fails with error [A9](errors.md#server-error-codes) (a 500 whose log line says what clashes or is missing):
+guards fails with error [A9](errors.md#server-error-codes) (a 500 whose log line says what clashes or is missing), and so do some combinations of a session and a token. A session and a token of two users are
+no error on their own ([a token's user under another name](authorization.md#a-tokens-user-under-another-name)). The cases at run time:
 
 - the app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` and `verified()` on a route of a package guard (`verified()` also refuses a user of a package guard when an app built it by hand);
-- the guard's `confirmedPassword()` on a route of the app, or on one where its own `authenticate()` has not run before it;
+- the guard's `confirmedPassword()`, `twoFactor()` or `confirmedSecondFactor()` on a route of the app, or on one where its own `authenticate()` has not run before it;
 - the guard's `abilities()` behind the app's `authenticate('api')` or the `authenticateToken()` of another guard, and the app's `abilities()` behind a guard's `authenticateToken()`;
 - the guard's `confirmedPassword()`, `twoFactor()` or `confirmedSecondFactor()` called from another middleware after its own `authenticateToken()` (on a route that lists both, or lists a guard slot bound to the guard, the start refuses it), and one that let the session through before `authenticateToken()`, when the token belongs to another user;
 - the app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` or `verified()` next to `authenticate('api')`, in either order, when it would let the request through but the user it judged is not the token's ([authenticating requests](api-tokens.md#authenticating-requests));
 - `confirmedPassword()`, the app's or the guard's, when it let the request through and its sign-in or confirmation is ended before the token is read;
 - the app's `authenticate('api')` that another middleware calls after a policy of the app judged the session of another user than the token's, and a guard's `authenticateToken()` called that way after a policy of the guard judged the session's user ([policies and API tokens](authorization.md#policies-and-api-tokens));
-- a guard's `authenticate()` or `guest()`, the app's included, that another middleware calls after a policy of another guard decided on the request;
+- the app's `authenticate()` or `authenticate('api')`, or a guard's `authenticate()`, `authenticateToken()` or `guest()`, that another middleware calls after a policy of another guard decided on the request;
 - the app's `confirmedPassword()`, `twoFactor()`, `confirmedSecondFactor()` or `verified()` after a policy of a package guard decided on a public route.
 
 The guard of a route is known before its first middleware runs, global middleware included: the router reads it from the route's whole

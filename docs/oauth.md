@@ -1080,7 +1080,7 @@ import { Island } from '@marmeon/react';
 <Island route="oauth.confirm-options" />
 ```
 
-A confirmation sends the person to the page that is remembered (`redirect().intended()`), as a password does, or to `home` when there is none. The texts of both islands are `accounts.*` and `confirm.*` in `modules/oauth/lang/en.ts`,
+Like a password, a confirmation sends the person to the page that is remembered (`redirect().intended()`). When there is none, this one ends on `home`. The texts of both islands are `accounts.*` and `confirm.*` in `modules/oauth/lang/en.ts`,
 and the messages after each action are `messages.*`.
 
 When an account is linked, by `link()`, by signing in or by registering, the owner gets a mail (`NotifyAboutSocialAccountLinked`): the provider, the nickname or address of the provider account and the time, with the
