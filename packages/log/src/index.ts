@@ -200,7 +200,7 @@ function terminalSafe(value: unknown, key?: string): unknown {
 }
 
 /**
- * The top level of an entry or of a child's bindings for a terminal: pino-pretty prints every top-level string (`name`,
+ * The top level of an entry or of the root's bindings for a terminal: pino-pretty prints every top-level string (`name`,
  * `caller`, …) and every key as it is, line breaks included. Each is written out here, whatever its name; the rest is
  * `terminalSafe`. Two keys that are equal after escaping collapse into the one entered later.
  */
