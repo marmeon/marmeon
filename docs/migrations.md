@@ -1497,9 +1497,10 @@ Both ways do the same: a `make:*-table` command is [`publish`](#publishing-the-m
 writes every migration of the package that your app lacks, with the rules of `publish` (a name that another package ships, a gap
 and the choice of the module), and ends with exit code 0 and "Nothing to publish" when they are all there. It records them in
 `marmeon-stubs.json` as `publish` does, when your `package.json` lists the package and the command runs from the copy in your
-app's `node_modules`. Commit that file with the migration. Two things that stop `publish` are warnings here, and the command still
-writes what your app lacks: a recorded migration the package changed (`D27`; the record keeps the old hash), and a
-`marmeon-stubs.json` that cannot be read or written (the file stays as it is). The package need not be in the `dependencies` or
+app's `node_modules`. Commit that file with the migration. Three things that stop `publish` are warnings here, and the command
+still writes what your app lacks: a recorded migration the package changed (`D27`; the record keeps the old hash), a
+`marmeon-stubs.json` that cannot be read or written (the file stays as it is), and a package in a folder that `publish` refuses
+with `K7` (nothing is recorded). The package need not be in the `dependencies` or
 `devDependencies` of your app: the command comes from it. Without it there, nothing is recorded and `marmeon check` does not look
 at the package. `marmeon publish <package>` also works for every package that [declares its
 migrations](package-tables.md#declaring-the-migrations-a-package-ships).
