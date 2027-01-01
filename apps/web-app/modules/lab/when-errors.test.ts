@@ -1,5 +1,5 @@
 // A .when() condition that throws over valid fields fails a request, a job and a start.
-import { createApplication, defineConfig, defineModule, Logger, resolveConfig } from '@marmeon/core';
+import { ConfigError, createApplication, defineConfig, defineModule, Logger, resolveConfig } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, defineRequest, defineRoutes, everyone, HttpServiceProvider, type ContextOf } from '@marmeon/http';
 import { Queue, QueueConnections } from '@marmeon/queue';
@@ -115,18 +115,26 @@ describe('a .when() condition that throws over valid fields', () => {
     expect(logged.join('\n')).not.toContain(SECRET);
   }, 15_000);
 
-  it('stops the start from a config with the condition’s own error', async () => {
-    const thrown = new Error('the condition failed');
+  it('stops the start from a config with a ConfigError that names the definition and the class, never the error’s text', async () => {
     const LinkConfig = defineConfig('link', {
       env: r.object({ LINK: r.string() }).when(
-        () => {
-          throw thrown;
+        (values) => {
+          throw new RangeError(`cannot read ${values.LINK}`);
         },
         { REASON: r.string() },
       ),
       resolve: (values) => values,
     });
+    const error = await resolveConfig([LinkConfig], { LINK: SECRET }).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
 
-    await expect(resolveConfig([LinkConfig], { LINK: 'x' })).rejects.toBe(thrown);
+    expect(error).toBeInstanceOf(ConfigError);
+    const { message, stack, cause } = error as ConfigError;
+
+    expect(message).toContain('• link: its env schema or resolve() threw (RangeError).');
+    expect(`${message}\n${stack}`).not.toMatch(new RegExp(`cannot read|${SECRET}`));
+    expect(cause).toBeUndefined();
   });
 });

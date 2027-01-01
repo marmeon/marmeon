@@ -259,7 +259,8 @@ r.object({ kind: r.in(['person', 'company']), name: r.string().required() })
   checks of a list or an object around it. So check a value it reads at its field. A block's fields are checked alongside the other fields, not after them.
 
   Write a condition that does not throw for valid fields. Its error fails the request with a `500`, fails a job, or stops the
-  start when the object checks your configuration. An [MCP tool](mcp-endpoints.md#arguments) answers `{ "error": "failed" }` instead. While the
+  start when the object checks your configuration. An [MCP tool](mcp-endpoints.md#arguments) answers `{ "error": "failed" }` instead.
+  The start [hides the error's text](configuration.md#errors-from-your-own-code) and shows its class, unless it is a `ConfigError`. While the
   rules of a field of the object or of an earlier `.when()` refuse its value, and in any live validation, a
   condition that throws only leaves the block out. A field of an earlier `.when()` may be missing, because its block did not apply or the field
   is invalid. So read `data.address?.country`, not `data.address!.country`. A condition reads the time of
