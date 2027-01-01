@@ -11,13 +11,19 @@ import { UnsupportedDriverError, unknownDriver } from './supported-driver.ts';
  * opens on first use. `mysql`: the same, for a MySQL server. See `docs/database.md#configuration`.
  */
 export type ConnectionOptions =
-  | { readonly driver: 'sqlite'; readonly database: string; readonly managed?: boolean }
+  | {
+      readonly driver: 'sqlite';
+      readonly database: string;
+      readonly managed?: boolean;
+      readonly queryRole?: string;
+    }
   | {
       readonly driver: 'pgsql';
       readonly url: string;
       readonly poolMax?: number;
       readonly infrastructurePoolMax?: number;
       readonly managed?: boolean;
+      readonly queryRole?: string;
     }
   | {
       readonly driver: 'mysql';
@@ -25,6 +31,7 @@ export type ConnectionOptions =
       readonly poolMax?: number;
       readonly infrastructurePoolMax?: number;
       readonly managed?: boolean;
+      readonly queryRole?: string;
     };
 
 /**
@@ -47,6 +54,11 @@ export interface PostgresConnectionOptions {
   readonly infrastructurePoolMax?: number | undefined;
   /** `false`: another tool manages this database, not Marmeon's migrations (default `true`). See {@link ConnectionDefinitionOptions}. */
   readonly managed?: boolean | undefined;
+  /**
+   * The role `marmeon db:query` must be signed in as; on any other it refuses. Unset: any role; an empty string fails the start.
+   * The app's own queries do not use it. See docs/database.md#a-role-that-cannot-read-secret-columns.
+   */
+  readonly queryRole?: string | undefined;
 }
 
 /**
@@ -57,9 +69,9 @@ export interface PostgresConnectionOptions {
  *
  * Resolving throws a `TypeError` (the start fails) for a key that is none of these (`user`, `ssl` and `socketPath` are `mysql2`'s names, not
  * Marmeon's), for a `host` that is no host name, IP address or absolute socket path, for a URL `mysql2` could not open as Marmeon does
- * (another scheme, no host or database, a parameter Marmeon does not pass on, a wrong `ssl-mode`), and for a connection with neither `url`
- * nor `database`. A message never quotes a URL or a password. A URL is checked by the same parser that opens the connection; the files named
- * by `ssl-ca`, `ssl-cert` and `ssl-key` are read at the first connection.
+ * (another scheme, no host or database, a parameter Marmeon does not pass on, a wrong `ssl-mode`), for a connection with neither `url`
+ * nor `database`, and for an empty `queryRole`. A message never quotes a URL or a password. A URL is checked by the same parser that
+ * opens the connection; the files named by `ssl-ca`, `ssl-cert` and `ssl-key` are read at the first connection.
  */
 export interface MysqlConnectionOptions {
   readonly driver: 'mysql';
@@ -75,6 +87,11 @@ export interface MysqlConnectionOptions {
   readonly infrastructurePoolMax?: number | undefined;
   /** `false`: another tool manages this database, not Marmeon's migrations (default `true`). See {@link ConnectionDefinitionOptions}. */
   readonly managed?: boolean | undefined;
+  /**
+   * Accepted, but without effect, as `marmeon db:query` does not run on MySQL yet.
+   * See docs/database.md#a-role-that-cannot-read-secret-columns.
+   */
+  readonly queryRole?: string | undefined;
 }
 
 /**
@@ -85,7 +102,16 @@ export interface MysqlConnectionOptions {
  * `true`. See `docs/database.md#a-database-another-tool-manages`.
  */
 export type ConnectionDefinitionOptions =
-  | { readonly driver: 'sqlite'; readonly database: string; readonly managed?: boolean | undefined }
+  | {
+      readonly driver: 'sqlite';
+      readonly database: string;
+      readonly managed?: boolean | undefined;
+      /**
+       * SQLite has no roles, so `marmeon db:query` refuses a connection that sets this.
+       * See docs/database.md#a-role-that-cannot-read-secret-columns.
+       */
+      readonly queryRole?: string | undefined;
+    }
   | PostgresConnectionOptions
   | MysqlConnectionOptions;
 
@@ -174,6 +200,7 @@ const MYSQL_KEYS: ReadonlySet<string> = new Set([
   'poolMax',
   'infrastructurePoolMax',
   'managed',
+  'queryRole',
 ]);
 const MYSQL_KEY_HINTS: Readonly<Record<string, string>> = {
   user: 'use username',
@@ -268,9 +295,14 @@ function connectionOptions(name: string, options: ConnectionDefinitionOptions): 
     );
   }
 
-  const managed = options.managed === false ? { managed: false } : {};
+  const { queryRole } = options;
 
-  if (options.driver === 'sqlite') return { driver: 'sqlite', database: options.database, ...managed };
+  if (queryRole !== undefined && (typeof queryRole !== 'string' || queryRole === ''))
+    throw new TypeError(`The connection "${name}" has an empty or invalid queryRole: name the role, or leave it out.`);
+  const managed = options.managed === false ? { managed: false } : {};
+  const role = queryRole === undefined ? {} : { queryRole };
+
+  if (options.driver === 'sqlite') return { driver: 'sqlite', database: options.database, ...managed, ...role };
   const { driver } = options;
   const server = SERVERS[driver];
 
@@ -286,6 +318,7 @@ function connectionOptions(name: string, options: ConnectionDefinitionOptions): 
 
   const pools = {
     ...managed,
+    ...role,
     ...(options.poolMax === undefined ? {} : { poolMax: options.poolMax }),
     ...(options.infrastructurePoolMax === undefined ? {} : { infrastructurePoolMax: options.infrastructurePoolMax }),
   };
@@ -341,6 +374,8 @@ export const DatabaseConfig = defineConfig('database', {
     DB_INFRA_POOL_MAX: env.integer().min(1).default(DEFAULT_INFRASTRUCTURE_POOL_MAX),
     /** `false`: another tool manages the database, so Marmeon neither migrates it nor takes a schema from migrations for it. */
     DB_MANAGED: env.boolean().default(true),
+    /** The role `marmeon db:query` must be signed in as; on any other it refuses. */
+    DB_QUERY_ROLE: env.string().optional(),
   })
     .renamed('DB_CONNECTION', 'DB_DRIVER')
     .check(
@@ -386,6 +421,7 @@ export const DatabaseConfig = defineConfig('database', {
           driver: 'sqlite',
           database: e.DB_DATABASE ?? 'storage/database.sqlite',
           managed: e.DB_MANAGED,
+          queryRole: e.DB_QUERY_ROLE,
         }),
       };
 
@@ -401,6 +437,7 @@ export const DatabaseConfig = defineConfig('database', {
         poolMax: e.DB_POOL_MAX,
         infrastructurePoolMax: e.DB_INFRA_POOL_MAX,
         managed: e.DB_MANAGED,
+        queryRole: e.DB_QUERY_ROLE,
       }),
     };
   },

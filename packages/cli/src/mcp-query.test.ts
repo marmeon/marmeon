@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
@@ -91,6 +91,24 @@ describe('query in an app', { timeout: 120_000 }, () => {
     const result = await call(session, { sql: 'select id from notes order by id', limit: 1 });
 
     expect(result.structuredContent).toMatchObject({ rows: [[1]], truncated: true });
+  });
+
+  it('is refused when .env expects a role, which the environment of the session does not have to name', async () => {
+    const dotenv = join(app, '.env');
+    const before = existsSync(dotenv) ? readFileSync(dotenv, 'utf8') : undefined;
+
+    try {
+      writeFileSync(dotenv, `${before ?? ''}\nDB_QUERY_ROLE=app_reader\n`);
+      const result = await call(session, { sql: 'select title from notes' });
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toMatch(/^The query was refused: Connection "default" is a SQLite database/);
+      expect(result.content[0].text).not.toContain(dir);
+      expect(result.content[0].text).not.toContain('first');
+    } finally {
+      if (before === undefined) rmSync(dotenv);
+      else writeFileSync(dotenv, before);
+    }
   });
 
   it('refuses a delete and leaves the table as it was', async () => {

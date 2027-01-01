@@ -10,7 +10,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { DbQueryCommand } from './commands/db-query.ts';
 import { Connections } from './connections.ts';
 import { freshDatabase, drivers, silent, type TestDriver, otherDrivers } from './__fixtures__/databases.ts';
-import { inspectionConnection } from './migrator-connection.ts';
+import { createMigrationsTable } from './migration-state.ts';
+import { inspectionConnection, migratorConnection } from './migrator-connection.ts';
 import { MYSQL_QUERY_REFUSAL, readOnlyQuery } from './read-only-query.ts';
 import { Migrator } from './migrations/migrator.ts';
 import type { ProjectedColumn, SchemaProjection } from './schema/projection.ts';
@@ -889,5 +890,183 @@ export default defineMigration({ up: (schema) => schema.create('users', (table) 
     } finally {
       await db.close();
     }
+  });
+});
+
+describe('db:query with an expected role on SQLite', () => {
+  const refusal =
+    'Connection "default" is a SQLite database, which has no roles, but DB_QUERY_ROLE expects "app_reader". Point it at Postgres or remove the setting.';
+  let db: Setup;
+  let connections: Connections;
+
+  beforeAll(async () => {
+    db = await setup('sqlite');
+    for (const statement of STATEMENTS) await db.exec(statement);
+    // The app's queries need the record of migrations.
+    await createMigrationsTable(migratorConnection(db.connections), 'sqlite');
+    const options = db.connections.options() as { driver: 'sqlite'; database: string };
+
+    connections = new Connections({
+      connections: { default: { ...options, queryRole: 'app_reader' } },
+      root: '/',
+      logger: silent,
+    });
+  });
+  afterAll(async () => {
+    await connections.destroy();
+    await db.close();
+  });
+
+  it('refuses with exit code 3 before the migrations are read', async () => {
+    const read = vi.fn(async () => projection);
+    const using = {
+      readProjection: read,
+      ranProjection: read,
+      undescribedColumns: read,
+    } as unknown as Migrator;
+    const { code, stdout, stderr } = await run(connections, ['select id from users'], { json: true }, undefined, using);
+
+    expect(code).toBe(3);
+    expect(stdout).toBe('');
+    expect(stderr).toContain(`db:query refused: ${refusal}`);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('is refused by readOnlyQuery() alone, for a caller that skips the command', async () => {
+    const result = await readOnlyQuery(connections, 'default', 'select id from users', {
+      limit: 10,
+      secrets: new Map(),
+      redact: (text) => text,
+      timeoutMs: 1000,
+    });
+
+    expect(result).toEqual({ ok: false, error: { kind: 'refused', message: refusal } });
+  });
+
+  it('leaves the queries of the app as they are', async () => {
+    const { rows } = await sql<{ n: number }>`select count(*) as n from users`.execute(connections.get());
+
+    expect(rows).toEqual([{ n: 2 }]);
+  });
+});
+
+describe.runIf(drivers.includes('pgsql'))('db:query with an expected role on Postgres', () => {
+  const role = `marmeon_reader_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+  const password = crypto.randomUUID().replaceAll('-', '');
+  const other = `marmeon_other_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+  const made: Connections[] = [];
+  let db: Setup;
+  let admin: string;
+  let system: string;
+  let reader: string;
+
+  /** A `Connections` of its own with the given default (and `system`) connection. */
+  const using = (url: string, queryRole?: string, other?: { url: string; queryRole: string }) => {
+    const connections = new Connections({
+      connections: {
+        default: { driver: 'pgsql', url, ...(queryRole === undefined ? {} : { queryRole }) },
+        ...(other ? { system: { driver: 'pgsql' as const, ...other } } : {}),
+      },
+      root: '/',
+      logger: silent,
+    });
+
+    made.push(connections);
+
+    return connections;
+  };
+  const query = (connections: Connections, statement: string, options: Record<string, string | boolean> = {}) =>
+    run(connections, [statement], { json: true, ...options });
+
+  beforeAll(async () => {
+    db = await setup('pgsql');
+    for (const statement of STATEMENTS) await db.exec(statement);
+    await db.exec(`create role ${role} login password '${password}'`);
+    await db.exec(`grant select (id, email) on users to ${role}`);
+    await db.exec(`create role ${other} nologin`);
+    await db.exec(`grant ${other} to ${role}`);
+    admin = (db.connections.options() as { url: string }).url;
+    system = (db.connections.options('system') as { url: string }).url;
+    const url = new URL(admin);
+
+    url.username = role;
+    url.password = password;
+    reader = url.href;
+  });
+  afterAll(async () => {
+    await Promise.all(made.map((connections) => connections.destroy()));
+    await db.exec(`drop owned by ${role}`);
+    await db.exec(`drop role ${role}`);
+    await db.exec(`drop owned by ${other}`);
+    await db.exec(`drop role ${other}`);
+    await db.close();
+  });
+
+  it('runs the query when it is signed in as the role', async () => {
+    const { code, stdout, stderr } = await query(using(reader, role), 'select current_user');
+
+    expect(stderr).toBe('');
+    expect(code).toBe(0);
+    expect(JSON.parse(stdout).rows).toEqual([[role]]);
+  });
+
+  it('refuses the address of another role, as when the variable of the role is missing', async () => {
+    const url = new URL(admin);
+    const { code, stdout, stderr } = await query(using(admin, role), 'select id from users');
+
+    expect(code).toBe(3);
+    expect(stdout).toBe('');
+    expect(stderr).toContain(`runs as the role "${url.username}", but DB_QUERY_ROLE expects "${role}"`);
+    for (const hidden of [url.password, password, url.hostname, url.host]) expect(stderr).not.toContain(hidden);
+  });
+
+  it('refuses a login that only switched to the role', async () => {
+    const url = new URL(admin);
+
+    url.searchParams.set('options', `-c role=${role}`);
+    const { code, stdout, stderr } = await query(using(url.href, role), 'select id from users');
+
+    expect(code).toBe(3);
+    expect(stdout).toBe('');
+    expect(stderr).toContain(`and only switched to the role "${role}"`);
+  });
+
+  it('refuses the login of the role when it runs as another one', async () => {
+    const url = new URL(reader);
+
+    url.searchParams.set('options', `-c role=${other}`);
+    const { code, stdout, stderr } = await query(using(url.href, role), 'select id from users');
+
+    expect(code).toBe(3);
+    expect(stdout).toBe('');
+    expect(stderr).toContain(
+      `db:query refused: Connection "default" signed in as "${role}" but runs as the role "${other}", which its URL or a setting of the role or the database switched to. DB_QUERY_ROLE expects "${role}".`,
+    );
+  });
+
+  it('refuses the role written in another case', async () => {
+    const { code, stdout, stderr } = await query(using(reader, role.toUpperCase()), 'select id from users');
+
+    expect(code).toBe(3);
+    expect(stdout).toBe('');
+    expect(stderr).toContain(`expects "${role.toUpperCase()}"`);
+  });
+
+  it('refuses the role before planning the query', async () => {
+    const { code, stdout, stderr } = await query(using(admin, role), 'select * from no_such_table');
+
+    expect(stderr).toContain(`DB_QUERY_ROLE expects "${role}"`);
+    expect(code).toBe(3);
+    expect(stdout).toBe('');
+  });
+
+  it('holds each connection to its own queryRole', async () => {
+    const connections = using(admin, undefined, { url: system, queryRole: role });
+    const refused = await query(connections, 'select 1', { database: 'system' });
+
+    expect(refused.code).toBe(3);
+    expect(refused.stdout).toBe('');
+    expect(refused.stderr).toContain(`but its queryRole expects "${role}"`);
+    expect((await query(connections, 'select id from users')).code).toBe(0);
   });
 });

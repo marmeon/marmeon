@@ -58,6 +58,12 @@ it('types connections, configuration and the query log', () => {
       password: 'secret',
     }),
   });
+  defineConnection('role', {
+    env: env({ URL: env.string(), ROLE: env.string().optional() }),
+    resolve: (e) => ({ driver: 'pgsql', url: e.URL, queryRole: e.ROLE }),
+  });
+  // @ts-expect-error — a role is its name
+  defineConnection('e', { env: env({}), resolve: () => ({ driver: 'pgsql', database: 'app', queryRole: 1 }) });
   // @ts-expect-error — a port is a number (env.port() parses it)
   defineConnection('d', { env: env({}), resolve: () => ({ driver: 'pgsql', host: 'db', port: '5432', database: 'app' }) });
   // @ts-expect-error — unknown driver (MariaDB is not one)

@@ -2,6 +2,7 @@ import { err, type Result } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 import type { ConnectionOptions } from './config.ts';
 import type { Connections } from './connections.ts';
+import { roleOnSqlite } from './expected-role.ts';
 import { unknownDriverMessage } from './supported-driver.ts';
 import { queryReadOnlyPgsql } from './read-only-pgsql.ts';
 import { queryReadOnlySqlite } from './read-only-sqlite.ts';
@@ -67,11 +68,15 @@ export async function readOnlyQuery(
     return err({ kind: 'failed', message: error instanceof Error ? error.message : String(error) });
   }
 
+  const expected = connection.queryRole === undefined ? undefined : { connection: name, role: connection.queryRole };
+
   switch (connection.driver) {
     case 'sqlite':
+      if (expected) return err({ kind: 'refused', message: roleOnSqlite(expected) });
+
       return queryReadOnlySqlite(file, sql, options);
     case 'pgsql':
-      return queryReadOnlyPgsql(connection.url, sql, options);
+      return queryReadOnlyPgsql(connection.url, sql, options, expected);
     case 'mysql':
       return err({ kind: 'refused', message: MYSQL_QUERY_REFUSAL });
     default:

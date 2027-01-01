@@ -773,6 +773,7 @@ describe('defineConnection: a MySQL server', () => {
         poolMax: undefined,
         infrastructurePoolMax: undefined,
         managed: undefined,
+        queryRole: undefined,
       }),
     ).toEqual({
       driver: 'mysql',
@@ -787,5 +788,41 @@ describe('defineConnection: a MySQL server', () => {
         {},
       ),
     ).toThrow('needs a postgres:// or postgresql:// url');
+  });
+});
+
+describe('the role db:query expects', () => {
+  const definition = (options: Record<string, unknown>) =>
+    defineConnection('reporting', { env: env({}), resolve: () => options as never }).resolve({});
+  const drivers = [
+    ['sqlite', { driver: 'sqlite', database: 'app.db' }, {}],
+    ['pgsql', { driver: 'pgsql', database: 'shop' }, { DB_DRIVER: 'pgsql', DB_DATABASE: 'shop' }],
+    ['mysql', { driver: 'mysql', database: 'shop' }, { DB_DRIVER: 'mysql', DB_DATABASE: 'shop' }],
+  ] as const;
+
+  it.each(drivers)('takes DB_QUERY_ROLE for the default connection on %s', async (_driver, _options, variables) => {
+    const resolved = await resolveConfig([DatabaseConfig], { ...variables, DB_QUERY_ROLE: 'app_reader' });
+
+    expect(resolved.get(DatabaseConfig)).toMatchObject({ default: { queryRole: 'app_reader' } });
+  });
+
+  it.each(drivers)('leaves the key out on %s when DB_QUERY_ROLE is unset or empty', async (_driver, _options, variables) => {
+    for (const more of [{}, { DB_QUERY_ROLE: '' }]) {
+      const resolved = await resolveConfig([DatabaseConfig], { ...variables, ...more });
+
+      expect((resolved.get(DatabaseConfig) as DatabaseConfig).default).not.toHaveProperty('queryRole');
+    }
+  });
+
+  it.each(drivers)('takes queryRole of a definition on %s', (_driver, options) => {
+    expect(definition({ ...options, queryRole: 'app_reader' })).toMatchObject({ queryRole: 'app_reader' });
+    expect(Object.keys(definition(options))).not.toContain('queryRole');
+  });
+
+  it.each(drivers)('refuses an empty or invalid queryRole on %s', (_driver, options) => {
+    for (const queryRole of ['', null, 1, ['app_reader']])
+      expect(() => definition({ ...options, queryRole }), String(queryRole)).toThrow(
+        new TypeError('The connection "reporting" has an empty or invalid queryRole: name the role, or leave it out.'),
+      );
   });
 });
