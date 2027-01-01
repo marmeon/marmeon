@@ -96,16 +96,15 @@ build script is not approved (`ERR_PNPM_IGNORED_BUILDS`) needs `pnpm approve-bui
 A package your app already lists is not installed again, and `marmeon add` copies no migrations for it. If it needs a
 framework package with a service provider that your app does not list, the command names that package and the `marmeon add`
 that installs it. That `marmeon add` names the package itself, so it also copies its migrations. In an app without
-`modules/auth` where you want `make:auth`, install `@marmeon/auth` with your package manager instead, then run `marmeon
-make:auth`. When the package ships migrations that no `modules/*/migrations` folder has,
-the command names them and the command that copies them, such as `marmeon publish @marmeon/cache`. It compares file names and
-does not read your configuration: an app that keeps its cache in Redis needs no cache table and can ignore the line. The
-command names no migrations when it cannot read one of the folders, when your `package.json` does not list
-`@marmeon/database` (even if another package brings it), or when you list the package under `optionalDependencies`. For
-`@marmeon/auth` in an app without `modules/auth`, choose between
-[`make:auth`](starter-kit.md#adding-the-module-to-an-existing-app) and `publish`: each writes the migration of the `sign_ins`
-table. In an app with `modules/auth` that uses the table, run `marmeon publish @marmeon/auth --module=auth`, which puts the
-migration where a later `make:auth --force` looks for it.
+`modules/auth` where you want `make:auth`, install that package with `pnpm add -E @marmeon/auth@<version of your app>`
+instead, then run `marmeon make:auth`. When the package ships migrations that no `modules/*/migrations` folder has, the command names them
+and the command that copies them, such as `marmeon publish @marmeon/cache`. It compares file names and does not read your
+configuration: an app that keeps its cache in Redis needs no cache table and can ignore the line. The command names no
+migrations when it cannot read one of the folders, when your `package.json` does not list `@marmeon/database` (even if
+another package brings it), or when you list the package under `optionalDependencies`. For `@marmeon/auth` in an app without
+`modules/auth`, choose between [`make:auth`](starter-kit.md#adding-the-module-to-an-existing-app) and `publish`: each writes
+the migration of the `sign_ins` table. In an app with `modules/auth` that uses the table, run `marmeon publish @marmeon/auth
+--module=auth`, which puts the migration where a later `make:auth --force` looks for it.
 
 Once the install has finished, its files stay as it left them, even when a later step fails: when the package manager installed another
 version than your app's (a release the package manager holds back for its first day, for example), or when `discover` or `publish`
