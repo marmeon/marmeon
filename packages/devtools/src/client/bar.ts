@@ -441,6 +441,16 @@ export class DevtoolsBar {
         (entry): entry is AnyEntry & { type: 'request'; content: RequestEntryContent } =>
           entry.type === 'request' && !(entry.content as RequestEntryContent).inProcess,
       );
+    // The name the server held back is read from this page's own successful answer only, also an in-process one (a layer's
+    // base): an error page's record names the route that refused, and `request` above may be the layer's over this base.
+    const withheld = page.route
+      ? undefined
+      : record?.entries.find((entry): entry is AnyEntry & { type: 'request'; content: RequestEntryContent } => {
+          if (entry.type !== 'request') return false;
+          const { page: sent, status = 200 } = entry.content as RequestEntryContent;
+
+          return sent?.component === page.component && sent.kind === (page.layer ? 'layer' : 'page') && status < 400;
+        })?.content.route;
     const summary = request?.content.page;
     const shared = new Set(summary?.shared ?? []);
     const optional = summary?.optional ?? [];
@@ -472,7 +482,11 @@ export class DevtoolsBar {
         'p',
         {},
         h('span', { class: 'badge' }, `url ${page.url}`),
-        page.route ? h('span', { class: 'badge' }, `route ${page.route}`) : null,
+        page.route
+          ? h('span', { class: 'badge' }, `route ${page.route}`)
+          : withheld
+            ? h('span', { class: 'badge' }, `route ${withheld} · not sent to the browser`)
+            : null,
         request?.content.routePath
           ? h('span', { class: 'badge' }, `${request.content.method} ${request.content.routePath}`)
           : null,

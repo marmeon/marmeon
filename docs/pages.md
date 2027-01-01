@@ -212,7 +212,7 @@ as long as the page is, so it is safe in a dependency list.
 | `component` | The view's name, `user-profile/Show`. |
 | `props` | The controller's props and the shared ones. |
 | `url` | The page's path and query. |
-| `route` | The name of the route that answered. Absent for an error page. |
+| `route` | The name of the route that answered. Absent for an error page, and for a route that is `.internal()` or in [`clientRoutes.except`](urls.md#which-routes-the-browser-knows). |
 | `locale` | The page's language, one of the app's supported locales. |
 | `query` | The page's parsed query. Absent for a route without a query schema; defaults are left out, `useQueryState()` has them filled in. |
 | `flash` | The flash messages of the first document, as the server rendered them for a `<noscript>`. After a visit or an action it is absent: a toast listens with `useFlash()`. See [flash messages](#flash-messages). |

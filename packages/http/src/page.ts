@@ -180,7 +180,7 @@ export interface PageInfo<TProps = ViewProps> {
   readonly props: TProps;
   /** The page's URL, path and query. */
   readonly url: string;
-  /** The name of the route that answered — absent for an error page and for a route the browser does not know. */
+  /** The name of the route that answered — absent for an error page, an `.internal()` route and one in `clientRoutes.except`. */
   readonly route?: string;
   /** The page's language, one of the app's supported locales. */
   readonly locale?: string;

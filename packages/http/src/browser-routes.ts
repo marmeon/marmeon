@@ -10,7 +10,7 @@ import { Router, type RouteDefinition } from '@marmeon/router';
  */
 export const BROWSER_ROUTES_FILE = '.marmeon/routes.json';
 
-/** Why a named route never reaches the browser. */
+/** Why a named route is not in the browser's table. */
 export type HiddenReason = 'internal' | 'api' | 'except';
 
 /** The content of {@link BROWSER_ROUTES_FILE}. */
@@ -52,9 +52,7 @@ export function browserRoutes(
   routes: readonly RouteDefinition[],
   { include = [], except = [] }: ClientRoutesOptions = {},
 ): BrowserRoutes {
-  const named = routes
-    .filter((route): route is RouteDefinition & { routeName: string } => route.routeName !== undefined)
-    .sort((a, b) => (a.routeName < b.routeName ? -1 : 1));
+  const named = routes.filter(isNamed).sort((a, b) => (a.routeName < b.routeName ? -1 : 1));
   const allowed: Record<string, BrowserRoute> = {};
   const hidden: Record<string, HiddenReason> = {};
 
@@ -77,6 +75,19 @@ export function browserRoutes(
   return { version: 1, routes: allowed, hidden };
 }
 
+/**
+ * Whether the page a route answers may name it (`PageObject.route`, `routeParams`): a named route that is neither `.internal()`
+ * nor listed in `clientRoutes.except`. A route outside the `web` group is only left out of the browser's table by default,
+ * nobody asked to hide it, so its page names it.
+ */
+export function pageNamesRoute(route: RouteDefinition, { include = [], except = [] }: ClientRoutesOptions = {}): boolean {
+  if (!isNamed(route)) return false;
+  const reason = hiddenReason(route, include, except);
+
+  // An allow-list: a reason added later hides.
+  return reason === undefined || reason === 'api';
+}
+
 /** `this.view('a/B'` with a literal name — what a controller's `handle` renders. */
 const VIEW_CALL = /\bthis\.view\(\s*(['"`])([\w./-]+)\1/g;
 
@@ -95,6 +106,10 @@ export function staticView(action: unknown): string | undefined {
   const views = new Set([...source.matchAll(VIEW_CALL)].map((match) => match[2]!));
 
   return views.size === 1 ? [...views][0] : undefined;
+}
+
+function isNamed(route: RouteDefinition): route is RouteDefinition & { routeName: string } {
+  return route.routeName !== undefined;
 }
 
 function hiddenReason(

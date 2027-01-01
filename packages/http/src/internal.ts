@@ -58,6 +58,7 @@ export {
   BROWSER_ROUTES_FILE,
   browserRoutes,
   matchesRoutePatterns,
+  pageNamesRoute,
   staticView,
   writeAppBrowserRoutes,
   writeBrowserRoutes,

@@ -39,6 +39,7 @@ describe('the entry points of @marmeon/http', () => {
       'PageSession',
       'AssetVersion',
       'browserRoutes',
+      'pageNamesRoute',
       'staticView',
       'Flasher',
       'ReadOnly',

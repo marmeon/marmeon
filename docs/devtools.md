@@ -247,7 +247,7 @@ request, and a red dot after a failed request or a hydration error. A click or `
 | Tab | What it shows |
 | --- | --- |
 | Visits | Every request the page's client made: visits, partial reloads, deferred props, prefetches, layers, islands, actions, live validations, uploads, and the live hints that came. |
-| Page | The page on screen and each layer: component, route, controller, query, and every prop with its size and how it arrived. |
+| Page | The page on screen and each layer: component, route, controller, query, and every prop with its size and how it arrived. A route that a successful answer leaves out of its page is marked "not sent to the browser". |
 | Layers & regions | The stack of layers and the islands of each, with their status. |
 | Optimistic | Each optimistic change of an action: what it changed and how it ended. |
 | Server | What the server recorded for a request: the request line, then its queries, log entries, events, jobs, mails, notifications, live hints and exceptions. |
