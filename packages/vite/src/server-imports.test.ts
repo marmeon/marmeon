@@ -138,6 +138,7 @@ describe('valueImports() and new URL()', () => {
       "const r = new URL(/* a */ /* @vite-ignore */ './r.ts', import.meta.url);",
       "const s = new URL(/* see // @vite-ignore */ './s.ts', import.meta.url);",
       "const t = new URL('./t.ts', import.meta\n.url);",
+      "const u = new URL('./u.ts', import . meta . url);",
     ].join('\n');
 
     // One entry per edge, as written (cut at the first `?` or `#`, like Vite's cleanUrl); which file it means is decided on resolving.
@@ -153,6 +154,7 @@ describe('valueImports() and new URL()', () => {
       '18:11 ./q.ts',
       '20:11 ./s.ts',
       '21:11 ./t.ts',
+      '23:11 ./u.ts',
     ]);
   });
 });

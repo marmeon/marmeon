@@ -152,7 +152,9 @@ export class BuildCommand {
             `Not built: ${count(problems.imports.length, 'import brings', 'imports bring')} server code into the browser.`,
           );
         if (problems.files.length > 0)
-          output.error(`Not built: ${count(problems.files.length, 'server file', 'server files')} would reach the browser.`);
+          output.error(
+            `Not built: ${count(problems.files.length, 'problem', 'problems')} with server files in the browser's output.`,
+          );
 
         return 1;
       }

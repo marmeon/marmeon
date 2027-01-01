@@ -77,6 +77,15 @@ describe('serverCode().serverFile()', () => {
     expect(code.serverFile('virtual:config/a.ts')).toBeUndefined();
   });
 
+  it('judges the app whose root itself lies under a node_modules folder', () => {
+    const host = app(['node_modules/app/modules/demo/config.ts', 'node_modules/app/node_modules/x/config/a.ts']);
+    const root = join(host, 'node_modules/app');
+    const code = serverCode({ root }, ['**/config/**']);
+
+    expect(code.serverFile(join(root, 'modules/demo/config.ts'))?.rel).toBe('modules/demo/config.ts');
+    expect(code.serverFile(join(root, 'node_modules/x/config/a.ts'))).toBeUndefined();
+  });
+
   it.skipIf(!ignoresCase())('names the file as on disk for a path in another letter case', () => {
     const root = app(['modules/demo/config.ts']);
 

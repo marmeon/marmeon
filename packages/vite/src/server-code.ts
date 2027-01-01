@@ -1,5 +1,5 @@
-import { realpathSync } from 'node:fs';
-import { isAbsolute, matchesGlob, relative, sep } from 'node:path';
+import { accessSync, constants, type Dirent, readdirSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, matchesGlob, relative, sep } from 'node:path';
 import { declaredServerModules, SERVER_MODULES, type ServerModule } from '@marmeon/core/internal';
 import type { ResolvedConfig } from 'vite';
 
@@ -16,6 +16,82 @@ export function readings(path: string): string[] {
   const first = path.slice(0, 1) + path.slice(1).split(/[?#]/, 1)[0]!;
 
   return [...new Set([last, first])].filter((reading) => reading !== '');
+}
+
+/** A file that `walkFiles` found: by the path that leads to it, and by its real path. */
+export interface Walked {
+  readonly path: string;
+  readonly real: string;
+}
+
+export interface WalkOptions {
+  /** The real folders already read, shared between walks: each of them is read once only. */
+  readonly once?: Set<string>;
+  /** A folder that cannot be listed, although a file in it can be opened by its name. */
+  readonly unlisted?: (folder: string) => void;
+}
+
+/**
+ * The files below `dir`, in sorted order. Links are followed; what cannot be read is skipped. A folder is read once for each
+ * path that leads to it, but never inside itself, so a cycle of links ends. With `once`, it is read only once.
+ */
+export function* walkFiles(
+  dir: string,
+  enter: (path: string, name: string) => boolean,
+  { once, unlisted }: WalkOptions = {},
+): Generator<Walked> {
+  const visited = once ?? new Set<string>();
+
+  // `real` is the folder's real path: only a link needs a look at the disk for the real path of what it holds.
+  function* visit(folder: string, real: string): Generator<Walked> {
+    if (visited.has(real)) return;
+    let entries: Dirent[];
+
+    try {
+      entries = readdirSync(folder, { withFileTypes: true });
+    } catch {
+      try {
+        accessSync(folder, constants.X_OK);
+        unlisted?.(folder);
+      } catch {
+        // cannot be entered either: nothing in it can be opened
+      }
+
+      return;
+    }
+
+    visited.add(real);
+
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const path = join(folder, entry.name);
+      let opened = join(real, entry.name);
+      let kind: Pick<Dirent, 'isFile' | 'isDirectory'> = entry;
+
+      if (!entry.isFile() && !entry.isDirectory()) {
+        try {
+          kind = statSync(path);
+          opened = realpathSync.native(path);
+        } catch {
+          continue; // a broken link
+        }
+      }
+
+      if (kind.isFile()) yield { path, real: opened };
+      else if (kind.isDirectory() && enter(path, entry.name)) yield* visit(path, opened);
+    }
+
+    if (!once) visited.delete(real);
+  }
+
+  let real: string;
+
+  try {
+    real = realpathSync.native(dir);
+  } catch {
+    return;
+  }
+
+  yield* visit(dir, real);
 }
 
 /** Which files of one app are server code. */
@@ -36,6 +112,13 @@ export interface ServerCode {
    * letter case). The name it is one under comes with it.
    */
   serverFile(path: string): { rel: string; server: ServerModule } | undefined;
+  /** `serverFile` for an absolute path whose real path is known, as `walkFiles` gives both. */
+  walkedFile(path: string, real: string): { rel: string; server: ServerModule } | undefined;
+  /**
+   * `walkedFile` for the files of `publicDir`: a file that really lies there is published on purpose, so a name pattern of the
+   * conventions (`**\/*Repository.ts`) does not make it server code, unless it lies in the app's `modules/`.
+   */
+  publicFiles(publicDir: string): (path: string, real: string) => { rel: string; server: ServerModule } | undefined;
   /** An id for a message: a virtual id without its `\0`, a file under the app's root relative to it, a package file from its `node_modules/`. */
   shown(id: string): string;
 }
@@ -66,20 +149,42 @@ export function serverCode(config: Pick<ResolvedConfig, 'root'>, serverModules: 
   const roots = [...new Set([config.root, real])].map((dir) => `${dir}/`);
 
   const own = (path: string, anyFile = false): string | undefined => {
-    if (path.includes('/node_modules/') || (!anyFile && !/\.[cm]?[jt]sx?$/.test(path))) return undefined;
+    if (!anyFile && !/\.[cm]?[jt]sx?$/.test(path)) return undefined;
     const base = roots.find((dir) => path.startsWith(dir));
 
-    return base === undefined ? undefined : relative(base, path).split(sep).join('/');
+    if (base === undefined) return undefined;
+    const rel = relative(base, path).split(sep).join('/');
+
+    // Judged below the root only: an app may itself lie under a node_modules folder.
+    return `/${rel}`.includes('/node_modules/') ? undefined : rel;
   };
-  const serverModule = (rel: string): ServerModule | undefined =>
-    excluded.some((pattern) => matchesGlob(rel, pattern))
-      ? undefined
-      : patterns.find((module) => matchesGlob(rel, module.pattern));
-  const judge = (path: string) => {
+  const find = (rel: string, among: readonly ServerModule[]): ServerModule | undefined =>
+    excluded.some((pattern) => matchesGlob(rel, pattern)) ? undefined : among.find((module) => matchesGlob(rel, module.pattern));
+  const serverModule = (rel: string) => find(rel, patterns);
+  const judge = (path: string, among = patterns) => {
     const rel = own(path, true);
-    const server = rel === undefined ? undefined : serverModule(rel);
+    const server = rel === undefined ? undefined : find(rel, among);
 
     return server === undefined ? undefined : { rel: rel!, server };
+  };
+  const realOf = (path: string) => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return undefined;
+    }
+  };
+  const serverFile = (path: string, among = patterns) => {
+    if (!isAbsolute(path)) return undefined;
+    const written = judge(path, among);
+
+    if (written) return written;
+
+    // The path as written may not be the name on disk: a file system that ignores case opens `Config.ts` for `config.ts`, and
+    // a link opens another file than its name says. Not cached: a rename while the dev server runs would make it stale.
+    const opened = realOf(path);
+
+    return opened === undefined ? undefined : judge(opened, among);
   };
 
   return {
@@ -87,19 +192,23 @@ export function serverCode(config: Pick<ResolvedConfig, 'root'>, serverModules: 
     patterns,
     own,
     serverModule,
-    serverFile(path) {
-      if (!isAbsolute(path)) return undefined;
-      const written = judge(path);
+    serverFile: (path) => serverFile(path),
+    walkedFile: (path, real) => judge(path) ?? judge(real),
+    publicFiles(publicDir) {
+      const inside = (dir: string) => {
+        const folder = realOf(dir);
 
-      if (written) return written;
+        return (path: string) => folder !== undefined && path.startsWith(`${folder}${sep}`);
+      };
+      const published = inside(publicDir);
+      const inModules = inside(join(config.root, 'modules'));
+      const declared = patterns.filter((module) => !(SERVER_MODULES.includes(module) && module.pattern.startsWith('**/')));
 
-      // The path as written may not be the name on disk: a file system that ignores case opens `Config.ts` for `config.ts`, and
-      // a link opens another file than its name says. Not cached: a rename while the dev server runs would make it stale.
-      try {
-        return judge(realpathSync.native(path));
-      } catch {
-        return undefined;
-      }
+      return (path, real) => {
+        const among = published(real) && !inModules(real) ? declared : patterns;
+
+        return judge(path, among) ?? judge(real, among);
+      };
     },
     shown(id) {
       const path = id.replace(/^\0/, '').split('?')[0]!;

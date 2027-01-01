@@ -359,7 +359,7 @@ export function valueImports(code: string, filename: string): Omit<Edge, 'target
   // `new URL('<file>', import.meta.url)`: Vite reads the file as an asset, without a transform, and ships its text (inlined as a
   // data URL or copied to the assets). Which file it means is decided where the edge is resolved (`edgesOf`); here only the literal
   // as written, and not the ones Vite leaves unprocessed (a `@vite-ignore` comment) or this check does not follow: a URL with a
-  // scheme (`https:`, `data:` — and `file:`, which Vite does read: the check of the build's output sees what it ships).
+  // scheme (`https:`, `data:` — and `file:`, which Vite does read: only the check of a build's output sees what it ships).
   if (/\bURL\b/.test(code)) {
     for (const node of newUrls(program as Node)) {
       const [first] = node.arguments as Node[];
@@ -402,7 +402,8 @@ function ignored(between: string): boolean {
 /**
  * `new URL(<string literal>, import.meta.url)` in a module: the plain spelling, exactly these two arguments, `import.meta.url` as
  * itself. Other spellings (a type expression such as `as const`, parentheses, `new (URL)`) are not recognised here, so no line is
- * named for them; where Vite reads one all the same, the check of the build's output refuses the file (`marmeon:server-files`).
+ * named for them; where Vite reads one all the same, a build refuses the file by its output (`marmeon:server-files`), and
+ * `marmeon dev` does not.
  */
 function newUrls(root: Node): Node[] {
   const found: Node[] = [];
