@@ -87,7 +87,8 @@ export interface VerifiedOptions<N extends string = string> {
 /**
  * Only for users with a verified e-mail: after `authenticate()`; the user type
  * must have `email_verified_at`. Others get 403 (JSON) or the notice page. On a request with a token of `authenticate('api')` the
- * address has to be the token user's: otherwise a request it would let through fails with error A9.
+ * address has to be the token user's: otherwise a request it would let through fails with error A9. A middleware
+ * that builds this one by hand must hand on the `ctx` it received: with a `request` of its own, no token is compared.
  */
 export function verified<const N extends RouteNameInput = never>(
   options: VerifiedOptions<N> = {},

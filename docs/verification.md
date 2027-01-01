@@ -30,7 +30,8 @@ export default defineRoutes((Route) => {
 did not load it counts as unconfirmed.
 
 On a route that also reads an API token with `authenticate('api')`, the confirmed address counts only for the token's user (see
-[Authenticating requests](api-tokens.md#authenticating-requests)).
+[Authenticating requests](api-tokens.md#authenticating-requests)). A middleware of your own that builds `verified()` itself, as
+`ConfirmedAddress` does, has to hand on the `ctx` it received: with a `request` it made itself, no token is compared.
 
 The starter kit puts its own middleware, `ConfirmedAddress`, on the pages of the auth module. While the registration is private,
 the default, it is `verified()`. With `AUTH_PRIVATE_REGISTRATION=false` it lets every signed-in user through.
