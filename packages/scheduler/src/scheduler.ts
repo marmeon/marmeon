@@ -254,7 +254,8 @@ export class Scheduler {
         ),
       );
     const names = this.tasks.map((candidate) => this.displayName(candidate));
-    const asked = this.#shownCommand(name);
+    // Typed, so its first word need not be a command: masked as text too.
+    const asked = this.#shown(() => this.#redactor.text(displayCommand(name, [], this.#redactor)));
 
     throw new ScheduleError(
       withCode(

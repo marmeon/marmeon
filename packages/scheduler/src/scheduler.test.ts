@@ -2818,6 +2818,12 @@ describe('events', () => {
         );
       });
 
+      it('schedule:test masks an unknown name as text too: what was typed need not be a command', async () => {
+        await expect(print(split, 'schedule:test', ['password:t0kenvalue'])).rejects.toThrow(
+          'There is no scheduled task "password:[redacted]".',
+        );
+      });
+
       it('schedule:list shows a command word that reads like a sensitive name', async () => {
         const { text } = await print(
           defineSchedule((s) => void s.command('auth:prune-tokens').daily()),
