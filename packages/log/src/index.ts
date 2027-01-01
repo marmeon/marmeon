@@ -22,8 +22,9 @@ import {
 import { channels } from '@marmeon/core/diagnostics';
 import { createRequire } from 'node:module';
 import { writeSync } from 'node:fs';
-import { destination as pinoDestination, pino, type DestinationStream, type Logger as Pino } from 'pino';
+import { pino, type DestinationStream, type Logger as Pino } from 'pino';
 import type pinoPretty from 'pino-pretty';
+import { openSonic } from './sonic.ts';
 
 export const LogConfig = defineConfig('log', {
   env: env({
@@ -226,31 +227,9 @@ const EXIT_RETRY_MILLISECONDS = 5;
 const MAX_EXIT_MILLISECONDS = 5_000;
 
 /**
- * The fields of sonic-boom 4 (4.2.1 in this repo's lockfile; pino only asks for `^4.0.1`) that `drainSync` reads and the dying
- * destination clears. A different shape is treated as a failed flush.
+ * This logger's own result for a flush that failed without an OS error (a sonic-boom of another shape, see `takeUnwritten`, or a
+ * throw): it has no errno.
  */
-interface SonicState {
-  _bufs: string[];
-  _writingBuf: string | Buffer;
-  _writing: boolean;
-  _len: number;
-}
-
-type Sonic = ReturnType<typeof pinoDestination>;
-
-function hasSonicState(sonic: Sonic): sonic is Sonic & SonicState {
-  const state = sonic as unknown as Partial<SonicState>;
-
-  return (
-    Array.isArray(state._bufs) &&
-    state._bufs.every((chunk) => typeof chunk === 'string') &&
-    (typeof state._writingBuf === 'string' || Buffer.isBuffer(state._writingBuf)) &&
-    typeof state._writing === 'boolean' &&
-    typeof state._len === 'number'
-  );
-}
-
-/** The exit flush failed without an OS error (see `drainSync`). */
 const FLUSH_FAILED = 'flush failed';
 
 /** Waits without the event loop, as sonic-boom does while a descriptor says `EAGAIN`. */
@@ -264,20 +243,10 @@ function sleepSync(milliseconds: number): void {
  * are waited out in steps of `EXIT_RETRY_MILLISECONDS` until the pipe took no byte for `EXIT_STALL_MILLISECONDS` (a write that
  * takes bytes starts the clock again) or `MAX_EXIT_MILLISECONDS` have passed in all; any other error, or the last of those, is
  * returned and the rest is dropped. Each bound is also counted in waits, because an app may stand the clock still (fake timers
- * replace `performance`) while `sleepSync` really waits. `FLUSH_FAILED` is this logger's own result for a flush that failed
- * without an OS error (an unexpected sonic-boom shape, or a throw): it has no errno.
+ * replace `performance`) while `sleepSync` really waits.
  */
-function drainSync(sonic: Sonic, fd: number, retrying: boolean): NodeJS.ErrnoException | typeof FLUSH_FAILED | undefined {
-  if (!hasSonicState(sonic)) return FLUSH_FAILED;
-  // A write in flight is left to finish (as sonic-boom does). One that waits for its retry after `EAGAIN` is not in flight: its
-  // timer never fires after `'exit'`, and `_writingBuf` holds exactly what is still to write.
-  const inFlight = sonic._writing && !retrying;
-  const head = inFlight ? [] : [Buffer.from(sonic._writingBuf)];
-  let rest = Buffer.concat([...head, ...sonic._bufs.map((chunk) => Buffer.from(chunk))]);
-
-  sonic._bufs = [];
-  sonic._writingBuf = inFlight ? sonic._writingBuf : '';
-  sonic._len = inFlight ? Buffer.byteLength(sonic._writingBuf) : 0;
+function drainSync(unwritten: Buffer, fd: number): NodeJS.ErrnoException | undefined {
+  let rest = unwritten;
   const deadline = performance.now() + MAX_EXIT_MILLISECONDS;
   let progressAt = performance.now();
   let stalledWaits = 0;
@@ -334,24 +303,14 @@ function drainSync(sonic: Sonic, fd: number, retrying: boolean): NodeJS.ErrnoExc
  * `EAGAIN`; a terminal is blocking, and one that stops reading holds the process whatever the exit flush does.
  */
 function failSafeDestination(fd: number, sync: boolean): DestinationStream {
-  // True while sonic-boom's 100 ms retry timer after an `EAGAIN` is pending: its chunk is then not in flight (see `drainSync`).
-  // Cleared by a timer queued first: it fires before sonic-boom's own, which starts the retry write.
-  let retrying = false;
-  const sonic = pinoDestination({
+  const sonic = openSonic({
     fd,
     sync,
     // Only the asynchronous destination buffers; a synchronous one (`--json`, `marmeon mcp`, pretty) is unbounded and waits for the
     // reader, and sonic-boom would drop a single larger entry.
     ...(sync ? {} : { maxLength: MAX_BUFFERED_BYTES }),
-    retryEAGAIN: () => {
-      retrying = true;
-      setTimeout(() => {
-        retrying = false;
-      }, 100).unref();
-
-      return true;
-    },
   });
+  const { stream } = sonic;
 
   // The notice goes to fd 2 with a synchronous write. Reading `process.stderr.fd` opens fd 2 as a stream, and libuv sets
   // `O_NONBLOCK` on a pipe: a full one then answers `EAGAIN`, which the catch below drops, instead of blocking the process. A
@@ -362,11 +321,7 @@ function failSafeDestination(fd: number, sync: boolean): DestinationStream {
   const fail = (error: NodeJS.ErrnoException | typeof FLUSH_FAILED): void => {
     if (dead) return;
     dead = true;
-    const state = sonic as unknown as Partial<SonicState>;
-
-    state._bufs = [];
-    state._writingBuf = '';
-    state._len = 0;
+    sonic.discard();
     const code = error === FLUSH_FAILED ? undefined : error.code;
     // An error without an OS code (a RangeError from sonic-boom's retry recursion) is named by its own name.
     const named = code ?? (error === FLUSH_FAILED ? undefined : String(error.name || 'unknown error'));
@@ -383,15 +338,17 @@ function failSafeDestination(fd: number, sync: boolean): DestinationStream {
   };
 
   // pino's listener turns the destination off for EPIPE; every error also reaches this one.
-  sonic.on('error', fail);
-  const write = sonic.write.bind(sonic);
+  stream.on('error', fail);
+  const write = stream.write.bind(stream);
 
-  sonic.write = (chunk: string): boolean => (dead ? true : write(chunk));
-  sonic.flushSync = (): void => {
+  stream.write = (chunk: string): boolean => (dead ? true : write(chunk));
+  stream.flushSync = (): void => {
     let error: NodeJS.ErrnoException | typeof FLUSH_FAILED | undefined;
 
     try {
-      error = drainSync(sonic, fd, retrying);
+      const unwritten = sonic.takeUnwritten();
+
+      error = unwritten === undefined ? FLUSH_FAILED : drainSync(unwritten, fd);
     } catch {
       // Never a throw inside pino's exit hook, and never sonic-boom's own flush (it retries any error for ever).
       error = FLUSH_FAILED;
@@ -400,7 +357,7 @@ function failSafeDestination(fd: number, sync: boolean): DestinationStream {
     if (error) fail(error);
   };
 
-  return sonic;
+  return stream;
 }
 
 /** Where `createPinoLogger` writes and whose entries it also publishes. */
