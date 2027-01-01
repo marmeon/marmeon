@@ -1043,7 +1043,9 @@ export class ObjectRule<S extends Shape, When extends Shape = {}> extends Rule<
 
   /**
    * Fields checked only when `condition` holds for the fields the object always has and those of the `.when()`s before it, else
-   * left out. Synchronous: a promise is a `TypeError`. See `docs/validation.md#objects`:
+   * left out. Synchronous: a promise is a `TypeError`, and so is a truthy answer that is not `true` once the fields before it are
+   * valid (the live validation of a body with an async field rule skips the block instead). An error it throws over valid fields passes on,
+   * except in a live validation. See `docs/validation.md#objects`:
    *
    * ```ts
    * r.object({ kind: r.in(['person', 'company']) }).when((data) => data.kind === 'company', { vat: r.string().trim().required() })
@@ -1166,7 +1168,13 @@ export function objectDefinition(parts: ObjectParts, previous?: RuleDefinition):
       );
     const whens: ConditionalFields[] = parts.whens.map((when) => ({ condition: when.condition, entries: entries(when.shape) }));
 
-    return engine.objectEngine(entries(parts.shape, true), whens, parts.confirmations, async, zoned);
+    // Only a rule with an async part leaves a step out of a live validation, and a query's leaves an issue.
+    const leavesOut = async && context.live && context.marksLeftOut !== true;
+
+    return engine.objectEngine(entries(parts.shape, true), whens, parts.confirmations, async, zoned, {
+      live: context.live,
+      leavesOut,
+    });
   };
 
   PARTS.set(base as never, parts);

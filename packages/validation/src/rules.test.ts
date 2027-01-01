@@ -613,6 +613,182 @@ describe('objects', () => {
     expect(await check(chain, { kind: 'Gast', mid: 'ja' })).toEqual({ value: { kind: 'Gast' } });
   });
 
+  const TRUTHY_ERROR = (type: string) =>
+    `The condition of .when() returned a value of type ${type} — only true and false count: return a comparison or Boolean(…).`;
+
+  /** A field with an async rule makes the whole object async. */
+  const later = () => r.string().custom(async () => true);
+  const objects = [
+    ['a synchronous object', () => r.string()],
+    ['an object with an async field', later],
+  ] as const;
+
+  describe.each(objects)('when: the answer of a condition in %s', (_name, field) => {
+    const form = (answer: (data: any) => unknown) =>
+      r.object({ kind: field() }).when(answer as (data: unknown) => boolean, { vat: r.string().required() });
+
+    it.each<[string, unknown, string]>([
+      ['1', 1, 'number'],
+      ['a text', 'yes', 'string'],
+      ['an object', {}, 'object'],
+      ['a list', [], 'object'],
+      ['new Boolean(false)', new Boolean(false), 'object'],
+      ['a function', () => false, 'function'],
+    ])('%s is a TypeError: only true and false count', async (_kind, answer, type) => {
+      const result = check(
+        form(() => answer),
+        { kind: 'company' },
+      );
+
+      await expect(result).rejects.toThrow(TypeError);
+      await expect(result).rejects.toHaveProperty('message', TRUTHY_ERROR(type));
+    });
+
+    it("kind === 'company' && 1 is a TypeError, not a block left out in silence", async () => {
+      const result = check(
+        form((data) => data.kind === 'company' && 1),
+        { kind: 'company' },
+      );
+
+      await expect(result).rejects.toHaveProperty('message', TRUTHY_ERROR('number'));
+    });
+
+    it('a condition that returns the text of a field does not put it into the message', async () => {
+      const result = check(
+        form((data) => data.kind),
+        { kind: 'hunter2-secret' },
+      );
+
+      await expect(result).rejects.toHaveProperty('message', TRUTHY_ERROR('string'));
+    });
+
+    it.each<[string, unknown]>([
+      ['undefined', undefined],
+      ['null', null],
+      ['0', 0],
+      ["''", ''],
+      ['NaN', Number.NaN],
+      ['false', false],
+    ])('%s leaves the block out', async (_kind, answer) => {
+      expect(
+        await check(
+          form(() => answer),
+          { kind: 'company' },
+        ),
+      ).toEqual({ value: { kind: 'company' } });
+    });
+
+    it("r.boolean() read directly: 'maybe' is an issue of that field and no throw, 'yes' applies the block", async () => {
+      const agreed = r.object({ agree: r.boolean(), name: field() }).when((data) => data.agree, { note: r.string().required() });
+
+      expect(await errors(agreed, { agree: 'maybe', name: 'Ada' })).toEqual({
+        agree: ['The agree field must be true or false.'],
+      });
+      expect(await errors(agreed, { agree: 'yes', name: 'Ada' })).toEqual({ note: ['The note field is required.'] });
+    });
+
+    it('an invalid field of an earlier block: a truthy answer after it is no throw, the issues stand', async () => {
+      const chain = r
+        .object({ kind: field() })
+        .when((data) => data.kind === 'company', { size: r.integer() })
+        .when((() => 1) as unknown as () => boolean, { vat: r.string().required() });
+
+      expect(await errors(chain, { kind: 'company', size: 'many' })).toEqual({ size: ['The size field must be a number.'] });
+    });
+
+    it('a field of the right type that fails a check gives its issue and no throw', async () => {
+      const named = r
+        .object({ kind: field(), name: r.string().min(5) })
+        .when((() => 1) as unknown as () => boolean, { vat: r.string().required() });
+
+      expect(await errors(named, { kind: 'company', name: 'x' })).toEqual({
+        name: ['The name field must be at least 5 characters.'],
+      });
+    });
+
+    it('a second .when(), an object in a union and one in a list throw as well', async () => {
+      const bad = () =>
+        r
+          .object({ kind: field() })
+          .when((data) => data.kind === 'company', { size: r.integer().optional() })
+          .when((() => 1) as unknown as () => boolean, { vat: r.string() });
+
+      for (const [schema, value] of [
+        [bad(), { kind: 'company' }],
+        [r.object({ one: r.union([bad()]) }), { one: { kind: 'company' } }],
+        [r.object({ many: r.array(bad()) }), { many: [{ kind: 'company' }] }],
+      ] as const) {
+        await expect(check(schema, value)).rejects.toHaveProperty('message', TRUTHY_ERROR('number'));
+      }
+    });
+  });
+
+  describe.each(objects)('when: a condition that throws in %s', (_name, field) => {
+    const thrown = new Error('the condition failed');
+    const failing = () => {
+      throw thrown;
+    };
+
+    it('with every field valid, the validation throws the condition’s own error and never passes', async () => {
+      const form = r.object({ link: field() }).when(failing, { reason: r.string().required() });
+
+      await expect(check(form, { link: 'x' })).rejects.toBe(thrown);
+    });
+
+    it('a link that is no URL, read with new URL(), throws its TypeError', async () => {
+      const form = r
+        .object({ link: field() })
+        .when((data) => new URL(data.link).hostname !== 'example.com', { reason: r.string().required() });
+
+      await expect(check(form, { link: 'x' })).rejects.toThrow(TypeError);
+    });
+
+    it('with a field that is not valid, its issues stand and nothing is thrown', async () => {
+      const form = r.object({ link: field(), name: r.string().min(5) }).when(failing, { reason: r.string().required() });
+
+      expect(await errors(form, { link: 'x', name: 42 })).toEqual({ name: ['The name field must be a string.'] });
+      expect(await errors(form, { link: 'x', name: 'x' })).toEqual({
+        name: ['The name field must be at least 5 characters.'],
+      });
+    });
+
+    const chain = (country: (data: any) => unknown) =>
+      r
+        .object({ kind: field() })
+        .when((data) => data.kind === 'company', { address: r.object({ country: r.string() }) })
+        .when((data) => country(data) === 'DE', { vat: r.string().required() });
+
+    it('a later condition that reads a field of a block left out throws; with ?. it passes', async () => {
+      await expect(
+        check(
+          chain((data) => data.address!.country),
+          { kind: 'person' },
+        ),
+      ).rejects.toThrow(TypeError);
+      expect(
+        await check(
+          chain((data) => data.address?.country),
+          { kind: 'person' },
+        ),
+      ).toEqual({ value: { kind: 'person' } });
+    });
+
+    it('an invalid field of an earlier block: its issue, and nothing is thrown', async () => {
+      const form = chain((data) => data.address!.country);
+
+      expect(await errors(form, { kind: 'company', address: { country: 5 } })).toEqual({
+        'address.country': ['The address.country field must be a string.'],
+      });
+    });
+
+    it('an object in a list and one in a union throw as well', async () => {
+      const bad = () => r.object({ link: field() }).when(failing, { reason: r.string() });
+
+      await expect(check(r.object({ many: r.array(bad()) }), { many: [{ link: 'x' }] })).rejects.toBe(thrown);
+      await expect(check(r.object({ one: r.union([bad()]) }), { one: { link: 'x' } })).rejects.toBe(thrown);
+    });
+  });
+
   it('confirmed: on the confirmation field, once the field itself is valid', async () => {
     const form = r.object({ password: r.string().min(8), password_confirmation: r.string() }).confirmed('password');
 
