@@ -829,7 +829,7 @@ one or an empty one and never cuts it. Deleting a user deletes their rows: the f
 The migration of the table ships with the package. It goes into the `system` module of your app, with a fresh timestamp, so it sorts after the migration that makes `users`.
 A fresh `marmeon add oauth` copies it and records it in `marmeon-stubs.json`.
 `marmeon publish @marmeon/oauth` copies and records it too ([publishing the migrations of a package](migrations.md#publishing-the-migrations-of-a-package)).
-`marmeon make:social-accounts-table` copies it without a record, and also works when the app links the package.
+`marmeon make:social-accounts-table` copies and records it as well when your `package.json` lists the package, and also works when the app links it.
 `publish` and `make:social-accounts-table` both skip a migration the app already has, so a second run writes nothing.
 `--module=<name>` picks another module. Run `marmeon migrate` afterwards ([the framework's tables](migrations.md#the-frameworks-tables)).
 The table points at your `users` table, so write it into an app that has that table.

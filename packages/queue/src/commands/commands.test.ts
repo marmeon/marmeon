@@ -1,5 +1,5 @@
 import { MIGRATIONS_LINKED_OUT, migrationsLinkedOut, tree } from '../../../../scripts/test/link-refusal.js';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CliServiceProvider, DevProcesses } from 'marmeon';
 import { CommandRegistry } from 'marmeon/internal';
@@ -13,6 +13,7 @@ import {
   type Application,
   type Resolver,
 } from '@marmeon/core';
+import { readStubManifest } from '@marmeon/core/internal';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider, sql, type Migration } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
@@ -1443,6 +1444,32 @@ describe('the queue commands', () => {
     expect(await command().handle(second.input)).toBe(0);
     expect(second.lines.at(-1)).toBe('✓ Nothing to publish — every migration of @marmeon/queue is in your app');
     expect(readdirSync(join(root, 'modules/system/migrations'))).toHaveLength(3);
+  });
+
+  it('make:queue-table records its three migrations in an app that lists the package', async () => {
+    const root = tempDir('marmeon-queue-table-');
+
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { '@marmeon/queue': 'workspace:*' } }));
+    mkdirSync(join(root, 'node_modules/@marmeon'), { recursive: true });
+    symlinkSync(join(import.meta.dirname, '../..'), join(root, 'node_modules/@marmeon/queue'), 'dir');
+    mkdirSync(join(root, 'bootstrap'));
+    writeFileSync(
+      join(root, 'bootstrap/app.ts'),
+      "import { defineApplication } from '@marmeon/core';\n\nexport default defineApplication({ root: '', modules: [] });\n",
+    );
+    const { input: run, lines } = input(root);
+
+    expect(await command().handle(run), lines.join('\n')).toBe(0);
+    expect(lines.filter((line) => line.startsWith('!'))).toEqual([]);
+    const manifest = readStubManifest(root);
+    const files = manifest.ok ? manifest.value?.sets['@marmeon/queue:stubs/migrations']?.files : undefined;
+
+    expect(Object.keys(files ?? {}).sort()).toEqual(
+      readdirSync(join(root, 'modules/system/migrations'))
+        .sort()
+        .map((file) => `modules/system/migrations/${file}`),
+    );
+    expect(Object.keys(files ?? {})).toHaveLength(3);
   });
 
   it('make:queue-table writes only the migration the app lacks: an app with its own copy of the jobs table, under another stamp, gets the priority column and the batch tables alone', async () => {

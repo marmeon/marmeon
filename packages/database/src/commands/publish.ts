@@ -126,14 +126,17 @@ export interface Plan {
   /** Every migration the package ships and its version, for the record in `marmeon-stubs.json`. */
   readonly files: readonly PackageMigrationFile[];
   readonly version?: string;
-  /** Why `publish` copies these migrations without recording them; the rest of a sentence about the package. */
-  readonly unrecordable?: string;
+  /**
+   * Set when these migrations are copied without a record: the line that says so, none when your app does not list the package
+   * whose own command runs.
+   */
+  readonly unrecorded?: { readonly warning?: string };
   /** Migrations the app has whose file in the package changed since the app published them. */
   readonly changed: readonly Drift[];
 }
 
 /** What `marmeon-stubs.json` records for a package: the migrations it ships and its version. */
-type Recording = Pick<Plan, 'package' | 'files' | 'version'>;
+type Recording = Pick<Plan, 'package' | 'files' | 'version'> & Partial<Pick<Plan, 'missing'>>;
 
 /** A migration the app has that stands apart from the package's file: its name and where it lies. */
 export interface Drift {
@@ -173,7 +176,7 @@ interface Context {
   readonly warnings: string[];
   /** Set when reading the declarations failed for every package: nothing can be planned from what is known. */
   readonly failed?: string;
-  /** `marmeon-stubs.json`, where `publish` records the migrations it wrote; a problem is reported where a record is needed. */
+  /** `marmeon-stubs.json`, where copied migrations are recorded; a problem is reported where a record is needed. */
   readonly stubs: Stubs;
 }
 
@@ -301,7 +304,7 @@ const migrationName = (file: string) =>
 const isMigrationStub = (stub: string) => /^\d{4}_\d{2}_\d{2}_\d{6}_/.test(posix.basename(stub));
 
 /**
- * What `publish` recorded for the migration `migration` of the package `name`, in any of the package's sets: a release that moves its
+ * What is recorded for the migration `migration` of the package `name`, in any of the package's sets: a release that moves its
  * directory or renumbers its files is still the same migration. Only migration entries count; the other files of a set are another command's.
  */
 function recordsOf(
@@ -330,7 +333,7 @@ function hashes(path: string, hash: string): boolean {
 }
 
 /**
- * The migrations of `manifest` that the app has and whose file in the package no longer matches the record of `publish`. The app's
+ * The migrations of `manifest` that the app has and whose file in the package no longer matches the record. The app's
  * own copy is not compared (it is the app's to edit, and may lie in another module), and a migration without a record is not judged.
  */
 function driftOf(context: Context, name: string, manifest: PackageMigrations): Drift[] {
@@ -356,7 +359,7 @@ const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
 /**
  * Why the migrations of `name` cannot go into `marmeon-stubs.json`, as the rest of a sentence that starts with the package; undefined
- * when they can. `publish` still copies them, and says it does not record them.
+ * when they can. They are still copied, with a line that says they are not recorded.
  */
 function unrecordable(
   name: string,
@@ -384,6 +387,51 @@ function unrecordable(
   }
 
   return undefined;
+}
+
+/**
+ * Whether the package `pkg`, whose command runs, is the copy `publish` reads in the app. A record is compared with that copy, so
+ * the hashes of another one (of the same name, even of the same version) would report a change that is none, or hide one.
+ */
+function isInstalledCopy(context: Context, name: string, pkg: Package): boolean {
+  const entry = context.entries.get(name);
+
+  if (entry?.kind !== 'ok') return false;
+  try {
+    return realpathSync.native(entry.pkg.dir) === pkg.dir;
+  } catch {
+    return false;
+  }
+}
+
+/** Why the migrations of `name` are copied without a record, or undefined when they are recorded. */
+function unrecordedOf(
+  context: Context,
+  name: string,
+  pkg: Package,
+  manifest: PackageMigrations,
+  own: boolean,
+): Plan['unrecorded'] {
+  const unrecorded = `The migrations of ${name} are not recorded, so a later change will not be noticed.`;
+
+  if (own) {
+    // `publish`, `--accept` and the check never look at a package the app does not list.
+    if (!(name in context.dependencies)) return {};
+    if (!isInstalledCopy(context, name, pkg))
+      return {
+        warning: `${name} does not run from a copy that marmeon publish can read in your app's node_modules, so its migrations are not recorded and a later change will not be noticed.`,
+      };
+    if (!context.stubs.ok) return { warning: `${context.stubs.error.message} ${unrecorded}` };
+    // A link to nothing reads as no file, and writing would create what it points at.
+    if (refusedWrite(context.root, [join(context.root, STUB_MANIFEST)]) !== undefined)
+      return { warning: `${STUB_MANIFEST} is a link to nothing. Remove the link. ${unrecorded}` };
+  }
+
+  const reason = unrecordable(name, versionOf(pkg), manifest.files, context.stubs.ok ? context.stubs.value : undefined);
+
+  return reason === undefined
+    ? undefined
+    : { warning: `${name} ${reason}, so its migrations are not recorded and a later change will not be noticed.` };
 }
 
 /**
@@ -481,8 +529,8 @@ function planOne(
       present,
       files: manifest.files,
       version: versionOf(pkg),
-      unrecordable: unrecordable(name, versionOf(pkg), manifest.files, context.stubs.ok ? context.stubs.value : undefined),
-      changed: own ? [] : driftOf(context, name, manifest),
+      unrecorded: unrecordedOf(context, name, pkg, manifest, own),
+      changed: own && !isInstalledCopy(context, name, pkg) ? [] : driftOf(context, name, manifest),
     },
   };
 }
@@ -649,7 +697,7 @@ export async function planPublish(
 
 /**
  * Whether the app publishes from the package: `publish` made a module for it, or it is a package of the framework with a
- * migration in `system`, or `publish` recorded a file of it that still lies in the app. A migration of the app that happens to have a
+ * migration in `system`, or a file of it that still lies in the app is recorded. A migration of the app that happens to have a
  * name of the package does not make it used.
  */
 function used(context: Context, name: string, entry: Entry): boolean {
@@ -728,7 +776,7 @@ export async function packageStatus(
 export const changedMessage = (name: string, drift: Drift) =>
   `${name} changed ${drift.name} since you published it — your database ran the version you published, so ${drift.path} stays as it is. Compare it with node_modules/${name}/${drift.file}, write a new migration for the difference, then run marmeon publish ${name} --accept.`;
 
-/** `changedMessage` as `publish` refuses with it. */
+/** `changedMessage` with its code: `publish` refuses with it, the package's own command warns. */
 const changedRefusal = (name: string, drift: Drift) => withCode('D27', changedMessage(name, drift));
 
 /** The lines the list shows for a package. A reason names the package itself, so it is not prefixed again. */
@@ -1160,8 +1208,10 @@ export class PublishCommand {
  * package is read from `packageRoot` (a `file:` URL), so the app need not list it, and its name must be a valid package name;
  * its migrations are the `static migrations` of `Provider`, its own service provider. `providers` are the providers of the app
  * (`app.providers`), which tell what its other packages ship. For the commands of the framework's packages only: it opens an existing
- * `system` module whatever the app's specification of the package, which `publish` would not. Returns the exit code; with
- * nothing to write it is 0.
+ * `system` module whatever the app's specification of the package, which `publish` would not. It records in
+ * `marmeon-stubs.json` as `publish` does when the app lists the package and the command runs its installed copy. A record that
+ * cannot be read or written, or a recorded file the package changed (D27), is a warning here and not a refusal: the record must
+ * not fail a command. Returns the exit code; with nothing to write it is 0.
  */
 export async function publishOwnMigrations(
   raw: CommandInput,
@@ -1202,8 +1252,7 @@ export async function publishOwnMigrations(
 
   for (const warning of warnings) input.output.warn(warning);
 
-  // The package of a `make:*-table` command is not recorded: the app need not list it, so `publish --accept` could not reach it.
-  return write(input, [name], plans, refusals, false);
+  return write(input, [name], plans, refusals, true);
 }
 
 /** Writes the plans, in one run: a refusal and nothing is written. */
@@ -1212,19 +1261,22 @@ function write(
   packages: readonly string[],
   plans: readonly Plan[],
   refusals: readonly string[],
-  recording = true,
+  own = false,
 ): number {
   const { output } = input;
   // A migration the app has that the package changed since: publishing on would hide it, so the developer accepts it first.
   const changed = plans.flatMap((plan) => plan.changed.map((drift) => changedRefusal(plan.package, drift)));
   // With a refusal (several packages chosen at a terminal) the output stays the refusals: the changed file is reported once they are out of the way.
-  const stopped = [...refusals, ...(refusals.length === 0 ? changed : [])];
+  const stopped = [...refusals, ...(refusals.length === 0 && !own ? changed : [])];
 
   if (stopped.length > 0) {
     for (const refusal of stopped) output.error(refusal);
 
     return 1;
   }
+
+  // The package's own command goes on and keeps the recorded hash, so the change stays visible until `publish --accept`.
+  if (own) for (const warning of changed) output.warn(warning);
 
   const modules = join(input.root, 'modules');
   const before = appMigrations(modules);
@@ -1238,7 +1290,7 @@ function write(
     return 1;
   }
 
-  const unwritable = refusedWrite(input.root, writtenBy(input.root, plans, timed.stamps, recording));
+  const unwritable = refusedWrite(input.root, writtenBy(input.root, plans, timed.stamps));
 
   if (unwritable !== undefined) {
     output.error(unwritable);
@@ -1293,16 +1345,19 @@ function write(
     }
 
     // Written files and files found unchanged alike: the record is what a later release is compared with.
-    if (recording) {
-      for (const plan of plans)
-        if (plan.unrecordable !== undefined)
-          output.warn(
-            `${plan.package} ${plan.unrecordable}, so its migrations are not recorded and a later change will not be noticed.`,
-          );
-      record(
-        input.root,
-        plans.filter((plan) => plan.unrecordable === undefined),
-        false,
+    for (const plan of plans) if (plan.unrecorded?.warning !== undefined) output.warn(plan.unrecorded.warning);
+    const recordings = plans.filter((plan) => plan.unrecorded === undefined);
+
+    try {
+      // `record` reads the manifest even for nothing, and the own command goes on with one that cannot be read.
+      if (recordings.length > 0) record(input.root, recordings, false);
+    } catch (error) {
+      if (!own) throw error;
+      // The migrations are written: the command did its job, whatever happens to the record.
+      const reason = (error instanceof Error ? error.message : String(error)).replace(/\.$/, '');
+
+      output.warn(
+        `The migrations of ${packages[0]} could not be recorded in ${STUB_MANIFEST}: ${reason}. A later change will not be noticed.`,
       );
     }
   } catch (error) {
@@ -1326,7 +1381,7 @@ function write(
 }
 
 /** Every path `write` creates or edits for `plans`, a folder before what lies in it. `stamps` holds one per missing file, in order. */
-function writtenBy(root: string, plans: readonly Plan[], stamps: readonly Date[], recording: boolean): string[] {
+function writtenBy(root: string, plans: readonly Plan[], stamps: readonly Date[]): string[] {
   const modules = join(root, 'modules');
   const paths: string[] = [];
   let next = 0;
@@ -1341,7 +1396,7 @@ function writtenBy(root: string, plans: readonly Plan[], stamps: readonly Date[]
     if (!existsSync(directory)) paths.push(join(root, 'bootstrap', 'app.ts'));
   }
 
-  if (recording && plans.some((plan) => plan.unrecordable === undefined)) paths.push(join(root, STUB_MANIFEST));
+  if (plans.some((plan) => plan.unrecorded === undefined)) paths.push(join(root, STUB_MANIFEST));
 
   return paths;
 }
@@ -1351,20 +1406,22 @@ function writtenBy(root: string, plans: readonly Plan[], stamps: readonly Date[]
  * A migration is found by its name, in any set of the package, so a release that renumbers or moves its files is the same migration.
  * A file the app has equal to the package's, or that is already recorded, is entered; with `accept`, every file the app has, as the
  * package ships it now, and the entries the name had in other sets are dropped. A file already recorded keeps its hash, so a changed
- * package file is never recorded unseen. Entries of files the app no longer has are dropped. The version of a set moves only when its
- * entries change. A set that holds a file that is no migration is never rewritten. A failure throws: the plan has checked what can be.
+ * package file is never recorded unseen; a file in `missing`, which this run has written, takes the hash of what was written. Entries
+ * of files the app no longer has are dropped. The version of a set moves only when its entries change. A set that holds a file that is
+ * no migration is never rewritten. A failure throws: the plan has checked what can be.
  */
 function record(root: string, recordings: readonly Recording[], accept: boolean): { changed: boolean; files: number } {
   const manifest = readStubs(root);
 
-  // The plan has refused a manifest that cannot be read before anything was written; only one that changes between planning and here gets
-  // this far, and no test covers that.
+  // `publish` has refused a manifest that cannot be read before anything was written, and the own command has left the package out;
+  // only one that changes between planning and here gets this far, and no test covers that.
   if (!manifest.ok) throw new Error(manifest.error.message);
   const byName = appMigrations(join(root, 'modules')).byName;
   let changed = false;
   let files = 0;
 
   for (const recording of recordings) {
+    const written = new Set(recording.missing?.map((file) => file.name));
     const original = new Map<string, Readonly<Record<string, { stub: string; sha256: string }>>>();
     const sets = new Map<string, Map<string, { stub: string; sha256: string }>>();
 
@@ -1383,7 +1440,7 @@ function record(root: string, recordings: readonly Recording[], accept: boolean)
       const before = recordsOf(manifest.value, recording.package, file.name);
       // With a record and no `accept` the recorded hash stays: a file of the package that changed is not recorded by a publish that did not look at it.
       const kept = before.find((record) => record.sha256 === hash) ?? before[0];
-      const sha256 = accept ? hash : (kept?.sha256 ?? (hashes(found.path, hash) ? hash : undefined));
+      const sha256 = accept || written.has(file.name) ? hash : (kept?.sha256 ?? (hashes(found.path, hash) ? hash : undefined));
 
       if (sha256 === undefined) continue;
       for (const entries of sets.values())

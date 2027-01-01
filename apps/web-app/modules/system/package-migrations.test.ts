@@ -1,15 +1,5 @@
 import { createHash } from 'node:crypto';
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  symlinkSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTestApp, type TestApp } from '@marmeon/testing';
@@ -47,10 +37,9 @@ it.each([
   expect(run.code).toBe(0);
 });
 
-// `marmeon-stubs.json` is what `publish` records, and what a later release of a package is compared with: for each of the eight packages
-// it holds every migration of the package that the app has, with the hash of the package's file now. oauth is not listed: its migration came
-// from `make:social-accounts-table`, which records nothing in marmeon-stubs.json, so there is no migration set of @marmeon/oauth to compare.
-it.each(['auth', 'cache', 'live', 'notifications', 'queue', 'search', 'session', 'storage'])(
+// `marmeon-stubs.json` is what `publish` records, and what a later release of a package is compared with: for each of the nine packages
+// it holds every migration of the package that the app has, with the hash of the package's file now.
+it.each(['auth', 'cache', 'live', 'notifications', 'oauth', 'queue', 'search', 'session', 'storage'])(
   'records every migration of @marmeon/%s in marmeon-stubs.json',
   (directory) => {
     const appRoot = fileURLToPath(new URL('../..', import.meta.url));
@@ -184,7 +173,7 @@ describe('the later migrations of @marmeon/notifications', () => {
 });
 
 // The priority column and the batch tables of the queue are a second and a third migration of @marmeon/queue. An app that published the
-// first one with `publish` sees the check ask for the others; an app that wrote its tables with `make:queue-table` records nothing, so the check has nothing to ask of it.
+// first one with `publish` sees the check ask for the others; `make:queue-table` writes and records all three, so the check has nothing to ask of it.
 describe('the later migrations of @marmeon/queue', () => {
   const queueApp = (): string => {
     const root = tempDir('marmeon-queue-priority-publish-');
@@ -288,12 +277,15 @@ describe('the later migrations of @marmeon/queue', () => {
     ).toBe(0);
   });
 
-  it('is nothing the check asks of an app that wrote its queue tables with make:queue-table, which records nothing', async () => {
+  it('is nothing the check asks of an app that wrote its queue tables with make:queue-table, which records all three', async () => {
     const root = queueApp();
     expect((await app.command('make:queue-table', { root })).code).toBe(0);
     expect(added(root)).toHaveLength(1);
     expect(batched(root)).toHaveLength(1);
-    expect(existsSync(join(root, 'marmeon-stubs.json'))).toBe(false);
+    const manifest = JSON.parse(readFileSync(join(root, 'marmeon-stubs.json'), 'utf8')) as {
+      sets: Record<string, { files: Record<string, unknown> }>;
+    };
+    expect(Object.keys(manifest.sets['@marmeon/queue:stubs/migrations']!.files)).toHaveLength(3);
     expect(await app.command('publish', { root, options: { check: true } })).toMatchObject({
       code: 0,
       lines: ['✓ Every package you publish from has its migrations in your app'],
@@ -305,7 +297,8 @@ describe('the later migrations of @marmeon/queue', () => {
   });
 });
 
-// In an app that has the tables it ends with 0 and writes nothing, though this app installs the packages by workspace:*.
+// In an app that has the tables it ends with 0 and writes nothing, the record included, though this app installs the packages by
+// workspace:*.
 it.each(MAKE_COMMANDS.map(([name, , command]) => [name, command] as const))(
   'has nothing left for the make command of %s',
   async (name, command) => {
@@ -313,11 +306,15 @@ it.each(MAKE_COMMANDS.map(([name, , command]) => [name, command] as const))(
     const source = fileURLToPath(new URL('../..', import.meta.url));
     cpSync(join(source, 'modules'), join(root, 'modules'), { recursive: true });
     cpSync(join(source, 'package.json'), join(root, 'package.json'));
+    cpSync(join(source, 'marmeon-stubs.json'), join(root, 'marmeon-stubs.json'));
+    mkdirSync(join(root, 'node_modules/@marmeon'), { recursive: true });
+    symlinkSync(realpathSync(join(source, 'node_modules', name)), join(root, 'node_modules', name));
     const run = await app.command(command, { root });
     expect(run.lines.filter((line) => !line.endsWith('is there — skipped'))).toEqual([
       `✓ Nothing to publish — every migration of ${name} is in your app`,
     ]);
     expect(run.code).toBe(0);
+    expect(readFileSync(join(root, 'marmeon-stubs.json'), 'utf8')).toBe(readFileSync(join(source, 'marmeon-stubs.json'), 'utf8'));
   },
 );
 
