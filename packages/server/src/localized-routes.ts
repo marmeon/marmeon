@@ -3,13 +3,6 @@ import type { UrlLocales } from '@marmeon/router/internal';
 import { withCode } from '@marmeon/core/internal';
 import { answeredMethods, asciiLower, matchParams, shownMethods, tokenizePattern, withoutLocale } from '@marmeon/router/internal';
 
-const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/** The route pattern of a localized route: its `/:locale` limited to the locales of the app, in their spelling (`/:locale{en|de|de-AT}`). */
-export function localizedPath(path: string, supported: readonly string[]): string {
-  return path.replace(/^\/:locale/, `/:locale{${supported.map(escapeRegExp).join('|')}}`);
-}
-
 // The lookbehind starts a match only at the first slash of a run: linear on a long run that does not reach the end.
 const trimmed = (path: string): string => (path.length > 1 ? path.replace(/(?<!\/)\/+$/, '') : path);
 

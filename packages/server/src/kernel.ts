@@ -2,7 +2,7 @@ import cluster from 'node:cluster';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { heldOnLoopback, shadowedLocalhost } from './loopback.ts';
-import { checkLocalizedRoutes, localizedPath } from './localized-routes.ts';
+import { checkLocalizedRoutes } from './localized-routes.ts';
 import { createSitemapEndpoints, sitemapRoutes } from './sitemap.ts';
 import { randomUUID } from 'node:crypto';
 import {
@@ -110,6 +110,7 @@ import {
   isIslandAction,
   keptFromSharedCaches,
   liveValidationFields,
+  localizedPath,
   namesLocaleSegment,
   requestPath,
   routeLabel,

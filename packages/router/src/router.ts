@@ -16,7 +16,7 @@ import { addsConflicts, addsOf, claimedAnswer, runPipeline, type AddsConflict } 
 import { GLOBAL, MiddlewareGroups } from './middleware-groups.ts';
 import { createRequestState, lowerBodyLimit, type RequestState } from './request.ts';
 import { isLiveValidation, liveValidationFields, VALIDATED_HEADER } from './live-validation.ts';
-import { answeredMethods, shownMethods } from './route-table.ts';
+import { answeredMethods, localizedPath, shownMethods } from './route-table.ts';
 import {
   authorizeRequest,
   nothingToValidate,
@@ -165,15 +165,6 @@ function seenByServer(path: string): string | undefined {
 
 /** The health check's paths with no configuration: what an app without `@marmeon/server` assumes. */
 const DEFAULT_HEALTH_PATHS: readonly string[] = ['/up', '/up/ready'];
-
-/**
- * Whether a localized route's match names a locale the app does not have. A match with no `locale` (a pattern that does not name
- * it) names none, and locales not bound (an app without `@marmeon/i18n`) leave every value possible: both claim the path.
- *
- * @internal
- */
-export const namesOtherLocale = (params: Readonly<Record<string, string>>, supported: readonly string[] | undefined): boolean =>
-  supported !== undefined && params.locale !== undefined && !supported.includes(params.locale);
 
 /**
  * The locale without a prefix that `urlLocales` holds, if any. One that is none of its `supported` ones (a wrong spelling, another
@@ -555,20 +546,12 @@ export class Router {
       return { by: 'framework', reason: 'sitemap' };
     // The server answers these before any route; a path of its own (a moved health check) counts like the default.
     if (this.#healthPaths.includes(path)) return { by: 'framework', reason: 'health' };
-    for (const route of this.registrationOrder) {
-      if (!route.methods.includes('GET')) continue;
-      const params = matchParams(route.path, seen);
+    const route = this.#answering(
+      this.registrationOrder.filter((candidate) => candidate.methods.includes('GET')),
+      [seen],
+    );
 
-      if (!params) continue;
-      // Not bound (an app without `@marmeon/i18n`): any first segment may be a locale, so the route claims it.
-      if (route.localized && namesOtherLocale(params, this.#urlLocales?.supported)) continue;
-      // A path that starts with a locale is that locale's, never the address of the unprefixed one.
-      if (this.#isDefaultAddress(route) && this.#namesLocale(seen)) continue;
-
-      return { by: 'route', route: route.generatedFrom ?? route };
-    }
-
-    return undefined;
+    return route && { by: 'route', route: route.generatedFrom ?? route };
   }
 
   /**
@@ -580,18 +563,7 @@ export class Router {
   fallbackFor(path: string): RouteDefinition | undefined {
     const seen = typeof path === 'string' ? seenByServer(path) : undefined;
 
-    if (seen === undefined) return undefined;
-
-    // The server limits a localized fallback to the app's locales: `/fr/x` is for the address without a locale (or a fallback of the root), not for it.
-    return this.fallbacks.find((route) => {
-      const params = matchParams(route.path, seen);
-
-      return (
-        params !== undefined &&
-        !(route.localized && namesOtherLocale(params, this.#urlLocales?.supported)) &&
-        !(this.#isDefaultAddress(route) && this.#namesLocale(seen))
-      );
-    });
+    return seen === undefined ? undefined : this.#answering(this.fallbacks, [seen]);
   }
 
   /**
@@ -626,20 +598,28 @@ export class Router {
     return this.#urlLocales?.supported;
   }
 
-  /** Whether `route` is the address a localized route has for the unprefixed locale (not the redirecting one of the other mode). */
-  #isDefaultAddress(route: RouteDefinition): boolean {
-    return (
-      this.#unprefixedLocale !== undefined &&
-      route.generatedFrom !== undefined &&
-      this.#defaultAddresses.get(route.generatedFrom) === route
-    );
-  }
-
-  /** Whether the path's first segment is a locale of the app; unbound (no locales known) it is not asked, the router stays conservative. */
-  #namesLocale(path: string): boolean {
+  /**
+   * The first of `routes` that answers a GET of the path, as the server would match it: a localized route by the pattern the
+   * server registers ({@link localizedPath}). `readings` are tried in order, each against every route.
+   */
+  #answering(routes: readonly RouteDefinition[], readings: readonly string[]): RouteDefinition | undefined {
+    // Not bound (an app without `@marmeon/i18n`): any first segment may be a locale, so a localized route claims every one.
     const supported = this.#urlLocales?.supported;
+    const unprefixed = this.#unprefixedLocale !== undefined;
 
-    return supported !== undefined && namesLocaleSegment(path, supported);
+    for (const reading of readings) {
+      // A path that starts with a locale is that locale's, never the address of the unprefixed one.
+      const ofLocale = unprefixed && supported !== undefined && namesLocaleSegment(reading, supported);
+
+      for (const route of routes) {
+        if (ofLocale && route.generatedFrom !== undefined) continue;
+        const pattern = route.localized && supported !== undefined ? localizedPath(route.path, supported) : route.path;
+
+        if (matchParams(pattern, reading) !== undefined) return route;
+      }
+    }
+
+    return undefined;
   }
 
   /**

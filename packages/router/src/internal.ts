@@ -40,5 +40,5 @@ export { clientIp, createRequestState, dropProtoKeys, requestBytes } from './req
 export { buildSchema, messageOf, NOT_LIVE, SIGNED_URL_KEYS } from './request-definition.ts';
 export { isLiveValidation, liveValidationFields, VALIDATE_HEADER, VALIDATED_HEADER } from './live-validation.ts';
 export { requestPath } from './request-path.ts';
-export { answeredMethods, compileRouteTable, shownMethods } from './route-table.ts';
+export { answeredMethods, compileRouteTable, localizedPath, shownMethods } from './route-table.ts';
 export type { TableEntry } from './route-table.ts';

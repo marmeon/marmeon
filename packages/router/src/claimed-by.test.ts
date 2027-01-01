@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defineRoutes, everyone, Router, type RouteDefinitions } from './index.ts';
 import { FRAMEWORK_ROUTES, type UrlLocales } from './internal.ts';
-import { namesOtherLocale } from './router.ts';
 
 const open = (register: (Route: Parameters<RouteDefinitions['register']>[0]) => void): RouteDefinitions =>
   defineRoutes((Route) => register(Route.authorize(everyone)));
@@ -231,10 +230,12 @@ describe('Router.claimedBy()', () => {
     });
 
     it('skips a match only when it names a locale the app lacks: no locale in the match, or none bound, claims', () => {
-      expect(namesOtherLocale({ locale: 'fr' }, ['de', 'en'])).toBe(true);
-      expect(namesOtherLocale({ locale: 'de' }, ['de', 'en'])).toBe(false);
-      expect(namesOtherLocale({}, ['de', 'en'])).toBe(false);
-      expect(namesOtherLocale({ locale: 'fr' }, undefined)).toBe(false);
+      const router = web(about);
+
+      expect(routeAt(router, '/fr/about')).toBe('/:locale/about');
+      router.bindUrlLocales(locales(['de', 'en']));
+      expect(router.claimedBy('/fr/about')).toBeUndefined();
+      expect(routeAt(router, '/de/about')).toBe('/:locale/about');
     });
 
     it('does not tie a route to a prefix: a locale-free address is claimed on its own', () => {
