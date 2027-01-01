@@ -94,7 +94,29 @@ message is not part of it.
 | `trace_id`, `span_id`, `trace_flags` | The active span, with `@marmeon/otel`: its W3C trace flags as two hex digits (`01` = sampled). |
 | `err` | An error the app logs as `{ err: error }`: `type`, `message` and `stack`. The fields the framework writes for its own errors (`exception`, `stack` and sometimes `message`) are not part of the frozen set yet. |
 
-The fields keep the framework's values: a key of the context you pass to a log call that names one of them (every field of the table except `err`) is written as `context.<key>`. Data you log, such as a webhook payload, cannot forge a level or a request id that way. The bindings of a child logger are renamed the same way when they are `level`, `time`, `msg` or `appEnv`; the others, such as `task`, keep their name.
+### When two fields share a name
+
+A JSON line and a line of the console logger hold each key once:
+
+- The most specific value wins: the context of the call, then the bindings of the child logger, then those of its parents.
+- A field that what is running (`requestId`, `job`, `task`) or a log context source adds to an entry goes over the context of the
+  call. A child logger that is bound with such a key keeps its own value. A source that adds nothing to an entry protects nothing
+  there: the call's key is written.
+- A log context source goes over the fields of what is running. A source you add later goes over an earlier one.
+- A key of a call that names a field of the table above, except `err`, is written as `context.<key>`. So is `channel` when the
+  logger is bound with one. Data you log, such as a webhook payload, cannot forge a level, a request id or a channel that way.
+- A binding or a field of a log context source named `level`, `time`, `msg` or `appEnv` is written as `context.<key>` too.
+- A key can be renamed to a `context.<key>` that you wrote yourself in the same object. Then yours stays, and the renamed value is
+  dropped.
+- `undefined`, a function or a symbol hides nothing.
+
+```ts
+const log = logger.child({ channel: 'billing', plan: 'free' });
+log.info('Webhook', { channel: 'auth', plan: 'pro' });
+// {"level":30,…,"channel":"billing","plan":"pro","context.channel":"auth","msg":"Webhook"}
+```
+
+The `log` [diagnostics channel](observability.md#the-log-channel) is not renamed: a subscriber gets the bindings and the context over them, raw.
 
 ## The log context
 
@@ -107,8 +129,8 @@ Every entry gets the context of what is running when it is written, with nothing
 | A scheduled task | `task`, such as `session:prune`. |
 
 Your app can add fields to every entry with a log context source, and the OpenTelemetry package adds the active span's `trace_id`,
-`span_id` and `trace_flags` the same way. The [context](context.md#adding-fields-to-every-log-entry) page shows how. A key that a child logger
-is bound with already is written once, not twice.
+`span_id` and `trace_flags` the same way. The [context](context.md#adding-fields-to-every-log-entry) page shows how.
+[When two fields share a name](#when-two-fields-share-a-name) says which value a line has.
 
 A queue line about a job that is dispatched and not the one running names it `dispatched`, so `job`, `jobId` and `attempt` always
 describe one job. The warning about a failing `JobQueued` listener adds `dispatchedId`. The "Not queued" line and the warning that a `sync`

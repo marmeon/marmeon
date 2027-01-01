@@ -35,8 +35,9 @@ const entries = channels.event('log');
 
 /**
  * The fields of a JSON log line that carry the framework's own values (docs/logging.md#the-fields-of-a-json-line). A key of a call's context with one of
- * these names is written as `context.<key>`, so logged data cannot forge a level, a request id or a trace. The bindings of a
- * child logger are the developer's own and are not renamed.
+ * these names is written as `context.<key>`, so logged data cannot forge a level, a request id or a trace. A call's `channel`
+ * is renamed too on a logger bound with one. Bindings are the developer's own: only `level`, `time`, `msg` and `appEnv` are
+ * renamed there.
  * @internal
  */
 export const FRAMEWORK_LOG_FIELDS: ReadonlySet<string> = new Set([
@@ -54,19 +55,49 @@ export const FRAMEWORK_LOG_FIELDS: ReadonlySet<string> = new Set([
   'trace_flags',
 ]);
 
-/** `context` with its keys that name a {@link FRAMEWORK_LOG_FIELDS} entry written as `context.<key>`; `context` itself when none does. @internal */
-export function withoutFrameworkFields(context: LogContext): LogContext {
-  let renamed: Record<string, unknown> | undefined;
+/** The fields a logger writes itself: neither a binding nor a log context source may repeat them. */
+const LOGGER_FIELDS: ReadonlySet<string> = new Set(['level', 'time', 'msg', 'appEnv']);
 
-  for (const key of Object.keys(context)) {
-    if (!FRAMEWORK_LOG_FIELDS.has(key)) continue;
-    renamed ??= { ...context };
-    delete renamed[key];
+/** Whether `value` is `undefined`, a function or a symbol: it counts as not given, and hides no other value. */
+function isAbsent(value: unknown): boolean {
+  return value === undefined || typeof value === 'function' || typeof value === 'symbol';
+}
+
+/** `fields` without the absent ones, a key that `reserved` names written as `context.<key>`. */
+function renamed(fields: LogContext, reserved: (key: string) => boolean): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(fields)) {
+    if (isAbsent(value)) continue;
+    const name = reserved(key) ? `context.${key}` : key;
+
     // A `context.<key>` the caller wrote itself stays: the value under the framework's name is dropped, never written as the field.
-    if (!(`context.${key}` in context)) renamed[`context.${key}`] = context[key];
+    if (name !== key && Object.hasOwn(fields, name) && !isAbsent(fields[name])) continue;
+    out[name] = value;
   }
 
-  return renamed ?? context;
+  return out;
+}
+
+/** The redacted `bindings` of one child logger as an entry carries them. A child's go over its parent's. @internal */
+export function boundFields(bindings: LogContext): Record<string, unknown> {
+  return renamed(bindings, (key) => LOGGER_FIELDS.has(key));
+}
+
+/**
+ * The fields of one entry, each key once (docs/logging.md#when-two-fields-share-a-name): `bound` ({@link boundFields}), over them the
+ * call's `context`. A key of `scope` (the request, job or task and the log context sources) is never the call's: it has the bound
+ * value when the logger is bound with it, else the scope's. All three are redacted already: a name the app redacts (`msg`) is judged as written. @internal
+ */
+export function entryFields(bound: LogContext, context: LogContext, scope: LogContext): Record<string, unknown> {
+  const fields: Record<string, unknown> = {
+    ...bound,
+    ...renamed(context, (key) => FRAMEWORK_LOG_FIELDS.has(key) || (key === 'channel' && Object.hasOwn(bound, key))),
+  };
+
+  for (const [key, value] of Object.entries(boundFields(scope))) fields[key] = Object.hasOwn(bound, key) ? bound[key] : value;
+
+  return fields;
 }
 
 /**
@@ -214,7 +245,11 @@ export function redactedFrameworkFields(
   const out: Record<string, unknown> = { ...(redactedLogPart(redactor, maskedLogContext(redactor), probe) ?? UNREADABLE_PART) };
   const sources = logContextSourcesOf(app);
 
-  if (sources) for (const part of sources.parts()) Object.assign(out, redactedLogPart(redactor, part, probe) ?? UNREADABLE_PART);
+  for (const part of sources?.parts() ?? []) {
+    // An absent value of a source must not hide the request's id or an earlier source's value.
+    for (const [key, value] of Object.entries(redactedLogPart(redactor, part, probe) ?? UNREADABLE_PART))
+      if (!isAbsent(value)) out[key] = value;
+  }
 
   return out;
 }
@@ -225,13 +260,17 @@ export function redactedFrameworkFields(
  * `Redactor` (the names its packages add count too).
  */
 export class ConsoleLogger implements Logger {
+  /** Its bindings over its parents', raw: what the `log` channel carries. */
   readonly #bindings: LogContext;
+  /** The same, one part per logger: each is redacted, renamed and, when it cannot be read, replaced on its own. */
+  #parts: readonly LogContext[];
   readonly #app: Application | undefined;
   readonly #redactor: Redactor;
 
   /** @internal Built by the container. */
   constructor(bindings: LogContext = {}, app?: Application) {
     this.#bindings = bindings;
+    this.#parts = [bindings];
     this.#app = app;
     this.#redactor = app?.container.has(Redactor) ? app.container.make(Redactor) : new Redactor();
   }
@@ -254,18 +293,21 @@ export class ConsoleLogger implements Logger {
 
   child(bindings: LogContext): Logger {
     // Read once, here: a getter or `toJSON` of the app's own that throws must not fail every later log call of the child.
-    let merged: LogContext | undefined;
+    let own: LogContext = UNREADABLE_PART;
 
     try {
-      merged = { ...this.#bindings, ...bindings };
+      const read = { ...bindings };
+
+      if (redactedLogPart(this.#redactor, read, true) !== undefined) own = read;
     } catch {
-      merged = undefined;
+      // The constant stands in for them.
     }
 
-    if (merged === undefined || redactedLogPart(this.#redactor, merged, true) === undefined)
-      merged = { ...this.#bindings, ...UNREADABLE_PART };
+    const child = new ConsoleLogger({ ...this.#bindings, ...own }, this.#app);
 
-    return new ConsoleLogger(merged, this.#app);
+    child.#parts = [...this.#parts, own];
+
+    return child;
   }
 
   #write(level: 'debug' | 'info' | 'warn' | 'error', message: string, context?: LogContext): void {
@@ -281,11 +323,13 @@ export class ConsoleLogger implements Logger {
     // Each part is judged on its own, so a failing one costs only itself and the framework's (the request's id, the task) stay on
     // the line. The call's context is redacted before its framework-named keys are renamed: a name the app redacts (`msg`) is
     // judged as written. Written once; only when that fails are the parts probed one by one.
-    const parts = (probe: boolean): Record<string, unknown> => ({
-      ...withoutFrameworkFields(redactedLogPart(this.#redactor, context ?? {}, probe) ?? { ...UNREADABLE_PART }),
-      ...redactedFrameworkFields(this.#redactor, this.#app, probe),
-      ...(redactedLogPart(this.#redactor, this.#bindings, probe) ?? UNREADABLE_PART),
-    });
+    const part = (fields: LogContext, probe: boolean) => redactedLogPart(this.#redactor, fields, probe) ?? UNREADABLE_PART;
+    const parts = (probe: boolean): Record<string, unknown> =>
+      entryFields(
+        Object.assign({}, ...this.#parts.map((bindings) => boundFields(part(bindings, probe)))),
+        part(context ?? {}, probe),
+        redactedFrameworkFields(this.#redactor, this.#app, probe),
+      );
     let json: string;
 
     try {

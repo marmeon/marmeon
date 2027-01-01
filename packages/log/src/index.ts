@@ -12,12 +12,13 @@ import {
   type ServiceProvider,
 } from '@marmeon/core';
 import {
+  boundFields,
   consoleLogsGoToStderr,
+  entryFields,
   messageBase,
   redactedFrameworkFields,
   redactedLogPart,
   UNREADABLE_PART,
-  withoutFrameworkFields,
 } from '@marmeon/core/internal';
 import { channels } from '@marmeon/core/diagnostics';
 import { createRequire } from 'node:module';
@@ -69,11 +70,7 @@ class PinoLogger implements Logger {
   /** The app's `Redactor` (its packages add names to it), or one of the core's key list without an app. */
   readonly #redactor: Redactor;
 
-  /** Pretty-printed to a terminal: the bindings of a child are escaped. */
-  readonly #terminal: boolean;
-
-  constructor(logger: Pino, app?: Application, bindings?: LogContext, parent?: PinoLogger, terminal = false) {
-    this.#terminal = terminal;
+  constructor(logger: Pino, app?: Application, bindings?: LogContext, parent?: PinoLogger) {
     this.#pino = logger;
     this.#app = app;
     this.#bindings = bindings;
@@ -107,26 +104,15 @@ class PinoLogger implements Logger {
   }
 
   child(bindings: LogContext): Logger {
-    // pino writes a child's bindings once, at creation, past `formatters.log` and `formatters.bindings` (it resets the latter for
-    // a child) — so they are redacted, renamed and, for a terminal, escaped here, in this order: a name the app redacts (`msg`)
-    // is judged as written.
-    // A binding that names a field pino or this logger writes itself (`time`, `level`, `msg`, `appEnv`) would be written a second
-    // time, and parsers take the last one — it becomes `context.<key>`, as in the context of a call.
+    // Redacted, then frozen as JSON, then renamed: a name the app redacts (`msg`) is judged as written. pino itself is bound with
+    // nothing: it would write a key again that the parent, the call or the request has too, and parsers take the last one.
     // A getter of the app's own that throws: the child is bound with a constant, never with the error.
-    const redacted = Object.fromEntries(
-      Object.entries(redactedLogPart(this.#redactor, bindings) ?? UNREADABLE_PART).map(([key, value]) => [
-        PINO_OWN_FIELDS.has(key) ? `context.${key}` : key,
-        value,
-      ]),
-    );
+    const logger = this.#pino.child({});
+    const own = boundFields(asWritten(redactedLogPart(this.#redactor, bindings) ?? UNREADABLE_PART));
 
-    return new PinoLogger(
-      this.#pino.child(this.#terminal ? terminalSafeEntry(redacted) : redacted),
-      this.#app,
-      bindings,
-      this,
-      this.#terminal,
-    );
+    bound.set(logger, { ...bound.get(this.#pino), ...own });
+
+    return new PinoLogger(logger, this.#app, bindings, this);
   }
 
   #publish(level: 'debug' | 'info' | 'warn' | 'error', message: string, context: LogContext | undefined): void {
@@ -142,24 +128,43 @@ class PinoLogger implements Logger {
   }
 }
 
-/** The fields pino writes itself, and `appEnv` (its `base`): no child binding may repeat them. */
-const PINO_OWN_FIELDS: ReadonlySet<string> = new Set(['level', 'time', 'msg', 'appEnv']);
+/** What each child logger is bound with, its parents' bindings included: redacted and renamed once, in `child()`. */
+const bound = new WeakMap<object, LogContext>();
+
+/** Node has it; TypeScript's library does not declare it yet. */
+const { rawJSON } = JSON as unknown as { rawJSON(text: string): unknown };
+
+/** JSON refuses a `bigint`; pino writes its digits, and so does a frozen binding. */
+const bigintAsDigits = (_key: string, value: unknown): unknown => (typeof value === 'bigint' ? rawJSON(String(value)) : value);
+
+/** An integer too large for a number back as the `bigint` it was, every digit kept. */
+const digitsAsBigint = (_key: string, value: unknown, context?: { source?: string }): unknown =>
+  typeof value === 'number' && !Number.isSafeInteger(value) && /^-?\d+$/.test(context?.source ?? '')
+    ? BigInt(context!.source!)
+    : value;
+
+/**
+ * `bindings` as JSON writes them now: what changes later (a buffer, an object with a `toJSON`) does not change the entries of the
+ * child. A value JSON cannot write (a `toJSON` that throws) is left to pino, which replaces just that one.
+ */
+function asWritten(bindings: LogContext): LogContext {
+  return Object.fromEntries(
+    Object.entries(bindings).map(([key, value]) => {
+      if (value === null || typeof value !== 'object') return [key, value];
+      try {
+        const json = JSON.stringify(value, bigintAsDigits) as string | undefined;
+
+        return [key, json === undefined ? undefined : JSON.parse(json, digitsAsBigint)];
+      } catch {
+        return [key, value];
+      }
+    }),
+  );
+}
 
 /** The app's `Redactor` — one per app, with the names its packages add (the session's cookie) — or the core's key list alone. */
 function redactorOf(app: Application | undefined): Redactor {
   return app?.container.has(Redactor) ? app.container.make(Redactor) : new Redactor();
-}
-
-/** The log context without the keys `instance` (a child logger) is bound with — each key once in a JSON line. */
-function withoutBound(context: Readonly<Record<string, unknown>>, instance: unknown): Readonly<Record<string, unknown>> {
-  const keys = Object.keys(context);
-
-  if (keys.length === 0) return context;
-  const bound = (instance as { bindings?: () => Record<string, unknown> }).bindings?.() ?? {};
-
-  return keys.some((key) => key in bound)
-    ? Object.fromEntries(Object.entries(context).filter(([key]) => !(key in bound)))
-    : context;
 }
 
 /**
@@ -394,10 +399,10 @@ export function createPinoLogger(config: LogOptions, options: PinoLoggerOptions 
       level: config.level,
       // The app's environment on every entry (`APP_ENV`, informative) — a log shipper tells one deployment from another by it.
       base: config.environment === undefined ? undefined : { appEnv: config.environment },
-      // Runs after the redaction in `mixinMergeStrategy`: in pretty mode, only escapes what pino-pretty prints outside JSON.
+      // Runs after the redaction in `mixin`: in pretty mode, only escapes what pino-pretty prints outside JSON.
       formatters: {
         log: (object) => (config.format === 'pretty' ? terminalSafeEntry(object) : object) as Record<string, unknown>,
-        // The root's bindings, `base` (undefined without an environment); a child's go through `PinoLogger.child()`.
+        // The root's bindings, `base` (undefined without an environment); a child's are part of the entry `formatters.log` sees.
         bindings: (bindings) => (config.format === 'pretty' && bindings ? terminalSafeEntry(bindings) : bindings),
       },
       // A line break in a message must not start a line of its own in the terminal (pino-pretty prints it as it is): JSON
@@ -412,27 +417,24 @@ export function createPinoLogger(config: LogOptions, options: PinoLoggerOptions 
       serializers: { err: (value: unknown) => value },
       // Every entry written while a request is handled carries its id; while a job runs, the job's name, id and attempt; and
       // what the app's log context sources add (the active span's ids).
-      // A key a child logger is bound with already (the scheduler's `task`) is left out: pino would write it twice.
-      // A key of the call's context that names a field of the framework is written as `context.<key>`: the mixin's values and
-      // pino's own `level`, `time` and `msg` cannot be overridden by logged data.
-      // A child's bindings are renamed for `level`, `time`, `msg` and `appEnv` only (`child()`); the framework binds `task` and the like itself.
-      // The app's Redactor: sensitive keys at any depth, an error under any key as type, message and stack, masked. The call's
-      // context is redacted here, before the rename (the mixin's values already in `mixin`): a name the app redacts (`msg`) is
-      // judged as written.
-      // A getter of the app's own that throws in the call's context must not make the log call throw: the entry is written with the
-      // mixin's values (redacted part by part in `mixin`) and a constant (never the error, whose message may quote the value).
-      mixinMergeStrategy: (mergeObject, mixinObject) =>
-        Object.assign(
-          {},
-          withoutFrameworkFields(redactedLogPart(redactor, mergeObject as LogContext) ?? { ...UNREADABLE_PART }),
-          mixinObject,
+      // pino is bound with nothing, and `mixin` returns the finished entry: `entryFields` merges the child's bindings, the call's
+      // context and those fields, each key once, and logged data can replace neither them nor pino's own `level`, `time` and `msg`.
+      // The app's Redactor: sensitive keys at any depth, an error under any key as type, message and stack, masked. Each part is
+      // redacted before the rename: a name the app redacts (`msg`) is judged as written.
+      // A getter of the app's own that throws must not make the log call throw: a constant replaces only the part it is in (never
+      // the error, whose message may quote the value).
+      mixin: (context, _level, instance) =>
+        entryFields(
+          bound.get(instance) ?? {},
+          redactedLogPart(redactor, context as LogContext) ?? UNREADABLE_PART,
+          redactedFrameworkFields(redactor, app),
         ),
-      mixin: (_merge, _level, instance) => withoutBound(redactedFrameworkFields(redactor, app), instance),
+      mixinMergeStrategy: (_context, fields) => fields,
     },
     stream as never,
   );
 
-  return new PinoLogger(logger, app, undefined, undefined, config.format === 'pretty');
+  return new PinoLogger(logger, app);
 }
 
 /** Found by `marmeon discover` through the "marmeon" field in package.json. */
