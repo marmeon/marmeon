@@ -37,6 +37,20 @@ describe('SessionEpoch', () => {
   it('keyed by APP_KEY: another key, another epoch for the same session', () => {
     expect(epochs().of('scope-1\n7', 'en')).not.toBe(epochs().of('scope-1\n7', 'en'));
   });
+
+  it('writes the epochs it always wrote, under the current key only', () => {
+    const config = (key: number, ...previous: number[]) =>
+      ({
+        key: Buffer.alloc(32, key),
+        previousKeys: previous.map((byte) => Buffer.alloc(32, byte)),
+      }) as unknown as EncryptionConfig;
+    const rotated = new SessionEpoch(config(9, 7));
+
+    // Computed outside this code. Processes of two releases compare their epochs: a changed value reloads every open tab during a deploy.
+    expect(new SessionEpoch(config(7)).of('scope-1\n7', 'en')).toBe('ArHbXoPnW08WTMtD2Bzk5S');
+    expect(rotated.of('scope-1\n7', 'en')).toBe('uZf9Mxq5GQWfdeiTc5PBjw');
+    expect(rotated.of(undefined, 'de')).toBe('EawnLZ3YasYytfyIkwtQtt');
+  });
 });
 
 describe('epochOf', () => {
