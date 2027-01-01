@@ -15,7 +15,7 @@ import {
   type ErrorReporter,
   type ServiceProviderClass,
 } from '@marmeon/core';
-import { coreSolutions, messageBase, trace } from '@marmeon/core/internal';
+import { coreSolutions, messageBase, runWithJob, runWithRequest, runWithTask, trace } from '@marmeon/core/internal';
 import { EventFake } from '@marmeon/core/testing';
 import { channels } from '@marmeon/core/diagnostics';
 import { Connections, Database, DatabaseServiceProvider, Migrator, sql } from '@marmeon/database';
@@ -27,7 +27,7 @@ import type { HttpContext, RouteDefinitions } from '@marmeon/router';
 import { UrlLocales } from '@marmeon/router/internal';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import * as v from 'valibot';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DevtoolsStore, FileDevtoolsStore, type AnyEntry } from './index.ts';
 import { MemoryDevtoolsStore } from './store.ts';
 import { MAX_BATCH_ENTRIES, Recorder } from './recorder.ts';
@@ -1282,6 +1282,422 @@ describe("what the recorder keeps of a job's error with issues", () => {
         expect(entries.length, type).toBeGreaterThan(0);
         for (const entry of entries) expect(entry, type).toContain(`bad token ${VALUE}`);
       }
+    } finally {
+      await app.shutdown();
+    }
+  });
+});
+
+/** A run of a scheduled task, published as the scheduler publishes it. */
+function scheduled(
+  app: Application,
+  dueAt: number,
+  work: () => Promise<{ outcome: 'ran' | 'skipped' | 'failed'; skipped?: string; error?: unknown }>,
+): Promise<unknown> {
+  const task = 'slow';
+
+  return trace(
+    channels.tracing('schedule.task'),
+    { ...messageBase(app), task, dueAt, reason: 'due' },
+    () => runWithTask({ task }, work),
+    (ended, result) => {
+      ended.outcome = result.outcome;
+      if (result.skipped) ended.skipped = result.skipped;
+      if (result.outcome === 'failed') ended.error = result.error;
+    },
+  );
+}
+
+/** One attempt of a job, published as the queue publishes it. */
+function attempt(app: Application, jobId: string, work: () => Promise<void>): Promise<void> {
+  const info = { job: 'test.report', jobId, attempt: 1 };
+
+  return trace(channels.tracing('queue.job'), { ...messageBase(app), ...info, queue: 'default', connection: 'sync' }, () =>
+    runWithJob(info, work),
+  );
+}
+
+function gate(): { readonly opened: Promise<void>; readonly open: () => void } {
+  const { promise, resolve } = Promise.withResolvers<void>();
+
+  return { opened: promise, open: () => resolve() };
+}
+
+/** An entry as one line: its type and what tells it from the others. */
+function line(entry: AnyEntry): string {
+  switch (entry.type) {
+    case 'log':
+      return `log ${entry.content.message}`;
+    case 'query':
+      return `query ${entry.content.sql}`;
+    case 'schedule':
+      return `schedule ${entry.content.outcome}`;
+    case 'exception':
+      return `exception ${entry.content.message}`;
+    case 'job':
+      return `job ${entry.content.status}`;
+    case 'command':
+      return `command ${entry.content.command}`;
+    default:
+      return entry.type;
+  }
+}
+
+/** The lines of the batch that holds the log entry `message`. */
+function batchOf(tester: DevtoolsTester, message: string): string[] {
+  return tester.batch(tester.assertRecorded('log', (log) => log.message === message).batch).map(line);
+}
+
+describe('runs that overlap', () => {
+  const dueA = Date.parse('2026-10-03T12:10:00Z');
+  const dueB = dueA + 60_000;
+
+  function work(app: Application) {
+    const log = (message: string) => app.container.make(Logger).info(message);
+    const query = async (alias: string) => {
+      await sql`select 1 as ${sql.raw(alias)}`.execute(app.container.make(Connections).get());
+    };
+
+    return { log, query };
+  }
+
+  /** The `schedule` entry of the run due at `dueAt`, and the lines of its batch. */
+  function runDue(tester: DevtoolsTester, dueAt: number): { batch: string; lines: string[] } {
+    const entry = tester.assertRecorded('schedule', (run) => run.dueAt === dueAt);
+
+    return { batch: entry.batch, lines: tester.batch(entry.batch).map(line) };
+  }
+
+  it('two runs of one task: each keeps its entries, its outcome and its failure', async () => {
+    const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
+    try {
+      const { log, query } = work(app);
+      const [startedA, startedB, goA, goB] = [gate(), gate(), gate(), gate()];
+      const a = scheduled(app, dueA, async () => {
+        log('a1');
+        await query('a_q1');
+        startedA.open();
+        await goA.opened;
+        log('a2');
+        await query('a_q2');
+
+        return { outcome: 'failed', error: new Error('A failed') };
+      });
+
+      await startedA.opened;
+      const b = scheduled(app, dueB, async () => {
+        log('b1');
+        startedB.open();
+        await goB.opened;
+        log('b2');
+        await query('b_q1');
+
+        return { outcome: 'ran' };
+      });
+
+      await startedB.opened;
+      goA.open();
+      await a;
+      goB.open();
+      await b;
+      await tester!.settled();
+
+      const runA = runDue(tester!, dueA);
+      const runB = runDue(tester!, dueB);
+
+      expect(runA.batch).not.toBe(runB.batch);
+      expect(runA.lines).toEqual([
+        'log a1',
+        'query select 1 as a_q1',
+        'log a2',
+        'query select 1 as a_q2',
+        'schedule failed',
+        'exception A failed',
+      ]);
+      expect(runB.lines).toEqual(['log b1', 'log b2', 'query select 1 as b_q1', 'schedule ran']);
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('the same when the later run ends first', async () => {
+    const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
+    try {
+      const { log, query } = work(app);
+      const [startedA, goA] = [gate(), gate()];
+      const a = scheduled(app, dueA, async () => {
+        log('a1');
+        await query('a_q1');
+        startedA.open();
+        await goA.opened;
+        log('a2');
+
+        return { outcome: 'failed', error: new Error('A failed') };
+      });
+
+      await startedA.opened;
+      await scheduled(app, dueB, async () => ({ outcome: 'skipped', skipped: 'overlapping' }));
+      goA.open();
+      await a;
+      await tester!.settled();
+
+      const runA = runDue(tester!, dueA);
+      const runB = runDue(tester!, dueB);
+
+      expect(runA.batch).not.toBe(runB.batch);
+      expect(runA.lines).toEqual(['log a1', 'query select 1 as a_q1', 'log a2', 'schedule failed', 'exception A failed']);
+      expect(runB.lines).toEqual(['schedule skipped']);
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('close() writes both open runs of one task', async () => {
+    const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+    const [startedA, startedB, go] = [gate(), gate(), gate()];
+    const { log } = work(app);
+    const held = (message: string, started: () => void) => async () => {
+      log(message);
+      started();
+      await go.opened;
+
+      return { outcome: 'ran' as const };
+    };
+    const a = scheduled(app, dueA, held('a1', startedA.open));
+
+    await startedA.opened;
+    const b = scheduled(app, dueB, held('b1', startedB.open));
+
+    await startedB.opened;
+
+    try {
+      await app.shutdown();
+      expect(batchOf(tester!, 'a1')).toEqual(['log a1']);
+      expect(batchOf(tester!, 'b1')).toEqual(['log b1']);
+    } finally {
+      go.open();
+      await Promise.all([a, b]);
+    }
+  });
+
+  it('work a run left behind does not join a later run of the task', async () => {
+    const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
+    try {
+      const { log } = work(app);
+      const [leftGo, startedB, goB] = [gate(), gate(), gate()];
+      let left: Promise<void> | undefined;
+
+      await scheduled(app, dueA, async () => {
+        left = leftGo.opened.then(() => log('left behind'));
+
+        return { outcome: 'ran' };
+      });
+      const b = scheduled(app, dueB, async () => {
+        log('b1');
+        startedB.open();
+        await goB.opened;
+
+        return { outcome: 'ran' };
+      });
+
+      await startedB.opened;
+      leftGo.open();
+      await left;
+      goB.open();
+      await b;
+      await tester!.settled();
+
+      const runA = runDue(tester!, dueA);
+      const runB = runDue(tester!, dueB);
+
+      expect(batchOf(tester!, 'left behind')).toEqual(['log left behind']);
+      expect(runA.lines).toEqual(['schedule ran']);
+      expect(runB.lines).toEqual(['log b1', 'schedule ran']);
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('two attempts of one job class at once, and a job inside a job', async () => {
+    const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
+    try {
+      const { log, query } = work(app);
+      const [startedFirst, startedSecond, goFirst, goSecond] = [gate(), gate(), gate(), gate()];
+      const first = attempt(app, 'first', async () => {
+        log('first1');
+        await query('first_q1');
+        startedFirst.open();
+        await goFirst.opened;
+        log('first2');
+        throw new Error('first failed');
+      });
+      const rejected = expect(first).rejects.toThrow('first failed');
+
+      await startedFirst.opened;
+      const second = attempt(app, 'second', async () => {
+        log('second1');
+        startedSecond.open();
+        await goSecond.opened;
+        await attempt(app, 'third', async () => {
+          log('third1');
+          await query('third_q1');
+        });
+        log('second2');
+        await query('second_q1');
+      });
+
+      await startedSecond.opened;
+      goFirst.open();
+      await rejected;
+      goSecond.open();
+      await second;
+      await tester!.settled();
+
+      expect(batchOf(tester!, 'first1')).toEqual([
+        'log first1',
+        'query select 1 as first_q1',
+        'log first2',
+        'job failed',
+        'exception first failed',
+      ]);
+      expect(batchOf(tester!, 'second1')).toEqual(['log second1', 'log second2', 'query select 1 as second_q1', 'job done']);
+      expect(batchOf(tester!, 'third1')).toEqual(['log third1', 'query select 1 as third_q1', 'job done']);
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('a job inside a run keeps its own batch, and the run goes on in its', async () => {
+    const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
+    try {
+      const { log } = work(app);
+
+      await scheduled(app, dueA, async () => {
+        await attempt(app, 'in-run', async () => log('in the job'));
+        log('in the run');
+
+        return { outcome: 'ran' };
+      });
+      await tester!.settled();
+
+      expect(batchOf(tester!, 'in the job')).toEqual(['log in the job', 'job done']);
+      expect(batchOf(tester!, 'in the run')).toEqual(['log in the run', 'schedule ran']);
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('a run started inside a request keeps its entries, and the request keeps its own', async () => {
+    const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
+    try {
+      const { log } = work(app);
+      const requestId = 'around-a-run';
+
+      await trace(
+        channels.tracing('http.request'),
+        {
+          ...messageBase(app),
+          requestId,
+          method: 'GET',
+          path: '/run',
+          url: 'http://localhost/run',
+          headers: new Headers(),
+          inProcess: false,
+        },
+        () =>
+          runWithRequest({ requestId }, async () => {
+            await scheduled(app, dueA, async () => {
+              log('in the run');
+
+              return { outcome: 'ran' };
+            });
+            log('in the request');
+          }),
+      );
+      await tester!.settled();
+
+      expect(batchOf(tester!, 'in the run')).toEqual(['log in the run', 'schedule ran']);
+      expect(batchOf(tester!, 'in the request')).toEqual(['log in the request', 'request']);
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it("close() removes the recorder's wrapper of scheduled runs", async () => {
+    const around = channels.around;
+    const removals: (() => void)[] = [];
+    const spy = vi.spyOn(channels, 'around').mockImplementation((app, name, wrapper) => {
+      const off = vi.fn(around(app, name, wrapper));
+
+      if (name === 'schedule.task') removals.push(off);
+
+      return off;
+    });
+
+    try {
+      const { app } = await boot({ NODE_ENV: 'test' }, { test: true });
+
+      try {
+        expect(removals).toHaveLength(1);
+        expect(removals[0]).not.toHaveBeenCalled();
+      } finally {
+        await app.shutdown();
+      }
+
+      expect(removals[0]).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('an ignored command that stays open is no batch, what runs in it is', async () => {
+    const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
+    try {
+      const { log } = work(app);
+
+      await trace(channels.tracing('command.run'), { ...messageBase(app), command: 'schedule:work', args: [] }, async () => {
+        await scheduled(app, dueA, async () => {
+          log('in the run');
+
+          return { outcome: 'ran' };
+        });
+        log('outside the run');
+      });
+      await tester!.settled();
+
+      expect(runDue(tester!, dueA).lines).toEqual(['log in the run', 'schedule ran']);
+      expect(batchOf(tester!, 'outside the run')).toEqual(['log outside the run']);
+      expect(tester!.entries('command')).toEqual([]);
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('a recorded command around a run', async () => {
+    const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
+    try {
+      const { log } = work(app);
+
+      await trace(channels.tracing('command.run'), { ...messageBase(app), command: 'schedule:run', args: [] }, async () => {
+        await scheduled(app, dueA, async () => {
+          log('in the run');
+
+          return { outcome: 'ran' };
+        });
+        log('in the command');
+      });
+      await tester!.settled();
+
+      expect(runDue(tester!, dueA).lines).toEqual(['log in the run', 'schedule ran']);
+      expect(batchOf(tester!, 'in the command')).toEqual(['log in the command', 'command schedule:run']);
     } finally {
       await app.shutdown();
     }

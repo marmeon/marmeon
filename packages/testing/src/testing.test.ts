@@ -1,9 +1,11 @@
+import { CacheServiceProvider } from '@marmeon/cache';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
-import { Clock, defineModule, type ApplicationDefinition } from '@marmeon/core';
+import { Clock, defineModule, Logger, type ApplicationDefinition } from '@marmeon/core';
 import { Controller, HttpServiceProvider } from '@marmeon/http';
 import { PROTOCOL_VERSION } from '@marmeon/http/protocol';
 import { DevtoolsServiceProvider } from '@marmeon/devtools';
+import { defineSchedule, SchedulerServiceProvider } from '@marmeon/scheduler';
 import { ServerServiceProvider } from '@marmeon/server';
 import { describe, expect, it } from 'vitest';
 import { createTestApp, TestResponse } from './index.ts';
@@ -238,6 +240,70 @@ describe('server rendering assertions', () => {
 });
 
 describe('the devtools in tests', () => {
+  it('records a slow run that a later tick skips, with its failure', async () => {
+    const running = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+
+    class SlowTask {
+      readonly #logger: Logger;
+      constructor(logger: Logger) {
+        this.#logger = logger;
+      }
+
+      async handle() {
+        this.#logger.info('The slow task is at work');
+        running.resolve();
+        await release.promise;
+        throw new Error('The slow task failed');
+      }
+    }
+
+    const app = await createTestApp(
+      {
+        ...definition,
+        providers: [
+          ...(definition.providers ?? []),
+          ServerServiceProvider,
+          CacheServiceProvider,
+          SchedulerServiceProvider,
+          DevtoolsServiceProvider,
+        ],
+        modules: [
+          defineModule({
+            name: 'slow',
+            schedule: defineSchedule((s) => void s.call(SlowTask).everyMinute().withoutOverlapping().name('slow')),
+          }),
+        ],
+      },
+      { env: { ...env, CACHE_DRIVER: 'memory' }, devtools: true },
+    );
+    const time = Date.parse('2026-10-05T10:00:00Z');
+    const slow = app.schedule!.run(time);
+
+    await running.promise;
+    await app.schedule!.run(time + 60_000);
+    release.resolve();
+    await slow;
+    await app.devtools.settled();
+
+    const runs = app.devtools.entries('schedule');
+
+    expect(runs.map((run) => [run.content.outcome, run.content.skipped])).toEqual([
+      ['skipped', 'overlapping'],
+      ['failed', undefined],
+    ]);
+    const [skipped, failed] = runs;
+
+    expect(failed!.batch).not.toBe(skipped!.batch);
+    expect(
+      app.devtools
+        .batch(failed!.batch)
+        .flatMap((entry) =>
+          entry.type === 'log' || entry.type === 'exception' ? [`${entry.type} ${entry.content.message}`] : [entry.type],
+        ),
+    ).toEqual(expect.arrayContaining(['log The slow task is at work', 'schedule', 'exception The slow task failed']));
+  });
+
   it('records into memory with devtools: true — app.devtools — and never without it', async () => {
     const withDevtools = {
       ...definition,

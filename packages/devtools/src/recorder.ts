@@ -1,8 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import {
   currentJob,
   currentRequest,
-  currentTask,
   outsideTransaction,
   type Application,
   type ErrorSolutions,
@@ -94,10 +94,15 @@ export class Recorder {
   readonly #routesFor: ((pathname: string) => readonly string[]) | undefined;
   readonly #ids = new EntryIds();
   readonly #off: (() => void)[] = [];
-  /** Open batches: requests by request id, job attempts by `<jobId>:<attempt>`, scheduled runs by task. */
+  /**
+   * Open batches: requests by request id, job attempts by `<jobId>:<attempt>`, scheduled runs by their message — two runs of
+   * one task can overlap and share its name.
+   */
   readonly #requests = new Map<string, Batch>();
   readonly #jobs = new Map<string, Batch>();
-  readonly #tasks = new Map<string, Batch>();
+  readonly #tasks = new Map<ScheduleTaskMessage, Batch>();
+  /** The message of the scheduled run the code is in. */
+  readonly #run = new AsyncLocalStorage<ScheduleTaskMessage>();
   #command: Batch | undefined;
   /** Requests that ended lately — what they still do (deferred props, work after the response) joins their batch. */
   readonly #ended = new Map<string, { readonly id: string; readonly ignored: boolean; readonly counter: { kept: number } }>();
@@ -138,6 +143,7 @@ export class Recorder {
         start: (message) => this.#commandStarted(message),
         end: (message) => this.#commandEnded(message),
       }),
+      channels.around(app, 'schedule.task', (message, run) => void this.#run.run(message, run)),
     );
     if (record.has('requests'))
       this.#off.push(channels.subscribe(app, 'render.ssr', { end: (message) => this.#rendered(message) }));
@@ -211,10 +217,10 @@ export class Recorder {
       if (batch) return batch;
     }
 
-    const task = currentTask();
+    const run = this.#run.getStore();
 
-    if (task) {
-      const batch = this.#tasks.get(task.task);
+    if (run) {
+      const batch = this.#tasks.get(run);
 
       if (batch) return batch;
     }
@@ -523,14 +529,14 @@ export class Recorder {
   // ---- scheduled runs and commands ---------------------------------------------------------------------------------
 
   #taskStarted(message: ScheduleTaskMessage): void {
-    this.#tasks.set(message.task, this.#batch({}));
+    this.#tasks.set(message, this.#batch({}));
   }
 
   #taskEnded(message: ScheduleTaskMessage): void {
-    const batch = this.#tasks.get(message.task);
+    const batch = this.#tasks.get(message);
 
     if (!batch) return;
-    this.#tasks.delete(message.task);
+    this.#tasks.delete(message);
     if (this.#options.record.has('schedule')) {
       const error = this.#error(message.error);
 
