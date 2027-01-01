@@ -84,6 +84,16 @@ The command takes the short name (`redis`) or the full one (`@marmeon/redis`), a
 the lockfile are put back as they were; run `pnpm install` to bring `node_modules` back. A pnpm that stops because a dependency's
 build script is not approved (`ERR_PNPM_IGNORED_BUILDS`) needs `pnpm approve-builds` first.
 
+A package your app already lists is not installed again, and `marmeon add` copies no migrations for it. When the package ships
+migrations that no `modules/*/migrations` folder has, the command names them and the command that copies them, such as
+`marmeon publish @marmeon/cache`. It compares file names and does not read your configuration: an app that keeps its cache in
+Redis needs no cache table and can ignore the line. The command names no migrations when it cannot read one of the folders, when
+your `package.json` does not list `@marmeon/database` (even if another package brings it), or when you list the package under
+`optionalDependencies`. For `@marmeon/auth` in an app without `modules/auth`, choose between
+[`make:auth`](starter-kit.md#adding-the-module-to-an-existing-app) and `publish`: each writes the migration of the `sign_ins`
+table. In an app with `modules/auth` that uses the table, run `marmeon publish @marmeon/auth --module=auth`, which puts the
+migration where a later `make:auth --force` looks for it.
+
 Once the install has finished, its files stay as it left them, even when a later step fails: when the package manager installed another
 version than your app's (a release the package manager holds back for its first day, for example), or when `discover` or `publish`
 fails. The command then says what to run.

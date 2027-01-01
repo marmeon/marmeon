@@ -1,5 +1,6 @@
 import { CommandArgumentsError, type CommandInput } from '../command.ts';
 import { readFrameworkState, type FrameworkState, type ListedPackage } from '../framework/app-framework.ts';
+import { migrationHint } from '../framework/migration-hint.ts';
 import {
   detectPackageManager,
   installArgs,
@@ -79,7 +80,8 @@ const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
 /**
  * `marmeon add <package>...`: installs framework packages at exactly the version of the app, runs `discover` and copies the migrations
- * of a package that has some (`publish`). Only the names of the framework's own packages are accepted. See docs/packages.md#packages-you-add.
+ * of a package that has some (`publish`); for a package the app already lists it only names the migrations the app lacks. Only the names
+ * of the framework's own packages are accepted. See docs/packages.md#packages-you-add.
  */
 export class AddCommand {
   static command = 'add';
@@ -140,11 +142,18 @@ export class AddCommand {
 
     const listedAs = (name: string): ListedPackage | undefined => state.packages.find((listed) => listed.name === name);
 
+    const publishable = listedAs('@marmeon/database') !== undefined || requested.has('@marmeon/database');
     const todo = [...requested].filter((name) => {
       const listed = listedAs(name);
 
       if (listed === undefined) return true;
       output.line(`${name} is already installed (${listed.installed}).`);
+      // `publish` comes with @marmeon/database and reads "dependencies" and "devDependencies" only: elsewhere it would be no help.
+      if (publishable && FRAMEWORK_PACKAGES.get(name)!.migrations && listed.group !== 'optionalDependencies') {
+        const hint = migrationHint(root, name);
+
+        if (hint !== undefined) output.line(hint);
+      }
 
       return false;
     });
