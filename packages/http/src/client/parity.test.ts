@@ -1,8 +1,10 @@
+import { createRequestState } from '@marmeon/router/internal';
 import { describe, expect, it } from 'vitest';
 import { LOCATION_HEADER, ONCE_HEADER, ONCE_SCOPE_HEADER, RELOAD_HEADER, type PageObject } from '../protocol.ts';
 import type { ConfirmRequest } from './confirm.ts';
 import { defaultFormEntries, fieldPath, formObject, restoreFormEntries } from './forms.ts';
 import { remember } from './features/remember.ts';
+import { buildRequest } from './request.ts';
 import { OnceStore } from './once.ts';
 import { isSensitiveRememberField, loadSensitiveFields, rememberable } from './remember.ts';
 import { boot, FakeWindow, ORIGIN, page, pageResponse, settle } from './test-window.ts';
@@ -489,7 +491,341 @@ describe('the asset-version reload — cancelable; signing in or out is not', ()
   });
 });
 
+type Entries = [string, string | File][];
+
+const APP = 'http://app.test/';
+
+const inputOf = (init: RequestInit) => createRequestState(new Request(APP, { method: 'POST', ...init })).input();
+
+const multipartInput = (entries: Entries) => {
+  const body = new FormData();
+
+  for (const [name, value] of entries) body.append(name, value);
+
+  return inputOf({ body });
+};
+
+/** What a submit without JavaScript gives the server, in both encodings of a native form. */
+async function native(entries: Entries) {
+  return {
+    urlencoded: await inputOf({ body: new URLSearchParams(entries as [string, string][]) }),
+    multipart: await multipartInput(entries),
+  };
+}
+
+/** What the client's request for `data` gives the server. */
+function sent(data: FormData | Record<string, unknown>) {
+  const { headers, body } = buildRequest(new URL(APP), 'post', data);
+
+  return inputOf({ headers, body: body! });
+}
+
+/** What `<Form>` sends: the `FormData` itself when it holds a file, else `formObject` of it. */
+function scripted(entries: Entries) {
+  if (!entries.some(([, value]) => value instanceof Blob)) return sent(formObject(entries));
+  const data = new FormData();
+
+  for (const [name, value] of entries) data.append(name, value);
+
+  return sent(data);
+}
+
+/** Files as their name and text: two `File`s compare equal whatever they hold. */
+async function readable(value: unknown): Promise<unknown> {
+  if (value instanceof File) return { file: value.name, text: await value.text() };
+  if (Array.isArray(value)) return Promise.all(value.map(readable));
+  if (typeof value !== 'object' || value === null) return value;
+
+  return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key, item]) => [key, await readable(item)])));
+}
+
+const file = (name: string, text: string) => new File([text], name, { type: 'text/plain' });
+
+/** `a[x][x]…` with that many groups, and the data it stands for. */
+const deepName = (groups: number) => `a${'[x]'.repeat(groups)}`;
+
+function deepData(groups: number) {
+  let data: unknown = 'v';
+
+  for (let i = 0; i < groups; i++) data = { x: data };
+
+  return { a: data };
+}
+
+// Built at run time: the digit must not be mistaken for an ASCII one in the source.
+const ARABIC_ONE = String.fromCodePoint(0x661);
+const TWO_TO_53 = String(2 ** 53);
+
+const FORMS: [name: string, entries: Entries, expected: Record<string, unknown>][] = [
+  [
+    'malformed names stay literal',
+    [
+      ['a[', '1'],
+      ['a[b', '2'],
+      ['a]', '3'],
+      ['[a]', '4'],
+      ['a[b]c', '5'],
+      ['a[[b]]', '6'],
+      ['a[b]]', '7'],
+      ['[]', '8'],
+    ],
+    { 'a[': '1', 'a[b': '2', 'a]': '3', '[a]': '4', 'a[b]c': '5', 'a[[b]]': '6', 'a[b]]': '7', '[]': '8' },
+  ],
+  ['25 groups and an open one stay literal', [[`${deepName(25)}[`, 'v']], { [`${deepName(25)}[`]: 'v' }],
+  ['exactly 20 groups', [[deepName(20), 'v']], deepData(20)],
+  [
+    'a scalar becomes a group',
+    [
+      ['a', 'x'],
+      ['a[b]', 'y'],
+    ],
+    { a: { b: 'y' } },
+  ],
+  [
+    'a group becomes a scalar',
+    [
+      ['a[b]', 'y'],
+      ['a', 'x'],
+    ],
+    { a: 'x' },
+  ],
+  [
+    'a scalar in a list becomes a group',
+    [
+      ['a[]', 'x'],
+      ['a[0][b]', 'y'],
+    ],
+    { a: [{ b: 'y' }] },
+  ],
+  [
+    'a group in a list becomes a scalar',
+    [
+      ['a[0][b]', 'y'],
+      ['a[0]', 'x'],
+    ],
+    { a: ['x'] },
+  ],
+  [
+    'a list begins anew after its group was replaced',
+    [
+      ['a[b][]', '1'],
+      ['a[b][]', '2'],
+      ['a', 'z'],
+      ['a[b][]', '3'],
+    ],
+    { a: { b: ['3'] } },
+  ],
+  [
+    '`__proto__` first',
+    [
+      ['__proto__', 'x'],
+      ['__proto__[y]', 'z'],
+      ['a', '1'],
+    ],
+    { a: '1' },
+  ],
+  ['`__proto__` in the middle keeps what was built before it', [['a[b][__proto__][c]', 'x']], { a: { b: {} } }],
+  [
+    '`__proto__` last replaces a scalar by an empty group',
+    [
+      ['a', 'keep'],
+      ['a[__proto__]', '1'],
+    ],
+    { a: {} },
+  ],
+  [
+    'names of `Object.prototype` and other special names are keys',
+    [
+      ['constructor', '1'],
+      ['toString', '2'],
+      ['hasOwnProperty[]', '3'],
+      ['length', '4'],
+      ['toJSON', '5'],
+      ['then', '6'],
+      ['b[constructor]', '7'],
+    ],
+    // oxlint-disable-next-line unicorn/no-thenable -- a field named `then` is what the row is about; a string is not callable
+    { constructor: '1', toString: '2', hasOwnProperty: ['3'], length: '4', toJSON: '5', then: '6', b: { constructor: '7' } },
+  ],
+  [
+    'what is not an index stays a key',
+    [
+      ['a[01]', '1'],
+      ['a[00]', '2'],
+      ['a[-1]', '3'],
+      ['a[+1]', '4'],
+      ['a[1.5]', '5'],
+      ['a[1e3]', '6'],
+      [`a[${ARABIC_ONE}]`, '7'],
+    ],
+    { a: { '01': '1', '00': '2', '-1': '3', '+1': '4', '1.5': '5', '1e3': '6', [ARABIC_ONE]: '7' } },
+  ],
+  [
+    'indexes with a gap stay a group',
+    [
+      ['a[0]', 'x'],
+      ['a[2]', 'y'],
+    ],
+    { a: { '0': 'x', '2': 'y' } },
+  ],
+  [
+    'indexes in reverse order are a list',
+    [
+      ['a[1]', 'y'],
+      ['a[0]', 'x'],
+    ],
+    { a: ['x', 'y'] },
+  ],
+  [
+    '`[]` counts on past 2^32',
+    [
+      ['a[4294967296]', 'x'],
+      ['a[]', 'y'],
+    ],
+    { a: { '4294967296': 'x', '4294967297': 'y' } },
+  ],
+  [
+    'from 2^53 on, `[]` overwrites the one before it',
+    [
+      [`a[${TWO_TO_53}]`, 'x'],
+      ['a[]', 'y'],
+    ],
+    { a: { [TWO_TO_53]: 'y' } },
+  ],
+  [
+    'beyond 2^53, `[]` takes the exponent form as its key',
+    [
+      ['a[100000000000000000000000]', 'x'],
+      ['a[]', 'y'],
+    ],
+    { a: { '100000000000000000000000': 'x', '1e+23': 'y' } },
+  ],
+  [
+    'empty values',
+    [
+      ['a', ''],
+      ['b[]', ''],
+      ['c[d]', ''],
+    ],
+    { a: '', b: [''], c: { d: '' } },
+  ],
+  // Alone, the next free index of the nameless field would make the whole data a list.
+  [
+    'the nameless field takes the next free index',
+    [
+      ['a', '1'],
+      ['', 'x'],
+    ],
+    { a: '1', '0': 'x' },
+  ],
+  [
+    'order within a list, across other fields',
+    [
+      ['t[]', 'b'],
+      ['x', '1'],
+      ['t[]', 'a'],
+      ['t[]', 'c'],
+    ],
+    { t: ['b', 'a', 'c'], x: '1' },
+  ],
+  [
+    'later entries win',
+    [
+      ['a', '1'],
+      ['a', '2'],
+    ],
+    { a: '2' },
+  ],
+  [
+    '`a[][x]` makes an item per entry',
+    [
+      ['a[][x]', '1'],
+      ['a[][x]', '2'],
+    ],
+    { a: [{ x: '1' }, { x: '2' }] },
+  ],
+  [
+    '`a[][]` makes a list per entry',
+    [
+      ['a[][]', '1'],
+      ['a[][]', '2'],
+    ],
+    { a: [['1'], ['2']] },
+  ],
+  [
+    'dots and blanks in names',
+    [
+      ['a.b', '1'],
+      ['first name', '2'],
+      ['c[ d ]', '3'],
+      ['c[e.f]', '4'],
+    ],
+    { 'a.b': '1', 'first name': '2', c: { ' d ': '3', 'e.f': '4' } },
+  ],
+  [
+    'files, nested and in a list',
+    [
+      ['title', 'x'],
+      ['user[avatar]', file('a.txt', 'A')],
+      ['docs[]', file('b.txt', 'B')],
+      ['docs[]', file('c.txt', 'C')],
+    ],
+    {
+      title: 'x',
+      user: { avatar: { file: 'a.txt', text: 'A' } },
+      docs: [
+        { file: 'b.txt', text: 'B' },
+        { file: 'c.txt', text: 'C' },
+      ],
+    },
+  ],
+  [
+    'a file replaces a group and is replaced by one',
+    [
+      ['a[b]', 'x'],
+      ['a', file('a.txt', 'A')],
+      ['c', file('c.txt', 'C')],
+      ['c[d]', 'y'],
+    ],
+    { a: { file: 'a.txt', text: 'A' }, c: { d: 'y' } },
+  ],
+];
+
 describe('uncontrolled forms — what a native form holds', () => {
+  it.each(FORMS)('means the same with and without JavaScript: %s', async (_name, entries, expected) => {
+    const withFiles = entries.some(([, value]) => value instanceof Blob);
+    const inputs = withFiles
+      ? [await multipartInput(entries), await scripted(entries), await sent(formObject(entries))]
+      : [...Object.values(await native(entries)), await scripted(entries)];
+
+    for (const input of inputs) {
+      expect(Object.getPrototypeOf(input)).toBe(Object.prototype);
+      expect(withFiles ? await readable(input) : input).toEqual(expected);
+    }
+  });
+
+  it('a name deeper than the router’s bracket limit: refused natively, sent as JSON by a script', async () => {
+    const entries: Entries = [[deepName(21), 'v']];
+    const refused = { status: 400, message: 'Input "a" is nested too deeply.' };
+
+    await expect(inputOf({ body: new URLSearchParams(entries as [string, string][]) })).rejects.toMatchObject(refused);
+    await expect(multipartInput(entries)).rejects.toMatchObject(refused);
+    expect(await scripted(entries)).toEqual(deepData(21));
+
+    expect(await scripted([[deepName(255), 'v']])).toEqual(deepData(255));
+    await expect(scripted([[deepName(256), 'v']])).rejects.toMatchObject({
+      status: 400,
+      message: 'JSON body nested too deeply.',
+    });
+  });
+
+  it('line breaks: the encoding of a native form writes CRLF, JSON keeps the field’s own', async () => {
+    const entries: Entries = [['first\nline', 'a\nb']];
+
+    expect(await multipartInput(entries)).toEqual({ 'first\r\nline': 'a\r\nb' });
+    expect(await scripted(entries)).toEqual({ 'first\nline': 'a\nb' });
+  });
+
   it('builds the data the server builds: bracket notation, lists, nested objects — no `__proto__`', () => {
     expect(
       formObject([
