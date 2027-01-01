@@ -53,8 +53,8 @@ export async function packageProblems(
   bundle: Rolldown.OutputBundle,
   packages: readonly ListedPackage[],
   { root, code, resolve: resolveImport, ids, info, outDir }: PackageCheck,
-): Promise<{ problems: string[]; missing: ServerExports['missing'] }> {
-  const { files: exported, missing } = await serverExports(packages, resolveImport, join(root, 'index.html'));
+): Promise<{ problems: string[]; unchecked: ServerExports['unchecked'] }> {
+  const { files: exported, unchecked } = await serverExports(packages, resolveImport, join(root, 'index.html'));
   const found = new Map<string, PackageProblem>();
   const problem = (file: string, server: ServerFile, mail: boolean) => {
     const known = found.get(file) ?? { server, mail, written: new Set<string>() };
@@ -100,8 +100,11 @@ export async function packageProblems(
     const { sources, sourcesContent = [] } = output.map;
     // A worker's build names no folder; its maps are relative to Vite's default output folder.
     const folder = resolve(outDir ?? 'dist', dirname(output.fileName));
+    // A source with a query is what a plugin answered for it, not the file: only its text says whether the file is in it.
     const named = sources.flatMap((source, at) =>
-      source !== null && typeof sourcesContent[at] === 'string' ? (moduleFile(resolve(folder, source)) ?? []) : [],
+      source !== null && !source.includes('?') && typeof sourcesContent[at] === 'string'
+        ? (moduleFile(resolve(folder, source)) ?? [])
+        : [],
     );
     const texts = new Set(sourcesContent);
     const moduleOf = new Map<string, string>();
@@ -186,7 +189,7 @@ export async function packageProblems(
     return `[marmeon] ${name} — ${server.what} is server code of the package ${server.package}, and ${ships}${where} ${remedy}`;
   });
 
-  return { problems, missing };
+  return { problems, unchecked };
 }
 
 /** The modules from an entry down to `module`, the shortest way, virtual ones left out. */

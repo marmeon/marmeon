@@ -192,10 +192,12 @@ export function serverFiles(
 
           // The build of a worker asks the same question: the app's build says it once. The logger, not `this.warn`: an app's
           // `onwarn` may throw, and this line must not stop a build.
-          for (const { package: name, provider } of inWorker ? [] : checked.missing) {
-            logger!.warn(
-              `[marmeon] the package ${name} lists the provider ${provider}, but its code cannot be found from the package's entry (a CommonJS or unresolvable entry, no such export, or a class taken out of an object), so the build does not check it.`,
-            );
+          for (const { package: name, provider, destructured } of inWorker ? [] : checked.unchecked) {
+            const why = destructured
+              ? 'which it takes out of an object or an array, so the build checks a use of that name, but not a class kept under another name.'
+              : "but its code cannot be found from the package's entry (a CommonJS or unresolvable entry, or no such export), so the build does not check it.";
+
+            logger!.warn(`[marmeon] the package ${name} lists the provider ${provider}, ${why}`);
           }
         }
 

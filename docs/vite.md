@@ -420,8 +420,10 @@ You fix a package of your workspace yourself. An installed package its authors f
 package's server code, the message names the file: import what you need from a module without server code, or report it to the
 authors.
 
-The build warns once when it cannot find a provider that a package lists, such as one in a CommonJS entry or a class that the
-package takes out of an object (`export const { BoardServiceProvider } = registry`). It does not check that provider.
+The build warns once when it cannot find a provider that a package lists, such as one in a CommonJS entry. It does not check
+that provider. It also warns when the package takes a provider out of an object
+(`export const { BoardServiceProvider } = registry`). It then checks a use of that name, but not a class that the package keeps
+under another name.
 
 ### What the checks miss
 
@@ -453,6 +455,8 @@ package takes out of an object (`export const { BoardServiceProvider } = registr
   dropped.
 - A plugin that loads a package's own source maps puts the package's original sources into the app's map. Such a source
   counts only when its path leads to the server file or its text is the file's.
+- With [`output.sourcemapPathTransform`](https://rollupjs.org/configuration-options/#output-sourcemappathtransform), a file
+  that a transform rewrites is not seen in a source map: neither its path nor its text matches.
 - A short constant that the bundler writes into the importing module, and a small file of a provider or a server entry that
   you name with `new URL()`, are not seen.
 - `?inline` in a style sheet and `publicDir` are checked for the files of your app only.

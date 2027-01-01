@@ -68,6 +68,8 @@ interface Declaration {
   readonly file: string;
   readonly name: string;
   readonly locals: readonly string[];
+  /** Taken out of an object or an array: what is behind the name cannot be told. */
+  readonly destructured?: true;
 }
 
 /** Where `file` declares what it exports as `name`, followed through re-exports, into other packages too. */
@@ -131,10 +133,18 @@ async function declaration(
       }
 
       locals.push(at);
-      const value = initialiser(program, at);
+      let value = initialiser(program, at);
 
-      // Taken out of an object or an array: which declaration that is cannot be told.
-      if (value === 'pattern') return undefined;
+      if (value === 'pattern') return { file, name, locals, destructured: true };
+
+      // What only tells the compiler something, and parentheses, leave the value what it is.
+      while (
+        value?.type === 'TSAsExpression' ||
+        value?.type === 'TSSatisfiesExpression' ||
+        value?.type === 'TSNonNullExpression' ||
+        value?.type === 'ParenthesizedExpression'
+      )
+        value = value.expression;
 
       if (value?.type === 'MemberExpression' && value.object.type === 'Identifier' && value.property.type === 'Identifier') {
         const namespace = imported(value.object.name);
@@ -182,13 +192,14 @@ type Program = ReturnType<typeof parseSync>['program'];
 /** Whether a destructuring pattern binds `name`. */
 function binds(pattern: unknown, name: string): boolean {
   if (typeof pattern !== 'object' || pattern === null) return false;
-  const node = pattern as { type?: string; name?: unknown; value?: unknown };
+  const node = pattern as { type?: string; name?: unknown; value?: unknown; left?: unknown };
 
   if (node.type === 'Identifier') return node.name === name;
-  // The key of a property names what is taken, not what is bound.
+  // The key of a property names what is taken, and a default what is used instead: neither is bound.
   if (node.type === 'Property') return binds(node.value, name);
+  if (node.type === 'AssignmentPattern') return binds(node.left, name);
 
-  return Object.values(node).some((child) => binds(child, name));
+  return Object.entries(node).some(([key, child]) => key !== 'typeAnnotation' && binds(child, name));
 }
 
 /** What the top-level variable `name` is set to, or `'pattern'` when it is one of a destructuring. */
@@ -200,7 +211,7 @@ function initialiser(program: Program, name: string) {
 
     for (const { id, init } of node.declarations) {
       if (id.type !== 'Identifier') {
-        if (binds(id, name)) return 'pattern';
+        if (binds(id, name)) return 'pattern' as const;
       } else if (id.name === name) return init;
     }
   }
@@ -236,8 +247,8 @@ function topLevelNames(file: string, code: string): ReadonlySet<string> {
 export interface ServerExports {
   /** By the real file that declares them. */
   readonly files: ReadonlyMap<string, readonly ServerExport[]>;
-  /** The listed providers that no entry of their package leads to. */
-  readonly missing: readonly { readonly package: string; readonly provider: string }[];
+  /** The listed providers the build cannot check in full: no entry leads to one, or it is taken out of an object. */
+  readonly unchecked: readonly { readonly package: string; readonly provider: string; readonly destructured: boolean }[];
 }
 
 /** The exports of the packages that are server code. `importer` is a file of the app, whose resolution of a package counts too. */
@@ -247,7 +258,7 @@ export async function serverExports(
   importer: string,
 ): Promise<ServerExports> {
   const files = new Map<string, ServerExport[]>();
-  const missing: { package: string; provider: string }[] = [];
+  const unchecked: { package: string; provider: string; destructured: boolean }[] = [];
   const add = ({ file, name, locals }: Declaration, server: ServerFile) => {
     const known = files.get(file) ?? [];
 
@@ -280,16 +291,18 @@ export async function serverExports(
 
     for (const provider of p.providers) {
       let found = false;
+      let destructured = false;
 
       for (const entry of entries) {
         const at = await declaration(entry, provider, resolve);
 
         if (!at) continue;
         found = true;
+        destructured ||= at.destructured === true;
         add(at, { package: p.package, what: `the service provider ${provider}` });
       }
 
-      if (!found) missing.push({ package: p.package, provider });
+      if (!found || destructured) unchecked.push({ package: p.package, provider, destructured });
     }
 
     if (p.ssr === undefined) continue;
@@ -299,7 +312,7 @@ export async function serverExports(
     if (render?.file === p.ssr) add(render, { package: p.package, what: 'its server entry' });
   }
 
-  return { files, missing };
+  return { files, unchecked };
 }
 
 /** Whether what the bundler rendered of a module holds the export: as used, as a declaration it kept, or as the file's text. */

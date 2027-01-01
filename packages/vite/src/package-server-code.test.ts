@@ -537,6 +537,43 @@ describe('server code of a package in the browser', () => {
     );
   });
 
+  const registry = `const registry = {\n  BoardServiceProvider: class {\n    static config = ['${PROVIDER}'];\n  },\n};\nexport const { BoardServiceProvider } = registry;\n`;
+
+  it.each([
+    ['taken out of an object', registry],
+    [
+      'also the default of a pattern',
+      `export class BoardServiceProvider {\n  static config = ['${PROVIDER}'];\n}\nexport const { provider = BoardServiceProvider } = {} as { provider?: unknown };\n`,
+    ],
+    [
+      'also named in the type of a pattern',
+      `export class BoardServiceProvider {\n  static config = ['${PROVIDER}'];\n}\nconst { list }: { list: BoardServiceProvider[] } = { list: [] };\nexport const count = list.length;\n`,
+    ],
+  ])('a provider that is %s and is used', async (_, code) => {
+    await refused(
+      withProvider({ 'src/provider.ts': code, 'src/views/Index.tsx': usesProvider(NAME).replace('.config', '') }),
+      'src/provider.ts',
+      PROVIDER_WHAT,
+      PROVIDER,
+    );
+  });
+
+  it.each([
+    ['a type assertion', 'Board as typeof Board'],
+    ['a satisfies and a non-null assertion', '(Board satisfies unknown as typeof Board)!'],
+    ['parentheses', '(Board)'],
+  ])('a second name behind %s, for a class that a side effect keeps', async (_, expression) => {
+    await refused(
+      withProvider({
+        'src/provider.ts': `class Board {\n  static {\n    globalThis.console.log('${PROVIDER}');\n  }\n}\nexport const BoardServiceProvider = ${expression};\n`,
+        'src/views/Index.tsx': `import { LIMIT } from '${NAME}';\nexport default () => LIMIT;\n`,
+      }),
+      'src/provider.ts',
+      PROVIDER_WHAT,
+      PROVIDER,
+    );
+  });
+
   it('an anonymous default class that the bundler renames', async () => {
     await refused(
       withProvider({
@@ -932,7 +969,7 @@ describe('what a package’s browser code may still use', () => {
     );
   });
 
-  it('a provider taken out of an object warns that it is not checked', async () => {
+  it('a provider taken out of an object warns that only its name is checked', async () => {
     const warnings = await warned(
       withProvider({
         'src/provider.ts':
@@ -940,7 +977,31 @@ describe('what a package’s browser code may still use', () => {
       }),
     );
 
-    expect(warnings).toEqual([expect.stringContaining('BoardServiceProvider, but its code cannot be found')]);
+    expect(warnings).toEqual([
+      expect.stringContaining('BoardServiceProvider, which it takes out of an object or an array, so the build checks'),
+    ]);
+  });
+
+  it.each([
+    ['the default', 'export const { provider = BoardServiceProvider } = {} as { provider?: unknown };\n'],
+    ['the type', 'const { list }: { list: BoardServiceProvider[] } = { list: [] };\nexport const count = list.length;\n'],
+  ])('a provider class that is %s of a pattern gives no warning', async (_, pattern) => {
+    expect(await warned(withProvider({ 'src/provider.ts': `export class BoardServiceProvider {}\n${pattern}` }))).toEqual([]);
+  });
+
+  it('a module of another query that a source map names like the provider’s file', async () => {
+    const meta: Plugin = {
+      name: 'meta',
+      load: (id) =>
+        id.endsWith('/src/provider.ts?meta') ? "export default ['client-meta-marker', Math.random()];\n" : undefined,
+    };
+    const { root } = workspace(
+      withProvider({ 'src/views/Index.tsx': "import meta from '../provider.ts?meta';\nexport default () => meta;\n" }),
+    );
+
+    expect(await run(root, {}, { build: { sourcemap: true }, plugins: [meta] })).toBeUndefined();
+    expect(carries(root, 'client-meta-marker')).not.toEqual([]);
+    expect(carries(root, PROVIDER)).toEqual([]);
   });
 
   it('source maps without the sources’ text', async () => {
