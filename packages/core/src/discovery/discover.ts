@@ -811,8 +811,8 @@ function shownParameter(param: ParamInfo): string {
  * The `"marmeon"` field of a package, checked — `undefined` when it has none. `package.json` of a dependency is someone else's input:
  * a key this core does not know stops discovery rather than being ignored, because a misspelt `provider` would leave the package's
  * providers out without a word. The messages name the package (from the dependency list) and, when it looks like an identifier,
- * the key — never a value of the field. `mailViews` is returned when declared, and `browser` only beside it (the one reader of both is
- * `packageMailViews`), so a package without `mailViews` keeps the result it always had.
+ * the key — never a value of the field. `mailViews` is returned when declared, and `browser` only beside it (the readers of both are
+ * `packageMailViews` and `packageServerCode`), so a package without `mailViews` keeps the result it always had.
  */
 export function marmeonField(pkg: PackageInfo):
   | ({
@@ -1259,7 +1259,7 @@ function shownCode(code: unknown): string {
 }
 
 /** Post-order walk from the app: the listed packages, each after the packages it depends on. */
-function walkDependencies(root: string): FoundPackage[] {
+export function walkDependencies(root: string): FoundPackage[] {
   return walk(root).ordered;
 }
 

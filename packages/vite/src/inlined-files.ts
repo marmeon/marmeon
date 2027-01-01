@@ -157,7 +157,7 @@ type Limit = number | ((file: string, content: Buffer) => boolean | undefined);
  * `build.assetsInlineLimit` that keeps a server file a file of its own, so that its name refuses it, and otherwise answers
  * what Vite would answer with `limit`. The content of every client file it lets Vite inline goes into `seen`.
  */
-export function inlineLimit(limit: Limit, code: ServerCode, seen: Seen): Exclude<Limit, number> {
+export function inlineLimit(limit: Limit, code: { serverFile(path: string): unknown }, seen: Seen): Exclude<Limit, number> {
   return (file, content) => {
     if (code.serverFile(file)) return false;
     const placeholder = content.length >= LFS.length && content.subarray(0, LFS.length).equals(LFS);

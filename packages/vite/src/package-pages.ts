@@ -9,6 +9,7 @@ import {
   PACKAGE_ENTRIES_FILE,
   packageEntriesText,
   packageJsonText,
+  packageServerCode,
   type PackageSurface,
   packageSurfaces,
   ssrEntryName,
@@ -16,6 +17,7 @@ import {
 } from '@marmeon/core/internal';
 import { parseSync } from 'oxc-parser';
 import { normalizePath, type DevEnvironment, type Plugin, type ResolvedConfig, type Rolldown } from 'vite';
+import { realFile, type ListedPackage } from './package-server-code.ts';
 
 /** Vite's resolver of the client environment, which leaves the dependency scan's state alone. */
 type ResolveFn = ReturnType<ResolvedConfig['createResolver']>;
@@ -35,14 +37,41 @@ export function codeString(value: string): string {
 
 /** Every package the app lists that declares a namespace, with the real directory discovery found it in (`dir`). */
 export function uiPackages(root: string, conditions: readonly string[]): readonly PackageSurface[] {
-  // An app without a readable package.json has no packages to read; the check that names that file's problem runs elsewhere (H14).
+  return hasPackageJson(root) ? packageSurfaces({ root, conditions }) : [];
+}
+
+// An app without a readable package.json has no packages to read; the check that names that file's problem runs elsewhere (H14).
+function hasPackageJson(root: string): boolean {
   try {
     JSON.parse(packageJsonText(readFileSync(join(root, 'package.json'))));
-  } catch {
-    return [];
-  }
 
-  return packageSurfaces({ root, conditions });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The server code of every listed package, for the check of the client build. A server entry that is also the client entry or a
+ * view of its package is browser code and is not judged.
+ */
+export function serverCodeOfPackages(
+  root: string,
+  conditions: readonly (readonly string[])[],
+  surfaces: readonly PackageSurface[],
+  serverEntries: ReadonlyMap<string, string>,
+): readonly ListedPackage[] {
+  if (!hasPackageJson(root)) return [];
+
+  return packageServerCode({ root, conditions }).map((code) => {
+    const surface = surfaces.find((found) => found.package === code.package);
+    const entry = surface && serverEntries.get(surface.namespace);
+    const pages = surface?.entry === undefined ? [] : [surface.entry.client, ...Object.values(surface.views)];
+    const browserFiles = pages.flatMap((file) => realFile(file) ?? []);
+    const ssr = entry === undefined ? undefined : realFile(entry);
+
+    return { ...code, browserFiles, ...(ssr === undefined || browserFiles.includes(ssr) ? {} : { ssr }) };
+  });
 }
 
 /** The names and real directories of the packages that get the app's plugin chain. */

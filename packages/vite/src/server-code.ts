@@ -1,5 +1,5 @@
-import { accessSync, constants, type Dirent, readdirSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join, matchesGlob, relative, sep } from 'node:path';
+import { accessSync, constants, type Dirent, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, extname, isAbsolute, join, matchesGlob, relative, sep } from 'node:path';
 import { declaredServerModules, SERVER_MODULES, type ServerModule } from '@marmeon/core/internal';
 import type { ResolvedConfig } from 'vite';
 
@@ -220,4 +220,27 @@ export function serverCode(config: Pick<ResolvedConfig, 'root'>, serverModules: 
       return base === undefined ? path : path.slice(base.length);
     },
   };
+}
+
+/** Where a developer may look: up to three of the modules whose text has the file's name. A help, not a proof. */
+export function namedIn(ids: readonly string[], file: string, nameOf: (path: string) => string | undefined): string[] {
+  const name = basename(file, extname(file));
+  const found = new Set<string>();
+
+  for (const id of ids) {
+    if (found.size === 3) break;
+    if (id.startsWith('\0')) continue;
+    const path = readings(id)[0]!;
+    const shown = nameOf(path);
+
+    if (shown === undefined || shown === file) continue;
+
+    try {
+      if (readFileSync(path, 'utf8').includes(name)) found.add(shown);
+    } catch {
+      // A module that is no file on disk.
+    }
+  }
+
+  return [...found];
 }

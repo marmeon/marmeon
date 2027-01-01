@@ -24,6 +24,7 @@ import { entryChunks, isThirdParty } from './entry-chunks.ts';
 import { checkFonts, fontFallbacks, preloadFonts, type MarmeonFont } from './fonts.ts';
 import { images, type ImageOptions } from './images.ts';
 import { packageLang, packageLangExtension } from './package-lang.ts';
+import type { ListedPackage } from './package-server-code.ts';
 import {
   PACKAGE_ENTRY_MARK,
   clientInputs,
@@ -32,6 +33,7 @@ import {
   packagePages,
   packageScan,
   scanOnly,
+  serverCodeOfPackages,
   serverInputs,
   uiPackages,
   uiPackageSettings,
@@ -224,6 +226,9 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
     ...(options.test ? { test: true } : {}),
   };
   let packages: readonly PackageSurface[] = [];
+  /** Server code of the listed packages, read for the client build only. */
+  let serverCodeListed: readonly ListedPackage[] = [];
+  const serverFilesOptions = { ...importsOptions, packages: () => serverCodeListed };
   let client: DevEnvironment | undefined;
   let scanPlugin: Rolldown.Plugin | undefined;
   let resolveLikeApp: ReturnType<ResolvedConfig['createResolver']> | undefined;
@@ -268,6 +273,10 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
           : new Map<string, string>();
 
       api.surfaces = packages;
+      serverCodeListed =
+        command === 'build' && !isSsrBuild && !options.test
+          ? serverCodeOfPackages(root, [clientConditions, [...source, ...serverConditions, 'import']], packages, serverEntries)
+          : [];
       const result: UserConfig = {
         resolve: { conditions: [...source, ...defaultClientConditions], dedupe: adapterPeers(root) },
         // Vitest hands the server conditions to its Node workers (`--conditions`). Node itself never matches `module`: with
@@ -359,7 +368,7 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
           result.build = { outDir: 'dist/client', emptyOutDir: true, manifest: true, rolldownOptions };
           // A worker is bundled with plugins of its own, the app's are not among them: the guards join them. Vite chains this with the
           // app's own `worker.plugins` when it merges the configs.
-          result.worker = { plugins: () => [serverImports(importsOptions), serverFiles(importsOptions)] };
+          result.worker = { plugins: () => [serverImports(importsOptions), serverFiles(serverFilesOptions)] };
         }
       }
 
@@ -449,7 +458,7 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
       ...(options.test ? { test: true } : {}),
     }),
     serverImports(importsOptions),
-    ...(options.test ? [] : [serverFiles(importsOptions)]),
+    ...(options.test ? [] : [serverFiles(serverFilesOptions)]),
     images(options.images),
     // `enforce: 'pre'` orders it, so no other plugin changes its position.
     ...(options.test ? [testPackages()] : []),
