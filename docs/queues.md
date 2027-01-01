@@ -216,25 +216,39 @@ like any log entry. A schema's own error text quotes the value it rejected, so w
 schema, at dispatch or in a worker, the error, the retries, `failed_jobs`, the log line and the error reporters name the fields
 only (`fields: token`), never the values. The full issues stay on the error's non-enumerable `issues` property.
 
-For a job that a worker runs, the same holds for any error with an `issues` array that `handle()` or `failed()` of an encrypted
-job throws. It also holds when another error holds it, such as the error of a timeout. Along `cause`, `failed_jobs` and the error
-reporters name its fields. The log line shows the text of the outer error only. What hangs on `errors`, `error` or `suppressed` is
-dropped.
+The queue treats any error with a non-empty `issues` array the same way, when `handle()` of an encrypted job throws it. In a worker,
+`failed_jobs`, the log lines and the error reporters then show no value that its issues quote. It also holds when another error
+carries it, such as the error of a timeout. Along `cause`, `failed_jobs` and the error reporters name its fields. The log line shows
+the text of the outer error only. What hangs on `errors`, `error` or `suppressed` is dropped. An error that `failed()` throws is
+logged the same way.
 
 The queue looks into `cause`, `errors`, `error` and `suppressed` of each error, and into arrays, sets, maps and other objects that
 they hold. It does not look into other properties of an error. A bare array of issues as `cause` is not recognised: only an `issues`
-property counts. It looks 10 levels and 1000 objects far. An error that holds more is treated like one around an error with issues.
-When something beyond the limits is no error, its text is left out, because the queue cannot check it.
+property counts.
 
 An error around such an error keeps its name, its own `code` and `status`, and its text, but none of its other properties. Its text
 is left out when it quotes the whole message of the error with the issues. The queue does not find a part of that text that your
-code copies into another error. `failed()`, `retryDelay()` and `JobFailed` get the original error.
+code copies into another error.
 
-On `sync`, the caller of a dispatch gets the original error and reports it as its own. The log line of a failed batch member and the
-line for a `failed()` that throws are written as above.
+The queue looks 10 levels and 1000 objects far. An error that holds more is treated like one around an error with issues. When
+something beyond the limits is no error, the queue cannot check any text against it. Every error around it then loses its text, its
+name and a `code` that is a string.
 
-A job that is not encrypted keeps the text in its log lines and in `failed_jobs`. The error reporters name the fields there too,
-and so does the log line of a failed member of a `sync` batch.
+`failed()`, `retryDelay()` and `JobFailed` get the original error. What your code logs or sends from there is up to you.
+
+The operations on the [channels](observability.md#the-channels) get the reduced error of an encrypted job too, and so do the spans
+of `@marmeon/otel` and the entries of the [devtools](devtools.md). That covers the job's attempt, its dispatch, and what it does
+inside, such as sending a mail. The `event` channel carries the `JobFailed` event itself, with the original error.
+
+On `sync`, the caller of a dispatch gets the original error. When a request, a scheduled task or a command lets the error of an
+encrypted job through, the error reporters, the `exception` channel and the log line of the request or the task name the fields
+only, and so does what a command prints to your terminal. The reporters do that for each `cause` of an error too. Text that your
+code copies from the error into another one is not found. The log line of a failed batch member and the line for a `failed()` that
+throws are written as in a worker.
+
+In a worker, a job that is not encrypted keeps the text in its log lines, in `failed_jobs` and in its span, while the error
+reporters name the fields. That is also so when it runs an encrypted job on `sync` and lets its error through. On `sync`, the error
+of a job that is not encrypted reaches the reporters as it is. Only the log line of a failed batch member names the fields.
 
 The field names can include the keys of a record. A key stays when it looks like a field name: it starts with a letter, `_`
 or `$`, and has at most 32 letters, digits, `_` or `$`. So do not key a record by a secret.

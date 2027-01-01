@@ -363,3 +363,96 @@ describe('marmeon:event — app events for observers', () => {
     expect(ran).toEqual([1, 2]);
   });
 });
+
+describe('trace(): what the message says of a failure', () => {
+  /** Traces `operation` on `live.refresh` and gives what the caller got, what the subscribers saw and in which order. */
+  async function failing(operation: (app: Application) => Promise<unknown>) {
+    const app = await boot();
+    const events: string[] = [];
+    const seen: unknown[] = [];
+    const off = channels.subscribe(app, 'live.refresh', {
+      error: (message) => {
+        events.push('error');
+        seen.push(message.error);
+      },
+      end: (message) => {
+        events.push('end');
+        seen.push(message.error);
+      },
+    });
+
+    try {
+      const caught = await operation(app).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+
+      return { caught, events, seen };
+    } finally {
+      off();
+    }
+  }
+
+  const message = (app: Application) => ({ ...messageBase(app), channel: 'users.1', only: null });
+  const original = new Error('the value is secret');
+  const shown = new Error('left out');
+  const reduce = () => shown;
+
+  it('carries the shown error in the message while the promise rejects with the original', async () => {
+    const result = await failing((app) =>
+      trace(channels.tracing('live.refresh'), message(app), () => Promise.reject(original), undefined, reduce),
+    );
+
+    expect(result.caught).toBe(original);
+    expect(result.seen).toEqual([shown, shown]);
+    expect(result.seen[0]).toBe(shown);
+    expect(result.events).toEqual(['error', 'end']);
+  });
+
+  it('takes the shown error of the job it runs in', async () => {
+    const result = await failing((app) =>
+      runWithJob({ job: 'a', jobId: '1', attempt: 1, shown: reduce }, () =>
+        trace(channels.tracing('live.refresh'), message(app), () => Promise.reject(original)),
+      ),
+    );
+
+    expect(result.caught).toBe(original);
+    expect(result.seen[0]).toBe(shown);
+  });
+
+  it('keeps the error of a job that names none, and of code outside one', async () => {
+    const inside = await failing((app) =>
+      runWithJob({ job: 'a', jobId: '1', attempt: 1 }, () =>
+        trace(channels.tracing('live.refresh'), message(app), () => Promise.reject(original)),
+      ),
+    );
+    const outside = await failing((app) => trace(channels.tracing('live.refresh'), message(app), () => Promise.reject(original)));
+
+    expect(inside.seen[0]).toBe(original);
+    expect(outside.seen[0]).toBe(original);
+    expect(outside.caught).toBe(original);
+  });
+
+  it('shows the error that finish sets the same way', async () => {
+    const app = await boot();
+    const ended: unknown[] = [];
+    const off = channels.subscribe(app, 'live.refresh', { end: (entry) => void ended.push(entry.error) });
+
+    try {
+      const value = await trace(
+        channels.tracing('live.refresh'),
+        message(app),
+        async () => 'sent',
+        (entry) => {
+          entry.error = original;
+        },
+        reduce,
+      );
+
+      expect(value).toBe('sent');
+      expect(ended[0]).toBe(shown);
+    } finally {
+      off();
+    }
+  });
+});

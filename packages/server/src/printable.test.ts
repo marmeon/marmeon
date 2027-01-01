@@ -1,3 +1,4 @@
+import { showInstead } from '@marmeon/core/internal';
 import { describe, expect, it } from 'vitest';
 import { printable, printableMessage } from './printable.ts';
 
@@ -42,6 +43,17 @@ describe('printable()', () => {
     expect(printable(throwing('message'))).toBe('Unprintable error');
     expect(printable(throwing('stack'), true)).toBe('Unprintable error');
     expect(printable(Object.create(null), true)).toBe('Unprintable error');
+  });
+});
+
+describe('an error the framework shows another way', () => {
+  it('is printed that way', () => {
+    const original = new Error('got payload-secret-77');
+
+    showInstead(original, new Error('left out'));
+    expect(printable(original)).toBe('Error: left out');
+    expect(printable(original, true)).not.toContain('payload-secret-77');
+    expect(printableMessage(original)).toBe('left out');
   });
 });
 

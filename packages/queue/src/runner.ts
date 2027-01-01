@@ -14,6 +14,7 @@ import {
   messageBase,
   messageOf,
   runWithJob,
+  showInstead,
   thrownName,
   trace,
   withCode,
@@ -34,6 +35,7 @@ import {
 } from './locks.ts';
 import { MAX_DELAY_SECONDS, PRIORITY_LIMIT, QueueError, QueueSetupError, timeoutOf, type JobRegistry } from './registry.ts';
 import { JobResultError, writeResult } from './results.ts';
+import { withoutValues } from './worker.ts';
 
 /** Encrypts and decrypts encrypted payloads (`static encrypted`) — the app's `Encrypter`. */
 export interface PayloadCipher {
@@ -286,6 +288,31 @@ export interface RecordIdentity {
 }
 
 const attempts = channels.tracing('queue.job');
+
+/** In the context of an encrypted job: what the channels show of its errors and of what it does. */
+function shownBy(record: JobRecord, job: unknown): { readonly shown?: (error: unknown) => unknown } {
+  return record.encrypted === true || isEncryptedJob(job) ? { shown: (error) => withoutValues(record.job, error) } : {};
+}
+
+/**
+ * What the app's code is handed for `thrown`. Where `errorOf()` makes a new error of it, that one quotes what `thrown` holds, so
+ * the framework shows it as it shows `thrown`. @internal
+ */
+export function handedError(record: JobRecord, job: unknown, thrown: unknown): Error {
+  const error = errorOf(thrown);
+  const reduce = shownBy(record, job).shown;
+
+  if (reduce && error !== thrown) {
+    const reduced = reduce(thrown);
+
+    if (reduced !== thrown) showInstead(error, reduced as object);
+  }
+
+  return error;
+}
+
+/** A plain job's error is shown as it is, also when it runs inside an encrypted one. */
+const unchanged = (error: unknown): unknown => error;
 
 /** What the worker or the `sync` connection tells the runner about one attempt. */
 export interface RunAttempt {
@@ -543,6 +570,7 @@ export class JobRunner {
                 ? 'released'
                 : 'failed';
       },
+      shownBy(record, prepared.job).shown ?? unchanged,
     );
   }
 
@@ -563,6 +591,8 @@ export class JobRunner {
       attempt: attempt.attempt,
       ...(record.requestId === undefined ? {} : { requestId: record.requestId }),
       ...(record.fromReporter ? { fromReporter: true as const } : {}),
+      // By the class registered now too: a plain record for a class that took `static encrypted` since.
+      ...shownBy(record, this.#registry.get(record.job)),
     };
 
     if (!attempts.hasSubscribers || !this.#container.has(Application)) return runWithJob(info, then);
@@ -583,11 +613,16 @@ export class JobRunner {
     let result: { value: T } | undefined;
 
     try {
-      await trace(attempts, message, () =>
-        runWithJob(info, async () => {
-          result = { value: await then() };
-          throw error;
-        }),
+      await trace(
+        attempts,
+        message,
+        () =>
+          runWithJob(info, async () => {
+            result = { value: await then() };
+            throw error;
+          }),
+        undefined,
+        info.shown ?? unchanged,
       );
     } catch (thrown) {
       if (thrown !== error || !result) throw thrown;
@@ -681,7 +716,7 @@ export class JobRunner {
 
     if (typeof (job.prototype as { failed?: unknown }).failed !== 'function') return;
     const context = this.#context(prepared, attempt, () => {});
-    const cause = errorOf(error);
+    const cause = handedError(record, job, error);
 
     await outsideTransaction(() =>
       runWithJob(
@@ -691,6 +726,7 @@ export class JobRunner {
           attempt: attempt.attempt,
           ...(record.requestId === undefined ? {} : { requestId: record.requestId }),
           ...(record.fromReporter ? { fromReporter: true as const } : {}),
+          ...shownBy(record, job),
         },
         async () => {
           const instance = this.#container.createScope().make(job as never) as {
@@ -731,6 +767,7 @@ export class JobRunner {
           attempt: attempt.attempt,
           ...(record.requestId === undefined ? {} : { requestId: record.requestId }),
           ...(record.fromReporter ? { fromReporter: true as const } : {}),
+          ...shownBy(record, job),
         },
         async () => {
           // One scope per attempt, like a request: scoped services (a Translator, a unit of work) start fresh each time.

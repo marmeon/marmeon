@@ -218,6 +218,15 @@ const shapes = {
       }),
     visible: ['it cannot be read', 'fields: token'],
   },
+  'a text that quotes what the left-out error holds': {
+    error: () => {
+      const inner = new Error(`row ${SECRET}`);
+      const leaf = Object.assign(new Error('bad token', { cause: inner }), { issues: invalid().issues });
+
+      return wrapped(leaf, `the row failed: ${inner.message}`);
+    },
+    visible: [QUOTES('test.shape', 'Error'), 'fields: token'],
+  },
   'a wrapper with its own name, code and status': {
     error: () => Object.assign(wrapped(invalid()), { name: 'ImportError', code: 'E_IMPORT', status: 502 }),
     visible: ['the import failed', 'fields: token'],

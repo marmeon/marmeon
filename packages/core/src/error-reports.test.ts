@@ -1,3 +1,4 @@
+import { showInstead } from './shown-errors.ts';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, onTestFinished, vi } from 'vitest';
 import { createApplication } from './application.ts';
 import { currentTransaction, runTransaction } from './transaction-context.ts';
@@ -180,6 +181,20 @@ describe('ErrorReports — what a reporter sees', () => {
     await settle();
     expect(seen).toEqual([true, true]);
     expect(startedByReporter()).toBe(false);
+  });
+});
+
+describe('ErrorReports — an error the framework shows another way', () => {
+  it('is shown that way at every level of the causes', async () => {
+    const { errorReports } = setup(Collecting);
+    const inner = new Error('got payload-secret-77');
+
+    showInstead(inner, new Error('left out'));
+    errorReports.report(new Error('outer', { cause: new Error('middle', { cause: inner }) }), request);
+    await settle();
+
+    expect(reports[0]!.error.cause?.cause?.message).toBe('left out');
+    expect(JSON.stringify(reports)).not.toContain('payload-secret-77');
   });
 });
 

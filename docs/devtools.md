@@ -84,7 +84,8 @@ shape of a text:
   the connection knew which tables have them;
 - password hashes and API tokens anywhere in text, token-like path segments such as `/reset-password/<token>`, and `signature=`
   in links;
-- an encrypted job payload as `[encrypted]` (the job's unique key stays readable), and files and bytes by their size;
+- an encrypted job payload as `[encrypted]` (the job's unique key stays readable), its error with an `issues` array by the
+  names of the fields ([queues](queues.md#secrets-in-payloads)), and files and bytes by their size;
 - every entry cut at 64 KB.
 
 So a recorded mail with a reset link shows the link with the token masked, and a sign-in shows `password: [redacted]`. The

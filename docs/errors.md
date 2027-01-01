@@ -273,8 +273,9 @@ export class SystemServiceProvider implements ServiceProvider {
 ```
 
 The Redactor masks secrets it recognises, not every value: an error whose message quotes data, such as a schema's `received "…"`,
-reaches the reporter with it. Only the error of a job that a worker runs is reduced to its field names, when it has an `issues`
-array, also as the `cause` of another error ([queues](queues.md#secrets-in-payloads)).
+reaches the reporter with it. Only a job's error with a non-empty `issues` array is reduced to its field names, also as the `cause` of
+another error: for a job that a worker runs, and for an encrypted job on `sync`
+([queues](queues.md#secrets-in-payloads)).
 
 A reporter never sees the error itself. It gets an `ErrorReport` with the **masked view** only:
 
@@ -315,7 +316,8 @@ them by `route` as before; they carry the same facts and nothing else, never the
 The reporters are flushed when the app shuts down, after the server has finished this work (it waits at most 8 seconds for it; a report of work still running then may be lost). A deferred group that only takes too
 long is logged, not reported. These are logged but not
 reported: errors of server rendering, errors at shutdown, a job that ignores its timeout and ends its worker (it runs again `retryAfterSeconds` after its last renewal), a job that was queued by an error reporter (see below), a job on the `sync`
-connection (its error reaches whoever dispatched it, who reports it as their own), a command that is called wrong (exit code 2) or
+connection (its error reaches whoever dispatched it, who reports it as their own; an encrypted job's error with an `issues`
+array is then reported by its field names), a command that is called wrong (exit code 2) or
 ends with an exit code but no error, and a prompt that was cancelled. To report an error you caught yourself, for example when a
 `catch` still answers 200, ask the app for the service:
 

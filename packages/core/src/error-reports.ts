@@ -4,6 +4,7 @@ import { withCode } from './error-codes.ts';
 import { guardedLog } from './log-guard.ts';
 import { Logger, type LogContext } from './logger.ts';
 import { Redactor } from './redact.ts';
+import { shownFor } from './shown-errors.ts';
 import { outsideTransaction } from './transaction-context.ts';
 
 /**
@@ -163,7 +164,8 @@ export class ErrorReports {
   ): void {
     // The message is the log line's own text, the stack a string: masked like text by the app's Redactor — keys alone would
     // not catch a connection URL or a token an error quotes, and the core's list alone not the names packages add (the session cookie).
-    const { name, message, stack } = asError(error);
+    const shown = shownFor(error) ?? error;
+    const { name, message, stack } = asError(shown);
 
     // A logger that forwards error() back into report() (even after an await) would loop: the nested call skips its log line and only reports.
     if (!logging.getStore()) {
@@ -330,10 +332,12 @@ export class ErrorReports {
   }
 
   /** The masked, frozen view of `error`; `seen` stops a cause that leads back to an error already shown. */
-  #reported(error: unknown, seen: Set<unknown>, depth: number): ReportedError {
+  #reported(original: unknown, seen: Set<unknown>, depth: number): ReportedError {
     try {
+      const error = shownFor(original) ?? original;
       const { name, message, stack } = asError(error);
 
+      seen.add(original);
       seen.add(error);
       const object = typeof error === 'object' && error !== null ? error : undefined;
       const code = read(object, 'code');

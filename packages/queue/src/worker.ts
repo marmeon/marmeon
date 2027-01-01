@@ -14,6 +14,9 @@ import {
   guardedLog,
   isThrown,
   messageOf,
+  showInstead,
+  shownFor,
+  standsFor,
   thrownName,
   withCode,
   withoutCode,
@@ -47,6 +50,7 @@ import {
   nextInChain,
   parseRecord,
   isEncryptedJob,
+  handedError,
   isRefusal,
   schemaMismatch,
   type JobRunner,
@@ -2725,8 +2729,14 @@ export class Worker {
    * A job event to the app's listeners — whose errors are logged, never the job's. `encrypted`: it carries the error of an encrypted
    * job, which a listener may throw on.
    */
-  async #emit(event: JobQueued | JobProcessing | JobProcessed | JobFailed | JobReleased, encrypted = false): Promise<void> {
+  /** `thrown`: what the job threw, where `event.error` may be a new error made of it. */
+  async #emit(
+    event: JobQueued | JobProcessing | JobProcessed | JobFailed | JobReleased,
+    encrypted = false,
+    thrown?: unknown,
+  ): Promise<void> {
     if (!this.#deps.events) return;
+    if (encrypted && event instanceof JobFailed) showReducedEvent(event, thrown, encrypted);
     try {
       await this.#deps.events(event);
     } catch (error) {
@@ -2736,7 +2746,7 @@ export class Worker {
           ? { dispatched: event.job, dispatchedId: event.jobId }
           : { job: event.job, jobId: event.jobId, attempt: event.attempt };
 
-      const shown = encrypted && event instanceof JobFailed ? withoutValues(event.job, error) : error;
+      const shown = encrypted && event instanceof JobFailed ? reducedFor(event.job, error) : error;
 
       guardedLog(() =>
         this.#deps.logger.child(bindings).warn(`A listener of ${event.constructor.name} failed: ${this.#message(shown)}`),
@@ -3005,7 +3015,7 @@ export class Worker {
     const { record } = prepared;
     const context = { queue: reserved.queue, ...(ms === undefined ? {} : { ms }) };
     const encrypted = record.encrypted === true || isEncryptedJob(prepared.job);
-    const text = (thrown: unknown) => this.#message(encrypted ? withoutValues(record.job, thrown) : thrown);
+    const text = (thrown: unknown) => this.#message(encrypted ? reducedFor(record.job, thrown) : thrown);
     const { maxExceptions } = prepared.job;
     // Read from the stored record; a driver that keeps no count starts from 0 on every attempt.
     const exceptions = (record.exceptions ?? 0) + 1;
@@ -3031,7 +3041,7 @@ export class Worker {
         prepared.job,
         record,
         reserved.attempts,
-        error,
+        handedError(record, prepared.job, error),
         (problem, cause) =>
           guardedLog(() =>
             child().warn(`Retry delay of ${record.job}: ${problem}${cause === undefined ? '' : `: ${text(cause)}`}`, context),
@@ -3109,7 +3119,7 @@ export class Worker {
     const name = record?.job ?? identity?.job ?? '?';
     const uuid = record?.uuid ?? identity?.uuid ?? crypto.randomUUID();
     const encrypted = record?.encrypted === true || (final !== undefined && isEncryptedJob(final.prepared.job));
-    // The log and the failed jobs of an encrypted job never show the values a schema issue quotes.
+    // An encrypted job's error is logged and stored through `withoutValues()`; its limits: docs/queues.md#secrets-in-payloads.
     const shown = encrypted ? withoutValues(name, error) : error;
 
     // Recorded first, then removed: a crash in between runs the job once more (at-least-once), it never vanishes. A member of a batch says it failed, whether
@@ -3195,6 +3205,7 @@ export class Worker {
         error: errorOf(error),
       }),
       encrypted,
+      error,
     );
   }
 
@@ -3234,7 +3245,7 @@ export class Worker {
         (thrown: unknown) => {
           const encrypted = prepared.record.encrypted === true || isEncryptedJob(prepared.job);
 
-          log(`failed() of ${name} threw: ${this.#message(encrypted ? withoutValues(name, thrown) : thrown)}`);
+          log(`failed() of ${name} threw: ${this.#message(encrypted ? reducedFor(name, thrown) : thrown)}`);
         },
       );
     const wait = (ms: number) => pause(ms, timers.signal);
@@ -3278,18 +3289,44 @@ export class Worker {
   }
 }
 
+/**
+ * What the framework records of a `JobFailed` whose error holds values to keep out: a copy with the reduced error. The listeners
+ * get the event as it is. @internal
+ */
+export function showReducedEvent(event: JobFailed, thrown: unknown, encrypted: boolean): void {
+  const reduced = encrypted ? reducedFor(event.job, thrown) : (shownFor(thrown) ?? thrown);
+
+  if (reduced === thrown) return;
+  const error = errorOf(reduced);
+
+  // `event.error` is a new error where the thrown value was none: it quotes that value, so it is shown reduced too.
+  if (event.error !== thrown) showInstead(event.error, error);
+  showInstead(event, new JobFailed({ ...event, error }));
+}
+
+/** What a log line says of a value an encrypted job threw, or of what was made of it. @internal */
+export function reducedFor(job: string, thrown: unknown): unknown {
+  return shownFor(thrown) ?? withoutValues(job, thrown);
+}
+
 /** How far {@link withoutValues} looks into the errors an error holds; what lies beyond is left out. */
 const WALK_LEVELS = 10;
 const WALK_OBJECTS = 1000;
 const MAY_QUOTE = 'it may quote an error that is left out';
 
 /**
- * An error without the values its schema issues quote: one that carries `issues` is named by its fields, also where another error holds
- * it (`cause`, `errors`, `error`, `suppressed`) — by its job and class when that cannot be read. With nothing of the kind, and
- * nothing beyond the limits, the error itself is returned. Otherwise the result is a new chain along `cause`, and a message, stack, name, `code` or string cause in it that
- * quotes a left-out message whole is dropped. The errors of the app are never changed. @internal
+ * An error without the values its schema issues quote: one that carries `issues` is named by its fields, also where another error
+ * holds it (`cause`, `errors`, `error`, `suppressed`), or by its job and class when that cannot be read. With nothing of the kind,
+ * and nothing beyond the limits, the error itself is returned. Otherwise the result is a new chain along `cause`, and a message,
+ * stack, name, `code` or string cause in it that quotes a left-out message whole is dropped. {@link originalOf} knows what it
+ * stands for. The errors of the app are never changed. @internal
  */
 export function withoutValues(job: string, error: unknown): unknown {
+  const standIn = (reduced: Error): Error => {
+    standsFor(reduced, error);
+
+    return reduced;
+  };
   /** What stands for an object that is left out, made only where the new chain meets it: a stack for each would add up. */
   const withheld = new Map<unknown, () => Error>();
   const seen = new Set<unknown>();
@@ -3320,9 +3357,38 @@ export function withoutValues(job: string, error: unknown): unknown {
     collect(node);
   };
 
+  /** What a left-out error holds is never shown, but another text may quote it. Searched last, so it hides nothing from the walk above. */
+  const collectInside = (left: (readonly [object, number])[]): void => {
+    const inside = new Set<unknown>();
+    const queue: (readonly [unknown, number])[] = [];
+    const open = (node: object, level: number): void => {
+      try {
+        for (const held of heldBy(node)) queue.push([held, level + 1]);
+      } catch {
+        unchecked = true;
+      }
+    };
+
+    for (const [node, level] of left) open(node, level);
+
+    for (const [node, level] of queue) {
+      if (typeof node !== 'object' || node === null || seen.has(node) || inside.has(node)) continue;
+
+      if (level >= WALK_LEVELS || seen.size + inside.size >= WALK_OBJECTS) {
+        unchecked = true;
+        continue;
+      }
+
+      inside.add(node);
+      if (isThrown(node, Error)) collect(node);
+      open(node, level);
+    }
+  };
+
   /** Finds everything to leave out, nearest first, before any text is judged. */
   const search = (): void => {
     const queue: (readonly [unknown, number])[] = [[error, 0]];
+    const left: (readonly [object, number])[] = [];
 
     for (const [node, level] of queue) {
       if (typeof node !== 'object' || node === null || seen.has(node)) continue;
@@ -3349,6 +3415,7 @@ export function withoutValues(job: string, error: unknown): unknown {
           const mismatch = schemaMismatch(job, issues, isThrown(node, JobResultError) ? 'result' : 'data');
 
           withhold(node, () => mismatch);
+          left.push([node, level]);
           continue;
         }
 
@@ -3358,8 +3425,11 @@ export function withoutValues(job: string, error: unknown): unknown {
         const reason = why;
 
         withhold(node, () => unreadable(job, node, reason));
+        left.push([node, level]);
       }
     }
+
+    collectInside(left);
   };
 
   /** One chain of new errors along `cause`; it ends at what is left out and at an error met before. */
@@ -3384,9 +3454,9 @@ export function withoutValues(job: string, error: unknown): unknown {
   try {
     search();
 
-    return found ? rebuild(error as object, new Set()) : error;
+    return found ? standIn(rebuild(error as object, new Set())) : error;
   } catch {
-    return unreadable(job, error, 'its issues cannot be read');
+    return standIn(unreadable(job, error, 'its issues cannot be read'));
   }
 }
 

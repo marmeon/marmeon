@@ -6,10 +6,13 @@ import {
   Application,
   createApplication,
   defineModule,
+  ErrorReports,
   ErrorSolutions,
   EventDispatcher,
   EventRegistry,
   Logger,
+  type ErrorReport,
+  type ErrorReporter,
   type ServiceProviderClass,
 } from '@marmeon/core';
 import { coreSolutions, messageBase, trace } from '@marmeon/core/internal';
@@ -19,7 +22,7 @@ import { Connections, Database, DatabaseServiceProvider, Migrator, sql } from '@
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { HttpServiceProvider, optional, SharedData, view } from '@marmeon/http';
 import { html, Mailer, MailServiceProvider, type Mailable } from '@marmeon/mail';
-import { Queue, QueueServiceProvider } from '@marmeon/queue';
+import { Queue, QueueServiceProvider, type JobClass } from '@marmeon/queue';
 import type { HttpContext, RouteDefinitions } from '@marmeon/router';
 import { UrlLocales } from '@marmeon/router/internal';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
@@ -222,6 +225,7 @@ async function boot(
     providers?: ServiceProviderClass[];
     routes?: RouteDefinitions;
     urlLocales?: UrlLocales;
+    jobs?: readonly JobClass[];
   } = {},
 ): Promise<Booted> {
   const root = workspaceTempDir('marmeon-devtools-');
@@ -249,7 +253,7 @@ async function boot(
         defineModule({
           name: 'people',
           routes: options.routes ?? routes,
-          jobs: [ReportJob, SecretJob, NoteJob],
+          jobs: [ReportJob, SecretJob, NoteJob, ...(options.jobs ?? [])],
           migrations: new URL('./__fixtures__/migrations/', import.meta.url),
         }),
       ],
@@ -1091,6 +1095,135 @@ describe('what the recorder keeps', () => {
       await tester!.settled();
       expect(tester!.entries('query')).toEqual([]);
       tester!.assertRecorded('log', (log) => log.message === 'Outside of everything');
+    } finally {
+      await app.shutdown();
+    }
+  });
+});
+
+const VALUE = 'payload-secret-77';
+
+class TokenError extends Error {
+  readonly issues = [{ message: `got ${VALUE}`, path: [{ key: 'token' }] }];
+  constructor() {
+    super(`bad token ${VALUE}`);
+  }
+}
+
+class EncryptedFailingJob {
+  static readonly job = 'test.encrypted-failing';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  handle(): never {
+    throw new TokenError();
+  }
+}
+
+class PlainFailingJob {
+  static readonly job = 'test.plain-failing';
+  static readonly schema = v.object({});
+  handle(): never {
+    throw new TokenError();
+  }
+}
+
+class PlainSyncFailController {
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle() {
+    await this.#queue.dispatch(PlainFailingJob, {});
+
+    return { ok: true };
+  }
+}
+
+class SyncFailController {
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle() {
+    await this.#queue.dispatch(EncryptedFailingJob, {});
+
+    return { ok: true };
+  }
+}
+
+const reported: ErrorReport[] = [];
+
+class Collecting implements ErrorReporter {
+  report(report: ErrorReport): void {
+    reported.push(report);
+  }
+}
+
+class ReportingProvider {
+  static errorReporters = [Collecting];
+}
+
+describe("what the recorder keeps of a job's error with issues", () => {
+  const failing = () =>
+    boot(
+      { NODE_ENV: 'test' },
+      {
+        test: true,
+        providers: [DevtoolsServiceProvider, ReportingProvider],
+        jobs: [EncryptedFailingJob, PlainFailingJob],
+        routes: openRoutes((Route) => {
+          Route.get('/sync-fail', SyncFailController);
+          Route.get('/plain-fail', PlainSyncFailController);
+        }),
+      },
+    );
+  const recorded = (tester: DevtoolsTester, type: 'job' | 'exception' | 'event') =>
+    tester
+      .entries(type)
+      .map((entry) => JSON.stringify(entry.content))
+      // Of the events, the one that carries the error.
+      .filter((content) => type !== 'event' || content.includes('"JobFailed"'));
+
+  it('is the fields of an encrypted job, under the class of the error, in every entry and report', async () => {
+    const { app, kernel, tester } = await failing();
+
+    try {
+      reported.length = 0;
+      expect((await kernel.fetch(new Request('http://localhost/sync-fail'))).status).toBe(500);
+      await app.container.make(ErrorReports).flush();
+      await tester!.settled();
+
+      for (const type of ['job', 'exception', 'event'] as const) {
+        const entries = recorded(tester!, type);
+
+        expect(entries.length, type).toBeGreaterThan(0);
+        for (const entry of entries) expect(entry, type).toContain('fields: token');
+      }
+
+      // The dispatch on `sync` and the attempt.
+      expect(recorded(tester!, 'job')).toHaveLength(2);
+
+      expect(JSON.stringify(tester!.entries())).not.toContain(VALUE);
+      expect(JSON.stringify(reported)).toContain('fields: token');
+      expect(JSON.stringify(reported)).not.toContain(VALUE);
+      expect(tester!.entries('exception').map((entry) => entry.content.class)).toEqual(['TokenError', 'TokenError']);
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('is the error itself for a plain job', async () => {
+    const { app, kernel, tester } = await failing();
+
+    try {
+      await kernel.fetch(new Request('http://localhost/plain-fail'));
+      await tester!.settled();
+
+      expect(recorded(tester!, 'job')).toHaveLength(2);
+      for (const type of ['job', 'exception', 'event'] as const)
+        for (const entry of recorded(tester!, type)) expect(entry, type).toContain(`bad token ${VALUE}`);
     } finally {
       await app.shutdown();
     }

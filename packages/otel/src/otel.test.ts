@@ -9,7 +9,7 @@ import { runMigration } from '@marmeon/database/internal';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { abort, HttpServiceProvider } from '@marmeon/http';
 import { createPinoLogger } from '@marmeon/log';
-import { Queue, QueueConnections, QueueServiceProvider, type JobContext } from '@marmeon/queue';
+import { Queue, QueueConnections, QueueServiceProvider, type JobClass, type JobContext } from '@marmeon/queue';
 import { QUEUE_MIGRATION } from '@marmeon/queue/internal';
 import type { HttpContext } from '@marmeon/router';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
@@ -671,5 +671,146 @@ describe('@marmeon/otel', () => {
     expect(redactedPath('/users/7/links/9', '/users/:user/links/:link', redactor)).toBe('/users/7/links/9');
     expect(redactedPath('/files/a/b', '/files/:signature{.+}*', redactor)).toBe('/files/:signature{.+}*');
     expect(redactedPath('/login', undefined, redactor)).toBe('/login');
+  });
+});
+
+const SECRET = 'payload-secret-77';
+
+class TokenError extends Error {
+  readonly issues = [{ message: `got ${SECRET}`, path: [{ key: 'token' }] }];
+  constructor() {
+    super(`bad token ${SECRET}`);
+  }
+}
+
+const untilAborted = (job: JobContext) => new Promise((resolve) => job.signal.addEventListener('abort', resolve, { once: true }));
+
+const thrown: Error[] = [];
+
+async function fail(job: JobContext, late: boolean): Promise<never> {
+  if (late) await untilAborted(job);
+  const error = new TokenError();
+
+  thrown.push(error);
+  throw error;
+}
+
+class EncryptedFailingJob {
+  static readonly job = 'test.encrypted-failing';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  handle(_payload: object, job: JobContext) {
+    return fail(job, false);
+  }
+}
+
+class EncryptedTimedOutJob {
+  static readonly job = 'test.encrypted-timed-out';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  static readonly timeout = 0.05;
+  handle(_payload: object, job: JobContext) {
+    return fail(job, true);
+  }
+}
+
+/** A plain `Error` with issues, whose `code` and `name` come from the value. */
+class EncryptedCodedJob {
+  static readonly job = 'test.encrypted-coded';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  handle(): never {
+    throw Object.assign(new Error(`bad token ${SECRET}`), { name: SECRET, code: SECRET, issues: new TokenError().issues });
+  }
+}
+
+class PlainFailingJob {
+  static readonly job = 'test.plain-failing';
+  static readonly schema = v.object({});
+  handle(_payload: object, job: JobContext) {
+    return fail(job, false);
+  }
+}
+
+describe("@marmeon/otel: the spans of a job's error with issues", () => {
+  /** The spans of one dispatch on `sync` that failed: the job's and the dispatch's. */
+  async function failed(job: JobClass) {
+    const application = await createApplication(
+      {
+        root,
+        discover: false,
+        providers: [EncryptionServiceProvider, DatabaseServiceProvider, QueueServiceProvider, OtelServiceProvider],
+        modules: [
+          defineModule({
+            name: 'failing',
+            jobs: [EncryptedFailingJob, EncryptedTimedOutJob, EncryptedCodedJob, PlainFailingJob],
+          }),
+        ],
+      },
+      {
+        env: {
+          APP_KEY: generateKey(),
+          DB_MANAGED: 'false',
+          DB_DRIVER: 'sqlite',
+          DB_DATABASE: ':memory:',
+          QUEUE_DRIVER: 'sync',
+        },
+        override: (container) =>
+          container.instance(Logger, createPinoLogger({ level: 'silent', format: 'json' }, { app: container.make(Application) })),
+      },
+    );
+
+    try {
+      thrown.length = 0;
+      await spans();
+      await application.container
+        .make(Queue)
+        .dispatch(job, {})
+        .catch(() => {});
+
+      return (await spans()).filter((span) => span.status.code === SpanStatusCode.ERROR);
+    } finally {
+      await application.shutdown();
+    }
+  }
+
+  it.each([EncryptedFailingJob, EncryptedTimedOutJob])(
+    'names the fields only for the encrypted $job, with the class of the error as error.type',
+    async (job) => {
+      const list = await failed(job);
+
+      expect(list).toHaveLength(2);
+      for (const span of list) expect(dump(span)).not.toContain(SECRET);
+      // The attempt is the error `handle()` threw; after a timeout the dispatch's is the timeout around it.
+      const [attempt] = list;
+
+      expect(dump(attempt)).toContain('fields: token');
+      expect(attempt!.attributes['error.type']).toBe('TokenError');
+      expect(attempt!.events[0]!.attributes!['exception.type']).toBe('TokenError');
+    },
+  );
+
+  it('takes error.type from the class of the error, not from its code or name', async () => {
+    const list = await failed(EncryptedCodedJob);
+
+    for (const span of list) {
+      expect(span.attributes['error.type']).toBe('Error');
+      expect(dump(span)).not.toContain(SECRET);
+    }
+
+    expect(list).toHaveLength(2);
+  });
+
+  it('keeps the message, stack and type of a plain job', async () => {
+    const [attempt] = await failed(PlainFailingJob);
+    const error = thrown[0]!;
+
+    expect(attempt!.attributes['error.type']).toBe('TokenError');
+    expect(attempt!.status.message).toBe(error.message);
+    expect(attempt!.events[0]!.attributes).toMatchObject({
+      'exception.type': 'TokenError',
+      'exception.message': error.message,
+      'exception.stacktrace': error.stack,
+    });
   });
 });

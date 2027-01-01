@@ -6,6 +6,7 @@
 import { channel as plainChannel, tracingChannel, type TracingChannel } from 'node:diagnostics_channel';
 import type { Application } from './application.ts';
 import { currentJob, currentRequest, currentTask } from './request-context.ts';
+import { shownFor } from './shown-errors.ts';
 
 /**
  * What every message carries.
@@ -566,27 +567,43 @@ export function messageBase(app: Application): MessageBase {
 /**
  * Runs `fn` traced on `channel`: start → end → (error) → asyncStart → asyncEnd, with `durationMs` set before the
  * operation counts as ended, and `fn` inside the start channel's bound stores (a tracer's context). `finish` fills in what
- * the result says (a status, an outcome) before the `end` handlers run.
+ * the result says (a status, an outcome) before the `end` handlers run. `shown` gives what the message says of a failure (by
+ * default what the current job says, outside a job {@link shownFor}); the promise rejects with the error `fn` threw.
  */
 export function trace<M extends MessageBase & Ended, T>(
   channel: TracingChannel<M>,
   message: M,
   fn: () => Promise<T>,
   finish?: (message: M, result: T) => void,
+  shown?: (error: unknown) => unknown,
 ): Promise<T> {
   const started = performance.now();
-
-  return channel.tracePromise(async () => {
+  const job = currentJob();
+  const show = shown ?? (job ? job.shown : (error: unknown) => shownFor(error) ?? error);
+  let failure: { readonly error: unknown } | undefined;
+  const traced = channel.tracePromise(async () => {
     try {
       const result = await within(channel, message, fn);
 
       finish?.(message, result);
+      if (show && message.error !== undefined) message.error = show(message.error);
 
       return result;
+    } catch (error) {
+      if (!show) throw error;
+      // Node puts what is thrown here into the message, so the shown error is thrown and the original restored outside.
+      failure = { error };
+      throw show(error);
     } finally {
       message.durationMs = performance.now() - started;
     }
   }, message);
+
+  if (!show) return traced;
+
+  return traced.catch((error: unknown) => {
+    throw failure ? failure.error : error;
+  });
 }
 
 function nameOf(channel: object): string | undefined {

@@ -8,6 +8,7 @@ import {
   type QueueJobMessage,
   type TracingName,
 } from '@marmeon/core/diagnostics';
+import { originalOf, thrownName } from '@marmeon/core/internal';
 import type { Attributes, Context, Link, Span, SpanKind, SpanOptions } from '@opentelemetry/api';
 import type { OtelApi } from './api.ts';
 
@@ -513,6 +514,11 @@ const OTHER_ERROR = '_OTHER';
 
 /** `error.type`: the error's class name (or its code), for anything thrown. */
 function errorType(error: unknown): string {
+  const original = originalOf(error);
+
+  // A stand-in without the values: the class of what was thrown, never its `code` or `name`, which can hold them.
+  if (original !== undefined) return original instanceof Error ? thrownName(original) : typeof original;
+
   if (error instanceof Error) {
     const code = (error as { code?: unknown }).code;
 

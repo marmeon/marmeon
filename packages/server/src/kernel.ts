@@ -19,7 +19,16 @@ import {
   type Container,
   type CurrentRequest,
 } from '@marmeon/core';
-import { environmentChecks, guardedLog, guardedWarn, messageBase, runWithRequest, trace, withCode } from '@marmeon/core/internal';
+import {
+  environmentChecks,
+  guardedLog,
+  guardedWarn,
+  messageBase,
+  runWithRequest,
+  shownFor,
+  trace,
+  withCode,
+} from '@marmeon/core/internal';
 import { channels, type HttpRequestMessage, type PageSummary } from '@marmeon/core/diagnostics';
 import {
   AfterResponse,
@@ -857,7 +866,8 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
 
       exceptions.publish({
         ...messageBase(application),
-        error,
+        // An encrypted job's error that a `sync` dispatch let through: without the values it quotes.
+        error: shownFor(error) ?? error,
         status,
         method: failed.method,
         path: new URL(failed.url).pathname,
