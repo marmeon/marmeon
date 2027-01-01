@@ -692,3 +692,53 @@ describe("a live validation hides nothing in an app's own object", () => {
     expect(Object.getOwnPropertyDescriptor(value, 'x')?.value).toBe('constant');
   });
 });
+
+describe('a .when() condition in a live validation', () => {
+  const live = { libraryOptions: { marmeon: { resolve: (Class: new () => unknown) => new Class(), ctx: {}, live: true } } };
+  const isObject = (value: unknown) => (typeof value === 'object' && value !== null ? undefined : 'Send the flags.');
+
+  it('does not throw over a raw value that a check left out of the live validation would have refused', async () => {
+    const form = r
+      .object({ flags: r.value<{ agree: boolean }>(isObject).custom(async (value) => typeof value.agree === 'boolean') })
+      .when((data) => data.flags.agree, { note: r.string().required() });
+    const sent = { flags: { agree: 'x' } };
+
+    expect(await form['~standard'].validate(sent, live)).toEqual({ value: sent });
+    expect(await form['~standard'].validate(sent)).toMatchObject({
+      issues: [{ message: 'The flags field is invalid.', path: ['flags'] }],
+    });
+  });
+
+  const WRONG = 'The condition of .when() returned a value of type number — only true and false count';
+  const one = (() => 1) as unknown as () => boolean;
+
+  it('leaves the block out for a truthy answer that the submit throws for, where a body may leave a check out', async () => {
+    const form = r.object({ a: r.string().custom(async () => true) }).when(one, { note: r.string().required() });
+
+    expect(await form['~standard'].validate({ a: 'x' }, live)).toEqual({ value: { a: 'x' } });
+    await expect(form['~standard'].validate({ a: 'x' })).rejects.toThrow(WRONG);
+  });
+
+  it('throws for a truthy answer where no check can be left out', () => {
+    const form = r.object({ a: r.string() }).when(one, { note: r.string().required() });
+
+    expect(() => form['~standard'].validate({ a: 'x' }, live)).toThrow(WRONG);
+  });
+
+  it('throws for a truthy answer in the query, where every check that is left out leaves an issue', async () => {
+    const queryLive = { libraryOptions: { marmeon: { live: true } } };
+    const query = (ref: string) => ({ a: 'x', ...(ref ? { ref } : {}) });
+    const form = r
+      .query({
+        a: r.string().optional(),
+        ref: r
+          .string()
+          .custom(async () => true)
+          .optional(),
+      })
+      .when(one, { note: r.string().required() });
+
+    await expect(form['~standard'].validate(query(''), queryLive)).rejects.toThrow(WRONG);
+    expect(await form['~standard'].validate(query('x'), queryLive)).toMatchObject({ issues: [{ path: ['ref'] }] });
+  });
+});

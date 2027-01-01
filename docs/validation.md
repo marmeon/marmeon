@@ -251,7 +251,12 @@ r.object({ kind: r.in(['person', 'company']), name: r.string().required() })
   [live validation](#never-in-a-live-validation), you also get it for a field whose `async` `transform()` did not run. A form that
   gets both wrong shows the password's problem first. `password()` of `@marmeon/auth` is the rule for a new password.
 - **`when(condition, fields)`** checks the fields while the condition holds for the fields the object always has and those of the `.when()`s before it, in the order they
-  are written, and leaves them out otherwise. The condition is synchronous: one that returns a promise, or any object with a `then` method, is a `TypeError`. A block's
+  are written, and leaves them out otherwise. The condition is synchronous: one that returns a promise, or any object with a `then` method, is a `TypeError`. A truthy answer
+  that is not `true`, such as `1` or a text, is a `TypeError` too, while a falsy one means the block does not apply. While
+  the rules of a field of the object or of an earlier `.when()` refuse its value, such an
+  answer only leaves the block out, because the condition may have read a value that no rule has checked. The same holds in a
+  [live validation](#never-in-a-live-validation) that leaves a check out. A condition runs before the object's own `custom()` and before the
+  checks of a list or an object around it, so check a value it reads at its field. A block's
   fields are checked alongside the other fields, not after them. A field of an earlier `.when()` that is invalid is not in what a later condition reads. To make a field
   depend on a conditional one, chain the blocks:
 

@@ -476,7 +476,8 @@ export function objectEngine(
   whens: readonly ConditionalFields[],
   confirmations: readonly Confirmation[],
   async: boolean,
-  zoned: readonly ZonedField[] = [],
+  zoned: readonly ZonedField[],
+  leavesOut: boolean,
 ): Engine {
   // Valibot's object lets an array through (an array is an object in JavaScript); a JSON array is not the object a form or body means.
   const shape: Schema = async
@@ -493,9 +494,9 @@ export function objectEngine(
       const input = dataset.value;
       const result = base['~run'](dataset, config);
 
-      if (!async) return afterObject(result, input, whens, confirmations, zoned, config, false);
+      if (!async) return afterObject(result, input, whens, confirmations, zoned, config, false, leavesOut);
 
-      return (async () => afterObject(await result, input, whens, confirmations, zoned, config, true))();
+      return (async () => afterObject(await result, input, whens, confirmations, zoned, config, true, leavesOut))();
     },
   } as unknown as Engine;
 }
@@ -508,6 +509,7 @@ function afterObject(
   zoned: readonly ZonedField[],
   config: unknown,
   async: boolean,
+  leavesOut: boolean,
 ): Dataset | Promise<Dataset> {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return dataset; // the type's issue is there already
   const fields = input as Record<string, unknown>;
@@ -534,6 +536,15 @@ function afterObject(
     // Taken for "does not hold", it would switch the block's required fields off in silence.
     if (isAwaitable(answer))
       throw new TypeError('The condition of .when() returned a Promise — it is synchronous: return true or false from the data.');
+
+    // A correct condition may answer with what the visitor sent, and throwing would let any visitor cause a 500: a field with an
+    // issue keeps its raw value (the validation fails anyway), and the live validation of a body leaves async checks out without one.
+    if (answer && answer !== true && !leavesOut && dataset.issues === undefined) {
+      // The type only: the value may be the visitor's input.
+      throw new TypeError(
+        `The condition of .when() returned a value of type ${typeof answer} — only true and false count: return a comparison or Boolean(…).`,
+      );
+    }
 
     return answer === true;
   };

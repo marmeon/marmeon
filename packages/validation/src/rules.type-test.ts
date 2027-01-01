@@ -190,6 +190,15 @@ company.confirmed('nope');
 // A when-condition sees the other fields' output.
 r.object({ count: r.integer() }).when((data) => data.count > 2, { reason: r.string() });
 
+// Only true and false count, so the types refuse these. At run time a truthy answer of another type can be a TypeError; a
+// falsy one, such as the `undefined` of the last, only leaves the block out.
+// @ts-expect-error — `false | 1`
+r.object({ kind: r.string() }).when((data) => data.kind === 'company' && 1, { vat: r.string() });
+// @ts-expect-error — a string
+r.object({ kind: r.string() }).when((data) => data.kind, { vat: r.string() });
+// @ts-expect-error — `boolean | undefined`
+r.object({ agree: r.boolean().optional() }).when((data) => data.agree, { note: r.string() });
+
 // ——— Entries, r.value(), message functions ———
 
 // An object's entries spread into another query keep their types.
