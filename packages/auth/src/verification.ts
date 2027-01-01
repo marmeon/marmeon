@@ -13,7 +13,7 @@ import {
   type RouteNameInput,
 } from '@marmeon/router';
 import { urlFor } from '@marmeon/router/url';
-import { refusePackageUser, RequestGuard } from './request-guard.ts';
+import { notedRequestGuard, refusePackageUser, RequestGuard } from './request-guard.ts';
 import { turnAway } from './turn-away.ts';
 
 // These answers are chosen by `expectsJson`: a shared cache must not hand one variant to the other client.
@@ -86,7 +86,9 @@ export interface VerifiedOptions<N extends string = string> {
 
 /**
  * Only for users with a verified e-mail: after `authenticate()`; the user type
- * must have `email_verified_at`. Others get 403 (JSON) or the notice page.
+ * must have `email_verified_at`. Others get 403 (JSON) or the notice page. On a request with a token of `authenticate('api')` the
+ * address has to be the token user's: otherwise a request it would let through fails with error A9. A middleware
+ * that builds this one by hand must hand on the `ctx` it received: with a `request` of its own, no token is compared.
  */
 export function verified<const N extends RouteNameInput = never>(
   options: VerifiedOptions<N> = {},
@@ -94,7 +96,9 @@ export function verified<const N extends RouteNameInput = never>(
   const noticeRoute: string = options.noticeRoute ?? 'auth.verification.notice';
   const EnsureEmailIsVerified = class {
     // Written out because `request` is optional: an app wraps this middleware and builds it by hand (`new Verified(router)`, as the
-    // starter kit's `ConfirmedAddress` does). A hand-built instance has no stamp, but still refuses a package guard's user by the user itself.
+    // starter kit's `ConfirmedAddress` does). A hand-built instance finds the request's `RequestGuard` by `ctx.request`, and still refuses
+    // a package guard's user by the user itself. Called with a `Request` the wrapper made itself, or outside the router, it finds none and
+    // compares no token.
     static readonly inject = [Router, RequestGuard] as const;
 
     readonly #router: Router;
@@ -108,13 +112,25 @@ export function verified<const N extends RouteNameInput = never>(
     handle(ctx: HttpContext<{ readonly user: VerifiableUser }>, next: Next<{}>): Promise<Response> | Response {
       // Verification is the app's: a package guard has no verified e-mail, and the app's column says nothing about its user.
       refusePackageUser(ctx.user, 'verified()');
-      this.#request?.requireApp('verified()');
+      const request = this.#request ?? notedRequestGuard(ctx.request);
+
+      request?.requireApp('verified()');
       // Fail closed: a user whose provider did not load the column (undefined) is not verified either.
-      if (ctx.user.email_verified_at != null) return next();
+      if (ctx.user.email_verified_at != null) {
+        return request === undefined ? next() : this.#open(request, ctx.user, next);
+      }
+
       if (ctx.expectsJson())
         return Response.json({ message: 'Your e-mail address is not verified.' }, { status: 403, headers: VARY });
 
       return turnAway(ctx.request, urlFor(this.#router, noticeRoute), VARY);
+    }
+
+    async #open(request: RequestGuard, user: VerifiableUser, next: Next<{}>): Promise<Response> {
+      // It cannot answer `false`: the user is given.
+      await request.proofPassed(undefined, 'verified()', () => user);
+
+      return next();
     }
   };
 

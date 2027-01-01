@@ -311,12 +311,11 @@ export function confirmedPasswordFor(
       return answer();
     }
 
-    /** Whether the open window may open the route. The app's is compared with the user of the app's token (see `RequestGuard`). */
+    /** Whether the open window may open the route. The guard's is compared with the user of the guard's token (see `RequestGuard`). */
     async #opens(): Promise<boolean> {
-      if (whose.name !== undefined) return true;
       const auth = this.#guard.auth();
 
-      return this.#request.appProofPassed('confirmedPassword()', async () => {
+      return this.#request.proofPassed(whose.name, 'confirmedPassword()', async () => {
         // The user first: loading it can end the sign-in, or make a new one, and either drops the confirmation. The age was judged
         // when this middleware ran, so a window that runs out before the token is read refuses nobody.
         const user = await auth.user();
@@ -395,10 +394,8 @@ export function tokenGuardFor(whose: TokenGuard | undefined): MiddlewareClass<{}
 
       // Checked twice: before `touch()`, so a refused request notes no use of the token, and after it, for a policy that judged while it
       // was waiting. The gate switches only once the use is noted.
-      if (name === undefined) {
-        this.#request.appTokenAuthenticated(found.user);
-        await this.#request.appTokenRead(found.user);
-      }
+      if (name === undefined) this.#request.appTokenAuthenticated(found.user);
+      await this.#request.tokenRead(name, found.user);
 
       await this.#tokens.touch(token);
       if (name === undefined) this.#request.appTokenAuthenticated(found.user);

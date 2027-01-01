@@ -279,7 +279,8 @@ export interface GuardAccessTokensDefinition<U extends { readonly id: string | n
    * Authenticates a request by the guard's token: `Authorization: Bearer <token>`, then `ctx.user` (the guard's user) and `ctx.token`. A
    * token of another guard or of the app, a missing, expired or revoked one, and a token whose user is gone are 401. For routes of the
    * `api` group, without a session. The guard's `confirmedPassword()`, `twoFactor()` and `confirmedSecondFactor()` on the same route stop
-   * the start (error A9), and the guard's policies judge the token's user. See `docs/authentication.md#authenticating-a-request-with-a-token`.
+   * the start (error A9); where the start does not see the pair and they let the session of another user through before this one runs,
+   * the request fails with A9. The guard's policies judge the token's user. See `docs/authentication.md#authenticating-a-request-with-a-token`.
    */
   authenticateToken(): MiddlewareClass<{}, { readonly user: U; readonly token: GuardAccessToken<U> }>;
   /**

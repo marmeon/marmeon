@@ -117,7 +117,7 @@ export function twoFactorFor(
       )
         return this.#refuse(ctx, 'two_factor_unverified', options.verify);
       // It cannot answer `false`: the user is loaded.
-      if (whose.name === undefined) await this.#request.appProofPassed('twoFactor()', () => user);
+      await this.#request.proofPassed(whose.name, 'twoFactor()', () => user);
 
       return next();
     }

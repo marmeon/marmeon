@@ -79,6 +79,15 @@ describe('verified()', () => {
     expect(answer.status).toBe(200);
   });
 
+  it('asks the RequestGuard it is built with, also for a request no route noted', () => {
+    const office = newRequestGuard();
+
+    office.stamp('office');
+    const ctx = { request: new Request('http://localhost/notes'), user: ada, expectsJson: () => true } as never;
+
+    expect(() => new Verified(router, office).handle(ctx, async () => new Response('ok'))).toThrow(/A9.*'office'/);
+  });
+
   it("refuses a package guard's user even when built by hand without the stamp (A9), and the app's own user still passes", async () => {
     const byHand = new Verified(router);
     const officer = { ...ada, email_verified_at: '2026-10-01T00:00:00.000Z' };

@@ -155,7 +155,9 @@ request that the middleware would let through fails with error [A9](errors.md#se
 signed in as that user. With `confirmedPassword()` before `authenticate('api')` it also fails this way when the
 session's sign-in has ended in the meantime. A request that the middleware turns away gets its usual answer. A client
 causes this 500 with an ended sign-in or with one user's session and another user's token, so it can appear in your error
-log without a mistake in the route. The check covers the middleware only: in a handler,
+log without a mistake in the route. `verified()` is compared the same way: it judges `ctx.user`, and when that is not the token's
+user, a request it would let through fails with A9. The comparison also holds when a middleware of your own calls
+`authenticate('api')` and passes its user on under another key, such as `next({ apiUser: user, token })`. The check covers the middleware only: in a handler,
 `auth.passwordRecentlyConfirmed()` answers for the session, not for `ctx.user`.
 
 ## Abilities

@@ -225,8 +225,16 @@ const showPath = (route: RouteDefinition): string => shown.path(route.path, rout
 /** What {@link Router.checkRoutes} runs on a route: it throws to refuse it. */
 export type RouteCheck = (route: RouteDefinition, resolve: ClassResolver) => void;
 
-/** What {@link Router.beforeMiddleware} runs at every dispatch of a route: it throws to answer the request with that error. */
-export type RouteStartHook = (route: RouteDefinition, pipeline: readonly AnyMiddleware[], resolve: ClassResolver) => void;
+/**
+ * What {@link Router.beforeMiddleware} runs at every dispatch of a route: it throws to answer the request with that error. `request` is
+ * the object the middleware see as `ctx.request`.
+ */
+export type RouteStartHook = (
+  route: RouteDefinition,
+  pipeline: readonly AnyMiddleware[],
+  resolve: ClassResolver,
+  request: Request,
+) => void;
 
 /** What {@link Router.checkPipelines} asks of every route's middleware list: a finding refuses the start, `undefined` accepts. */
 export type PipelineCheck = (route: RouteDefinition, pipeline: readonly AnyMiddleware[]) => PipelineFinding | undefined;
@@ -1330,7 +1338,7 @@ export class Router {
       const pipeline = this.middlewareFor(route);
 
       try {
-        for (const hook of this.#startHooks) hook(route, pipeline, resolve);
+        for (const hook of this.#startHooks) hook(route, pipeline, resolve, input.request);
       } catch (error) {
         return answerError(error);
       }

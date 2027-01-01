@@ -2,17 +2,18 @@ import { CacheServiceProvider } from '@marmeon/cache';
 import { createApplication, defineModule, Logger, type ApplicationDefinition, type Container } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http';
-import type { RouteBinder, RouteDefinitions } from '@marmeon/router';
+import { Router, type RouteBinder, type RouteDefinitions } from '@marmeon/router';
 import { createHttpKernel } from '@marmeon/server';
 import { CsrfProtection, Session, SessionServiceProvider } from '@marmeon/session';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { defineGuard, type Guard } from './define-guard.ts';
 import { defineGuardSlot } from './guard-slot.ts';
-import { APP_GUARD_NAMES } from './guard-names.ts';
+import { APP_GUARD_NAMES, guardNames } from './guard-names.ts';
 import { AUTH_SESSION_KEYS } from './session-keys.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { accessTokenStore, signInStore, twoFactorState } from './test-helpers/stores.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
-import { confirmedSecondFactor, twoFactor } from './two-factor/index.ts';
+import { confirmedSecondFactor, twoFactor, TwoFactor } from './two-factor/index.ts';
 import {
   AccessTokenStore,
   Auth,
@@ -23,6 +24,7 @@ import {
   SignInStore,
   TwoFactorState,
   UserProvider,
+  verified,
   type AccessToken,
   type Authenticated,
   type AuthUser,
@@ -47,6 +49,32 @@ const CASES = (Object.keys(PROOFS) as Proof[]).flatMap((proof) => ORDERS.map((or
 
 type Register = Parameters<Parameters<typeof openRoutes>[0]>[0];
 
+/** The accounts of the package guard `office`: the same ids as the app's, filled anew by every {@link boot}. */
+const officeUsers = new MemoryUsers<AuthUser>();
+
+class OfficeUsers extends MemoryUsers<AuthUser> {
+  constructor() {
+    super();
+
+    return officeUsers;
+  }
+}
+
+const OfficeSlot = defineGuardSlot<AuthUser>('office-proofs', { twoFactor: true });
+
+const OfficeGuard = defineGuard('office', {
+  users: OfficeUsers,
+  tablePrefix: 'office_',
+  accessTokens: true,
+  twoFactor: TwoFactor,
+});
+
+const OFFICE_PROOFS = {
+  'confirmedPassword()': () => OfficeGuard.confirmedPassword({ confirmRoute: 'auth.password.confirm' }),
+  'twoFactor()': () => OfficeGuard.twoFactor({ setup: 'two.setup', verify: 'two.verify' }),
+  'confirmedSecondFactor()': () => OfficeGuard.confirmedSecondFactor({ verify: 'two.verify' }),
+} as const;
+
 interface SignInBody {
   readonly confirm?: boolean;
   readonly factor?: boolean;
@@ -67,8 +95,13 @@ interface Booted {
 async function boot(options: Booted) {
   const users = new MemoryUsers<AuthUser>();
 
-  users.add({ id: A, name: 'Ada', email: 'ada@example.com' });
-  users.add({ id: B, name: 'Alan', email: 'alan@example.com' });
+  users.add({ id: A, name: 'Ada', email: 'ada@example.com', email_verified_at: '2000-01-01' } as AuthUser);
+  users.add({ id: B, name: 'Alan', email: 'alan@example.com', email_verified_at: null } as AuthUser);
+  officeUsers.rows.clear();
+  officeUsers.add({ id: A, name: 'Office Ada', email: 'ada@example.com' } as AuthUser);
+  officeUsers.add({ id: B, name: 'Office Alan', email: 'alan@example.com' } as AuthUser);
+  /** The office accounts that have a second factor, as {@link factored}. */
+  const officeFactored = new Set<number>();
   /** The accounts that have a second factor. Filled after the sign-in, which would otherwise wait for it. */
   const factored = new Set<number>();
   const rows = new Set<string>();
@@ -158,6 +191,30 @@ async function boot(options: Booted) {
     }
   }
 
+  class OfficeSignInController extends Controller {
+    static readonly inject = [OfficeGuard.Auth, Session] as const;
+
+    readonly #auth: Auth;
+    readonly #session: Session;
+    constructor(auth: Auth, session: Session) {
+      super();
+      this.#auth = auth;
+      this.#session = session;
+    }
+
+    async handle(ctx: HttpContext<{}, { id: string }>) {
+      const body = (await ctx.input()) as SignInBody;
+      const now = Math.floor(Date.now() / 1000);
+      const names = guardNames('office').session;
+
+      await this.#auth.signIn((await officeUsers.findById(Number(ctx.params.id)))!.user);
+      if (body.confirm !== false) this.#session.put(names.confirmedAt, now);
+      if (body.factor !== false) this.#session.put(names.twoFactorAt, now);
+
+      return { ok: true };
+    }
+  }
+
   class RememberedController extends Controller {
     readonly #session: Session;
     constructor(session: Session) {
@@ -172,6 +229,8 @@ async function boot(options: Booted) {
 
   const routes: RouteDefinitions = openRoutes((Route) => {
     Route.post('/as/:id', SignInController);
+    Route.post('/office/as/:id', OfficeSignInController);
+    Route.get('/notice', () => 'notice').name('auth.verification.notice');
     Route.get('/remembered', RememberedController);
     Route.get('/login', () => 'login').name('auth.login');
     Route.get('/confirm', () => 'confirm').name('auth.password.confirm');
@@ -222,6 +281,15 @@ async function boot(options: Booted) {
             factors: async (id) => (factored.has(Number(id)) ? ([{}] as never) : []),
           }),
         );
+        const office = OfficeGuard as unknown as Guard;
+
+        OfficeGuard.register(container);
+        container.instance(office.tokens.signIns, signIns);
+        container.instance(
+          office.tokens.totp,
+          twoFactorState({ factors: async (id) => (officeFactored.has(Number(id)) ? ([{}] as never) : []) }) as never,
+        );
+        container.instance(OfficeGuard.AccessTokens, tokens as never);
         options.bind?.(container);
       },
     },
@@ -266,6 +334,17 @@ async function boot(options: Booted) {
 
         expect(response.status).toBe(200);
         if (account.factor !== false) factored.add(id);
+      },
+      /** {@link signIn} for an account of the package guard `office`. */
+      officeSignIn: async (id: number, body: SignInBody = {}, account: { factor?: boolean } = {}) => {
+        const response = await send(`/office/as/${id}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+
+        expect(response.status).toBe(200);
+        if (account.factor !== false) officeFactored.add(id);
       },
       page: async (headers: Record<string, string> = {}) =>
         ((await (await send('/remembered', { headers })).json()) as { page: string | null }).page,
@@ -314,9 +393,9 @@ const guarded = (proof: Proof, order: Order) => (Route: Register) => {
 type App = Awaited<ReturnType<typeof boot>>;
 
 /** A 500 with the A9 in the log, which it empties: the next refusal has to log its own. */
-async function refused(app: App, response: Response) {
+async function refused(app: App, response: Response, message: RegExp = A9) {
   expect(response.status).toBe(500);
-  expect(app.errors.join('\n')).toMatch(A9);
+  expect(app.errors.join('\n')).toMatch(message);
   expect(runs).toBe(0);
   app.errors.length = 0;
 }
@@ -327,6 +406,116 @@ async function passed(response: Response, user: number) {
 }
 
 const A9 = /\[marmeon:A9\].*let the browser session through, but that does not count for the user of the token/s;
+const OFFICE_A9 =
+  /\[marmeon:A9\].*of the guard 'office' let the browser session through, but that does not count for the user of the token that authenticateToken\(\) read/s;
+
+type Handles = { handle(ctx: HttpContext, next: (extension?: object) => Promise<Response>): Promise<Response> | Response };
+type Class = (new (...args: never[]) => Handles) & { inject: readonly never[] };
+const ApiToken = authenticate('api') as unknown as Class;
+const OfficeToken = OfficeGuard.authenticateToken() as unknown as Class;
+
+/** A middleware that calls one of the framework's inside its own `handle()`: the route's list does not show it. */
+const calls = (Inner: Class) =>
+  class {
+    static readonly inject = Inner.inject;
+    readonly #inner: Handles;
+    constructor(...args: never[]) {
+      this.#inner = new Inner(...args);
+    }
+
+    handle(ctx: HttpContext, next: (extension?: object) => Promise<Response>) {
+      return this.#inner.handle(ctx, next);
+    }
+  };
+
+/** As {@link calls} for a token middleware, which passes the token's user on as `apiUser`. */
+const renames = (Inner: Class) =>
+  class {
+    static readonly inject = Inner.inject;
+    readonly #inner: Handles;
+    constructor(...args: never[]) {
+      this.#inner = new Inner(...args);
+    }
+
+    handle(ctx: HttpContext, next: (extension?: object) => Promise<Response>) {
+      return this.#inner.handle(ctx, (extension) => {
+        const { user, token } = extension as { user: unknown; token: unknown };
+
+        return next({ apiUser: user, token });
+      });
+    }
+  };
+
+/** `verified()` built by hand in a middleware of the app's own, as the starter kit's `ConfirmedAddress` is. */
+class ConfirmedAddress {
+  static readonly inject = [Router] as const;
+  readonly #verified: Handles;
+  constructor(router: Router) {
+    const Verified = verified() as unknown as new (router: Router) => Handles;
+
+    this.#verified = new Verified(router);
+  }
+
+  handle(ctx: HttpContext, next: (extension?: object) => Promise<Response>) {
+    return this.#verified.handle(ctx, next);
+  }
+}
+
+/** Both users of a request: `user` of the session, `apiUser` of the token. */
+const bothActing = (ctx: HttpContext) => {
+  runs++;
+  const { user, apiUser } = ctx as unknown as { user: { id: number }; apiUser: { id: number } };
+
+  return { user: user.id, apiUser: apiUser.id };
+};
+
+/** `GET /x` behind `list` in this order, the token middleware among them passing its user on as `apiUser`. */
+const renamed =
+  (...list: unknown[]) =>
+  (Route: Register) => {
+    const [first, ...rest] = list;
+    let group = Route.middleware(first as never);
+
+    for (const middleware of rest) group = group.middleware(middleware as never);
+    group.get('/x', bothActing);
+  };
+
+/** The list of a route where `proof` follows `session` and the token middleware runs first or last. */
+const around = (order: Order, session: unknown, proof: unknown, token: Class) =>
+  order === 'token first' ? [renames(token), session, proof] : [session, proof, renames(token)];
+
+const officeSession = () => OfficeGuard.authenticate({ loginRoute: 'auth.login' });
+
+/** An app's own middleware that signs the office session in and asks its password, and passes the user on as `sessionUser`. */
+const HiddenOfficeSudo = (() => {
+  const Session = officeSession() as unknown as Class;
+  const Sudo = OFFICE_PROOFS['confirmedPassword()']() as unknown as Class;
+
+  return class {
+    static readonly inject = [...Session.inject, ...Sudo.inject] as never;
+    readonly #session: Handles;
+    readonly #sudo: Handles;
+    constructor(...args: never[]) {
+      this.#session = new Session(...(args.slice(0, Session.inject.length) as never[]));
+      this.#sudo = new Sudo(...(args.slice(Session.inject.length) as never[]));
+    }
+
+    handle(ctx: HttpContext, next: (extension?: object) => Promise<Response>) {
+      return this.#session.handle(ctx, async (extension) => {
+        const { user } = extension as { user: unknown };
+
+        return this.#sudo.handle(ctx, () => next({ sessionUser: user }));
+      });
+    }
+  };
+})();
+
+const sessionAndToken = (ctx: HttpContext) => {
+  runs++;
+  const { user, sessionUser } = ctx as unknown as { user: { id: number }; sessionUser: { id: number } };
+
+  return { user: sessionUser.id, apiUser: user.id };
+};
 
 describe("the session's proof next to the token of another user", () => {
   it.each(CASES)('refuses $proof of the session next to the token of another user ($order)', async ({ proof, order }) => {
@@ -658,24 +847,6 @@ describe("the session's proof next to the token of another user", () => {
     });
   });
 
-  type Handles = { handle(ctx: HttpContext, next: (extension?: object) => Promise<Response>): Promise<Response> };
-  type Class = (new (...args: never[]) => Handles) & { inject: readonly never[] };
-  const ApiToken = authenticate('api') as unknown as Class;
-
-  /** A middleware that calls one of the framework's inside its own `handle()`: the route's list does not show it. */
-  const calls = (Inner: Class) =>
-    class {
-      static readonly inject = Inner.inject;
-      readonly #inner: Handles;
-      constructor(...args: never[]) {
-        this.#inner = new Inner(...args);
-      }
-
-      handle(ctx: HttpContext, next: (extension?: object) => Promise<Response>) {
-        return this.#inner.handle(ctx, next);
-      }
-    };
-
   describe("when the app's own middleware calls it", () => {
     const setups: readonly (readonly [string, Booted, Record<string, string>])[] = [
       [
@@ -811,5 +982,398 @@ describe("the session's proof next to the token of another user", () => {
 
       await passed(await send('signOut', A), A);
     });
+  });
+});
+
+describe("a package guard's proof and verified() next to the token of another user", () => {
+  const proofs = Object.keys(OFFICE_PROOFS) as Proof[];
+
+  it.each(proofs)('refuses %s of a package guard next to the token of another of its users', async (proof) => {
+    const app = await boot({ routes: renamed(officeSession(), OFFICE_PROOFS[proof](), renames(OfficeToken)) });
+    const browser = app.browser();
+
+    await browser.officeSignIn(A);
+
+    await refused(app, await browser.send('/x', { headers: bearer(B) }), OFFICE_A9);
+  });
+
+  it.each(ORDERS)('refuses verified() next to the token of another user (%s)', async (order) => {
+    const app = await boot({ routes: renamed(...around(order, authenticate(), verified(), ApiToken)) });
+    const browser = app.browser();
+
+    await browser.signIn(A);
+
+    await refused(app, await browser.send('/x', { headers: bearer(B) }));
+  });
+
+  it.each(ORDERS)("refuses the starter kit's hand-built verified() next to the token of another user (%s)", async (order) => {
+    const app = await boot({ routes: renamed(...around(order, authenticate(), ConfirmedAddress, ApiToken)) });
+    const browser = app.browser();
+
+    await browser.signIn(A);
+
+    await refused(app, await browser.send('/x', { headers: bearer(B) }));
+  });
+
+  it("refuses a hidden proof of a package guard ahead of authenticateToken() on the route's list", async () => {
+    const app = await boot({
+      routes: (Route) =>
+        void Route.middleware(HiddenOfficeSudo as never)
+          .middleware(OfficeGuard.authenticateToken() as never)
+          .get('/x', sessionAndToken),
+    });
+    const browser = app.browser();
+
+    await browser.officeSignIn(A);
+
+    await refused(app, await browser.send('/x', { headers: bearer(B) }), OFFICE_A9);
+  });
+
+  /** The routes of the tests above, as what a browser signs in as and what `GET /x` is behind. */
+  const everyRoute = [
+    ...proofs.map((proof) => ({
+      name: `${proof} of a package guard`,
+      office: true,
+      routes: renamed(officeSession(), OFFICE_PROOFS[proof](), renames(OfficeToken)),
+    })),
+    ...ORDERS.flatMap((order) => [
+      { name: `verified() (${order})`, office: false, routes: renamed(...around(order, authenticate(), verified(), ApiToken)) },
+      {
+        name: `the hand-built verified() (${order})`,
+        office: false,
+        routes: renamed(...around(order, authenticate(), ConfirmedAddress, ApiToken)),
+      },
+    ]),
+    {
+      name: "a hidden proof ahead of authenticateToken() on the route's list",
+      office: true,
+      routes: (Route: Register) =>
+        void Route.middleware(HiddenOfficeSudo as never)
+          .middleware(OfficeGuard.authenticateToken() as never)
+          .get('/x', sessionAndToken),
+    },
+  ];
+
+  it.each(everyRoute)('lets the same person through: $name', async ({ office, routes }) => {
+    const app = await boot({ routes });
+    const browser = app.browser();
+
+    await (office ? browser.officeSignIn(A) : browser.signIn(A));
+    const response = await browser.send('/x', { headers: bearer(A) });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ user: A, apiUser: A });
+    expect(app.touches()).toBe(1);
+  });
+
+  describe('with a slot bound to the package guard', () => {
+    const slotProofs = {
+      'confirmedPassword()': () => OfficeSlot.confirmedPassword({ confirmRoute: 'auth.password.confirm' }),
+      'twoFactor()': () => OfficeSlot.twoFactor({ setup: 'two.setup', verify: 'two.verify' }),
+      'confirmedSecondFactor()': () => OfficeSlot.confirmedSecondFactor({ verify: 'two.verify' }),
+    } as const;
+
+    it.each(proofs)('refuses another user and lets the same one through: %s', async (proof) => {
+      const app = await boot({
+        bind: (container) => OfficeSlot.bind(container, OfficeGuard),
+        routes: renamed(officeSession(), slotProofs[proof](), renames(OfficeToken)),
+      });
+      const browser = app.browser();
+
+      await browser.officeSignIn(A);
+      await refused(app, await browser.send('/x', { headers: bearer(B) }), OFFICE_A9);
+      const response = await browser.send('/x', { headers: bearer(A) });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ user: A, apiUser: A });
+    });
+  });
+
+  it.each(proofs)("keeps the A9 of a package guard's proof after its token, for the same person too: %s", async (proof) => {
+    const app = await boot({ routes: renamed(renames(OfficeToken), officeSession(), OFFICE_PROOFS[proof]()) });
+    const browser = app.browser();
+
+    await browser.officeSignIn(A);
+
+    for (const owner of [B, A]) {
+      await refused(app, await browser.send('/x', { headers: bearer(owner) }), /runs after its authenticateToken\(\)/);
+    }
+  });
+
+  const officeMissing = [
+    {
+      what: 'no password confirmation',
+      proof: 'confirmedPassword()',
+      body: { confirm: false },
+      factor: true,
+      status: 423,
+      answer: { message: 'Password confirmation required.' },
+    },
+    {
+      what: 'an unproven factor',
+      proof: 'twoFactor()',
+      body: { factor: false },
+      factor: true,
+      status: 403,
+      answer: { error: 'two_factor_unverified' },
+    },
+    {
+      what: 'no factor at all',
+      proof: 'twoFactor()',
+      body: {},
+      factor: false,
+      status: 403,
+      answer: { error: 'two_factor_required' },
+    },
+    {
+      what: 'an unproven factor',
+      proof: 'confirmedSecondFactor()',
+      body: { factor: false },
+      factor: true,
+      status: 403,
+      answer: { error: 'two_factor_unverified' },
+    },
+  ] as const;
+
+  it.each(officeMissing)(
+    "keeps the answer of a package guard's $proof with $what",
+    async ({ proof, body, factor, status, answer }) => {
+      const app = await boot({ routes: renamed(officeSession(), OFFICE_PROOFS[proof](), renames(OfficeToken)) });
+      const browser = app.browser();
+
+      await browser.officeSignIn(A, body, { factor });
+      const response = await browser.send('/x', { headers: bearer(B) });
+
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual(answer);
+      expect(app.errors.join('\n')).not.toMatch(A9);
+      expect(runs).toBe(0);
+    },
+  );
+
+  it("answers a package guard's closed window after the checks, next to the token of another user", async () => {
+    let checked = 0;
+    const sudo = OfficeGuard.confirmedPassword({ confirmRoute: 'auth.password.confirm', afterAuthorize: true });
+    const app = await boot({
+      routes: (Route) =>
+        void Route.middleware(officeSession() as never)
+          .middleware(sudo as never)
+          .middleware(renames(OfficeToken) as never)
+          .authorize(() => ++checked > 0)
+          .get('/x', bothActing),
+    });
+    const browser = app.browser();
+
+    await browser.officeSignIn(A, { confirm: false });
+    const response = await browser.send('/x', { headers: bearer(B) });
+
+    expect(response.status).toBe(423);
+    expect(checked).toBe(1);
+    expect(app.errors.join('\n')).not.toMatch(A9);
+    expect(runs).toBe(0);
+  });
+
+  it.each(ORDERS)('keeps the answer of verified() for an address that is not confirmed (%s)', async (order) => {
+    const app = await boot({ routes: renamed(...around(order, authenticate(), verified(), ApiToken)) });
+    const browser = app.browser();
+
+    await browser.signIn(B);
+    const json = await browser.send('/x', { headers: bearer(A) });
+
+    expect(json.status).toBe(403);
+    expect(await json.json()).toEqual({ message: 'Your e-mail address is not verified.' });
+
+    const visit = await browser.send('/x', { headers: { ...bearer(A), accept: 'text/html' } });
+
+    expect(visit.status).toBe(302);
+    expect(visit.headers.get('location')).toBe('/notice');
+    expect(app.errors.join('\n')).not.toMatch(A9);
+    expect(runs).toBe(0);
+  });
+
+  /** A package guard's proof and `verified()`, each ahead of the token middleware. */
+  const proofFirst = [
+    {
+      name: "a package guard's confirmedPassword()",
+      office: true,
+      routes: renamed(officeSession(), OFFICE_PROOFS['confirmedPassword()'](), renames(OfficeToken)),
+    },
+    { name: 'verified()', office: false, routes: renamed(authenticate(), verified(), renames(ApiToken)) },
+  ];
+
+  it.each(proofFirst)('answers 401 and looks nobody up for a token it does not know: $name', async ({ office, routes }) => {
+    const app = await boot({ routes });
+    const browser = app.browser();
+
+    await (office ? browser.officeSignIn(A) : browser.signIn(A));
+    const findById = vi.spyOn(office ? officeUsers : app.users, 'findById');
+
+    onTestFinished(() => findById.mockRestore());
+
+    expect((await browser.send('/x', { headers: bearer(9) })).status).toBe(401);
+    expect(findById).toHaveBeenCalledTimes(1);
+    expect(runs).toBe(0);
+  });
+
+  it.each(proofFirst)('notes no use of a token it refuses: $name', async ({ office, routes }) => {
+    const app = await boot({ routes });
+    const browser = app.browser();
+
+    await (office ? browser.officeSignIn(A) : browser.signIn(A));
+    await refused(app, await browser.send('/x', { headers: bearer(B) }), office ? OFFICE_A9 : A9);
+
+    expect(app.touches()).toBe(0);
+  });
+
+  describe("judges the user of authenticate('api')", () => {
+    const apiRoutes = (Route: Register) =>
+      void Route.middleware(authenticate('api') as never)
+        .middleware(verified() as never)
+        .get('/x', () => 'ok');
+
+    it('lets a confirmed address through and no other, without a session', async () => {
+      const app = await boot({ routes: () => {}, apiRoutes });
+      const browser = app.browser();
+
+      expect((await browser.send('/api/x', { headers: bearer(A) })).status).toBe(200);
+      expect((await browser.send('/api/x', { headers: bearer(B) })).status).toBe(403);
+    });
+
+    it('does not read the id of the one user it compares with itself', async () => {
+      const app = await boot({ routes: () => {}, apiRoutes });
+      const user = { id: 5n, email: 'big@example.com', email_verified_at: '2000-01-01' };
+
+      vi.spyOn(app.users, 'findById').mockResolvedValue({ user, passwordHash: null, sessionKey: null } as never);
+
+      expect((await app.browser().send('/api/x', { headers: bearer(A) })).status).toBe(200);
+    });
+  });
+
+  describe("a sign-out between a package guard's proof and its token", () => {
+    class SignsOutOffice {
+      static readonly inject = [OfficeGuard.Auth] as const;
+      readonly #auth: Auth;
+      constructor(auth: Auth) {
+        this.#auth = auth;
+      }
+
+      async handle(_ctx: HttpContext, next: () => Promise<Response>) {
+        await this.#auth.signOut();
+
+        return next();
+      }
+    }
+
+    async function signingOut(proof: Proof) {
+      const app = await boot({
+        routes: renamed(officeSession(), OFFICE_PROOFS[proof](), SignsOutOffice, renames(OfficeToken)),
+      });
+      const browser = app.browser();
+
+      await browser.officeSignIn(A);
+
+      return { app, response: await browser.send('/x', { headers: bearer(A) }) };
+    }
+
+    it('cannot judge the window', async () => {
+      const { app, response } = await signingOut('confirmedPassword()');
+
+      await refused(app, response, OFFICE_A9);
+    });
+
+    it('knows whose the factor was', async () => {
+      const { response } = await signingOut('twoFactor()');
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ user: A, apiUser: A });
+    });
+  });
+
+  describe("verified() behind a session middleware of the app's own, without authenticate()", () => {
+    /** Signs nobody in: it hands the session's user to the route itself. */
+    class OwnUser {
+      static readonly inject = [Auth] as const;
+      readonly #auth: Auth;
+      constructor(auth: Auth) {
+        this.#auth = auth;
+      }
+
+      async handle(_ctx: HttpContext, next: (extension: object) => Promise<Response>) {
+        return next({ user: await this.#auth.user() });
+      }
+    }
+
+    const built = [
+      ['built by hand', ConfirmedAddress],
+      ['built by the container', verified()],
+    ] as const;
+
+    it.each(built.flatMap(([how, middleware]) => ORDERS.map((order) => ({ how, middleware, order }))))(
+      'refuses the token of another user and lets the same one through: $how ($order)',
+      async ({ middleware, order }) => {
+        const app = await boot({ routes: renamed(...around(order, OwnUser, middleware, ApiToken)) });
+        const browser = app.browser();
+
+        await browser.signIn(A);
+        await refused(app, await browser.send('/x', { headers: bearer(B) }));
+        const response = await browser.send('/x', { headers: bearer(A) });
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ user: A, apiUser: A });
+      },
+    );
+
+    it.each(built)('refuses a route of a package guard: %s', async (_how, middleware) => {
+      const app = await boot({
+        routes: (Route) =>
+          void Route.middleware(OwnUser)
+            .middleware(middleware as never)
+            .middleware(OfficeGuard.guest({ homeRoute: 'auth.login' }) as never)
+            .get('/x', whoActs),
+      });
+      const browser = app.browser();
+
+      await browser.signIn(A);
+
+      await refused(app, await browser.send('/x'), /\[marmeon:A9\].*verified\(\) asks the app's guard/s);
+    });
+  });
+
+  it('never takes the user of another request', async () => {
+    const gate = () => {
+      let open!: () => void;
+      const passed = new Promise<void>((resolve) => (open = resolve));
+
+      return { open, passed };
+    };
+    const first = gate();
+    const both = gate();
+    let arrived = 0;
+
+    /** Holds each request after `authenticate()` until both have arrived. */
+    class Held {
+      async handle(_ctx: HttpContext, next: () => Promise<Response>) {
+        if (++arrived === 1) first.open();
+        else both.open();
+        await both.passed;
+
+        return next();
+      }
+    }
+
+    // MemoryUsers hands the one user object to every request.
+    const app = await boot({ routes: renamed(authenticate(), Held, ConfirmedAddress, renames(ApiToken)) });
+    const browser = app.browser();
+
+    await browser.signIn(A);
+    const other = browser.send('/x', { headers: bearer(B) });
+
+    await first.passed;
+    const own = browser.send('/x', { headers: bearer(A) });
+
+    expect((await other).status).toBe(500);
+    expect((await own).status).toBe(200);
+    expect(app.errors.join('\n')).toMatch(A9);
+    expect(runs).toBe(1);
   });
 });

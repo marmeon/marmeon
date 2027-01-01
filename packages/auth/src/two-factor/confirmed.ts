@@ -103,7 +103,7 @@ export function confirmedSecondFactorFor(
         )
       ) {
         // It cannot answer `false`: the user is loaded.
-        if (whose.name === undefined) await this.#request.appProofPassed('confirmedSecondFactor()', () => user);
+        await this.#request.proofPassed(whose.name, 'confirmedSecondFactor()', () => user);
 
         return next();
       }
