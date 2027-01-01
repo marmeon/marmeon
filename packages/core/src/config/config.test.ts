@@ -150,8 +150,8 @@ describe('resolveConfig — what is thrown, and the messages of another library'
     ({ '~standard': { version: 1, vendor, validate } }) as unknown as StandardSchemaV1<unknown, string>;
   const definition = (validate: (value: unknown) => unknown, vendor?: string) =>
     defineConfig('vendor', { env: schema(validate, vendor), resolve: (e) => e });
-  const failure = (config: Parameters<typeof resolveConfig>[0]) =>
-    resolveConfig(config, {}).then(
+  const failure = (config: Parameters<typeof resolveConfig>[0], environment: Record<string, string> = {}) =>
+    resolveConfig(config, environment).then(
       () => {
         throw new Error('the start went on');
       },
@@ -255,7 +255,7 @@ describe('resolveConfig — what is thrown, and the messages of another library'
     expect(await lineOf(['HUNTER2_SECRET'], 'valibot', environment)).toMatch(/^ {2}• vendor: refused by valibot\./);
   });
 
-  it('asks to set variables only when a line names something to set', async () => {
+  it('omits the advice to set variables when every line is a definition that threw', async () => {
     const threw = defineConfig('vendor', { env: env({}), resolve: throwing });
     const advice = 'Set or rename these variables in the environment or in .env (see .env.example).';
     const alone = await failure([threw]);
@@ -263,10 +263,17 @@ describe('resolveConfig — what is thrown, and the messages of another library'
     expect(alone.message).toMatch(/\n {2}• vendor: its env schema or resolve\(\) threw \(SyntaxError\)\..+\)\.$/);
     expect(alone.message).not.toContain(advice);
     expect((await failure([threw, MailConfig])).message.endsWith(`\n${advice}`)).toBe(true);
+    const check = defineConfig('vendor', { env: env({ MAIL_FROM: env.string().check(throwing, 'bad') }), resolve: (e) => e });
+    const checked = await failure([check], { MAIL_FROM: 'x' });
+
+    expect(checked.message).toContain('• vendor: MAIL_FROM — its check threw (SyntaxError).');
+    expect(checked.message.endsWith(`\n${advice}`)).toBe(true);
   });
 
   it('names a variable that is missing, and a set one whatever its form', async () => {
     expect(await lineOf(['API_KEY'])).toMatch(/^ {2}• vendor: API_KEY — refused/);
+    // A JavaScript caller's own `env` may hold more than strings.
+    expect(await lineOf(['API_KEY'], 'valibot', { PORT: 3000 } as never)).toMatch(/^ {2}• vendor: API_KEY — refused/);
     expect(await lineOf(['npm_config_key'], 'valibot', { npm_config_key: 'x' })).toMatch(
       /^ {2}• vendor: npm_config_key — refused/,
     );

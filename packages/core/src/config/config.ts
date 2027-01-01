@@ -101,7 +101,9 @@ function variableOf(issue: StandardIssue, env: Env): string {
   if (typeof key !== 'string') return '';
   if (Object.hasOwn(env, key)) return key;
 
-  return VARIABLE_NAME.test(key) && !Object.values(env).some((value) => value?.includes(key)) ? key : '';
+  return VARIABLE_NAME.test(key) && !Object.values(env).some((value) => typeof value === 'string' && value.includes(key))
+    ? key
+    : '';
 }
 
 /**

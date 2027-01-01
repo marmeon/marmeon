@@ -754,7 +754,7 @@ describe('defineConnection: a MySQL server', () => {
       { 'hunter2-key': 1 },
       'has an option that Marmeon does not read; it takes driver, url, host, port, database, username, password, poolMax, infrastructurePoolMax, managed.',
     ],
-  ])('refuses the key in %j, naming the key and no value', (extra, text) => {
+  ])('refuses the key in %j, naming only a known key and no value', (extra, text) => {
     let error: unknown;
 
     try {
