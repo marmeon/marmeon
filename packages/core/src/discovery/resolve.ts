@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withCode } from '../error-codes.ts';
-import { belongsTo, isInside } from './contain.ts';
+import { nodeQuestions, type NodeQuestions } from './ask-node.ts';
+import { belongsTo, entryInside, isInside } from './contain.ts';
 import { appOwner, distrust, type Distrust } from './trusted-folders.ts';
 
 export interface PackageInfo {
@@ -1116,7 +1117,10 @@ function nodeExports(pkg: PackageInfo): unknown {
   }
 }
 
-/** Node's `resolvePackageTarget` for a subpath without a pattern: the target, `null` (Node exports nothing), or `undefined` (no condition matched). */
+/**
+ * Node's `resolvePackageTarget` for a subpath without a pattern: the target, `null` (Node exports nothing), or `undefined` (no condition
+ * matched). Without `strict` nothing Node refuses is thrown: the fallback for when Node gave no usable answer.
+ */
 function pickNodeTarget(
   target: unknown,
   conditions: readonly string[],
@@ -1225,7 +1229,7 @@ const CONFIG_FILE_FLAGS = new Set(['--experimental-config-file', '--config-file'
 
 /**
  * Whether this process runs with a Node configuration file. Discovery does not read it, so it cannot know which conditions Node applies
- * and refuses no `exports` form then. The flags are not allowed in `NODE_OPTIONS`, so only the command line counts.
+ * and refuses a form only when Node does. The flags are not allowed in `NODE_OPTIONS`, so only the command line counts.
  */
 function readsConfigFile(execArgv: readonly string[]): boolean {
   return execArgv.some((arg) => {
@@ -1239,8 +1243,8 @@ function readsConfigFile(execArgv: readonly string[]): boolean {
  * The target Node takes for `subpath` under `conditions`, as written in the file. What Node refuses throws {@link ExportsRefusal}: a
  * target invalid outside a list (or that no entry in a list saves), a folder target, keys that mix subpaths and conditions, a numeric
  * condition key. A target Node reads as a URL throws K7 too, unless Node refuses it for every importer: a list skips it then, and the
- * top of the lookup takes nothing. With a Node configuration file in `execArgv` nothing of this is refused: the target a refused string
- * names is returned as written, as before.
+ * top of the lookup takes nothing. With a Node configuration file in `execArgv` nothing of this is refused and the target a refused
+ * string names is returned as written: {@link resolveNodeEntry} falls back to this when Node gave no usable answer.
  */
 export function selectNodeTarget(
   pkg: PackageInfo,
@@ -1306,17 +1310,64 @@ export function selectNodeTarget(
   }
 }
 
-/** The file Node imports for `subpath` of a package (see {@link selectNodeTarget}); refuses a package whose package.json Node refuses to load. */
+/**
+ * The file a Node answer names when it is a file of the package that discovery can bind: a `file:` URL in the one spelling of its path
+ * (no query, no hash), inside the package by its path and its real path. Everything else, a failure to look included, is `undefined`.
+ */
+function fileOfPackage(pkg: PackageInfo, url: string): string | undefined {
+  try {
+    if (!url.startsWith('file:')) return undefined;
+    const file = fileURLToPath(url);
+
+    return pathToFileURL(file).href === url && entryInside(pkg.dir, file) && isFile(file) ? file : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The codes with which Node refuses an `exports` form. */
+const NODE_REFUSALS = new Set(['ERR_INVALID_PACKAGE_TARGET', 'ERR_INVALID_PACKAGE_CONFIG', 'ERR_UNSUPPORTED_DIR_IMPORT']);
+
+/**
+ * The file Node imports for `subpath` of a package (see {@link selectNodeTarget}); refuses a package whose package.json Node refuses to
+ * load. A form discovery refuses is asked of Node first, and a file it takes on Node's word is noted in `questions.taken`.
+ */
 export function resolveNodeEntry(
   pkg: PackageInfo,
   subpath: string,
   conditions: readonly string[],
-  execArgv: readonly string[] = process.execArgv,
+  questions: NodeQuestions = nodeQuestions(),
 ): string | undefined {
   const { refused } = pkg as PackageInfo & { readonly refused?: string };
 
   if (refused !== undefined) throw new Error(refusalMessage(pkg.name, join(pkg.dir, 'package.json'), refused));
-  const resolved = selectNodeTarget(pkg, subpath, conditions, execArgv);
+  let refusal: ExportsRefusal;
 
-  return resolved ? resolve(pkg.dir, resolved) : undefined;
+  try {
+    const target = selectNodeTarget(pkg, subpath, conditions, []);
+
+    return target ? resolve(pkg.dir, target) : undefined;
+  } catch (cause) {
+    if (!(cause instanceof ExportsRefusal)) throw cause;
+    refusal = cause;
+  }
+
+  const answer = questions.answer(pkg, subpath);
+  const take = (file: string): string => {
+    const from = questions.from(pkg);
+    const specifier = pkg.name + subpath.slice(1);
+
+    questions.taken.set(`${from}\0${specifier}`, { from, specifier, file });
+
+    return file;
+  };
+  const named = answer !== undefined && 'url' in answer ? fileOfPackage(pkg, answer.url) : undefined;
+
+  if (named !== undefined) return take(named);
+  const nodeRefuses = answer !== undefined && 'code' in answer && NODE_REFUSALS.has(answer.code);
+
+  if (nodeRefuses || !readsConfigFile(process.execArgv)) throw refusal;
+  const target = selectNodeTarget(pkg, subpath, conditions);
+
+  return target ? take(resolve(pkg.dir, target)) : undefined;
 }

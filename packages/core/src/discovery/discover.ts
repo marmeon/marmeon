@@ -6,6 +6,7 @@
  * imported: `node --watch` never sees it, so regenerating it never restarts a dev server.
  */
 import { withoutCode } from '../error-codes.ts';
+import { askNode, nodeQuestions, type NodeQuestions } from './ask-node.ts';
 import { belongsTo, entryInside, isInside } from './contain.ts';
 import { ConfigError } from '../environment.ts';
 import { unreadableGeneratedPath, unsafeGeneratedPath } from '../paths.ts';
@@ -79,7 +80,7 @@ import {
  * Bump when the manifest format changes, so old manifests are regenerated — also when what a manifest may list narrows: an older one
  * may name modules this core would not import.
  */
-const MANIFEST_VERSION = '10';
+const MANIFEST_VERSION = '11';
 const UNRESOLVABLE = Symbol.for('marmeon.injection.unresolvable');
 const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock'] as const;
 
@@ -99,11 +100,16 @@ function loadable(pkg: PackageInfo & { readonly refused?: string }): void {
   if (pkg.refused !== undefined) throw new Error(refusalMessage(pkg.name, join(pkg.dir, 'package.json'), pkg.refused));
 }
 
-export function jsEntryOf(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
+export function jsEntryOf(
+  pkg: PackageInfo,
+  subpath: string,
+  conditions: readonly string[],
+  questions?: NodeQuestions,
+): string | undefined {
   loadable(pkg);
 
   try {
-    return contained(pkg, resolveNodeEntry(pkg, subpath, conditions));
+    return contained(pkg, resolveNodeEntry(pkg, subpath, conditions, questions));
   } catch (cause) {
     if (cause instanceof ExportsRefusal) throw new DiscoveryError(withoutCode(cause.message), { cause });
     throw cause;
@@ -120,9 +126,14 @@ interface EntryPair {
  * The JS and types entry of a subpath that a search for a class walks over: `undefined` for a subpath that has no JS entry or no
  * declaration file, or whose target discovery does not take (see {@link SubpathRefusal}), or whose `exports` Node refuses. Discovery loads nothing from it then, and a class that only it exports is not found.
  */
-function searchedEntries(pkg: PackageInfo, subpath: string, conditions: readonly string[]): EntryPair | undefined {
+function searchedEntries(
+  pkg: PackageInfo,
+  subpath: string,
+  conditions: readonly string[],
+  questions?: NodeQuestions,
+): EntryPair | undefined {
   try {
-    const js = jsEntryOf(pkg, subpath, conditions);
+    const js = jsEntryOf(pkg, subpath, conditions, questions);
     const types = js && typesEntryOf(pkg, subpath, js);
 
     return js && types ? { js, types } : undefined;
@@ -249,6 +260,12 @@ export interface Manifest {
    * later. Installed packages, workspace packages and packages the app does not list are not in it.
    */
   readonly watched: readonly WatchedPackage[];
+  /**
+   * Every entry discovery took on Node's word although its own reading refuses the `exports` form; `from` (the folder asked from) and
+   * `file` are relative to the app's real path, `/`-separated (`''` for the app itself). Each is asked again at every start. Empty for
+   * almost every app.
+   */
+  readonly asked: readonly { readonly from: string; readonly specifier: string; readonly file: string }[];
 }
 
 /** A package whose `package.json` the manifest watches although it declares no mail views. */
@@ -312,6 +329,8 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     return reader.read(typesEntry, pkg);
   };
   const listedDirs = new Set(ordered.map((pkg) => pkg.dir));
+  // A listed package is asked from the app, whose import a refusal speaks about; every other one from itself, as the app may not reach it.
+  const questions = nodeQuestions((pkg) => (listedDirs.has(pkg.dir) ? bound.app : pkg.dir));
   // Classes of a package the app does not list that an injected class of another package names: they get a list too, or building
   // them fails with K3. Only these classes, and what they reference in turn; no provider, page or text of their package registers.
   const worklist: { home: FoundPackage; declared: Location; ref: PublicRef }[] = [];
@@ -341,7 +360,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
       const list: { entry: EntryPair; exported: ReadonlySet<string> | Error }[] = [];
 
       for (const subpath of exportedSubpaths(pkg)) {
-        const entry = searchedEntries(pkg, subpath, conditions);
+        const entry = searchedEntries(pkg, subpath, conditions, questions);
 
         // A types file that is missing exports nothing; any other failure to read it stays a failure of the answer.
         if (!entry || isMissingFile(entry.types) || seenPairs.has(`${entry.js}\0${entry.types}`)) continue;
@@ -411,6 +430,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
           bound,
           found,
           script,
+          questions,
         });
 
         return [moduleIndex(ref.url), ref.exportName];
@@ -437,7 +457,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     let rootEntry: string | undefined;
 
     try {
-      rootEntry = jsEntryOf(pkg, '.', conditions);
+      rootEntry = jsEntryOf(pkg, '.', conditions, questions);
     } catch (cause) {
       if (!(cause instanceof SubpathRefusal) || (ui?.providers.length ?? 0) > 0) throw cause;
     }
@@ -458,7 +478,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     const seen = new Set<string>();
 
     for (const subpath of exportedSubpaths(pkg)) {
-      const entries = searchedEntries(pkg, subpath, conditions);
+      const entries = searchedEntries(pkg, subpath, conditions, questions);
 
       if (!entries) continue;
       const { js: jsEntry, types: typesEntry } = entries;
@@ -526,6 +546,11 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     ),
     ...judgedFolders(root, judged),
     ...probedSlots(root, slots),
+    asked: [...questions.taken.values()].map(({ from, specifier, file }) => ({
+      from: relative(bound.app, from).split(sep).join('/'),
+      specifier,
+      file: relative(bound.app, file).split(sep).join('/'),
+    })),
   };
   const unresolvable = injections.filter((entry) => 'unresolvable' in entry).length;
 
@@ -1328,6 +1353,7 @@ interface ResolveContext {
   readonly found: (home: FoundPackage, declared: Location, ref: PublicRef) => void;
   /** The app's workspace: resolution does not look above it. */
   readonly bound: LookupBound;
+  readonly questions: NodeQuestions;
   /** The real folder the importing file of the class being resolved lies in, or why none can be taken. Worked out at the first import by a package name, once per class. */
   readonly script: () => ScriptFolder;
 }
@@ -1756,7 +1782,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
       let types: string | undefined;
 
       try {
-        js = jsEntryOf(home, subpath, conditions);
+        js = jsEntryOf(home, subpath, conditions, context.questions);
         types = js && typesEntryOf(home, subpath, js);
       } catch (cause) {
         // A subpath whose target discovery does not take: the class is not bound, and the start goes on.
@@ -1782,7 +1808,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
   let ref: PublicRef | undefined;
 
   try {
-    ref = publicRef(home, declared, reader, conditions);
+    ref = publicRef(home, declared, reader, conditions, context.questions);
   } catch (cause) {
     throw refusedWhileInjecting(cause, where, context);
   }
@@ -1828,9 +1854,10 @@ function publicRef(
   declared: Location,
   reader: DeclarationReader,
   conditions: readonly string[],
+  questions?: NodeQuestions,
 ): PublicRef | undefined {
   for (const subpath of exportedSubpaths(pkg)) {
-    const entries = searchedEntries(pkg, subpath, conditions);
+    const entries = searchedEntries(pkg, subpath, conditions, questions);
 
     if (!entries) continue;
     const { js, types } = entries;
@@ -2236,6 +2263,23 @@ function foldersFresh(root: string, manifest: Manifest): boolean {
   return current !== undefined && current === manifest.foldersHash;
 }
 
+/** Whether Node still gives the file of every entry in `asked`; anything else, a broken entry included, leaves the manifest stale. */
+function askedFresh(root: string, manifest: Manifest): boolean {
+  const asked: unknown = manifest.asked;
+
+  if (!Array.isArray(asked)) return false;
+  const app = realRoot(root);
+
+  return asked.every((entry: unknown) => {
+    const { from, specifier, file } = (entry ?? {}) as Record<string, unknown>;
+
+    if (typeof from !== 'string' || typeof specifier !== 'string' || typeof file !== 'string') return false;
+    const answer = askNode(specifier, resolvePath(app, from));
+
+    return answer !== undefined && 'url' in answer && answer.url === pathToFileURL(resolvePath(app, file)).href;
+  });
+}
+
 /** The digest of one file's bytes, as {@link combineDigests} takes it. */
 export function fileDigest(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
@@ -2356,7 +2400,9 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     !watchedFresh(options.root, manifest) ||
     !sourcesFresh(options.root, manifest) ||
     !foldersFresh(options.root, manifest) ||
-    !slotsFresh(options.root, manifest);
+    !slotsFresh(options.root, manifest) ||
+    // Last: a manifest that is stale anyway asks Node nothing.
+    !askedFresh(options.root, manifest);
 
   // Use what was just generated — re-reading the file could see another process's write.
   if (regenerated) manifest = discover();

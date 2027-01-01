@@ -1,0 +1,497 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { tempDir } from '../../../../scripts/test/temp-dir.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const sourceUrl = (file: string) => pathToFileURL(join(here, file)).href;
+
+const REFUSAL =
+  '[marmeon:K7] @acme/svc maps "." in "exports" to "b.js", which Node refuses: a target must start with "./" and must not hold a ".", ".." or "node_modules" segment. Discovery does not take it either; fix the package\'s "exports".';
+/** Refused by Node's own conditions; valid for a hook that adds the condition `custom`. */
+const CUSTOM = { custom: './good.js', default: 'b.js' };
+
+type Files = Record<string, string | object>;
+
+function write(root: string, files: Files): void {
+  for (const [path, content] of Object.entries(files)) {
+    const file = join(root, path);
+
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
+  }
+}
+
+/** A module that notes in `globalThis.loaded` that it was evaluated. */
+const module = (name: string, code = '') => `(globalThis.loaded ??= []).push('${name}');\n${code}`;
+const provider = (name: string) => module(name, `export class SvcProvider { static file = '${name}'; }\n`);
+const DECLARED = 'export declare class SvcProvider {}\n';
+
+/** The files of a package with the provider `SvcProvider` in `good.js` and in `b.js`. */
+function svc(dir: string, exports: unknown, json: object = {}): Files {
+  return {
+    [`${dir}/package.json`]: {
+      name: '@acme/svc',
+      version: '1.0.0',
+      type: 'module',
+      types: './good.d.ts',
+      exports,
+      marmeon: { providers: ['SvcProvider'] },
+      ...json,
+    },
+    [`${dir}/good.js`]: provider('good'),
+    [`${dir}/good.d.ts`]: DECLARED,
+    [`${dir}/b.js`]: provider('b'),
+    [`${dir}/b.d.ts`]: DECLARED,
+  };
+}
+
+const CHILD = `
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [discover, resolve, root, mode] = process.argv.slice(2);
+const { loadDiscoveredPackages, writeManifest } = await import(discover);
+const { runtimeConditions } = await import(resolve);
+const out = {};
+try {
+  if (mode === 'build') writeManifest({ root, conditions: runtimeConditions([], '') });
+  else {
+    const result = await loadDiscoveredPackages({ root });
+    out.regenerated = result.regenerated;
+    out.files = result.providers.map((provider) => provider.file);
+    try {
+      const mine = await import(pathToFileURL(join(root, 'app.mjs')).href);
+      out.same = result.providers[0] === mine.SvcProvider;
+    } catch (error) {
+      out.same = error.code;
+    }
+  }
+} catch (error) {
+  out.error = error.message;
+}
+out.loaded = globalThis.loaded ?? [];
+console.log(JSON.stringify(out));
+`;
+
+interface Out {
+  readonly regenerated?: boolean;
+  readonly files?: readonly string[];
+  readonly same?: boolean | string;
+  readonly error?: string;
+  readonly loaded: readonly string[];
+}
+
+interface Run {
+  readonly flags?: readonly string[];
+  readonly mode?: 'build';
+}
+
+function app(dependencies: Record<string, string> = { '@acme/svc': '1.0.0' }, imported = '@acme/svc'): string {
+  const root = realpathSync(tempDir('marmeon-ask-node-'));
+
+  write(root, {
+    'package.json': { name: 'app', type: 'module', dependencies },
+    'app.mjs': `export * from '${imported}';\n`,
+    'child.mjs': CHILD,
+    // Adds the condition "custom" to every resolution.
+    'custom.mjs': `import { registerHooks } from 'node:module';
+registerHooks({ resolve: (specifier, context, next) => next(specifier, { ...context, conditions: [...context.conditions, 'custom'] }) });
+`,
+  });
+
+  return root;
+}
+
+function node(root: string, args: readonly string[]): string {
+  // Unset, not empty: Node ignores the "nodeOptions" of a config file while NODE_OPTIONS is set.
+  const { NODE_OPTIONS: _options, ...env } = process.env;
+
+  return execFileSync(process.execPath, [...args], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+}
+
+function start(root: string, { flags = [], mode }: Run = {}): Out {
+  const args = [...flags, join(root, 'child.mjs'), sourceUrl('discover.ts'), sourceUrl('resolve.ts'), root, mode ?? ''];
+
+  return JSON.parse(node(root, args).trim().split('\n').at(-1)!) as Out;
+}
+
+const imports = (root: string, file: string) => ['--import', pathToFileURL(join(root, file)).href];
+const custom = (root: string): Run => ({ flags: imports(root, 'custom.mjs') });
+
+/** A `--import` hook that answers `@acme/svc` itself with `answer`, a JavaScript expression for a URL string. */
+function redirect(root: string, answer: string): Run {
+  write(root, {
+    'redirect.mjs': `import { registerHooks } from 'node:module';
+import { pathToFileURL } from 'node:url';
+const root = ${JSON.stringify(root)};
+const dir = ${JSON.stringify(join(root, 'node_modules/@acme/svc'))};
+const file = (path) => pathToFileURL(path).href;
+registerHooks({
+  resolve: (specifier, context, next) =>
+    specifier === '@acme/svc' || specifier === 'svc-alias' ? { url: ${answer}, shortCircuit: true } : next(specifier, context),
+});
+`,
+  });
+
+  return { flags: imports(root, 'redirect.mjs') };
+}
+
+const manifestFile = (root: string) => join(root, '.marmeon/manifest.json');
+const manifest = (root: string) =>
+  JSON.parse(readFileSync(manifestFile(root), 'utf8')) as {
+    modules: string[];
+    injections: { class: [number, string]; inject?: [number, string][]; unresolvable?: string }[];
+    asked: unknown;
+  };
+
+describe('discovery asks Node before it refuses an "exports" form', { timeout: 60_000 }, () => {
+  it.each([
+    ['registerHooks by --import', (root: string) => imports(root, 'custom.mjs')],
+    ['registerHooks by --require', (root: string) => ['--require', join(root, 'custom.cjs')]],
+    ['register() by --import', (root: string) => imports(root, 'register.mjs')],
+    ['--experimental-loader', (root: string) => ['--experimental-loader', pathToFileURL(join(root, 'loader.mjs')).href]],
+  ])('starts with the file Node loads when a hook from %s makes the exports valid', (_name, flags) => {
+    const root = app();
+
+    write(root, {
+      ...svc('node_modules/@acme/svc', CUSTOM),
+      'custom.cjs': `const { registerHooks } = require('node:module');
+registerHooks({ resolve: (specifier, context, next) => next(specifier, { ...context, conditions: [...context.conditions, 'custom'] }) });
+`,
+      'loader.mjs': `export const resolve = (specifier, context, next) =>
+  next(specifier, { ...context, conditions: [...context.conditions, 'custom'] });
+`,
+      'register.mjs': `import { register } from 'node:module';\nregister('./loader.mjs', import.meta.url);\n`,
+    });
+
+    expect(start(root, { flags: flags(root) })).toMatchObject({ files: ['good'], same: true });
+  });
+
+  it('starts with the file Node loads when a hook skips one numeric key', () => {
+    const root = app();
+
+    write(root, svc('node_modules/@acme/svc', { 1: './b.js', default: './good.js' }));
+
+    expect(start(root, redirect(root, `file(dir + '/good.js')`))).toMatchObject({ files: ['good'], same: true });
+  });
+
+  it('asks for a package installed under another name by the name the app lists', () => {
+    const root = app({ 'svc-alias': 'npm:@acme/svc@1.0.0' }, 'svc-alias');
+
+    write(root, svc('node_modules/svc-alias', CUSTOM));
+
+    expect(start(root, custom(root))).toMatchObject({ files: ['good'], same: true });
+  });
+
+  it('refuses the same package with the same message when no hook is there', () => {
+    const root = app();
+
+    write(root, svc('node_modules/@acme/svc', CUSTOM));
+
+    expect(start(root)).toEqual({ error: REFUSAL, loaded: [] });
+  });
+
+  it.each([
+    ['a file with a query', `file(dir + '/good.js') + '?x=1'`],
+    ['a missing file', `file(dir + '/nothing.js')`],
+    ['a folder', `file(dir + '/lib')`],
+    ['a file outside the package', `file(root + '/outside.js')`],
+    ['a file in a node_modules of the package', `file(dir + '/node_modules/x/index.js')`],
+    ['a link that leads out', `file(dir + '/out.js')`],
+    ['a data: URL', `'data:text/javascript,export class SvcProvider {}'`],
+    ['an error of the hook itself', `(() => { throw new Error('no') })()`],
+  ])('keeps the refusal when the answer of Node is %s', (_name, answer) => {
+    const root = app();
+
+    write(root, {
+      ...svc('node_modules/@acme/svc', CUSTOM),
+      'outside.js': provider('outside'),
+      'node_modules/@acme/svc/lib/index.js': provider('lib'),
+      'node_modules/@acme/svc/node_modules/x/index.js': provider('nested'),
+    });
+    symlinkSync(join(root, 'outside.js'), join(root, 'node_modules/@acme/svc/out.js'));
+
+    expect(start(root, redirect(root, answer))).toEqual({ error: REFUSAL, loaded: [] });
+  });
+
+  it('keeps the refusal for a linked package under --preserve-symlinks', () => {
+    const root = app();
+
+    write(root, svc('store/svc', CUSTOM));
+    mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+    symlinkSync(join(root, 'store/svc'), join(root, 'node_modules/@acme/svc'), 'dir');
+
+    expect(start(root, custom(root))).toMatchObject({ files: ['good'] });
+    expect(start(root, { flags: ['--preserve-symlinks', ...imports(root, 'custom.mjs')] }).error).toBe(REFUSAL);
+  });
+
+  it('keeps the manifest fresh while the hook gives the same file', () => {
+    const root = app();
+
+    write(root, svc('node_modules/@acme/svc', CUSTOM));
+
+    expect(start(root, custom(root))).toMatchObject({ regenerated: true, files: ['good'] });
+    expect(manifest(root).asked).toEqual([{ from: '', specifier: '@acme/svc', file: 'node_modules/@acme/svc/good.js' }]);
+    expect(start(root, custom(root))).toMatchObject({ regenerated: false, files: ['good'] });
+  });
+
+  it('refuses at a later start without the hook, though the manifest was written with it', () => {
+    const root = app();
+
+    write(root, svc('node_modules/@acme/svc', CUSTOM));
+
+    expect(start(root, custom(root))).toMatchObject({ files: ['good'] });
+    expect(start(root)).toEqual({ error: REFUSAL, loaded: [] });
+  });
+
+  it('writes the manifest again when the hook gives another file', () => {
+    const root = app();
+
+    write(root, { ...svc('node_modules/@acme/svc', CUSTOM), 'node_modules/@acme/svc/other.js': provider('other') });
+    const answering = (name: string) => redirect(root, `file(dir + '/${name}.js')`);
+
+    expect(start(root, answering('good'))).toMatchObject({ regenerated: true, files: ['good'] });
+    expect(start(root, answering('other'))).toMatchObject({ regenerated: true, files: ['other'] });
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['no array', 'x'],
+    ['a null entry', [null]],
+    ['an entry without a file', [{ from: '', specifier: '@acme/svc' }]],
+    ['a file that is no string', [{ from: '', specifier: '@acme/svc', file: 1 }]],
+  ])('counts a manifest whose asked entries are malformed as stale: %s', (_name, asked) => {
+    const root = app();
+
+    write(root, svc('node_modules/@acme/svc', './good.js'));
+    expect(start(root)).toMatchObject({ regenerated: true });
+    expect(start(root)).toMatchObject({ regenerated: false });
+    writeFileSync(manifestFile(root), JSON.stringify({ ...manifest(root), asked }));
+
+    expect(start(root)).toMatchObject({ regenerated: true, files: ['good'] });
+    expect(manifest(root).asked).toEqual([]);
+  });
+
+  it('binds a class from a subpath a hook makes valid, and skips it at a later start without the hook', () => {
+    const root = app();
+
+    write(root, {
+      ...svc('node_modules/@acme/svc', { '.': './good.js', './extra': { custom: './extra.js', default: 'b.js' } }),
+      'node_modules/@acme/svc/extra.js': module('extra', 'export class Extra {}\n'),
+      'node_modules/@acme/svc/extra.d.ts': `import { SvcProvider } from './good.js';
+export declare class Extra { constructor(provider: SvcProvider); }
+`,
+    });
+    const extra = 'node_modules/@acme/svc/extra.js';
+
+    expect(start(root, custom(root))).toMatchObject({ files: ['good'] });
+    expect(manifest(root).modules).toContain(extra);
+    expect(manifest(root).injections).toMatchObject([{ class: [expect.any(Number), 'Extra'], inject: [[0, 'SvcProvider']] }]);
+    expect(start(root)).toMatchObject({ regenerated: true, files: ['good'] });
+    expect(manifest(root).modules).toEqual(['node_modules/@acme/svc/good.js']);
+    expect(manifest(root).injections).toEqual([]);
+  });
+
+  it('asks for the home of an injected class from its own folder', () => {
+    const root = app();
+    const dep = 'node_modules/@acme/svc/node_modules/@acme/dep';
+
+    write(root, {
+      ...svc('node_modules/@acme/svc', './good.js', { dependencies: { '@acme/dep': '1.0.0' } }),
+      'node_modules/@acme/svc/good.d.ts': `import { Dep } from '@acme/dep';
+export declare class SvcProvider { constructor(dep: Dep); }
+`,
+      [`${dep}/package.json`]: { name: '@acme/dep', version: '1.0.0', type: 'module', types: './good.d.ts', exports: CUSTOM },
+      [`${dep}/good.js`]: module('dep', 'export class Dep {}\n'),
+      [`${dep}/good.d.ts`]: 'export declare class Dep {}\n',
+    });
+
+    expect(start(root, custom(root))).toMatchObject({ files: ['good'] });
+    const { modules, injections } = manifest(root);
+
+    expect(injections).toMatchObject([{ inject: [[expect.any(Number), 'Dep']] }]);
+    expect(modules).toContain(`${dep}/good.js`);
+    expect(manifest(root).asked).toEqual([{ from: dep, specifier: '@acme/dep', file: `${dep}/good.js` }]);
+  });
+
+  const supported = (flag: string) => {
+    const dir = tempDir('marmeon-ask-node-');
+
+    write(dir, { 'config.json': {} });
+    try {
+      node(dir, [`${flag}=config.json`, '-e', '0']);
+
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it.for(['--experimental-config-file', '--config-file', '--experimental-default-config-file'])(
+    'refuses a form Node refuses under %s',
+    (flag, context) => {
+      if (flag === '--config-file' && !supported(flag)) context.skip();
+      const root = app();
+
+      write(root, { ...svc('node_modules/@acme/svc', 'b.js'), 'node.config.json': {} });
+      const given = flag === '--experimental-default-config-file' ? flag : `${flag}=node.config.json`;
+
+      expect(start(root, { flags: [given] })).toEqual({ error: REFUSAL, loaded: [] });
+    },
+  );
+
+  const CONFIG = '--experimental-config-file=node.config.json';
+
+  it('takes the file Node loads under the conditions of a config file', () => {
+    const root = app();
+
+    write(root, { ...svc('node_modules/@acme/svc', CUSTOM), 'node.config.json': { nodeOptions: { conditions: ['custom'] } } });
+
+    expect(start(root, { flags: [CONFIG] })).toMatchObject({ files: ['good'], same: true });
+  });
+
+  /** A config file and a hook that fails for the package, so discovery takes `b.js` as it is written. */
+  function thrown(): { root: string; flags: readonly string[] } {
+    const root = app();
+
+    write(root, { ...svc('node_modules/@acme/svc', 'b.js'), 'node.config.json': {} });
+    const { flags } = redirect(root, `(() => { throw new Error('no') })()`);
+
+    return { root, flags: [CONFIG, ...flags!] };
+  }
+
+  it('takes what it took before under a config file when a hook throws an error of its own', () => {
+    const { root, flags } = thrown();
+
+    expect(start(root, { flags })).toMatchObject({ files: ['b'] });
+  });
+
+  it('refuses without the config file what a start with it took', () => {
+    const { root, flags } = thrown();
+
+    expect(start(root, { flags })).toMatchObject({ files: ['b'] });
+    expect(start(root)).toEqual({ error: REFUSAL, loaded: [] });
+  });
+
+  it('writes a manifest in a build that a start without the hook does not trust', () => {
+    const root = app();
+
+    write(root, svc('node_modules/@acme/svc', CUSTOM));
+
+    expect(start(root, { ...custom(root), mode: 'build' })).toEqual({ loaded: [] });
+    expect(existsSync(manifestFile(root))).toBe(true);
+    expect(start(root)).toEqual({ error: REFUSAL, loaded: [] });
+    expect(start(root, custom(root))).toMatchObject({ regenerated: false, files: ['good'] });
+  });
+
+  /** Runs after `custom.mjs` and notes every question discovery asks. */
+  function counting(root: string): { run: Run; questions: () => number } {
+    const log = join(root, 'questions.log');
+
+    write(root, {
+      'count.mjs': `import { appendFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+registerHooks({
+  resolve: (specifier, context, next) => {
+    if (context.parentURL?.includes('marmeon-question')) appendFileSync(${JSON.stringify(log)}, specifier + '\\n');
+    return next(specifier, context);
+  },
+});
+`,
+    });
+
+    return {
+      run: { flags: [...imports(root, 'custom.mjs'), ...imports(root, 'count.mjs')] },
+      questions: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').length - 1 : 0),
+    };
+  }
+
+  it('asks nothing for an app whose exports are all valid', () => {
+    const root = app();
+
+    write(root, svc('node_modules/@acme/svc', './good.js'));
+    const { run, questions } = counting(root);
+
+    expect(start(root, run)).toMatchObject({ regenerated: true, files: ['good'] });
+    expect(start(root, run)).toMatchObject({ regenerated: false });
+    expect(questions()).toBe(0);
+  });
+
+  it('asks once for each subpath in a generation', () => {
+    const root = app();
+
+    write(root, {
+      ...svc('node_modules/@acme/svc', { '.': CUSTOM, './extra': { custom: './extra.js', default: 'b.js' } }),
+      'node_modules/@acme/svc/extra.js': module('extra', 'export class Extra {}\nexport class Other {}\n'),
+      // Two classes with a parameter each: every one walks the subpaths again.
+      'node_modules/@acme/svc/extra.d.ts': `import { SvcProvider } from './good.js';
+export declare class Extra { constructor(provider: SvcProvider); }
+export declare class Other { constructor(provider: SvcProvider); }
+`,
+    });
+    const { run, questions } = counting(root);
+
+    expect(start(root, run)).toMatchObject({ regenerated: true, files: ['good'] });
+    expect(questions()).toBe(2);
+    expect(start(root, run)).toMatchObject({ regenerated: false });
+    expect(questions()).toBe(4);
+  });
+});
+
+describe('askNode', { timeout: 60_000 }, () => {
+  /** Runs `code` as a module of an app, with `askNode` in scope; it prints one JSON line. */
+  function asked(files: Files, code: string): unknown {
+    const root = realpathSync(tempDir('marmeon-ask-node-'));
+
+    write(root, {
+      'package.json': { name: 'app', type: 'module' },
+      ...files,
+      'ask.mjs': `import { registerHooks } from 'node:module';
+const { askNode } = await import(${JSON.stringify(sourceUrl('ask-node.ts'))});
+const root = ${JSON.stringify(root)};
+${code}`,
+    });
+
+    return JSON.parse(node(root, [join(root, 'ask.mjs')]));
+  }
+
+  const packages: Files = {
+    'node_modules/p/package.json': { name: 'p', type: 'module', exports: { custom: './a.js', default: './b.js' } },
+    'node_modules/p/a.js': '',
+    'node_modules/p/b.js': '',
+  };
+
+  it('answers after a hook registered later', () => {
+    const answers = asked(
+      packages,
+      `const before = askNode('p', root).url.split('/').pop();
+registerHooks({ resolve: (specifier, context, next) => next(specifier, { ...context, conditions: [...context.conditions, 'custom'] }) });
+console.log(JSON.stringify([before, askNode('p', root).url.split('/').pop()]));`,
+    );
+
+    expect(answers).toEqual(['b.js', 'a.js']);
+  });
+
+  it('leaves no hook behind', () => {
+    const answers = asked(
+      packages,
+      `const out = [askNode('p', root).url.split('/').pop(), import.meta.resolve('marmeon:question')];
+out.push(askNode('missing', root).code, import.meta.resolve('marmeon:question'));
+registerHooks({ resolve: (specifier, context, next) => { if (specifier === 'p') throw new Error('no'); return next(specifier, context); } });
+out.push(askNode('p', root).code, import.meta.resolve('marmeon:question'));
+console.log(JSON.stringify(out));`,
+    );
+
+    expect(answers).toEqual([
+      'b.js',
+      'marmeon:question',
+      'ERR_MODULE_NOT_FOUND',
+      'marmeon:question',
+      'undefined',
+      'marmeon:question',
+    ]);
+  });
+});
