@@ -63,6 +63,11 @@ Before you change `server` in `vite.config.ts`, know what the app relies on:
   a client on the network. A page that loads a file from `storage/` through Vite stops working: serve it with a route. An entry
   of your own in `server.fs.deny` is added to the list. A symlink elsewhere in the app that points into `storage/` is still
   served, so do not create one. Tests and builds are unchanged.
+- **Server files.** The dev server answers a request for a [server file](#server-files-among-the-assets) with a 403, whatever
+  `server.fs` says, and fails a module request for one with an error in the overlay. `!glob` takes a file out. A file in
+  `publicDir` with the same path as a server file, such as `public/config/data.json` beside `config/data.json`, is refused
+  in development too, so give one of them another name. A server file that a style sheet names in `url()` with `?inline`, or
+  pulls in with `@import`, reaches the browser; `marmeon build` refuses the first.
 - **Styles and the policy.** The stylesheets the client entry imports are linked in development with a `<link>` to the
   app's own origin that carries the response's CSP nonce; the `<style>` elements Vite adds later carry it too. A
   Content-Security-Policy with `styleSrc: ["'self'", NONCE]` therefore holds in development too. The
@@ -353,7 +358,8 @@ the opening parenthesis skips the line.
 
 A server file is a file that the table above or your own list matches. `marmeon build` refuses one that it would write to the
 browser's assets, however your code named it: `url()` in a style sheet, `<img src>` in `index.html`, any spelling of `new URL()`.
-A worker's build is checked too, and the SSR build is not, because nothing serves its assets. A path counts under its own name
+A worker's build is checked too, and the SSR build is not, because nothing serves its assets. `marmeon dev` refuses a request
+for such a file, and `!glob` takes a file out there too, see [the dev server](#the-dev-server). A path counts under its own name
 and under the name of the file it opens, so a link in a client folder to a server file is refused. So is a name in another
 letter case on a file system that ignores case. A server folder or file that is itself a link has a limit, see
 [What the checks miss](#what-the-checks-miss).
@@ -386,9 +392,10 @@ Vite publishes every file of [`publicDir`](https://vite.dev/config/shared-option
 
 ### What the checks miss
 
-- `marmeon dev` checks no asset beyond the import check. It serves a server file that `url()` or `<img src>` names, and only the
-  build refuses it.
-- `publicDir` is checked once, when `marmeon build` or `marmeon dev` starts, so what is added later is not seen.
+- `marmeon dev` checks no output. It refuses a request for a server file, but a server file that a style sheet names in
+  `url()` with `?inline`, or pulls in with `@import`, reaches the browser there.
+- `publicDir` is checked as a whole once, when `marmeon build` or `marmeon dev` starts. The dev server still refuses a request
+  for a server file added to it later; the build checks again.
 - CSS that `@import`, a preprocessor's `@use`, or `composes … from` and `@value … from` in CSS Modules pull into a style sheet
   is not refused.
 - A plugin's asset is seen only when its `originalFileName` names the server file, and when it is emitted before this check.
@@ -397,7 +404,8 @@ Vite publishes every file of [`publicDir`](https://vite.dev/config/shared-option
 - With `?inline`, a server file that only its name makes one (such as `*Repository.ts`) is not seen in a folder that can be
   entered but not listed.
 - A server folder or file that is itself a link, such as `modules/billing/jobs -> ../../shared`: Vite follows the link before
-  the checks see the path. Name the real folder in `serverModules` too. A target outside the app cannot be named.
+  the checks see the path. Name the real folder in `serverModules` too. A target outside the app cannot be named. The dev server
+  still refuses a request that names the file by its path in the server folder.
 
 ### Server folders of your own
 

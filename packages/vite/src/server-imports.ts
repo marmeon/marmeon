@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { dirname, matchesGlob, resolve as resolvePath } from 'node:path';
+import type { ServerModule } from '@marmeon/core/internal';
 import { parseSync } from 'oxc-parser';
 import type { Plugin, ResolvedConfig } from 'vite';
 import { readings, serverCode, type ServerCode } from './server-code.ts';
@@ -55,6 +56,20 @@ interface State {
   readonly reached: Set<string>;
   /** Which client module first imported a module: the chain in the message. */
   readonly parents: Map<string, string>;
+}
+
+/** The error for a server file the browser loads: in the transform, and where the dev server is asked for the file. */
+export function refusal(rel: string, server: ServerModule, importers: readonly string[], id: string): Error {
+  const by = importers.length > 0 ? ` (imported by ${importers.join(', ')})` : '';
+  const message = `[marmeon] ${rel} — ${server.what} is server code, and the browser loads it${by}: whatever loads it bundles it into the browser. Import it on the server only; if the browser needs a value from it, move that value into a module both sides import.`;
+
+  // Vite appends the source of the module being transformed (`pluginCode`) to an error it formats itself, and sends it to
+  // the browser's overlay. An error that carries its own `pluginCode`, plugin and id goes through unchanged.
+  return Object.assign(new Error(message), {
+    plugin: 'marmeon:server-imports',
+    id,
+    pluginCode: '(source withheld: server code)',
+  });
 }
 
 /**
@@ -168,18 +183,8 @@ export function serverImports(options: ServerImportsOptions): Plugin {
           const importers = [...(environment?.moduleGraph?.getModuleById(id)?.importers ?? [])].map(
             (node) => node.id ?? node.url,
           );
-          const by = importers.length > 0 ? ` (imported by ${importers.map(judge.shown).join(', ')})` : '';
-          const message = `[marmeon] ${hit.rel} — ${hit.server.what} is server code, and the browser loads it${by}: whatever loads it bundles it into the browser. Import it on the server only; if the browser needs a value from it, move that value into a module both sides import.`;
 
-          // Vite appends the source of the module being transformed (`pluginCode`) to an error it formats itself, and sends it to
-          // the browser's overlay. An error that carries its own `pluginCode`, plugin and id goes through unchanged.
-          this.error(
-            Object.assign(new Error(message), {
-              plugin: 'marmeon:server-imports',
-              id,
-              pluginCode: '(source withheld: server code)',
-            }),
-          );
+          this.error(refusal(hit.rel, hit.server, importers.map(judge.shown), id));
         }
       }
 
