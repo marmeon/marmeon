@@ -149,9 +149,12 @@ const GUARD_DEPTH = 20;
 class Scope {
   readonly parent: Scope | undefined;
   readonly bindings = new Map<string, Binding>();
+  /** Whether what it declares is evaluated once, with the module: a top-level block is, a function or loop body is not. */
+  readonly once: boolean;
 
-  constructor(parent?: Scope) {
+  constructor(parent?: Scope, once = true) {
     this.parent = parent;
+    this.once = once;
   }
 
   lookup(name: string): Binding | undefined {
@@ -481,7 +484,7 @@ export function collectRouteReferences(
       case 'FunctionDeclaration':
       case 'FunctionExpression':
       case 'ArrowFunctionExpression': {
-        inner = new Scope(scope);
+        inner = new Scope(scope, runsOnce(ancestors));
         if (current.type === 'FunctionExpression' && current.id) inner.bindings.set(current.id.name, { kind: 'other' });
         for (const param of current.params as Node[]) declarePattern(param, inner);
         if (current.body?.type === 'BlockStatement') {
@@ -497,11 +500,11 @@ export function collectRouteReferences(
 
       case 'BlockStatement':
       case 'StaticBlock':
-        inner = new Scope(scope);
+        inner = new Scope(scope, runsOnce(ancestors));
         declareStatements(current.body, inner);
         break;
       case 'SwitchStatement':
-        inner = new Scope(scope);
+        inner = new Scope(scope, runsOnce(ancestors));
         declareStatements(
           (current.cases as Node[]).flatMap((entry) => entry.consequent as Node[]),
           inner,
@@ -510,7 +513,7 @@ export function collectRouteReferences(
       case 'ForStatement':
       case 'ForInStatement':
       case 'ForOfStatement': {
-        inner = new Scope(scope);
+        inner = new Scope(scope, runsOnce(ancestors));
         const head = (current.init ?? current.left) as Node | null;
 
         if (head?.type === 'VariableDeclaration') declareStatements([head], inner);
@@ -518,7 +521,7 @@ export function collectRouteReferences(
       }
 
       case 'CatchClause':
-        inner = new Scope(scope);
+        inner = new Scope(scope, runsOnce(ancestors));
         if (current.param) declarePattern(current.param, inner);
         break;
       case 'CallExpression':
@@ -730,9 +733,9 @@ const either = (a: Names, b: Names): Names => ({ names: [...a.names, ...b.names]
 const readAt = (before: number, cells: readonly Cell[]): readonly Cell[] =>
   cells.map((cell) => (cell.before === undefined ? { ...cell, before } : cell));
 
-/** The cells as `binding` read them: a module's top-level `const` is evaluated once, at its place. */
+/** The cells as `binding` read them: a `const` that is evaluated once read them at its place. */
 function readBy(binding: { readonly scope: Scope; readonly init: Node | undefined }, cells: readonly Cell[]): readonly Cell[] {
-  return binding.scope.parent ? cells : readAt(binding.init!.end, cells);
+  return binding.scope.once ? readAt(binding.init!.end, cells) : cells;
 }
 
 /** The keys a member access names, if they are written out. */
@@ -761,6 +764,31 @@ function tableBinding(binding: ConstBinding): ConstBinding | undefined {
   }
 
   return undefined;
+}
+
+/** Whether `node` is a list itself and no copy of it: a name for it, also through methods that return their list. */
+function isSameList(node: Node, scope: Scope, depth: number): boolean {
+  if (depth > GUARD_DEPTH) return false;
+  const expression = unwrap(node);
+
+  if (expression.type === 'ChainExpression') return isSameList(expression.expression, scope, depth + 1);
+  if (expression.type === 'Identifier') {
+    const binding = scope.lookup(expression.name);
+
+    if (binding?.kind !== 'const' || !binding.init) return false;
+
+    return tableBinding(binding) !== undefined || isSameList(binding.init, binding.scope, depth + 1);
+  }
+
+  if (expression.type !== 'CallExpression') return false;
+  const callee = unwrap(expression.callee);
+
+  return (
+    callee.type === 'MemberExpression' &&
+    !callee.computed &&
+    RETURNS_ITSELF.has(callee.property.name) &&
+    isSameList(callee.object, scope, depth + 1)
+  );
 }
 
 /** What runs later than the module that holds it. */
@@ -979,7 +1007,10 @@ function takenFrom(node: Node, scope: Scope, many: boolean, depth: number): Name
         if (many && binding.altered) return undefined;
         const taken = takenFrom(binding.init, binding.scope, many, depth + 1);
 
-        return taken && { names: taken.names, cells: readBy(binding, taken.cells) };
+        // `const part = P.sort()` is `P`, so it reads nothing at its place.
+        if (!taken || isSameList(binding.init, binding.scope, depth + 1)) return taken;
+
+        return { names: taken.names, cells: readBy(binding, taken.cells) };
       }
 
       const literal = unwrap(owner.init!);

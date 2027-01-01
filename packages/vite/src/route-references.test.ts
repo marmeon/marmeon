@@ -1116,6 +1116,21 @@ describe('collectRouteReferences — changed flat tables', () => {
       expect(follow(list, code, 'O[i]')).toEqual(collects(['n.a', 'n.b', 'n.c']));
     });
 
+    it.each([
+      ['sort', 'P.sort()'],
+      ['sort and reverse', 'P.sort().reverse()'],
+    ])('as the list is now under the name %s returns', (_label, call) => {
+      const code = `const P = ['n.c'];\nconst part = ${call};\nP.push('n.d');\nO.push(...part);`;
+
+      expect(follow(list, code, 'O[i]')).toEqual(collects(['n.a', 'n.b', 'n.c', 'n.d']));
+    });
+
+    it('as the other list was for a sorted copy', () => {
+      const code = "const P = ['n.c'];\nconst part = P.slice().sort();\nP.push(f());\nO.push(...part);";
+
+      expect(follow(list, code, 'O[i]')).toEqual(collects(['n.a', 'n.b', 'n.c']));
+    });
+
     it('brings the names of another list, the written ones too', () => {
       expect(follow(list, "const P = ['n.c'];\nP.push('n.d');\nO.push(P.shift());", 'O[i]')).toEqual(
         collects(['n.a', 'n.b', 'n.c', 'n.d']),
@@ -1179,6 +1194,42 @@ describe('collectRouteReferences — changed flat tables', () => {
       expect(names).toEqual([]);
       expect(problems).toHaveLength(1);
       expect(problems[0]).toContain('A member it reads is written at line 4 with a value the build cannot read');
+    });
+  });
+
+  it('fails on an unreadable value added to a list under the name `sort` returns', () => {
+    const code = "const P = ['n.c'];\nconst part = P.sort();\nP.push(f());\nO.push(...part);";
+    const { names, problems } = follow(list, code, 'O[i]');
+
+    expect(names).toEqual([]);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('A member it reads is written at line 5 with a value the build cannot read: `P.push(f())`.');
+  });
+
+  describe('a `const` in a block is read once where the block runs once', () => {
+    const body = 'const d = K.k; K.k = f(); P = () => useAction(d);';
+    const block = (code: string) => read(`${object}\nlet P;\n${code}\nexport { P };`);
+
+    it.each([
+      ['a block', `{ ${body} }`],
+      ['an `if`', `if (x) { ${body} }`],
+      ['a static block', `class C { static { ${body} } }`],
+    ])('in %s', (_label, code) => {
+      expect(block(code)).toEqual(collects(['n.a']));
+    });
+
+    it.each([
+      ['a `for` loop', `for (;;) { ${body} }`],
+      ['a `for…in` loop', `for (const key in o) { ${body} }`],
+      ['a `for…of` loop', `for (const item of o) { ${body} }`],
+      ['a `while` loop', `while (more) { ${body} }`],
+      ['a `do…while` loop', `do { ${body} } while (more);`],
+    ])('not in %s: the later write counts', (_label, code) => {
+      const { names, problems } = block(code);
+
+      expect(names).toEqual([]);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain('A member it reads is written at line 4 with a value the build cannot read: `K.k = f()`.');
     });
   });
 
