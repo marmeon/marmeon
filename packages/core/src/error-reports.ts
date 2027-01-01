@@ -322,7 +322,7 @@ export class ErrorReports {
 
   /** Once per failing report: the reporter's own failure is never reported again. */
   #failed(Reporter: ErrorReporterClass, failure: unknown): void {
-    const { name, message } = asError(failure);
+    const { name, message } = asError(shownFor(failure) ?? failure);
 
     guardedLog(() =>
       this.#logger.warn(`Error reporter ${identifier(Reporter.name)} failed: ${this.#redactor.text(message)}`, {

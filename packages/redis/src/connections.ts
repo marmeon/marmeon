@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Redactor, type Logger } from '@marmeon/core';
-import { guardedLog, maskUrlPasswords } from '@marmeon/core/internal';
+import { guardedLog, maskUrlPasswords, shownFor } from '@marmeon/core/internal';
 
 /** Where a connection points: `redis://[[user]:password@]host[:port][/db]` (`rediss://` for TLS), and the prefix of its keys. */
 export interface RedisConnectionOptions {
@@ -299,7 +299,9 @@ export class RedisConnection {
       let text: string;
 
       try {
-        text = error instanceof Error ? String(error.message) : String(error);
+        const shown = shownFor(error) ?? error;
+
+        text = shown instanceof Error ? String(shown.message) : String(shown);
       } catch {
         text = Object.prototype.toString.call(error);
       }

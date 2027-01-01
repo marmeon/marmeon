@@ -409,6 +409,22 @@ describe('ErrorReports — a reporter that misbehaves', () => {
     }
   }
 
+  it('warns with what stands for the error a reporter threw', async () => {
+    const error = new Error('got payload-secret-77');
+
+    showInstead(error, new Error('left out'));
+    class Passing implements ErrorReporter {
+      report(): void {
+        throw error;
+      }
+    }
+    const { errorReports, logger } = setup(Passing);
+
+    errorReports.report(new Error('x'), request);
+    await settle();
+    expect(logger.warnings).toEqual(['Error reporter Passing failed: left out']);
+  });
+
   it('does not stop the next reporter, and warns once per reporter and report', async () => {
     const { errorReports, logger } = setup(Throwing, Rejecting, Collecting);
 

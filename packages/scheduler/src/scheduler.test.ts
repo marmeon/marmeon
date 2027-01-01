@@ -4,6 +4,7 @@ import { Cache, CacheServiceProvider, type LockStore } from '@marmeon/cache';
 import { CACHE_MIGRATION, MemoryStore, StoreCache } from '@marmeon/cache/internal';
 import { CliServiceProvider, DevProcesses, type CommandInput } from 'marmeon';
 import { CommandRegistry } from 'marmeon/internal';
+import { showInstead } from '@marmeon/core/internal';
 import {
   Clock,
   createApplication,
@@ -2276,6 +2277,28 @@ describe('events', () => {
       }),
     );
     await app.shutdown();
+  });
+
+  it('logs what stands for the error of a tick, not the error itself', async () => {
+    const error = new Error('got payload-secret-77');
+
+    showInstead(error, new Error('left out'));
+    const exceptions: unknown[] = [];
+    const log = { error: (_message: string, context: { exception: unknown }) => void exceptions.push(context.exception) };
+    const stop = new AbortController();
+    const failing = { tick: () => Promise.reject(error) } as unknown as Scheduler;
+
+    const clock = new TestClock();
+    let sleeps = 0;
+
+    await new ScheduleWorker(failing, clock, log as unknown as Logger, new Redactor()).run({
+      signal: stop.signal,
+      sleep: async (ms) => {
+        if (++sleeps > 1) stop.abort();
+        clock.travel({ milliseconds: ms });
+      },
+    });
+    expect(exceptions).toEqual(['Error: left out']);
   });
 
   it("masks a task's name in every line about its run and in the task field: running, done, failed, caught up, skipped", async () => {

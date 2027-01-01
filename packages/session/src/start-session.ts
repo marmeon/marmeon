@@ -1,5 +1,6 @@
 import type { LockLease } from '@marmeon/cache/internal';
 import { Container, Logger, Redactor } from '@marmeon/core';
+import { shownFor } from '@marmeon/core/internal';
 import { DOCUMENT_HEADER, LOCATION_HEADER, ParentRequest, ReadOnly, SUBMIT_HEADER } from '@marmeon/http/internal';
 import { HttpError, type HttpContext, type Next } from '@marmeon/router';
 import { SessionConfig, sessionCookieName } from './config.ts';
@@ -367,7 +368,7 @@ export class StartSession {
     try {
       const redactor = this.#container.has(Redactor) ? this.#container.make(Redactor) : new Redactor();
 
-      this.#warn(message, { exception: redactor.text(String(error)) });
+      this.#warn(message, { exception: redactor.text(String(shownFor(error) ?? error)) });
     } catch {
       // the entry is lost; the effect it reports stands
     }
@@ -427,7 +428,7 @@ export class StartSession {
       // Masked by the app's Redactor: the names its packages add (this one's cookie) count too.
       const redactor = this.#container.has(Redactor) ? this.#container.make(Redactor) : new Redactor();
 
-      this.#warn('Session garbage collection failed', { exception: redactor.text(String(error)) });
+      this.#warn('Session garbage collection failed', { exception: redactor.text(String(shownFor(error) ?? error)) });
     }
   }
 }
