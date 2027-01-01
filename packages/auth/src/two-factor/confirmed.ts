@@ -13,7 +13,7 @@ import {
 import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from '../guard-context.ts';
-import { rememberFormPage } from '../intended.ts';
+import { dropIntendedForJson, rememberFormPage } from '../intended.ts';
 import { APP_MIDDLEWARE_GUARD, type MiddlewareGuard } from '../middleware.ts';
 import { returnsToReferer } from '../referer-page.ts';
 import { markSessionProof, RequestGuard } from '../request-guard.ts';
@@ -40,6 +40,7 @@ export interface ConfirmedSecondFactorOptions<V extends string = string> {
  * its first factor needs only the password — so the setup page stays reachable; use `twoFactor()` to require a factor. A stale
  * session is sent to `verify`; a visit comes back afterwards, a form's request goes to the fallback of the controller that
  * finishes the step, or to the form's page with `returnToReferer`; JSON clients get 403 with `{ error: 'two_factor_unverified' }`.
+ * A refused write of such a client drops a page remembered earlier and remembers none.
  *
  * The methods that change factors refuse the same sessions by themselves; this middleware makes the route say so instead of
  * answering 500. See `docs/two-factor-authentication.md#changing-the-factors`.
@@ -99,7 +100,11 @@ export function confirmedSecondFactorFor(
         )
       )
         return next();
-      if (ctx.expectsJson()) return Response.json({ error: 'two_factor_unverified' }, { status: 403, headers: VARY });
+      if (ctx.expectsJson()) {
+        dropIntendedForJson(ctx.request, this.#session, this.#guard.names.session.intended);
+
+        return Response.json({ error: 'two_factor_unverified' }, { status: 403, headers: VARY });
+      }
 
       return this.#redirect(ctx, options.verify, true);
     }

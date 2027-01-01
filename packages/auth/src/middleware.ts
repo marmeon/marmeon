@@ -15,7 +15,7 @@ import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from './guard-context.ts';
 import { authenticatedByToken, Gate } from './gate.ts';
-import { formMayChangeIntended, rememberFormPage } from './intended.ts';
+import { dropIntendedForJson, rememberFormPage, writeMayChangeIntended } from './intended.ts';
 import { returnsToReferer } from './referer-page.ts';
 import { refuse } from './guard-stamp.ts';
 import { markNamingMiddleware, markPackageUser, markSessionProof, markTokenMiddleware, RequestGuard } from './request-guard.ts';
@@ -214,7 +214,8 @@ export interface ConfirmedPasswordOptions<N extends string = string> {
  * Sensitive pages ask for the password (or a passkey) again — "sudo mode":
  * `Route.middleware(authenticate()).middleware(confirmedPassword())`. Without a recent confirmation,
  * JSON clients get 423, browsers the confirmation page. Afterwards a visit comes back to its page, a form's request to the fallback of
- * the confirmation's controller, or to the form's page with `returnToReferer`.
+ * the confirmation's controller, or to the form's page with `returnToReferer`. A JSON client's refused write of a signed-in account
+ * drops a page remembered earlier and remembers none.
  */
 export function confirmedPassword<const N extends RouteNameInput = never>(
   options: ConfirmedPasswordOptions<N> = {},
@@ -264,18 +265,24 @@ export function confirmedPasswordFor(
       else this.#request.requireGuard(whose.name, 'confirmedPassword()');
       if (this.#guard.auth().passwordRecentlyConfirmed(maxAgeSeconds)) return next();
 
-      // Asked here, where `afterAuthorize` needs it or the form branch below does, and only once: `answer()` cannot wait for it.
+      const json = ctx.expectsJson();
+      // Asked here, where `afterAuthorize` or a write that may drop the wish needs it, and only once: `answer()` cannot wait for it. A form
+      // with `returnToReferer` decides for a guest too; a JSON write never does.
       const signedIn =
-        afterAuthorize || (!returnToReferer && !ctx.expectsJson() && formMayChangeIntended(ctx.request, this.#session))
+        afterAuthorize || ((json || !returnToReferer) && writeMayChangeIntended(ctx.request, this.#session))
           ? await this.#guard.auth().check()
           : false;
       // A guest is still on the way to the page: without the option their form leaves it.
       const keepsWish = !returnToReferer && !signedIn;
 
-      // What the refusal does (the 423, or the `intended` write and the redirect) happens only when this is the answer.
+      // What the refusal does to the wish, and the 423 or the redirect, happens only when this is the answer.
       const answer = (): Response => {
-        if (ctx.expectsJson())
+        if (json) {
+          if (signedIn) dropIntendedForJson(ctx.request, this.#session, this.#guard.names.session.intended);
+
           return Response.json({ message: 'Password confirmation required.' }, { status: 423, headers: VARY });
+        }
+
         if (ctx.request.method === 'GET' && !this.#session.readOnly && !isPrefetch(ctx.request)) {
           const url = new URL(ctx.request.url);
 

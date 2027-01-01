@@ -704,6 +704,24 @@ describe('security settings', () => {
       .assertRedirect('/settings/security');
   });
 
+  it('an action refused with a 423 does not leave the confirmation to end on a page left unconfirmed before', async () => {
+    const ada = await app.factory(UserFactory).create();
+    const visit = await app
+      .actingAs(ada)
+      .get('/settings/tokens?from=link', { headers: { accept: 'text/html' } })
+      .assertRedirect('/confirm-password');
+    const revoke = await app
+      .withCookie(SESSION, visit.cookie(SESSION)!)
+      .acting()
+      .delete('/settings/tokens/1', { headers: { referer: 'http://localhost/settings/tokens' } })
+      .assertStatus(423);
+
+    await app
+      .withCookie(SESSION, revoke.cookie(SESSION) ?? visit.cookie(SESSION)!)
+      .post('/confirm-password', { form: { password: 'password' } })
+      .assertRedirect('/settings/security');
+  });
+
   it('a fresh sign-in counts as confirmation', async () => {
     const ada = await app.factory(UserFactory).create();
     const login = await app.post('/login', credentialsOf(ada));

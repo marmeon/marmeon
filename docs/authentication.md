@@ -611,7 +611,7 @@ The password alone does not change the factors of an account that has [a second 
 Everyone else goes to `auth.password.confirm`, and after the confirmation back to the page they asked for. A form's
 request has no such page: it ends on the fallback of your confirmation controller, or on [the form's page](#back-to-a-forms-page).
 A JSON client gets
-`423 {"message":"Password confirmation required."}`. `confirmedPassword({ confirmRoute, maxAge, returnToReferer, afterAuthorize })` names another page,
+`423 {"message":"Password confirmation required."}`. Its refused write also drops a page remembered earlier ([why](#a-json-clients-write)). `confirmedPassword({ confirmRoute, maxAge, returnToReferer, afterAuthorize })` names another page,
 another time, a [`Duration`](time.md#spans-of-time) (`{ minutes: 5 }`; a number is seconds), [the page of a form](#back-to-a-forms-page) as the way
 back, or asks only [after the route's checks](#sudo-mode-after-the-checks). The resolved `AuthConfig` carries the
 variables as `passwordTimeoutSeconds`, `resetMinutes`, `resetThrottleSeconds` and `emailChangeThrottleSeconds`; the unit is in the name.
@@ -679,9 +679,9 @@ export default defineRoutes((Route) => {
 
 Whoever may export the note and has not confirmed goes to the confirmation page, and back to the export afterwards. Whoever may not gets the
 403, and a note that does not exist (or that the policy hides with `denyAsNotFound()`) gets the 404, with no confirmation page in between.
-The page the user asked for is remembered, and a form drops an earlier one, only when the confirmation page is the answer, so a
-refused request changes nothing in the session. Once the checks pass, a JSON client (423), a prefetch and a `HEAD` request are
-answered as without the option. The question is still asked before the
+The page the user asked for is remembered, and a form or a JSON client's write drops an earlier one, only when the missing
+confirmation is the answer. A request that the checks refuse changes nothing in the session. Once the checks pass, a JSON client
+(423), a prefetch and a `HEAD` request are answered as without the option. The question is still asked before the
 [hooks](routing.md#after-the-checks), any interceptor, a live validation and the handler, and none of them runs for a user who has not
 confirmed.
 
@@ -763,8 +763,9 @@ Each middleware of a route reads its own option, and the one that turns the form
 turned away twice: the user sends it once more after each step.
 
 - It applies to `POST`, `PUT`, `PATCH` and `DELETE` from a browser. A `GET` still comes back to its own address. A `HEAD`
-  request remembers nothing and a JSON client still gets the 401, 403 or 423, and both leave a page remembered earlier in place: the
-  step that follows ends on that page. A `fetch()` of your own without `Accept: application/json` counts as a form.
+  request remembers nothing and leaves a page remembered earlier in place. A JSON client still gets the 401, 403 or 423, and the
+  option changes nothing for it ([a JSON client's write](#a-json-clients-write)). A `fetch()` of your own without
+  `Accept: application/json` counts as a form.
 - A page counts as this site when its `Referer` is an `http` or `https` address with the same scheme, host and port as the request, its
   path and query together are at most 2048 characters (a longer one counts as no page, so the fallback applies), and, where the browser sends
   `Sec-Fetch-Site`, that header says `same-origin`. A page whose query holds a raw backslash counts as no page either. Behind a proxy, set `SERVER_TRUSTED_PROXIES` so that the app sees the public
@@ -779,6 +780,24 @@ turned away twice: the user sends it once more after each step.
   back to `/`.
 - The path and query of the page stay in the session, as a visited page's do. A page with a secret in its address must not hold such a
   form; see [sending a guest from an open page](#sending-a-guest-from-an-open-page-to-sign-in-and-back) for the same rule.
+
+#### A JSON client's write
+
+An action or a `fetch()` with `Accept: application/json` is not redirected. It gets the 423 or 403, and your page decides what
+follows, such as a link to the confirmation page. When `confirmedPassword()`, `twoFactor()` or `confirmedSecondFactor()` refuses
+such a `POST`, `PUT`, `PATCH` or `DELETE` of a signed-in user, a page remembered earlier is dropped, as for a form. The step that
+follows ends on the fallback of your controller.
+
+- The write itself remembers no page, also with `returnToReferer: true`. A page can send it without a click, and such a request
+  must not decide where a confirmation ends.
+- To bring the user back to the page they are on, put that page behind the same middleware and reload it after the 423 or 403. The
+  reload is a visit, so it is remembered.
+- A refused write in the background, such as an autosave in another tab, drops the page the user is about to confirm for. The
+  confirmation then ends on the fallback.
+- A guest's write, a `GET` or `HEAD` of such a client, a [live validation and an upload](session.md#requests-that-only-read) leave
+  the page in place.
+- A link to the confirmation page still follows a page remembered earlier, unless one of these three middleware refused a write
+  before it. A 423 of a busy [`block()`](session.md#requests-that-must-not-overlap) route or of your own code drops nothing.
 
 #### A guest's form
 

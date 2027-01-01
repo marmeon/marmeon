@@ -11,10 +11,17 @@ type Middleware = new (...args: unknown[]) => {
   handle(ctx: HttpContext, next: () => Promise<Response>): Promise<Response>;
 };
 
+const spies = () => ({ put: vi.fn(), forget: vi.fn(), next: vi.fn(async () => new Response()) });
+
 /** Runs a POST through `middleware` with a stub session; returns the calls the session saw. */
-async function post(middleware: unknown, guard: object, session: Session, headers: Record<string, string>) {
-  const put = vi.fn();
-  const forget = vi.fn();
+async function post(
+  middleware: unknown,
+  guard: object,
+  session: Session,
+  headers: Record<string, string>,
+  json = false,
+  { put, forget, next } = spies(),
+) {
   const instance = new (middleware as Middleware)(
     { names: APP_GUARD_NAMES, ...guard },
     { ...session, get: () => undefined, put, forget },
@@ -22,20 +29,26 @@ async function post(middleware: unknown, guard: object, session: Session, header
     { requireApp() {}, requireGuard() {}, claim() {} },
   );
   const request = new Request('http://localhost/r/form', { method: 'POST', headers });
-  const response = await instance.handle(
-    { request, expectsJson: () => false } as unknown as HttpContext,
-    async () => new Response(),
-  );
+  const response = await instance.handle({ request, expectsJson: () => json } as unknown as HttpContext, next);
 
   return { response, put, forget };
 }
 
-const run = (session: Session, headers: Record<string, string>, options: ConfirmedPasswordOptions = { returnToReferer: true }) =>
+const run = (
+  session: Session,
+  headers: Record<string, string>,
+  options: ConfirmedPasswordOptions = { returnToReferer: true },
+  json = false,
+  check: () => Promise<boolean> = async () => true,
+  calls = spies(),
+) =>
   post(
     confirmedPassword(options),
-    { auth: () => ({ passwordRecentlyConfirmed: () => false, check: async () => true }) },
+    { auth: () => ({ passwordRecentlyConfirmed: () => false, check }) },
     session,
     headers,
+    json,
+    calls,
   );
 
 /** A signed-in user with `factors` second factors, none of them proven. */
@@ -137,6 +150,80 @@ describe('a turned-away form and the session', () => {
         const { response, put, forget } = await post(either, guard, session, referer);
 
         expect(response.status).toBe(303);
+        expect(put).not.toHaveBeenCalled();
+        expect(forget).not.toHaveBeenCalled();
+      }
+    });
+  });
+});
+
+describe('a refused JSON write and the session', () => {
+  const referer = { referer: 'http://localhost/r/page' };
+  const writable = { started: true, readOnly: false };
+  const BOTH = [{ returnToReferer: true }, {}];
+
+  it('forgets the wish and writes none, with the option and without it', async () => {
+    for (const options of BOTH) {
+      const { response, put, forget } = await run(writable, referer, options, true);
+
+      expect(response.status).toBe(423);
+      expect(forget).toHaveBeenCalledWith(KEY);
+      expect(put).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(UNTOUCHABLE)('leaves a session that is %s alone, and asks nobody', async (_state, session) => {
+    for (const options of BOTH) {
+      const check = vi.fn(async () => true);
+      const { response, put, forget } = await run(session, referer, options, true, check);
+
+      expect(response.status).toBe(423);
+      expect(check).not.toHaveBeenCalled();
+      expect(put).not.toHaveBeenCalled();
+      expect(forget).not.toHaveBeenCalled();
+    }
+  });
+
+  it('leaves the wish of a guest, with the option and without it', async () => {
+    for (const options of BOTH) {
+      const { response, put, forget } = await run(writable, referer, options, true, async () => false);
+
+      expect(response.status).toBe(423);
+      expect(put).not.toHaveBeenCalled();
+      expect(forget).not.toHaveBeenCalled();
+    }
+  });
+
+  it('ends with the error when it cannot tell who is signed in', async () => {
+    for (const options of BOTH) {
+      const calls = spies();
+      const down = () => {
+        throw new Error('store down');
+      };
+
+      await expect(run(writable, referer, options, true, down, calls)).rejects.toThrow('store down');
+      expect(calls.put).not.toHaveBeenCalled();
+      expect(calls.forget).not.toHaveBeenCalled();
+      expect(calls.next).not.toHaveBeenCalled();
+    }
+  });
+
+  describe.each(FACTOR_MIDDLEWARE)('%s()', (_name, middleware, back, guard) => {
+    it('forgets the wish and writes none, with the option and without it', async () => {
+      for (const either of [middleware, back]) {
+        const { response, put, forget } = await post(either, guard, writable, referer, true);
+
+        expect(response.status).toBe(403);
+        expect(forget).toHaveBeenCalledWith(KEY);
+        expect(put).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each(UNTOUCHABLE)('leaves a session that is %s alone', async (_state, session) => {
+      for (const either of [middleware, back]) {
+        const { response, put, forget } = await post(either, guard, session, referer, true);
+
+        expect(response.status).toBe(403);
         expect(put).not.toHaveBeenCalled();
         expect(forget).not.toHaveBeenCalled();
       }

@@ -14,7 +14,7 @@ import {
 import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from '../guard-context.ts';
-import { rememberFormPage } from '../intended.ts';
+import { dropIntendedForJson, rememberFormPage } from '../intended.ts';
 import { APP_MIDDLEWARE_GUARD, type MiddlewareGuard } from '../middleware.ts';
 import { returnsToReferer } from '../referer-page.ts';
 import { markSessionProof, RequestGuard } from '../request-guard.ts';
@@ -51,8 +51,8 @@ export interface TwoFactorMiddlewareOptions<S extends string = string, V extends
  * than `maxAge`, 24 hours by default) to `verify`. A visit comes back after `verify`, and after `setup` only if the controller that
  * finishes it calls `redirect().intended()`; a form's request goes to the fallback of the controller that finishes the step, or to
  * the form's page with `returnToReferer`.
- * JSON clients get 403 with `{ error: 'two_factor_required' }` or `{ error: 'two_factor_unverified' }`. Nobody passes by
- * default: whatever is unclear is refused.
+ * JSON clients get 403 with `{ error: 'two_factor_required' }` or `{ error: 'two_factor_unverified' }`. Their refused write drops a
+ * page remembered earlier and remembers none. Nobody passes by default: whatever is unclear is refused.
  *
  * Provided, never installed: nothing in the framework or in a new app adds it to a route. It reads the session, so it belongs
  * to the `web` group; the stateless `api` group has no session and answers 401. See `docs/two-factor-authentication.md#requiring-it`.
@@ -119,7 +119,11 @@ export function twoFactorFor(
     }
 
     #refuse(ctx: HttpContext<Authenticated>, error: 'two_factor_required' | 'two_factor_unverified', route: string): Response {
-      if (ctx.expectsJson()) return Response.json({ error }, { status: 403, headers: VARY });
+      if (ctx.expectsJson()) {
+        dropIntendedForJson(ctx.request, this.#session, this.#guard.names.session.intended);
+
+        return Response.json({ error }, { status: 403, headers: VARY });
+      }
 
       return this.#redirect(ctx, route, true);
     }
