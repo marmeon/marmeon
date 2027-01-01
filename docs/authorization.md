@@ -1031,6 +1031,20 @@ A route behind `OfficeGuard.authenticateToken()` asks policies the same way: a p
 > policies, a `before()` that lets an admin do anything included. A token the user created to read notes then deletes them too.
 > Give every API route that acts an `abilities()` of its own.
 
+### A token's user under another name
+
+A middleware of your own can call `authenticate('api')` inside its `handle()` and pass the token's user on under a name of its own, such as
+`next({ apiUser: user, token })`. On a route that also has `authenticate()`, `ctx.user` then stays the session's user, and the two can be
+different people. Once the token is read, `can()` and the gate judge the token's user, whichever of the two middleware runs first. So a
+policy can allow what only the token's user may do, while `ctx.user` is somebody else. The same holds for the policies of a
+[package guard](authentication.md#authenticating-a-request-with-a-token) when the middleware calls its `authenticateToken()` next to its `authenticate()`.
+
+On such a route, do not act as `ctx.user` because `can()` or the gate said yes. Do one of these instead:
+
+- Let the route accept only one of the two, the session or the token. `ctx.user` is then the user the policies judge.
+- Act as the token's user, `ctx.apiUser` in the example, wherever a policy decided.
+- When the handler has to act as `ctx.user`, refuse the request unless `ctx.user.id` and `ctx.apiUser.id` are the same.
+
 ## Testing
 
 A test signs in as a user with `actingAs()` and asserts the status:

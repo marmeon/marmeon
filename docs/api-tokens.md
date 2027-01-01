@@ -160,6 +160,9 @@ user, a request it would let through fails with A9. The comparison also holds wh
 `authenticate('api')` and passes its user on under another key, such as `next({ apiUser: user, token })`. The check covers the middleware only: in a handler,
 `auth.passwordRecentlyConfirmed()` answers for the session, not for `ctx.user`.
 
+With such a key, `can()` and the gate judge the token's user while `ctx.user` stays the session's. Do not act as `ctx.user` on their
+answer: see [a token's user under another name](authorization.md#a-tokens-user-under-another-name).
+
 ## Abilities
 
 A token carries a list of abilities, strings your app chooses, such as `notes:read`. `abilities(...names)` after

@@ -515,9 +515,9 @@ export class TwoFactorStore extends TwoFactorState {
   /**
    * `db` is the checked connection of the caller, which has the check behind it before its transaction opens.
    *
-   * Two calls for one account leave the codes of one, also when nothing else keeps them apart. Inside a REPEATABLE READ or SERIALIZABLE
-   * transaction of the app on Postgres the snapshot is older than the lock's wait: deleting codes another call replaced ends in a serialization failure, but
-   * codes that call inserted for an account that had none are not seen.
+   * Two calls for one account leave the codes of one, also when nothing else keeps them apart. On Postgres this needs READ COMMITTED,
+   * which `claimTransaction()` sets: at a stricter level the snapshot is older than the lock's wait, and codes another call inserted for an
+   * account that had none are not seen.
    */
   async #replaceCodes(db: Connection<Tables>, userId: AuthUserId, codeHashes: readonly string[]): Promise<void> {
     // Before the delete, so that its snapshot is taken after the wait. Accounts whose hashes collide only wait for each other.
