@@ -111,8 +111,8 @@ Your app can add fields to every entry with a log context source, and the OpenTe
 is bound with already is written once, not twice.
 
 A queue line about a job that is dispatched and not the one running names it `dispatched`, so `job`, `jobId` and `attempt` always
-describe one job. The "Not queued" line adds `unique`, and the warning about a failing `JobQueued` listener adds `dispatchedId`. The
-warning that a `sync` connection ignores a delay carries only `dispatched`.
+describe one job. The warning about a failing `JobQueued` listener adds `dispatchedId`. The "Not queued" line and the warning that a `sync`
+connection ignores a delay carry only `dispatched`.
 
 ## The request log line
 

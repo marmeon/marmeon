@@ -2,7 +2,7 @@ import type { Cache, Lock } from '@marmeon/cache';
 import { durationToSeconds, type Duration, type StandardSchemaV1 } from '@marmeon/core';
 import type { JobRecord, UniqueRecord } from './driver.ts';
 import type { JobMiddleware, JobStatics, SchemaOutput, UniqueDispatchOptions } from './job.ts';
-import { JobKeyLockError, MAX_DELAY_SECONDS, QueueError, type JobRegistry } from './registry.ts';
+import { describeKind, JobKeyLockError, MAX_DELAY_SECONDS, QueueError, type JobRegistry } from './registry.ts';
 import { longTimeout } from './timers.ts';
 
 // Unique jobs, `withoutOverlapping` and `job.once`: locks and markers in the app's cache (@marmeon/cache, an
@@ -309,7 +309,7 @@ export async function runOnce(
   // Two attempts with the same key at once (a claim that expired while its worker still ran): only one runs `fn`.
   const lock = store.lock(`queue:once-lock:${key}`, options.lockSeconds);
 
-  if (!(await lock.get())) throw new JobOnceBusyError(`job.once('${key}') is running in another attempt right now.`);
+  if (!(await lock.get())) throw new JobOnceBusyError('job.once() found its key running in another attempt.');
   const forget = options.locks?.add(lock);
 
   let failed = true;
@@ -370,8 +370,14 @@ export function withoutOverlapping<J extends { readonly schema: StandardSchemaV1
     async handle(context, next) {
       const name = typeof key === 'string' ? key : key(context.payload);
 
-      if (typeof name !== 'string' || name === '')
-        throw new QueueError(`withoutOverlapping() of ${context.job.name} needs a key, not ${JSON.stringify(name)}.`);
+      if (typeof name !== 'string' || name === '') {
+        const got = name === '' ? 'an empty text' : describeKind(name);
+
+        throw new QueueError(
+          `withoutOverlapping() of ${context.job.name} needs a key that is a text that is not empty, not ${got}.`,
+        );
+      }
+
       if (!options.shared) {
         const registry = (context.job as { [JOB_REGISTRY]?: JobRegistry })[JOB_REGISTRY];
         const conflict = registry && keyLockConflict(registry, context.job.name, name, 'overlap');

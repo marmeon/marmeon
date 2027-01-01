@@ -2,20 +2,9 @@ import type { Cache, Limit } from '@marmeon/cache';
 import type { Duration, StandardSchemaV1 } from '@marmeon/core';
 import type { JobMiddleware, SchemaOutput } from './job.ts';
 import { JOB_ATTEMPT_STATE, JOB_RELEASE_UNCOUNTED, JobOnceBusyError, type AttemptState } from './locks.ts';
-import { MAX_DELAY_SECONDS, QueueError, spanSeconds } from './registry.ts';
+import { describeKind, MAX_DELAY_SECONDS, QueueError, spanSeconds } from './registry.ts';
 
 type Limits = Limit | readonly Limit[];
-
-/** What a value is, for a message: its kind only, never the value (it may hold personal data). */
-function kindOf(value: unknown): string {
-  return Array.isArray(value)
-    ? 'a list'
-    : value === null
-      ? 'null'
-      : value === undefined
-        ? 'undefined'
-        : `${typeof value === 'object' ? 'an' : 'a'} ${typeof value}`;
-}
 
 /**
  * Job middleware: at most `limit.maxAttempts` attempts per window and key, across all workers (a counter in the app's cache). An attempt
@@ -142,11 +131,11 @@ export function throttleExceptions<J extends { readonly schema: StandardSchemaV1
   options: ThrottleExceptionsOptions<SchemaOutput<J['schema']>>,
 ): JobMiddleware<SchemaOutput<J['schema']>> {
   if (typeof options !== 'object' || options === null)
-    throw new QueueError(`throttleExceptions() takes an options object ({ allow, decay }), not ${kindOf(options)}.`);
+    throw new QueueError(`throttleExceptions() takes an options object ({ allow, decay }), not ${describeKind(options)}.`);
   const { allow, by, when } = options;
 
   if (typeof allow !== 'number' || !Number.isSafeInteger(allow) || allow < 1)
-    throw new QueueError(`throttleExceptions(): allow is a whole number of errors, 1 or more, not ${kindOf(allow)}.`);
+    throw new QueueError(`throttleExceptions(): allow is a whole number of errors, 1 or more, not ${describeKind(allow)}.`);
   const raw = spanSeconds(options.decay);
   // A duration in fractions of a minute or hour (`{ minutes: 4.1 }`) is a float a hair off its whole seconds: rounded to the millisecond first.
   const decay = raw === undefined ? undefined : Math.round(raw * 1000) / 1000;
@@ -155,10 +144,12 @@ export function throttleExceptions<J extends { readonly schema: StandardSchemaV1
     throw new QueueError(`throttleExceptions(): decay is whole seconds from 1 to ${MAX_DELAY_SECONDS} (or a duration of them).`);
   if (by !== undefined && typeof by !== 'function' && (typeof by !== 'string' || by === ''))
     throw new QueueError(
-      `throttleExceptions(): by is a text that is not empty, or a function of the payload that returns one, not ${kindOf(by)}.`,
+      `throttleExceptions(): by is a text that is not empty, or a function of the payload that returns one, not ${describeKind(by)}.`,
     );
   if (when !== undefined && typeof when !== 'function')
-    throw new QueueError(`throttleExceptions(): when is a function of the error that returns a boolean, not ${kindOf(when)}.`);
+    throw new QueueError(
+      `throttleExceptions(): when is a function of the error that returns a boolean, not ${describeKind(when)}.`,
+    );
 
   return {
     async handle(context, next) {
@@ -168,7 +159,7 @@ export function throttleExceptions<J extends { readonly schema: StandardSchemaV1
       // Only a `by` that is missing from the options means one counter for the job: a function that answers nothing never falls back to it.
       if (by !== undefined && (typeof given !== 'string' || given === ''))
         throw new QueueError(
-          `The by of throttleExceptions() for ${name} must give a text that is not empty, not ${kindOf(given)}.`,
+          `The by of throttleExceptions() for ${name} must give a text that is not empty, not ${describeKind(given)}.`,
         );
       const state = (context.job as unknown as { [JOB_ATTEMPT_STATE]?: AttemptState })[JOB_ATTEMPT_STATE];
       // A job name has no `/` and the window is a number, so the key of one job never reads as the key of another.
@@ -180,7 +171,7 @@ export function throttleExceptions<J extends { readonly schema: StandardSchemaV1
       // Fails closed: an answer that is no count would compare as "not open" and let the job run past a breaker that was not read.
       if (count !== undefined && count !== null && (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0))
         throw new QueueError(
-          `The cache did not answer the counter of throttleExceptions() with a count, but with ${kindOf(count)}.`,
+          `The cache did not answer the counter of throttleExceptions() with a count, but with ${describeKind(count)}.`,
         );
       if (typeof count === 'number' && count >= allow) {
         const release = (context.job as unknown as { [JOB_RELEASE_UNCOUNTED]?: (delay: number, reason: 'throttled') => void })[
@@ -251,7 +242,7 @@ async function countError(
 
     if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 1)
       throw new QueueError(
-        `The cache did not answer the counter of throttleExceptions() with a count of 1 or more, but with ${kindOf(total)}.`,
+        `The cache did not answer the counter of throttleExceptions() with a count of 1 or more, but with ${describeKind(total)}.`,
       );
   } catch (failure) {
     // The job's own error stays untouched; the failure of the cache goes to the worker's log.
@@ -279,7 +270,7 @@ export function skipUnless<J extends { readonly schema: StandardSchemaV1 } = { r
 
 function skipping<P>(name: string, condition: (payload: P) => boolean | Promise<boolean>, skipWhen: boolean): JobMiddleware<P> {
   if (typeof condition !== 'function')
-    throw new QueueError(`${name} takes a function of the payload that returns a boolean, not ${kindOf(condition)}.`);
+    throw new QueueError(`${name} takes a function of the payload that returns a boolean, not ${describeKind(condition)}.`);
 
   return {
     async handle(context, next) {
@@ -287,7 +278,9 @@ function skipping<P>(name: string, condition: (payload: P) => boolean | Promise<
 
       // Fails closed: a condition that answers `undefined` (a forgotten return) neither skips nor lets the job run.
       if (typeof met !== 'boolean')
-        throw new QueueError(`The condition of ${name} for ${context.job.name} must return true or false, not ${kindOf(met)}.`);
+        throw new QueueError(
+          `The condition of ${name} for ${context.job.name} must return true or false, not ${describeKind(met)}.`,
+        );
       if (met === skipWhen) {
         context.job.discard(`skipped by ${name}`);
 

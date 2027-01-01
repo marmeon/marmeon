@@ -232,6 +232,15 @@ function: without `async` it throws a `TypeError`. Await a promise inside the re
 async schema. Otherwise the promise stays in the checked data. When it rejects, Node.js ends the process and prints the text of
 the error.
 
+Keys are not encrypted: a `unique` key, and the key of `withoutOverlapping()`, `job.once()`, `rateLimited()` or the `by` of
+`throttleExceptions()`. They name locks, markers and counters in the [cache](cache.md), and a unique key is also stored with
+the job, except with `uniqueUntil: 'expiry'`. The queue's own log lines and error messages leave them out. An error of the
+cache can name its cache key, and your key is part of it: such an error reaches the log and `failed_jobs`,
+[redacted](logging.md#keeping-secrets-out-of-the-log) like any other. The [`queue.dispatch`
+message](observability.md#the-channels) carries the unique key, and the [devtools](devtools.md#what-they-record) record it
+while you develop. A failing `unique` assertion of the queue fake in your tests prints unique keys too. Use an id in a key,
+never a secret or personal data.
+
 ## Writing jobs
 
 ### Generating a job

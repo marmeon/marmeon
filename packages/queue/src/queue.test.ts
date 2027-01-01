@@ -3884,7 +3884,7 @@ describe('a queue log line about a job that is not the running one', () => {
       .finally(() => held.release());
 
     expect(error).toBeInstanceOf(JobOnceBusyError);
-    expect((error as Error).message).toBe(`job.once('${onceKey}') is running in another attempt right now.`);
+    expect((error as Error).message).toBe('job.once() found its key running in another attempt.');
     expect((error as Error).message).not.toContain('again');
   });
 
@@ -3931,11 +3931,11 @@ describe('a queue log line about a job that is not the running one', () => {
     const line = lines.find((entry) => entry.message.startsWith('Released'));
 
     expect(line?.message, JSON.stringify(lines)).toBe(
-      `Released test.once-sync: job.once('${onceKey}') is running in another attempt right now. It runs again in 5s, without using up a try.`,
+      'Released test.once-sync: job.once() found its key running in another attempt. It runs again in 5s, without using up a try.',
     );
   });
 
-  it('masks a secret in the job.once key of that release line', async () => {
+  it('puts nothing of the job.once key into that release line', async () => {
     const { lines, logger } = recorded();
 
     await using application = await app({ cache: true, logger, modules: [{ name: 'test', jobs: [OnceSyncJob] }] });
@@ -3958,8 +3958,8 @@ describe('a queue log line about a job that is not the running one', () => {
     const line = lines.find((entry) => entry.message.startsWith('Released'));
 
     expect(line, JSON.stringify(lines)).toBeDefined();
-    expect(line!.message).not.toContain(token);
-    expect(line!.message).toContain('[redacted]');
+    expect(line!.message).toContain('job.once() found its key running in another attempt.');
+    expect(JSON.stringify(lines)).not.toContain(token);
   });
 
   it.each([
