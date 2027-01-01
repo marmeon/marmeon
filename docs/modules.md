@@ -316,6 +316,11 @@ It also writes it again when Node no longer answers as it did for a file that di
 It also writes it once more when a provider of the manifest is no longer a class, which can mean the list is out of date; only if the fresh list still names it does the app stop with `K7`.
 `marmeon build` writes the production list.
 
+The file also [serves a start under `--no-require-module`, `--no-addons` or `--permission`](package-development.md#injected-classes). Under these
+flags the app cannot write the file again. Run `marmeon build` (or `marmeon discover`) without them, with the packages the start has. When you remove
+a package after the build, such as a development dependency, run `marmeon discover` again without the flag. `--permission` also needs its grants, such
+as `--allow-fs-read` and `--allow-net`.
+
 The file is data and is never imported, so rewriting it restarts no development server. Git ignores `.marmeon/`.
 
 ### A read-only `.marmeon/`

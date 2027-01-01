@@ -65,6 +65,7 @@ try {
     const conditions = mode === 'plain' ? runtimeConditions([], '') : undefined;
     const result = await loadDiscoveredPackages({ root, conditions });
     out.regenerated = result.regenerated;
+    out.warning = result.warning;
     out.files = result.providers.map((provider) => provider.file);
     try {
       const mine = await import(pathToFileURL(join(root, 'app.mjs')).href);
@@ -82,6 +83,7 @@ console.log(JSON.stringify(out));
 
 interface Out {
   readonly regenerated?: boolean;
+  readonly warning?: string;
   readonly files?: readonly string[];
   readonly same?: boolean | string;
   readonly error?: string;
@@ -484,6 +486,25 @@ export declare class Dep { constructor(third: Third); }
     expect(manifest(root).asked).toEqual([{ from: dep, specifier: '@acme/dep/extra', file: `${dep}/extra.js` }]);
   });
 
+  it('keeps a package a hook makes valid in the list for a start under a flag', () => {
+    const root = app({ '@acme/svc': '1.0.0', '@acme/other': '1.0.0' });
+    const other = svc('node_modules/@acme/other', CUSTOM, { name: '@acme/other' });
+
+    write(root, {
+      ...svc('node_modules/@acme/svc', { 'module-sync': './good.js', default: './b.js' }),
+      ...other,
+      'app.mjs': "export { SvcProvider } from '@acme/svc';\nexport { SvcProvider as Other } from '@acme/other';\n",
+    });
+    expect(start(root, { ...custom(root), mode: 'build' })).toEqual({ loaded: [] });
+    const flags = ['--no-require-module', ...custom(root).flags!];
+    const out = start(root, { flags });
+
+    expect(out).toMatchObject({ regenerated: false, files: expect.arrayContaining(['b', 'good']), same: true });
+    expect(out.warning).toBeUndefined();
+    expect(out.loaded.toSorted()).toEqual(['b', 'good']);
+    expect(start(root, { flags: ['--no-require-module'] })).toEqual({ error: expect.any(String), loaded: [] });
+  });
+
   const supported = (flag: string) => {
     const dir = tempDir('marmeon-ask-node-');
 
@@ -496,6 +517,19 @@ export declare class Dep { constructor(third: Third); }
       return false;
     }
   };
+
+  it('does not take a target as written for a flag set under a config file', ({ skip }) => {
+    skip(!supported('--experimental-config-file'));
+    const root = app();
+    const flags = ['--experimental-config-file=config.json'];
+
+    write(root, { 'config.json': {}, ...svc('node_modules/@acme/svc', { 'module-sync': './good.js', default: 'b.js' }) });
+    expect(start(root, { flags, mode: 'build' })).toEqual({ loaded: [] });
+    const out = start(root, { flags: [...flags, '--no-require-module'] });
+
+    expect(out).toMatchObject({ regenerated: false, files: ['good'] });
+    expect(out.warning).toContain('which Node refuses');
+  });
 
   it.for(['--experimental-config-file', '--config-file', '--experimental-default-config-file'])(
     'refuses a form Node refuses under %s',

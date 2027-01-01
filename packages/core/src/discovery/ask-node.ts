@@ -77,6 +77,8 @@ export interface NodeQuestions {
   question(pkg: PackageInfo, subpath: string): Question;
   answer(question: Question): NodeAnswer | undefined;
   readonly taken: Map<string, TakenEntry>;
+  /** Every package and subpath the generation resolved, by folder and subpath. */
+  readonly resolved?: Map<string, readonly [PackageInfo, string]>;
 }
 
 /**
@@ -89,11 +91,15 @@ function askable(name: string | undefined): name is string {
   return name !== undefined && PACKAGE_NAME.test(name) && !isBuiltin(name);
 }
 
-export function nodeQuestions(from: (pkg: PackageInfo) => string = (pkg) => pkg.dir): NodeQuestions {
+export function nodeQuestions(
+  from: (pkg: PackageInfo) => string = (pkg) => pkg.dir,
+  resolved = new Map<string, readonly [PackageInfo, string]>(),
+): NodeQuestions {
   const answers = new Map<string, NodeAnswer | undefined>();
 
   return {
     taken: new Map(),
+    resolved,
     question(pkg, subpath) {
       const folder = from(pkg);
       const { selfName } = pkg as PackageInfo & { readonly selfName?: string };

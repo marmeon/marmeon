@@ -65,6 +65,9 @@ export function runtimeConditions(
   return [...user, 'node', 'import', ...(moduleSync ? ['module-sync'] : []), ...(addons ? ['node-addons'] : [])];
 }
 
+/** The conditions of Node that a flag removes: `module-sync` (`--no-require-module`) and `node-addons` (`--no-addons`, `--permission`). */
+export const FLAG_CONDITIONS: ReadonlySet<string> = new Set(['module-sync', 'node-addons']);
+
 /** Whether the two lists name the same conditions: only for those of this process does Node's answer say anything. */
 export function sameConditions(a: readonly string[], b: readonly string[]): boolean {
   const left = new Set(a);
@@ -1124,6 +1127,25 @@ function nodeExports(pkg: PackageInfo): unknown {
 }
 
 /**
+ * Whether the `exports` of a package name a condition a flag removes, anywhere the lookup reaches: without one, the flags cannot change
+ * what the package resolves to, because a condition is read only by looking it up in the list.
+ */
+export function namesFlagCondition(pkg: PackageInfo): boolean {
+  const walk = (value: unknown, depth: number): boolean =>
+    typeof value === 'object' &&
+    value !== null &&
+    depth <= MAX_EXPORTS_DEPTH &&
+    Object.entries(value).some(([key, next]) => FLAG_CONDITIONS.has(key) || walk(next, depth + 1));
+
+  try {
+    return walk(nodeExports(pkg), 0);
+  } catch {
+    // An `exports` that cannot be read fails alike under every set of conditions.
+    return false;
+  }
+}
+
+/**
  * Node's `resolvePackageTarget` for a subpath without a pattern: the target, `null` (Node exports nothing), or `undefined` (no condition
  * matched). Without `strict` nothing Node refuses is thrown: the fallback for when Node gave no usable answer.
  */
@@ -1331,6 +1353,23 @@ function fileOfPackage(pkg: PackageInfo, url: string): string | undefined {
   }
 }
 
+/**
+ * What discovery reads for `subpath` under `conditions`: the target, none, or the refusal. A refusal comes with the reading under a config
+ * file, which refuses less: its message does not show every target, and that reading is the one discovery may take as written.
+ */
+export function nodeReading(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string {
+  const read = (execArgv: readonly string[]) => {
+    try {
+      return ['target', selectNodeTarget(pkg, subpath, conditions, execArgv) ?? null];
+    } catch (cause) {
+      return ['refused', cause instanceof Error ? cause.message : String(cause)];
+    }
+  };
+  const strict = read([]);
+
+  return JSON.stringify(strict[0] === 'refused' ? [...strict, ...read(['--config-file'])] : strict);
+}
+
 /** The codes with which Node refuses an `exports` form. */
 const NODE_REFUSALS = new Set([
   'ERR_INVALID_PACKAGE_TARGET',
@@ -1348,8 +1387,8 @@ function unbindable(refusal: ExportsRefusal): ExportsRefusal {
 
 /**
  * The file Node imports for `subpath` of a package (see {@link selectNodeTarget}); refuses a package whose package.json Node refuses to
- * load. A form discovery refuses is asked of Node first, if `conditions` are this process's, and a file taken all the same is noted in
- * `questions.taken`.
+ * load. A form discovery refuses is asked of Node first, if `conditions` are this process's, or differ from them only in the
+ * {@link FLAG_CONDITIONS} and change nothing in the reading; a file taken all the same is noted in `questions.taken`.
  */
 export function resolveNodeEntry(
   pkg: PackageInfo,
@@ -1360,6 +1399,7 @@ export function resolveNodeEntry(
   const { refused } = pkg as PackageInfo & { readonly refused?: string };
 
   if (refused !== undefined) throw new Error(refusalMessage(pkg.name, join(pkg.dir, 'package.json'), refused));
+  questions.resolved?.set(`${pkg.dir}\0${subpath}`, [pkg, subpath]);
   let refusal: ExportsRefusal;
 
   try {
@@ -1371,9 +1411,16 @@ export function resolveNodeEntry(
     refusal = cause;
   }
 
+  const own = runtimeConditions();
+  const unflagged = (list: readonly string[]) => list.filter((condition) => !FLAG_CONDITIONS.has(condition));
+  const flagsOnly = !sameConditions(conditions, own) && sameConditions(unflagged(conditions), unflagged(own));
+
+  // A flag changes what the package resolves to: Node's answer for this process says nothing about the other set.
+  if (flagsOnly && nodeReading(pkg, subpath, own) !== nodeReading(pkg, subpath, conditions)) throw refusal;
   const question = questions.question(pkg, subpath);
-  // Node answers with the conditions of this process, whatever `conditions` says (a build resolves for a start without its flags).
-  const answer = sameConditions(conditions, runtimeConditions()) ? questions.answer(question) : undefined;
+  // Node answers with the conditions of this process, whatever `conditions` says (a build resolves for a start without its flags). Where
+  // only a flag differs and reads the same, its answer stands, and the start under that flag asks again.
+  const answer = flagsOnly || sameConditions(conditions, own) ? questions.answer(question) : undefined;
   const take = (file: string, mark?: string): string => {
     const entry = { ...question, file, ...(mark === undefined ? {} : { answer: mark }) };
 
