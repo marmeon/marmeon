@@ -36,6 +36,7 @@ import {
   distrustReason,
   fileDigest,
   generateManifest,
+  packageFolderRefusal,
   jsEntryOf,
   loadDiscoveredPackages,
   manifestHash,
@@ -1559,6 +1560,54 @@ describe('where discovery looks for packages', () => {
           expect(() => generateManifest({ root, conditions: PROD })).toThrow(K7('pa', '../store/a'));
         },
       );
+
+      it.skipIf(unavailable)('stops the start for a package listed only in devDependencies', () => {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+        const root = stored(top);
+
+        write(root, { name: 'app', type: 'module', devDependencies: { pa: '1.0.0' } });
+        expect(listed(root)).toEqual(['pa']);
+        open(join(top, 'store/a'));
+        expect(() => generateManifest({ root, conditions: PROD })).toThrow(K7('pa', '../store/a'));
+      });
+
+      it.skipIf(unavailable)('packageFolderRefusal gives the error the start throws, and none for a vetted folder', () => {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+        const root = stored(top);
+        const dir = join(top, 'store/a/node_modules/pa');
+
+        expect(packageFolderRefusal('pa', dir, root)).toBeUndefined();
+        open(join(top, 'store/a'), 0o1777);
+        expect(packageFolderRefusal('pa', dir, root)).toBeUndefined();
+        open(join(top, 'store/a'));
+        let thrown: unknown;
+
+        try {
+          generateManifest({ root, conditions: PROD });
+        } catch (error) {
+          thrown = error;
+        }
+
+        expect(packageFolderRefusal('pa', dir, root)?.message).toBe((thrown as Error).message);
+        expect((thrown as Error).message).toMatch(K7('pa', '../store/a'));
+      });
+
+      it.skipIf(unavailable)('packageFolderRefusal trusts up to the workspace of the app, not only the app folder', () => {
+        const ws = join(realpathSync(tempDir('marmeon-bounded-')), 'ws');
+        const root = join(ws, 'apps/web');
+        const inPackages = join(ws, 'packages/x');
+        const inModules = join(ws, 'node_modules/y');
+
+        write(root, { name: 'app' });
+        write(inPackages, { name: '@acme/x' });
+        write(inModules, { name: 'y' });
+        writeFileSync(join(ws, 'pnpm-workspace.yaml'), '');
+        writeFileSync(join(ws, 'pnpm-lock.yaml'), '');
+        open(join(ws, 'packages'));
+        open(inModules);
+        expect(packageFolderRefusal('@acme/x', inPackages, root)?.message).toMatch(K7('@acme/x', '../../packages'));
+        expect(packageFolderRefusal('y', inModules, root)).toBeUndefined();
+      });
 
       it.skipIf(unavailable)('stops the start when the folder of the package itself is open', () => {
         const top = realpathSync(tempDir('marmeon-bounded-'));

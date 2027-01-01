@@ -1416,3 +1416,144 @@ describe('the database line of the tinker banner', () => {
     );
   });
 });
+
+describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'a package of the app in a folder discovery would not load from',
+  () => {
+    const open = (dir: string) => {
+      chmodSync(dir, 0o777);
+      onTestFinished(() => chmodSync(dir, 0o755));
+    };
+
+    /**
+     * An app at `<top>/app` that lists `@marmeon/<name>`, installed by `place`. Its entry writes `marker` when it runs and exports
+     * `entry`, a class the test binds without importing the package.
+     */
+    async function fixture(
+      name: 'queue' | 'database',
+      entry: 'Queue' | 'Connections',
+      place: 'above' | 'linked' | 'inside',
+      options: { open: boolean; discover?: boolean },
+    ) {
+      const top = realpathSync(tempDir('marmeon-tinker-folder-'));
+      const root = join(top, 'app');
+      const marker = join(top, 'loaded');
+      const calls: string[] = [];
+      // Named like the export: the banner looks a bound key up by that name.
+      const Bound = { [entry]: class {} }[entry]!;
+      const key = `tinker-folder:${top}`;
+
+      (globalThis as Record<string, unknown>)[key] = Bound;
+      mkdirSync(root);
+      writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'app', type: 'module', dependencies: { [`@marmeon/${name}`]: '*' } }),
+      );
+      const at = { above: top, linked: join(top, 'store'), inside: root }[place];
+
+      await installOwnPackage(root, name, [], {
+        at,
+        listed: false,
+        code: `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\nexport const ${entry} = globalThis[${JSON.stringify(key)}];\n`,
+      });
+      if (place === 'linked') {
+        mkdirSync(join(root, 'node_modules/@marmeon'), { recursive: true });
+        symlinkSync(join(at, 'node_modules/@marmeon', name), join(root, 'node_modules/@marmeon', name), 'dir');
+      }
+
+      if (options.open) {
+        open(place === 'above' ? join(top, 'node_modules') : place === 'linked' ? at : join(root, 'node_modules/@marmeon', name));
+      }
+
+      const app = await createApplication(
+        { root, modules: [], ...(options.discover === false ? { discover: false } : {}) },
+        {
+          env: {},
+          override: (container) =>
+            container.instance(Bound, {
+              transaction: async (callback: () => Promise<unknown>) => {
+                calls.push('transaction');
+
+                return callback();
+              },
+            }),
+        },
+      );
+
+      return { app, marker, calls, Bound };
+    }
+
+    const jobs = (tinker: TinkerSession) => tinker.helpers().find((helper) => helper.name === 'jobs')!;
+
+    const K7 = (label: string, pkg: string, folder: string) =>
+      `[marmeon:K7] ${label} is not available: ${pkg} lies in ${folder}, which everyone can write to: whoever can write there can change the code the app runs, so discovery does not load it. Make the folder readable, writable only by you, and owned by you, root or the owner of the app, or install the package elsewhere.`;
+
+    const refusedJobs = async (place: 'above' | 'linked', discover?: boolean) => {
+      const clean = await fixture('queue', 'Queue', place, { open: false, discover });
+      const usable = new TinkerSession(clean.app);
+
+      await usable.open();
+      expect(existsSync(clean.marker)).toBe(true);
+      expect(jobs(usable).available).toBe(true);
+
+      const { app, marker } = await fixture('queue', 'Queue', place, { open: true, discover });
+      const tinker = new TinkerSession(app);
+
+      await tinker.open();
+      expect(existsSync(marker)).toBe(false);
+      expect(jobs(tinker)).toMatchObject({ available: false, problem: 'unloadable' });
+      expect(() => jobs(tinker).value()).toThrow(
+        new Error(K7('jobs', '@marmeon/queue', place === 'above' ? '../node_modules' : '../store')),
+      );
+    };
+
+    it('never imports a listed package that lies above the workspace in a folder everyone can write to', () =>
+      refusedJobs('above'));
+
+    it('never imports a listed package linked from a folder everyone can write to, with discover: false', () =>
+      refusedJobs('linked', false));
+
+    it('refuses --sandbox for a database package in such a folder, calling no transaction', async () => {
+      const clean = await fixture('database', 'Connections', 'linked', { open: false, discover: false });
+      const usable = new TinkerSession(clean.app, { sandbox: true });
+
+      await usable.open();
+      await usable.close();
+      expect(existsSync(clean.marker)).toBe(true);
+      expect(clean.calls).toEqual(['transaction']);
+
+      const { app, marker, calls } = await fixture('database', 'Connections', 'linked', { open: true, discover: false });
+      const tinker = new TinkerSession(app, { sandbox: true });
+      const refused = await tinker.open().then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      );
+
+      await tinker.close();
+      expect(existsSync(marker)).toBe(false);
+      expect(calls).toEqual([]);
+      expect(refused).toBe(K7('--sandbox', '@marmeon/database', '../store'));
+    });
+
+    it('says in the banner why the bound database of such a folder is not shown', async () => {
+      const { app, marker } = await fixture('database', 'Connections', 'linked', { open: true, discover: false });
+      const tinker = new TinkerSession(app);
+
+      await tinker.open();
+      expect(existsSync(marker)).toBe(false);
+      expect(tinker.databaseWarning()).toBe(
+        "db not shown (@marmeon/database lies in a folder discovery would not load from; make('Connections') may still reach one)",
+      );
+    });
+
+    it('uses a package in an open folder inside the node_modules of the app, as the start does', async () => {
+      const { app, marker } = await fixture('queue', 'Queue', 'inside', { open: true, discover: false });
+      const tinker = new TinkerSession(app);
+
+      await tinker.open();
+      expect(existsSync(marker)).toBe(true);
+      expect(jobs(tinker).available).toBe(true);
+    });
+  },
+);

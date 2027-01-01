@@ -27,6 +27,7 @@ export type { PackageSurface } from './discovery/surface.ts';
 export { belongsTo, isInside, leavesApp } from './discovery/contain.ts';
 export { definingLocations } from './function-source.ts';
 export { findLockfile } from './discovery/trusted-folders.ts';
+export { packageFolderRefusal } from './discovery/discover.ts';
 export {
   findPackage,
   inNodeModules,

@@ -411,7 +411,7 @@ A result that is a promise is awaited. Tab completes the helpers, the names, `re
 as your app's `package.json` lists them, and only when your app's container binds what the package provides. A class or token of
 the same name from anywhere else never stands in for them, and neither does a copy of the package that only another package
 depends on. A helper without its package says what to install. One whose package is installed but cannot be loaded says to
-reinstall it, and one whose provider is listed and installed but not registered says to run `marmeon discover`, or, with `discover: false`, to add its service provider to the app's providers.
+reinstall it, and one whose provider is listed and installed but not registered says to run `marmeon discover`, or, with `discover: false`, to add its service provider to the app's providers. For its helpers, tinker does not import a package from a folder [discovery](modules.md#marmeon-discover) would refuse: the helper is not available and says `K7` with the folder, and `--sandbox` refuses to open. Your app's own files, such as its repositories, still import what they name.
 
 Tinker also knows the jobs of every provider by class name. Such a name never takes the place of another name or of a helper. A repository takes its name back once the repositories are loaded, and an input that writes the name out loads them.
 

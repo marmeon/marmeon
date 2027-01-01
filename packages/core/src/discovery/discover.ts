@@ -1370,6 +1370,19 @@ function untrustedMessage(name: string, bound: LookupBound, untrusted: { at: str
   return `${name} lies in ${shownFolder(bound, untrusted.at)}, ${distrustReason(untrusted.because)}: ${effect}. Make the folder readable, writable only by you, and owned by you, root or the owner of the app, or install the package elsewhere.`;
 }
 
+/**
+ * Why discovery would not load the package `name` from its real folder `dir` for the app at `root`: the K7 error of the start, or
+ * `undefined` when every folder passes. For a command that imports a package itself: ask right before the import, because the start
+ * judges only what it loads itself (a listed package with a `marmeon` field, the home of an injected class), and no listed package
+ * with `discover: false`.
+ */
+export function packageFolderRefusal(name: string, dir: string, root: string): DiscoveryError | undefined {
+  const bound: LookupBound = { app: realRoot(root), limit: workspaceRoot(root) };
+  const untrusted = untrustedPackageFolder(dir, bound);
+
+  return untrusted && new DiscoveryError(untrustedMessage(name, bound, untrusted));
+}
+
 /** Why a folder is not trusted, as the end of a sentence about it: it starts with `which` or `whose`, as in `which everyone can write to`. */
 export function distrustReason(refused: Distrust): string {
   switch (refused.kind) {

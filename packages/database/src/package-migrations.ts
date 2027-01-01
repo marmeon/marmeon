@@ -17,6 +17,7 @@ import {
   belongsTo,
   importPackage,
   isInside,
+  packageFolderRefusal,
   printable,
   resolveNodeEntry,
   runtimeConditions,
@@ -279,7 +280,7 @@ export interface ProviderPackage {
 /**
  * The classes a package exports at its main entry, or why they are unknown. The entry is imported only when it lies in the package (no
  * `..` or `node_modules` segment, and its real path inside the real directory): a package cannot make the reader run another one's code.
- * The callers ask only for a package a declaration points into, or one that lists providers, whose entry the app's boot loads anyway.
+ * The callers ask only for a package a declaration points into, or one that lists providers. A caller that names an app root judges the package's folder first.
  * @internal
  */
 export async function exportedClasses(
@@ -315,7 +316,7 @@ export async function exportedClasses(
   }
 }
 
-/** Whether the app's boot loads the main entry of the package for its providers: `marmeon.providers` lists some. @internal */
+/** Whether the package lists providers, so discovery would load its main entry. @internal */
 export function discoverable(pkg: ProviderPackage): boolean {
   const field = pkg.json.marmeon;
   const providers = typeof field === 'object' && field !== null ? (field as { providers?: unknown }).providers : undefined;
@@ -336,6 +337,16 @@ export function shown(pkg: { dir: string }, root: string, path: string): string 
 }
 
 /**
+ * What is known of the migrations of a package refused for its folder: the `names` its declarations name, and `unknown` when a
+ * directory cannot be taken name by name. Both are empty (`[]`, `false`) when no readable declaration points into the package.
+ * @internal
+ */
+export interface FolderRefused {
+  readonly names: readonly string[];
+  readonly unknown: boolean;
+}
+
+/**
  * Gives each valid declaration to one package: the one with the longest real directory that holds the declaration's directory, by
  * where it really lies and not by the provider that carries the static. It counts for that package only when one of the classes
  * carrying it is exported by the package's main entry: another package's provider cannot claim the directory
@@ -345,17 +356,25 @@ export function shown(pkg: { dir: string }, root: string, path: string): string 
  * {@link readMigrationDirectory} refuses are D21. `unclaimed` are warnings (they never change a result) for declarations whose directory
  * lies in a package that does not claim them, with the reason; `unattributed` are the messages of declarations that cannot be read and that no package exports. `passedOver` are the providers of valid declarations that lie in none of
  * `packages` (the app's own providers, transitive packages): nothing is said about them.
+ *
+ * `app` is the root of the app the packages were looked up for; `undefined` only for a package whose code already runs, which is
+ * not judged. A package whose folder discovery would not load from is an error with code K7 only when its entry would be imported,
+ * which then does not happen. `folderRefused` has those packages, each with its {@link FolderRefused}: file names only, no file
+ * is opened or imported.
  * @internal
  */
 export async function assignMigrations(
   packages: readonly ProviderPackage[],
   declarations: readonly MigrationDeclaration[],
+  app: string | undefined,
 ): Promise<{
   results: Map<ProviderPackage, Result<PackageMigrations | undefined, PackageMigrationsError>>;
   unclaimed: string[];
   unattributed: string[];
   passedOver: string[];
+  folderRefused: Map<ProviderPackage, FolderRefused>;
 }> {
+  const folderRefused = new Map<ProviderPackage, FolderRefused>();
   const results = new Map<ProviderPackage, Result<PackageMigrations | undefined, PackageMigrationsError>>();
   const roots = new Map<ProviderPackage, string>();
 
@@ -404,8 +423,16 @@ export async function assignMigrations(
     // One package that cannot be read does not stop the others.
     try {
       const here = located.get(pkg) ?? [];
-      const exported =
-        here.length > 0 || (unreadable.length > 0 && discoverable(pkg)) ? await exportedClasses(pkg, root) : undefined;
+      const asked = here.length > 0 || (unreadable.length > 0 && discoverable(pkg));
+      const refused = asked && app !== undefined ? packageFolderRefusal(pkg.name, root, app) : undefined;
+
+      if (refused) {
+        results.set(pkg, err({ kind: 'invalid-package-migrations', message: refused.message }));
+        folderRefused.set(pkg, namedMigrations(root, here));
+        continue;
+      }
+
+      const exported = asked ? await exportedClasses(pkg, root) : undefined;
       const exports = (declaration: MigrationDeclaration) =>
         exported !== undefined && 'classes' in exported && declaration.classes.some((Provider) => exported.classes.has(Provider));
       const mine = here.filter((declaration) => {
@@ -435,18 +462,59 @@ export async function assignMigrations(
     if (!placed.has(declaration)) unattributed.push((declaration as { message: string }).message);
   }
 
-  return { results, unclaimed, unattributed, passedOver };
+  return { results, unclaimed, unattributed, passedOver, folderRefused };
 }
 
 /**
- * The migrations that belong to `pkg`: {@link assignMigrations} for one package. `undefined` when none does.
+ * The migrations that belong to `pkg`: {@link assignMigrations} for one package. `undefined` when none does. It does not judge the
+ * package's folder.
  * @internal
  */
 export async function readProviderMigrations(
   pkg: ProviderPackage,
   declarations: readonly MigrationDeclaration[],
 ): Promise<Result<PackageMigrations | undefined, PackageMigrationsError>> {
-  return (await assignMigrations([pkg], declarations)).results.get(pkg)!;
+  return (await assignMigrations([pkg], declarations, undefined)).results.get(pkg)!;
+}
+
+/**
+ * The migration names in the directories `here` declares, from the file names alone: the folder is one others can write to, so no
+ * file is opened, and no directory outside the package is listed.
+ */
+function namedMigrations(root: string, here: readonly Parsed[]): FolderRefused {
+  const names = new Set<string>();
+  let unknown = false;
+
+  for (const declaration of here) {
+    try {
+      const real = realpathSync.native(declaration.path);
+
+      if (real === root || !belongsTo(root, real)) {
+        unknown = true;
+        continue;
+      }
+
+      const files = readdirSync(real, { withFileTypes: true }).filter(
+        (entry) => !entry.isDirectory() && entry.name.endsWith('.ts'),
+      );
+
+      if (files.length > MAX_FILES) {
+        unknown = true;
+        continue;
+      }
+
+      for (const file of files) {
+        const name = FILE_NAME.exec(file.name)?.[2];
+
+        if (name === undefined) unknown = true;
+        else names.add(name);
+      }
+    } catch {
+      unknown = true;
+    }
+  }
+
+  return { names: [...names], unknown };
 }
 
 function readDeclaration(

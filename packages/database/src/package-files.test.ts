@@ -21,7 +21,7 @@ async function read(files: Record<string, string>, extra: Parameters<typeof inst
     dir,
     json: { name: (extra.json?.name as string | undefined) ?? name, exports: './index.js', marmeon: extra.json?.marmeon },
   };
-  const { results, warnings } = await assignPublishes([pkg], publishDeclarations([Provider]));
+  const { results, warnings } = await assignPublishes([pkg], publishDeclarations([Provider]), undefined);
 
   return { result: results.get(pkg)!, warnings, root, dir };
 }
@@ -197,7 +197,7 @@ describe('the files a package publishes', () => {
       dir,
       json: { name: '@marmeon/i18n', exports: './index.js' },
     };
-    const { results, warnings } = await assignPublishes([pkg], publishDeclarations([Foreign as never]));
+    const { results, warnings } = await assignPublishes([pkg], publishDeclarations([Foreign as never]), undefined);
     const result = results.get(pkg)!;
 
     expect(result.ok && result.value).toBeUndefined();
