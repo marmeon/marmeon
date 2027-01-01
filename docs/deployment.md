@@ -63,7 +63,11 @@ prints a fresh key for `APP_KEY`. The files are yours from now on, and `make:doc
 5. builds the browser's files into `dist/client/` and the server rendering into `dist/server/`,
 6. writes a `.br` and a `.gz` copy next to every script, stylesheet and other text asset that gets smaller by it,
 7. writes the list of the packages your app lists, `.marmeon/manifest.json`. When `NODE_OPTIONS` adds conditions, the file is named
-   after them: `.marmeon/manifest.source.json` for `@marmeon/source` alone ([build from the sources](package-workspace.md#build-from-the-sources)).
+   after them: `.marmeon/manifest.source.json` for `@marmeon/source` alone ([build from the sources](package-workspace.md#build-from-the-sources)). You can start the app with
+   `--no-require-module`, `--no-addons` or `--permission` without another build.
+   Under these flags the app [cannot write the list again](modules.md#marmeon-discover), so build without them. `--permission` also needs its
+   grants, such as `--allow-fs-read` and `--allow-net`. When the list is missing or out of date, a start under one of these flags stops and
+   names the flag.
 
 When step 5 fails, `marmeon build` puts `dist/client/` and `dist/server/` back as they were, or removes them if there was
 no build before. It keeps a copy of them in `.marmeon/last-build/` meanwhile. If the command cannot keep that copy or put it

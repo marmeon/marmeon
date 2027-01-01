@@ -5,7 +5,7 @@
  * packages installed below other packages resolve. The manifest is read, not
  * imported: `node --watch` never sees it, so regenerating it never restarts a dev server.
  */
-import { withoutCode } from '../error-codes.ts';
+import { codeOfMessage, withoutCode } from '../error-codes.ts';
 import { answerMark, askNode, nodeQuestions, type NodeQuestions, type TakenEntry } from './ask-node.ts';
 import { belongsTo, entryInside, isInside } from './contain.ts';
 import { ConfigError } from '../environment.ts';
@@ -29,6 +29,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DeclarationReader, type Location, type ParamInfo } from './declarations.ts';
 import { DiscoveryError } from './error.ts';
 import { importModule } from './import-package.ts';
+import { ParserUnavailableError } from '../oxc.ts';
 import { isMissingFile, missingEntryError } from './unbuilt.ts';
 import { appOwner, distrust, type Distrust, findLockfile, trustedWay } from './trusted-folders.ts';
 import {
@@ -63,6 +64,9 @@ import {
   resolveNodeEntry,
   readsConfigFile,
   sameConditions,
+  FLAG_CONDITIONS,
+  namesFlagCondition,
+  nodeReading,
   slotHolder,
   slotState,
   resolveTypes,
@@ -268,6 +272,44 @@ export interface Manifest {
    * Empty for almost every app.
    */
   readonly asked: readonly TakenEntry[];
+  /** The resolution for the sets of {@link FLAG_CONDITIONS} under which it differs; empty for almost every app. */
+  readonly variants: readonly ManifestVariant[];
+}
+
+/** The part of a manifest that the resolution conditions decide. */
+type Resolution = Pick<
+  Manifest,
+  | 'modules'
+  | 'injections'
+  | 'providers'
+  | 'sources'
+  | 'sourcesHash'
+  | 'folders'
+  | 'foldersHash'
+  | 'slots'
+  | 'slotStates'
+  | 'asked'
+>;
+
+/**
+ * Why no resolution is listed for a set. With `unparsed`, only the parser did not load in the process that wrote the manifest, so one
+ * that can load it writes the manifest again.
+ */
+interface Unlisted {
+  readonly failed: string;
+  readonly unparsed?: true;
+}
+
+/**
+ * The resolution for other sets of {@link FLAG_CONDITIONS}, or why it cannot be listed. `conditions` holds the key of each set it
+ * stands for ({@link flagKey}). A start takes the main lists instead where it is not listed, and where its files do not load or lack
+ * an export. Under a module hook it can be unlisted although the hook names the same file under both sets: Node answers for one process.
+ */
+export type ManifestVariant = { readonly conditions: readonly string[] } & (Resolution | Unlisted);
+
+/** The flag conditions present in `conditions`, joined with `+` in the order of {@link FLAG_CONDITIONS}. */
+function flagKey(conditions: readonly string[]): string {
+  return [...FLAG_CONDITIONS].filter((condition) => conditions.includes(condition)).join('+');
 }
 
 /** A package whose `package.json` the manifest watches although it declares no mail views. */
@@ -296,6 +338,158 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   summary: DiscoverySummary;
 } {
   const reader = new DeclarationReader();
+  const resolved = new Map<string, readonly [PackageInfo, string]>();
+  const { manifest, summary } = generateFor(root, conditions, reader, resolved);
+
+  return { manifest: { ...manifest, variants: variantsOf(root, conditions, manifest, reader, resolved) }, summary };
+}
+
+function resolutionOf(manifest: Manifest): Resolution {
+  const { modules, injections, providers, sources, sourcesHash, folders, foldersHash, slots, slotStates, asked } = manifest;
+
+  return { modules, injections, providers, sources, sourcesHash, folders, foldersHash, slots, slotStates, asked };
+}
+
+/**
+ * The variants for the sets of flag conditions other than `conditions`, whose manifest is `first`. A set under which everything a run
+ * resolved reads the same ({@link nodeReading}) takes that run: generating for it would go the same way. So an app whose packages do
+ * not differ costs no second run.
+ */
+function variantsOf(
+  root: string,
+  conditions: readonly string[],
+  first: Manifest,
+  reader: DeclarationReader,
+  resolved: Map<string, readonly [PackageInfo, string]>,
+): ManifestVariant[] {
+  interface Run {
+    readonly conditions: readonly string[];
+    readonly resolved: Map<string, readonly [PackageInfo, string]>;
+    readonly keys: string[];
+    /** `undefined` for a run that gives the same as the first. */
+    readonly result?: Resolution | Unlisted;
+  }
+
+  const runs: Run[] = [{ conditions, resolved, keys: [] }];
+  const named = new Map<string, boolean>();
+  const differs = (pkg: PackageInfo) => {
+    if (!named.has(pkg.dir)) named.set(pkg.dir, namesFlagCondition(pkg));
+
+    return named.get(pkg.dir)!;
+  };
+  const others = conditions.filter((condition) => !FLAG_CONDITIONS.has(condition));
+
+  for (const flags of [['module-sync'], ['node-addons'], [], [...FLAG_CONDITIONS]]) {
+    const key = flagKey(flags);
+
+    if (key === flagKey(conditions)) continue;
+    const set = [...others, ...flags];
+    const alike = runs.find((run) =>
+      [...run.resolved.values()].every(
+        ([pkg, subpath]) => !differs(pkg) || nodeReading(pkg, subpath, run.conditions) === nodeReading(pkg, subpath, set),
+      ),
+    );
+
+    if (alike) {
+      alike.keys.push(key);
+      continue;
+    }
+
+    const own = new Map<string, readonly [PackageInfo, string]>();
+    const result = variantResolution(root, set, first, reader, own);
+
+    runs.push({ conditions: set, resolved: own, keys: [key], ...(result ? { result } : {}) });
+  }
+
+  return runs.flatMap((run) => (run.result ? [{ conditions: run.keys, ...run.result }] : []));
+}
+
+/** The resolution for `conditions`, why it cannot be listed, or `undefined` when it is the one of `first`. */
+function variantResolution(
+  root: string,
+  conditions: readonly string[],
+  first: Manifest,
+  reader: DeclarationReader,
+  resolved: Map<string, readonly [PackageInfo, string]>,
+): Resolution | Unlisted | undefined {
+  try {
+    const resolution = resolutionOf(generateFor(root, conditions, reader, resolved).manifest);
+    const gone = resolution.modules.find((module) => !first.modules.includes(module) && isMissingFile(resolvePath(root, module)));
+
+    if (gone !== undefined) {
+      const bound = { app: realRoot(root), limit: workspaceRoot(root) };
+
+      return { failed: `Node would load ${shownFolder(bound, resolvePath(bound.app, gone))}, which does not exist.` };
+    }
+
+    const lost = unboundClass(first, resolution);
+
+    if (lost !== undefined) return { failed: lost };
+
+    if (JSON.stringify(resolution) === JSON.stringify(resolutionOf(first))) return undefined;
+    // Lists that are stale as they are written make every start under the flag stale, and such a start cannot write them again.
+    if (!sourcesFresh(root, resolution)) {
+      return {
+        failed:
+          'A package.json it depends on is reached through a link that discovery cannot watch, so its files cannot be kept.',
+      };
+    }
+
+    return resolution;
+  } catch (error) {
+    if (error instanceof ParserUnavailableError) {
+      return { failed: 'The parser could not be loaded when the manifest was written.', unparsed: true };
+    }
+
+    const { message, code, name } = error as NodeJS.ErrnoException;
+
+    // The text of any other error may be foreign, and the manifest holds no absolute path.
+    return {
+      failed:
+        error instanceof DiscoveryError || codeOfMessage(message) === 'K7'
+          ? withoutCode(message).replaceAll(`${realRoot(root)}${sep}`, '')
+          : `Discovery failed (${code ?? name}).`,
+    };
+  }
+}
+
+/**
+ * Why `variant` must not replace `first`: a class with an injection list in `first` has none in `variant`, so taking the variant would
+ * lose what the start binds without it. Classes are told apart by package and export name only (the module differs by design), and
+ * counted, as two subpaths may export one name.
+ */
+function unboundClass(first: Manifest, variant: Resolution): string | undefined {
+  const left = [...variant.injections];
+
+  for (const entry of first.injections) {
+    if (!('inject' in entry)) continue;
+    const same = (other: Manifest['injections'][number]) => other.package === entry.package && other.class[1] === entry.class[1];
+    const at = left.findIndex((other) => 'inject' in other && same(other));
+
+    if (at >= 0) {
+      left.splice(at, 1);
+      continue;
+    }
+
+    const named = left.find(same);
+    const why =
+      named !== undefined && 'unresolvable' in named
+        ? named.unresolvable
+        : "Node's file for it under these conditions gives discovery no class.";
+
+    return `Discovery cannot bind ${shownExport(entry.class[1])} of ${printable(entry.package)} there: ${why}`;
+  }
+
+  return undefined;
+}
+
+/** The manifest of one set of conditions, without variants; `resolved` collects what it resolved, also when it throws. */
+function generateFor(
+  root: string,
+  conditions: readonly string[],
+  reader: DeclarationReader,
+  resolved: Map<string, readonly [PackageInfo, string]>,
+): { manifest: Manifest; summary: DiscoverySummary } {
   const modules: string[] = [];
   const moduleIndex = (url: string) => {
     // Kept relative to the app: the same manifest serves the app wherever it is copied to.
@@ -332,7 +526,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   };
   const listedDirs = new Set(ordered.map((pkg) => pkg.dir));
   // A listed package is asked from the app, whose import a refusal speaks about; every other one from itself, as the app may not reach it.
-  const questions = nodeQuestions((pkg) => (listedDirs.has(pkg.dir) ? bound.app : pkg.dir));
+  const questions = nodeQuestions((pkg) => (listedDirs.has(pkg.dir) ? bound.app : pkg.dir), resolved);
   // Classes of a package the app does not list that an injected class of another package names: they get a list too, or building
   // them fails with K3. Only these classes, and what they reference in turn; no provider, page or text of their package registers.
   const worklist: { home: FoundPackage; declared: Location; ref: PublicRef }[] = [];
@@ -553,6 +747,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
       from: relative(bound.app, entry.from).split(sep).join('/'),
       file: relative(bound.app, entry.file).split(sep).join('/'),
     })),
+    variants: [],
   };
   const unresolvable = injections.filter((entry) => 'unresolvable' in entry).length;
 
@@ -1884,14 +2079,10 @@ const NODE_CONDITIONS = new Set(['node', 'import', 'module-sync', 'node-addons',
 const UNWRITABLE = new Set(['EACCES', 'EPERM', 'EROFS']);
 
 /**
- * `module-sync` and `node-addons` are missing under some Node flags. For the hash they always count: a manifest made without the flag
- * stays fresh under it, so a start under `--no-addons` never regenerates one (which loads a parser that needs addons). The manifest
- * keeps the resolution of the process that made it: a package whose `exports` differ under the flag may load another file than Node
- * picks for it.
+ * Changes whenever installed dependencies or resolution conditions change. The {@link FLAG_CONDITIONS} always count: a manifest made
+ * without a flag stays fresh under it, because a start under such a flag cannot generate one (the parser needs what the flag removes).
+ * Where the flags change the resolution, the manifest keeps it in `variants`.
  */
-const FLAG_CONDITIONS = new Set(['module-sync', 'node-addons']);
-
-/** Changes whenever installed dependencies or resolution conditions change. */
 export function manifestHash(root: string, conditions: readonly string[]): string {
   // Resolution depends on the *set* of conditions, not their order or repetition.
   const hash = createHash('sha256')
@@ -2078,7 +2269,7 @@ function currentSourcesHash(root: string, sources: unknown): string | undefined 
   return combineDigests(digests);
 }
 
-function sourcesFresh(root: string, manifest: Manifest): boolean {
+function sourcesFresh(root: string, manifest: Pick<Manifest, 'sources' | 'sourcesHash'>): boolean {
   const current = currentSourcesHash(root, manifest.sources);
 
   return current !== undefined && current === manifest.sourcesHash;
@@ -2375,10 +2566,137 @@ export interface DiscoveredPackages {
   readonly warning?: string;
 }
 
+/** Whether `conditions` hold every one of {@link FLAG_CONDITIONS}. */
+function lacksNoFlag(conditions: readonly string[]): boolean {
+  return [...FLAG_CONDITIONS].every((condition) => conditions.includes(condition));
+}
+
+/**
+ * The part of `manifest` for a start under `conditions`: its variant when one holds their key (`picked`), else the manifest itself, with
+ * `failed` when the variant could not be listed. `undefined`, the manifest is stale: for malformed `variants`, and for a variant only the
+ * parser kept from being listed, in a process that can load it.
+ */
+function viewFor(
+  manifest: Manifest,
+  conditions: readonly string[],
+): { view: Manifest; failed?: string; picked?: true } | undefined {
+  const variants: unknown = manifest.variants;
+  const wellFormed = (entry: unknown) => {
+    const variant = (entry ?? {}) as Record<string, unknown>;
+
+    if (!Array.isArray(variant.conditions)) return false;
+    if (variant.failed !== undefined) return typeof variant.failed === 'string';
+
+    // A key a variant lacks would be taken from the main lists, which belong to other conditions.
+    return (
+      ['modules', 'injections', 'providers', 'sources', 'folders', 'slots', 'slotStates', 'asked'].every((key) =>
+        Array.isArray(variant[key]),
+      ) && ['sourcesHash', 'foldersHash'].every((key) => typeof variant[key] === 'string')
+    );
+  };
+
+  if (!Array.isArray(variants) || !variants.every(wellFormed)) return undefined;
+  const key = flagKey(conditions);
+  const variant = (variants as ManifestVariant[]).find((entry) => entry.conditions.includes(key));
+
+  if (!variant) return { view: manifest };
+  if ('failed' in variant) {
+    return variant.unparsed === true && lacksNoFlag(runtimeConditions()) ? undefined : { view: manifest, failed: variant.failed };
+  }
+
+  const { conditions: _keys, ...resolution } = variant;
+
+  return { view: { ...manifest, ...resolution }, picked: true };
+}
+
+/** The line for a start that takes the main lists because its variant is not listed or does not work. */
+function unlistedWarning(conditions: readonly string[], failed: string): string {
+  const lacks = [...FLAG_CONDITIONS].filter((condition) => !conditions.includes(condition)).map((name) => `"${name}"`);
+  const start =
+    lacks.length === 0
+      ? 'The manifest was written without a condition this process has'
+      : lacks.length === 1
+        ? `This process lacks the condition ${lacks[0]} (a Node flag removes it)`
+        : `This process lacks the conditions ${lacks.join(' and ')} (Node flags remove them)`;
+
+  return printable(
+    `${start}, and discovery cannot use the files Node loads here: ${failed} The app therefore starts every package with the files listed for other conditions. A class of a package whose files differ may then exist twice, so injecting it or "instanceof" fails.`,
+  );
+}
+
+/** An error code or class name as a message may repeat it. */
+function shownKind(kind: unknown): string {
+  return typeof kind === 'string' && SHOWN_KEY.test(kind) ? kind : 'unknown error';
+}
+
+/**
+ * Why a start cannot take the variant `view`, whose modules are `imports`: a file does not load, or a class is not there. `undefined`
+ * when it can, and where today's rules come first: a module the test's importer loaded (`routed`), and a package that is gone in a
+ * process that can generate. Writes nothing onto a class.
+ */
+async function variantProblem(
+  view: Manifest,
+  conditions: readonly string[],
+  imports: readonly Promise<Record<string, any>>[],
+  routed: readonly boolean[],
+  shown: (module: number) => string,
+): Promise<string | undefined> {
+  const settled = await Promise.allSettled(imports);
+  const modules: Record<string, any>[] = [];
+
+  for (const [index, result] of settled.entries()) {
+    if (result.status === 'fulfilled') {
+      modules.push(result.value);
+      continue;
+    }
+
+    const { code, name } = (result.reason ?? {}) as NodeJS.ErrnoException;
+
+    if (routed[index] || (code === 'ERR_MODULE_NOT_FOUND' && lacksNoFlag(conditions))) return undefined;
+
+    return `${shown(index)} did not load (${shownKind(code ?? name)}).`;
+  }
+
+  const value = ([module, name]: ExportRef): unknown => modules[module]![name];
+  const problem = ([module, name]: ExportRef, usable: (found: unknown) => boolean) => {
+    const found = value([module, name]);
+
+    if (routed[module] || usable(found)) return undefined;
+
+    return found === undefined
+      ? `${shown(module)} has no export ${shownExport(name)}.`
+      : `${shown(module)} exports ${shownExport(name)}, which is no class.`;
+  };
+  const isTarget = (found: unknown) => typeof found === 'function' || (typeof found === 'object' && found !== null);
+  const checks = [
+    ...view.providers.map((ref) => () => problem(ref, isConstructor)),
+    ...view.injections.map((entry) => () => {
+      const missing = problem(entry.class, isTarget);
+
+      // An own list wins over the manifest's, so nothing it names is needed.
+      if (missing !== undefined || !('inject' in entry) || Object.hasOwn((value(entry.class) ?? {}) as object, 'inject')) {
+        return missing;
+      }
+
+      return entry.inject.map((ref) => problem(ref, (found) => found !== undefined)).find((found) => found !== undefined);
+    }),
+  ];
+
+  for (const check of checks) {
+    const found = check();
+
+    if (found !== undefined) return found;
+  }
+
+  return undefined;
+}
+
 /** Manifest files a warning was given for — once per process, not once per app (tests boot many). */
 const warned = new Set<string>();
 /** Manifest files the packages left out of the lookup were reported for: once per process too. */
 const warnedDropped = new Set<string>();
+/** Manifest files a variant that was not taken was reported for: once per process too. */
+const warnedFailed = new Set<string>();
 
 /**
  * Loads the manifest — regenerating it first if dependencies or conditions changed,
@@ -2390,10 +2708,13 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
   const path = manifestPath(options.root, conditions);
   const expected = manifestHash(options.root, conditions);
   let unwritable: NodeJS.ErrnoException | undefined;
+  let failed: string | undefined;
   const discover = () => {
     const result = regenerate({ root: options.root, conditions });
 
     unwritable ??= result.unwritable;
+    // Generated for the conditions of this start: its own lists are the ones to take.
+    failed = undefined;
 
     return result.manifest;
   };
@@ -2401,54 +2722,50 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
   const unreadable = unreadableGeneratedPath(options.root, path);
 
   if (unreadable !== undefined) throw new ConfigError(unreadable);
-  let manifest = readManifest(path);
-  let regenerated =
+  const stored = readManifest(path);
+  // Every check below, and the start, see the lists for these conditions only.
+  const chosen = stored ? viewFor(stored, conditions) : undefined;
+
+  failed = chosen?.failed;
+  const isStale = (view: Manifest | undefined) =>
     options.force === true ||
-    manifest?.hash !== expected ||
-    manifest.version !== MANIFEST_VERSION ||
-    !Array.isArray(manifest.mailViews) ||
-    !mailViewsFresh(options.root, manifest) ||
-    !watchedFresh(options.root, manifest) ||
-    !sourcesFresh(options.root, manifest) ||
-    !foldersFresh(options.root, manifest) ||
-    !slotsFresh(options.root, manifest) ||
-    // Last: a manifest that is stale anyway asks Node nothing.
-    !askedFresh(options.root, manifest, conditions);
+    view?.hash !== expected ||
+    view.version !== MANIFEST_VERSION ||
+    !Array.isArray(view.mailViews) ||
+    !mailViewsFresh(options.root, view) ||
+    !watchedFresh(options.root, view) ||
+    !sourcesFresh(options.root, view) ||
+    !foldersFresh(options.root, view) ||
+    !slotsFresh(options.root, view) ||
+    // Last: a manifest that is stale anyway asks Node nothing. Neither do main lists a start takes in place of a variant: Node would
+    // answer for other conditions than theirs, and a start under this flag cannot generate.
+    (failed === undefined && !askedFresh(options.root, view, conditions));
+  let manifest!: Manifest;
+  let regenerated = false;
+  const take = (view: Manifest | undefined) => {
+    regenerated = isStale(view);
+    // Use what was just generated — re-reading the file could see another process's write.
+    manifest = regenerated ? discover() : view!;
+    // Every start judges the declared mail-view folders afresh, from the manifest: no walk of the packages, and no folder is cached.
+    judgedMailViews.set(resolvePath(options.root), judgeMailViews(options.root, manifest.mailViews));
+  };
 
-  // Use what was just generated — re-reading the file could see another process's write.
-  if (regenerated) manifest = discover();
-
-  // Every start judges the declared mail-view folders afresh, from the manifest: no walk of the packages, and no folder is cached.
-  judgedMailViews.set(resolvePath(options.root), judgeMailViews(options.root, manifest!.mailViews));
+  take(chosen?.view);
 
   // Which modules the test's importer loaded: only for those, a missing export is refused below.
   let routed: boolean[] = [];
-  const load = (current: Manifest) => {
+  const importAll = (current: Manifest) => {
     routed = [];
 
-    return Promise.all(
-      current.modules.map((file, index) => {
-        const imported = importModule(pathToFileURL(resolvePath(options.root, file)).href);
+    return current.modules.map((file, index) => {
+      const imported = importModule(pathToFileURL(resolvePath(options.root, file)).href);
 
-        routed[index] = imported.routed;
+      routed[index] = imported.routed;
 
-        return imported.module;
-      }),
-    );
+      return imported.module;
+    });
   };
-  let modules: Record<string, any>[];
-
-  try {
-    modules = await load(manifest!);
-  } catch (error) {
-    // A package the manifest lists is gone while package.json and the lockfile stayed — a production install without the dev
-    // dependencies (`pnpm install --prod`, a pruned image) next to a manifest written with them (@marmeon/devtools).
-    // Discover again from what is installed, once.
-    if (regenerated || (error as { code?: unknown }).code !== 'ERR_MODULE_NOT_FOUND') throw error;
-    manifest = discover();
-    regenerated = true;
-    modules = await load(manifest);
-  }
+  const load = (current: Manifest) => Promise.all(importAll(current));
 
   // Where the test's importer loaded a module (docs/vite.md#packages-of-your-workspace), a mock may leave out what discovery needs.
   // A module in the workspace's own folders shows its path as it is; one installed or outside the workspace (a package linked from
@@ -2456,7 +2773,7 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
   // app's real folder. A file that cannot be resolved counts as someone else's.
   let limit: string | undefined;
   const file = (module: number) => {
-    const path = resolvePath(options.root, manifest!.modules[module]!);
+    const path = resolvePath(options.root, manifest.modules[module]!);
     const app = realRoot(options.root);
     let real: string | undefined;
 
@@ -2475,6 +2792,32 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
 
     return shownForeignPath(limit, undefined, relative(app, path));
   };
+
+  // A variant that does not work takes nothing away: the start goes on with the main lists, as for one that was not listed.
+  if (chosen?.picked === true && !regenerated) {
+    const imports = importAll(manifest);
+    const problem = await variantProblem(manifest, conditions, imports, routed, file);
+
+    if (problem !== undefined) {
+      failed = problem;
+      take(stored);
+    }
+  }
+
+  let modules: Record<string, any>[];
+
+  try {
+    modules = await load(manifest!);
+  } catch (error) {
+    // A package the manifest lists is gone while package.json and the lockfile stayed — a production install without the dev
+    // dependencies (`pnpm install --prod`, a pruned image) next to a manifest written with them (@marmeon/devtools).
+    // Discover again from what is installed, once.
+    if (regenerated || (error as { code?: unknown }).code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    manifest = discover();
+    regenerated = true;
+    modules = await load(manifest);
+  }
+
   const missing = ([module, name]: ExportRef) =>
     new DiscoveryError(
       `${file(module)} has no export ${shownExport(name)}, which the app's packages need to boot. If a test mocks it, the mock must export it.`,
@@ -2539,6 +2882,11 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
   }
 
   const lines: string[] = [];
+
+  if (failed !== undefined && !warnedFailed.has(path)) {
+    warnedFailed.add(path);
+    lines.push(unlistedWarning(conditions, failed));
+  }
 
   if (unwritable && !warned.has(path)) {
     warned.add(path);
