@@ -23,9 +23,9 @@ import {
   type Kysely,
   type KyselyPlugin,
 } from 'kysely';
-import { jsonBuildObject as mysqlBuild } from 'kysely/helpers/mysql';
-import { jsonBuildObject as pgBuild } from 'kysely/helpers/postgres';
-import { jsonBuildObject as sqliteBuild } from 'kysely/helpers/sqlite';
+import { jsonArrayFrom as mysqlArray, jsonBuildObject as mysqlBuild } from 'kysely/helpers/mysql';
+import { jsonArrayFrom as pgArray, jsonBuildObject as pgBuild } from 'kysely/helpers/postgres';
+import { jsonArrayFrom as sqliteArray, jsonBuildObject as sqliteBuild } from 'kysely/helpers/sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { drivers, freshConnections, unfresh } from './__fixtures__/databases.ts';
 import { Migrator, type Connections } from './index.ts';
@@ -665,5 +665,22 @@ describe.each(drivers)('relations under a plugin that renames, on %s', (driver) 
     const [first] = await Promise.all([tagged('a'), tagged('b')]);
 
     expect(first).toEqual([{ id: single, tag: 'a', itemList: [ownValues] }]);
+  });
+
+  // No plugin: the sibling compiled last is the node on record, so the other one is rechecked.
+  it('converts a relation beside a sibling that builds the same JSON itself, run together', async () => {
+    const jsonArrayFrom = driver === 'sqlite' ? sqliteArray : driver === 'mysql' ? mysqlArray : pgArray;
+    const cols = (q: any) => q.select(['item_rows.title', 'item_rows.is_done', 'item_rows.unit_cost']);
+    const json = (eb: any) =>
+      jsonArrayFrom(cols(eb.selectFrom('item_rows')).whereRef('item_rows.owner_id', '=', 'owners.id')).as('b');
+    const base = ownersOf(db) as any;
+
+    const rows = await Promise.all([
+      base.withRelation('a', LIST, cols).select(json).execute(),
+      base.select(json).withRelation('a', LIST, cols).execute(),
+    ]);
+    const a = [{ title: 'one', is_done: true, unit_cost: '3.50' }];
+
+    expect(rows.map(([row]) => row.a)).toEqual([a, a]);
   });
 });

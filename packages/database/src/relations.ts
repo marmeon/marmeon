@@ -1034,6 +1034,8 @@ export class RelationsPlugin implements KyselyPlugin {
     const own = passed && this.#shapes.get(passed);
     // Read before `transform()`, which replaces it.
     const last = this.#lastShapes.get(queryId);
+    // This plugin's own result (a sibling compiled since replaced it in `passed`), or one translated already: nothing to translate.
+    const known = this.#done.has(node);
     const transformed = this.transform(node, queryId, true);
 
     if (last?.size && !this.#shapes.get(transformed)?.size) {
@@ -1043,7 +1045,7 @@ export class RelationsPlugin implements KyselyPlugin {
 
     // Beside the shapes as written, which stay the record of the id. From `own`, the shapes of the node compared: `last` may be another
     // compile's.
-    const renames = own?.size ? renamesOf(passed, node) : undefined;
+    const renames = !known && own?.size ? renamesOf(passed, node) : undefined;
     const translated = renames && renamedShapes(own!, renames, this.#metadata.kinds, this.#driver);
 
     if (translated) this.#translated.set(transformed, translated);
@@ -1654,8 +1656,8 @@ const UNNAMING: ReadonlySet<string> = new Set([
 /**
  * The names `after` has where `before` has others, or `undefined` where the two differ in more than names (outside {@link UNNAMING}):
  * all or nothing, since builders derived from one base share their query id, so the node this plugin passed on may be a sibling's. A
- * sibling that differs only in names is not told apart. Behind a plugin that adds or reorders selections, the values of a renamed
- * relation stay as the database sent them.
+ * sibling that differs only in names is not told apart; this includes the app's own `jsonArrayFrom()` with the same columns. Behind
+ * a plugin that adds or reorders selections, the values of a renamed relation stay as the database sent them.
  */
 function renamesOf(before: unknown, after: unknown): Renames | undefined {
   const found: Renames = { tables: new Map(), names: new Map() };
