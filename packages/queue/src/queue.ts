@@ -109,7 +109,7 @@ import {
 } from './runner.ts';
 import { fetchResult, pollResult, waitSeconds, type JobResultOptions } from './results.ts';
 import { longTimeout } from './timers.ts';
-import { JobTimeoutError, keepShown, shownError, showReducedEvent } from './worker.ts';
+import { JobTimeoutError, keepShown, shownError, showLike, showReducedEvent, timeoutError } from './worker.ts';
 
 /**
  * Settings of one queued record that the framework's own jobs take from elsewhere — a queued listener's `tries` and
@@ -1395,10 +1395,15 @@ export class QueueManager implements Queue {
       );
       const { requested } = attempted;
 
-      if (requested?.kind === 'fail')
-        throw isThrown(requested.reason, Error)
-          ? requested.reason
-          : new QueueError(`${record.job} failed: ${messageOf(requested.reason)}`);
+      if (requested?.kind === 'fail') {
+        if (isThrown(requested.reason, Error)) throw requested.reason;
+        const failed = new QueueError(`${record.job} failed: ${messageOf(requested.reason)}`);
+
+        // An error of another realm is quoted by this one, so it is shown as that error is.
+        showLike(failed, requested.reason, (shown) => shown);
+        throw failed;
+      }
+
       if (requested?.kind === 'release' && requested.reason === 'throttled') {
         throw new QueueError(
           `${record.job} is paused after too many errors (throttleExceptions()), but the sync connection runs a job only once, at dispatch — queue it on a worker's connection to have it wait until the errors stop.`,
@@ -1744,7 +1749,7 @@ async function withTimeout<T>(
     return await fn(abort.signal);
   } catch (error) {
     if (wrap && abort.signal.aborted && abort.signal.reason instanceof JobTimeoutError && !isThrown(error, JobTimeoutError)) {
-      throw new JobTimeoutError(abort.signal.reason.message, { cause: error });
+      throw timeoutError(abort.signal.reason.message, error);
     }
 
     throw error;

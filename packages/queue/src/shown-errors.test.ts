@@ -1,4 +1,5 @@
 import { tracingChannel } from 'node:diagnostics_channel';
+import { runInNewContext } from 'node:vm';
 import { CacheServiceProvider } from '@marmeon/cache';
 import {
   Clock,
@@ -580,6 +581,44 @@ class EncryptedRefusedJob {
   }
 }
 
+/** Thousands of rows that failed: more than the walk reads, none with issues. */
+const rows = (count: number): Error[] => Array.from({ length: count }, (_, index) => new Error(`row ${index}`));
+
+class EncryptedSlowRowsJob {
+  static readonly job = 'test.encrypted-slow-rows';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  static readonly timeout = 0.05;
+  async handle(_payload: object, job: JobContext): Promise<never> {
+    await new Promise((resolve) => job.signal.addEventListener('abort', resolve, { once: true }));
+    throw new AggregateError(rows(1200), 'import failed');
+  }
+}
+
+/** Queued encrypted; a test takes `encrypted` from the class before the job runs. */
+class ToggledJob {
+  static readonly job = 'test.toggled';
+  static readonly schema = v.object({});
+  static encrypted = true;
+  handle(): never {
+    throw new TokenError();
+  }
+}
+
+/** Gives up with an error of another realm, which is no `Error` here. */
+class EncryptedForeignJob {
+  static readonly job = 'test.encrypted-foreign';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  handle(_payload: object, job: JobContext): void {
+    job.fail(
+      runInNewContext(`Object.assign(new Error('bad ' + secret), { issues: [{ message: secret, path: [{ key: 'token' }] }] })`, {
+        secret: SECRET,
+      }) as Error,
+    );
+  }
+}
+
 const marked = (): Error => {
   const error = new Error(`listener got ${SECRET}`);
 
@@ -681,6 +720,9 @@ async function boot(env: Record<string, string> = {}): Promise<Application> {
             EncryptedSharedJob,
             PlainSharedJob,
             EncryptedRefusedJob,
+            EncryptedSlowRowsJob,
+            ToggledJob,
+            EncryptedForeignJob,
           ],
           listeners: [
             listen(JobFailed, FailedRecorder),
@@ -1428,6 +1470,54 @@ describe("an encrypted job's error that leaves the job", () => {
     expect(handed.events[0]).toBe(handed.thrown[0]);
     expect(handed.thrown[0]!.message).toBe(`bad token ${SECRET}`);
   });
+
+  it.each(connections)('says that the job timed out though its error holds more than is read, on %s', async (connection) => {
+    await using application = await boot({ QUEUE_DRIVER: connection });
+    const reporting = application.container.make(ErrorReports);
+    const caught = await fail(application, EncryptedSlowRowsJob);
+
+    if (connection === 'sync') {
+      reporting.report(caught, { source: 'request' });
+      await reporting.flush();
+      expect(JSON.stringify(reports)).toContain('timed out after 0.05s');
+      expect(logged.join()).toContain('timed out after 0.05s');
+    } else {
+      const [exception] = await failedJobs(application);
+
+      expect(exception).toContain('JobTimeoutError: test.encrypted-slow-rows timed out after 0.05s');
+      expect(logged.filter((line) => line.startsWith('Failed test.encrypted-slow-rows'))).toEqual([
+        expect.stringContaining('timed out after 0.05s'),
+      ]);
+    }
+  });
+
+  it('is named by its fields for a job queued encrypted whose class no longer is', async () => {
+    await using application = await boot();
+    const seen = warnings();
+
+    onTestFinished(() => void (ToggledJob.encrypted = true));
+    rethrowFromEvent(application, ToggledJob.job, (error) => error);
+    await application.container.make(Queue).dispatch(ToggledJob, {});
+    ToggledJob.encrypted = false;
+    await work(application);
+    await new Promise((resolve) => setImmediate(resolve));
+    expectWarning(seen, 'subscriber of marmeon:event', 'fields: token');
+  });
+
+  it('stays out of what job.fail() makes of an error of another realm on sync', async () => {
+    await using application = await boot({ QUEUE_DRIVER: 'sync' });
+    const reporting = application.container.make(ErrorReports);
+    const errors = errorsOf(application, 'queue.dispatch');
+    const caught = await fail(application, EncryptedForeignJob);
+
+    // The caller's error says what the job gave.
+    expect((caught as Error).message).toContain(SECRET);
+    reporting.report(caught, { source: 'request' });
+    await reporting.flush();
+    expect(JSON.stringify(reports)).toContain('fields: token');
+    expect(errors.map(text).join()).toContain('fields: token');
+    expect(`${errors.map(text).join()} ${JSON.stringify({ reports, logged })}`).not.toContain(SECRET);
+  });
 });
 
 describe('what keepShown registers', () => {
@@ -1478,7 +1568,90 @@ describe('what keepShown registers', () => {
 
     revoked.revoke();
 
-    for (const value of [revoked.proxy, hostile, Object.freeze(new TokenError()), 'text', null, Symbol('thrown')])
+    for (const value of [revoked.proxy, hostile, Object.freeze(new TokenError()), 'text', NaN, null, Symbol('thrown')])
       expect(() => keepShown('test.job', encrypted, value)).not.toThrow();
+  });
+
+  type Field = 'message' | 'stack' | 'code' | 'status' | 'name' | 'cause' | 'detail';
+
+  /**
+   * An error around one with issues, which quotes it in `field` alone. Each field but `detail`, one of its own, is read from
+   * the prototype, as a class with a getter has it: not found among the own properties.
+   */
+  const quotingIn = (field: Field) => {
+    const token = new TokenError();
+    const mid = Object.assign(new Error('import failed'), { errors: [token] });
+
+    // The stack was made with the clean message and stays so.
+    mid.stack = 'Error: import failed';
+
+    if (field === 'detail') return Object.assign(mid, { detail: token.message });
+    delete (mid as unknown as Record<string, unknown>)[field];
+    Object.setPrototypeOf(mid, Object.create(Error.prototype, { [field]: { value: token.message } }) as object);
+
+    return mid;
+  };
+
+  it.each(['message', 'stack', 'code', 'status', 'name', 'cause', 'detail'] as const)(
+    'gives a stand-in to an error in between that quotes in its %s alone',
+    (field) => {
+      const mid = quotingIn(field);
+
+      keepShown('test.encrypted', true, new Error('outer', { cause: mid }));
+      const stand = shownFor(mid) as Error & { code?: unknown; status?: unknown; detail?: unknown };
+
+      expect(stand).toBeDefined();
+      expect([text(stand), stand.cause, stand.code, stand.status, stand.detail].map(String).join()).not.toContain(SECRET);
+    },
+  );
+
+  it("keeps a plain job's stand-in for plain jobs and replaces it once for an encrypted one", () => {
+    const token = new TokenError();
+
+    keepShown('test.encrypted', true, token);
+    const held = Object.assign(new Error('plain failed'), { errors: [token] });
+
+    keepShown('test.plain', false, held);
+    const plain = shownFor(held);
+
+    expect(plain).toBeDefined();
+    keepShown('test.other-plain', false, new Error('outer', { cause: held }));
+    expect(shownFor(held)).toBe(plain);
+
+    keepShown('test.around', true, new Error('outer', { cause: held }));
+    const asked = shownError('test.later', true, held);
+
+    expect(asked).not.toBe(plain);
+    expect(shownError('test.last', true, held)).toBe(asked);
+  });
+
+  it("leaves a plain job's stand-in where another plain job meets the error inside a marked one", () => {
+    const errors: Error[] = [];
+    const marked = Object.assign(new TokenError(), { errors });
+
+    keepShown('test.encrypted', true, marked);
+    const held = Object.assign(new Error('plain failed'), {
+      issues: [{ message: OWN, path: [{ key: 'own' }] }],
+      errors: [marked],
+    });
+
+    keepShown('test.plain', false, held);
+    const plain = shownFor(held);
+
+    // Added after the marked error was registered, so no encrypted job has met it.
+    errors.push(held);
+    keepShown('test.other-plain', false, new Error('outer', { cause: marked }));
+    expect(plain).toBeDefined();
+    expect(shownFor(held)).toBe(plain);
+  });
+
+  it('stops comparing texts after a bounded amount of work, and then leaves them out', () => {
+    const held = rows(10_000);
+    const error = new AggregateError(held, 'import failed');
+
+    keepShown('test.encrypted', true, error);
+    // The text of the error itself is judged first.
+    expect((shownFor(error) as Error).message).toBe('import failed');
+    expect((shownFor(held[900]) as Error).message).toContain('it may quote an error');
   });
 });

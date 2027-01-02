@@ -15,7 +15,6 @@ import {
   isThrown,
   messageOf,
   showInstead,
-  stackOf,
   shownFor,
   standsFor,
   thrownName,
@@ -70,6 +69,21 @@ export class JobStuckError extends Error {
 /** The job's `timeout` is over — the reason `job.signal` carries. */
 export class JobTimeoutError extends Error {
   override name = 'JobTimeoutError';
+}
+
+/** The error of an attempt that its timeout ended. Where `cause` is shown reduced, the framework keeps this one's own text. @internal */
+export function timeoutError(message: string, cause: unknown): JobTimeoutError {
+  const error = new JobTimeoutError(message, { cause });
+
+  showLike(error, cause, (shown) => {
+    const stand = new JobTimeoutError(message, { cause: shown });
+
+    standsFor(stand, error);
+
+    return stand;
+  });
+
+  return error;
 }
 
 /**
@@ -2867,7 +2881,7 @@ export class Worker {
         !isThrown(first.error, JobTimeoutError)
       ) {
         // The job stopped because of its timeout: say so, with what it threw as the cause.
-        return { kind: 'error', error: new JobTimeoutError(abort.signal.reason.message, { cause: first.error }) };
+        return { kind: 'error', error: timeoutError(abort.signal.reason.message, first.error) };
       }
 
       return first;
@@ -3326,8 +3340,9 @@ function markOf(error: unknown, encrypted: boolean): unknown {
  * The app gets the errors themselves. @internal
  */
 export function keepShown(job: string, encrypted: boolean, error: unknown): void {
-  // An error already reduced keeps the name of the job that threw it.
-  if (markOf(error, encrypted) !== undefined) return;
+  // Only an object takes a stand-in (`NaN` would pass the comparison below). An error already reduced keeps the name of the
+  // job that threw it.
+  if (Object(error) !== error || markOf(error, encrypted) !== undefined) return;
   const reduced = withoutValues(job, error, encrypted, true);
 
   if (reduced === error) return;
@@ -3343,10 +3358,26 @@ function mark(error: object, stand: object, encrypted: boolean): void {
   else plainMarks.add(error);
 }
 
+/**
+ * For `made`, which quotes or carries `source`: where something stands for `source`, `standOf` it stands for `made`, with the
+ * same plain mark. @internal
+ */
+export function showLike(made: object, source: unknown, standOf: (shown: unknown) => unknown): void {
+  const shown = shownFor(source);
+
+  if (shown !== undefined) mark(made, standOf(shown) as object, !plainMarks.has(source as object));
+}
+
 /** How far {@link shownError} looks into the errors an error holds; for an encrypted job, what lies beyond is left out. */
 const WALK_LEVELS = 10;
 const WALK_OBJECTS = 1000;
 const MAY_QUOTE = 'it may quote an error that is left out';
+/**
+ * How many characters are compared with left-out messages, for the error itself and then for the errors inside it: every
+ * message is looked for in every text, and both lists grow with what a job throws.
+ */
+const ROOT_BUDGET = 100_000_000;
+const HELD_BUDGET = 20_000_000;
 
 /**
  * An error without what an encrypted job must not show. For an `encrypted` job that is every value its schema issues quote: an
@@ -3372,7 +3403,17 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
   let unchecked = false;
   let found = false;
 
-  const quotes = (text: string): boolean => unchecked || [...quoted].some((message) => text.includes(message));
+  let budget = ROOT_BUDGET;
+  let compared: string[] | undefined;
+  /** Asked once the search is over. With the budget used up, a text counts as quoting. */
+  const quotes = (text: string): boolean => {
+    if (unchecked) return true;
+    compared ??= [...quoted];
+    // 50: what a look into even an empty text costs.
+    budget -= compared.length * (text.length + 50);
+
+    return budget < 0 || compared.some((message) => text.includes(message));
+  };
   const collect = (node: object): void => {
     try {
       const { message, name } = node as { message?: unknown; name?: unknown };
@@ -3521,9 +3562,20 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
     return copyOf(job, node, next, quotes);
   };
 
+  /** Whether a text of an error that may be shown quotes a left-out one: also a string field of its own, which a CLI prints. */
+  const quotesItself = (node: object): boolean => {
+    try {
+      const own = Object.values(Object.getOwnPropertyDescriptors(node)).map((field): unknown => field.value);
+
+      return [...Object.values(fieldsOf(node)), ...own].some((text) => typeof text === 'string' && quotes(text));
+    } catch {
+      return true;
+    }
+  };
+
   /**
    * The root is the caller's to register. A mark stays, except that an encrypted job replaces one a plain job made. Besides what
-   * is left out, an error whose text quotes it gets a stand-in.
+   * is left out, an error with such a mark, or whose text quotes a left-out one, gets a stand-in.
    */
   const register = (): void => {
     const makers = new Map(withheld);
@@ -3531,7 +3583,7 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
     // Without a find no text is read, so a clean failure builds no stack.
     if (found)
       for (const node of seen)
-        if (!withheld.has(node) && isThrown(node, Error) && (quotes(stackOf(node)) || quotes(messageOf(node))))
+        if (!withheld.has(node) && isThrown(node, Error) && ((encrypted && plainMarks.has(node)) || quotesItself(node)))
           makers.set(node, () => rebuild(node, new Set()));
 
     for (const [node, make] of makers) {
@@ -3551,10 +3603,15 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
 
   try {
     search();
+    // First, so that the text of the error itself, which the log and `failed_jobs` show, is the last to go.
+    const reduced = found ? standIn(rebuild(error as object, new Set())) : error;
 
-    if (keep) register();
+    if (keep) {
+      budget = HELD_BUDGET;
+      register();
+    }
 
-    return found ? standIn(rebuild(error as object, new Set())) : error;
+    return reduced;
   } catch {
     return encrypted || found ? standIn(unreadable(job, error, 'its issues cannot be read')) : error;
   }
@@ -3592,15 +3649,23 @@ function unreadable(job: string, error: unknown, why: string): Error {
   return new Error(`${job} threw (${thrownName(error)}). The error's text is left out: ${why}.`);
 }
 
+/** What of an error a copy may show. Throws what a getter throws. */
+function fieldsOf(error: object) {
+  const source = error as { name?: unknown; stack?: unknown; code?: unknown; status?: unknown; cause?: unknown };
+  const name = typeof source.name === 'string' ? source.name : 'Error';
+  const message = messageOf(error);
+  const stack = typeof source.stack === 'string' ? source.stack : `${name}: ${message}`;
+
+  return { name, message, stack, code: source.code, status: source.status, cause: source.cause };
+}
+
 /** A copy of an error with its name, text, stack, `code` and `status`, as far as they quote nothing left out, and `cause`. */
 function copyOf(job: string, error: object, cause: unknown, quotes: (text: string) => boolean): Error {
   const options = cause === undefined ? undefined : { cause };
 
   try {
-    const source = error as { name?: unknown; stack?: unknown; code?: unknown; status?: unknown };
-    const name = typeof source.name === 'string' ? source.name : 'Error';
-    const message = messageOf(error);
-    const stack = typeof source.stack === 'string' ? source.stack : `${name}: ${message}`;
+    const source = fieldsOf(error);
+    const { name, message, stack } = source;
     const quoting = quotes(message) || quotes(stack);
     const copy = new Error(quoting ? unreadable(job, error, MAY_QUOTE).message : message, options);
 

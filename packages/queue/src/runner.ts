@@ -745,6 +745,7 @@ export class JobRunner {
   async #kept(prepared: Extract<Prepared, { kind: 'ready' }>, attempt: RunAttempt): Promise<Attempted> {
     const { record, job } = prepared;
     // Both ways through `run()` come here, and the stand-in exists before the promise settles.
+    // `isEncryptedJob(job)` is defensive: a plain record for an encrypted class is poisoned before a job is prepared.
     const keep = (error: unknown) => keepShown(record.job, record.encrypted === true || isEncryptedJob(job), error);
 
     try {

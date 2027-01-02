@@ -234,7 +234,8 @@ The queue looks 10 levels and 1000 objects far. An error that holds more is trea
 something beyond the limits is no error, or is an error that holds others, the queue cannot check any text against it. Every error
 around it then loses its text, its name and a `code` that is a string.
 
-`failed()`, `retryDelay()` and `JobFailed` get the original error. What your code logs or sends from there is up to you.
+`failed()`, `retryDelay()` and `JobFailed` get the original error. What your code logs or sends from there is up to you. A report that the job's own code makes
+with `ErrorReports` while it still runs carries the error as it is.
 
 The operations on the [channels](observability.md#the-channels) get the reduced error of an encrypted job too, and so do the spans
 of `@marmeon/otel` and the entries of the [devtools](devtools.md). That covers the job's attempt, its dispatch, and what it does
@@ -249,9 +250,9 @@ throws are written as in a worker.
 
 The framework shows an error object that an encrypted job failed with reduced from then on, in a worker and on `sync`. That
 covers an error with issues, and one that holds such an error. It also applies when a subscriber of a channel throws the
-object, when you pass it to `ErrorReports`, or when another job or a request throws it. The text then names the first job.
-The errors with issues inside it are shown reduced too, and so is an error between them whose text quotes one. An error without
-issues keeps its text, also for an encrypted job.
+object, when you pass it to `ErrorReports`, or when another job or a request throws it. Where the shown text names the fields,
+it names the first job. The errors with issues inside it are shown reduced too, and so is any other error inside it whose text
+quotes one. An error that neither has issues nor holds an error with issues keeps its text, also for an encrypted job.
 
 A job that is not encrypted keeps the text of its own errors in its log lines, in `failed_jobs`, on the channels and in its
 span. In a worker, the error reporters name the fields. On `sync`, the error reaches them as it is, and only the log line of a
