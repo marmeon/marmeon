@@ -13,7 +13,7 @@ import { joinedStatement, randomStatement } from './__fixtures__/random-queries.
 import { repositoryDiffers } from './__fixtures__/random-repository.ts';
 import { comparerOf, seed } from './__fixtures__/random-run.ts';
 import { migrated } from './__fixtures__/written.ts';
-import { databaseOf, many, related } from './index.ts';
+import { countOf, databaseOf, has, many, related } from './index.ts';
 
 const given = (name: string): number | undefined => {
   const text = process.env[name];
@@ -217,10 +217,19 @@ describe.each(drivers)('random statements, on %s', (driver) => {
   });
 
   // SECURITY: a relation in a group reads the row of that group.
-  it('gives a relation in a group the rows of that group', async () => {
+  it.each<[string, (team: any) => unknown, (read: any) => unknown, (notes: readonly number[]) => unknown]>([
+    [
+      'related()',
+      (team) => related(team, 'notes' as never, (built: any) => built.select((note: any) => ({ id: note.id }))),
+      (notes) => (notes as readonly { id: number }[]).map((note) => Number(note.id)).toSorted((a, b) => a - b),
+      (notes) => notes,
+    ],
+    ['countOf()', (team) => countOf(team, 'notes' as never), Number, (notes) => notes.length],
+    ['has()', (team) => has(team, 'notes' as never), Boolean, (notes) => notes.length > 0],
+  ])('gives a relation in a group the rows of that group: %s', async (_, relation, got, expected) => {
     const db = databaseOf(connections) as any;
-    const notesOf = (team: unknown): readonly unknown[] =>
-      TABLES.random_notes!.filter((note) => note.team_id === team && note.deleted_at === null).map((note) => note.id);
+    const notesOf = (team: unknown): number[] =>
+      TABLES.random_notes!.filter((note) => note.team_id === team && note.deleted_at === null).map((note) => Number(note.id));
     const teams = (await db
       .from({ o: 'random_teams' })
       .orderBy(({ o }: any) => o.id)
@@ -232,19 +241,14 @@ describe.each(drivers)('random statements, on %s', (driver) => {
             .where(({ t }: any) => t.id.gte(o.id))
             .groupBy(({ t }: any) => t.id)
             .orderBy(({ t }: any) => t.id)
-            .select(({ t }: any) => ({
-              id: t.id,
-              notes: related(t, 'notes' as never, (built: any) => built.select((note: any) => ({ id: note.id }))),
-            })),
+            .select(({ t }: any) => ({ id: t.id, notes: relation(t) })),
         ),
       }))
-      .rows()) as { readonly r: readonly { readonly id: number; readonly notes: readonly { readonly id: number }[] }[] }[];
+      .rows()) as { readonly r: readonly { readonly id: number; readonly notes: unknown }[] }[];
     const read = teams.flatMap(({ r }) => r);
 
     expect(read.length).toBeGreaterThan(teams.length);
-    expect(read.map(({ notes }) => notes.map((note) => Number(note.id)).toSorted((a, b) => a - b))).toEqual(
-      read.map(({ id }) => notesOf(id)),
-    );
+    expect(read.map(({ notes }) => got(notes))).toEqual(read.map(({ id }) => expected(notesOf(id))));
   });
 
   it('keep to an overridden query(), whatever object of the repository is asked', { timeout }, async () => {

@@ -1737,6 +1737,19 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
         [[2, 3], [4], [5]],
       ],
       [
+        'a select in sql inside a fallback',
+        () =>
+          users((u) =>
+            many(
+              byId(postsOf(u), ({ p }) => ({
+                x: coalesce(sql`(select max(c.id) from hc c where c.post = ${p.id})`, 0),
+              })),
+            ),
+          ),
+        (rows) => values(rows).map((list: any) => list.map((row: any) => Number(row.x))),
+        [[2, 3], [4], [5]],
+      ],
+      [
         'a list in the group',
         () =>
           users((u) =>

@@ -225,7 +225,7 @@ const NO_HASH_JOIN = 'NO_BNL()';
 const NO_PUSHDOWN = 'NO_DERIVED_CONDITION_PUSHDOWN()';
 // SECURITY: without these MySQL may give a query in a group the key of the group before, so rows of another owner. Held by
 // optimizer.test.ts, "gives each group …", and random-queries.test.ts. The `having` is enough for a select without an order; one
-// with an order needs the window too, or its first group can be wrong.
+// whose own `order by` sorts its groups needs the window too, or its first group can be wrong.
 /** A `having` that every group passes. Added beside an aggregate of the app too, which MySQL may fold away with its condition. */
 const EACH_GROUP = 'count(*) >= 0';
 /** A window behind the order, which decides nothing. */
