@@ -77,6 +77,9 @@ async function signedIn(user: User): Promise<Browser> {
   await browser.post('/login', { form: { email: user.email, password: 'password' } }).assertRedirect('/dashboard');
   return browser;
 }
+/** The panel's button to the confirmation page, pressed on a page that holds the panel or on one the browser does not name. */
+const toConfirmation = (browser: Browser, page?: string) =>
+  browser.post('/oauth/confirm-password', page === undefined ? {} : { headers: { referer: `http://localhost${page}` } });
 /** The confirmation window, opened by typing the password. */
 const confirm = (browser: Browser) => browser.post('/confirm-password', { form: { password: 'password' } }).assertRedirect();
 /** Starts linking `provider` and lets the provider send the browser back. */
@@ -85,10 +88,39 @@ async function link(browser: Browser, provider: string, profile: { id: string; e
   return browser.get(oauth.callbackUrl(await browser.post(`/oauth/accounts/${provider}`).assertStatus(303)));
 }
 const toast = (kind: 'success' | 'error', message: string) => ({ kind, message });
+/** A page that holds the panel, and one that wants a confirmation: their queries tell both from the confirmation's own fallback. */
+const PANEL = '/settings/security?tab=accounts';
+const ABANDONED = '/settings/security?from=link';
 
 describe('the connected accounts', { timeout: 30_000 }, () => {
   // Every test boots the app on a refreshed database — seconds on a busy machine, so its hook and tests get 30 s.
   beforeEach(() => boot(), 30_000);
+
+  it('confirming from the panel ends on the page that holds it, not on a page left unconfirmed earlier', async () => {
+    const ada = await app.factory(UserFactory).create();
+    const browser = await signedIn(ada);
+    app.travel({ minutes: 16 });
+    // A page that a link elsewhere planted: it asks for a confirmation that the person never gives there.
+    (await browser.get(ABANDONED, { headers: { accept: 'text/html' } })).assertRedirect('/confirm-password');
+    (await toConfirmation(browser, PANEL)).assertStatus(303).assertRedirect('/confirm-password');
+    (await confirm(browser)).assertRedirect(PANEL);
+  });
+
+  it('drops the page left unconfirmed earlier when the browser does not name the page of the panel', async () => {
+    const ada = await app.factory(UserFactory).create();
+    const browser = await signedIn(ada);
+    app.travel({ minutes: 16 });
+    (await browser.get(ABANDONED, { headers: { accept: 'text/html' } })).assertRedirect('/confirm-password');
+    (await toConfirmation(browser)).assertStatus(303).assertRedirect('/confirm-password');
+    (await confirm(browser)).assertRedirect('/settings/security');
+  });
+
+  it('leads straight back to the panel while the confirmation still counts', async () => {
+    const ada = await app.factory(UserFactory).create();
+    const browser = await signedIn(ada);
+    (await toConfirmation(browser, PANEL)).assertStatus(303).assertRedirect(PANEL);
+    (await toConfirmation(browser)).assertStatus(303).assertRedirect('/dashboard');
+  });
 
   it('links a provider account after a fresh password confirmation', async () => {
     const ada = await app.factory(UserFactory).create();
@@ -247,7 +279,7 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
       expect(island.headers.get('location'), path).toBeNull();
       expect(island.island(), path).toBeUndefined();
     }
-    for (const path of ['/oauth/accounts/github', '/oauth/accounts/github/remove', '/oauth/confirm/github']) {
+    for (const path of ['/oauth/accounts/github', '/oauth/accounts/github/remove', '/oauth/confirm/github', '/oauth/confirm-password']) {
       (await app.post(path)).assertRedirect('/login');
       const json = await app.post(path, { headers: { accept: 'application/json' } });
       expect(json.status, path).toBe(401);
@@ -312,7 +344,8 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
         expect(props.providers.map((provider) => provider.name).sort()).toEqual(['github', 'google', 'microsoft']);
         expect(props.accounts.find((account) => account.provider === 'github')!.lastUsedAt).toBe('2026-05-01T10:00:00.000Z');
         expect(props.accounts.find((account) => account.provider === 'google')!.lastUsedAt).toBeNull();
-        expect(props).toMatchObject({ confirmed: false, hasPassword: true, hasPasskey: false, confirmUrl: '/confirm-password' });
+        expect(props).toMatchObject({ confirmed: false, hasPassword: true, hasPasskey: false });
+        expect(props).not.toHaveProperty('confirmUrl');
         // Nothing of the stored data beyond what the panel shows: no tokens, no provider id.
         for (const account of props.accounts) expect(Object.keys(account).sort()).toEqual(KEYS);
         expect(JSON.stringify(props)).not.toContain('tenant|m-1');
@@ -564,5 +597,9 @@ describe('starting a link', { timeout: 30_000 }, () => {
     // The removal and the confirmation are guarded the same way.
     await signed().post('/oauth/accounts/github/remove').assertStatus(419);
     await signed().post('/oauth/confirm/github').assertStatus(419);
+    // The way to the confirmation page writes what the session remembers: no link opens it, and no other site posts to it.
+    await signed().get('/oauth/confirm-password').assertStatus(404);
+    await signed().post('/oauth/confirm-password').assertStatus(419);
+    await signed().withHeaders({ 'sec-fetch-site': 'cross-site' }).post('/oauth/confirm-password').assertStatus(403);
   });
 });

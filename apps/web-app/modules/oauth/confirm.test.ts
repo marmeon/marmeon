@@ -24,11 +24,8 @@ const db = () => app.make(Connections).get<any>();
 const rows = () => db().selectFrom('social_accounts').select(['user_id', 'provider']).orderBy('id').execute();
 const toast = (kind: 'success' | 'error', message: string) => ({ kind, message });
 
-/**
- * A person whose only way in is a Microsoft account: linked while they still had a password (a link is made by a signed-in person), then
- * the password goes. Returns the person and the id the provider knows them by.
- */
-async function microsoftOnly() {
+/** A person with a password who has linked a Microsoft account (a link is made by a signed-in person). */
+async function microsoftLinked() {
   const ada = await app.factory(UserFactory).create({ email: 'ada@example.com' });
   const browser = app.keepingCookies();
   await browser.post('/login', { form: { email: ada.email, password: 'password' } }).assertRedirect('/users/me');
@@ -36,6 +33,11 @@ async function microsoftOnly() {
   await browser
     .get(oauth.callbackUrl(await browser.post('/oauth/accounts/microsoft').assertStatus(303)))
     .assertRedirect('/users/me');
+  return ada;
+}
+/** A person whose only way in is that Microsoft account: the password goes. */
+async function microsoftOnly() {
+  const ada = await microsoftLinked();
   await db().updateTable('users').set({ password: null }).where('id', '=', ada.id).execute();
   return ada;
 }
@@ -116,6 +118,21 @@ describe('confirming with a provider', { timeout: 60_000 }, () => {
       .then((response) => response.assertRedirect('/confirm-password'));
     const oauth = fakeOAuth(app).user('microsoft', { id: 'ms-ada', email: 'ada@example.com' }).reauthenticated('microsoft');
     (await browser.get(oauth.callbackUrl(await startConfirm(browser)))).assertRedirect('/settings/security');
+  });
+
+  it('a confirmation with a provider on the confirmation page returns to the panel that led there', async () => {
+    // With a password: the panel offers its button to the confirmation page to such a person only (or one with a passkey).
+    await microsoftLinked();
+    const browser = await signInAtMicrosoft();
+    app.travel({ minutes: 16 });
+    const panelPage = '/settings/security?tab=accounts';
+    (await browser.get('/settings/security?from=link', { headers: { accept: 'text/html' } })).assertRedirect('/confirm-password');
+    expect(await panel(browser)).toEqual({ confirmed: false, hasPassword: true });
+    (await browser.post('/oauth/confirm-password', { headers: { referer: `http://localhost${panelPage}` } })).assertRedirect(
+      '/confirm-password',
+    );
+    const oauth = fakeOAuth(app).user('microsoft', { id: 'ms-ada', email: 'ada@example.com' }).reauthenticated('microsoft');
+    (await browser.get(oauth.callbackUrl(await startConfirm(browser)))).assertRedirect(panelPage);
   });
 
   it('a confirmation without auth_time leaves the window closed', async () => {

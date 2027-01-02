@@ -798,6 +798,8 @@ follows ends on the fallback of your controller.
   the page in place.
 - A link to the confirmation page still follows a page remembered earlier, unless one of these three middleware refused a write
   before it. A 423 of a busy [`block()`](session.md#requests-that-must-not-overlap) route or of your own code drops nothing.
+- To lead a user from your page to the confirmation and back, send a form to a route behind
+  [`confirmedPassword({ returnToReferer: true })`](#back-to-a-forms-page) whose controller answers `back()`.
 
 #### A guest's form
 

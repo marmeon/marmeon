@@ -191,8 +191,8 @@ it('the starter kit with make:oauth: only new files and the module entry, then m
     .join('\n');
 
   expect(tests.out, `the module's tests failed:\n${failed}`).toMatch(/Test Files\s+3 passed \(3\)/);
-  expect(tests.out, `the module's tests failed:\n${failed}`).toMatch(/Tests\s+78 passed \(78\)/);
-  // The tests of each `describe`: a test added to a stub test changes its count here (78 in all).
+  expect(tests.out, `the module's tests failed:\n${failed}`).toMatch(/Tests\s+82 passed \(82\)/);
+  // The tests of each `describe`: a test added to a stub test changes its count here (82 in all).
   const ran = (file: string, describe: string) =>
     tests.out.match(new RegExp(`✓ modules/oauth/${file}\\.test\\.ts > ${describe.replace(/[()]/g, '\\$&')} > `, 'g'))?.length ??
     0;
@@ -208,6 +208,6 @@ it('the starter kit with make:oauth: only new files and the module entry, then m
       ran('connected-accounts', 'the mail about a linked account, with open registration'),
       ran('connected-accounts', 'starting a link'),
     ],
-  }).toEqual({ 'sign-in': [27, 1], confirm: [14], 'connected-accounts': [22, 1, 4, 7, 1, 1] });
+  }).toEqual({ 'sign-in': [27, 1], confirm: [15], 'connected-accounts': [25, 1, 4, 7, 1, 1] });
   expect(tests.code).toBe(0);
 }, 600_000);

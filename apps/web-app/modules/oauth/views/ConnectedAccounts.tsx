@@ -12,7 +12,6 @@ export default function ConnectedAccounts({
   confirmed,
   hasPassword,
   hasPasskey,
-  confirmUrl,
 }: IslandProps<ShowConnectedAccountsController>) {
   const t = useTranslation('oauth');
   const day = (iso: string) => t.format.date(iso, { dateStyle: 'medium', timeZone: 'UTC' });
@@ -71,9 +70,12 @@ export default function ConnectedAccounts({
             </Form>
           ))}
           {hasPassword || hasPasskey ? (
-            <a href={confirmUrl} className="button-secondary">
-              {t('accounts.confirm_with_password')}
-            </a>
+            // A window opened meanwhile, in another tab, brings this page back, and a kept page would not load its island anew.
+            <Form route="oauth.confirm-password" preserveState={false}>
+              <button type="submit" className="button-secondary">
+                {t('accounts.confirm_with_password')}
+              </button>
+            </Form>
           ) : null}
         </div>
       )}
