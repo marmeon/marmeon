@@ -2436,7 +2436,11 @@ Call them before your transaction or after it, or from [`afterCommit()`](transac
 back what its callback returns, so handle the `Result`, and show or keep the recovery codes, inside the callback. A listener that runs
 during the dispatch is in the transaction of the code that dispatches, so the same holds for it. `EmailChange.confirm()` takes no claim
 and joins your transaction. `TwoFactor.challenge()` and `TwoFactor.stepUp()` take no claim either and are not refused; [MySQL](#mysql) says
-what a recovery code locks there. A transaction that you begin with Kysely's `db.transaction()` or `db.startTransaction()` is not
+what a recovery code locks there. `Passkeys.signIn()` and `Passkeys.confirm()` write the stored session, and so do `TwoFactor.challenge()` and
+`TwoFactor.stepUp()` with a passkey. With `SESSION_DRIVER=database` on the SQLite file that your transaction holds, they throw
+([the database driver](session.md#the-database-driver)). Everywhere else the write goes through, and a rollback does not bring the
+challenge back. The exception is a transaction that has changed or locked the row of this session in `sessions`: the call then waits for
+your transaction, and your transaction for the call. A transaction that you begin with Kysely's `db.transaction()` or `db.startTransaction()` is not
 seen, also not through a repository bound to it with `using(trx)`, and the call does not join it; on SQLite the call then
 [waits forever](transactions.md#transactions-you-control-yourself). In a test,
 `database: 'refresh'` does not count as a transaction of yours ([how the database is reset](database-testing.md#how-the-database-is-reset)).

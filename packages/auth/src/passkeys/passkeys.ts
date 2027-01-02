@@ -119,7 +119,7 @@ export interface PasskeySummary {
  * Passkeys for the current request: register them, sign in without a password, prove one as the second factor of a sign-in or again in a signed-in session, and confirm sudo mode with one. See
  * `docs/passkeys.md#managing-passkeys`.
  *
- * Invariants: a challenge works once and only for its purpose (it leaves the session before anything is checked); user verification is
+ * Invariants: a challenge works once and only for its purpose (it leaves the stored session before anything is checked); user verification is
  * required everywhere; RP ID and origins come from configuration; a passkey signs in only its own account; a sign count that does not
  * move forward refuses the sign-in, is never written and ends every session of the account; the first passkey is a factor like an authenticator app and ends the other
  * devices' sessions, and so does removing one. Every failure refuses.
@@ -246,7 +246,7 @@ export class Passkeys {
    * devices are signed out — sessions and remember-me tokens, a second time after the insert, as `TwoFactor.confirm()` does — and the
    * account gets recovery codes, shown now and never again. `recoveryCodes` is `null` for a later passkey.
    *
-   * Order: the challenge leaves the session, the throttle counts, the password is checked, the response is verified, the other devices
+   * Order: the challenge leaves the stored session, the throttle counts, the password is checked, the response is verified, the other devices
    * are signed out, and the passkey and the recovery codes are stored in one transaction.
    * When a check after that transaction (of the session, or reading the factors) throws, what was stored is taken out again (a failure to do
    * that is logged) and you get that error.
@@ -264,7 +264,7 @@ export class Passkeys {
     // Before the challenge is taken: a session that may not add a passkey keeps the challenge it holds.
     await this.#requireRecentSecondFactor('register', id);
     // First of all, so that this challenge is spent whatever happens next.
-    const taken = takeChallenge(this.#session, 'register', this.#now(), id, this.#names);
+    const taken = await takeChallenge(this.#session, 'register', () => this.#now(), id, this.#names);
 
     if (!taken.ok) return err(taken.error);
     if (!(await this.#spend(taken.value.challenge))) return err({ kind: 'no-challenge' });
@@ -672,7 +672,7 @@ export class Passkeys {
   // -- Checking a response ---------------------------------------------------------------------------------------------------
 
   /**
-   * The one check behind a passwordless sign-in and a second factor. The challenge leaves the session first; then the passkey is found by
+   * The one check behind a passwordless sign-in and a second factor. The challenge leaves the stored session first; then the passkey is found by
    * its credential id and must belong to `expectedUser` (a second factor) — a passwordless response needs its user handle instead. The sign
    * count is written only for a response that passed everything, and only if no other request moved it meanwhile.
    */
@@ -690,12 +690,12 @@ export class Passkeys {
   }
 
   /**
-   * The challenge step: the open challenge leaves the session (it must be for `purpose` and `expectedUser`, and not past its time) and is
-   * spent for every process at once — requests that carry the same session cookie at the same moment all read the challenge before any
-   * of them removed it, and a synchronised passkey (counter 0) could be replayed without limit.
+   * The challenge step: the open challenge leaves the stored session (it must be for `purpose` and `expectedUser`, and not past its time),
+   * so that of parallel requests with one cookie only one gets it — a synchronised passkey (counter 0) has no other guard against a replay.
+   * A request that gives the session a new id meanwhile keeps a copy; the rate limiter refuses that one.
    */
   async #takeChallenge(purpose: ChallengePurpose, expectedUser?: number | string): Promise<Result<string, PasskeyError>> {
-    const taken = takeChallenge(this.#session, purpose, this.#now(), expectedUser, this.#names);
+    const taken = await takeChallenge(this.#session, purpose, () => this.#now(), expectedUser, this.#names);
 
     if (!taken.ok) return err(taken.error);
     if (!(await this.#spend(taken.value.challenge))) return err({ kind: 'no-challenge' });
@@ -825,11 +825,12 @@ export class Passkeys {
       : undefined;
   }
 
-  /** Uses a challenge up, atomically: `false` when another request already did. */
+  /** Uses a challenge up, atomically for every process that shares the cache: `false` when another request already did. */
   async #spend(challenge: string): Promise<boolean> {
     return this.#limiter.attempt(
       this.#names.limiterKey(`passkey-challenge:${createHash('sha256').update(challenge).digest('base64url')}`),
-      { maxAttempts: 1, decay: CHALLENGE_SECONDS },
+      // The count comes later than the check of the challenge's time, so the entry outlives the challenge.
+      { maxAttempts: 1, decay: CHALLENGE_SECONDS + 60 },
     );
   }
 

@@ -375,6 +375,8 @@ A blocked request that keeps losing the race to write the session (see [how sess
 
 [`OAuth.callback()`](oauth.md#the-callback) also writes the session, when it takes the flow. On a `block()` route that write has 2 seconds of its own. If it gives up, `callback()` answers `invalid` and sends nothing to the provider.
 
+The methods that check a [passkey](passkeys.md#what-it-protects-against-and-what-not) write the session in the same way, when they take the challenge. If that write gives up, `Passkeys.signIn()`, `confirm()` and `register()` answer `no-challenge`, and `TwoFactor.challenge()` and `stepUp()` answer `invalid-code`.
+
 ## Signing out while requests run
 
 A request that started before a sign-out finishes after it, with the session as it was: still signed in. With the `file`,

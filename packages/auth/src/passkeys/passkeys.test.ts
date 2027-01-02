@@ -5,7 +5,15 @@ import { Connections, DatabaseServiceProvider, Migrator, Repository } from '@mar
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
-import { CsrfProtection, Session, SessionServiceProvider } from '@marmeon/session';
+import {
+  CsrfProtection,
+  Session,
+  SessionServiceProvider,
+  SessionStore,
+  type SessionWrite,
+  type SessionWriteResult,
+} from '@marmeon/session';
+import { MemorySessionStore } from '@marmeon/session/internal';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CHALLENGE_SECONDS } from './challenge.ts';
 import {
@@ -205,6 +213,29 @@ class PasskeyController extends Controller {
             return done;
           });
 
+        // `body.call` with `body.input` inside an app's transaction, which commits or — with `rollback` — rolls back after the call.
+        case 'in-transaction': {
+          const calls: Record<string, () => Promise<{ ok: boolean; error?: unknown }>> = {
+            'sign-in': () => this.#passkeys.signIn(body.input.response),
+            confirm: () => this.#passkeys.confirm(body.input.response),
+            challenge: () => this.#twoFactor.challenge(body.input as never),
+            'step-up': () => this.#twoFactor.stepUp(body.input as never),
+          };
+
+          try {
+            return await connectionsOfTest.transaction(async () => {
+              const done = { ok: (await calls[body.call]!()).ok };
+
+              if (body.rollback === true) throw new RolledBack(done);
+
+              return done;
+            });
+          } catch (error) {
+            if (error instanceof RolledBack) return error.answer;
+            throw error;
+          }
+        }
+
         case 'challenge-options':
           return result(await this.#passkeys.challengeOptions());
         case 'challenge': {
@@ -267,6 +298,13 @@ class PasskeyController extends Controller {
           return result(await this.#passkeys.remove(body.id, body.password));
         case 'confirm-password':
           return { confirmed: (await this.#auth.checkPassword(body.password)).ok };
+        // A new id for this request's copy of the session, as anything that gives a privilege does.
+        case 'rotate':
+          this.#session.regenerate();
+
+          return { rotated: true };
+        case 'open-challenge':
+          return { open: this.#session.has('_auth_webauthn') };
         case 'who':
           return { id: (await this.#auth.user())?.id ?? null };
         default:
@@ -335,7 +373,15 @@ const ORIGIN = 'http://localhost:3000';
 
 async function boot(
   env: Record<string, string> = {},
-  options: { passkeys?: boolean; unboundState?: boolean; users?: MemoryUsers; clock?: TestClock; logger?: Logger } = {},
+  options: {
+    passkeys?: boolean;
+    unboundState?: boolean;
+    users?: MemoryUsers;
+    clock?: TestClock;
+    logger?: Logger;
+    sessions?: SessionStore;
+    connections?: Connections;
+  } = {},
 ) {
   const users = options.users ?? new MemoryUsers();
   const passkeys = options.passkeys !== false;
@@ -370,6 +416,9 @@ async function boot(
             PasskeySignInFailed,
           ].map((event) => listen(event as never, RecordEvent)),
         }),
+        ...(env.SESSION_DRIVER === 'database'
+          ? [defineModule({ name: 'sessions', migrations: new URL('../../../session/stubs/migrations/', import.meta.url) })]
+          : []),
       ],
     },
     {
@@ -390,6 +439,8 @@ async function boot(
         container.make(CsrfProtection).disable();
         if (options.clock) container.instance(Clock, options.clock);
         if (options.logger) container.instance(Logger, options.logger);
+        if (options.sessions) container.instance(SessionStore, options.sessions);
+        if (options.connections) container.instance(Connections, options.connections);
         container.instance(UserProvider, users as UserProvider);
         if (options.unboundState) container.singleton(TwoFactorState, NoTwoFactorState);
         else
@@ -1561,6 +1612,276 @@ describe('Passkeys: signing in without a password', () => {
     const booted = await boot({}, { passkeys: false });
 
     expect(booted.application.container.has(Passkeys)).toBe(false);
+  });
+});
+
+/** Holds every request until `count` of them have arrived, so all have loaded the session before any goes on. */
+function meeting(count: number): () => Promise<void> {
+  const all = Promise.withResolvers<void>();
+  let arrived = 0;
+
+  return () => {
+    if (++arrived === count) all.resolve();
+
+    return all.promise;
+  };
+}
+
+/** Sessions two apps can share. `gate` holds a read back once it has read; `failWrite` rejects the next write. */
+class SharedSessions extends MemorySessionStore {
+  gate?: (() => Promise<void>) | undefined;
+  failWrite = false;
+  /** The session ends right after the next read of it. */
+  endAfterRead = false;
+  /** Runs once, before the next write. */
+  beforeWrite?: (() => void) | undefined;
+
+  override async read(key: string) {
+    const stored = await super.read(key);
+
+    if (this.endAfterRead) {
+      this.endAfterRead = false;
+      await this.destroy(key);
+    }
+
+    await this.gate?.();
+
+    return stored;
+  }
+
+  override async write(key: string, data: string, write: SessionWrite): Promise<SessionWriteResult> {
+    if (this.failWrite) {
+      this.failWrite = false;
+      throw new Error('the session store is away');
+    }
+
+    const before = this.beforeWrite;
+
+    this.beforeWrite = undefined;
+    before?.();
+
+    return super.write(key, data, write);
+  }
+}
+
+/** Two apps on the same accounts, sessions and database, each with a cache of its own. */
+async function twoServers() {
+  const sessions = new SharedSessions();
+  const users = new MemoryUsers();
+  const env = { APP_KEY: generateKey() };
+  const first = await boot(env, { users, sessions });
+  const second = await boot(env, { users, sessions, connections: first.connections });
+
+  return { first, second, sessions };
+}
+
+interface Ceremony {
+  /** What leads a browser to an open challenge, answered by `authenticator`. */
+  open(booted: Booted, authenticator: Device): Promise<{ browser: Browser; method: string; body: Record<string, unknown> }>;
+  /** What the request that did not get the challenge hears. */
+  refused: 'no-challenge' | 'invalid-code';
+}
+
+const CEREMONIES: Record<string, Ceremony> = {
+  'sign-in': {
+    refused: 'no-challenge',
+    async open(booted, authenticator) {
+      await enrolled(booted, authenticator);
+      const browser = booted.browser();
+      const response = authenticator.authenticate(await browser.pk('sign-in-options'));
+
+      return { browser, method: 'sign-in', body: { response } };
+    },
+  },
+  challenge: {
+    refused: 'invalid-code',
+    async open(booted, authenticator) {
+      await enrolled(booted, authenticator);
+      const browser = await waiting(booted);
+      const passkey = authenticator.authenticate((await browser.pk('challenge-options')).value);
+
+      return { browser, method: 'challenge', body: { passkey } };
+    },
+  },
+  'step-up': {
+    refused: 'invalid-code',
+    async open(booted, authenticator) {
+      const { b: browser } = await enrolled(booted, authenticator);
+
+      await browser.pk('forget-proof');
+      const passkey = authenticator.authenticate((await browser.pk('step-up-options')).value);
+
+      return { browser, method: 'step-up', body: { passkey } };
+    },
+  },
+  confirm: {
+    refused: 'no-challenge',
+    async open(booted, authenticator) {
+      const { b: browser } = await enrolled(booted, authenticator);
+
+      await browser.pk('forget-confirmed');
+      const response = authenticator.authenticate((await browser.pk('confirm-options')).value);
+
+      return { browser, method: 'confirm', body: { response } };
+    },
+  },
+  // A second passkey, so that the races of the first factor are not met.
+  register: {
+    refused: 'no-challenge',
+    async open(booted, authenticator) {
+      const { b: browser } = await enrolled(booted);
+      const response = authenticator.register(await browser.pk('options'));
+
+      return { browser, method: 'register', body: { response, name: 'Phone', password: 'secret' } };
+    },
+  },
+};
+
+describe('Passkeys: one challenge, several processes', () => {
+  it.each(Object.keys(CEREMONIES))('%s: of two servers that both loaded the challenge, one answers it', async (name) => {
+    const { first, second, sessions } = await twoServers();
+    const ceremony = CEREMONIES[name]!;
+    const { browser, method, body } = await ceremony.open(first, device('ES256', true));
+    const other = second.browser(new Map(browser.jar));
+
+    events.length = 0;
+    sessions.gate = meeting(2);
+    const answers = await Promise.all([browser.pk(method, body), other.pk(method, body)]);
+    const refused = answers.filter((answer) => !answer.ok);
+
+    expect(refused, JSON.stringify(answers)).toHaveLength(1);
+    expect(refused[0]).toMatchObject({ ok: false, kind: ceremony.refused });
+    expect(events.filter((event) => event instanceof TwoFactorChallengeFailed)).toEqual([]);
+  });
+
+  /** A challenge that has signed one browser in, and a copy of it in `other`, whose request was running meanwhile. */
+  async function copied() {
+    const sessions = new SharedSessions();
+    const clock = new TestClock();
+
+    clock.freeze();
+    const booted = await boot({}, { sessions, clock });
+    const synced = device('ES256', true);
+
+    await enrolled(booted, synced);
+    const browser = booted.browser();
+    const response = synced.authenticate(await browser.pk('sign-in-options'));
+    const other = booted.browser(new Map(browser.jar));
+    const loaded = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+
+    // Only the first read waits.
+    sessions.gate = () => {
+      sessions.gate = undefined;
+      loaded.resolve();
+
+      return released.promise;
+    };
+
+    const rotating = other.pk('rotate');
+
+    await loaded.promise;
+    expect(await browser.pk('sign-in', { response })).toMatchObject({ ok: true });
+    released.resolve();
+    expect(await rotating).toEqual({ rotated: true });
+    expect(await other.pk('open-challenge'), 'the copy is there').toEqual({ open: true });
+
+    return { sessions, clock, other, response };
+  }
+
+  it('refuses the copy of a challenge that a request running meanwhile saved under a new session id', async () => {
+    const { other, response } = await copied();
+
+    expect(await other.pk('sign-in', { response })).toEqual({ ok: false, kind: 'no-challenge' });
+  });
+
+  it('judges the time of a challenge after it has taken it out of the stored session', async () => {
+    const { sessions, clock, other, response } = await copied();
+
+    clock.travel({ seconds: 298 });
+    sessions.beforeWrite = () => void clock.travel({ seconds: 5 });
+    expect(await other.pk('sign-in', { response })).toEqual({ ok: false, kind: 'expired' });
+  });
+
+  it('still refuses the copy when the challenge expires between the check of its time and the count', async () => {
+    const { clock, other, response } = await copied();
+    const attempt = RateLimiter.prototype.attempt;
+    const spy = vi.spyOn(RateLimiter.prototype, 'attempt').mockImplementation(async function (this: RateLimiter, key, limit) {
+      if (key.includes('passkey-challenge')) clock.travel({ seconds: 5 });
+
+      return attempt.call(this, key, limit);
+    });
+
+    try {
+      clock.travel({ seconds: 298 });
+      expect(await other.pk('sign-in', { response })).toEqual({ ok: false, kind: 'no-challenge' });
+      expect(spy).toHaveBeenCalledWith(expect.stringContaining('passkey-challenge:'), expect.anything());
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('stores no passkey when the stored session ended before the challenge was taken', async () => {
+    const sessions = new SharedSessions();
+    const booted = await boot({}, { sessions });
+    const { b } = await enrolled(booted);
+    const response = device('EdDSA').register(await b.pk('options'));
+
+    sessions.endAfterRead = true;
+    expect(await b.pk('register', { response, name: 'Phone', password: 'secret' })).toEqual({ ok: false, kind: 'no-challenge' });
+    expect(await rows(booted, PASSKEYS_TABLE)).toHaveLength(1);
+  });
+
+  it('confirms nothing when the session store does not take the challenge out', async () => {
+    const sessions = new SharedSessions();
+    const booted = await boot({}, { sessions });
+    const { browser, body } = await CEREMONIES.confirm!.open(booted, device('ES256', true));
+
+    sessions.failWrite = true;
+    expect(await browser.pk('confirm', body)).toEqual({ thrown: 'the session store is away' });
+    expect(await browser.pk('confirmed')).toMatchObject({ confirmed: false });
+  });
+
+  it('signs nobody in when the session store does not take the challenge out', async () => {
+    const sessions = new SharedSessions();
+    const booted = await boot({}, { sessions });
+    const synced = device('ES256', true);
+
+    await enrolled(booted, synced);
+    const browser = booted.browser();
+    const response = synced.authenticate(await browser.pk('sign-in-options'));
+
+    events.length = 0;
+    sessions.failWrite = true;
+    expect(await browser.pk('sign-in', { response })).toEqual({ thrown: 'the session store is away' });
+    expect(await browser.pk('who')).toEqual({ id: null });
+    expect(events.filter((event) => event instanceof SignedIn)).toEqual([]);
+  });
+
+  it.each([
+    ['sign-in', 'who', { id: null }],
+    ['challenge', 'who', { id: null }],
+    ['confirm', 'confirmed', { confirmed: false }],
+    ['step-up', 'confirmed', { proof: null }],
+  ])(
+    '%s: throws inside a transaction on the SQLite file that holds the sessions, and grants nothing',
+    async (name, ask, nothing) => {
+      const booted = await boot({ SESSION_DRIVER: 'database' });
+      const { browser, body } = await CEREMONIES[name]!.open(booted, device('ES256', true));
+
+      expect(await browser.pk('in-transaction', { call: name, input: body })).toMatchObject({
+        thrown: expect.stringContaining('cannot work inside the open transaction'),
+      });
+      expect(await browser.pk(ask)).toMatchObject(nothing);
+    },
+  );
+
+  it('does not bring the challenge back when the transaction around the call rolls back', async () => {
+    const booted = await boot();
+    const { browser, method, body } = await CEREMONIES['sign-in']!.open(booted, device('ES256', true));
+
+    expect(await browser.pk('in-transaction', { call: method, input: body, rollback: true })).toEqual({ ok: true });
+    expect(await browser.pk(method, body)).toEqual({ ok: false, kind: 'no-challenge' });
   });
 });
 
