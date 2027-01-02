@@ -1,5 +1,6 @@
 import { existsSync, watch, type FSWatcher } from 'node:fs';
 import { Application, environment } from '@marmeon/core';
+import { maskedFor, messageOf } from '@marmeon/core/internal';
 import { Connections } from '../connections.ts';
 import { migrationDirectories } from './files.ts';
 
@@ -32,7 +33,7 @@ export function watchMigrations(
           if (metadata.managed) metadata.reload();
         }
       } catch (error) {
-        warn(`Could not read the migrations again: ${error instanceof Error ? error.message : String(error)}`);
+        warn(`Could not read the migrations again: ${maskedFor(app, messageOf(error))}`);
       }
     }, SETTLE_MS);
     timer.unref();

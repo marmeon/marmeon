@@ -15,6 +15,8 @@ import {
 import { EventDispatcher, EventRegistry, listen } from './events.ts';
 import { EventFake } from './events-fake.ts';
 import { Logger } from './logger.ts';
+import { Redactor } from './redact.ts';
+import { showInstead } from './shown-errors.ts';
 import { runWithJob, runWithRequest } from './request-context.ts';
 import { collectUnhandledRejections, settle } from './test-helpers/failing-logger.ts';
 
@@ -1017,5 +1019,418 @@ describe('an async handler or wrapper never touches the operation', () => {
 
     expect(calls).toBe(0);
     expect(warnings.filter((warning) => warning.includes('marmeon:mail.send'))).toEqual([]);
+  });
+});
+
+describe('a warning about a failing observer masks secrets', () => {
+  const PASSWORD = ['hunter2', 'secret'].join('');
+  const PARTNER = ['PARTNER', '482913'].join('-');
+  const failure = () => new Error(`no connection: postgres://app:${PASSWORD}@db/app for ${PARTNER}`);
+  const definition = { root: import.meta.dirname, discover: false, redact: { patterns: [/PARTNER-\d{6}/] } };
+  const ruled = () => createApplication(definition, { env: {} });
+  const rendering = (app: Application) => ({ ...messageBase(app), component: 'Home', complete: false });
+
+  /** Collects the warnings about observers until the test ends. */
+  function collectWarnings(): string[] {
+    const warnings: string[] = [];
+    const onWarning = (warning: Error) => {
+      if (warning.name === 'MarmeonDiagnosticsWarning') warnings.push(warning.message);
+    };
+
+    process.on('warning', onWarning);
+    onTestFinished(() => void process.off('warning', onWarning));
+
+    return warnings;
+  }
+
+  /** A warning is emitted and a rejection nobody handled is reported only a turn later. */
+  async function reported(): Promise<void> {
+    await settle();
+    await settle();
+  }
+
+  const render = (app: Application) => trace(channels.tracing('render.ssr'), rendering(app), async () => 'html');
+
+  const subscriber = (app: Application, handler: () => void) =>
+    onTestFinished(channels.subscribe(app, 'render.ssr', { start: handler }));
+  const wrapper = (app: Application, around: Parameters<typeof channels.around<'render.ssr'>>[2]) => {
+    onTestFinished(channels.around(app, 'render.ssr', around));
+  };
+
+  const OBSERVERS = [
+    {
+      what: 'a subscriber that throws',
+      said: 'A subscriber of marmeon:render.ssr failed: ',
+      attach: (app: Application) =>
+        subscriber(app, () => {
+          throw failure();
+        }),
+      run: render,
+    },
+    {
+      what: 'an async subscriber that rejects',
+      said: 'A subscriber of marmeon:render.ssr failed: ',
+      attach: (app: Application) =>
+        subscriber(app, async () => {
+          throw failure();
+        }),
+      run: render,
+    },
+    {
+      what: "a plain channel's handler",
+      said: 'A subscriber of marmeon:log failed: ',
+      attach: (app: Application) =>
+        onTestFinished(
+          channels.subscribe(app, 'log', () => {
+            throw failure();
+          }),
+        ),
+      run: async (app: Application) => {
+        channels.event('log').publish({ ...messageBase(app), level: 'warn', message: 'slow', context: {} });
+
+        return 'html';
+      },
+    },
+    {
+      what: 'a wrapper that throws',
+      said: 'A wrapper of marmeon:render.ssr failed: ',
+      attach: (app: Application) =>
+        wrapper(app, (_message, run) => {
+          void run();
+
+          throw failure();
+        }),
+      run: render,
+    },
+    {
+      what: 'an async wrapper that rejects',
+      said: 'A wrapper of marmeon:render.ssr failed: ',
+      attach: (app: Application) =>
+        wrapper(app, async (_message, run) => {
+          void run();
+
+          throw failure();
+        }),
+      run: render,
+    },
+  ];
+
+  it.each(OBSERVERS)('$what', async ({ said, attach, run }) => {
+    const app = await ruled();
+    const warnings = collectWarnings();
+
+    attach(app);
+    expect(await run(app)).toBe('html');
+    await reported();
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.startsWith(`${said}Error: no connection: `)).toBe(true);
+    expect(warnings[0]).toContain('postgres://app:');
+    expect(warnings[0]).toContain('@db/app');
+    expect(warnings[0]).not.toContain(PASSWORD);
+    expect(warnings[0]).not.toContain(PARTNER);
+  });
+
+  it("by the names and patterns the app's redactor has", async () => {
+    const app = await ruled();
+    const warnings = collectWarnings();
+    const value = ['DE44', '500105175407324931'].join('');
+
+    app.container.make(Redactor).addKeys('iban');
+    subscriber(app, () => {
+      throw new Error(`refused: iban=${value} of ${PARTNER}`);
+    });
+    await render(app);
+    await reported();
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('refused: iban=');
+    expect(warnings[0]).not.toContain(value);
+    expect(warnings[0]).not.toContain(PARTNER);
+  });
+
+  it("by each app's own rules", async () => {
+    const one = await createApplication({ ...definition, redact: { patterns: [/ONE-\d+/] } }, { env: {} });
+    const two = await createApplication({ ...definition, redact: { patterns: [/TWO-\d+/] } }, { env: {} });
+    const warnings = collectWarnings();
+
+    for (const [app, name] of [
+      [one, 'first'],
+      [two, 'second'],
+    ] as const)
+      subscriber(app, () => {
+        throw new Error(`${name} saw ONE-1 and TWO-2`);
+      });
+    await render(one);
+    await render(two);
+    await reported();
+
+    expect(warnings.map((warning) => warning.split('\n')[0])).toEqual([
+      'A subscriber of marmeon:render.ssr failed: Error: first saw [redacted] and TWO-2',
+      'A subscriber of marmeon:render.ssr failed: Error: second saw ONE-1 and [redacted]',
+    ]);
+  });
+
+  const BROKEN = [
+    {
+      what: 'throws in text()',
+      broken: (app: Application) => {
+        app.container.make(Redactor).text = () => {
+          throw new Error('redactor broke');
+        };
+      },
+    },
+    {
+      what: 'cannot be built',
+      broken: (app: Application) => {
+        app.container.bind(Redactor, () => {
+          throw new Error('redactor broke');
+        });
+      },
+    },
+    {
+      what: 'is built by an async factory',
+      broken: (app: Application) => {
+        app.container.bind(Redactor, (async () => new Redactor()) as unknown as () => Redactor);
+      },
+    },
+    {
+      what: 'has a text() that rejects',
+      broken: (app: Application) => {
+        app.container.make(Redactor).text = (async () => {
+          throw new Error('redactor broke');
+        }) as unknown as Redactor['text'];
+      },
+    },
+    {
+      what: 'answers with no string',
+      broken: (app: Application) => {
+        app.container.make(Redactor).text = () => undefined as unknown as string;
+      },
+    },
+    { what: 'is unbound', broken: (app: Application) => void app.container.unbind(Redactor) },
+  ];
+
+  it.each(BROKEN)("with the definition's rules when the app's redactor $what", async ({ broken }) => {
+    const app = await ruled();
+    const warnings = collectWarnings();
+    const unhandled = collectUnhandledRejections();
+
+    subscriber(app, () => {
+      throw failure();
+    });
+    await broken(app);
+
+    expect(await render(app)).toBe('html');
+    await reported();
+
+    expect(unhandled).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('postgres://app:');
+    expect(warnings[0]).not.toContain(PASSWORD);
+    expect(warnings[0]).not.toContain(PARTNER);
+  });
+
+  it("by the app's redactor after the app was shut down", async () => {
+    const app = await ruled();
+    const warnings = collectWarnings();
+    const value = ['DE44', '500105175407324931'].join('');
+
+    app.container.make(Redactor).addKeys('iban');
+    subscriber(app, () => {
+      throw new Error(`refused: iban=${value}`);
+    });
+    await app.shutdown();
+
+    expect(await render(app)).toBe('html');
+    await reported();
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('refused: iban=');
+    expect(warnings[0]).not.toContain(value);
+  });
+
+  it.each([
+    {
+      what: 'a subscriber',
+      attach: (app: Application, error: Error) =>
+        subscriber(app, () => {
+          throw error;
+        }),
+      said: 'A subscriber of marmeon:render.ssr failed: Error: left out',
+    },
+    {
+      what: 'a wrapper',
+      attach: (app: Application, error: Error) =>
+        wrapper(app, (_message, run) => {
+          void run();
+
+          throw error;
+        }),
+      said: 'A wrapper of marmeon:render.ssr failed: Error: left out',
+    },
+  ])('shows what stands for the error $what threw', async ({ attach, said }) => {
+    const app = await ruled();
+    const warnings = collectWarnings();
+    const error = new Error('got payload-marker-77');
+
+    showInstead(error, new Error('left out'));
+    attach(app, error);
+    expect(await render(app)).toBe('html');
+    await reported();
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.startsWith(said)).toBe(true);
+    expect(warnings[0]).not.toContain('payload-marker-77');
+  });
+
+  it("does not ask the app's redactor again while it is being asked", async () => {
+    const app = await ruled();
+    const warnings = collectWarnings();
+    let built = 0;
+
+    app.container.bind(Redactor, () => {
+      // Bounded, so that a redactor asked over and over fails the count below rather than the stack.
+      if (++built <= 20) channels.event('log').publish({ ...messageBase(app), level: 'warn', message: 'built', context: {} });
+
+      return new Redactor({ patterns: [/PARTNER-\d{6}/] });
+    });
+    onTestFinished(
+      channels.subscribe(app, 'log', () => {
+        throw failure();
+      }),
+    );
+    subscriber(app, () => {
+      throw failure();
+    });
+
+    expect(await render(app)).toBe('html');
+    await reported();
+
+    expect(built).toBe(1);
+    expect(warnings.map((warning) => warning.split(' failed:')[0])).toEqual([
+      'A subscriber of marmeon:log',
+      'A subscriber of marmeon:render.ssr',
+    ]);
+    for (const warning of warnings) {
+      expect(warning).not.toContain(PASSWORD);
+      expect(warning).not.toContain(PARTNER);
+    }
+  });
+
+  const THROWERS = [
+    {
+      what: 'a subscriber',
+      attach: (app: Application, error: Error) =>
+        subscriber(app, () => {
+          throw error;
+        }),
+      said: 'A subscriber of marmeon:render.ssr failed: ',
+    },
+    {
+      what: 'a wrapper',
+      attach: (app: Application, error: Error) =>
+        wrapper(app, (_message, run) => {
+          void run();
+
+          throw error;
+        }),
+      said: 'A wrapper of marmeon:render.ssr failed: ',
+    },
+  ];
+  const inJob = <T>(shown: (error: unknown) => unknown, fn: () => T): T =>
+    runWithJob({ job: 'stats', jobId: 'job-9', attempt: 1, shown }, fn);
+
+  it.each(THROWERS)('shows what the job it runs in shows of the error $what threw', async ({ attach, said }) => {
+    const app = await ruled();
+    const warnings = collectWarnings();
+    const error = new Error('got payload-marker-77');
+
+    attach(app, error);
+    const result = await inJob(
+      (thrown) => (thrown === error ? new Error('left out') : thrown),
+      () => render(app),
+    );
+
+    expect(result).toBe('html');
+    await reported();
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.startsWith(`${said}Error: left out`)).toBe(true);
+    expect(warnings[0]).not.toContain('payload-marker-77');
+  });
+
+  it.each(THROWERS)("leaves the error out when the job's `shown` throws as $what fails", async ({ attach, said }) => {
+    const app = await ruled();
+    const warnings = collectWarnings();
+
+    attach(app, new Error('got payload-marker-78'));
+    const result = await inJob(
+      () => {
+        throw new Error('shown broke');
+      },
+      () => render(app),
+    );
+
+    expect(result).toBe('html');
+    await reported();
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toBe(`${said}[redacted]`);
+  });
+
+  it("asks one app's redactor while another app's is being asked", async () => {
+    const one = await ruled();
+    const two = await ruled();
+    const warnings = collectWarnings();
+    const value = ['PID', '482913'].join('-');
+
+    two.container.make(Redactor).addKeys('partnerid');
+    subscriber(two, () => {
+      throw new Error(`refused: partnerid=${value}`);
+    });
+    one.container.bind(Redactor, () => {
+      channels.tracing('render.ssr').start.publish(rendering(two));
+
+      return new Redactor();
+    });
+    subscriber(one, () => {
+      throw new Error('the recorder is full');
+    });
+
+    expect(await render(one)).toBe('html');
+    await reported();
+
+    const ofTwo = warnings.filter((warning) => warning.includes('refused: partnerid='));
+
+    expect(ofTwo).toHaveLength(1);
+    expect(ofTwo[0]).not.toContain(value);
+  });
+
+  it('looks the redactor up only when an observer failed', async () => {
+    const app = await ruled();
+    const warnings = collectWarnings();
+    let built = 0;
+    let heard = 0;
+
+    app.container.bind(Redactor, () => {
+      built++;
+
+      return new Redactor();
+    });
+    subscriber(app, () => void heard++);
+    onTestFinished(channels.around(app, 'render.ssr', (_message, run) => void run()));
+    for (let index = 0; index < 20; index++) await render(app);
+
+    expect(heard).toBe(20);
+    expect(built).toBe(0);
+    subscriber(app, () => {
+      throw failure();
+    });
+    await render(app);
+    await reported();
+
+    expect(built).toBe(1);
+    expect(warnings).toHaveLength(1);
   });
 });

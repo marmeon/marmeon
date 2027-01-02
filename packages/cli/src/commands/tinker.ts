@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { Application, environment } from '@marmeon/core';
-import { shownFor } from '@marmeon/core/internal';
+import { maskedFor, messageOf, shownFor } from '@marmeon/core/internal';
 import type { CommandInput } from '../command.ts';
 import { style } from '../output.ts';
 import type { TinkerSession } from '../tinker/session.ts';
@@ -44,7 +44,7 @@ export class TinkerCommand {
     try {
       await session.open();
     } catch (error) {
-      output.error((error as Error).message);
+      output.error(maskedFor(this.#app, messageOf(error)));
 
       return 1;
     }
@@ -97,7 +97,7 @@ export class TinkerCommand {
 
       return 0;
     } catch (error) {
-      output.error(describe(shownFor(error) ?? error));
+      output.error(maskedFor(this.#app, describe(shownFor(error) ?? error)));
       const hint = repl.sandboxHint(session, error);
 
       if (hint) output.warn(hint);

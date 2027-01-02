@@ -5,11 +5,13 @@ import { Redactor, TransactionError, TransactionFinishedError, token, type Appli
 import {
   bindTransaction,
   guardedLog,
+  maskedFor,
   messageBase,
   observe,
   publishEnded,
   rollBackOnErr,
   runTransaction,
+  shownInWarning,
   stackOf,
   transactionOf,
   withCode,
@@ -633,7 +635,7 @@ export class Connections {
   /** One function for all listeners: `#log` runs per query. */
   readonly #listenerFailed = (error: unknown): void => {
     process.emitWarning(
-      `A listener of connections.onQuery() failed: ${this.#redactor.text(stackOf(error))}`,
+      `A listener of connections.onQuery() failed: ${maskedFor(this.#app, stackOf(shownInWarning(error)))}`,
       'MarmeonDiagnosticsWarning',
     );
   };

@@ -6,6 +6,7 @@
 import { channel as plainChannel, tracingChannel, type TracingChannel } from 'node:diagnostics_channel';
 import { types } from 'node:util';
 import type { Application } from './application.ts';
+import { maskedFor, REDACTED } from './redact.ts';
 import { currentJob, currentRequest, currentTask } from './request-context.ts';
 import { shownFor } from './shown-errors.ts';
 import { stackOf } from './thrown-name.ts';
@@ -464,6 +465,18 @@ export function observe<M>(observer: (message: M) => void, message: M, failed: (
   }
 }
 
+/**
+ * What a warning shows of `error`, chosen as {@link trace} chooses it: what the current job says, else {@link shownFor}. Never
+ * throws: when the queue's `shown` does, the error is left out, since the job may be an encrypted one. @internal
+ */
+export function shownInWarning(error: unknown): unknown {
+  try {
+    return currentJob()?.shown?.(error) ?? shownFor(error) ?? error;
+  } catch {
+    return REDACTED;
+  }
+}
+
 /** A subscriber's error never reaches the operation it watches (Node would rethrow it as an uncaught exception). */
 function guarded<M>(
   name: string,
@@ -472,7 +485,10 @@ function guarded<M>(
 ): ((message: M) => void) | undefined {
   if (!handler) return undefined;
   const failed = (error: unknown) =>
-    process.emitWarning(`A subscriber of marmeon:${name} failed: ${stackOf(error)}`, 'MarmeonDiagnosticsWarning');
+    process.emitWarning(
+      `A subscriber of marmeon:${name} failed: ${maskedFor(app, stackOf(shownInWarning(error)))}`,
+      'MarmeonDiagnosticsWarning',
+    );
 
   return (message) => {
     if ((message as { app?: unknown }).app !== app) return;
@@ -667,8 +683,11 @@ function nameOf(channel: object): string | undefined {
   return undefined;
 }
 
-function wrapperFailed(channel: object, error: unknown): void {
-  process.emitWarning(`A wrapper of marmeon:${String(nameOf(channel))} failed: ${stackOf(error)}`, 'MarmeonDiagnosticsWarning');
+function wrapperFailed(channel: object, error: unknown, app: Application): void {
+  process.emitWarning(
+    `A wrapper of marmeon:${String(nameOf(channel))} failed: ${maskedFor(app, stackOf(shownInWarning(error)))}`,
+    'MarmeonDiagnosticsWarning',
+  );
 }
 
 /** `fn`, inside the wrappers of `message.app` on `channel` ({@link channels.around}), in the order they were added. */
@@ -708,7 +727,7 @@ function within<M extends MessageBase, T>(channel: TracingChannel<M>, message: M
       try {
         returned = around(message, once);
       } catch (error) {
-        if (!own || !Object.is(own.error, error)) wrapperFailed(channel, error);
+        if (!own || !Object.is(own.error, error)) wrapperFailed(channel, error, app);
       }
 
       if (!called) {
@@ -727,7 +746,7 @@ function within<M extends MessageBase, T>(channel: TracingChannel<M>, message: M
         // Before the wrapper's own rejection, so `own` is set when the wrapper passes the operation's error on.
         if (!threw && types.isPromise(started)) onRejected(started, (error) => void (own = { error }));
         onRejected(returned, (error) => {
-          if (!own || !Object.is(own.error, error)) wrapperFailed(channel, error);
+          if (!own || !Object.is(own.error, error)) wrapperFailed(channel, error, app);
         });
       }
 

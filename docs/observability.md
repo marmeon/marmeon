@@ -81,10 +81,11 @@ subscribes in `boot()` and stops in `shutdown()`. The handlers depend on the kin
 - A **plain channel**, `log`, `exception`, `event` or `browser.log`, takes one function.
 
 A subscription hears only the reports of its own app, so two apps in one process, such as parallel tests, never mix. A handler
-that throws, or an `async` handler that rejects, is reported as a process warning, and the operation goes on. The operation
-does not wait for an `async` handler. Await or return every promise you start in a handler, or catch its rejection
-yourself. The channel cannot see any other promise, and a rejection nobody handles ends the process by default. A subscriber
-of `log` must not write to the log itself.
+that throws, or an `async` handler that rejects, is reported as a process warning, and the operation goes on. The warning passes
+the app's `Redactor`. That is a safety net, so a value that the error's message quotes can stay in it
+([redaction](logging.md#keeping-secrets-out-of-the-log)). The operation does not wait for an `async` handler. Await or return
+every promise you start in a handler, or catch its rejection yourself. The channel cannot see any other promise, and a
+rejection nobody handles ends the process by default. A subscriber of `log` must not write to the log itself.
 
 > [!WARNING]
 > Reports carry raw values: a query's parameters, the context of a log entry, a request's headers and input, the error itself.
@@ -123,8 +124,8 @@ your app's responsibility, so keep it out of anything that records or ships them
 relations and secret columns, are not statements of the app: no listener, log or devtools panel sees them. A listener that
 throws, or an `async` listener that rejects, is reported as a process warning. The query keeps its result or its own error,
 and the other listeners still hear it. A failed `expect()` in a listener therefore fails no test: collect what the listener
-hears, and assert after the query. The warning shows the listener's error with its stack. The app's `Redactor` masks
-credentials in it, but not a parameter or a row's value that the error's message quotes.
+hears, and assert after the query. The warning shows the listener's error with its stack, and passes the app's `Redactor`.
+That is a safety net, so a parameter or a row's value that the error's message quotes can stay in it.
 
 ### The log channel
 

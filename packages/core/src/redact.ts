@@ -1,4 +1,5 @@
 import { types } from 'node:util';
+import type { Application } from './application.ts';
 import { withCode } from './error-codes.ts';
 import { objectFromEntries } from './object-from-entries.ts';
 import { messageOf, thrownName } from './thrown-name.ts';
@@ -1117,4 +1118,52 @@ function safeJson(value: unknown): string {
 /** The redactor an app's definition asks for: the core's lists and the `redact` additions. @internal */
 export function redactorFor(definition: { readonly redact?: RedactionAdditions }): Redactor {
   return new Redactor(definition.redact);
+}
+
+// The apps whose redactor is being asked: its factory or `text()` may log, a failing `log` subscriber is masked here too, and
+// asking again would nest until the stack overflows. That inner warning of the same app uses the definition's rules, so names
+// added later with `addKeys()` are missing there. Per app, so that one app's lookup leaves another's redactor in use.
+const askedApps = new WeakSet<object>();
+
+/**
+ * `text` masked for a message about a failure of the app's code, wherever the app stands: by its redactor, else by the one of its
+ * definition, else by the core's lists. Never throws. @internal
+ */
+export function maskedFor(app: Pick<Application, 'container' | 'definition'> | undefined, text: string): string {
+  const own = (): Redactor | undefined => {
+    // Only a bound one: an unbound class would be built with the core's lists alone and lose the definition's additions.
+    return app?.container.has(Redactor) ? app.container.make(Redactor) : undefined;
+  };
+  const ofDefinition = () => (app ? redactorFor(app.definition) : undefined);
+
+  if (app && !askedApps.has(app)) {
+    askedApps.add(app);
+    try {
+      const masked = maskedBy(own, text);
+
+      if (masked !== undefined) return masked;
+    } finally {
+      askedApps.delete(app);
+    }
+  }
+
+  // SECURITY: `text` is never returned unmasked.
+  return maskedBy(ofDefinition, text) ?? maskedBy(() => new Redactor(), text) ?? REDACTED;
+}
+
+/** What the redactor makes of `text`; nothing when there is none or it fails. */
+function maskedBy(redactor: () => Redactor | undefined, text: string): string | undefined {
+  try {
+    const found: unknown = redactor();
+
+    const masked: unknown = (found as Redactor | undefined)?.text(text);
+
+    // A rejection nobody handles would end the process.
+    if (types.isPromise(masked)) Promise.prototype.then.call(masked, undefined, () => {});
+
+    // A `text()` of the app's own may answer with no string.
+    return typeof masked === 'string' ? masked : undefined;
+  } catch {
+    return undefined;
+  }
 }

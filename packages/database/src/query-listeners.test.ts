@@ -1,8 +1,10 @@
 import type { Application } from '@marmeon/core';
 import { channels, type DbQueryMessage } from '@marmeon/core/diagnostics';
+import { runWithJob, showInstead } from '@marmeon/core/internal';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { drivers, freshDatabase, silent } from './__fixtures__/databases.ts';
+import type { ConnectionOptions } from './config.ts';
 import { Connections, type QueryEvent } from './connections.ts';
 
 // The server cases run with MARMEON_TEST_PGSQL_URL (`pnpm test:pgsql`) and MARMEON_TEST_MYSQL_URL (`pnpm test:mysql`).
@@ -41,11 +43,13 @@ function collectWarnings(): Error[] {
 describe.each(drivers)('a listener of connections.onQuery() that fails (%s)', (driver) => {
   let connections: Connections;
   let drop: () => Promise<void>;
+  let options: ConnectionOptions;
 
   beforeAll(async () => {
     const fresh = await freshDatabase(driver, { managed: false });
 
     drop = fresh.drop;
+    options = fresh.options;
     connections = new Connections({ connections: { default: fresh.options }, root: '/', logger: silent, app });
     await sql`create table listener_rows (id integer primary key)`.execute(connections.get<any>());
   }, 60_000);
@@ -76,6 +80,76 @@ describe.each(drivers)('a listener of connections.onQuery() that fails (%s)', (d
       throw new Error(marker);
     },
   };
+
+  it("leaves the query its rows when the app's redactor throws, and warns without the password", async () => {
+    const warnings = collectWarnings();
+    const password = ['hunter2', 'secret'].join('');
+    const partner = ['PARTNER', '482913'].join('-');
+    const broken = {
+      text: () => {
+        throw new Error('redactor broke');
+      },
+    };
+    const other = new Connections({
+      connections: { default: options },
+      root: '/',
+      logger: silent,
+      app: {
+        container: { has: () => true, make: () => broken },
+        definition: { redact: { patterns: [/PARTNER-\d{6}/] } },
+      } as unknown as Application,
+    });
+
+    onTestFinished(() => other.destroy());
+    onTestFinished(
+      other.onQuery(() => {
+        throw new Error(`no connection: postgres://app:${password}@db/app for ${partner}`);
+      }),
+    );
+    const { rows } = await sql<{ n: number }>`select 1 as n`.execute(other.get<any>());
+
+    await settle();
+    expect(rows.map(({ n }) => Number(n))).toEqual([1]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.message).toContain('postgres://app:');
+    expect(warnings[0]!.message).toContain('@db/app');
+    expect(warnings[0]!.message).not.toContain(password);
+    expect(warnings[0]!.message).not.toContain(partner);
+  });
+
+  it('shows what stands for the error a listener threw', async () => {
+    const warnings = collectWarnings();
+    const error = new Error('got payload-marker-77');
+
+    showInstead(error, new Error('left out'));
+    onTestFinished(
+      connections.onQuery(() => {
+        throw error;
+      }),
+    );
+    await sql`select 1 as n`.execute(connections.get<any>());
+    await settle();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.message.startsWith(`${FAILED}: Error: left out`)).toBe(true);
+    expect(warnings[0]!.message).not.toContain('payload-marker-77');
+  });
+
+  it('shows what the job it runs in shows of the error a listener threw', async () => {
+    const warnings = collectWarnings();
+
+    onTestFinished(
+      connections.onQuery(() => {
+        throw new Error('got payload-marker-77');
+      }),
+    );
+    await runWithJob({ job: 'stats', jobId: 'job-9', attempt: 1, shown: () => new Error('left out') }, () =>
+      sql`select 1 as n`.execute(connections.get<any>()),
+    );
+    await settle();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.message.startsWith(`${FAILED}: Error: left out`)).toBe(true);
+    expect(warnings[0]!.message).not.toContain('payload-marker-77');
+  });
 
   describe.each(['throws', 'rejects'] as const)('a listener that %s', (failure) => {
     it('leaves a successful query its rows, and the later listener and the report their call', async () => {
